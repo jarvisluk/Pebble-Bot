@@ -62,8 +62,7 @@ func (s *HTTPServer) listHealthHarnesses(ctx context.Context) []hub.HarnessInfo 
 	return s.hub.Harnesses(ctx)
 }
 func parseHealthStuckSec(raw string) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return defaultHealthStuckSec
 	}
 	n, err := strconv.Atoi(raw)
@@ -132,8 +131,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	for _, st := range statuses {
 		isPrivate := s.isBotPrivateForPrincipal(st.ID, principal)
 		if st.Busy && st.LiveTurn != nil && st.LiveTurn.StartedAt > 0 {
-			started := time.UnixMilli(st.LiveTurn.StartedAt).UTC()
-			if now.Sub(started) > stuckThreshold {
+			if started := time.UnixMilli(st.LiveTurn.StartedAt).UTC(); now.Sub(started) > stuckThreshold {
 				detail := ""
 				if !isPrivate {
 					detail = "startedAt=" + started.Format(time.RFC3339)
@@ -211,8 +209,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				}
 				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_paused_quota", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 			case state.TaskStatusRunning:
-				started, rawTS, ok := healthTaskRunningSince(task)
-				if ok && now.Sub(started) > stuckThreshold {
+				if started, rawTS, ok := healthTaskRunningSince(task); ok && now.Sub(started) > stuckThreshold {
 					msg := fmt.Sprintf("task running longer than %ds", stuckSec)
 					if title != "" {
 						msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec)
@@ -222,8 +219,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_stalled", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 				}
 			case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
-				waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince)
-				if ok && now.Sub(waitingSince) > stuckThreshold {
+				if waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince); ok && now.Sub(waitingSince) > stuckThreshold {
 					msg := fmt.Sprintf("task %s longer than %ds", task.Status, stuckSec)
 					if title != "" {
 						msg = fmt.Sprintf("task %q %s longer than %ds", title, task.Status, stuckSec)
@@ -287,8 +283,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			staleThreshold := 2 * effInterval
-			staleThreshold = max(staleThreshold, minWatchStaleThreshold)
-			if hasLastChecked {
+			if staleThreshold = max(staleThreshold, minWatchStaleThreshold); hasLastChecked {
 				if now.Sub(lastChecked) > staleThreshold {
 					detail := ""
 					if !isPrivate {
@@ -449,8 +444,7 @@ func routineEffectiveInterval(sc config.ScheduleConfig, ref time.Time) time.Dura
 			loc, err := config.ResolveLocation(sc.Timezone)
 			zzSet(err != nil || loc == nil, &loc, time.Local)
 			base := ref.In(loc)
-			next1 := cs.Next(base)
-			if !next1.IsZero() {
+			if next1 := cs.Next(base); !next1.IsZero() {
 				d := next1.Sub(base)
 				if next2 := cs.Next(next1); !next2.IsZero() {
 					if gap2 := next2.Sub(next1); gap2 > d {

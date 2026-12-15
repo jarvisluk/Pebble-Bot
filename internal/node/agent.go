@@ -90,8 +90,7 @@ func DefaultIdentity() (id, name string) {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range strings.ToLower(name) {
-		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
-		if ok {
+		if ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'; ok {
 			b.WriteRune(r)
 			prevDash = false
 		} else if !prevDash {
@@ -536,8 +535,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	if err != nil {
 		code := 0
 		if resp != nil {
-			code = resp.StatusCode
-			if resp.Body != nil {
+			if code = resp.StatusCode; resp.Body != nil {
 				_ = resp.Body.Close()
 			}
 		}
@@ -706,8 +704,7 @@ func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command
 func (a *Agent) capabilities() []string {
 	caps := []string{protocol.CapNodeExecEnv, protocol.CapNodeExecPlane, protocol.CapNodeBrowserProfile, protocol.CapNodeDesktopPermissions, protocol.CapNodeDesktopPower}
 	if !a.disableWS {
-		caps = append(caps, protocol.CapNodeWS)
-		if a.hasPerm(PermDesktop) {
+		if caps = append(caps, protocol.CapNodeWS); a.hasPerm(PermDesktop) {
 			caps = append(caps, protocol.CapNodeDesktopV2Video)
 		}
 	}

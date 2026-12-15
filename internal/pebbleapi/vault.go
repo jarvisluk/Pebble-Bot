@@ -55,8 +55,7 @@ func (c *Client) RevealVaultItem(ctx context.Context, id string) ([]byte, error)
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/items/"+url.PathEscape(strings.TrimSpace(id))+"/reveal", map[string]any{})
 }
 func (c *Client) CheckoutVault(ctx context.Context, req VaultCheckoutRequest) ([]byte, error) {
-	req.TaskID = cmp.Or(req.TaskID, c.taskID)
-	if c.Policy().IsComputerUse() {
+	if req.TaskID = cmp.Or(req.TaskID, c.taskID); c.Policy().IsComputerUse() {
 		req.UseSSHAgent = false
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/checkout", req)

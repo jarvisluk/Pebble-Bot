@@ -65,8 +65,7 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 	}
 }
 func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
-	key = strings.TrimSpace(key)
-	if key == "" {
+	if key = strings.TrimSpace(key); key == "" {
 		return cardSettingSpec{}, fmt.Errorf("setting key is required")
 	}
 	if strings.HasPrefix(key, "defaults.models.") {
@@ -490,8 +489,7 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 			item.Harness = explicitH
 		}
 		if spec.harnessKey != "" {
-			sibSlot := cardSettingSlotKey(state.ChatCardSetting{Key: spec.harnessKey, Target: target})
-			if presentBySlot[sibSlot] {
+			if sibSlot := cardSettingSlotKey(state.ChatCardSetting{Key: spec.harnessKey, Target: target}); presentBySlot[sibSlot] {
 				item.HarnessKey = spec.harnessKey
 			} else if item.Harness == "" {
 				switch spec.harnessKey {

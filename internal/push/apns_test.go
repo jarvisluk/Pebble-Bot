@@ -84,8 +84,7 @@ func TestAPNsJWTWallClockExpiry403RefreshAndTokenValidation(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
 		seenAuths = append(seenAuths, r.Header.Get("Authorization"))
-		lastCollapse = r.Header.Get("apns-collapse-id")
-		if n == 2 {
+		if lastCollapse = r.Header.Get("apns-collapse-id"); n == 2 {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"reason":"ExpiredProviderToken"}`))
 			return

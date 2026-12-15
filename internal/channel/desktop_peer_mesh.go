@@ -479,22 +479,19 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
-			ev := v2EventToUnified(*msg.Event, metrics)
-			if !dispatcher.Enqueue(msg.ID, ev) {
+			if ev := v2EventToUnified(*msg.Event, metrics); !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
 		case "clipboard_get":
 			var resp peerDesktopMeshClipboardResp
-			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "get", Slot: spec.VirtualSlot}, &resp)
-			if cerr != nil {
+			if cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "get", Slot: spec.VirtualSlot}, &resp); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Text: resp.Text, Code: resp.Code, Error: resp.Error})
 		case "clipboard_set":
 			var resp peerDesktopMeshClipboardResp
-			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "set", Slot: spec.VirtualSlot, ClientID: resolveClientID(msg.ClientID), Text: msg.Text}, &resp)
-			if cerr != nil {
+			if cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "set", Slot: spec.VirtualSlot, ClientID: resolveClientID(msg.ClientID), Text: msg.Text}, &resp); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}

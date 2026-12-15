@@ -58,8 +58,7 @@ func (s *HTTPServer) configuredPeerHosts() []config.SyncPeerConfig {
 		}
 		id := strings.TrimSpace(p.ID)
 		zzIf(id == "", func() { id = strings.TrimSpace(p.Label) })
-		id = cmp.Or(id, u)
-		if seen[id] {
+		if id = cmp.Or(id, u); seen[id] {
 			continue
 		}
 		seen[id], p.ID, p.URL = true, id, u
@@ -205,8 +204,7 @@ func (p *peerTunnelPool) collectExpiredLocked() []*peerTunnelEntry {
 }
 func (p *peerTunnelPool) sweepIdle() {
 	p.mu.Lock()
-	p.sweepTimer = nil
-	if p.closed {
+	if p.sweepTimer = nil; p.closed {
 		p.mu.Unlock()
 		return
 	}
@@ -228,8 +226,7 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 		if p.meshNode != nil {
 			if mn := p.meshNode(); mn != nil {
 				var mtr *tunnel.MeshTransport
-				mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: mn, OwnsNode: false, StreamKind: mesh.StreamHTTP})
-				if err == nil {
+				if mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: mn, OwnsNode: false, StreamKind: mesh.StreamHTTP}); err == nil {
 					if _, derr := mtr.Node().DialTarget(dialCtx, dialTarget); derr != nil {
 						_ = mtr.Close()
 						err = derr
@@ -246,24 +243,24 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailscale":
-		tr := &http.Transport{MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		if p.tailscaleDial != nil {
 			targetAddr, dialFn := dialTarget, p.tailscaleDial
 			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) { return dialFn(dctx, targetAddr) }
 		}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	default:
-		tr := &http.Transport{MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	}
 }
@@ -373,8 +370,7 @@ func (p *peerTunnelPool) Close() {
 		p.mu.Unlock()
 		return
 	}
-	p.closed = true
-	if p.sweepTimer != nil {
+	if p.closed = true; p.sweepTimer != nil {
 		p.sweepTimer.Stop()
 		p.sweepTimer = nil
 	}
@@ -855,8 +851,7 @@ func (s *HTTPServer) fetchPeerGridThumb(ctx context.Context, hostID, slot string
 		Hash       string `json:"hash"`
 		JPEGBase64 string `json:"jpegBase64"`
 	}
-	err = s.callPeerDesktopJSON(ctx, hostID, http.MethodGet, "/api/peer/desktop/thumb?"+q.Encode(), nil, &resp)
-	if err != nil {
+	if err = s.callPeerDesktopJSON(ctx, hostID, http.MethodGet, "/api/peer/desktop/thumb?"+q.Encode(), nil, &resp); err != nil {
 		var pe *peerHTTPError
 		if errors.As(err, &pe) && (pe.Code == "peer_view_disabled" || pe.Code == "screen_recording_denied") {
 			return nil, "", "permission_denied", false, err

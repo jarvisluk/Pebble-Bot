@@ -2,7 +2,6 @@ package vault
 
 import (
 	"bot-hub/internal/mesh"
-	"cmp"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/subtle"
@@ -10,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -27,26 +27,36 @@ type StorageBackend interface {
 	SetVaultMeta(key, val string) error
 }
 
-const metaExternalAgentEnabled, metaExternalAgentToken, metaSSHAgentSockEnabled = "vault_external_agent_enabled", "vault_external_agent_token", "vault_ssh_agent_sock_enabled"
+const (
+	metaExternalAgentEnabled = "vault_external_agent_enabled"
+	metaExternalAgentToken   = "vault_external_agent_token"
+	metaSSHAgentSockEnabled  = "vault_ssh_agent_sock_enabled"
+)
 
 type Service struct {
-	stateDir                  string
-	store                     StorageBackend
-	keyring                   *Keyring
-	mu                        sync.Mutex
-	identityFn                func() *mesh.Identity
-	peerPQKeyFn               func(peer mesh.PeerID) *mldsa.PublicKey
-	hostIDFn                  func() string
-	sshSockSrv                *SSHAgentServer
-	sshSockPath, agentTokPath string
+	stateDir    string
+	store       StorageBackend
+	keyring     *Keyring
+	mu          sync.Mutex
+	identityFn  func() *mesh.Identity
+	peerPQKeyFn func(peer mesh.PeerID) *mldsa.PublicKey
+	hostIDFn    func() string
+	sshSockSrv  *SSHAgentServer
+	sshSockPath,
+	agentTokPath string
+	signedKEMMu     sync.RWMutex
+	signedKEMPeerID string
+	signedKEMCached SignedKEMPublic
+	signedKEMValid  bool
 }
 type ServiceOptions struct {
-	StateDir                         string
-	Store                            StorageBackend
-	IdentityProvider                 func() *mesh.Identity
-	PeerPQKeyProvider                func(peer mesh.PeerID) *mldsa.PublicKey
-	HostIDProvider                   func() string
-	ExternalTokenPath, SSHSocketPath string
+	StateDir          string
+	Store             StorageBackend
+	IdentityProvider  func() *mesh.Identity
+	PeerPQKeyProvider func(peer mesh.PeerID) *mldsa.PublicKey
+	HostIDProvider    func() string
+	ExternalTokenPath,
+	SSHSocketPath string
 }
 
 func NewService(opts ServiceOptions) (*Service, error) {
@@ -58,12 +68,15 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		return nil, err
 	}
 	tokPath := strings.TrimSpace(opts.ExternalTokenPath)
-	zzSet(tokPath == "" && strings.TrimSpace(opts.StateDir) != "", &tokPath, filepath.Join(opts.StateDir, "agent-vault.token"))
+	if tokPath == "" && strings.TrimSpace(opts.StateDir) != "" {
+		tokPath = filepath.Join(opts.StateDir, "agent-vault.token")
+	}
 	sshSockPath := strings.TrimSpace(opts.SSHSocketPath)
-	zzSet(sshSockPath == "" && strings.TrimSpace(opts.StateDir) != "", &sshSockPath, filepath.Join(opts.StateDir, "vault-ssh.sock"))
+	if sshSockPath == "" && strings.TrimSpace(opts.StateDir) != "" {
+		sshSockPath = filepath.Join(opts.StateDir, "vault-ssh.sock")
+	}
 	svc := &Service{stateDir: strings.TrimSpace(opts.StateDir), store: opts.Store, keyring: kr, identityFn: opts.IdentityProvider, peerPQKeyFn: opts.PeerPQKeyProvider, hostIDFn: opts.HostIDProvider, agentTokPath: tokPath, sshSockPath: sshSockPath}
-	_ = svc.ensureExternalAgentToken()
-	if svc.IsSSHAgentSockEnabled() {
+	if _ = svc.ensureExternalAgentToken(); svc.IsSSHAgentSockEnabled() {
 		_ = svc.reconcilePersistentSSHAgent()
 	}
 	return svc, nil
@@ -100,7 +113,9 @@ func (s *Service) meshIdentity() *mesh.Identity {
 	}
 	return nil
 }
-func nowTimestampUTC() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z") }
+func nowTimestampUTC() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+}
 func (s *Service) IsExternalAgentEnabled() bool {
 	if s == nil || s.store == nil {
 		return false
@@ -121,7 +136,9 @@ func (s *Service) SetConfig(externalAgentEnabled *bool, sshAgentSockEnabled *boo
 	}
 	if externalAgentEnabled != nil {
 		val := "0"
-		zzSet(*externalAgentEnabled, &val, "1")
+		if *externalAgentEnabled {
+			val = "1"
+		}
 		if err := s.store.SetVaultMeta(metaExternalAgentEnabled, val); err != nil {
 			return VaultStatus{}, err
 		}
@@ -129,7 +146,9 @@ func (s *Service) SetConfig(externalAgentEnabled *bool, sshAgentSockEnabled *boo
 	}
 	if sshAgentSockEnabled != nil {
 		val := "0"
-		zzSet(*sshAgentSockEnabled, &val, "1")
+		if *sshAgentSockEnabled {
+			val = "1"
+		}
 		if err := s.store.SetVaultMeta(metaSSHAgentSockEnabled, val); err != nil {
 			return VaultStatus{}, err
 		}
@@ -172,8 +191,7 @@ func (s *Service) VerifyExternalAgentToken(got string) bool {
 	if s == nil || s.store == nil || !s.IsExternalAgentEnabled() {
 		return false
 	}
-	got = strings.TrimSpace(got)
-	if !strings.HasPrefix(got, ExternalAgentTokenPrefix) {
+	if got = strings.TrimSpace(got); !strings.HasPrefix(got, ExternalAgentTokenPrefix) {
 		return false
 	}
 	expected := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken))
@@ -209,12 +227,14 @@ func (s *Service) Status() (VaultStatus, error) {
 		audits = []AuditEntry{}
 	}
 	s.mu.Lock()
-	sockRunning, sockPath := s.sshSockSrv != nil, ""
+	sockRunning := s.sshSockSrv != nil
+	sockPath := ""
 	if sockRunning {
 		sockPath = s.sshSockSrv.SocketPath()
 	}
 	s.mu.Unlock()
-	extEnabled, tokPath := s.IsExternalAgentEnabled(), ""
+	extEnabled := s.IsExternalAgentEnabled()
+	tokPath := ""
 	if extEnabled {
 		tokPath = s.agentTokPath
 	}
@@ -225,7 +245,10 @@ func (s *Service) ListItems(kindFilter, query, callerBotID string) ([]ItemSummar
 	if err != nil {
 		return nil, err
 	}
-	kf, q, botID, out := strings.ToLower(strings.TrimSpace(kindFilter)), strings.ToLower(strings.TrimSpace(query)), strings.TrimSpace(callerBotID), make([]ItemSummary, 0, len(recs))
+	kf := strings.ToLower(strings.TrimSpace(kindFilter))
+	q := strings.ToLower(strings.TrimSpace(query))
+	botID := strings.TrimSpace(callerBotID)
+	out := make([]ItemSummary, 0, len(recs))
 	for _, r := range recs {
 		if kf != "" && kf != "all" && r.Kind != kf && r.Subkind != kf {
 			continue
@@ -252,7 +275,13 @@ func botAllowed(allowed []string, botID string) bool {
 	return false
 }
 func matchesQuery(r StoredRecord, q string) bool {
-	if strings.Contains(strings.ToLower(r.Title), q) || strings.Contains(strings.ToLower(r.Subtitle), q) || strings.Contains(strings.ToLower(r.Username), q) || strings.Contains(strings.ToLower(r.URL), q) || strings.Contains(strings.ToLower(r.SSHHost), q) || strings.Contains(strings.ToLower(r.TargetNodeID), q) || strings.Contains(strings.ToLower(r.SSHFingerprint), q) {
+	if strings.Contains(strings.ToLower(r.Title), q) ||
+		strings.Contains(strings.ToLower(r.Subtitle), q) ||
+		strings.Contains(strings.ToLower(r.Username), q) ||
+		strings.Contains(strings.ToLower(r.URL), q) ||
+		strings.Contains(strings.ToLower(r.SSHHost), q) ||
+		strings.Contains(strings.ToLower(r.TargetNodeID), q) ||
+		strings.Contains(strings.ToLower(r.SSHFingerprint), q) {
 		return true
 	}
 	for _, h := range r.Hosts {
@@ -282,7 +311,8 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 			return ItemSummary{}, err
 		}
 		if ok {
-			existing, isUpdate = rec, true
+			existing = rec
+			isUpdate = true
 		}
 	}
 	if id == "" {
@@ -295,7 +325,9 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		}
 	}
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
-	zzSet(kind == "" && isUpdate, &kind, existing.Kind)
+	if kind == "" && isUpdate {
+		kind = existing.Kind
+	}
 	switch kind {
 	case KindSystemKey, KindSSHKey, KindWebsiteLogin:
 	default:
@@ -319,7 +351,9 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		subkind = ""
 	}
 	title := strings.TrimSpace(in.Title)
-	zzSet(title == "" && isUpdate, &title, existing.Title)
+	if title == "" && isUpdate {
+		title = existing.Title
+	}
 	payload := prevPayload
 	if in.Note != nil {
 		payload.Note = strings.TrimSpace(*in.Note)
@@ -327,19 +361,35 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 	if in.CustomFields != nil {
 		payload.CustomFields = in.CustomFields
 	}
-	var rawURL = strings.TrimSpace(in.URL)
-	var hosts []string
-	var username = strings.TrimSpace(in.Username)
-	var envKeys []string
-	var sshPub, sshFP, sshAlg string
-	var sshHost, sshPort, targetNodeID = strings.TrimSpace(in.SSHHost), in.SSHPort, strings.TrimSpace(in.TargetNodeID)
-	var subtitle string
+	var (
+		rawURL       = strings.TrimSpace(in.URL)
+		hosts        []string
+		username     = strings.TrimSpace(in.Username)
+		envKeys      []string
+		sshPub       string
+		sshFP        string
+		sshAlg       string
+		sshHost      = strings.TrimSpace(in.SSHHost)
+		sshPort      = in.SSHPort
+		targetNodeID = strings.TrimSpace(in.TargetNodeID)
+		subtitle     string
+	)
 	if isUpdate {
-		rawURL = cmp.Or(rawURL, existing.URL)
-		zzSet(username == "" && in.Username == "", &username, existing.Username)
-		sshHost = cmp.Or(sshHost, existing.SSHHost)
-		zzSet(sshPort == 0, &sshPort, existing.SSHPort)
-		targetNodeID = cmp.Or(targetNodeID, existing.TargetNodeID)
+		if rawURL == "" {
+			rawURL = existing.URL
+		}
+		if username == "" && in.Username == "" {
+			username = existing.Username
+		}
+		if sshHost == "" {
+			sshHost = existing.SSHHost
+		}
+		if sshPort == 0 {
+			sshPort = existing.SSHPort
+		}
+		if targetNodeID == "" {
+			targetNodeID = existing.TargetNodeID
+		}
 	}
 	switch kind {
 	case KindSystemKey:
@@ -350,8 +400,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 			if strings.TrimSpace(payload.Password) == "" {
 				return ItemSummary{}, fmt.Errorf("%w: system password is required", ErrInvalidInput)
 			}
-			payload.Env = nil
-			if title == "" {
+			if payload.Env = nil; title == "" {
 				if targetNodeID != "" {
 					title = targetNodeID + " sudo"
 				} else {
@@ -370,8 +419,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 			if in.Env != nil {
 				cleanedEnv := make(map[string]string, len(in.Env))
 				for k, v := range in.Env {
-					k = strings.TrimSpace(k)
-					if k == "" {
+					if k = strings.TrimSpace(k); k == "" {
 						continue
 					}
 					if !isValidEnvKey(k) {
@@ -381,7 +429,8 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 				}
 				payload.Env = cleanedEnv
 			} else if in.Password != nil && username != "" && isValidEnvKey(username) {
-				payload.Env, username = map[string]string{username: *in.Password}, ""
+				payload.Env = map[string]string{username: *in.Password}
+				username = ""
 			}
 			if len(payload.Env) == 0 {
 				return ItemSummary{}, fmt.Errorf("%w: at least one environment variable is required", ErrInvalidInput)
@@ -407,12 +456,18 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 	case KindSSHKey:
 		if in.GenerateSSH {
 			comment := title
-			comment = cmp.Or(comment, "pebble-vault")
+			if comment == "" {
+				comment = "pebble-vault"
+			}
 			privPEM, pubLine, fp, alg, gErr := GenerateEd25519SSHKey(comment)
 			if gErr != nil {
 				return ItemSummary{}, gErr
 			}
-			payload.PrivateKey, payload.Passphrase, sshPub, sshFP, sshAlg = privPEM, "", strings.TrimSpace(pubLine), fp, alg
+			payload.PrivateKey = privPEM
+			payload.Passphrase = ""
+			sshPub = strings.TrimSpace(pubLine)
+			sshFP = fp
+			sshAlg = alg
 		} else {
 			if in.PrivateKey != nil {
 				payload.PrivateKey = strings.TrimSpace(*in.PrivateKey) + "\n"
@@ -427,9 +482,13 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 			if pErr != nil {
 				return ItemSummary{}, fmt.Errorf("%w: %v", ErrInvalidInput, pErr)
 			}
-			sshPub, sshFP, sshAlg = strings.TrimSpace(pubLine), fp, alg
+			sshPub = strings.TrimSpace(pubLine)
+			sshFP = fp
+			sshAlg = alg
 		}
-		zzSet(sshPort <= 0, &sshPort, 22)
+		if sshPort <= 0 {
+			sshPort = 22
+		}
 		if title == "" {
 			if sshHost != "" {
 				title = sshHost
@@ -476,8 +535,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		if extraHosts == nil && isUpdate {
 			extraHosts = existing.Hosts
 		}
-		hosts = NormalizeHosts(rawURL, extraHosts)
-		if title == "" {
+		if hosts = NormalizeHosts(rawURL, extraHosts); title == "" {
 			if len(hosts) > 0 {
 				title = hosts[0]
 			} else if username != "" {
@@ -541,7 +599,8 @@ func (s *Service) DeleteItem(id string) error {
 		return ErrItemNotFound
 	}
 	nowStr := nowTimestampUTC()
-	rec.UpdatedAt, rec.DeletedAt = nowStr, nowStr
+	rec.UpdatedAt = nowStr
+	rec.DeletedAt = nowStr
 	rec.OriginHost = s.originHost()
 	if err := SignRecordHybrid(&rec, s.meshIdentity()); err != nil {
 		return err
@@ -569,7 +628,8 @@ func (s *Service) RevealItem(id string) (RevealedItem, error) {
 	out := RevealedItem{Item: rec.Summary(), Secret: payload}
 	if strings.TrimSpace(payload.TOTPSecret) != "" {
 		if code, rem, tErr := GenerateTOTP(payload.TOTPSecret, time.Now().UTC()); tErr == nil {
-			out.TOTPCode, out.TOTPRemainingSec = code, rem
+			out.TOTPCode = code
+			out.TOTPRemainingSec = rem
 		}
 	}
 	return out, nil
@@ -580,7 +640,9 @@ func (s *Service) LoadItemForExecution(idOrQuery, kind, targetNodeID, callerBotI
 		return nil, err
 	}
 	target := strings.TrimSpace(idOrQuery)
-	targetLower, targetHost, wantNode := strings.ToLower(target), ExtractHost(target), strings.ToLower(strings.TrimSpace(targetNodeID))
+	targetLower := strings.ToLower(target)
+	targetHost := ExtractHost(target)
+	wantNode := strings.ToLower(strings.TrimSpace(targetNodeID))
 	if wantNode == "local" {
 		wantNode = strings.ToLower(s.originHost())
 	}
@@ -678,7 +740,9 @@ func (s *Service) Export(req ExportRequest) (ExportResult, error) {
 		entries = append(entries, ArchiveEntry{ID: r.ID, Kind: r.Kind, Subkind: r.Subkind, Title: r.Title, URL: r.URL, Hosts: r.Hosts, Username: r.Username, SSHPublicKey: r.SSHPublicKey, SSHFingerprint: r.SSHFingerprint, SSHAlgorithm: r.SSHAlgorithm, SSHHost: r.SSHHost, SSHPort: r.SSHPort, TargetNodeID: r.TargetNodeID, Tags: r.Tags, AutoApprove: r.AutoApprove, AllowedBots: r.AllowedBots, Secret: sec, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt})
 	}
 	format := strings.ToLower(strings.TrimSpace(req.Format))
-	format = cmp.Or(format, ExportFormatVault)
+	if format == "" {
+		format = ExportFormatVault
+	}
 	dateTag := time.Now().UTC().Format("20060102")
 	switch format {
 	case ExportFormatVault:
@@ -762,7 +826,9 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		if title == "" && req.Filename != "" {
 			title = strings.TrimSuffix(filepath_Base(req.Filename), filepath.Ext(req.Filename))
 		}
-		title = cmp.Or(title, "Imported SSH Key")
+		if title == "" {
+			title = "Imported SSH Key"
+		}
 		parsed = []ArchiveEntry{{Kind: KindSSHKey, Title: title, SSHPublicKey: strings.TrimSpace(pubLine), SSHFingerprint: fp, SSHAlgorithm: alg, SSHPort: 22, TargetNodeID: strings.TrimSpace(req.TargetNodeID), AutoApprove: true, Secret: SecretPayload{PrivateKey: strings.TrimSpace(req.Content) + "\n", Passphrase: req.KeyPassphrase}}}
 	case ImportFormatDotEnv:
 		pairs := ParseDotEnv(req.Content)
@@ -787,8 +853,7 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		if len(filtered) == 0 {
 			return ImportResult{}, fmt.Errorf("%w: no environment keys selected", ErrInvalidInput)
 		}
-		envMode := strings.ToLower(strings.TrimSpace(req.DotEnvMode))
-		if envMode == DotEnvModeGroup {
+		if envMode := strings.ToLower(strings.TrimSpace(req.DotEnvMode)); envMode == DotEnvModeGroup {
 			bundle := make(map[string]string, len(filtered))
 			for _, p := range filtered {
 				bundle[p.Key] = p.Value
@@ -797,7 +862,9 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 			if title == "" && req.Filename != "" {
 				title = filepath_Base(req.Filename)
 			}
-			zzSet(title == "", &title, fmt.Sprintf("Env Bundle (%d keys)", len(bundle)))
+			if title == "" {
+				title = fmt.Sprintf("Env Bundle (%d keys)", len(bundle))
+			}
 			parsed = []ArchiveEntry{{Kind: KindSystemKey, Subkind: SubkindAPIEnv, Title: title, TargetNodeID: strings.TrimSpace(req.TargetNodeID), AutoApprove: true, Secret: SecretPayload{Env: bundle}}}
 		} else {
 			for _, p := range filtered {
@@ -817,7 +884,9 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		existingByDedup[dk] = r
 	}
 	onConflict := strings.ToLower(strings.TrimSpace(req.OnConflict))
-	onConflict = cmp.Or(onConflict, ConflictSkip)
+	if onConflict == "" {
+		onConflict = ConflictSkip
+	}
 	res := ImportResult{DetectedFormat: format, DryRun: req.DryRun, Total: len(parsed), AvailableKeys: availKeys, Preview: make([]ImportPreviewItem, 0, len(parsed))}
 	for _, entry := range parsed {
 		var envKeys []string
@@ -843,8 +912,7 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		} else if entry.SSHFingerprint != "" {
 			sub = entry.SSHFingerprint
 		}
-		res.Preview = append(res.Preview, ImportPreviewItem{Title: entry.Title, Kind: entry.Kind, Subkind: entry.Subkind, Subtitle: sub, EnvKeys: envKeys, Conflict: isConflict, ExistingID: ex.ID})
-		if req.DryRun {
+		if res.Preview = append(res.Preview, ImportPreviewItem{Title: entry.Title, Kind: entry.Kind, Subkind: entry.Subkind, Subtitle: sub, EnvKeys: envKeys, Conflict: isConflict, ExistingID: ex.ID}); req.DryRun {
 			continue
 		}
 		targetID := ""
@@ -862,7 +930,12 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 				continue
 			}
 		}
-		pw, priv, pp, totp, note, aa := entry.Secret.Password, entry.Secret.PrivateKey, entry.Secret.Passphrase, entry.Secret.TOTPSecret, entry.Secret.Note, entry.AutoApprove
+		pw := entry.Secret.Password
+		priv := entry.Secret.PrivateKey
+		pp := entry.Secret.Passphrase
+		totp := entry.Secret.TOTPSecret
+		note := entry.Secret.Note
+		aa := entry.AutoApprove
 		if _, uErr := s.UpsertItem(UpsertInput{ID: targetID, Kind: entry.Kind, Subkind: entry.Subkind, Title: entry.Title, URL: entry.URL, Hosts: hosts, Username: entry.Username, Password: &pw, Env: entry.Secret.Env, PrivateKey: &priv, Passphrase: &pp, SSHHost: entry.SSHHost, SSHPort: entry.SSHPort, TOTPSecret: &totp, CustomFields: entry.Secret.CustomFields, Note: &note, TargetNodeID: entry.TargetNodeID, Tags: entry.Tags, AutoApprove: &aa, AllowedBots: entry.AllowedBots}); uErr != nil {
 			return res, uErr
 		}
@@ -896,7 +969,8 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 			s.mu.Unlock()
 			return err
 		}
-		s.sshSockSrv, srv = started, started
+		s.sshSockSrv = started
+		srv = started
 	}
 	s.mu.Unlock()
 	if srv == nil {
@@ -907,7 +981,9 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 		return err
 	}
 	var keys []struct {
-		PrivPEM, Passphrase, Comment string
+		PrivPEM,
+		Passphrase,
+		Comment string
 	}
 	for _, r := range recs {
 		if r.Kind != KindSSHKey {
@@ -917,7 +993,15 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 		if dErr != nil {
 			continue
 		}
-		keys = append(keys, struct{ PrivPEM, Passphrase, Comment string }{PrivPEM: sec.PrivateKey, Passphrase: sec.Passphrase, Comment: r.Title})
+		keys = append(keys, struct {
+			PrivPEM,
+			Passphrase,
+			Comment string
+		}{
+			PrivPEM:    sec.PrivateKey,
+			Passphrase: sec.Passphrase,
+			Comment:    r.Title,
+		})
 	}
 	return srv.ReplaceAllKeys(keys)
 }
@@ -925,15 +1009,45 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 type SyncBundle struct {
 	PeerID    string          `json:"peerId,omitempty"`
 	HostID    string          `json:"hostId,omitempty"`
+	After     string          `json:"after,omitempty"`
 	KEMPublic SignedKEMPublic `json:"kemPublic"`
 	KeyIDs    []string        `json:"keyIds"`
 	Grants    []VaultKeyGrant `json:"grants,omitempty"`
 	Records   []StoredRecord  `json:"records,omitempty"`
 }
+type vaultAfterLister interface {
+	ListVaultRecordsUpdatedAfter(afterUpdatedAt string) ([]StoredRecord, error)
+}
+type vaultBatchUpserter interface {
+	UpsertVaultRecordsBatch(records []StoredRecord) error
+}
 
+func (s *Service) exportSignedKEMPublicCached(id *mesh.Identity) (SignedKEMPublic, error) {
+	peerKey := ""
+	if id != nil && !id.PeerID.IsZero() && id.PQPrivateKey != nil {
+		peerKey = id.PeerID.String()
+	}
+	s.signedKEMMu.RLock()
+	if s.signedKEMValid && s.signedKEMPeerID == peerKey {
+		cached := s.signedKEMCached
+		s.signedKEMMu.RUnlock()
+		return cached, nil
+	}
+	s.signedKEMMu.RUnlock()
+	signedPub, err := s.keyring.ExportSignedKEMPublic(id)
+	if err != nil {
+		return SignedKEMPublic{}, err
+	}
+	s.signedKEMMu.Lock()
+	s.signedKEMPeerID = peerKey
+	s.signedKEMCached = signedPub
+	s.signedKEMValid = true
+	s.signedKEMMu.Unlock()
+	return signedPub, nil
+}
 func (s *Service) BuildSyncBundle(afterUpdatedAt string, recipientPub *HybridKEMPublic, recipientPeerID string, recipientHasKeys []string) (SyncBundle, error) {
 	id := s.meshIdentity()
-	signedPub, err := s.keyring.ExportSignedKEMPublic(id)
+	signedPub, err := s.exportSignedKEMPublicCached(id)
 	if err != nil {
 		return SyncBundle{}, err
 	}
@@ -946,16 +1060,25 @@ func (s *Service) BuildSyncBundle(afterUpdatedAt string, recipientPub *HybridKEM
 		for _, k := range recipientHasKeys {
 			excl[k] = true
 		}
-		grants, gErr := s.keyring.CreateKeyGrantsForPeer(*recipientPub, recipientPeerID, id, excl)
-		if gErr == nil {
+		if grants, gErr := s.keyring.CreateKeyGrantsForPeer(*recipientPub, recipientPeerID, id, excl); gErr == nil {
 			out.Grants = grants
+		}
+	}
+	after := strings.TrimSpace(afterUpdatedAt)
+	if after != "" {
+		if lister, ok := s.store.(vaultAfterLister); ok {
+			recs, err := lister.ListVaultRecordsUpdatedAfter(after)
+			if err != nil {
+				return SyncBundle{}, err
+			}
+			out.Records = recs
+			return out, nil
 		}
 	}
 	allRecs, err := s.store.ListVaultRecords(true)
 	if err != nil {
 		return SyncBundle{}, err
 	}
-	after := strings.TrimSpace(afterUpdatedAt)
 	for _, r := range allRecs {
 		if after != "" && r.UpdatedAt <= after {
 			continue
@@ -979,25 +1102,104 @@ func (s *Service) ApplySyncBundle(bundle SyncBundle) (importedKeys int, mergedIt
 			importedKeys++
 		}
 	}
-	sshChanged := false
+	if len(bundle.Records) == 0 {
+		return importedKeys, 0, nil
+	}
+	var localMap map[string]StoredRecord
+	if len(bundle.Records) > 8 {
+		if existing, lErr := s.store.ListVaultRecords(true); lErr == nil {
+			localMap = make(map[string]StoredRecord, len(existing))
+			for _, r := range existing {
+				localMap[r.ID] = r
+			}
+		}
+	}
+	candidates := make([]StoredRecord, 0, len(bundle.Records))
 	for _, remote := range bundle.Records {
 		if strings.TrimSpace(remote.ID) == "" || strings.TrimSpace(remote.UpdatedAt) == "" {
 			continue
 		}
-		recPub := s.lookupPeerPQKey(remote.OriginPeerID)
-		if err := VerifyRecordHybrid(remote, recPub); err != nil {
-			continue
-		}
-		local, exists, gErr := s.store.GetVaultRecord(remote.ID, true)
-		if gErr != nil {
-			continue
+		var (
+			local  StoredRecord
+			exists bool
+		)
+		if localMap != nil {
+			local, exists = localMap[remote.ID]
+		} else {
+			var gErr error
+			if local, exists, gErr = s.store.GetVaultRecord(remote.ID, true); gErr != nil {
+				continue
+			}
 		}
 		if exists && !remoteWinsLWW(local, remote) {
 			continue
 		}
-		if err := s.store.UpsertVaultRecord(remote); err == nil {
-			mergedItems++
-			zzSet(remote.Kind == KindSSHKey, &sshChanged, true)
+		candidates = append(candidates, remote)
+	}
+	if len(candidates) == 0 {
+		return importedKeys, 0, nil
+	}
+	validFlags := make([]bool, len(candidates))
+	if len(candidates) >= 4 {
+		workers := runtime.GOMAXPROCS(0)
+		if workers < 2 {
+			workers = 2
+		}
+		if workers > len(candidates) {
+			workers = len(candidates)
+		}
+		idxCh := make(chan int, len(candidates))
+		for i := range candidates {
+			idxCh <- i
+		}
+		close(idxCh)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range idxCh {
+					if recPub := s.lookupPeerPQKey(candidates[i].OriginPeerID); VerifyRecordHybrid(candidates[i], recPub) == nil {
+						validFlags[i] = true
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	} else {
+		for i := range candidates {
+			if recPub := s.lookupPeerPQKey(candidates[i].OriginPeerID); VerifyRecordHybrid(candidates[i], recPub) == nil {
+				validFlags[i] = true
+			}
+		}
+	}
+	toWrite := make([]StoredRecord, 0, len(candidates))
+	sshChanged := false
+	for i, remote := range candidates {
+		if !validFlags[i] {
+			continue
+		}
+		if toWrite = append(toWrite, remote); remote.Kind == KindSSHKey {
+			sshChanged = true
+		}
+	}
+	if len(toWrite) > 0 {
+		if batcher, ok := s.store.(vaultBatchUpserter); ok {
+			if err := batcher.UpsertVaultRecordsBatch(toWrite); err == nil {
+				mergedItems = len(toWrite)
+			} else {
+				for _, r := range toWrite {
+					if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
+						mergedItems++
+					}
+				}
+			}
+		} else {
+			for _, r := range toWrite {
+				if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
+					mergedItems++
+				}
+			}
 		}
 	}
 	if sshChanged && s.IsSSHAgentSockEnabled() {
@@ -1057,7 +1259,8 @@ func (s *Service) InstallExternalAgentIntegration(homeDir, pebbleBin, hubURL str
 			pebbleBin = "pebble"
 		}
 	}
-	tok, homeTokDir := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken)), filepath.Join(homeDir, ".pebble")
+	tok := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken))
+	homeTokDir := filepath.Join(homeDir, ".pebble")
 	homeTokPath := filepath.Join(homeTokDir, "agent-vault.token")
 	if err := os.MkdirAll(homeTokDir, 0o700); err == nil && tok != "" {
 		_ = os.WriteFile(homeTokPath, []byte(tok+"\n"), 0o600)
@@ -1067,18 +1270,16 @@ func (s *Service) InstallExternalAgentIntegration(homeDir, pebbleBin, hubURL str
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		return ExternalAgentInstallResult{}, err
 	}
-	skillPath, mcpCmd, mcpSnippet := filepath.Join(skillDir, "SKILL.md"), fmt.Sprintf("%s mcp --vault", pebbleBin), fmt.Sprintf("{\n  \"mcpServers\": {\n    \"pebble-vault\": {\n      \"command\": %q,\n      \"args\": [\"mcp\", \"--vault\"]\n    }\n  }\n}\n", pebbleBin)
-	skillDoc := fmt.Sprintf(
-		`---
+	skillPath := filepath.Join(skillDir, "SKILL.md")
+	mcpCmd := fmt.Sprintf("%s mcp --vault", pebbleBin)
+	mcpSnippet := fmt.Sprintf("{\n  \"mcpServers\": {\n    \"pebble-vault\": {\n      \"command\": %q,\n      \"args\": [\"mcp\", \"--vault\"]\n    }\n  }\n}\n", pebbleBin)
+	skillDoc := fmt.Sprintf(`---
 name: pebble-vault
 description: Zero-plaintext post-quantum credential vault for system/sudo passwords, API/.env secrets, SSH keys, and website logins with TOTP.
 ---
 # Pebble Vault Integration
-
 Use Pebble Vault whenever a command, SSH session, deployment, or browser task needs credentials, API tokens, SSH keys, or sudo passwords. Secrets are injected directly into child environments, ephemeral SSH agent sockets, or short-lived 0600 files without exposing plaintext in LLM context.
-
 ## CLI Commands
-
 - List available credentials (redacted metadata only):
   %s vault list
 - Run a command with injected API / .env secrets (stdout/stderr automatically redacted):
@@ -1089,9 +1290,7 @@ Use Pebble Vault whenever a command, SSH session, deployment, or browser task ne
   %s vault sudo -- <command> [args...]
 - Check out ephemeral 0600 login/OTP files for browser automation:
   %s vault checkout --url <https://...>
-`,
-		pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin,
-	)
+`, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin)
 	if err := os.WriteFile(skillPath, []byte(skillDoc), 0o644); err != nil {
 		return ExternalAgentInstallResult{}, err
 	}
@@ -1101,9 +1300,9 @@ func normalizeStringList(in []string) []string {
 	seen := make(map[string]bool, len(in))
 	var out []string
 	for _, v := range in {
-		t := strings.TrimSpace(v)
-		if t != "" && !seen[t] {
-			seen[t], out = true, append(out, t)
+		if t := strings.TrimSpace(v); t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
 		}
 	}
 	return out
@@ -1112,8 +1311,7 @@ func sanitizeSlug(s, fallback string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+		if c := s[i]; (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
 			b.WriteByte(c)
 		} else if c == ' ' || c == '.' {
 			b.WriteByte('-')

@@ -31,8 +31,7 @@ func TestExportMessagesExcludingOriginNoEchoAndPagination(t *testing.T) {
 		if nc <= cursor {
 			break
 		}
-		cursor = nc
-		if len(batch) < 1 {
+		if cursor = nc; len(batch) < 1 {
 			break
 		}
 	}

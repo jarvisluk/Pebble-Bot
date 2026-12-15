@@ -155,8 +155,7 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 				}
 				activeScheds[sid] = true
 				sDigest := config.PortableScheduleDigest(sc)
-				prevS, sExisted := prev.Schedules[sid]
-				if !sExisted || prevS.Deleted || prevS.Digest != sDigest {
+				if prevS, sExisted := prev.Schedules[sid]; !sExisted || prevS.Deleted || prevS.Digest != sDigest {
 					prev.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: nowStr, UpdatedBy: hostID, Deleted: false, Digest: sDigest}
 					if sExisted {
 						schedChanged = true
@@ -243,8 +242,7 @@ func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 		if cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeProject, id); err == nil && ok && cur.Deleted {
 			return
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true})
-		if perr == nil {
+		if payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true}); perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "project:"+id, "project.deleted", payload)
 		}
 	}
@@ -265,8 +263,7 @@ func (h *Hub) RecordBotDeletionTombstone(botID string) {
 		if cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id); err == nil && ok && cur.Deleted {
 			return
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true})
-		if perr == nil {
+		if payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true}); perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.deleted", payload)
 		}
 	}
@@ -295,8 +292,7 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 		if cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id); gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) {
 			continue
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Data: data})
-		if perr == nil {
+		if payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Data: data}); perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.updated", payload)
 		}
 	}
@@ -314,8 +310,7 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 		if cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeProject, pid); gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) && strings.EqualFold(strings.TrimSpace(cur.RootCommit), rootCommit) {
 			continue
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: pid, OriginHost: hostID, RootCommit: rootCommit, Data: data})
-		if perr == nil {
+		if payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: pid, OriginHost: hostID, RootCommit: rootCommit, Data: data}); perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "project:"+pid, "project.updated", payload)
 		}
 	}
@@ -387,8 +382,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	if h.store != nil {
 		localState := reconcilePortableMetaInStore(h.store, h.cfg.Bots, h.cfg.Projects, selfHost, now)
-		localMeta := stateMetaToConfigMeta(localState)
-		if opts.LocalBotMeta == nil {
+		if localMeta := stateMetaToConfigMeta(localState); opts.LocalBotMeta == nil {
 			opts.LocalBotMeta = localMeta
 		} else {
 			mergedMeta := make(map[string]config.PortableBotMeta, len(localMeta)+len(opts.LocalBotMeta))
@@ -400,8 +394,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			}
 			opts.LocalBotMeta = mergedMeta
 		}
-		localProjMeta := stateProjectMetaToConfigMeta(localState)
-		if opts.LocalProjectMeta == nil {
+		if localProjMeta := stateProjectMetaToConfigMeta(localState); opts.LocalProjectMeta == nil {
 			opts.LocalProjectMeta = localProjMeta
 		} else {
 			mergedProjMeta := make(map[string]config.PortableProjectMeta, len(localProjMeta)+len(opts.LocalProjectMeta))
@@ -801,7 +794,7 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	renamed := oldBot
 	renamed.ID, renamed.Workspace = newID, newWS
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(
+		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for i := range raw.Bots {
@@ -813,8 +806,7 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 				}
 				return fmt.Errorf("bot %q not found in config", oldID)
 			},
-		)
-		if err != nil {
+		); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -905,7 +897,7 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 	h.cfg.Projects[oldIdx].UpdatedAt = nowStr
 	renamed := config.CloneProjectConfig(h.cfg.Projects[oldIdx])
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(
+		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for i := range raw.Projects {
@@ -917,8 +909,7 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 				}
 				return nil
 			},
-		)
-		if err != nil {
+		); err != nil {
 			h.cfg.Projects = prevProjects
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -943,8 +934,7 @@ func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 	}
 	rankByID := make(map[string]int, len(hostIDs))
 	for i, raw := range hostIDs {
-		id := strings.TrimSpace(raw)
-		if id != "" {
+		if id := strings.TrimSpace(raw); id != "" {
 			rankByID[id] = (i + 1) * 10
 		}
 	}

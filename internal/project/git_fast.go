@@ -53,8 +53,7 @@ func resolveGitDirsFast(dir string) (gitDir, commonDir string, ok bool) {
 				return "", "", false
 			}
 			zzIf(!filepath.IsAbs(target), func() { target = filepath.Join(cur, target) })
-			target = filepath.Clean(target)
-			if !hasGitHeadAndRefs(target) {
+			if target = filepath.Clean(target); !hasGitHeadAndRefs(target) {
 				return "", "", false
 			}
 			return target, resolveCommonDirFast(target), true
@@ -137,8 +136,7 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			}
 			zzIf(matchesPrefix(refName), func() { allRefs[refName] = oid })
 		}
-		_ = f.Close()
-		if sc.Err() != nil {
+		if _ = f.Close(); sc.Err() != nil {
 			return "", false
 		}
 	}
@@ -151,7 +149,7 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			}
 			return "", false
 		}
-		walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {
 					return nil
@@ -187,8 +185,7 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			}
 			allRefs[refName] = val
 			return nil
-		})
-		if walkErr != nil {
+		}); walkErr != nil {
 			return "", false
 		}
 	}
@@ -227,8 +224,7 @@ func resolveLooseOrPackedRef(commonDir string, known map[string]string, refName 
 	if oid, ok := known[refName]; ok && oid != "" {
 		return oid, true
 	}
-	raw, err := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(refName)))
-	if err == nil {
+	if raw, err := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(refName))); err == nil {
 		val := strings.TrimSpace(string(raw))
 		if strings.HasPrefix(val, "ref:") {
 			return resolveLooseOrPackedRef(commonDir, known, strings.TrimSpace(strings.TrimPrefix(val, "ref:")), depth-1)
@@ -290,8 +286,7 @@ func readHeadBranchFast(gitDir string) (branch string, headRaw string) {
 	if err != nil {
 		return "", ""
 	}
-	headRaw = strings.TrimSpace(string(raw))
-	if strings.HasPrefix(headRaw, "ref:") {
+	if headRaw = strings.TrimSpace(string(raw)); strings.HasPrefix(headRaw, "ref:") {
 		ref := strings.TrimSpace(strings.TrimPrefix(headRaw, "ref:"))
 		if strings.HasPrefix(ref, "refs/heads/") {
 			return strings.TrimPrefix(ref, "refs/heads/"), headRaw

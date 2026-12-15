@@ -26,8 +26,7 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	exePath := explicit
 	if exePath == "" {
 		var err error
-		exePath, err = os.Executable()
-		if err != nil || strings.TrimSpace(exePath) == "" {
+		if exePath, err = os.Executable(); err != nil || strings.TrimSpace(exePath) == "" {
 			return InstallTarget{Supported: false, Reason: ReasonUnsupportedPlatform}
 		}
 	}
@@ -37,8 +36,7 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	if abs, err := filepath.Abs(exePath); err == nil && abs != "" {
 		exePath = abs
 	}
-	exePath = filepath.Clean(exePath)
-	if explicit == "" && isEphemeralGoBuildPath(exePath) {
+	if exePath = filepath.Clean(exePath); explicit == "" && isEphemeralGoBuildPath(exePath) {
 		return InstallTarget{Supported: false, Path: exePath, Reason: ReasonDevBuild}
 	}
 	if goos == "darwin" {

@@ -172,8 +172,7 @@ func AllowedProjectsPermit(allowlist []string, projectID string) bool {
 		if id == "" {
 			continue
 		}
-		hasConstraint = true
-		if target != "" && id == target {
+		if hasConstraint = true; target != "" && id == target {
 			return true
 		}
 	}
@@ -814,8 +813,7 @@ func (s *SessionContextConfig) EffectiveFallbackTTLSec() int {
 func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionContextConfig {
 	out := &SessionContextConfig{}
 	if s != nil {
-		*out = *s
-		if s.AutoRotate != nil {
+		if *out = *s; s.AutoRotate != nil {
 			v := *s.AutoRotate
 			out.AutoRotate = &v
 		}
@@ -843,8 +841,7 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		if len(s.HarnessDefaultTTLSec) > 0 {
 			cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
 			for k, v := range s.HarnessDefaultTTLSec {
-				nk := strings.ToLower(strings.TrimSpace(k))
-				if nk != "" && v > 0 {
+				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" && v > 0 {
 					cloned[nk] = v
 				}
 			}
@@ -899,8 +896,7 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 				out.HarnessDefaultTTLSec = next
 			}
 		}
-		out.ClearHarnessDefaultTTL = false
-		if override.ShowContextStats != nil {
+		if out.ClearHarnessDefaultTTL = false; override.ShowContextStats != nil {
 			v := *override.ShowContextStats
 			out.ShowContextStats = &v
 		}
@@ -909,8 +905,7 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		} else if override.ContextWindowTokens > 0 {
 			out.ContextWindowTokens = override.ContextWindowTokens
 		}
-		out.ClearContextWindow = false
-		if override.AutoCompact != nil {
+		if out.ClearContextWindow = false; override.AutoCompact != nil {
 			v := *override.AutoCompact
 			out.AutoCompact = &v
 		}

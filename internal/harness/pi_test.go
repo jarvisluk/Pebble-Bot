@@ -67,8 +67,7 @@ done
 	res, err := h.RunTurn(ctx, RunOptions{
 		Bot: config.BotConfig{ID: "pi-bot", Workspace: dir}, Ephemeral: true, Prompt: "hi",
 		OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
-			seen = append(seen, req)
-			if len(seen) == 1 {
+			if seen = append(seen, req); len(seen) == 1 {
 				return QuestionResponse{Answers: map[string]any{"value": "tea"}}, nil
 			}
 			return QuestionResponse{Answers: map[string]any{"value": true}}, nil

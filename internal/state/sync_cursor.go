@@ -1,7 +1,6 @@
 package state
 
 import (
-	"cmp"
 	"database/sql"
 	"encoding/json"
 	"sort"
@@ -41,8 +40,7 @@ type SyncMessageRow struct {
 
 func FormatRoutineRunCursor(startedAt, id string) string {
 	ts := NormalizeTimestampUTC(startedAt)
-	id = strings.TrimSpace(id)
-	if ts == "" {
+	if id = strings.TrimSpace(id); ts == "" {
 		return ""
 	}
 	if id == "" {
@@ -114,6 +112,43 @@ func (s *Store) SetMeta(key, value string) error {
 	}
 	return s.setMetaLocked(key, value)
 }
+func (s *Store) SetMetaBatch(pairs map[string]string) error {
+	if s == nil || s.db == nil || len(pairs) == 0 {
+		return nil
+	}
+	if len(pairs) == 1 {
+		for k, v := range pairs {
+			return s.SetMeta(k, v)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for k, v := range pairs {
+		if _, err := stmt.Exec(k, v); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if hostVal, ok := pairs["sync_host_id"]; ok {
+		s.hostIDMu.Lock()
+		s.hostID = strings.TrimSpace(hostVal)
+		s.hostIDMu.Unlock()
+	}
+	return nil
+}
 func (s *Store) setMetaLocked(key, value string) error {
 	_, err := s.db.Exec(`
 		INSERT INTO meta(key, value) VALUES (?, ?)
@@ -124,8 +159,6 @@ func (s *Store) setMetaLocked(key, value string) error {
 func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageRow, int64, error) {
 	return s.ExportMessagesSinceExcludingOrigin(afterRowID, limit, "")
 }
-
-// archcheck:allow - local monotonic sync cursor watermark
 func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, excludeOriginHost string) ([]SyncMessageRow, int64, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
@@ -135,8 +168,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	}
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	if excludeOrigin == "" {
-		rows, err := s.reader().Query(
-			`
+		rows, err := s.reader().Query(`
 			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 			       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -145,9 +177,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			WHERE id > ?
 			ORDER BY id ASC -- archcheck:allow
 			LIMIT ?
-		`,
-			afterRowID, limit,
-		)
+		`, afterRowID, limit)
 		if err != nil {
 			return nil, afterRowID, err
 		}
@@ -159,8 +189,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &r.CreatedAt); err != nil {
 				return nil, afterRowID, err
 			}
-			r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-			if r.RowID > next {
+			if r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt); r.RowID > next {
 				next = r.RowID
 			}
 			out = append(out, r)
@@ -179,8 +208,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	if maxID <= afterRowID {
 		return nil, afterRowID, nil
 	}
-	rows, err := tx.Query(
-		`
+	rows, err := tx.Query(`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -189,9 +217,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
 		ORDER BY id ASC -- archcheck:allow
 		LIMIT ?
-	`,
-		afterRowID, maxID, excludeOrigin, limit,
-	)
+	`, afterRowID, maxID, excludeOrigin, limit)
 	if err != nil {
 		return nil, afterRowID, err
 	}
@@ -203,8 +229,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &r.CreatedAt); err != nil {
 			return nil, afterRowID, err
 		}
-		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-		if r.RowID > next {
+		if r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt); r.RowID > next {
 			next = r.RowID
 		}
 		out = append(out, r)
@@ -219,9 +244,10 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 }
 
 type ImportMessagesResult struct {
-	Affected          int
-	Inserted, Updated []ChatMessage
-	TouchedBots       []string
+	Affected int
+	Inserted,
+	Updated []ChatMessage
+	TouchedBots []string
 }
 
 func (r SyncMessageRow) ToChatMessage() ChatMessage {
@@ -269,7 +295,8 @@ func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]Syn
 	if s == nil || s.reader() == nil || len(uids) == 0 {
 		return nil, nil
 	}
-	clean, seen := make([]string, 0, len(uids)), make(map[string]struct{}, len(uids))
+	clean := make([]string, 0, len(uids))
+	seen := make(map[string]struct{}, len(uids))
 	for _, raw := range uids {
 		u := strings.TrimSpace(raw)
 		if u == "" {
@@ -297,8 +324,7 @@ func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]Syn
 		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, created_at
 		FROM messages
 		WHERE msg_uid IN (` + placeholders + `)`
-	excludeOrigin = strings.TrimSpace(excludeOrigin)
-	if excludeOrigin != "" {
+	if excludeOrigin = strings.TrimSpace(excludeOrigin); excludeOrigin != "" {
 		query += ` AND LOWER(TRIM(origin_host)) != LOWER(?)`
 		args = append(args, excludeOrigin)
 	}
@@ -333,7 +359,8 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	trackDetailed, existingUIDs := len(rows) <= 32, make(map[string]struct{})
+	trackDetailed := len(rows) <= 32
+	existingUIDs := make(map[string]struct{})
 	if trackDetailed {
 		validUIDs := make([]any, 0, len(rows))
 		for _, r := range rows {
@@ -344,8 +371,7 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 		if len(validUIDs) > 0 {
 			ph := strings.Repeat("?,", len(validUIDs))
 			ph = ph[:len(ph)-1]
-			qRows, qErr := tx.Query(`SELECT msg_uid FROM messages WHERE msg_uid IN (`+ph+`)`, validUIDs...)
-			if qErr == nil {
+			if qRows, qErr := tx.Query(`SELECT msg_uid FROM messages WHERE msg_uid IN (`+ph+`)`, validUIDs...); qErr == nil {
 				for qRows.Next() {
 					var uid string
 					if qRows.Scan(&uid) == nil && uid != "" {
@@ -409,9 +435,13 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 			continue
 		}
 		mediaJSON := r.MediaJSON
-		mediaJSON = cmp.Or(mediaJSON, "[]")
+		if mediaJSON == "" {
+			mediaJSON = "[]"
+		}
 		toolsJSON := r.ToolsJSON
-		toolsJSON = cmp.Or(toolsJSON, "[]")
+		if toolsJSON == "" {
+			toolsJSON = "[]"
+		}
 		cacheHitRate := r.CacheHitRate
 		if cacheHitRate == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.FirstStepContextTokens == 0 {
 			cacheHitRate = -1
@@ -423,14 +453,15 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			out.Affected += int(n)
-			touchedBots[r.BotID] = struct{}{}
-			if trackDetailed {
+			if touchedBots[r.BotID] = struct{}{}; trackDetailed {
 				if _, existed := existingUIDs[uid]; existed {
 					updatedUIDs = append(updatedUIDs, uid)
 				} else {
 					existingUIDs[uid] = struct{}{}
-					r.MediaJSON, r.ToolsJSON, r.CacheHitRate, r.CreatedAt = mediaJSON, toolsJSON, cacheHitRate, normCreated
-					if r.Role != "internal" {
+					r.MediaJSON = mediaJSON
+					r.ToolsJSON = toolsJSON
+					r.CacheHitRate = cacheHitRate
+					if r.CreatedAt = normCreated; r.Role != "internal" {
 						out.Inserted = append(out.Inserted, r.ToChatMessage())
 					}
 				}
@@ -472,7 +503,9 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	}
 	afterTS, afterID, hasID := ParseRoutineRunCursor(afterCursor)
 	var legacyMarker int
-	if hasLegacyRows := s.reader().QueryRow(`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != ? LIMIT 1`, len(FixedWidthUTCFormat)).Scan(&legacyMarker) == nil; hasLegacyRows {
+	if hasLegacyRows := s.reader().QueryRow(
+		`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != 30 LIMIT 1`,
+	).Scan(&legacyMarker) == nil; hasLegacyRows {
 		rows, err := s.reader().Query(`SELECT ` + routineRunSelectCols + ` FROM routine_runs`)
 		if err != nil {
 			return nil, afterCursor, err
@@ -485,8 +518,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 				return nil, afterCursor, err
 			}
 			r.StartedAt = NormalizeTimestampUTC(r.StartedAt)
-			r.FinishedAt = NormalizeTimestampUTC(r.FinishedAt)
-			if afterTS != "" {
+			if r.FinishedAt = NormalizeTimestampUTC(r.FinishedAt); afterTS != "" {
 				if hasID {
 					if r.StartedAt < afterTS || (r.StartedAt == afterTS && r.ID <= afterID) {
 						continue
@@ -500,15 +532,12 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 		if err := rows.Err(); err != nil {
 			return nil, afterCursor, err
 		}
-		sort.Slice(
-			all,
-			func(i, j int) bool {
-				if all[i].StartedAt != all[j].StartedAt {
-					return all[i].StartedAt < all[j].StartedAt
-				}
-				return all[i].ID < all[j].ID
-			},
-		)
+		sort.Slice(all, func(i, j int) bool {
+			if all[i].StartedAt != all[j].StartedAt {
+				return all[i].StartedAt < all[j].StartedAt
+			}
+			return all[i].ID < all[j].ID
+		})
 		if len(all) > limit {
 			all = all[:limit]
 		}
@@ -525,37 +554,28 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	)
 	switch {
 	case afterTS == "":
-		rows, err = s.reader().Query(
-			`
+		rows, err = s.reader().Query(`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`,
-			limit,
-		)
+		`, limit)
 	case hasID:
-		rows, err = s.reader().Query(
-			`
+		rows, err = s.reader().Query(`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			WHERE started_at > ? OR (started_at = ? AND id > ?)
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`,
-			afterTS, afterTS, afterID, limit,
-		)
+		`, afterTS, afterTS, afterID, limit)
 	default:
-		rows, err = s.reader().Query(
-			`
+		rows, err = s.reader().Query(`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			WHERE started_at > ?
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`,
-			afterTS, limit,
-		)
+		`, afterTS, limit)
 	}
 	if err != nil {
 		return nil, afterCursor, err
@@ -642,26 +662,20 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		err  error
 	)
 	if afterNorm == "" {
-		rows, err = s.reader().Query(
-			`
+		rows, err = s.reader().Query(`
 			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
 			FROM routine_error_acks
 			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
 			LIMIT ?
-		`,
-			limit,
-		)
+		`, limit)
 	} else {
-		rows, err = s.reader().Query(
-			`
+		rows, err = s.reader().Query(`
 			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
 			FROM routine_error_acks
 			WHERE acked_at > ?
 			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
 			LIMIT ?
-		`,
-			NormalizeTimestampUTC(afterNorm), limit,
-		)
+		`, NormalizeTimestampUTC(afterNorm), limit)
 	}
 	if err != nil {
 		return nil, afterAt, err
@@ -676,8 +690,7 @@ func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]Routin
 		}
 		ack.AckedAt = NormalizeTimestampUTC(ack.AckedAt)
 		ack.AckedWatchAt = NormalizeTimestampUTC(ack.AckedWatchAt)
-		out = append(out, ack)
-		if ack.AckedAt > next {
+		if out = append(out, ack); ack.AckedAt > next {
 			next = ack.AckedAt
 		}
 	}
@@ -708,7 +721,8 @@ func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
 	defer stmt.Close()
 	updated := 0
 	for _, ack := range acks {
-		botID, routineID := strings.TrimSpace(ack.BotID), strings.TrimSpace(ack.RoutineID)
+		botID := strings.TrimSpace(ack.BotID)
+		routineID := strings.TrimSpace(ack.RoutineID)
 		if botID == "" || routineID == "" {
 			continue
 		}
@@ -747,8 +761,7 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 	if limit <= 0 || limit > 50 {
 		limit = 8
 	}
-	rows, err := s.reader().Query(
-		`
+	rows, err := s.reader().Query(`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
@@ -756,9 +769,7 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 		WHERE bot_id = ? AND role != 'internal' AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
-	`,
-		botID, limit,
-	)
+	`, botID, limit)
 	if err != nil {
 		return nil, err
 	}

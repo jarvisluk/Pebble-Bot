@@ -71,8 +71,7 @@ func (h *SmartHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	auth := SmartHTTPAuth{RefNamespace: DefaultRefNamespace, AllowWrite: true}
 	if h.authorize != nil {
 		var authErr error
-		auth, authErr = h.authorize(r, projectID, service)
-		if authErr != nil {
+		if auth, authErr = h.authorize(r, projectID, service); authErr != nil {
 			status := http.StatusForbidden
 			zzIf(ErrorCode(authErr) == ErrCodeInvalidProjectID || ErrorCode(authErr) == ErrCodeInvalidRefNamespace, func() { status = http.StatusBadRequest })
 			http.Error(w, authErr.Error(), status)
@@ -368,8 +367,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	copyErrCh := make(chan error, 1)
 	go func() {
 		_, cErr := io.Copy(stdinPipe, io.MultiReader(bytes.NewReader(rawHeader), bodyReader))
-		_ = stdinPipe.Close()
-		if errors.Is(cErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
+		if _ = stdinPipe.Close(); errors.Is(cErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
 			cancel()
 			copyErrCh <- ErrPayloadTooLarge
 			return
@@ -394,10 +392,8 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(stdoutBytes)
-	if waitErr == nil && len(commands) > 0 && h.onPush != nil {
-		confirmed := extractConfirmedRefUpdates(commands, stdoutBytes)
-		if len(confirmed) > 0 {
+	if _, _ = w.Write(stdoutBytes); waitErr == nil && len(commands) > 0 && h.onPush != nil {
+		if confirmed := extractConfirmedRefUpdates(commands, stdoutBytes); len(confirmed) > 0 {
 			nodeID := resolvePushNodeID(auth, confirmed)
 			h.onPush(projectID, nodeID, confirmed)
 		}

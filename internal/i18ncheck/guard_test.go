@@ -28,7 +28,6 @@ func repoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
-
 func hasCJK(s string) bool {
 	for _, r := range s {
 		switch {
@@ -44,19 +43,15 @@ func hasCJK(s string) bool {
 	}
 	return false
 }
-
 func stripCommentsLineByLine(src, ext string) []string {
 	lines := strings.Split(src, "\n")
 	out := make([]string, len(lines))
-
 	supportsSingleQuote := ext != ".swift"
 	supportsBacktick := ext == ".go" || ext == ".js" || ext == ".jsx" || ext == ".ts" || ext == ".tsx"
 	supportsTripleQuote := ext == ".swift" || ext == ".kt"
-
 	inBlockComment := false
 	inBacktick := false
 	inTripleQuote := false
-
 	for idx, rawLine := range lines {
 		if strings.Contains(rawLine, "i18n:allow-cjk") {
 			out[idx] = ""
@@ -66,10 +61,8 @@ func stripCommentsLineByLine(src, ext string) []string {
 		n := len(rawLine)
 		inDouble := false
 		inSingle := false
-
 		for i := 0; i < n; i++ {
 			c := rawLine[i]
-
 			if inBlockComment {
 				if c == '*' && i+1 < n && rawLine[i+1] == '/' {
 					inBlockComment = false
@@ -77,7 +70,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 				}
 				continue
 			}
-
 			if inBacktick {
 				b.WriteByte(c)
 				if c == '`' && (ext == ".go" || (i == 0 || rawLine[i-1] != '\\')) {
@@ -85,7 +77,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 				}
 				continue
 			}
-
 			if inTripleQuote {
 				b.WriteByte(c)
 				if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
@@ -95,7 +86,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 				}
 				continue
 			}
-
 			if inDouble {
 				b.WriteByte(c)
 				if c == '\\' && i+1 < n {
@@ -108,7 +98,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 				}
 				continue
 			}
-
 			if inSingle {
 				b.WriteByte(c)
 				if c == '\\' && i+1 < n {
@@ -121,7 +110,6 @@ func stripCommentsLineByLine(src, ext string) []string {
 				}
 				continue
 			}
-
 			if c == '/' && i+1 < n {
 				if rawLine[i+1] == '/' {
 					break
@@ -132,14 +120,12 @@ func stripCommentsLineByLine(src, ext string) []string {
 					continue
 				}
 			}
-
 			if supportsTripleQuote && c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
 				b.WriteString(`"""`)
 				i += 2
 				inTripleQuote = true
 				continue
 			}
-
 			if c == '"' {
 				b.WriteByte(c)
 				inDouble = true
@@ -155,14 +141,12 @@ func stripCommentsLineByLine(src, ext string) []string {
 				inBacktick = true
 				continue
 			}
-
 			b.WriteByte(c)
 		}
 		out[idx] = b.String()
 	}
 	return out
 }
-
 func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string]bool, skipPath func(rel string) bool) []string {
 	t.Helper()
 	var violations []string
@@ -171,7 +155,7 @@ func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string
 		if _, err := os.Stat(absDir); os.IsNotExist(err) {
 			continue
 		}
-		err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+		if err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
@@ -179,10 +163,8 @@ func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string
 			if err != nil {
 				return err
 			}
-			rel = filepath.ToSlash(rel)
-			if d.IsDir() {
-				base := d.Name()
-				if base == ".git" || base == "node_modules" || base == "dist" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" {
+			if rel = filepath.ToSlash(rel); d.IsDir() {
+				if base := d.Name(); base == ".git" || base == "node_modules" || base == "dist" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" {
 					return filepath.SkipDir
 				}
 				if skipPath != nil && skipPath(rel) {
@@ -212,14 +194,12 @@ func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string
 				}
 			}
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			t.Fatalf("walk %s: %v", rd, err)
 		}
 	}
 	return violations
 }
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -233,11 +213,10 @@ func itoa(n int) string {
 	}
 	return string(buf[i:])
 }
-
 func TestNoBackendCJKLeaks(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	violations := scanTreeForCJK(
+	if violations := scanTreeForCJK(
 		t,
 		root,
 		[]string{"cmd", "internal"},
@@ -247,16 +226,14 @@ func TestNoBackendCJKLeaks(t *testing.T) {
 				rel == "internal/web/dist" ||
 				strings.HasPrefix(rel, "internal/web/dist/")
 		},
-	)
-	if len(violations) > 0 {
+	); len(violations) > 0 {
 		t.Fatalf("found hardcoded CJK in Go backend (use English or mark intentional legacy migration lines with i18n:allow-cjk):\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestNoClientCodeCJKLeaks(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	violations := scanTreeForCJK(
+	if violations := scanTreeForCJK(
 		t,
 		root,
 		[]string{"apps/apple", "apps/android/app/src/main", "web/src"},
@@ -270,30 +247,14 @@ func TestNoClientCodeCJKLeaks(t *testing.T) {
 				rel == "web/src/lib/i18n/zh-CN.ts" ||
 				rel == "web/src/lib/i18n/en.ts"
 		},
-	)
-	if len(violations) > 0 {
+	); len(violations) > 0 {
 		t.Fatalf("found hardcoded CJK in client UI/logic code (move to i18n dictionaries or mark intentional language names with i18n:allow-cjk):\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestEnglishResourcesNoCJK(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	candidates := []string{
-		"i18n/en.json",
-		"apps/apple/Pebble/strings-en.json",
-		"apps/apple/Pebble/en.lproj/InfoPlist.strings",
-		"apps/apple/Pebble/en.lproj/Localizable.strings",
-		"apps/apple/PebbleLiveActivity/en.lproj/InfoPlist.strings",
-		"apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings",
-		"apps/apple/Info.plist",
-		"apps/apple/Info-macOS.plist",
-		"apps/apple/PebbleLiveActivity/Info.plist",
-		"build/darwin/Info.plist",
-		"build/darwin/en.lproj/InfoPlist.strings",
-		"apps/android/app/src/main/res/values/strings.xml",
-	}
-
+	candidates := []string{"i18n/en.json", "apps/apple/Pebble/strings-en.json", "apps/apple/Pebble/en.lproj/InfoPlist.strings", "apps/apple/Pebble/en.lproj/Localizable.strings", "apps/apple/PebbleLiveActivity/en.lproj/InfoPlist.strings", "apps/apple/PebbleLiveActivity/en.lproj/Localizable.strings", "apps/apple/Info.plist", "apps/apple/Info-macOS.plist", "apps/apple/PebbleLiveActivity/Info.plist", "build/darwin/Info.plist", "build/darwin/en.lproj/InfoPlist.strings", "apps/android/app/src/main/res/values/strings.xml"}
 	var violations []string
 	for _, rel := range candidates {
 		abs := filepath.Join(root, rel)
@@ -310,7 +271,6 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 			}
 		}
 	}
-
 	ktPath := filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt")
 	ktRaw, err := os.ReadFile(ktPath)
 	if err != nil {
@@ -325,7 +285,6 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 			violations = append(violations, "StringsEn.kt:"+itoa(ktStartLine+i)+": "+strings.TrimSpace(line))
 		}
 	}
-
 	tsPath := filepath.Join(root, "web/src/lib/i18n/en.ts")
 	tsRaw, err := os.ReadFile(tsPath)
 	if err != nil {
@@ -340,20 +299,16 @@ func TestEnglishResourcesNoCJK(t *testing.T) {
 			violations = append(violations, "web/src/lib/i18n/en.ts:"+itoa(tsStartLine+i)+": "+strings.TrimSpace(line))
 		}
 	}
-
 	if len(violations) > 0 {
 		t.Fatalf("found CJK characters inside English resources:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestI18nKeyParity(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-
 	zhApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-zh.json"))
 	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
 	assertSameKeys(t, "Apple strings-zh.json", zhApple, "Apple strings-en.json", enApple)
-
 	zhKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsZh.kt"))
 	if err != nil {
 		t.Fatalf("read StringsZh.kt: %v", err)
@@ -371,7 +326,6 @@ func TestI18nKeyParity(t *testing.T) {
 	zhKt := extractRegexKeys(ktKeyRe, zhKtBlock)
 	enKt := extractRegexKeys(ktKeyRe, enKtBlock)
 	assertSameKeys(t, "Android zhStrings", zhKt, "Android enStrings", enKt)
-
 	zhTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/zh-CN.ts"))
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/zh-CN.ts: %v", err)
@@ -390,7 +344,6 @@ func TestI18nKeyParity(t *testing.T) {
 	enTs := extractRegexKeys(tsKeyRe, enTsBlock)
 	assertSameKeys(t, "Web zh-CN", zhTs, "Web en", enTs)
 }
-
 func extractBlock(src, startMarker, endMarker string) (string, int) {
 	startIdx := strings.Index(src, startMarker)
 	if startIdx < 0 {
@@ -404,7 +357,6 @@ func extractBlock(src, startMarker, endMarker string) (string, int) {
 	startLine := 1 + strings.Count(src[:bodyStart], "\n")
 	return src[bodyStart : bodyStart+endRel], startLine
 }
-
 func readJSONKeys(t *testing.T, path string) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -421,7 +373,6 @@ func readJSONKeys(t *testing.T, path string) map[string]bool {
 	}
 	return out
 }
-
 func extractRegexKeys(re *regexp.Regexp, block string) map[string]bool {
 	out := make(map[string]bool)
 	for _, m := range re.FindAllStringSubmatch(block, -1) {
@@ -431,7 +382,6 @@ func extractRegexKeys(re *regexp.Regexp, block string) map[string]bool {
 	}
 	return out
 }
-
 func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string, b map[string]bool) {
 	t.Helper()
 	var onlyA, onlyB []string
@@ -448,36 +398,28 @@ func assertSameKeys(t *testing.T, nameA string, a map[string]bool, nameB string,
 	sort.Strings(onlyA)
 	sort.Strings(onlyB)
 	if len(onlyA) > 0 || len(onlyB) > 0 {
-		t.Fatalf("key mismatch between %s and %s:\n  only in %s: %v\n  only in %s: %v",
-			nameA, nameB, nameA, onlyA, nameB, onlyB)
+		t.Fatalf("key mismatch between %s and %s:\n only in %s: %v\n only in %s: %v", nameA, nameB, nameA, onlyA, nameB, onlyB)
 	}
 }
-
 func TestCanonicalI18nSync(t *testing.T) {
 	root := repoRoot(t)
-
 	enScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/en.json"))
 	zhScopes := readCanonicalScopes(t, filepath.Join(root, "i18n/zh-CN.json"))
 	for _, scope := range []string{"shared", "native", "web_apple", "web_android", "web", "apple", "android"} {
 		assertSameKeys(t, "i18n/en.json:"+scope, enScopes[scope], "i18n/zh-CN.json:"+scope, zhScopes[scope])
 	}
-
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
-		pyBin, err = exec.LookPath("python")
-		if err != nil {
+		if pyBin, err = exec.LookPath("python"); err != nil {
 			t.Fatalf("python3 not found in PATH; required to verify canonical i18n sync")
 		}
 	}
-
 	scriptPath := filepath.Join(root, "scripts/sync_i18n.py")
 	cmd := exec.Command(pyBin, scriptPath, "--check", "--root", root)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("canonical i18n sync check failed (%v):\n%s", err, strings.TrimSpace(string(out)))
 	}
 }
-
 func readCanonicalScopes(t *testing.T, path string) map[string]map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -503,15 +445,7 @@ func readCanonicalScopes(t *testing.T, path string) map[string]map[string]bool {
 		}
 		return out
 	}
-	return map[string]map[string]bool{
-		"shared":      toSet(doc.Shared),
-		"native":      toSet(doc.Native),
-		"web_apple":   toSet(doc.WebApple),
-		"web_android": toSet(doc.WebAndroid),
-		"web":         toSet(doc.Web),
-		"apple":       toSet(doc.Apple),
-		"android":     toSet(doc.Android),
-	}
+	return map[string]map[string]bool{"shared": toSet(doc.Shared), "native": toSet(doc.Native), "web_apple": toSet(doc.WebApple), "web_android": toSet(doc.WebAndroid), "web": toSet(doc.Web), "apple": toSet(doc.Apple), "android": toSet(doc.Android)}
 }
 
 var (
@@ -577,12 +511,11 @@ func extractStaticI18nKeys(src string, callRe *regexp.Regexp) []string {
 	}
 	return keys
 }
-
 func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool, skipPath func(string) bool, callRe *regexp.Regexp, dict map[string]bool) []string {
 	t.Helper()
 	var missing []string
 	absDir := filepath.Join(root, relDir)
-	err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+	if err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -590,10 +523,8 @@ func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "node_modules" || base == "dist" || base == "build" || base == ".build" {
+		if rel = filepath.ToSlash(rel); d.IsDir() {
+			if base := d.Name(); base == ".git" || base == "node_modules" || base == "dist" || base == "build" || base == ".build" {
 				return filepath.SkipDir
 			}
 			if skipPath != nil && skipPath(rel) {
@@ -618,68 +549,51 @@ func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("walk %s: %v", relDir, err)
 	}
 	sort.Strings(missing)
 	return missing
 }
-
 func TestReferencedI18nKeysExist(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-
 	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
-
 	enKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
 	if err != nil {
 		t.Fatalf("read StringsEn.kt: %v", err)
 	}
 	enKtBlock, _ := extractBlock(string(enKtRawBytes), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
 	enKt := extractRegexKeys(regexp.MustCompile(`"([^"]+)"\s+to\s+"`), enKtBlock)
-
 	enTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
 	if err != nil {
 		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
 	}
 	enTsBlock, _ := extractBlock(string(enTsRawBytes), "export const en: Record<string, string> = {", "\n};")
 	enTs := extractRegexKeys(regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`), enTsBlock)
-
 	var violations []string
-	violations = append(violations, scanMissingI18nRefs(
-		t, root, "apps/apple/Pebble",
-		map[string]bool{".swift": true},
-		nil,
-		reSwiftTCall, enApple,
-	)...)
+	violations = append(violations, scanMissingI18nRefs(t, root, "apps/apple/Pebble", map[string]bool{".swift": true}, nil, reSwiftTCall, enApple)...)
 	violations = append(violations, scanMissingI18nRefs(
 		t, root, "apps/android/app/src/main/java",
 		map[string]bool{".kt": true},
 		func(rel string) bool { return strings.Contains(rel, "/i18n/") },
 		reKotlinTCall, enKt,
 	)...)
-	violations = append(violations, scanMissingI18nRefs(
+	if violations = append(violations, scanMissingI18nRefs(
 		t, root, "web/src",
 		map[string]bool{".ts": true, ".tsx": true},
 		func(rel string) bool { return strings.Contains(rel, "/i18n/") || strings.Contains(rel, ".test.") },
 		reWebTCall, enTs,
-	)...)
-
-	if len(violations) > 0 {
+	)...); len(violations) > 0 {
 		t.Fatalf("found references to undefined i18n keys:\n%s", strings.Join(violations, "\n"))
 	}
-
-	got := extractStaticI18nKeys(`hub.t("missingKey"); store.t(if (x) "a" else "b"); t('webKey', { n: 1 })`, reWebTCall)
-	if len(got) != 1 || got[0] != "webKey" {
+	if got := extractStaticI18nKeys(`hub.t("missingKey"); store.t(if (x) "a" else "b"); t('webKey', { n: 1 })`, reWebTCall); len(got) != 1 || got[0] != "webKey" {
 		t.Fatalf("expected web extractor to catch webKey, got %v", got)
 	}
-	gotSwift := extractStaticI18nKeys(`hub.t("missingKey"); L.t(ok ? "yesKey" : "noKey")`, reSwiftTCall)
-	if len(gotSwift) != 3 {
+	if gotSwift := extractStaticI18nKeys(`hub.t("missingKey"); L.t(ok ? "yesKey" : "noKey")`, reSwiftTCall); len(gotSwift) != 3 {
 		t.Fatalf("expected swift extractor to catch 3 keys, got %v", gotSwift)
 	}
-	gotKt := extractStaticI18nKeys(`store.t("missingKey"); store.t(if (ok) "yesKey" else "noKey")`, reKotlinTCall)
-	if len(gotKt) != 3 {
+	if gotKt := extractStaticI18nKeys(`store.t("missingKey"); store.t(if (ok) "yesKey" else "noKey")`, reKotlinTCall); len(gotKt) != 3 {
 		t.Fatalf("expected kotlin extractor to catch 3 keys, got %v", gotKt)
 	}
 }

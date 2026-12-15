@@ -106,8 +106,7 @@ func AppendAttachmentContextWithCaps(prompt string, atts []Attachment, caps Medi
 	imgCount := 0
 	for i, a := range atts {
 		p := a.WorkspacePath
-		p = cmp.Or(p, a.Path)
-		if p == "" && a.Name == "" {
+		if p = cmp.Or(p, a.Path); p == "" && a.Name == "" {
 			continue
 		}
 		name := strings.TrimSpace(a.Name)
@@ -375,8 +374,7 @@ func deriveImageBytes(raw []byte, mimeType string, maxDim int, maxBytes int64) (
 		curImg = resizeBilinear(img, nw, nh)
 		w, h = nw, nh
 	}
-	transparent := mimeType == "image/png" && hasTransparency(curImg)
-	if transparent {
+	if transparent := mimeType == "image/png" && hasTransparency(curImg); transparent {
 		var buf bytes.Buffer
 		enc := png.Encoder{CompressionLevel: png.BestSpeed}
 		if err := enc.Encode(&buf, curImg); err == nil {

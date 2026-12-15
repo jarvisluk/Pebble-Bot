@@ -83,8 +83,7 @@ func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRu
 	return out, rows.Err()
 }
 func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
-	id = strings.TrimSpace(id)
-	if id == "" || s == nil || s.reader() == nil {
+	if id = strings.TrimSpace(id); id == "" || s == nil || s.reader() == nil {
 		return RoutineRun{}, false, nil
 	}
 	row := s.reader().QueryRow(
@@ -125,14 +124,12 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	if s == nil || s.reader() == nil || len(routineIDs) == 0 {
 		return 0
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0
 	}
 	uniqRoutines, seen := make([]string, 0, len(routineIDs)), make(map[string]struct{}, len(routineIDs))
 	for _, id := range routineIDs {
-		id = strings.TrimSpace(id)
-		if id == "" {
+		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
 		if _, dup := seen[id]; dup {
@@ -149,7 +146,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		placeholders[i], args = "?", append(args, id)
 	}
 	acks, _ := s.ListRoutineErrorAcks(botID)
-	rows, err := s.reader().Query(
+	if rows, err := s.reader().Query(
 		`
 		SELECT routine_id, id, status
 		FROM (
@@ -161,8 +158,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		WHERE rn = 1 AND status = 'error'
 	`,
 		args...,
-	)
-	if err == nil {
+	); err == nil {
 		for rows.Next() {
 			var rid, runID, status string
 			if scanErr := rows.Scan(&rid, &runID, &status); scanErr == nil && status == "error" {
@@ -177,8 +173,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	if len(watchRoutineIDs) > 0 {
 		pendingWatch, watchSeen := make([]string, 0, len(watchRoutineIDs)), make(map[string]struct{}, len(watchRoutineIDs))
 		for _, id := range watchRoutineIDs {
-			id = strings.TrimSpace(id)
-			if id == "" {
+			if id = strings.TrimSpace(id); id == "" {
 				continue
 			}
 			if _, ok := failed[id]; ok {
@@ -195,15 +190,14 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			for i, id := range pendingWatch {
 				wPlaceholders[i], wArgs = "?", append(wArgs, id)
 			}
-			wRows, wErr := s.reader().Query(
+			if wRows, wErr := s.reader().Query(
 				`
 				SELECT routine_id, last_checked_at
 				FROM routine_watch_state
 				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
 			`,
 				wArgs...,
-			)
-			if wErr == nil {
+			); wErr == nil {
 				for wRows.Next() {
 					var rid, checkedAt string
 					if scanErr := wRows.Scan(&rid, &checkedAt); scanErr == nil && rid != "" {
@@ -245,7 +239,7 @@ func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bo
 		return RoutineErrorAck{}, false
 	}
 	var ack RoutineErrorAck
-	err := s.reader().QueryRow(
+	if err := s.reader().QueryRow(
 		`
 		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
 		FROM routine_error_acks
@@ -254,8 +248,7 @@ func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bo
 		strings.TrimSpace(botID), strings.TrimSpace(routineID),
 	).Scan(
 		&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost,
-	)
-	if err != nil {
+	); err != nil {
 		return RoutineErrorAck{}, false
 	}
 	return ack, true
@@ -265,8 +258,7 @@ func (s *Store) ListRoutineErrorAcks(botID string) (map[string]RoutineErrorAck, 
 	if s == nil || s.reader() == nil {
 		return out, nil
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return out, nil
 	}
 	rows, err := s.reader().Query(
@@ -388,7 +380,7 @@ func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState
 		return RoutineWatchState{}, false
 	}
 	var st RoutineWatchState
-	err := s.reader().QueryRow(
+	if err := s.reader().QueryRow(
 		`
 		SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
 		FROM routine_watch_state
@@ -397,8 +389,7 @@ func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState
 		strings.TrimSpace(botID), strings.TrimSpace(routineID),
 	).Scan(
 		&st.BotID, &st.RoutineID, &st.LastHash, &st.LastExitCode, &st.LastCheckedAt, &st.LastTriggeredAt,
-	)
-	if err != nil {
+	); err != nil {
 		return RoutineWatchState{}, false
 	}
 	return st, true

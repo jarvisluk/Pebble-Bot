@@ -101,8 +101,7 @@ func TestRemoteNodeDesktopV2VideoTunnelE2EAndFastInput(t *testing.T) {
 	tbMustf(t, vConn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":998877}`)), "write ping: %v")
 	gotPong, pongDeadline := false, time.Now().Add(2*time.Second)
 	for time.Now().Before(pongDeadline) {
-		typ, data := tbVal2(vConn.Read(ctx))(t, "read pong: %v")
-		if typ == websocket.MessageText {
+		if typ, data := tbVal2(vConn.Read(ctx))(t, "read pong: %v"); typ == websocket.MessageText {
 			var p V2PongMsg
 			if json.Unmarshal(data, &p) == nil && p.Type == "pong" && p.TS == 998877 {
 				gotPong = true

@@ -85,8 +85,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 	if mode != config.RoutineOnErrorTriage && mode != config.RoutineOnErrorAutoHeal {
 		return false
 	}
-	key := jobKey(botID, rid)
-	if !s.allowRoutineTriage(key, run.Error, s.currentTime()) {
+	if key := jobKey(botID, rid); !s.allowRoutineTriage(key, run.Error, s.currentTime()) {
 		log.Printf("[scheduler] skipping routine triage for %s/%s (cooldown or daily cap reached)", botID, rid)
 		return false
 	}

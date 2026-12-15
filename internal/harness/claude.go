@@ -254,8 +254,7 @@ func normalizedReadOnlyPaths(paths []string) []string {
 	}
 	seen, out := make(map[string]struct{}, len(paths)), make([]string, 0, len(paths))
 	for _, dir := range paths {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir = strings.TrimSpace(dir); dir == "" {
 			continue
 		}
 		if _, ok := seen[dir]; ok {
@@ -268,8 +267,7 @@ func normalizedReadOnlyPaths(paths []string) []string {
 }
 func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 	for _, dir := range paths {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir = strings.TrimSpace(dir); dir == "" {
 			continue
 		}
 		if _, ok := p.readOnlyPaths[dir]; !ok {
@@ -288,8 +286,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	)
 }
 func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return nil
 	}
 	for _, p := range h.pool.popMatching(func(p *claudeProc) bool { return p.sessionID == sessionID }) {
@@ -345,8 +342,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	} else if opts.SessionID != "" {
 		args = append(args, "--resume", opts.SessionID)
 	}
-	args = append(args, "--permission-mode", claudeCLIPermMode(mode))
-	if needPromptTool {
+	if args = append(args, "--permission-mode", claudeCLIPermMode(mode)); needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
 	}
 	if !textOnly {
@@ -372,8 +368,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
 		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv}}})
-		args = append(args, "--mcp-config", string(mcp))
-		if isComputerUse || opts.Ephemeral {
+		if args = append(args, "--mcp-config", string(mcp)); isComputerUse || opts.Ephemeral {
 			args = append(args, "--strict-mcp-config")
 		}
 	} else if isComputerUse {
@@ -405,14 +400,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
 		bin := h.effectiveBinary()
-		p, release, err = h.pool.acquireUnpooled(func() (*claudeProc, error) { return h.startProc(bin, opts, opts.Ephemeral) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*claudeProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
 			return nil, err
 		}
 		defer release()
 	} else {
-		p, release, err = h.proc(opts)
-		if err != nil {
+		if p, release, err = h.proc(opts); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -425,8 +418,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 	}
 	caps := h.MediaCapabilities()
-	err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps))
-	if err != nil {
+	if err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps)); err != nil {
 		dropProc()
 		return nil, fmt.Errorf("claude process: %w", err)
 	}
@@ -467,8 +459,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			partial.Text = partialText()
 			graceful := false
 			if !unpooled && p.alive() {
-				intReq := map[string]any{"type": "control_request", "request_id": "hub-int-" + randHex(6), "request": map[string]any{"subtype": "interrupt"}}
-				if p.send(intReq) == nil {
+				if intReq := map[string]any{"type": "control_request", "request_id": "hub-int-" + randHex(6), "request": map[string]any{"subtype": "interrupt"}}; p.send(intReq) == nil {
 					timer := time.NewTimer(h.effectiveInterruptWait())
 				waitInt:
 					for {
@@ -666,8 +657,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					case "text":
 						if se.ContentBlock.Text != "" {
 							if needTextBreak {
-								needTextBreak = false
-								if opts.OnTextBreak != nil {
+								if needTextBreak = false; opts.OnTextBreak != nil {
 									opts.OnTextBreak()
 								}
 							}
@@ -691,8 +681,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if name == "" {
 							continue
 						}
-						id := strings.TrimSpace(se.ContentBlock.ID)
-						if id != "" {
+						if id := strings.TrimSpace(se.ContentBlock.ID); id != "" {
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -700,16 +689,14 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						} else {
 							streamedToolNames[name]++
 						}
-						partial.Tools = append(partial.Tools, name)
-						if opts.OnToolUse != nil {
+						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
 					}
 				case "content_block_delta":
 					if se.Delta != nil && se.Delta.Type == "text_delta" && se.Delta.Text != "" {
 						if needTextBreak {
-							needTextBreak = false
-							if opts.OnTextBreak != nil {
+							if needTextBreak = false; opts.OnTextBreak != nil {
 								opts.OnTextBreak()
 							}
 						}
@@ -755,8 +742,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							texts, sawAssistantText = append(texts, t), true
 							if !alreadyStreamedText {
 								if needTextBreak {
-									needTextBreak = false
-									if opts.OnTextBreak != nil {
+									if needTextBreak = false; opts.OnTextBreak != nil {
 										opts.OnTextBreak()
 									}
 								}
@@ -774,8 +760,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if opts.OnPlan != nil && len(c.Input) > 0 {
 							planTracker.handleToolUse(name, c.Input, opts.OnPlan)
 						}
-						id := strings.TrimSpace(c.ID)
-						if id != "" {
+						if id := strings.TrimSpace(c.ID); id != "" {
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -784,18 +769,15 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							streamedToolNames[name]--
 							continue
 						}
-						partial.Tools = append(partial.Tools, name)
-						if opts.OnToolUse != nil {
+						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
 					}
 				}
 				if sawAssistantText {
 					streamedTextBuf.Reset()
-					needTextBreak = true
-					if streamedTextPending {
-						streamedTextPending = false
-						if msgID != "" {
+					if needTextBreak = true; streamedTextPending {
+						if streamedTextPending = false; msgID != "" {
 							streamedTextMsgIDs[msgID] = true
 						}
 					}
@@ -1093,8 +1075,7 @@ func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionR
 				}
 				lbl, _ := om["label"].(string)
 				optDesc, _ := om["description"].(string)
-				lbl = strings.TrimSpace(lbl)
-				if lbl == "" {
+				if lbl = strings.TrimSpace(lbl); lbl == "" {
 					continue
 				}
 				qOpts = append(qOpts, QuestionOption{Value: lbl, Label: lbl, Description: strings.TrimSpace(optDesc)})
@@ -1114,8 +1095,7 @@ func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionR
 func claudeAskUserQuestionAnswers(input, answers map[string]any) map[string]string {
 	out := make(map[string]string, len(answers))
 	for k, v := range answers {
-		vals := toStringList(v)
-		if len(vals) > 0 {
+		if vals := toStringList(v); len(vals) > 0 {
 			out[k] = strings.Join(vals, ", ")
 		}
 	}
@@ -1126,8 +1106,7 @@ func claudeAskUserQuestionAnswers(input, answers map[string]any) map[string]stri
 				continue
 			}
 			questionText, _ := qm["question"].(string)
-			questionText = strings.TrimSpace(questionText)
-			if questionText == "" {
+			if questionText = strings.TrimSpace(questionText); questionText == "" {
 				continue
 			}
 			if _, exists := out[questionText]; exists {

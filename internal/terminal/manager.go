@@ -182,8 +182,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		cwd, shellPath = strings.TrimSpace(res.Cwd), strings.TrimSpace(res.Shell)
 		zzSet(title == "", &title, strings.TrimSpace(res.Title))
 	} else {
-		cwd = strings.TrimSpace(opts.Cwd)
-		if cwd != "" {
+		if cwd = strings.TrimSpace(opts.Cwd); cwd != "" {
 			if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
 				cwd = ""
 			}
@@ -193,8 +192,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 				cwd = home
 			}
 		}
-		shellPath = strings.TrimSpace(opts.Shell)
-		if shellPath == "" {
+		if shellPath = strings.TrimSpace(opts.Shell); shellPath == "" {
 			shellPath = defaultShellBinary()
 		}
 		env := buildShellEnv(botID, opts.TaskID)
@@ -206,8 +204,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 	}
 	now, id := time.Now().UTC(), newTerminalID()
 	if title == "" {
-		base := filepath.Base(cwd)
-		if cwd == "" || base == "" || base == "." || base == "/" {
+		if base := filepath.Base(cwd); cwd == "" || base == "" || base == "." || base == "/" {
 			if targetName != "" {
 				title = targetName
 			} else {
@@ -305,8 +302,7 @@ func (m *Manager) FindReusable(botID, taskID, target string) (*Session, bool) {
 		if !s.IsRunning() {
 			continue
 		}
-		at := s.lastActivityTime()
-		if best == nil || at.After(bestAt) {
+		if at := s.lastActivityTime(); best == nil || at.After(bestAt) {
 			best, bestAt = s, at
 		}
 	}
@@ -668,8 +664,7 @@ func (s *Session) Close() {
 }
 func normalizeExecCommand(raw string) string {
 	cleaned := strings.ReplaceAll(raw, "\r\n", "\n")
-	cleaned = strings.TrimRight(cleaned, "\r\n")
-	if strings.TrimSpace(cleaned) == "" {
+	if cleaned = strings.TrimRight(cleaned, "\r\n"); strings.TrimSpace(cleaned) == "" {
 		return ""
 	}
 	return cleaned + "\n"
@@ -683,8 +678,7 @@ func countLines(s string) int {
 func buildShellEnv(botID, taskID string) []string {
 	env := append([]string(nil), os.Environ()...)
 	env = setEnvVar(env, "TERM", "xterm-256color")
-	env = setEnvVar(env, "COLORTERM", "truecolor")
-	if botID != "" {
+	if env = setEnvVar(env, "COLORTERM", "truecolor"); botID != "" {
 		env = setEnvVar(env, "PEBBLE_BOT_ID", botID)
 	}
 	if taskID != "" {

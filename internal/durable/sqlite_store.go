@@ -25,7 +25,6 @@ CREATE TABLE IF NOT EXISTS durable_leases (
   expires_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
-
 CREATE TABLE IF NOT EXISTS durable_steps (
   log_seq         INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id         TEXT NOT NULL,
@@ -41,10 +40,8 @@ CREATE TABLE IF NOT EXISTS durable_steps (
   error_text      TEXT NOT NULL DEFAULT '',
   created_at      TEXT NOT NULL
 );
-
 CREATE INDEX IF NOT EXISTS idx_durable_steps_task_seq
   ON durable_steps(task_id, log_seq ASC);
-
 CREATE INDEX IF NOT EXISTS idx_durable_steps_task_step
   ON durable_steps(task_id, step_seq, event_kind);
 `
@@ -184,8 +181,7 @@ func queryLeaseConn(ctx context.Context, conn *sql.Conn, taskID string) (Lease, 
 	return l, true, nil
 }
 func (s *SQLiteStepStore) CurrentLease(ctx context.Context, taskID string) (Lease, bool, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return Lease{}, false, fmt.Errorf("task id is required")
 	}
 	s.mu.Lock()
@@ -222,7 +218,7 @@ func (s *SQLiteStepStore) acquireLease(ctx context.Context, taskID, ownerPeer st
 	}
 	zzIf(ttl <= 0, func() { ttl = DefaultLeaseTTL })
 	var acquired Lease
-	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+	if err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		now := s.now()
 		cur, exists, err := queryLeaseConn(ctx, conn, taskID)
 		if err != nil {
@@ -234,8 +230,7 @@ func (s *SQLiteStepStore) acquireLease(ctx context.Context, taskID, ownerPeer st
 		nextEpoch := uint64(1)
 		zzIf(exists, func() { nextEpoch = cur.Epoch + 1 })
 		expiresAt, nowStr := now.Add(ttl), formatTimeUTC(now)
-		expStr := formatTimeUTC(expiresAt)
-		if !exists {
+		if expStr := formatTimeUTC(expiresAt); !exists {
 			_, err = conn.ExecContext(
 				ctx,
 				`INSERT INTO durable_leases (task_id, owner_peer, epoch, active, acquired_at, expires_at, updated_at)
@@ -256,8 +251,7 @@ func (s *SQLiteStepStore) acquireLease(ctx context.Context, taskID, ownerPeer st
 		}
 		acquired = Lease{TaskID: taskID, OwnerPeer: ownerPeer, Epoch: nextEpoch, AcquiredAt: now, ExpiresAt: expiresAt, Active: true}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return Lease{}, err
 	}
 	return acquired, nil
@@ -269,7 +263,7 @@ func (s *SQLiteStepStore) RenewLease(ctx context.Context, lease Lease, ttl time.
 	}
 	zzIf(ttl <= 0, func() { ttl = DefaultLeaseTTL })
 	var renewed Lease
-	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+	if err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
 		now := s.now()
 		cur, exists, err := queryLeaseConn(ctx, conn, taskID)
 		if err != nil {
@@ -286,8 +280,7 @@ func (s *SQLiteStepStore) RenewLease(ctx context.Context, lease Lease, ttl time.
 		renewed = cur
 		renewed.ExpiresAt, renewed.Active = newExp, true
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return Lease{}, err
 	}
 	return renewed, nil
@@ -314,8 +307,7 @@ func (s *SQLiteStepStore) ReleaseLease(ctx context.Context, lease Lease) error {
 	})
 }
 func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) error {
-	record.TaskID = strings.TrimSpace(record.TaskID)
-	if record.TaskID == "" {
+	if record.TaskID = strings.TrimSpace(record.TaskID); record.TaskID == "" {
 		return fmt.Errorf("task id is required")
 	}
 	if record.EventKind == "" {
@@ -359,8 +351,7 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 	})
 }
 func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	s.mu.Lock()

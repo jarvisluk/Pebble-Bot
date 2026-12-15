@@ -190,8 +190,7 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	opts = ResolveOptions(opts)
 	st, _ := LoadSessionState(opts.StateDir, opts.Session)
 	if ep := strings.TrimSpace(opts.CDPEndpoint); ep != "" {
-		httpBase := cdpHTTPBase(ep)
-		if st == nil || st.HTTPBase != httpBase {
+		if httpBase := cdpHTTPBase(ep); st == nil || st.HTTPBase != httpBase {
 			ver, err := FetchCDPVersion(ctx, httpBase)
 			if err != nil {
 				return nil, nil, fmt.Errorf("connect to CDP endpoint %s: %w", ep, err)

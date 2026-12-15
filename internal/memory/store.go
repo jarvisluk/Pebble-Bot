@@ -403,8 +403,7 @@ func (s *Store) updateExistingItem(ctx context.Context, id string, req SaveReq) 
 	return &SaveResult{Item: itemFromFrontmatter(fm, relPath, text, OriginMemory), Created: false, Path: relPath}, nil
 }
 func (s *Store) Patch(ctx context.Context, id string, req PatchReq) (*Item, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidRequest)
 	}
 	checkMap := map[string]string{}
@@ -428,8 +427,7 @@ func (s *Store) Patch(ctx context.Context, id string, req PatchReq) (*Item, erro
 		return nil, err
 	}
 	if req.Text != nil {
-		body = strings.TrimSpace(*req.Text)
-		if body == "" {
+		if body = strings.TrimSpace(*req.Text); body == "" {
 			return nil, fmt.Errorf("%w: memory text cannot be empty", ErrInvalidRequest)
 		}
 	}
@@ -471,8 +469,7 @@ func (s *Store) Patch(ctx context.Context, id string, req PatchReq) (*Item, erro
 	return &it, nil
 }
 func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*ForgetResult, error) {
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil, fmt.Errorf("%w: id is required", ErrInvalidRequest)
 	}
 	absPath, relPath, fm, body, err := s.loadItemByID(ctx, id)
@@ -508,8 +505,7 @@ func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*Forget
 		return &ForgetResult{ID: fm.ID, Action: "deleted", Dismissed: opts.Dismiss, Path: relPath}, nil
 	}
 	fm.Status = StatusArchived
-	fm.ValidUntil = cmp.Or(fm.ValidUntil, nowISO)
-	if strings.TrimSpace(opts.SupersededBy) != "" {
+	if fm.ValidUntil = cmp.Or(fm.ValidUntil, nowISO); strings.TrimSpace(opts.SupersededBy) != "" {
 		fm.SupersededBy = strings.TrimSpace(opts.SupersededBy)
 	}
 	fm.UpdatedAt = nowISO

@@ -98,8 +98,7 @@ func DiscoverWorkspaceContext(cwd string) Options {
 			if parent == dir {
 				break
 			}
-			dir = parent
-			if homeDir != "" && dir == homeDir {
+			if dir = parent; homeDir != "" && dir == homeDir {
 				break
 			}
 			if wc, ok := config.ReadWorkspaceContext(dir); ok {

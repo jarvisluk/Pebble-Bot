@@ -36,8 +36,7 @@ func TestProcessGroupHelperProcess(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "start child: %v\n", err)
 			os.Exit(2)
 		}
-		line, _ := bufio.NewReader(stdout).ReadString('\n')
-		if strings.TrimSpace(line) != "READY" {
+		if line, _ := bufio.NewReader(stdout).ReadString('\n'); strings.TrimSpace(line) != "READY" {
 			fmt.Fprintf(os.Stderr, "unexpected child line: %q\n", line)
 			_ = child.Process.Kill()
 			os.Exit(2)

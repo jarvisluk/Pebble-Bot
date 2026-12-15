@@ -91,8 +91,7 @@ func waitGoroutinesSettle(baseline, maxDelta int, timeout time.Duration) (int, i
 	var cur int
 	for {
 		runtime.GC()
-		cur = runtime.NumGoroutine()
-		if cur <= baseline+maxDelta || time.Now().After(deadline) {
+		if cur = runtime.NumGoroutine(); cur <= baseline+maxDelta || time.Now().After(deadline) {
 			return cur, cur - baseline
 		}
 		time.Sleep(40 * time.Millisecond)
@@ -103,8 +102,7 @@ func pickEphemeralPort(t testing.TB) int {
 	for range 8 {
 		ln := tbVal(net.Listen("tcp", "127.0.0.1:0"))(t, "listen ephemeral port: %v")
 		port := ln.Addr().(*net.TCPAddr).Port
-		_ = ln.Close()
-		if port != 3789 && port > 0 {
+		if _ = ln.Close(); port != 3789 && port > 0 {
 			return port
 		}
 	}
@@ -139,10 +137,8 @@ func startIsolatedHTTPServer(t testing.TB, h *hub.Hub, cfg config.HTTPConfig) *i
 			if startFailed {
 				break
 			}
-			resp, err := probeClient.Get(baseURL + "/healthz")
-			if err == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
+			if resp, err := probeClient.Get(baseURL + "/healthz"); err == nil {
+				if _ = resp.Body.Close(); resp.StatusCode == http.StatusOK {
 					ready = true
 					break
 				}

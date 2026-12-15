@@ -150,8 +150,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 			best, found = norm, true
 			continue
 		}
-		newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt)
-		if newer || equal {
+		if newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt); newer || equal {
 			best = norm
 		}
 	}
@@ -181,8 +180,7 @@ func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {
 	if cfgEmpty {
 		adopt = true
 	} else {
-		newer, equal := isScheduleNewer(evSched.UpdatedAt, cfgSched.UpdatedAt)
-		if newer {
+		if newer, equal := isScheduleNewer(evSched.UpdatedAt, cfgSched.UpdatedAt); newer {
 			adopt = true
 		} else if equal && (!scheduleSliceEqual(evSched.DeviceOrder, cfgSched.DeviceOrder) || !scheduleSliceEqual(evSched.OnDemandDevices, cfgSched.OnDemandDevices)) {
 			adopt = true
@@ -380,15 +378,13 @@ func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execp
 	selfHostID := strings.TrimSpace(h.HostID())
 	selfKey, orderRank := strings.ToLower(selfHostID), make(map[string]int, len(sched.DeviceOrder))
 	for i, id := range sched.DeviceOrder {
-		key := strings.ToLower(strings.TrimSpace(id))
-		if key != "" {
+		if key := strings.ToLower(strings.TrimSpace(id)); key != "" {
 			orderRank[key] = i
 		}
 	}
 	onDemandSet := make(map[string]bool, len(sched.OnDemandDevices))
 	for _, id := range sched.OnDemandDevices {
-		key := strings.ToLower(strings.TrimSpace(id))
-		if key != "" {
+		if key := strings.ToLower(strings.TrimSpace(id)); key != "" {
 			onDemandSet[key] = true
 		}
 	}

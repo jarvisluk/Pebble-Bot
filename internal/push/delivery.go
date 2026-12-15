@@ -291,8 +291,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		}
 		dismissDate := int64(0)
 		zzIf(sendEvent == "end", func() { dismissDate = nowUnix + dismissAfterSeconds })
-		err := m.sendSingleLiveActivity(parentCtx, d, sendEvent, token, tokenField, activityKey, attrs, stateVal, nowUnix, dismissDate)
-		if errors.Is(err, ErrInvalidToken) && tokenField == "activity" && event == "start" && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+		if err := m.sendSingleLiveActivity(parentCtx, d, sendEvent, token, tokenField, activityKey, attrs, stateVal, nowUnix, dismissDate); errors.Is(err, ErrInvalidToken) && tokenField == "activity" && event == "start" && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 			_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
 		}
 		zzIf(sendEvent == "end" && tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", activityKey, token) })

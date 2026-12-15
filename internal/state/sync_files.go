@@ -45,8 +45,7 @@ func (s *Store) GetOrCreateHostID(fallback string) string {
 	return id
 }
 func sanitizeSyncHost(v string) string {
-	v = strings.TrimSpace(strings.ToLower(v))
-	if v == "" {
+	if v = strings.TrimSpace(strings.ToLower(v)); v == "" {
 		return "host"
 	}
 	var b strings.Builder

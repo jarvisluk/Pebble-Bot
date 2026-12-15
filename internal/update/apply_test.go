@@ -635,8 +635,7 @@ func TestAuthHeaderNotLeakedCrossHostOrToUntrustedAPI(t *testing.T) {
 	defer evilSrv.Close()
 	var apiAuth string
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		apiAuth = r.Header.Get("Authorization")
-		if r.URL.Path == "/repos/jarvisluk/pebble/releases/tags/v0.2.0" {
+		if apiAuth = r.Header.Get("Authorization"); r.URL.Path == "/repos/jarvisluk/pebble/releases/tags/v0.2.0" {
 			_, _ = w.Write([]byte(fmt.Sprintf(`{"assets":[{"name":"SHA256SUMS.txt","url":"%s/steal"}]}`, evilSrv.URL)))
 			return
 		}

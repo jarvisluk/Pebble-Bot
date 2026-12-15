@@ -76,8 +76,7 @@ func isValidSemVerPreID(id string) bool {
 		if c >= '0' && c <= '9' {
 			continue
 		}
-		allDigits = false
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' {
+		if allDigits = false; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' {
 			continue
 		}
 		return false

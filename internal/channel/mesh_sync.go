@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,10 +29,11 @@ const (
 )
 
 type peerMeshEndpoint struct {
-	PeerID            mesh.PeerID
-	Addrs             []string
-	TailcatAddr, Link string
-	UpdatedAt         time.Time
+	PeerID mesh.PeerID
+	Addrs  []string
+	TailcatAddr,
+	Link string
+	UpdatedAt time.Time
 }
 type MeshSyncPeerResult struct {
 	PeerID                 string `json:"peerId"`
@@ -123,10 +125,10 @@ func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink str
 		}
 	}
 	candidates = append(candidates, listenAddrs...)
-	seen, out := make(map[string]struct{}, len(candidates)), make([]string, 0, len(candidates))
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
 	addUnique := func(a string) {
-		a = strings.TrimSpace(a)
-		if a == "" {
+		if a = strings.TrimSpace(a); a == "" {
 			return
 		}
 		if _, ok := seen[a]; ok {
@@ -136,8 +138,7 @@ func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink str
 		out = append(out, a)
 	}
 	for _, cand := range candidates {
-		cand = strings.TrimSpace(cand)
-		if cand == "" {
+		if cand = strings.TrimSpace(cand); cand == "" {
 			continue
 		}
 		host, port, err := net.SplitHostPort(cand)
@@ -198,8 +199,7 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 		return mesh.ZeroPeerID, false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-	cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
-	if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
@@ -214,8 +214,7 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 			return *parsed.Peer, true
 		}
 	}
-	key := strings.ToLower(strings.TrimSpace(p.ID))
-	if key != "" {
+	if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
 		s.peerMeshMu.Lock()
 		ep, ok := s.peerMeshEndpoints[key]
 		s.peerMeshMu.Unlock()
@@ -233,8 +232,7 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 			return ep.PeerID, true
 		}
 	}
-	pr := s.probePeerClusterStatus(ctx, p)
-	if pr.meshPeerID != "" {
+	if pr := s.probePeerClusterStatus(ctx, p); pr.meshPeerID != "" {
 		if pid, err := mesh.ParsePeerID(pr.meshPeerID); err == nil && !pid.IsZero() {
 			return pid, true
 		}
@@ -262,14 +260,20 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
 		return res, err
 	}
-	res.EventsSent, res.EventsReceived, res.SkippedRanges, res.Rounds = stats.Sent, stats.Received, stats.SkippedRanges, stats.Rounds
+	res.EventsSent = stats.Sent
+	res.EventsReceived = stats.Received
+	res.SkippedRanges = stats.SkippedRanges
+	res.Rounds = stats.Rounds
 	replayed, err := s.replayMeshEventLog(ctx, peerID, stats)
 	if err != nil {
 		res.Error = err.Error()
 		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
 		return res, err
 	}
-	res.ReplayedMessages, res.ReplayedTaskEvents, res.MediaBlobsMaterialized, res.MediaBlobsFetched = replayed.ReplayedMessages, replayed.ReplayedTaskEvents, replayed.MediaBlobsMaterialized, replayed.MediaBlobsFetched
+	res.ReplayedMessages = replayed.ReplayedMessages
+	res.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+	res.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
+	res.MediaBlobsFetched = replayed.MediaBlobsFetched
 	s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, "")
 	return res, nil
 }
@@ -288,37 +292,149 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
 	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
 	origMediaCursor, origHasMediaCursor := loadHLCMeta(store, metaKeyEventLogMediaHLC)
-	msgCursor, taskCursor, mediaCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, stats), replayCursorForSync(origTaskCursor, origHasTaskCursor, stats), replayCursorForSync(origMediaCursor, origHasMediaCursor, stats)
-	msgRes, err := bridge.ReplayMessages(ctx, "", msgCursor, 0)
-	if err != nil {
-		return res, err
+	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, stats)
+	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, stats)
+	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, stats)
+	evLog := s.hub.EventLog()
+	minCursor := msgCursor
+	if taskCursor.Compare(minCursor) < 0 {
+		minCursor = taskCursor
 	}
-	res.ReplayedMessages = msgRes.Imported
-	if !msgRes.LastHLC.IsZero() && (!origHasMsgCursor || msgRes.LastHLC.Compare(origMsgCursor) > 0) {
-		saveHLCMeta(store, metaKeyEventLogMsgHLC, msgRes.LastHLC)
+	ms := s.hub.MeshSync()
+	mediaDir := strings.TrimSpace(s.hub.MediaDir())
+	wantMedia := ms != nil && !peerID.IsZero() && mediaDir != ""
+	if wantMedia && mediaCursor.Compare(minCursor) < 0 {
+		minCursor = mediaCursor
 	}
-	taskRes, err := bridge.ReplayTaskEvents(ctx, "", taskCursor, 0)
-	if err != nil {
-		return res, err
-	}
-	res.ReplayedTaskEvents = taskRes.Imported
-	if !taskRes.LastHLC.IsZero() && (!origHasTaskCursor || taskRes.LastHLC.Compare(origTaskCursor) > 0) {
-		saveHLCMeta(store, metaKeyEventLogTaskHLC, taskRes.LastHLC)
-	}
-	if ms := s.hub.MeshSync(); ms != nil && !peerID.IsZero() {
-		if mediaDir := s.hub.MediaDir(); strings.TrimSpace(mediaDir) != "" {
-			mediaRes, merr := bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
-				_, ferr := ms.FetchBlob(fctx, peerID, hash)
-				return ferr
-			})
-			if merr != nil {
-				return res, merr
-			}
-			res.MediaBlobsMaterialized, res.MediaBlobsFetched = mediaRes.Materialized, mediaRes.Fetched
-			if !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
-				saveHLCMeta(store, metaKeyEventLogMediaHLC, mediaRes.LastHLC)
+	var (
+		msgRes   state.ReplayMessagesResult
+		taskRes  state.ReplayTaskEventsResult
+		mediaRes state.ReplayMediaBlobsResult
+		err      error
+	)
+	if len(stats.ReceivedEvents) > 0 && origHasMsgCursor && origHasTaskCursor && (!wantMedia || origHasMediaCursor) {
+		sortedEvs := state.SortEventsByHLC(stats.ReceivedEvents)
+		var msgEvs, taskEvs, mediaEvs []eventlog.Event
+		for _, ev := range sortedEvs {
+			switch ev.Kind {
+			case state.EventKindMsgAppended:
+				msgEvs = append(msgEvs, ev)
+			case state.EventKindTaskEvent:
+				taskEvs = append(taskEvs, ev)
+			case state.EventKindMediaBlob:
+				if wantMedia {
+					mediaEvs = append(mediaEvs, ev)
+				}
 			}
 		}
+		var maxHLC eventlog.HLC
+		if len(sortedEvs) > 0 {
+			maxHLC = sortedEvs[len(sortedEvs)-1].HLC
+		}
+		if msgRes, err = bridge.ReplayMessageEvents(msgEvs); err != nil {
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(msgRes.LastHLC) > 0 {
+			msgRes.LastHLC = maxHLC
+		}
+		if taskRes, err = bridge.ReplayTaskEventSlice(ctx, taskEvs); err != nil {
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
+			taskRes.LastHLC = maxHLC
+		}
+		if wantMedia {
+			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
+				_, ferr := ms.FetchBlob(fctx, peerID, hash)
+				return ferr
+			}); err != nil {
+				return res, err
+			}
+			if mediaRes.Failed == 0 && !maxHLC.IsZero() && maxHLC.Compare(mediaRes.LastHLC) > 0 {
+				mediaRes.LastHLC = maxHLC
+			}
+		}
+	} else if evLog != nil {
+		allEvents, qErr := evLog.QueryAll(ctx, minCursor, 0)
+		if qErr != nil {
+			return res, qErr
+		}
+		var msgEvs, taskEvs, mediaEvs []eventlog.Event
+		for _, ev := range allEvents {
+			switch ev.Kind {
+			case state.EventKindMsgAppended:
+				if ev.HLC.Compare(msgCursor) > 0 {
+					msgEvs = append(msgEvs, ev)
+				}
+			case state.EventKindTaskEvent:
+				if ev.HLC.Compare(taskCursor) > 0 {
+					taskEvs = append(taskEvs, ev)
+				}
+			case state.EventKindMediaBlob:
+				if wantMedia && ev.HLC.Compare(mediaCursor) > 0 {
+					mediaEvs = append(mediaEvs, ev)
+				}
+			}
+		}
+		var maxHLC eventlog.HLC
+		if len(allEvents) > 0 {
+			maxHLC = allEvents[len(allEvents)-1].HLC
+		}
+		if msgRes, err = bridge.ReplayMessageEvents(msgEvs); err != nil {
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(msgRes.LastHLC) > 0 {
+			msgRes.LastHLC = maxHLC
+		}
+		if taskRes, err = bridge.ReplayTaskEventSlice(ctx, taskEvs); err != nil {
+			return res, err
+		}
+		if !maxHLC.IsZero() && maxHLC.Compare(taskRes.LastHLC) > 0 {
+			taskRes.LastHLC = maxHLC
+		}
+		if wantMedia {
+			if mediaRes, err = bridge.ReplayMediaBlobEvents(ctx, mediaDir, mediaEvs, func(fctx context.Context, hash [32]byte) error {
+				_, ferr := ms.FetchBlob(fctx, peerID, hash)
+				return ferr
+			}); err != nil {
+				return res, err
+			}
+			if mediaRes.Failed == 0 && !maxHLC.IsZero() && maxHLC.Compare(mediaRes.LastHLC) > 0 {
+				mediaRes.LastHLC = maxHLC
+			}
+		}
+	} else {
+		if msgRes, err = bridge.ReplayMessages(ctx, "", msgCursor, 0); err != nil {
+			return res, err
+		}
+		if taskRes, err = bridge.ReplayTaskEvents(ctx, "", taskCursor, 0); err != nil {
+			return res, err
+		}
+		if wantMedia {
+			if mediaRes, err = bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
+				_, ferr := ms.FetchBlob(fctx, peerID, hash)
+				return ferr
+			}); err != nil {
+				return res, err
+			}
+		}
+	}
+	res.ReplayedMessages = msgRes.Imported
+	res.ReplayedTaskEvents = taskRes.Imported
+	res.MediaBlobsMaterialized = mediaRes.Materialized
+	res.MediaBlobsFetched = mediaRes.Fetched
+	metaUpdates := make(map[string]string, 3)
+	if !msgRes.LastHLC.IsZero() && (!origHasMsgCursor || msgRes.LastHLC.Compare(origMsgCursor) > 0) {
+		metaUpdates[metaKeyEventLogMsgHLC] = formatHLCMeta(msgRes.LastHLC)
+	}
+	if !taskRes.LastHLC.IsZero() && (!origHasTaskCursor || taskRes.LastHLC.Compare(origTaskCursor) > 0) {
+		metaUpdates[metaKeyEventLogTaskHLC] = formatHLCMeta(taskRes.LastHLC)
+	}
+	if wantMedia && !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
+		metaUpdates[metaKeyEventLogMediaHLC] = formatHLCMeta(mediaRes.LastHLC)
+	}
+	if store != nil && len(metaUpdates) > 0 {
+		_ = store.SetMetaBatch(metaUpdates)
 	}
 	if res.ReplayedTaskEvents > 0 {
 		s.hub.InvalidateTaskPlacementCache("")
@@ -480,14 +596,27 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(ordered, func(i, j int) bool {
 			return ordered[i].String() < ordered[j].String()
 		})
-		results = make([]MeshSyncPeerResult, 0, len(ordered))
-		for _, pid := range ordered {
-			res, err := s.syncPeerViaMesh(ctx, targets[pid], pid)
-			if err != nil && firstErr == "" {
-				firstErr = err.Error()
-			}
-			results = append(results, res)
+		results = make([]MeshSyncPeerResult, len(ordered))
+		var (
+			errMu sync.Mutex
+			wg    sync.WaitGroup
+		)
+		for i, pid := range ordered {
+			wg.Add(1)
+			go func(idx int, peerID mesh.PeerID, hostID string) {
+				defer wg.Done()
+				res, err := s.syncPeerViaMesh(ctx, hostID, peerID)
+				if err != nil {
+					errMu.Lock()
+					if firstErr == "" {
+						firstErr = err.Error()
+					}
+					errMu.Unlock()
+				}
+				results[idx] = res
+			}(i, pid, targets[pid])
 		}
+		wg.Wait()
 		s.recordMeshSyncSnapshot(results, firstErr)
 	}
 	var totalTasks, totalFiles int

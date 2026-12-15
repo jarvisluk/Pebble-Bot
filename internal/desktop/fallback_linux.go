@@ -113,11 +113,9 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 	if hasDim && srcW > 0 && srcH > 0 {
 		args = append(args, "-video_size", fmt.Sprintf("%dx%d", evenDim(srcW), evenDim(srcH)))
 	}
-	args = append(args, "-i", display, "-frames:v", "1")
-	if maxDim > 0 {
+	if args = append(args, "-i", display, "-frames:v", "1"); maxDim > 0 {
 		if hasDim && srcW > 0 && srcH > 0 {
-			tw, th := fitDimensions(srcW, srcH, maxDim)
-			if tw > 0 && th > 0 && (tw != evenDim(srcW) || th != evenDim(srcH)) {
+			if tw, th := fitDimensions(srcW, srcH, maxDim); tw > 0 && th > 0 && (tw != evenDim(srcW) || th != evenDim(srcH)) {
 				args = append(args, "-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", tw, th))
 			}
 		} else {
@@ -242,8 +240,7 @@ func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowI
 		if out, err := cmd.Output(); err == nil {
 			var wins []WindowInfo
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" {
+				if line = strings.TrimSpace(line); line == "" {
 					continue
 				}
 				widVal, err := strconv.ParseUint(line, 10, 32)
@@ -262,8 +259,7 @@ func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowI
 }
 func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windowID string) error {
 	wid := parseWindowIDUint32(windowID)
-	app = strings.TrimSpace(app)
-	if wid == 0 && app == "" {
+	if app = strings.TrimSpace(app); wid == 0 && app == "" {
 		return nil
 	}
 	_, _, effExtra := resolveLinuxX11Env(extraEnv)

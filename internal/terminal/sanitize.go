@@ -76,8 +76,7 @@ func TailLinesAndBytes(text string, maxLines, maxBytes int) (string, bool) {
 	}
 	truncated, res := false, text
 	if maxLines > 0 {
-		lines := strings.Split(res, "\n")
-		if len(lines) > maxLines {
+		if lines := strings.Split(res, "\n"); len(lines) > maxLines {
 			lines = lines[len(lines)-maxLines:]
 			res, truncated = strings.Join(lines, "\n"), true
 		}

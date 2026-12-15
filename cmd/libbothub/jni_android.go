@@ -5,7 +5,6 @@ package main
 /*
 #include <jni.h>
 #include <stdlib.h>
-
 static const char* jstrToCStr(JNIEnv* env, jstring s) {
 	if (s == NULL) return NULL;
 	return (*env)->GetStringUTFChars(env, s, NULL);
@@ -22,16 +21,14 @@ import "C"
 import (
 	"net"
 	"net/netip"
+	"tailscale.com/net/netmon"
 	"time"
 	"unsafe"
-
-	"tailscale.com/net/netmon"
 )
 
 func init() {
 	netmon.RegisterInterfaceGetter(androidInterfaces)
 }
-
 func androidInterfaces() ([]netmon.Interface, error) {
 	var addrs []net.Addr
 	if ip, ok := androidOutboundIP("udp4", "8.8.8.8:53"); ok {
@@ -43,17 +40,8 @@ func androidInterfaces() ([]netmon.Interface, error) {
 	if len(addrs) == 0 {
 		addrs = []net.Addr{}
 	}
-	return []netmon.Interface{{
-		Interface: &net.Interface{
-			Index: 1,
-			MTU:   1500,
-			Name:  "android",
-			Flags: net.FlagUp | net.FlagRunning,
-		},
-		AltAddrs: addrs,
-	}}, nil
+	return []netmon.Interface{{Interface: &net.Interface{Index: 1, MTU: 1500, Name: "android", Flags: net.FlagUp | net.FlagRunning}, AltAddrs: addrs}}, nil
 }
-
 func androidOutboundIP(network, addr string) (netip.Addr, bool) {
 	d := net.Dialer{Timeout: 2 * time.Second}
 	c, err := d.Dial(network, addr)
@@ -69,8 +57,7 @@ func androidOutboundIP(network, addr string) (netip.Addr, bool) {
 	if !ok {
 		return netip.Addr{}, false
 	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsUnspecified() {
+	if ip = ip.Unmap(); ip.IsLoopback() || ip.IsUnspecified() {
 		return netip.Addr{}, false
 	}
 	return ip, true
@@ -100,7 +87,6 @@ func Java_bothub_tunnel_BothubTunnelModule_nativeStartTunnel(env *C.JNIEnv, obj 
 func Java_bothub_tunnel_BothubTunnelModule_nativeStopTunnel(env *C.JNIEnv, obj C.jobject) {
 	stopTunnelInternal()
 }
-
 func jniStr(env *C.JNIEnv, js C.jstring) string {
 	cs := C.jstrToCStr(env, js)
 	if cs == nil {
@@ -110,7 +96,6 @@ func jniStr(env *C.JNIEnv, js C.jstring) string {
 	C.releaseJStr(env, js, cs)
 	return s
 }
-
 func retJniStr(env *C.JNIEnv, s string) C.jstring {
 	cs := C.CString(s)
 	defer C.free(unsafe.Pointer(cs))

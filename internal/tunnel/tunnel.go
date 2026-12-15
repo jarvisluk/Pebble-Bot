@@ -227,8 +227,7 @@ func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64)
 		var oldCli tailcatClientIface
 		var newGen uint64
 		m.mu.Lock()
-		now := time.Now()
-		if perr == nil && !m.closed {
+		if now := time.Now(); perr == nil && !m.closed {
 			oldCli, m.client = m.client, nextCli
 			m.gen++
 			newGen = m.gen

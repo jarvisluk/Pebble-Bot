@@ -114,8 +114,7 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 			for iter := 0; stormCtx.Err() == nil; iter++ {
 				botID := botIDs[(worker+iter)%len(botIDs)]
 				if iter%4 == 0 {
-					_, err := h.SendAsync(botID, fmt.Sprintf("async turn w=%d i=%d", worker, iter), hub.SendOptions{Source: "stress"})
-					if err == nil {
+					if _, err := h.SendAsync(botID, fmt.Sprintf("async turn w=%d i=%d", worker, iter), hub.SendOptions{Source: "stress"}); err == nil {
 						turnsAsyncOK.Add(1)
 					} else if !errors.Is(err, hub.ErrBotQueueFull) && !errors.Is(err, hub.ErrHubClosed) {
 						if !closing.Load() {
@@ -154,13 +153,11 @@ func TestHubMultiBotLaneScopedTokensTasksAndShutdownChaos(t *testing.T) {
 				tctx, tcancel := context.WithTimeout(stormCtx, 4*time.Second)
 				if iter%2 == 0 {
 					prompt := fmt.Sprintf("check cycle [CYCLE_BACK:%s] iter=%d", fromBot, iter)
-					_, err := h.MessageBot(tctx, fromBot, toBot, prompt, 0)
-					if err != nil && !strings.Contains(err.Error(), "cycle detected") {
+					if _, err := h.MessageBot(tctx, fromBot, toBot, prompt, 0); err != nil && !strings.Contains(err.Error(), "cycle detected") {
 						recordUnexpected("MessageBot(cycle)", err)
 					}
 				} else {
-					_, err := h.MessageBot(tctx, fromBot, toBot, fmt.Sprintf("collab ping %d", iter), 0)
-					if err != nil {
+					if _, err := h.MessageBot(tctx, fromBot, toBot, fmt.Sprintf("collab ping %d", iter), 0); err != nil {
 						if !strings.Contains(err.Error(), "cycle detected") {
 							recordUnexpected("MessageBot(normal)", err)
 						} else {

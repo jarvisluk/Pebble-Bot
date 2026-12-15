@@ -72,8 +72,7 @@ func (m *Manager) recordPeerAutoFailure(ver string, err error) {
 	zzIf(m.peerFailures == nil, func() { m.peerFailures = make(map[string]peerFailureRecord) })
 	rec := m.peerFailures[ver]
 	rec.Attempts++
-	rec.ErrorCode = code
-	if isPermanentPeerFailure(code) {
+	if rec.ErrorCode = code; isPermanentPeerFailure(code) {
 		rec.Permanent = true
 	} else {
 		rec.NextRetryAt = time.Now().Add(peerRetryBackoff(rec.Attempts))
@@ -93,8 +92,7 @@ func (m *Manager) StartApplyFromPeer(ctx context.Context, opts PeerApplyOptions)
 	targetVer := v.Normalized
 	targetTag, target := "v"+targetVer, DetectInstallTarget(m.installTargetPath)
 	m.mu.Lock()
-	m.installTarget = target
-	if opts.AutoTriggered && !m.cfg.AutoFollowPeers {
+	if m.installTarget = target; opts.AutoTriggered && !m.cfg.AutoFollowPeers {
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
 		return snap, nil
@@ -278,8 +276,7 @@ func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, ta
 		if format != BundleFormatBinary {
 			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected binary bundle format, got %q", format)}
 		}
-		stagedPath, err = stageLocalBinary(bundlePath, target.Path)
-		if err != nil {
+		if stagedPath, err = stageLocalBinary(bundlePath, target.Path); err != nil {
 			return "", "", err
 		}
 		if _, err := verifyPebbleBinary(ctx, stagedPath, expectedVer); err != nil {
@@ -291,8 +288,7 @@ func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, ta
 		if format != BundleFormatZip {
 			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected zip bundle format for macOS app, got %q", format)}
 		}
-		stageDir, stagedPath, err = extractMacOSAppFromZip(ctx, bundlePath, filepath.Dir(target.Path))
-		if err != nil {
+		if stageDir, stagedPath, err = extractMacOSAppFromZip(ctx, bundlePath, filepath.Dir(target.Path)); err != nil {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", err
 		}

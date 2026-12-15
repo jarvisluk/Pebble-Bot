@@ -27,22 +27,18 @@ func acceptsGzip(header string) bool {
 		return false
 	}
 	for part := range strings.SplitSeq(header, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
+		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}
 		enc, params, hasSemi := strings.Cut(part, ";")
-		enc = strings.TrimSpace(enc)
-		if !strings.EqualFold(enc, "gzip") {
+		if enc = strings.TrimSpace(enc); !strings.EqualFold(enc, "gzip") {
 			continue
 		}
 		if hasSemi {
 			rejected := false
 			for param := range strings.SplitSeq(params, ";") {
-				k, v, ok := strings.Cut(param, "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
-					v = strings.TrimSpace(v)
-					if v == "0" || v == "0.0" || v == "0.00" || v == "0.000" {
+				if k, v, ok := strings.Cut(param, "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if v = strings.TrimSpace(v); v == "0" || v == "0.0" || v == "0.00" || v == "0.000" {
 						rejected = true
 						break
 					}

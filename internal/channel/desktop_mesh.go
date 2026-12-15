@@ -274,8 +274,7 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 			b.mu.Unlock()
 			existing.lastActive.Store(time.Now().UnixNano())
 			if existing.qos != nil {
-				action := existing.qos.SetProfile(cleanReqPreset, max(maxW, maxH))
-				if action.BitrateChanged {
+				if action := existing.qos.SetProfile(cleanReqPreset, max(maxW, maxH)); action.BitrateChanged {
 					existing.ctrlMu.Lock()
 					ctrl := existing.ctrl
 					existing.ctrlMu.Unlock()
@@ -421,8 +420,7 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 				sess.lastActive.Store(time.Now().UnixNano())
 				b.framesSent.Add(1)
 				if pkt.Kind == desktop.PacketVideoFrame {
-					action := qos.OnFrameWrite(sendDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
-					if action.BitrateChanged {
+					if action := qos.OnFrameWrite(sendDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes)); action.BitrateChanged {
 						sess.ctrlMu.Lock()
 						ctrl := sess.ctrl
 						sess.ctrlMu.Unlock()

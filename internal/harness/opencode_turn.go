@@ -22,15 +22,13 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	var err error
 	if h.needsIsolatedServer(opts) {
 		var releaseServer func()
-		srv, releaseServer, err = h.acquireIsolatedServer(ctx, opts)
-		if err != nil {
+		if srv, releaseServer, err = h.acquireIsolatedServer(ctx, opts); err != nil {
 			return nil, err
 		}
 		defer releaseServer()
 	} else {
 		opts = prependFirstTurnSystemPrompt(opts)
-		srv, err = h.ensure(ctx)
-		if err != nil {
+		if srv, err = h.ensure(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -98,13 +96,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 	if sid != "" {
 		prevAgentRaw, hasPrevAgent := h.appliedAgent.Load(sid)
-		prevAgent, _ := prevAgentRaw.(string)
-		if (hasPrevAgent && prevAgent != targetAgent) || (!hasPrevAgent && targetAgent != "") {
+		if prevAgent, _ := prevAgentRaw.(string); (hasPrevAgent && prevAgent != targetAgent) || (!hasPrevAgent && targetAgent != "") {
 			agentToApply := targetAgent
 			zzSet(agentToApply == "" && prevAgent == "plan", &agentToApply, "build")
 			if agentToApply != "" {
-				code, err := api.do(ctx, http.MethodPost, "/api/session/"+sid+"/agent", map[string]any{"agent": agentToApply}, nil)
-				if err != nil {
+				if code, err := api.do(ctx, http.MethodPost, "/api/session/"+sid+"/agent", map[string]any{"agent": agentToApply}, nil); err != nil {
 					if code == http.StatusNotFound && reusedKnown {
 						h.applied.Delete(sid)
 						h.appliedAgent.Delete(sid)
@@ -126,8 +122,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 	if sid == "" {
 		var cerr error
-		sid, cerr = createSession()
-		if cerr != nil {
+		if sid, cerr = createSession(); cerr != nil {
 			return nil, cerr
 		}
 	}
@@ -213,8 +208,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				return partial, cerr
 			}
 			h.sessionSrv.Delete(sid)
-			sid = newSID
-			if !opts.Ephemeral && sid != "" {
+			if sid = newSID; !opts.Ephemeral && sid != "" {
 				h.sessionSrv.Store(sid, srv)
 			}
 			partial.SessionID = sid
@@ -340,8 +334,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				} `json:"fields"`
 			} `json:"form"`
 		}
-		_ = json.Unmarshal(evt.Data, &d)
-		if turnExecID != "" && d.ExecutionID != "" && d.ExecutionID != turnExecID {
+		if _ = json.Unmarshal(evt.Data, &d); turnExecID != "" && d.ExecutionID != "" && d.ExecutionID != turnExecID {
 			return nil, nil, false
 		}
 		switch evt.Type {
@@ -349,10 +342,8 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if d.Delta != "" {
-				streamedText = true
-				if needTextBreak {
-					needTextBreak = false
-					if opts.OnTextBreak != nil {
+				if streamedText = true; needTextBreak {
+					if needTextBreak = false; opts.OnTextBreak != nil {
 						opts.OnTextBreak()
 					}
 				}
@@ -727,8 +718,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 						var d struct {
 							ExecutionID string `json:"executionID"`
 						}
-						_ = json.Unmarshal(evt.Data, &d)
-						if turnExecID != "" && d.ExecutionID != "" && d.ExecutionID != turnExecID {
+						if _ = json.Unmarshal(evt.Data, &d); turnExecID != "" && d.ExecutionID != "" && d.ExecutionID != turnExecID {
 							continue
 						}
 						sawTerminal = true
@@ -1015,8 +1005,7 @@ func emitOpenCodeTodos(todos []ocTodoItem, onPlan func(PlanProgress)) {
 	onPlan(PlanProgress{Done: done, Total: len(todos), Current: current})
 }
 func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return nil
 	}
 	h.applied.Delete(sessionID)

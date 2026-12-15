@@ -107,8 +107,7 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"kind":"file"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/cards":
 			gotCardBody := map[string]any{}
-			_ = json.NewDecoder(r.Body).Decode(&gotCardBody)
-			if gotCardBody["title"] != "Pick model" {
+			if _ = json.NewDecoder(r.Body).Decode(&gotCardBody); gotCardBody["title"] != "Pick model" {
 				http.Error(w, `{"error":"bad title"}`, http.StatusBadRequest)
 				return
 			}

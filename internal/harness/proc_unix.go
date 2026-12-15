@@ -60,8 +60,7 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		default:
 		}
 	}
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	if exited != nil {
+	if _ = syscall.Kill(-pid, syscall.SIGKILL); exited != nil {
 		waitTimer := time.NewTimer(2 * time.Second)
 		defer waitTimer.Stop()
 		select {

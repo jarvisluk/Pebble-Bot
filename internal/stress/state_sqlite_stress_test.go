@@ -71,8 +71,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						insertedMsgs.Add(1)
 					}
 				case op < 58:
-					q := searchQueries[rng.IntN(len(searchQueries))]
-					if iter%3 == 0 {
+					if q := searchQueries[rng.IntN(len(searchQueries))]; iter%3 == 0 {
 						_, err := store.ListSessions(state.SessionListOptions{BotID: botID, Query: q, Limit: 10})
 						readLat.Record(time.Since(t0))
 						if err != nil {
@@ -90,8 +89,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 						}
 					}
 				case op < 68:
-					_, _, err := store.ArchiveActive(botID, "reset", "", fmt.Sprintf("stress reset w=%d i=%d", workerID, iter))
-					if err != nil {
+					if _, _, err := store.ArchiveActive(botID, "reset", "", fmt.Sprintf("stress reset w=%d i=%d", workerID, iter)); err != nil {
 						writeLat.Record(time.Since(t0))
 						recordErr("ArchiveActive", err)
 					} else {
@@ -142,8 +140,7 @@ func TestSQLiteStateFTS5ConcurrencyStress(t *testing.T) {
 							taskIDsMu.Unlock()
 						}
 					} else {
-						cur, ok, err := store.GetBotTask(pickID)
-						if err != nil {
+						if cur, ok, err := store.GetBotTask(pickID); err != nil {
 							writeLat.Record(time.Since(t0))
 							recordErr("GetBotTask", err)
 						} else if ok {

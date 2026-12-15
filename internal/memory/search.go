@@ -65,8 +65,7 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 		it := c.item
 		it.Score = math.Round(c.finalScore*10000) / 10000
-		it.Snippet = buildSnippet(firstNonEmpty(c.bestChunk, it.Text), query, 240)
-		if opts.Compact {
+		if it.Snippet = buildSnippet(firstNonEmpty(c.bestChunk, it.Text), query, 240); opts.Compact {
 			it.Text = ""
 		}
 		items, hitIDs = append(items, it), append(hitIDs, it.ID)
@@ -80,8 +79,7 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 					sessHits[i].Text = ""
 				}
 			}
-			items = append(items, sessHits...)
-			if len(items) > opts.Limit {
+			if items = append(items, sessHits...); len(items) > opts.Limit {
 				items = items[:opts.Limit]
 			}
 		}
@@ -113,8 +111,7 @@ func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error)
 		if !matchesAllTags(it.Tags, opts.Tags) {
 			continue
 		}
-		it.Snippet = buildSnippet(it.Text, "", 240)
-		if opts.Compact {
+		if it.Snippet = buildSnippet(it.Text, "", 240); opts.Compact {
 			it.Text = ""
 		}
 		out = append(out, it)
@@ -128,8 +125,7 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 	upsert := func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64) {
 		if cur, ok := cands[docID]; ok {
 			if lexScore > cur.lexScore {
-				cur.lexScore = lexScore
-				if chunkID != "" {
+				if cur.lexScore = lexScore; chunkID != "" {
 					cur.bestChunkID = chunkID
 				}
 			}
@@ -143,8 +139,7 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		if uniHits == 0 {
 			uniHits = snap.searchUni(query, false, &matcher, 60, upsert)
 		}
-		triThreshold := max(opts.Limit*2, 20)
-		if queryNeedsTrigram(query) || uniHits < triThreshold {
+		if triThreshold := max(opts.Limit*2, 20); queryNeedsTrigram(query) || uniHits < triThreshold {
 			snap.searchTri(query, &matcher, 60, upsert)
 		}
 		if hasShortToken(query) || len(cands) == 0 {
@@ -160,8 +155,7 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 				uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsOr, filterClause, baseArgs, 60, upsert)
 			}
 		}
-		triThreshold := max(opts.Limit*2, 20)
-		if queryNeedsTrigram(query) || uniHits < triThreshold {
+		if triThreshold := max(opts.Limit*2, 20); queryNeedsTrigram(query) || uniHits < triThreshold {
 			if triQ := buildTrigramMatchQuery(query); triQ != "" {
 				s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
 			}
@@ -171,10 +165,8 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 	vecActive, vecErr := false, ""
-	_, embedClient := s.runtimeConfig()
-	if embedClient != nil && embedClient.Ready() {
-		qVec, err := embedClient.EmbedQuery(ctx, query)
-		if err != nil {
+	if _, embedClient := s.runtimeConfig(); embedClient != nil && embedClient.Ready() {
+		if qVec, err := embedClient.EmbedQuery(ctx, query); err != nil {
 			vecErr = err.Error()
 		} else if len(qVec) > 0 {
 			vecActive = s.runVectorScan(ctx, embedClient.Model(), qVec, opts, cands)
@@ -292,12 +284,10 @@ func newDocFilterMatcher(opts SearchOpts) docFilterMatcher {
 		m.kind = NormalizeKind(k)
 	}
 	st := strings.ToLower(strings.TrimSpace(opts.Status))
-	st = cmp.Or(st, StatusActive)
-	if st == "all" {
+	if st = cmp.Or(st, StatusActive); st == "all" {
 		m.allStatus = true
 	} else {
-		parts := strings.Split(st, ",")
-		if len(parts) == 1 {
+		if parts := strings.Split(st, ","); len(parts) == 1 {
 			m.singleStatus = NormalizeStatus(parts[0])
 		} else {
 			for _, p := range parts {
@@ -439,8 +429,7 @@ func (s *Store) runVectorScan(ctx context.Context, model string, queryVec []floa
 				continue
 			}
 			scanned = true
-			sim := cosineSimilarityWithNorms(queryVec, qNorm, ch.vec, ch.norm)
-			if sim >= 0.15 && sim > bestSim {
+			if sim := cosineSimilarityWithNorms(queryVec, qNorm, ch.vec, ch.norm); sim >= 0.15 && sim > bestSim {
 				bestSim, bestIdx = sim, j
 			}
 		}
@@ -460,8 +449,7 @@ func (s *Store) runVectorScan(ctx context.Context, model string, queryVec []floa
 		}
 	}
 	if len(vecOnly) > 0 {
-		topK := max(opts.Limit*4, 60)
-		if len(vecOnly) > topK {
+		if topK := max(opts.Limit*4, 60); len(vecOnly) > topK {
 			sort.Slice(vecOnly, func(i, j int) bool {
 				if vecOnly[i].sim != vecOnly[j].sim {
 					return vecOnly[i].sim > vecOnly[j].sim
@@ -515,12 +503,11 @@ func (s *Store) hydrateRankedCandidates(ctx context.Context, ranked []*searchCan
 		}
 	}
 	if len(docArgs) > 0 {
-		rows, err := rdb.QueryContext(ctx, `
+		if rows, err := rdb.QueryContext(ctx, `
 			SELECT `+docSelectCols+`
 			FROM memory_docs
 			WHERE doc_id IN (`+strings.Join(docPH, ",")+`)
-		`, docArgs...)
-		if err == nil {
+		`, docArgs...); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				it, docType, scanErr := itemFromDocRow(rows)
@@ -538,12 +525,11 @@ func (s *Store) hydrateRankedCandidates(ctx context.Context, ranked []*searchCan
 		for cid := range chunkCands {
 			chPH, chArgs = append(chPH, "?"), append(chArgs, cid)
 		}
-		rows, err := rdb.QueryContext(ctx, `
+		if rows, err := rdb.QueryContext(ctx, `
 			SELECT chunk_id, text
 			FROM memory_chunks
 			WHERE chunk_id IN (`+strings.Join(chPH, ",")+`)
-		`, chArgs...)
-		if err == nil {
+		`, chArgs...); err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var cid, text string

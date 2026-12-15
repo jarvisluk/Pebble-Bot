@@ -172,8 +172,7 @@ func buildSSEFrameFromSuffix(epoch string, seq uint64, evtType string, bodySuffi
 	}
 	n := len("id: ") + idLen + len("\nevent: ") + len(evtType) + len("\ndata: {\"seq\":,") + len(seqBytes) + len(bodySuffix) + len("\n\n")
 	buf := make([]byte, 0, n)
-	buf = append(buf, "id: "...)
-	if epoch != "" {
+	if buf = append(buf, "id: "...); epoch != "" {
 		buf = append(buf, epoch...)
 		buf = append(buf, ':')
 	}
@@ -421,8 +420,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if sd := h.stateDir(); sd != "" {
 		diagPath = filepath.Join(sd, "debug-logs.jsonl")
 	}
-	h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity)
-	if h.push != nil {
+	if h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity); h.push != nil {
 		h.push.SetBotLookup(func(botID string) (push.BotProfile, bool) {
 			h.lanesMu.RLock()
 			defer h.lanesMu.RUnlock()
@@ -444,8 +442,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.push.SetBeforeDispatch(h.SyncMeshPushDevices)
 	}
 	h.probeRunner = newHubProbeRunner(h)
-	h.cacheProber = cachewindow.NewProber(h.probeRunner)
-	if h.memory != nil {
+	if h.cacheProber = cachewindow.NewProber(h.probeRunner); h.memory != nil {
 		h.memory.SetMeshEmbedRouter(newHubMeshEmbedRouter(h))
 		if lbl := h.BackgroundModelEffectiveLabel(); lbl != "" {
 			h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(cfg.Memory, localEmbedDir, lbl))
@@ -1014,8 +1011,7 @@ func (h *Hub) BroadcastEvent(eventType, botID string, payload any) {
 }
 func (h *Hub) HostID() string {
 	fallback, _ := os.Hostname()
-	fallback = cmp.Or(fallback, "pebble")
-	if h != nil && h.store != nil {
+	if fallback = cmp.Or(fallback, "pebble"); h != nil && h.store != nil {
 		return h.store.GetOrCreateHostID(fallback)
 	}
 	return fallback

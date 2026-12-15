@@ -50,8 +50,7 @@ func TestFakeLlamaServerHelper(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-		if os.Getenv("FAKE_LLAMA_EXIT_AFTER_HEALTH") == "1" {
+		if _, _ = w.Write([]byte(`{"status":"ok"}`)); os.Getenv("FAKE_LLAMA_EXIT_AFTER_HEALTH") == "1" {
 			go func() {
 				time.Sleep(10 * time.Millisecond)
 				os.Exit(0)

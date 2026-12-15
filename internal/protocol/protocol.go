@@ -17,7 +17,7 @@ const (
 	MinNodeProtocol   = 2
 )
 
-var AppVersion = "0.2.135"
+var AppVersion = "0.2.137"
 var (
 	MinPeerVersion   = "0.2.0"
 	MinNodeVersion   = "0.2.0"
@@ -159,7 +159,8 @@ func NormalizeCapabilities(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen, out := make(map[string]struct{}, len(in)), make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
 	for _, raw := range in {
 		c := strings.TrimSpace(raw)
 		if c == "" {
@@ -193,7 +194,8 @@ func DesktopV2Enabled() bool {
 }
 
 type ServerCapabilitiesOptions struct {
-	VirtualSupported, HEVCSupported bool
+	VirtualSupported bool
+	HEVCSupported    bool
 }
 
 func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
@@ -205,8 +207,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		caps = append(caps, CapDesktopWSHEVC)
 	}
 	if DesktopV2Enabled() {
-		caps = append(caps, CapDesktopV2, CapDesktopV2RemoteVideo)
-		if opts.HEVCSupported {
+		if caps = append(caps, CapDesktopV2, CapDesktopV2RemoteVideo); opts.HEVCSupported {
 			caps = append(caps, CapDesktopV2HEVC)
 		}
 	}
@@ -226,9 +227,13 @@ func BuildServerInfo(virtualSupported bool) ServerInfo {
 }
 
 type UpgradeError struct {
-	Code, Message, RequiredCapability         string
-	MinProtocol                               int
-	MinVersion, CurrentVersion, ServerVersion string
+	Code               string
+	Message            string
+	RequiredCapability string
+	MinProtocol        int
+	MinVersion         string
+	CurrentVersion     string
+	ServerVersion      string
 }
 
 func (e *UpgradeError) Error() string {

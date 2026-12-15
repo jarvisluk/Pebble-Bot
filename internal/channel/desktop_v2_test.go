@@ -208,8 +208,7 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	var gotQoS V2VideoQoSMsg
 	qosDeadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(qosDeadline) {
-		typ, data := tbVal2(c2.Read(ctx))(t, "read video_qos: %v")
-		if typ == websocket.MessageText {
+		if typ, data := tbVal2(c2.Read(ctx))(t, "read video_qos: %v"); typ == websocket.MessageText {
 			var q V2VideoQoSMsg
 			if json.Unmarshal(data, &q) == nil && q.Type == "video_qos" {
 				gotQoS = q
@@ -372,8 +371,7 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			) error {
 				n := starts.Add(1)
 				_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/sck"})
-				_ = onChunk(makeTestH264IDRChunk(byte(n), 32))
-				if n == 1 {
+				if _ = onChunk(makeTestH264IDRChunk(byte(n), 32)); n == 1 {
 					select {
 					case err := <-injectErrCh:
 						return err
@@ -1311,8 +1309,7 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":12345678}`)), "write ping: %v")
 	var gotPong bool
 	for !gotPong {
-		typ, data := tbVal2(conn.Read(ctx))(t, "read while awaiting pong: %v")
-		if typ == websocket.MessageText {
+		if typ, data := tbVal2(conn.Read(ctx))(t, "read while awaiting pong: %v"); typ == websocket.MessageText {
 			var pong V2PongMsg
 			if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 12345678 {
 				gotPong = true

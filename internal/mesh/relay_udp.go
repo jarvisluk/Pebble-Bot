@@ -144,13 +144,11 @@ func (s *UDPRelayServer) allowIP(ipKey string, now time.Time) bool {
 		s.limiters[ipKey] = &udpRateBucket{tokens: burst - 1, last: now, lastSeen: now}
 		return true
 	}
-	elapsed := now.Sub(b.last).Seconds()
-	if elapsed > 0 {
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
 		b.tokens += elapsed * float64(s.maxPPS)
 		b.tokens, b.last = min(b.tokens, burst), now
 	}
-	b.lastSeen = now
-	if b.tokens < 1 {
+	if b.lastSeen = now; b.tokens < 1 {
 		return false
 	}
 	b.tokens--
@@ -227,8 +225,7 @@ func (s *UDPRelayServer) serveLoop() {
 					s.packetsDropped.Add(1)
 					continue
 				}
-				expected := computeRelayAuthTag(s.authKey, buf[:bodyEnd])
-				if !hmac.Equal(buf[bodyEnd:n], expected) {
+				if expected := computeRelayAuthTag(s.authKey, buf[:bodyEnd]); !hmac.Equal(buf[bodyEnd:n], expected) {
 					s.authFailures.Add(1)
 					s.packetsDropped.Add(1)
 					continue
@@ -247,8 +244,7 @@ func (s *UDPRelayServer) serveLoop() {
 					continue
 				}
 				bodyEnd := n - relayAuthTagSize
-				expected := computeRelayAuthTag(s.authKey, buf[:bodyEnd])
-				if !hmac.Equal(buf[bodyEnd:n], expected) {
+				if expected := computeRelayAuthTag(s.authKey, buf[:bodyEnd]); !hmac.Equal(buf[bodyEnd:n], expected) {
 					s.authFailures.Add(1)
 					s.packetsDropped.Add(1)
 					continue
@@ -292,8 +288,7 @@ func (s *UDPRelayServer) serveLoop() {
 		var dstEntry udpPeerEntry
 		var dstOK bool
 		s.mu.Lock()
-		existing, exists := s.peers[src]
-		if !exists || now.Sub(existing.lastSeen) > s.peerTTL {
+		if existing, exists := s.peers[src]; !exists || now.Sub(existing.lastSeen) > s.peerTTL {
 			zzIf(len(s.peers) >= s.maxPeers, func() { s.purgeExpiredLocked(now) })
 			if _, stillExists := s.peers[src]; !stillExists && len(s.peers) >= s.maxPeers {
 				s.mu.Unlock()
@@ -513,8 +508,7 @@ func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	if len(c.authKey) > 0 {
 		headerEnd := relayHeaderForwardSize + relayAuthTimestampSize
 		bodyEnd := headerEnd + len(payload)
-		totalLen = bodyEnd + relayAuthTagSize
-		if totalLen <= maxUDPPacketSize {
+		if totalLen = bodyEnd + relayAuthTagSize; totalLen <= maxUDPPacketSize {
 			pooled = relayPacketBufPool.Get().(*[]byte)
 			out = (*pooled)[:totalLen]
 			defer relayPacketBufPool.Put(pooled)
@@ -528,8 +522,7 @@ func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 		copy(out[headerEnd:bodyEnd], payload)
 		copy(out[bodyEnd:], computeRelayAuthTag(c.authKey, out[:bodyEnd]))
 	} else {
-		totalLen = relayHeaderForwardSize + len(payload)
-		if totalLen <= maxUDPPacketSize {
+		if totalLen = relayHeaderForwardSize + len(payload); totalLen <= maxUDPPacketSize {
 			pooled = relayPacketBufPool.Get().(*[]byte)
 			out = (*pooled)[:totalLen]
 			defer relayPacketBufPool.Put(pooled)

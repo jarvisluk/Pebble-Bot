@@ -42,8 +42,7 @@ func NewLocalEmbeddingClient(mgr *LocalLlamaManager, cfg EmbeddingConfig) *Embed
 	preset, ok := FindLocalEmbedPreset(cfg.LocalModel)
 	modelID, maxRunes := strings.TrimSpace(cfg.LocalModel), defaultEmbedMaxInputRunes
 	if ok {
-		modelID = preset.ID
-		if preset.ContextLen > 0 {
+		if modelID = preset.ID; preset.ContextLen > 0 {
 			maxRunes = (preset.ContextLen * 3) / 5
 			maxRunes = max(maxRunes, 512)
 		}
@@ -73,8 +72,7 @@ func NewRoutedEmbeddingClient(cfg EmbeddingConfig, readyFn func() bool, embedFn 
 	zzIf(modelID == "", func() { modelID = strings.TrimSpace(cfg.LocalModel) })
 	maxRunes := defaultEmbedMaxInputRunes
 	if preset, ok := FindLocalEmbedPreset(modelID); ok {
-		modelID = preset.ID
-		if preset.ContextLen > 0 {
+		if modelID = preset.ID; preset.ContextLen > 0 {
 			maxRunes = (preset.ContextLen * 3) / 5
 			maxRunes = max(maxRunes, 512)
 		}
@@ -143,8 +141,7 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 	if c.endpointLease != nil {
 		var release func()
 		var err error
-		endpoint, release, err = c.endpointLease(ctx)
-		if err != nil {
+		if endpoint, release, err = c.endpointLease(ctx); err != nil {
 			return nil, err
 		}
 		if release != nil {
@@ -405,8 +402,7 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 		zzIf(rows.Scan(&b.docType, &b.scope, &b.botID, &b.projectID, &b.status, &b.count) == nil, func() { buckets = append(buckets, b) })
 	}
 	rowsErr := rows.Err()
-	_ = rows.Close()
-	if rowsErr != nil {
+	if _ = rows.Close(); rowsErr != nil {
 		return nil, rowsErr
 	}
 	totalChunks, embeddedByMod, embeddedTotal := fmtDocCountQuery(rdb, ctx, "memory_chunks"), make(map[string]int), 0
@@ -424,8 +420,7 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 	return &metaCacheSnapshot{buckets: buckets, totalChunks: totalChunks, embeddedTotal: embeddedTotal, embeddedByMod: embeddedByMod}, nil
 }
 func (s *Store) getOrLoadVecCache(ctx context.Context, model string) (*vecCacheSnapshot, error) {
-	model = strings.TrimSpace(model)
-	if s == nil || s.readerDB() == nil || model == "" {
+	if model = strings.TrimSpace(model); s == nil || s.readerDB() == nil || model == "" {
 		return nil, nil
 	}
 	s.vecCacheMu.RLock()
@@ -482,8 +477,7 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 			continue
 		}
 		chunkIdx := len(chunks)
-		chunks = append(chunks, cachedChunkVec{chunkID: chunkID, vec: vec, norm: vecNorm(vec)})
-		if len(docs) == 0 || docs[len(docs)-1].docID != docID {
+		if chunks = append(chunks, cachedChunkVec{chunkID: chunkID, vec: vec, norm: vecNorm(vec)}); len(docs) == 0 || docs[len(docs)-1].docID != docID {
 			var normTags []string
 			if rawTags := decodeTagsJSON(tagsJSON); len(rawTags) > 0 {
 				normTags = make([]string, 0, len(rawTags))
@@ -735,8 +729,7 @@ func (s *Store) semanticStatus(ctx context.Context) *SemanticStatus {
 		st.Local = &ls
 	}
 	if snap, err := s.getOrLoadMetaCache(ctx); err == nil && snap != nil {
-		st.TotalChunks = snap.totalChunks
-		if st.Model != "" {
+		if st.TotalChunks = snap.totalChunks; st.Model != "" {
 			st.EmbeddedChunks = snap.embeddedByMod[st.Model]
 		} else {
 			st.EmbeddedChunks = snap.embeddedTotal

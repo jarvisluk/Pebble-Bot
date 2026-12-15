@@ -156,8 +156,7 @@ func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, s
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(stdout, string(b))
-		if err != nil {
+		if _, err = fmt.Fprintln(stdout, string(b)); err != nil {
 			return err
 		}
 		if st.State == update.StateError {
@@ -222,8 +221,7 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 			st = *synced
 		} else {
 			var err error
-			st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch)
-			if err != nil {
+			if st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch); err != nil {
 				return err
 			}
 		}
@@ -281,8 +279,7 @@ func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, st
 			st = *synced
 		} else {
 			var err error
-			st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch)
-			if err != nil {
+			if st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch); err != nil {
 				return err
 			}
 		}
@@ -332,8 +329,7 @@ func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout,
 			st = *synced
 		} else {
 			var err error
-			st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch)
-			if err != nil {
+			if st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch); err != nil {
 				return err
 			}
 		}
@@ -383,8 +379,7 @@ func runUpdateProxyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			st = *synced
 		} else {
 			var err error
-			st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch)
-			if err != nil {
+			if st, err = newCLIUpdateManager(co, cwd).UpdateConfig(patch); err != nil {
 				return err
 			}
 		}

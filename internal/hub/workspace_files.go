@@ -205,12 +205,10 @@ func isResolvedPathSensitive(rootReal, resolved string) bool {
 	return isSensitiveWorkspaceRelPath(filepath.ToSlash(rel))
 }
 func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, isShared bool, err error) {
-	ws = strings.TrimSpace(ws)
-	if ws == "" {
+	if ws = strings.TrimSpace(ws); ws == "" {
 		return "", "", false, ErrWorkspaceNotFound
 	}
-	cleanRel, err = cleanWorkspaceRelPath(relPath)
-	if err != nil {
+	if cleanRel, err = cleanWorkspaceRelPath(relPath); err != nil {
 		return "", "", false, err
 	}
 	if cleanRel == "" {
@@ -393,8 +391,7 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 	})
 	parent := ""
 	if cleanRel != "" {
-		p := path.Dir(cleanRel)
-		if p != "." {
+		if p := path.Dir(cleanRel); p != "." {
 			parent = p
 		}
 	}
@@ -576,8 +573,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		if err != nil {
 			return nil, err
 		}
-		out.Path = cleanRel
-		if out.Title == "" {
+		if out.Path = cleanRel; out.Title == "" {
 			out.Title = path.Base(cleanRel)
 		}
 		if out.Subtitle == "" {
@@ -612,8 +608,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		if task.BotID != botID {
 			return nil, fmt.Errorf("%w: task %s does not belong to bot %s", state.ErrTaskNotFound, task.ID, botID)
 		}
-		out.TaskID = task.ID
-		if out.Title == "" {
+		if out.TaskID = task.ID; out.Title == "" {
 			title := strings.TrimSpace(task.Title)
 			if title == "" {
 				title = strings.TrimSpace(task.RoutineName)
@@ -666,8 +661,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		if ripple.BotID != botID {
 			return nil, fmt.Errorf("%w: ripple %s does not belong to bot %s", state.ErrRippleNotFound, ripple.ID, botID)
 		}
-		out.RippleID = ripple.ID
-		if out.Title == "" {
+		if out.RippleID = ripple.ID; out.Title == "" {
 			out.Title = ripple.Title
 		}
 		if out.Subtitle == "" {

@@ -22,8 +22,7 @@ func mainDisplayMetrics(_ context.Context) (nativeW, nativeH int, bounds display
 }
 func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
 	if raw := envLookup(extraEnv, EnvVirtualDisplayBounds); raw != "" {
-		parts := strings.Split(raw, ",")
-		if len(parts) == 4 {
+		if parts := strings.Split(raw, ","); len(parts) == 4 {
 			x, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
 			y, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
 			w, err3 := strconv.Atoi(strings.TrimSpace(parts[2]))

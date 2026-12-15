@@ -322,8 +322,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		targets = append(targets, entry)
 		caps := []string{"grid_thumb"}
 		if n.HasCapability(protocol.CapNodeDesktopV2Video) {
-			caps = append(caps, "ws_h264")
-			if n.OS == "darwin" {
+			if caps = append(caps, "ws_h264"); n.OS == "darwin" {
 				caps = append(caps, "ws_hevc")
 			}
 		}
@@ -481,11 +480,9 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		allowPeerView = s.peerDesktopViewAllowed()
 		allowPeerControl = s.peerDesktopControlAllowed()
 		var eng *desktop.Engine
-		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
-		if err == nil {
+		if eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
 			var lp *desktop.HostStatus
-			lp, err = eng.Status(ctx)
-			if lp != nil {
+			if lp, err = eng.Status(ctx); lp != nil {
 				st = *lp
 			}
 		}
@@ -499,10 +496,8 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		if spec.VirtualSlot != "" {
 			q = "?slot=" + url.QueryEscape(spec.VirtualSlot)
 		}
-		err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/state"+q, nil, &peerResp)
-		if err == nil {
-			st = peerResp.Status
-			if peerResp.AllowPeerView != nil {
+		if err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/state"+q, nil, &peerResp); err == nil {
+			if st = peerResp.Status; peerResp.AllowPeerView != nil {
 				allowPeerView = *peerResp.AllowPeerView
 			}
 			if peerResp.AllowPeerControl != nil {
@@ -540,8 +535,7 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	var resp desktop.PermissionsResponse
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -588,8 +582,7 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	resp.Target = target
-	if resp.Items == nil {
+	if resp.Target = target; resp.Items == nil {
 		resp.Items = []desktop.PermissionItem{}
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -610,8 +603,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	var res desktop.PermissionRequestResult
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -737,11 +729,9 @@ func (s *HTTPServer) handleDesktopFocus(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	var err error
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		var eng *desktop.Engine
-		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
-		if err == nil {
+		if eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
 			err = eng.Focus(ctx, body.App, body.WindowID)
 		}
 	} else if spec.IsPeerHost(selfHostID) {

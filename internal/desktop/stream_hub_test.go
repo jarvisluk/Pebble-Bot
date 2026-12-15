@@ -23,8 +23,7 @@ func TestStreamHubSingleEncoderFanOutAndZeroFPSRelease(t *testing.T) {
 		starts.Add(1)
 		active.Add(1)
 		defer active.Add(-1)
-		_ = onMeta(H264Meta{Width: 1920, Height: 1080, FPS: 60, Preset: preset, Codec: codec, Backend: "fake"})
-		if onReady != nil {
+		if _ = onMeta(H264Meta{Width: 1920, Height: 1080, FPS: 60, Preset: preset, Codec: codec, Backend: "fake"}); onReady != nil {
 			onReady(ctrl)
 		}
 		tick := time.NewTicker(10 * time.Millisecond)
@@ -109,8 +108,7 @@ func TestCoordinatorControlClaimYieldAndNonEmptyResolve(t *testing.T) {
 	go func() {
 		yielded <- coord.WaitHumanYield(context.Background(), "node:linux-gpu")
 	}()
-	st, err = coord.ClaimControl("node:linux-gpu", "client-b", "iPad", true)
-	if err != nil || st.OwnerClientID != "client-b" {
+	if st, err = coord.ClaimControl("node:linux-gpu", "client-b", "iPad", true); err != nil || st.OwnerClientID != "client-b" {
 		t.Fatalf("expected forced transfer to client-b, got st=%+v err=%v", st, err)
 	}
 	select {
@@ -218,8 +216,7 @@ func TestStreamHubV2StaticScreenLateJoinReplayUnder100ms(t *testing.T) {
 	t.Parallel()
 	sps, pps, idr, deltaTrigger, ctrl := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}, []byte{0x68, 0xCE, 0x38, 0x80}, []byte{0x65, 0x88, 0x84, 0x21}, make(chan struct{}, 1), &fakeStreamControl{}
 	hub := NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
-		_ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, Preset: preset, Codec: codec, Backend: "fake"})
-		if onReady != nil {
+		if _ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, Preset: preset, Codec: codec, Backend: "fake"}); onReady != nil {
 			onReady(ctrl)
 		}
 		if err := onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 1000}); err != nil {
@@ -304,8 +301,7 @@ func TestStreamHubV2LateJoinWhileLiveAheadMarksDiscontinuity(t *testing.T) {
 	}
 	deltasSent := make(chan struct{})
 	hub := NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
-		_ = onMeta(H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec})
-		if onReady != nil {
+		if _ = onMeta(H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec}); onReady != nil {
 			onReady(ctrl)
 		}
 		_ = onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true, PTSUs: 100})
@@ -348,8 +344,7 @@ func TestStreamHubV2LateJoinWhileLiveAheadMarksDiscontinuity(t *testing.T) {
 			if len(seqs) > 0 && p.Seq <= seqs[len(seqs)-1] {
 				t.Fatalf("non-monotonic seq: got %d after %d", p.Seq, seqs[len(seqs)-1])
 			}
-			seqs = append(seqs, p.Seq)
-			if p.Kind == PacketVideoFrame && p.Flags&FlagIDR != 0 && p.Flags&FlagDiscontinuity != 0 {
+			if seqs = append(seqs, p.Seq); p.Kind == PacketVideoFrame && p.Flags&FlagIDR != 0 && p.Flags&FlagDiscontinuity != 0 {
 				gotDiscontinuityIDR = true
 			} else if gotDiscontinuityIDR && p.Kind == PacketVideoFrame && p.Flags&FlagIDR == 0 {
 				gotPostIDRDelta = true
@@ -391,8 +386,7 @@ func TestStreamHubV2SlowViewerDropToIDRAndFastViewerIsolation(t *testing.T) {
 	sps, pps, idr, ctrl, startEmit, emitDone, fastAck := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}, []byte{0x68, 0xCE, 0x38, 0x80}, []byte{0x65, 0x88, 0x84, 0x21}, &callbackStreamControl{}, make(chan struct{}), make(chan struct{}), make(chan uint32, 32)
 	slowBlocked, unblockSlow := make(chan struct{}), make(chan struct{})
 	hub := NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
-		_ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 60, Preset: preset, Codec: codec})
-		if onReady != nil {
+		if _ = onMeta(H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 60, Preset: preset, Codec: codec}); onReady != nil {
 			onReady(ctrl)
 		}
 		<-startEmit

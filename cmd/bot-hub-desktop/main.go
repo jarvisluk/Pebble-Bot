@@ -136,8 +136,7 @@ func (d *desktop) run() {
 	d.menu = menu
 	d.trayMu.Unlock()
 	tray.SetMenu(menu)
-	p := d.host.Prefs()
-	if p.Mode == "local" {
+	if p := d.host.Prefs(); p.Mode == "local" {
 		go d.host.Start(p)
 	} else {
 		go d.host.WarmupCaches()
@@ -175,8 +174,7 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		mode := strings.ToLower(strings.TrimSpace(req.Mode))
-		if mode != "" && mode != "local" {
+		if mode := strings.ToLower(strings.TrimSpace(req.Mode)); mode != "" && mode != "local" {
 			w.WriteHeader(http.StatusBadRequest)
 			desktophost.WriteJSON(w, map[string]any{"error": "remote proxy mode has been removed", "code": "remote_mode_removed"})
 			return

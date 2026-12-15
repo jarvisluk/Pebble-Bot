@@ -248,8 +248,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	if err != nil {
 		status := ""
 		if resp != nil {
-			status = fmt.Sprintf("%d", resp.StatusCode)
-			if resp.Body != nil {
+			if status = fmt.Sprintf("%d", resp.StatusCode); resp.Body != nil {
 				_ = resp.Body.Close()
 			}
 		}
@@ -271,8 +270,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	a.deskMu.Unlock()
 	var eng *desktop.Engine
 	if hooks == nil || hooks.SubscribeV2 == nil {
-		eng, err = a.desktopPool().ForSlot(req.Slot)
-		if err != nil {
+		if eng, err = a.desktopPool().ForSlot(req.Slot); err != nil {
 			code := nodeDesktopErrorCode(err)
 			code = cmp.Or(code, "unsupported_slot")
 			_ = writeJSONMsg(map[string]any{"type": "error", "code": code, "error": err.Error(), "retryable": false})
@@ -355,8 +353,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 				}
 			case "profile":
 				maxDim := max(msg.MaxWidth, msg.MaxHeight)
-				action := qos.SetProfile(msg.Preset, maxDim)
-				if action.PresetChanged {
+				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -374,8 +371,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
 				}
 			case "qos_feedback":
-				action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth})
-				if action.PresetChanged {
+				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -454,8 +450,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			return writeJSONMsg(map[string]any{"type": "video_ready", "streamEpoch": ep, "codec": c, "preset": preset, "fps": fps, "bitrateKbps": qos.CurrentBitrateKbps(), "backend": backend, "transportClass": string(transportClass)})
 		}
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
-			lastMeta = meta
-			if !subEpochMapped && !readySentThisSub {
+			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
 				ep := nextWireEpoch()
 				readySentThisSub = true
 				return sendVideoReady(ep, meta.Codec, meta)

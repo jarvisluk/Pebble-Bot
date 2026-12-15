@@ -20,8 +20,7 @@ import (
 
 func resolveLinuxX11Env(extraEnv []string) (display, xauthPath string, effectiveExtra []string) {
 	effectiveExtra = append([]string(nil), extraEnv...)
-	display = strings.TrimSpace(envValue(extraEnv, "DISPLAY"))
-	if display == "" {
+	if display = strings.TrimSpace(envValue(extraEnv, "DISPLAY")); display == "" {
 		display = strings.TrimSpace(os.Getenv("DISPLAY"))
 	}
 	if display == "" {
@@ -30,8 +29,7 @@ func resolveLinuxX11Env(extraEnv []string) (display, xauthPath string, effective
 	if envValue(effectiveExtra, "DISPLAY") == "" && display != "" {
 		effectiveExtra = append(effectiveExtra, "DISPLAY="+display)
 	}
-	xauthPath = strings.TrimSpace(envValue(extraEnv, "XAUTHORITY"))
-	if xauthPath == "" {
+	if xauthPath = strings.TrimSpace(envValue(extraEnv, "XAUTHORITY")); xauthPath == "" {
 		xauthPath = strings.TrimSpace(os.Getenv("XAUTHORITY"))
 	}
 	if xauthPath == "" && envValue(extraEnv, "DISPLAY") == "" {
@@ -186,12 +184,10 @@ func x11DisplayDimensions(ctx context.Context, extraEnv []string) (int, int, boo
 	w, h, err := sess.Dimensions(ctx)
 	if err != nil {
 		globalLinuxX11Pool.evict(display, xauthPath, sess)
-		sess, err = globalLinuxX11Pool.get(ctx, display, xauthPath)
-		if err != nil {
+		if sess, err = globalLinuxX11Pool.get(ctx, display, xauthPath); err != nil {
 			return 0, 0, false
 		}
-		w, h, err = sess.Dimensions(ctx)
-		if err != nil {
+		if w, h, err = sess.Dimensions(ctx); err != nil {
 			globalLinuxX11Pool.evict(display, xauthPath, sess)
 			return 0, 0, false
 		}
@@ -205,8 +201,7 @@ func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev Unifie
 		if err != nil {
 			return nil, err
 		}
-		err = sess.InjectInput(ctx, ev)
-		if errors.Is(err, errX11NeedsClipboard) {
+		if err = sess.InjectInput(ctx, ev); errors.Is(err, errX11NeedsClipboard) {
 			if cerr := setLinuxClipboard(ctx, effEnv, ev.Text); cerr != nil {
 				return sess, cerr
 			}
@@ -243,8 +238,7 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 		cmd := exec.CommandContext(cctx, path, args...)
 		cmd.Env, cmd.Stdin = env, strings.NewReader(text)
 		if detachOutput {
-			devNull, nerr := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-			if nerr == nil {
+			if devNull, nerr := os.OpenFile(os.DevNull, os.O_WRONLY, 0); nerr == nil {
 				defer devNull.Close()
 				cmd.Stdout, cmd.Stderr = devNull, devNull
 			}

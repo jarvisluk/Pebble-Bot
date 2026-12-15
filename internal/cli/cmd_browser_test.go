@@ -24,8 +24,7 @@ func TestRunBrowserMainHelpAndSessions(t *testing.T) {
 	t.Setenv("PEBBLE_BROWSER_STATE_DIR", t.TempDir())
 	out.Reset()
 	errBuf.Reset()
-	code = runBrowserMain(context.Background(), []string{"sessions"}, &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), `"sessions"`) {
+	if code = runBrowserMain(context.Background(), []string{"sessions"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"sessions"`) {
 		t.Fatalf("sessions failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }

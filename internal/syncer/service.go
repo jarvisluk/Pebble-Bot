@@ -4,7 +4,6 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,11 +50,15 @@ type SyncStatus struct {
 type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error)
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
 type Syncer struct {
-	cfg              *config.HubConfig
-	store            *state.Store
-	hostID           string
-	opMu, mu         sync.Mutex
-	peerPushMu       map[string]*sync.Mutex
+	cfg    *config.HubConfig
+	store  *state.Store
+	hostID string
+	opMu,
+	mu sync.Mutex
+	peerPushMu,
+	peerPullMu map[string]*sync.Mutex
+	fileSyncMu       sync.Mutex
+	glueSyncedOnce   bool
 	applyPortableFn  ApplyPortableFunc
 	exportPortableFn ExportPortableFunc
 	lastSync         *SyncSummary
@@ -69,8 +72,9 @@ func New(cfg *config.HubConfig) *Syncer {
 }
 func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 	host, _ := os.Hostname()
-	host = strings.TrimSpace(host)
-	host = cmp.Or(host, "pebble")
+	if host = strings.TrimSpace(host); host == "" {
+		host = "pebble"
+	}
 	if store != nil {
 		host = store.GetOrCreateHostID(host)
 	}
@@ -78,8 +82,7 @@ func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 }
 func (s *Syncer) SetStore(store *state.Store) {
 	s.mu.Lock()
-	s.store = store
-	if store != nil {
+	if s.store = store; store != nil {
 		s.hostID = store.GetOrCreateHostID(s.hostID)
 	}
 	s.mu.Unlock()
@@ -117,7 +120,8 @@ func (s *Syncer) CheckpointPush(ctx context.Context) (CheckpointResult, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	s.mu.Lock()
-	exportFn, hostID := s.exportPortableFn, s.hostID
+	exportFn := s.exportPortableFn
+	hostID := s.hostID
 	s.mu.Unlock()
 	return CheckpointPushWithExport(ctx, s.cfg, hostID, exportFn)
 }
@@ -144,8 +148,7 @@ func (s *Syncer) Status() SyncStatus {
 	defer s.mu.Unlock()
 	st := SyncStatus{HostID: s.hostID, Role: s.cfg.Sync.EffectiveRole(), GitEnabled: s.cfg.Sync.GitEnabled(), WebDAVEnabled: s.cfg.Sync.WebDAVEnabled(), WebDAVReadOnly: s.cfg.Sync.WebDAVReadOnly(), LastSync: s.lastSync, LastCheckpoint: s.lastCheckpoint, LastCheckpointOK: s.lastCheckpointOK, LastError: s.lastError}
 	if s.cfg.Sync != nil {
-		st.PeerURL = sanitizePublicPeerURL(s.cfg.Sync.PeerURL)
-		if s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled {
+		if st.PeerURL = sanitizePublicPeerURL(s.cfg.Sync.PeerURL); s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled {
 			st.WebDAVPrefix = s.cfg.Sync.WebDAV.EffectivePrefix()
 		}
 	}
@@ -155,8 +158,7 @@ func (s *Syncer) RecordCheckpoint(ok bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastCheckpoint = time.Now().UTC().Format(time.RFC3339)
-	s.lastCheckpointOK = ok
-	if err != nil {
+	if s.lastCheckpointOK = ok; err != nil {
 		s.lastError = err.Error()
 	} else {
 		s.lastError = ""
@@ -166,8 +168,6 @@ func (s *Syncer) PullFromPeer(ctx context.Context, client *http.Client, peerBase
 	return s.PullFromPeerWithOptions(ctx, client, peerBaseURL, peerToken, PullOptions{})
 }
 func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, opts PullOptions) (SyncSummary, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	if s.cfg == nil {
 		return SyncSummary{}, errors.New("syncer config is nil")
 	}
@@ -175,19 +175,39 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	if base == "" {
 		return SyncSummary{}, errors.New("peerUrl is required")
 	}
+	peerKey := sanitizeHostTag(base)
+	pullLock := s.peerPullLock(peerKey)
+	pullLock.Lock()
+	defer pullLock.Unlock()
 	var (
-		bundle  config.PortableBundle
-		changed bool
-		cfgSnap *config.HubConfig
+		bundle         config.PortableBundle
+		changed        bool
+		cfgSnap        *config.HubConfig
+		remoteManifest Manifest
+		portableErr    error
+		manifestErr    error
 	)
+	var fetchWG sync.WaitGroup
 	if !opts.SkipPortable {
-		if err := doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/portable", tok, nil, &bundle); err != nil {
-			s.recordErr(err)
-			return SyncSummary{}, fmt.Errorf("fetch peer portable config: %w", err)
-		}
+		fetchWG.Add(1)
+		go func() {
+			defer fetchWG.Done()
+			portableErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/portable", tok, nil, &bundle)
+		}()
+	}
+	fetchWG.Add(1)
+	go func() {
+		defer fetchWG.Done()
+		manifestErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+	}()
+	fetchWG.Wait()
+	if portableErr != nil {
+		s.recordErr(portableErr)
+		return SyncSummary{}, fmt.Errorf("fetch peer portable config: %w", portableErr)
+	}
+	if !opts.SkipPortable {
 		var err error
-		changed, _, _, cfgSnap, err = s.applyPortable(bundle)
-		if err != nil {
+		if changed, _, _, cfgSnap, err = s.applyPortable(bundle); err != nil {
 			s.recordErr(err)
 			return SyncSummary{}, fmt.Errorf("apply portable config: %w", err)
 		}
@@ -195,65 +215,162 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	if cfgSnap == nil {
 		cfgSnap = s.cfg
 	}
-	if err := RebuildWorkspaceGlue(cfgSnap); err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, err
+	s.mu.Lock()
+	needGlue := changed || !s.glueSyncedOnce
+	s.mu.Unlock()
+	if needGlue {
+		if err := RebuildWorkspaceGlue(cfgSnap); err != nil {
+			s.recordErr(err)
+			return SyncSummary{}, err
+		}
+		s.mu.Lock()
+		s.glueSyncedOnce = true
+		s.mu.Unlock()
 	}
-	var remoteManifest Manifest
-	if err := doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest); err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", err)
+	if manifestErr != nil {
+		s.recordErr(manifestErr)
+		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", manifestErr)
 	}
 	hostID, store := s.hostAndStore()
-	localManifest, err := BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
-	if err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, err
-	}
-	localMap := make(map[string]FileEntry, len(localManifest.Files))
-	for _, f := range localManifest.Files {
-		localMap[f.Path] = f
-	}
-	var synced int
-	var conflicts []string
-	for _, rf := range remoteManifest.Files {
-		rf.UpdatedBy = cmp.Or(rf.UpdatedBy, remoteManifest.HostID)
-		if lf, ok := localMap[rf.Path]; ok {
-			if len(rf.VC) > 0 && len(lf.VC) > 0 {
-				if ord := lf.VC.Compare(rf.VC); ord == VCEqual || ord == VCAfter {
+	var (
+		synced     int
+		conflicts  []string
+		fileErr    error
+		msgSynced  int
+		runSynced  int
+		sessSynced int
+		deltaErr   error
+	)
+	var phaseWG sync.WaitGroup
+	phaseWG.Add(2)
+	go func() {
+		defer phaseWG.Done()
+		s.fileSyncMu.Lock()
+		defer s.fileSyncMu.Unlock()
+		localManifest, err := BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
+		if err != nil {
+			fileErr = err
+			return
+		}
+		localMap := make(map[string]FileEntry, len(localManifest.Files))
+		for _, f := range localManifest.Files {
+			localMap[f.Path] = f
+		}
+		toApply := make([]FileEntry, 0)
+		for _, rf := range remoteManifest.Files {
+			if rf.UpdatedBy == "" {
+				rf.UpdatedBy = remoteManifest.HostID
+			}
+			if lf, ok := localMap[rf.Path]; ok {
+				if len(rf.VC) > 0 && len(lf.VC) > 0 {
+					if ord := lf.VC.Compare(rf.VC); ord == VCEqual || ord == VCAfter {
+						continue
+					}
+				} else if !rf.Deleted && !lf.Deleted && lf.SHA256 == rf.SHA256 {
 					continue
 				}
-			} else if !rf.Deleted && !lf.Deleted && lf.SHA256 == rf.SHA256 {
+			} else if rf.Deleted && store == nil {
 				continue
 			}
-		} else if rf.Deleted && store == nil {
-			continue
+			toApply = append(toApply, rf)
 		}
-		applied, conflict, err := ApplyRemoteFileEntry(
-			s.cfg.ProjectRoot, hostID, store, rf,
-			func() ([]byte, error) {
-				return fetchPeerFile(ctx, cli, base, tok, rf.Path)
-			},
-		)
-		if err != nil {
-			s.recordErr(err)
-			return SyncSummary{}, fmt.Errorf("apply %s: %w", rf.Path, err)
+		if len(toApply) == 0 {
+			return
 		}
-		if applied || conflict != "" {
-			synced++
+		type fetchedFile struct {
+			entry FileEntry
+			data  []byte
+			err   error
 		}
-		if conflict != "" {
-			conflicts = append(conflicts, conflict)
+		fetched := make([]fetchedFile, len(toApply))
+		var downloadJobs []int
+		for i, rf := range toApply {
+			if fetched[i].entry = rf; !rf.Deleted {
+				downloadJobs = append(downloadJobs, i)
+			}
 		}
+		if len(downloadJobs) > 0 {
+			workers := 8
+			if len(downloadJobs) < workers {
+				workers = len(downloadJobs)
+			}
+			jobCh := make(chan int, len(downloadJobs))
+			for _, idx := range downloadJobs {
+				jobCh <- idx
+			}
+			close(jobCh)
+			var dlWG sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				dlWG.Add(1)
+				go func() {
+					defer dlWG.Done()
+					for idx := range jobCh {
+						if ctx.Err() != nil {
+							fetched[idx].err = ctx.Err()
+							continue
+						}
+						data, fErr := fetchPeerFile(ctx, cli, base, tok, fetched[idx].entry.Path)
+						fetched[idx].data = data
+						fetched[idx].err = fErr
+					}
+				}()
+			}
+			dlWG.Wait()
+		}
+		for _, item := range fetched {
+			if item.err != nil {
+				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, item.err)
+				return
+			}
+			data := item.data
+			applied, conflict, err := ApplyRemoteFileEntry(
+				s.cfg.ProjectRoot,
+				hostID,
+				store,
+				item.entry,
+				func() ([]byte, error) { return data, nil },
+			)
+			if err != nil {
+				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, err)
+				return
+			}
+			if applied || conflict != "" {
+				synced++
+			}
+			if conflict != "" {
+				conflicts = append(conflicts, conflict)
+			}
+		}
+	}()
+	go func() {
+		defer phaseWG.Done()
+		msgSynced, runSynced, sessSynced, deltaErr = s.pullDelta(ctx, cli, base, tok, remoteManifest.HostID)
+	}()
+	phaseWG.Wait()
+	if fileErr != nil {
+		s.recordErr(fileErr)
+		return SyncSummary{}, fileErr
 	}
-	msgSynced, runSynced, sessSynced, err := s.pullDelta(ctx, cli, base, tok, remoteManifest.HostID)
-	if err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, fmt.Errorf("pull delta: %w", err)
+	if deltaErr != nil {
+		s.recordErr(deltaErr)
+		return SyncSummary{}, fmt.Errorf("pull delta: %w", deltaErr)
 	}
 	summary := SyncSummary{Direction: "pull", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: changed, FilesChecked: len(remoteManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.recordSync(summary)
 	return summary, nil
+}
+func (s *Syncer) peerPullLock(peerKey string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerPullMu == nil {
+		s.peerPullMu = make(map[string]*sync.Mutex)
+	}
+	m := s.peerPullMu[peerKey]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.peerPullMu[peerKey] = m
+	}
+	return m
 }
 func (s *Syncer) peerPushLock(peerKey string) *sync.Mutex {
 	s.mu.Lock()
@@ -306,10 +423,8 @@ func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerB
 		return msgSynced, err
 	}
 	if len(extraMsgUIDs) > 0 {
-		_, store := s.hostAndStore()
-		if store != nil {
-			extraRows, eErr := store.ExportMessagesByUIDs(extraMsgUIDs, peerHost)
-			if eErr == nil && len(extraRows) > 0 {
+		if _, store := s.hostAndStore(); store != nil {
+			if extraRows, eErr := store.ExportMessagesByUIDs(extraMsgUIDs, peerHost); eErr == nil && len(extraRows) > 0 {
 				sessions := mergeReferencedSessions(store, nil, extraRows)
 				delta := state.SyncDelta{Messages: extraRows, Sessions: sessions}
 				var resp struct {
@@ -325,8 +440,6 @@ func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerB
 	return msgSynced, nil
 }
 func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
 	if s.cfg == nil {
 		return SyncSummary{}, errors.New("syncer config is nil")
 	}
@@ -336,29 +449,50 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	}
 	hostID, store := s.hostAndStore()
 	bundle := s.exportPortable(hostID)
-	var applyResp struct {
-		Changed bool `json:"changed"`
+	var (
+		applyResp struct {
+			Changed bool `json:"changed"`
+		}
+		portableErr    error
+		remoteManifest Manifest
+		manifestErr    error
+		localManifest  *Manifest
+		localErr       error
+	)
+	var prepWG sync.WaitGroup
+	prepWG.Add(3)
+	go func() {
+		defer prepWG.Done()
+		portableErr = doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
+	}()
+	go func() {
+		defer prepWG.Done()
+		manifestErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+	}()
+	go func() {
+		defer prepWG.Done()
+		s.fileSyncMu.Lock()
+		localManifest, localErr = BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
+		s.fileSyncMu.Unlock()
+	}()
+	prepWG.Wait()
+	if portableErr != nil {
+		s.recordErr(portableErr)
+		return SyncSummary{}, fmt.Errorf("push portable config: %w", portableErr)
 	}
-	if err := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp); err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, fmt.Errorf("push portable config: %w", err)
+	if localErr != nil {
+		s.recordErr(localErr)
+		return SyncSummary{}, localErr
 	}
-	localManifest, err := BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
-	if err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, err
-	}
-	var remoteManifest Manifest
-	if err := doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest); err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", err)
+	if manifestErr != nil {
+		s.recordErr(manifestErr)
+		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", manifestErr)
 	}
 	remoteMap := make(map[string]FileEntry, len(remoteManifest.Files))
 	for _, f := range remoteManifest.Files {
 		remoteMap[f.Path] = f
 	}
-	var synced int
-	var conflicts []string
+	toPush := make([]FileEntry, 0)
 	for _, lf := range localManifest.Files {
 		if rf, ok := remoteMap[lf.Path]; ok {
 			if len(lf.VC) > 0 && len(rf.VC) > 0 {
@@ -371,35 +505,100 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 		} else if lf.Deleted && store == nil {
 			continue
 		}
-		var data []byte
-		if !lf.Deleted {
-			var rErr error
-			data, _, rErr = ReadSyncedFile(s.cfg.ProjectRoot, lf.Path)
-			if rErr != nil {
-				continue
+		toPush = append(toPush, lf)
+	}
+	var (
+		synced     int
+		conflicts  []string
+		fileErr    error
+		msgSynced  int
+		runSynced  int
+		sessSynced int
+		deltaErr   error
+	)
+	var phaseWG sync.WaitGroup
+	phaseWG.Add(2)
+	go func() {
+		defer phaseWG.Done()
+		if len(toPush) == 0 {
+			return
+		}
+		type pushResult struct {
+			pushed   bool
+			conflict string
+			err      error
+		}
+		results := make([]pushResult, len(toPush))
+		workers := 8
+		if len(toPush) < workers {
+			workers = len(toPush)
+		}
+		jobCh := make(chan int, len(toPush))
+		for i := range toPush {
+			jobCh <- i
+		}
+		close(jobCh)
+		var pushWG sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			pushWG.Add(1)
+			go func() {
+				defer pushWG.Done()
+				for i := range jobCh {
+					if ctx.Err() != nil {
+						results[i].err = ctx.Err()
+						continue
+					}
+					lf := toPush[i]
+					var data []byte
+					if !lf.Deleted {
+						var rErr error
+						if data, _, rErr = ReadSyncedFile(s.cfg.ProjectRoot, lf.Path); rErr != nil {
+							continue
+						}
+					}
+					conflict, err := pushPeerFile(ctx, cli, base, tok, hostID, lf, data)
+					if err != nil {
+						results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
+						continue
+					}
+					results[i].pushed = true
+					results[i].conflict = conflict
+				}
+			}()
+		}
+		pushWG.Wait()
+		for _, r := range results {
+			if r.err != nil {
+				fileErr = r.err
+				return
+			}
+			if r.pushed {
+				synced++
+			}
+			if r.conflict != "" {
+				conflicts = append(conflicts, r.conflict)
 			}
 		}
-		conflict, err := pushPeerFile(ctx, cli, base, tok, hostID, lf, data)
-		if err != nil {
-			s.recordErr(err)
-			return SyncSummary{}, fmt.Errorf("push %s: %w", lf.Path, err)
+	}()
+	go func() {
+		defer phaseWG.Done()
+		peerKey := sanitizeHostTag(remoteManifest.HostID)
+		if peerKey == "" {
+			peerKey = sanitizeHostTag(base)
 		}
-		synced++
-		if conflict != "" {
-			conflicts = append(conflicts, conflict)
-		}
+		plock := s.peerPushLock(peerKey)
+		plock.Lock()
+		msgSynced, runSynced, sessSynced, deltaErr = s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
+		plock.Unlock()
+	}()
+	phaseWG.Wait()
+	if fileErr != nil {
+		s.recordErr(fileErr)
+		return SyncSummary{}, fileErr
 	}
-	peerKey := sanitizeHostTag(remoteManifest.HostID)
-	if peerKey == "" {
-		peerKey = sanitizeHostTag(base)
-	}
-	plock := s.peerPushLock(peerKey)
-	plock.Lock()
-	msgSynced, runSynced, sessSynced, err := s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
-	plock.Unlock()
-	if err != nil {
-		s.recordErr(err)
-		return SyncSummary{}, fmt.Errorf("push delta: %w", err)
+	if deltaErr != nil {
+		s.recordErr(deltaErr)
+		return SyncSummary{}, fmt.Errorf("push delta: %w", deltaErr)
 	}
 	summary := SyncSummary{Direction: "push", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: applyResp.Changed, FilesChecked: len(localManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.recordSync(summary)
@@ -414,16 +613,21 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 	if peerKey == "" {
 		peerKey = sanitizeHostTag(base)
 	}
-	msgKey, runKey, ackKey, sessKey := "sync_cursor:pull_msg:"+peerKey, "sync_cursor:pull_run:"+peerKey, "sync_cursor:pull_ack:"+peerKey, "sync_cursor:pull_session:"+peerKey
+	msgKey := "sync_cursor:pull_msg:" + peerKey
+	runKey := "sync_cursor:pull_run:" + peerKey
+	ackKey := "sync_cursor:pull_ack:" + peerKey
+	sessKey := "sync_cursor:pull_session:" + peerKey
 	var afterMsgID int64
 	if raw := store.GetMeta(msgKey); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			afterMsgID = n
 		}
 	}
-	afterRunAt, afterAckAt, afterSessionAt := store.GetMeta(runKey), store.GetMeta(ackKey), store.GetMeta(sessKey)
+	afterRunAt := store.GetMeta(runKey)
+	afterAckAt := store.GetMeta(ackKey)
+	afterSessionAt := store.GetMeta(sessKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
-	batchLimit := 500
+	batchLimit := 1000
 	for round := 0; round < 200; round++ {
 		q := url.Values{}
 		q.Set("afterMsgId", strconv.FormatInt(afterMsgID, 10))
@@ -460,14 +664,6 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			}
 			totalMsgs += ins
 		}
-		if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
-			afterSessionAt = delta.NextSessionCursor
-			_ = store.SetMeta(sessKey, afterSessionAt)
-		}
-		if delta.NextMsgCursor > afterMsgID {
-			afterMsgID = delta.NextMsgCursor
-			_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
-		}
 		if len(delta.RoutineRuns) > 0 {
 			ins, err := store.ImportRoutineRuns(delta.RoutineRuns)
 			if err != nil {
@@ -475,18 +671,30 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			}
 			totalRuns += ins
 		}
-		if delta.NextRunCursor != "" && state.CompareRoutineRunCursor(delta.NextRunCursor, afterRunAt) > 0 {
-			afterRunAt = delta.NextRunCursor
-			_ = store.SetMeta(runKey, afterRunAt)
-		}
 		if len(delta.RoutineErrorAcks) > 0 {
 			if _, err := store.ImportRoutineErrorAcks(delta.RoutineErrorAcks); err != nil {
 				return totalMsgs, totalRuns, totalSessions, err
 			}
 		}
+		metaUpdates := make(map[string]string, 4)
+		if delta.NextSessionCursor != "" && state.CompareSessionSyncCursor(delta.NextSessionCursor, afterSessionAt) > 0 {
+			afterSessionAt = delta.NextSessionCursor
+			metaUpdates[sessKey] = afterSessionAt
+		}
+		if delta.NextMsgCursor > afterMsgID {
+			afterMsgID = delta.NextMsgCursor
+			metaUpdates[msgKey] = strconv.FormatInt(afterMsgID, 10)
+		}
+		if delta.NextRunCursor != "" && state.CompareRoutineRunCursor(delta.NextRunCursor, afterRunAt) > 0 {
+			afterRunAt = delta.NextRunCursor
+			metaUpdates[runKey] = afterRunAt
+		}
 		if delta.NextAckCursor != "" && delta.NextAckCursor > afterAckAt {
 			afterAckAt = delta.NextAckCursor
-			_ = store.SetMeta(ackKey, afterAckAt)
+			metaUpdates[ackKey] = afterAckAt
+		}
+		if len(metaUpdates) > 0 {
+			_ = store.SetMetaBatch(metaUpdates)
 		}
 		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 {
 			break
@@ -507,8 +715,7 @@ func mergeReferencedSessions(store *state.Store, exported []state.SyncSessionRow
 	}
 	var missing []string
 	for _, m := range msgs {
-		sid := strings.TrimSpace(m.SessionID)
-		if sid != "" && !have[sid] {
+		if sid := strings.TrimSpace(m.SessionID); sid != "" && !have[sid] {
 			have[sid] = true
 			missing = append(missing, sid)
 		}
@@ -531,29 +738,35 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 	if peerKey == "" {
 		peerKey = sanitizeHostTag(base)
 	}
-	msgKey, runKey, ackKey, sessKey := "sync_cursor:push_msg:"+peerKey, "sync_cursor:push_run:"+peerKey, "sync_cursor:push_ack:"+peerKey, "sync_cursor:push_session:"+peerKey
+	msgKey := "sync_cursor:push_msg:" + peerKey
+	runKey := "sync_cursor:push_run:" + peerKey
+	ackKey := "sync_cursor:push_ack:" + peerKey
+	sessKey := "sync_cursor:push_session:" + peerKey
 	var afterMsgID int64
 	if raw := store.GetMeta(msgKey); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			afterMsgID = n
 		}
 	}
-	afterRunAt, afterAckAt, afterSessionAt := store.GetMeta(runKey), store.GetMeta(ackKey), store.GetMeta(sessKey)
+	afterRunAt := store.GetMeta(runKey)
+	afterAckAt := store.GetMeta(ackKey)
+	afterSessionAt := store.GetMeta(sessKey)
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
+	const pushBatchLimit = 1000
 	for round := 0; round < 50; round++ {
-		msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, 500, peerHost)
+		msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, pushBatchLimit, peerHost)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
-		runs, nextRun, err := store.ExportRoutineRunsSince(afterRunAt, 500)
+		runs, nextRun, err := store.ExportRoutineRunsSince(afterRunAt, pushBatchLimit)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
-		acks, nextAck, err := store.ExportRoutineErrorAcksSince(afterAckAt, 500)
+		acks, nextAck, err := store.ExportRoutineErrorAcksSince(afterAckAt, pushBatchLimit)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
-		exportedSessions, nextSess, err := store.ExportSessionsSince(afterSessionAt, 500)
+		exportedSessions, nextSess, err := store.ExportSessionsSince(afterSessionAt, pushBatchLimit)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
@@ -577,23 +790,27 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		totalMsgs += resp.MessagesInserted
 		totalRuns += resp.RoutineRunsInserted
 		totalSessions += resp.SessionsSynced
+		metaUpdates := make(map[string]string, 4)
 		if nextMsg > afterMsgID {
 			afterMsgID = nextMsg
-			_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
+			metaUpdates[msgKey] = strconv.FormatInt(afterMsgID, 10)
 		}
 		if nextRun != "" && state.CompareRoutineRunCursor(nextRun, afterRunAt) > 0 {
 			afterRunAt = nextRun
-			_ = store.SetMeta(runKey, afterRunAt)
+			metaUpdates[runKey] = afterRunAt
 		}
 		if nextAck != "" && nextAck > afterAckAt {
 			afterAckAt = nextAck
-			_ = store.SetMeta(ackKey, afterAckAt)
+			metaUpdates[ackKey] = afterAckAt
 		}
 		if nextSess != "" && state.CompareSessionSyncCursor(nextSess, afterSessionAt) > 0 {
 			afterSessionAt = nextSess
-			_ = store.SetMeta(sessKey, afterSessionAt)
+			metaUpdates[sessKey] = afterSessionAt
 		}
-		if len(msgs) < 500 && len(runs) < 500 && len(acks) < 500 && len(exportedSessions) < 500 {
+		if len(metaUpdates) > 0 {
+			_ = store.SetMetaBatch(metaUpdates)
+		}
+		if len(msgs) < pushBatchLimit && len(runs) < pushBatchLimit && len(acks) < pushBatchLimit && len(exportedSessions) < pushBatchLimit {
 			break
 		}
 	}
@@ -605,9 +822,11 @@ func sanitizePublicPeerURL(raw string) string {
 		return ""
 	}
 	if u, err := url.Parse(clean); err == nil && u.Scheme != "" {
-		u.User, u.Fragment, u.RawFragment = nil, "", ""
-		if u.RawQuery != "" {
-			q, removed := u.Query(), false
+		u.User = nil
+		u.Fragment = ""
+		if u.RawFragment = ""; u.RawQuery != "" {
+			q := u.Query()
+			removed := false
 			for k := range q {
 				switch strings.ToLower(strings.TrimSpace(k)) {
 				case "token", "access_token", "api_token", "apitoken", "secret":
@@ -627,7 +846,8 @@ func sanitizePublicPeerURL(raw string) string {
 }
 func normalizeOriginHost(scheme, host string) string {
 	u := &url.URL{Scheme: strings.ToLower(scheme), Host: host}
-	hostname, port := strings.ToLower(u.Hostname()), u.Port()
+	hostname := strings.ToLower(u.Hostname())
+	port := u.Port()
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		port = ""
 	}
@@ -640,7 +860,8 @@ func normalizeOriginHost(scheme, host string) string {
 	return hostname + ":" + port
 }
 func samePeerOrigin(rawA, rawB string) bool {
-	a, b := strings.TrimRight(strings.TrimSpace(rawA), "/"), strings.TrimRight(strings.TrimSpace(rawB), "/")
+	a := strings.TrimRight(strings.TrimSpace(rawA), "/")
+	b := strings.TrimRight(strings.TrimSpace(rawB), "/")
 	if a == "" || b == "" {
 		return false
 	}
@@ -649,14 +870,18 @@ func samePeerOrigin(rawA, rawB string) bool {
 	if errA != nil || errB != nil || ua.Scheme == "" || ub.Scheme == "" || ua.Host == "" || ub.Host == "" {
 		return false
 	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && normalizeOriginHost(ua.Scheme, ua.Host) == normalizeOriginHost(ub.Scheme, ub.Host)
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		normalizeOriginHost(ua.Scheme, ua.Host) == normalizeOriginHost(ub.Scheme, ub.Host)
 }
 func (s *Syncer) resolvePeer(client *http.Client, peerBaseURL, peerToken string) (string, string, *http.Client) {
 	rawBase := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
-	base, tok := rawBase, strings.TrimSpace(peerToken)
+	base := rawBase
+	tok := strings.TrimSpace(peerToken)
 	if s.cfg != nil && s.cfg.Sync != nil {
 		cfgPeerURL := strings.TrimRight(strings.TrimSpace(s.cfg.Sync.PeerURL), "/")
-		base = cmp.Or(base, cfgPeerURL)
+		if base == "" {
+			base = cfgPeerURL
+		}
 		if tok == "" && (rawBase == "" || samePeerOrigin(rawBase, cfgPeerURL)) {
 			tok = s.cfg.Sync.PeerToken
 		}
@@ -670,7 +895,8 @@ func (s *Syncer) resolvePeer(client *http.Client, peerBaseURL, peerToken string)
 func (s *Syncer) recordSync(summary SyncSummary) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lastSync, s.lastError = &summary, ""
+	s.lastSync = &summary
+	s.lastError = ""
 }
 func (s *Syncer) recordErr(err error) {
 	s.mu.Lock()

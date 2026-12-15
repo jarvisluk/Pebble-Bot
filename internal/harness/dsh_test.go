@@ -35,15 +35,28 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var streamed strings.Builder
-	res := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "dsh-bot", Workspace: tmp}, Prompt: "hi", OnText: func(chunk string) { streamed.WriteString(chunk) }}))(t, "RunTurn failed: %v")
-	tbFailIf(t, res.Text != "Hello", "expected res.Text=Hello, got %q", res.Text)
-	tbLazyF(t, streamed.String() != "Hello", "expected all chunks streamed to OnText, got %q", func() []any { return []any{streamed.String()} })
+	res, err := h.RunTurn(ctx, RunOptions{
+		Bot:    config.BotConfig{ID: "dsh-bot", Workspace: tmp},
+		Prompt: "hi",
+		OnText: func(chunk string) { streamed.WriteString(chunk) },
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Text != "Hello" {
+		t.Fatalf("expected res.Text=Hello, got %q", res.Text)
+	}
+	if streamed.String() != "Hello" {
+		t.Fatalf("expected all chunks streamed to OnText, got %q", streamed.String())
+	}
 }
 func TestDshConcurrentApprovalDoesNotBlockReadLoop(t *testing.T) {
 	t.Parallel()
@@ -82,13 +95,19 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
-	enteredA, releaseA, resACh, errACh := make(chan struct{}), make(chan struct{}), make(chan string, 1), make(chan error, 1)
+	enteredA := make(chan struct{})
+	releaseA := make(chan struct{})
+	resACh := make(chan string, 1)
+	errACh := make(chan error, 1)
 	go func() {
 		res, err := h.RunTurn(context.Background(), RunOptions{
-			Bot: config.BotConfig{ID: "bot-a", Workspace: tmp, PermissionMode: config.PermissionModeAsk}, Prompt: "botA_slow",
+			Bot:    config.BotConfig{ID: "bot-a", Workspace: tmp, PermissionMode: config.PermissionModeAsk},
+			Prompt: "botA_slow",
 			OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
 				close(enteredA)
 				<-releaseA
@@ -105,17 +124,23 @@ done
 	<-enteredA
 	ctxB, cancelB := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelB()
-	resB, errB := h.RunTurn(ctxB, RunOptions{Bot: config.BotConfig{ID: "bot-b", Workspace: tmp, PermissionMode: config.PermissionModeAuto}, Prompt: "botB_fast"})
-	tbFailIf(t, errB != nil || resB.Text != "B-done", "bot B blocked or failed while bot A awaited approval: res=%+v err=%v", resB, errB)
+	if resB, errB := h.RunTurn(ctxB, RunOptions{Bot: config.BotConfig{ID: "bot-b", Workspace: tmp, PermissionMode: config.PermissionModeAuto}, Prompt: "botB_fast"}); errB != nil || resB.Text != "B-done" {
+		t.Fatalf("bot B blocked or failed while bot A awaited approval: res=%+v err=%v", resB, errB)
+	}
 	close(releaseA)
-	tbMustf(t, <-errACh, "bot A failed: %v")
-	tbGotEq(t, <-resACh, "A-done", "bot A text = %q, want A-done")
+	if errA := <-errACh; errA != nil {
+		t.Fatalf("bot A failed: %v", errA)
+	}
+	if got := <-resACh; got != "A-done" {
+		t.Fatalf("bot A text = %q, want A-done", got)
+	}
 }
 func TestDshEnsureDoesNotPublishFailedInitialize(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
-	attemptFile, fakeDsh := filepath.Join(tmp, "attempts"), filepath.Join(tmp, "dsh")
+	attemptFile := filepath.Join(tmp, "attempts")
+	fakeDsh := filepath.Join(tmp, "dsh")
 	script := `#!/bin/sh
 n=0
 if [ -f "` + attemptFile + `" ]; then n=$(cat "` + attemptFile + `"); fi
@@ -142,25 +167,45 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
-	tbFailNowIf(t, tbDrop1(h.ensure(context.Background())) == nil, "expected first ensure to fail on initialize error")
+	if _, err := h.ensure(context.Background()); err == nil {
+		t.Fatal("expected first ensure to fail on initialize error")
+	}
 	h.mu.Lock()
 	published := h.conn
 	h.mu.Unlock()
-	tbFailNowIf(t, published != nil, "ensure must not publish h.conn when initialize fails")
-	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-rec", Workspace: tmp}, Prompt: "hi"}))(t, "second RunTurn after failed init failed: %v")
-	tbFailIf(t, res.Text != "recovered", "res.Text = %q, want recovered", res.Text)
+	if published != nil {
+		t.Fatal("ensure must not publish h.conn when initialize fails")
+	}
+	res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-rec", Workspace: tmp}, Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("second RunTurn after failed init failed: %v", err)
+	}
+	if res.Text != "recovered" {
+		t.Fatalf("res.Text = %q, want recovered", res.Text)
+	}
 }
 func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-	h, lp1 := &DshHarness{}, tbVal(startLineProc(exec.Command("/bin/sh", "-c", "sleep 30")))(t)
+	h := &DshHarness{}
+	lp1, err := startLineProc(exec.Command("/bin/sh", "-c", "sleep 30"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer lp1.kill()
-	lp2 := tbVal(startLineProc(exec.Command("/bin/sh", "-c", "sleep 30")))(t)
+	lp2, err := startLineProc(exec.Command("/bin/sh", "-c", "sleep 30"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer lp2.kill()
-	c1, c2, ch1 := newDshConn(lp1), newDshConn(lp2), make(chan acpResponse, 1)
+	c1 := newDshConn(lp1)
+	c2 := newDshConn(lp2)
+	ch1 := make(chan acpResponse, 1)
 	c1.pending[1] = ch1
 	ch2 := make(chan acpResponse, 1)
 	c2.pending[1] = ch2
@@ -180,7 +225,9 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 	}
 	select {
 	case res := <-ch1:
-		tbFailNowIf(t, res.Err == nil, "expected error for c1 pending request")
+		if res.Err == nil {
+			t.Fatal("expected error for c1 pending request")
+		}
 	default:
 		t.Fatal("expected c1 pending request to be failed on c1 exit")
 	}
@@ -192,17 +239,22 @@ func TestDshOldReadLoopExitDoesNotWipeNewerConnPendingOrNilPanic(t *testing.T) {
 	c2.mu.Lock()
 	_, c2StillPending := c2.pending[1]
 	c2.mu.Unlock()
-	tbFailNowIf(t, !c2StillPending, "old c1 readLoop deleted newer c2 pending entry")
+	if !c2StillPending {
+		t.Fatal("old c1 readLoop deleted newer c2 pending entry")
+	}
 	h.mu.Lock()
 	cur := h.conn
 	h.mu.Unlock()
-	tbFailNowIf(t, cur != c2, "old c1 readLoop cleared newer h.conn")
+	if cur != c2 {
+		t.Fatal("old c1 readLoop cleared newer h.conn")
+	}
 }
 func TestDshReloadDuringTurnDoesNotNilPanicAndPermFailsClosed(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
-	permLog, fakeDsh := filepath.Join(tmp, "dsh-perm.log"), filepath.Join(tmp, "dsh")
+	permLog := filepath.Join(tmp, "dsh-perm.log")
+	fakeDsh := filepath.Join(tmp, "dsh")
 	script := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -226,22 +278,37 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
-	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-fc", Workspace: tmp, Model: "deepseek-official/deepseek-v4-flash", PermissionMode: config.PermissionModeAsk}, Prompt: "hi"})), "RunTurn failed: %v")
-	raw := tbVal(os.ReadFile(permLog))(t, "read permLog: %v")
+	if _, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-fc", Workspace: tmp, Model: "deepseek-official/deepseek-v4-flash", PermissionMode: config.PermissionModeAsk}, Prompt: "hi"}); err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	raw, err := os.ReadFile(permLog)
+	if err != nil {
+		t.Fatalf("read permLog: %v", err)
+	}
 	var msg rpcMessage
-	tbMustf(t, json.Unmarshal(raw, &msg), "unmarshal perm response %q: %v", raw)
-	tbFailIf(t, !strings.Contains(string(raw), `"optionId":"deny"`) || strings.Contains(string(raw), `"allow"`), "expected early dsh permission before setTurn to fail closed with deny, got: %s", raw)
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("unmarshal perm response %q: %v", raw, err)
+	}
+	if !strings.Contains(string(raw), `"optionId":"deny"`) || strings.Contains(string(raw), `"allow"`) {
+		t.Fatalf("expected early dsh permission before setTurn to fail closed with deny, got: %s", raw)
+	}
 	h.Reload()
-	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-fc", Workspace: tmp}, Prompt: "after-reload"})), "RunTurn after Reload failed: %v")
+	if _, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-fc", Workspace: tmp}, Prompt: "after-reload"}); err != nil {
+		t.Fatalf("RunTurn after Reload failed: %v", err)
+	}
 }
 func TestDshCancelDeadlineRecyclesWedgedConnAndClearsSessionToBot(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
-	pidLog, promptStarted, fakeDsh := filepath.Join(tmp, "dsh-pids.log"), filepath.Join(tmp, "prompt-started"), filepath.Join(tmp, "dsh-wedge")
+	pidLog := filepath.Join(tmp, "dsh-pids.log")
+	promptStarted := filepath.Join(tmp, "prompt-started")
+	fakeDsh := filepath.Join(tmp, "dsh-wedge")
 	script := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
@@ -267,7 +334,9 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh, cancelWait: 80 * time.Millisecond}
 	defer h.Close()
 	ctx1, cancel1 := context.WithCancel(context.Background())
@@ -283,18 +352,30 @@ done
 		cancel1()
 	}()
 	partial, err := h.RunTurn(ctx1, RunOptions{Bot: config.BotConfig{ID: "b-wedge", Workspace: tmp}, Prompt: "wedge_me"})
-	tbFailIf(t, err == nil || !strings.Contains(err.Error(), "interrupted"), "expected interrupted error on cancelDeadline, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("expected interrupted error on cancelDeadline, got %v", err)
+	}
 	h.mu.Lock()
 	connAfter := h.conn
 	_, staleMap := h.sessionToBot[partial.SessionID]
 	h.mu.Unlock()
-	tbFailNowIf(t, connAfter != nil, "expected h.conn cleared after cancelDeadline killed wedged process")
-	tbLazyF(t, staleMap, "expected sessionToBot[%q] deleted after cancelDeadline", func() []any { return []any{partial.SessionID} })
+	if connAfter != nil {
+		t.Fatal("expected h.conn cleared after cancelDeadline killed wedged process")
+	}
+	if staleMap {
+		t.Fatalf("expected sessionToBot[%q] deleted after cancelDeadline", partial.SessionID)
+	}
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-wedge", Workspace: tmp}, Prompt: "fresh_ok"})
-	tbFailIf(t, err != nil || res2.Text != "recovered", "expected recovery turn after wedged conn kill to succeed, got res=%+v err=%v", res2, err)
-	rawPids := tbVal(os.ReadFile(pidLog))(t)
-	pids := strings.Split(strings.TrimSpace(string(rawPids)), "\n")
-	tbFailIf(t, len(pids) != 2 || pids[0] == pids[1], "expected 2 distinct dsh PIDs after recycling wedged conn, got %q", string(rawPids))
+	if err != nil || res2.Text != "recovered" {
+		t.Fatalf("expected recovery turn after wedged conn kill to succeed, got res=%+v err=%v", res2, err)
+	}
+	rawPids, err := os.ReadFile(pidLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pids := strings.Split(strings.TrimSpace(string(rawPids)), "\n"); len(pids) != 2 || pids[0] == pids[1] {
+		t.Fatalf("expected 2 distinct dsh PIDs after recycling wedged conn, got %q", string(rawPids))
+	}
 }
 func TestDshCloseAndReloadAbortInFlightEnsure(t *testing.T) {
 	t.Parallel()
@@ -304,7 +385,9 @@ func TestDshCloseAndReloadAbortInFlightEnsure(t *testing.T) {
 			t.Parallel()
 			acquireShellSlot(t)
 			tmp := t.TempDir()
-			initEntered, unblockFlag, fakeDsh := filepath.Join(tmp, "init-entered"), filepath.Join(tmp, "unblock"), filepath.Join(tmp, "dsh-hang-init")
+			initEntered := filepath.Join(tmp, "init-entered")
+			unblockFlag := filepath.Join(tmp, "unblock")
+			fakeDsh := filepath.Join(tmp, "dsh-hang-init")
 			script := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -326,7 +409,9 @@ while IFS= read -r line; do
   esac
 done
 `
-			tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+			if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			h := &DshHarness{binary: fakeDsh}
 			defer h.Close()
 			ensureDone := make(chan error, 1)
@@ -348,17 +433,25 @@ done
 			}
 			select {
 			case err := <-ensureDone:
-				tbFailIf(t, err == nil, "expected ensure() to abort on %s()", action)
+				if err == nil {
+					t.Fatalf("expected ensure() to abort on %s()", action)
+				}
 			case <-time.After(2 * time.Second):
 				t.Fatalf("ensure() hung after %s()", action)
 			}
 			h.mu.Lock()
 			gotConn := h.conn
 			h.mu.Unlock()
-			tbFailIf(t, gotConn != nil, "expected h.conn == nil after %s() aborted ensure()", action)
+			if gotConn != nil {
+				t.Fatalf("expected h.conn == nil after %s() aborted ensure()", action)
+			}
 			if action == "reload" {
-				tbMust(t, os.WriteFile(unblockFlag, []byte("1"), 0o644))
-				tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-reload", Workspace: tmp}, Prompt: "ok"})), "expected RunTurn after Reload() to succeed, got %v")
+				if err := os.WriteFile(unblockFlag, []byte("1"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-reload", Workspace: tmp}, Prompt: "ok"}); err != nil {
+					t.Fatalf("expected RunTurn after Reload() to succeed, got %v", err)
+				}
 			}
 		})
 	}
@@ -386,25 +479,37 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
 	bot := config.BotConfig{ID: "b-early", Workspace: tmp}
 	res, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "hi"})
-	tbFailIf(t, err != nil || res.Text != "early ok", "RunTurn failed: res=%+v err=%v", res, err)
-	cmds, foundAudit := tbVal(h.ListCommands(context.Background(), bot))(t, "ListCommands failed: %v"), false
+	if err != nil || res.Text != "early ok" {
+		t.Fatalf("RunTurn failed: res=%+v err=%v", res, err)
+	}
+	cmds, err := h.ListCommands(context.Background(), bot)
+	if err != nil {
+		t.Fatalf("ListCommands failed: %v", err)
+	}
+	foundAudit := false
 	for _, c := range cmds {
 		if c.Name == "audit" {
 			foundAudit = true
 			break
 		}
 	}
-	tbFailIf(t, !foundAudit, "expected early available_commands_update 'audit' to be retained, got %+v", cmds)
+	if !foundAudit {
+		t.Fatalf("expected early available_commands_update 'audit' to be retained, got %+v", cmds)
+	}
 	h.Reload()
 	h.mu.Lock()
 	left := len(h.sessionToBot)
 	h.mu.Unlock()
-	tbFailIf(t, left != 0, "expected sessionToBot empty after Reload(), got %d entries", left)
+	if left != 0 {
+		t.Fatalf("expected sessionToBot empty after Reload(), got %d entries", left)
+	}
 }
 func TestDshToolCallFallbackDedupAndDrain(t *testing.T) {
 	t.Parallel()
@@ -436,12 +541,23 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh}
 	defer h.Close()
 	var tools []string
-	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-tools-bot", Workspace: tmp}, Prompt: "run tools", OnToolUse: func(name string) { tools = append(tools, name) }}))(t, "RunTurn failed: %v")
-	tbFailIf(t, res.Text != "all done", "res.Text = %q, want all done", res.Text)
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "dsh-tools-bot", Workspace: tmp},
+		Prompt:    "run tools",
+		OnToolUse: func(name string) { tools = append(tools, name) },
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Text != "all done" {
+		t.Fatalf("res.Text = %q, want all done", res.Text)
+	}
 	want := "read_file,edit_file,execute"
 	if got := strings.Join(tools, ","); got != want {
 		t.Fatalf("OnToolUse = %q, want %q", got, want)
@@ -451,7 +567,11 @@ func TestDshCancelDeadlinePreservesSharedProcWhenSiblingActive(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
-	pidLog, botAStarted, botBStarted, releaseBotB, fakeDsh := filepath.Join(tmp, "dsh-shared-pids.log"), filepath.Join(tmp, "bot-a-started"), filepath.Join(tmp, "bot-b-started"), filepath.Join(tmp, "release-b"), filepath.Join(tmp, "dsh-shared")
+	pidLog := filepath.Join(tmp, "dsh-shared-pids.log")
+	botAStarted := filepath.Join(tmp, "bot-a-started")
+	botBStarted := filepath.Join(tmp, "bot-b-started")
+	releaseBotB := filepath.Join(tmp, "release-b")
+	fakeDsh := filepath.Join(tmp, "dsh-shared")
 	script := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
@@ -482,7 +602,9 @@ while IFS= read -r line; do
   esac
 done
 `
-	tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	h := &DshHarness{binary: fakeDsh, cancelWait: 80 * time.Millisecond}
 	defer h.Close()
 	waitForFile := func(path string) {
@@ -516,40 +638,58 @@ done
 	waitForFile(botBStarted)
 	cancelA()
 	outA := <-resACh
-	tbFailIf(t, outA.err == nil || !strings.Contains(outA.err.Error(), "interrupted"), "expected Bot A interrupted error on cancelDeadline, got %+v", outA)
+	if outA.err == nil || !strings.Contains(outA.err.Error(), "interrupted") {
+		t.Fatalf("expected Bot A interrupted error on cancelDeadline, got %+v", outA)
+	}
 	h.mu.Lock()
 	conn := h.conn
 	_, botAStillMapped := h.sessionToBot[outA.res.SessionID]
 	h.mu.Unlock()
-	tbFailNowIf(t, conn == nil || !conn.proc.alive(), "Bot A cancelDeadline killed shared dsh process while sibling Bot B was active")
-	tbLazyF(t, botAStillMapped, "expected Bot A session %q removed from sessionToBot", func() []any { return []any{outA.res.SessionID} })
-	tbMust(t, os.WriteFile(releaseBotB, []byte("go"), 0o644))
+	if conn == nil || !conn.proc.alive() {
+		t.Fatal("Bot A cancelDeadline killed shared dsh process while sibling Bot B was active")
+	}
+	if botAStillMapped {
+		t.Fatalf("expected Bot A session %q removed from sessionToBot", outA.res.SessionID)
+	}
+	if err := os.WriteFile(releaseBotB, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case outB := <-resBCh:
-		tbFailIf(t, outB.err != nil || outB.res == nil || outB.res.Text != "B-survived", "sibling Bot B failed after Bot A cancelDeadline: %+v", outB)
+		if outB.err != nil || outB.res == nil || outB.res.Text != "B-survived" {
+			t.Fatalf("sibling Bot B failed after Bot A cancelDeadline: %+v", outB)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("sibling Bot B hung after Bot A cancelDeadline")
 	}
 	conn.mu.Lock()
 	pendingLeft := len(conn.pending)
 	conn.mu.Unlock()
-	tbFailIf(t, pendingLeft != 0, "expected 0 leaked pending entries after both turns finished, got %d", pendingLeft)
-	rawPids := tbVal(os.ReadFile(pidLog))(t)
-	pids := strings.Split(strings.TrimSpace(string(rawPids)), "\n")
-	tbFailIf(t, len(pids) != 1, "expected exactly 1 shared dsh process PID (never killed/restarted), got %d:\n%s", len(pids), rawPids)
+	if pendingLeft != 0 {
+		t.Fatalf("expected 0 leaked pending entries after both turns finished, got %d", pendingLeft)
+	}
+	rawPids, err := os.ReadFile(pidLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pids := strings.Split(strings.TrimSpace(string(rawPids)), "\n"); len(pids) != 1 {
+		t.Fatalf("expected exactly 1 shared dsh process PID (never killed/restarted), got %d:\n%s", len(pids), rawPids)
+	}
 }
 func TestDshSessionResumeErrorVsUnsupportedFallback(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, resumeErr string
-		wantFallback    bool
+		name,
+		resumeErr string
+		wantFallback bool
 	}{{name: "missing session returns failed-to-resume without silent session/new", resumeErr: `{"code":-32000,"message":"session not found"}`, wantFallback: false}, {name: "unsupported -32601 falls back to session/new", resumeErr: `{"code":-32601,"message":"Method not found"}`, wantFallback: true}} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			acquireShellSlot(t)
 			tmp := t.TempDir()
-			logFile, fakeDsh := filepath.Join(tmp, "dsh-resume.log"), filepath.Join(tmp, "dsh-res")
+			logFile := filepath.Join(tmp, "dsh-resume.log")
+			fakeDsh := filepath.Join(tmp, "dsh-res")
 			script := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -572,17 +712,37 @@ while IFS= read -r line; do
   esac
 done
 `
-			tbMust(t, os.WriteFile(fakeDsh, []byte(script), 0o755))
+			if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			h := &DshHarness{binary: fakeDsh}
 			defer h.Close()
 			res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dsh-r", Workspace: tmp}, SessionID: "missing-dsh-1", Prompt: "hi"})
 			rawLog, _ := os.ReadFile(logFile)
 			if tc.wantFallback {
-				tbFailIf(t, err != nil || res.SessionID != "dsh-new-1", "expected fallback to session/new, res=%+v err=%v", res, err)
+				if err != nil || res.SessionID != "dsh-new-1" {
+					t.Fatalf("expected fallback to session/new, res=%+v err=%v", res, err)
+				}
 				return
 			}
-			tbFailIf(t, err == nil || !strings.Contains(err.Error(), `failed to resume session "missing-dsh-1"`), "expected explicit failed to resume error, got res=%+v err=%v", res, err)
-			tbFailIf(t, strings.Contains(string(rawLog), "NEW"), "dsh missing session must not fall back to session/new:\n%s", rawLog)
+			if err == nil || !strings.Contains(err.Error(), `failed to resume session "missing-dsh-1"`) {
+				t.Fatalf("expected explicit failed to resume error, got res=%+v err=%v", res, err)
+			}
+			if strings.Contains(string(rawLog), "NEW") {
+				t.Fatalf("dsh missing session must not fall back to session/new:\n%s", rawLog)
+			}
 		})
+	}
+}
+func TestSameDshModelIDRespectsExplicitProvider(t *testing.T) {
+	t.Parallel()
+	if !sameDshModelID("deepseek/deepseek-chat", "deepseek/deepseek-chat") {
+		t.Fatal("exact provider/model should match")
+	}
+	if sameDshModelID("deepseek/deepseek-chat", "openrouter/deepseek-chat") {
+		t.Fatal("different explicit providers must not match")
+	}
+	if !sameDshModelID("deepseek/deepseek-chat", "deepseek-chat") {
+		t.Fatal("bare requested model should match same bare model")
 	}
 }

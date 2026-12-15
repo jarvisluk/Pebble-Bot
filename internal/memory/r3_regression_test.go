@@ -23,8 +23,7 @@ func TestSyncEmbeddingsStopsImmediatelyWhenUpdateConfigDisables(t *testing.T) {
 	var batchCalls atomic.Int32
 	firstBatchStarted, releaseFirstBatch := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		call := batchCalls.Add(1)
-		if call == 1 {
+		if call := batchCalls.Add(1); call == 1 {
 			close(firstBatchStarted)
 			<-releaseFirstBatch
 		}

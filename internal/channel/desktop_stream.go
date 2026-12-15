@@ -99,8 +99,7 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	var err error
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		var eng *desktop.Engine
 		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
 		zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
@@ -135,8 +134,7 @@ func (s *HTTPServer) handleDesktopSetup(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	var res desktop.SetupResult
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -181,8 +179,7 @@ func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	var st desktop.HostStatus
-	selfHostID := s.selfHostID()
-	if spec.IsLocalFor(selfHostID) {
+	if selfHostID := s.selfHostID(); spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

@@ -41,8 +41,7 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 		if err == nil {
 			return
 		}
-		low := strings.ToLower(err.Error())
-		if strings.Contains(low, "busy") || strings.Contains(low, "locked") {
+		if low := strings.ToLower(err.Error()); strings.Contains(low, "busy") || strings.Contains(low, "locked") {
 			busyErrs.Add(1)
 		} else {
 			otherErrs.Add(1)
@@ -94,8 +93,7 @@ func TestReadDBPoolConcurrencyZeroBusyAndCleanClose(t *testing.T) {
 						recordErr("ListSessions", err)
 					}
 				case 3:
-					rows, next, err := store.ExportMessagesSince(cursor, 50)
-					if err != nil {
+					if rows, next, err := store.ExportMessagesSince(cursor, 50); err != nil {
 						recordErr("ExportMessagesSince", err)
 					} else if len(rows) > 0 {
 						cursor = next

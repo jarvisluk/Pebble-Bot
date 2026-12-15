@@ -160,7 +160,7 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 	)
 	if err != nil {
 		like := "%" + escapeLike(strings.ToLower(strings.TrimSpace(query))) + "%"
-		rows, err = s.reader().Query(
+		if rows, err = s.reader().Query(
 			`
 			SELECT m.msg_uid, m.turn, m.role, m.text, m.created_at
 			FROM messages m
@@ -171,8 +171,7 @@ func (s *Store) sessionSnippets(sessionID, query string, max int) ([]SearchSnipp
 			LIMIT ?
 		`,
 			sessionID, like, max,
-		)
-		if err != nil {
+		); err != nil {
 			return nil, err
 		}
 	}
@@ -259,9 +258,8 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 		if opts.Offset > 0 || opts.Limit > 0 {
 			off, lim := max(0, opts.Offset), opts.Limit
 			zzIf(lim <= 0, func() { lim = 20 })
-			lim = min(lim, 100)
-			if off < total {
-				rows, err = s.reader().Query(
+			if lim = min(lim, 100); off < total {
+				if rows, err = s.reader().Query(
 					`
 					SELECT `+messageSelectCols+`
 					FROM messages
@@ -270,8 +268,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 					LIMIT ? OFFSET ?
 				`,
 					sess.ID, lim, off,
-				)
-				if err != nil {
+				); err != nil {
 					return nil, err
 				}
 				startOffset, hasMore = off, off+lim < total
@@ -283,7 +280,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 			zzIf(tail <= 0, func() { tail = 20 })
 			tail = min(tail, 100)
 			zzIf(total > tail, func() { startOffset, hasMore = total-tail, true })
-			rows, err = s.reader().Query(
+			if rows, err = s.reader().Query(
 				`
 				SELECT `+messageSelectCols+`
 				FROM messages
@@ -292,8 +289,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 				LIMIT ?
 			`,
 				sess.ID, tail,
-			)
-			if err != nil {
+			); err != nil {
 				return nil, err
 			}
 		}
@@ -348,12 +344,10 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		total = len(pool)
-		if opts.Offset > 0 || opts.Limit > 0 {
+		if total = len(pool); opts.Offset > 0 || opts.Limit > 0 {
 			off, lim := max(0, opts.Offset), opts.Limit
 			zzIf(lim <= 0, func() { lim = 20 })
-			lim = min(lim, 100)
-			if off < total {
+			if lim = min(lim, 100); off < total {
 				end := min(total, off+lim)
 				sliced, startOffset, hasMore = append(sliced, pool[off:end]...), off, end < total
 			} else {

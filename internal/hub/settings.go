@@ -51,8 +51,7 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 	var normTier string
 	if tier != nil {
 		var err error
-		normTier, err = protocol.NormalizePriorityTier(*tier)
-		if err != nil {
+		if normTier, err = protocol.NormalizePriorityTier(*tier); err != nil {
 			return err
 		}
 		normTier = cmp.Or(normTier, protocol.PeerPriorityStandard)
@@ -69,8 +68,7 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 		nextWeight = h.cfg.Node.PriorityWeight
 	}
 	if tier != nil {
-		nextTier = normTier
-		if weight == nil {
+		if nextTier = normTier; weight == nil {
 			nextWeight = 0
 		}
 	}
@@ -147,8 +145,7 @@ func (h *Hub) DefaultHarness() string {
 	return "opencode"
 }
 func (h *Hub) SetDefaultHarness(harness string) error {
-	harness = strings.TrimSpace(harness)
-	if harness != "" {
+	if harness = strings.TrimSpace(harness); harness != "" {
 		if _, err := h.registry.Get(harness); err != nil {
 			return err
 		}
@@ -177,8 +174,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness = b.Harness
-			lane.bot.Model = b.Model
-			if b.Harness != prevHarness || b.Model != prevModel {
+			if lane.bot.Model = b.Model; b.Harness != prevHarness || b.Model != prevModel {
 				lane.sessionGen.Add(1)
 				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 			}
@@ -273,7 +269,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	h.lanesMu.Lock()
 	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(
+		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
@@ -294,8 +290,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 				}
 				return nil
 			},
-		)
-		if err != nil {
+		); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -304,13 +299,11 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	h.cfg.DefaultModels = clean
 	var changedSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
-		b := &h.cfg.Bots[i]
-		if b.ModelInherited {
+		if b := &h.cfg.Bots[i]; b.ModelInherited {
 			prevModel := b.Model
 			b.Model = h.cfg.DefaultModelFor(b.Harness)
 			if lane := h.lanes[b.ID]; lane != nil {
-				lane.bot.Model = b.Model
-				if b.Model != prevModel {
+				if lane.bot.Model = b.Model; b.Model != prevModel {
 					lane.sessionGen.Add(1)
 					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 				}
@@ -347,8 +340,7 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	h.cfg.OnboardingCompleted = done
-	if done && h.store != nil {
+	if h.cfg.OnboardingCompleted = done; done && h.store != nil {
 		_ = h.store.SetMeta(localSetupCompletedMetaKey, "1")
 	}
 	return nil
@@ -463,13 +455,11 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	}
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
-	prevExpandedModel := h.cfg.DesktopModel
-	if h.cfg.ConfigPath != "" {
+	if prevExpandedModel := h.cfg.DesktopModel; h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
-				raw.DesktopHarness = harnessKind
-				if model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
+				if raw.DesktopHarness = harnessKind; model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
 					return nil
 				}
 				raw.DesktopModel = model
@@ -561,8 +551,7 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 			nextView = *allowPeerView
 		}
 		if allowPeerControl != nil {
-			nextControl = *allowPeerControl
-			if nextControl {
+			if nextControl = *allowPeerControl; nextControl {
 				nextView = true
 			}
 		}

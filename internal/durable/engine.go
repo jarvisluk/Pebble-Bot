@@ -111,8 +111,7 @@ func NewEngine(store StepLog, opts EngineOptions) *Engine {
 }
 func (e *Engine) now() time.Time { return e.clock().UTC() }
 func (e *Engine) CreateTask(ctx context.Context, taskID string, input any) (*TaskSnapshot, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	existing, err := e.store.LoadSteps(ctx, taskID)
@@ -157,8 +156,7 @@ func (e *Engine) Inspect(ctx context.Context, taskID string) (*TaskSnapshot, err
 	return Replay(taskID, steps)
 }
 func (e *Engine) RunTask(ctx context.Context, taskID string, fn TaskFunc, opts ...RunOption) (*TaskSnapshot, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	if fn == nil {
@@ -187,8 +185,7 @@ func (e *Engine) RunTask(ctx context.Context, taskID string, fn TaskFunc, opts .
 	return e.executeTask(ctx, taskID, fn, false, opts...)
 }
 func (e *Engine) ResumeTask(ctx context.Context, taskID string, fn TaskFunc, opts ...RunOption) (*TaskSnapshot, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	snap, err := e.Inspect(ctx, taskID)
@@ -298,8 +295,7 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 			zzIf(errors.Is(err, ErrStaleLease), func() { markLostLease() })
 			return nil, err
 		}
-		snap.State = StateResuming
-		if snap.PendingApproval != nil {
+		if snap.State = StateResuming; snap.PendingApproval != nil {
 			pending := snap.PendingApproval
 			if _, err := e.requestApprovalWithHandler(WithLease(turnCtx, lease), taskID, pending.StepSeq, pending.Request, cfg.approvalHandler); err != nil {
 				if errors.Is(err, ErrStaleLease) || errors.Is(context.Cause(turnCtx), ErrStaleLease) {
@@ -308,8 +304,7 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 				}
 				return e.safeInspect(taskID, snap), err
 			}
-			snap, err = e.Inspect(turnCtx, taskID)
-			if err != nil {
+			if snap, err = e.Inspect(turnCtx, taskID); err != nil {
 				return nil, err
 			}
 		}
@@ -361,8 +356,7 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 	return e.Inspect(context.Background(), taskID)
 }
 func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kind string, fn StepFunc) (StepResult, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return StepResult{}, fmt.Errorf("task id is required")
 	}
 	if stepSeq == 0 {
@@ -394,8 +388,7 @@ func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kin
 			return StepResult{}, rErr
 		}
 		if cached, ok := snap.CompletedSteps[stepSeq]; ok {
-			cached.Replayed = true
-			if cached.Status == StepStatusFailed {
+			if cached.Replayed = true; cached.Status == StepStatusFailed {
 				return cached, errors.New(cached.Error)
 			}
 			return cached, nil
@@ -431,8 +424,7 @@ func (e *Engine) RequestApproval(ctx context.Context, taskID string, stepSeq uin
 	return e.requestApprovalWithHandler(ctx, taskID, stepSeq, req, e.approvalHandler)
 }
 func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, stepSeq uint64, req ApprovalRequest, handler ApprovalHandler) (ApprovalDecision, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return ApprovalDecision{}, fmt.Errorf("task id is required")
 	}
 	if stepSeq == 0 {
@@ -561,8 +553,7 @@ func (e *Engine) requestApprovalWithHandler(ctx context.Context, taskID string, 
 	return dec, nil
 }
 func (e *Engine) SubmitApproval(ctx context.Context, taskID string, stepSeq uint64, dec ApprovalDecision) error {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return fmt.Errorf("task id is required")
 	}
 	if stepSeq == 0 {
@@ -660,8 +651,7 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*TaskSn
 		_ = e.store.ReleaseLease(relCtx, lease)
 		cancel()
 	}()
-	snap, err = e.Inspect(ctx, taskID)
-	if err != nil {
+	if snap, err = e.Inspect(ctx, taskID); err != nil {
 		return nil, err
 	}
 	if snap.State == StateCancelled {

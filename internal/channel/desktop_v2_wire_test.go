@@ -115,8 +115,7 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 		t.Run("valid/"+tc.Name, func(t *testing.T) {
 			raw := mustDecodeHex(t, tc.Hex)
 			if tc.Name == "h264_codec_config_golden_86b" {
-				sawGolden86 = true
-				if len(raw) != 86 {
+				if sawGolden86 = true; len(raw) != 86 {
 					t.Fatalf("golden CodecConfig length = %d, want 86", len(raw))
 				}
 			}
@@ -146,8 +145,7 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if !reflect.DeepEqual(cfg, wantCfg) {
 					t.Fatalf("CodecConfig mismatch:\n got=%+v\nwant=%+v", cfg, wantCfg)
 				}
-				reencoded, err = BuildV2CodecConfigFrame(wantHeader, wantCfg)
-				if err != nil {
+				if reencoded, err = BuildV2CodecConfigFrame(wantHeader, wantCfg); err != nil {
 					t.Fatalf("BuildV2CodecConfigFrame failed: %v", err)
 				}
 			case V2MsgVideoFrame:
@@ -160,8 +158,7 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				}
 				wantNALUs := make([][]byte, len(tc.NALUsHex))
 				for i, nh := range tc.NALUsHex {
-					wantNALUs[i] = mustDecodeHex(t, nh)
-					if !bytes.Equal(nalus[i], wantNALUs[i]) {
+					if wantNALUs[i] = mustDecodeHex(t, nh); !bytes.Equal(nalus[i], wantNALUs[i]) {
 						t.Fatalf("NALU[%d] = %x, want %x", i, nalus[i], wantNALUs[i])
 					}
 				}
@@ -169,8 +166,7 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("EncodeV2AVCCPayload failed: %v", err)
 				}
-				reencoded, err = BuildV2VideoFrame(wantHeader, avcc)
-				if err != nil {
+				if reencoded, err = BuildV2VideoFrame(wantHeader, avcc); err != nil {
 					t.Fatalf("BuildV2VideoFrame failed: %v", err)
 				}
 			case V2MsgStillJPEG:
@@ -178,8 +174,7 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if !bytes.Equal(payload, wantJPEG) {
 					t.Fatalf("JPEG payload = %x, want %x", payload, wantJPEG)
 				}
-				reencoded, err = BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: wantHeader.StreamEpoch, Seq: wantHeader.Seq, PTSUs: wantHeader.PTSUs, Flags: wantHeader.Flags, Width: wantHeader.Width, Height: wantHeader.Height, LogicalW: wantHeader.LogicalW, LogicalH: wantHeader.LogicalH, LogicalX: wantHeader.LogicalX, LogicalY: wantHeader.LogicalY, JPEG: wantJPEG})
-				if err != nil {
+				if reencoded, err = BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: wantHeader.StreamEpoch, Seq: wantHeader.Seq, PTSUs: wantHeader.PTSUs, Flags: wantHeader.Flags, Width: wantHeader.Width, Height: wantHeader.Height, LogicalW: wantHeader.LogicalW, LogicalH: wantHeader.LogicalH, LogicalX: wantHeader.LogicalX, LogicalY: wantHeader.LogicalY, JPEG: wantJPEG}); err != nil {
 					t.Fatalf("BuildV2StillJPEGFrame failed: %v", err)
 				}
 			default:
@@ -443,8 +438,7 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			if ok && (math.Abs(x-tc.ExpectedX) > 1e-6 || math.Abs(y-tc.ExpectedY) > 1e-6) {
 				t.Fatalf("coords = (%.4f, %.4f), want (%.4f, %.4f)", x, y, tc.ExpectedX, tc.ExpectedY)
 			}
-			uni := tc.Event.ToUnifiedInput(tc.Metrics)
-			if tc.HasCoordinates {
+			if uni := tc.Event.ToUnifiedInput(tc.Metrics); tc.HasCoordinates {
 				if uni.X == nil || uni.Y == nil || math.Abs(*uni.X-tc.ExpectedX) > 1e-6 || math.Abs(*uni.Y-tc.ExpectedY) > 1e-6 {
 					t.Fatalf("ToUnifiedInput coords mismatch: %+v", uni)
 				}
@@ -555,8 +549,7 @@ func (m *referenceDesktopFSM) startAttempt(nextState string) {
 func (m *referenceDesktopFSM) stepDownTier(fallbackCode string) {
 	if m.tierIdx+1 < len(m.ladder) {
 		m.tierIdx++
-		m.tierReconnectFailures = 0
-		if m.tier() == "degraded-polling" {
+		if m.tierReconnectFailures = 0; m.tier() == "degraded-polling" {
 			m.consecutiveHTTPErrors = 0
 			m.startAttempt("DegradedPolling")
 		} else {

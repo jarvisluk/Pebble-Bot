@@ -112,8 +112,7 @@ func (h *Hub) rebuildDurableEngineLocked() {
 			log.Printf("[durable] attach eventlog mirror failed: %v", err)
 		}
 	}
-	h.durableStepLog = stepLog
-	if h.store != nil && h.durableEventLog != nil {
+	if h.durableStepLog = stepLog; h.store != nil && h.durableEventLog != nil {
 		h.eventLogBridge = state.NewEventLogBridge(h.store, h.durableEventLog, h.HostID())
 	} else {
 		h.eventLogBridge = nil
@@ -246,8 +245,7 @@ func (h *Hub) recordDurableTaskCreatedAndPlaced(task state.BotTask, rec taskPlac
 		log.Printf("[durable] create task=%s failed: %v", task.ID, err)
 		return
 	}
-	d := rec.Decision
-	if d.Mode != "" {
+	if d := rec.Decision; d.Mode != "" {
 		if _, err := eng.PlaceTask(ctx, task.ID, durable.PlacementMeta{Mode: string(d.Mode), BrainPeerID: d.BrainPeerID, HandsPeerID: d.HandsPeerID, Harness: d.SelectedHarness, Reason: d.Reason}); err != nil && !errors.Is(err, durable.ErrInvalidTransition) {
 			log.Printf("[durable] place task=%s failed: %v", task.ID, err)
 		}
@@ -292,13 +290,11 @@ func (h *Hub) beginDurableTaskRun(ctx context.Context, task state.BotTask, isFol
 			return nil
 		}
 		durableID = fmt.Sprintf("%s:followup:%d", task.ID, task.DispatchSeq)
-		snap, err = eng.CreateTask(opCtx, durableID, durableTaskInput{BotID: task.BotID, Kind: task.Kind, Title: task.Title, Harness: task.Harness, Model: task.Model, DeviceID: task.DeviceID})
-		if err != nil && !errors.Is(err, durable.ErrTaskExists) {
+		if snap, err = eng.CreateTask(opCtx, durableID, durableTaskInput{BotID: task.BotID, Kind: task.Kind, Title: task.Title, Harness: task.Harness, Model: task.Model, DeviceID: task.DeviceID}); err != nil && !errors.Is(err, durable.ErrTaskExists) {
 			return nil
 		}
 		if snap == nil {
-			snap, err = eng.Inspect(opCtx, durableID)
-			if err != nil {
+			if snap, err = eng.Inspect(opCtx, durableID); err != nil {
 				return nil
 			}
 		}
@@ -311,8 +307,7 @@ func (h *Hub) beginDurableTaskRun(ctx context.Context, task state.BotTask, isFol
 			lease, err = stepLog.AcquireLease(opCtx, durableID, ownerPeer, durable.DefaultLeaseTTL)
 		}
 	} else {
-		lease, err = stepLog.AcquireLease(opCtx, durableID, ownerPeer, durable.DefaultLeaseTTL)
-		if errors.Is(err, durable.ErrLeaseHeld) {
+		if lease, err = stepLog.AcquireLease(opCtx, durableID, ownerPeer, durable.DefaultLeaseTTL); errors.Is(err, durable.ErrLeaseHeld) {
 			if f, ok := stepLog.(durable.LeaseFencer); ok {
 				lease, err = f.ForceAcquireLease(opCtx, durableID, ownerPeer, durable.DefaultLeaseTTL)
 			}

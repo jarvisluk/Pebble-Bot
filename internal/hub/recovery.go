@@ -136,8 +136,7 @@ func (p *inFlightProgressTracker) scheduleAsyncFlushLocked() {
 	if p.store == nil || p.runID == "" {
 		return
 	}
-	p.dirty = true
-	if p.flushing {
+	if p.dirty = true; p.flushing {
 		return
 	}
 	p.flushing = true
@@ -209,8 +208,7 @@ func (p *inFlightProgressTracker) snapshotLocked() (int64, string, []string) {
 	return p.lastSeq, p.textBuf.String(), tools
 }
 func (h *Hub) clearInFlightRun(runID string, ackInRunner bool) {
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
+	if runID = strings.TrimSpace(runID); runID == "" {
 		return
 	}
 	zzIf(h.store != nil, func() { _ = h.store.DeleteInFlightRun(runID) })
@@ -223,8 +221,7 @@ func (h *Hub) clearInFlightRun(runID string, ackInRunner bool) {
 	}
 }
 func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, ownerID string, attachMode bool, harnessKind string, runner harness.Harness, runOpts harness.RunOptions, timeoutSec int, tracker *inFlightProgressTracker) (*harness.TurnResult, bool, error) {
-	rc := h.RunnerClient()
-	if rc != nil {
+	if rc := h.RunnerClient(); rc != nil {
 		cbs := runnerd.RunCallbacks{
 			OnSeq: func(seq int64) { zzIf(tracker != nil, func() { tracker.onSeq(seq) }) },
 			OnText: func(chunk string) {
@@ -339,8 +336,7 @@ func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 			tooOld = true
 		}
 		if h.disableAutoRecovery || tooOld || row.RecoveryCount >= maxAutoRecoveries {
-			_ = h.store.DeleteInFlightRun(row.RunID)
-			if row.OwnerKind == state.InFlightOwnerBot {
+			if _ = h.store.DeleteInFlightRun(row.RunID); row.OwnerKind == state.InFlightOwnerBot {
 				h.appendMessage(state.ChatMessage{BotID: row.BotID, SessionID: row.SessionID, Turn: row.TurnNum, Tools: row.Tools, Role: "system", From: "error", Text: "Execution failed: interrupted by hub shutdown"})
 			}
 			continue

@@ -207,8 +207,7 @@ type Keyring struct {
 }
 
 func LoadOrCreateKeyring(stateDir string) (*Keyring, error) {
-	stateDir = strings.TrimSpace(stateDir)
-	if stateDir == "" {
+	if stateDir = strings.TrimSpace(stateDir); stateDir == "" {
 		return NewMemoryKeyring()
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -361,8 +360,7 @@ func (kr *Keyring) KEMPrivate() *HybridKEMPrivate {
 	return kr.kemPriv
 }
 func (kr *Keyring) ImportKey(keyID string, rawKey []byte, adoptIfLexicallyLower bool) (bool, error) {
-	keyID = strings.TrimSpace(keyID)
-	if keyID == "" || len(rawKey) != 32 {
+	if keyID = strings.TrimSpace(keyID); keyID == "" || len(rawKey) != 32 {
 		return false, errors.New("invalid vault key id or key length")
 	}
 	var arr [32]byte

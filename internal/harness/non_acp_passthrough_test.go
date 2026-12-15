@@ -338,8 +338,7 @@ func TestOpenCodeNonACPPassthrough(t *testing.T) {
 			promptTexts = append(promptTexts, body.Text)
 			callNum := len(promptTexts)
 			mu.Unlock()
-			_, _ = w.Write([]byte(`{"executionID":"ex-1"}`))
-			if callNum == 1 {
+			if _, _ = w.Write([]byte(`{"executionID":"ex-1"}`)); callNum == 1 {
 				go func() {
 					sseCh <- `{"type":"session.tool.input.started","data":{"sessionID":"oc-s1","executionID":"ex-1","name":"read"}}`
 					sseCh <- `{"type":"todo.updated","data":{"sessionID":"oc-s1","executionID":"ex-1","todos":[{"content":"Step 1","status":"completed"},{"content":"Step 2","status":"in_progress","activeForm":"Working step 2"}]}}`

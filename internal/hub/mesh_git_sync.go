@@ -91,8 +91,7 @@ func (h *Hub) checkoutProjectFromMeshPeerID(ctx context.Context, ms *eventlog.Me
 	}
 	probe, err := project.ProbeRepo(ctx, targetDir)
 	if err != nil || probe == nil || !probe.IsGit {
-		_ = os.RemoveAll(targetDir)
-		if err != nil {
+		if _ = os.RemoveAll(targetDir); err != nil {
 			return nil, fmt.Errorf("probe mesh-fetched repo: %w", err)
 		}
 		return nil, errors.New("mesh-fetched directory is not a valid git repository")

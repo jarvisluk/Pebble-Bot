@@ -114,8 +114,7 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 		items = append(items, weightedObs{obs: o, weight: w})
 		totalWeight += w
 		if o.Source == SourceProbe {
-			hasProbe = true
-			if o.ObservedAt.After(lastProbedAt) {
+			if hasProbe = true; o.ObservedAt.After(lastProbedAt) {
 				lastProbedAt = o.ObservedAt
 			}
 		}
@@ -164,8 +163,7 @@ func isUnsupportedObservations(items []weightedObs, now time.Time) bool {
 				latestShortMiss = it.obs.ObservedAt
 			}
 			if it.obs.Source == SourceProbe && it.weight >= minSupportWeight {
-				hasProbeSmokeMiss = true
-				if it.obs.ObservedAt.After(latestProbeSmoke) {
+				if hasProbeSmokeMiss = true; it.obs.ObservedAt.After(latestProbeSmoke) {
 					latestProbeSmoke = it.obs.ObservedAt
 				}
 			} else if sid := cleanToken(it.obs.SessionID); sid != "" {
@@ -298,8 +296,7 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 				continue
 			}
 			w, t := it.weight, float64(it.obs.IdleSec)
-			p := sigmoid(-k * (t - T))
-			if it.obs.Hit {
+			if p := sigmoid(-k * (t - T)); it.obs.Hit {
 				g -= w * k * (1.0 - p)
 			} else {
 				g += w * k * p
@@ -315,8 +312,7 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	}
 	a, b := lo, hi
 	for i := 0; i < 40; i++ {
-		m := (a + b) / 2.0
-		if grad(m) < 0 {
+		if m := (a + b) / 2.0; grad(m) < 0 {
 			a = m
 		} else {
 			b = m
@@ -344,8 +340,7 @@ func computeConfidence(items []weightedObs, totalWeight float64, lowerBound, upp
 		}
 		relGap := float64(upperBound-lowerBound) / denom
 		tightness := 1.0 / (1.0 + 2.0*relGap)
-		conf = 0.35*sampleScore + 0.65*tightness
-		if totalWeight < 2.0 {
+		if conf = 0.35*sampleScore + 0.65*tightness; totalWeight < 2.0 {
 			conf *= 0.5 + 0.25*totalWeight
 		}
 	} else if lowerBound > 0 || upperBound > 0 {
@@ -488,8 +483,7 @@ func DecideRotation(in RotationInput) RotationDecision {
 		}
 		return decision(true, "cache_expired")
 	}
-	inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec
-	if inUncertainZone && hitProb < uncertainRotateProb {
+	if inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec; inUncertainZone && hitProb < uncertainRotateProb {
 		cCur, cSeed, readF, writeF := float64(in.CurrentContextTokens), float64(in.EstSeedTokens), resolved.ReadCostFactor, resolved.WriteCostFactor
 		zzSet(readF <= 0, &readF, keepCachedCostFactor)
 		zzSet(writeF <= 0, &writeF, missWriteCostFactor)

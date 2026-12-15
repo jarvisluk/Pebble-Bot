@@ -245,8 +245,7 @@ func setShellEnvVar(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 func expandHome(p, home string) string {
-	p = strings.TrimSpace(p)
-	if p == "" || home == "" {
+	if p = strings.TrimSpace(p); p == "" || home == "" {
 		return p
 	}
 	if p == "~" {

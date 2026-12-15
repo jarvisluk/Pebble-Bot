@@ -19,8 +19,7 @@ func TestParseTailscaleLink(t *testing.T) {
 		ok       bool
 	}{{"tailscale://mac-mini.tail123.ts.net:3789", "mac-mini.tail123.ts.net:3789", true}, {"tailscale://mac-mini.tail123.ts.net", "mac-mini.tail123.ts.net:3789", true}, {"tailscale://100.64.0.10:8080", "100.64.0.10:8080", true}, {"tailscale://[fd7a:115c:a1e0::1]:3789", "[fd7a:115c:a1e0::1]:3789", true}, {"", "", false}, {"http://100.64.0.10:3789", "", false}, {"tailscale://", "", false}, {"tailscale://mac-mini:0", "", false}, {"tailscale://mac-mini:99999", "", false}}
 	for _, tc := range cases {
-		got, err := ParseTailscaleLink(tc.in)
-		if tc.ok {
+		if got, err := ParseTailscaleLink(tc.in); tc.ok {
 			if err != nil || got != tc.want {
 				t.Errorf("ParseTailscaleLink(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
 			}
@@ -102,8 +101,7 @@ func TestTailscaleNodeWaitAndLogoutLifecycle(t *testing.T) {
 		node.mu.Lock()
 		node.state.State, node.state.Error = tc.state, tc.errMsg
 		node.mu.Unlock()
-		err := node.WaitRunning(context.Background())
-		if err == nil || !strings.Contains(err.Error(), tc.substr) {
+		if err := node.WaitRunning(context.Background()); err == nil || !strings.Contains(err.Error(), tc.substr) {
 			t.Errorf("state=%q err=%v, want substring %q", tc.state, err, tc.substr)
 		}
 	}

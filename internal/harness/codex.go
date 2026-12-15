@@ -60,8 +60,7 @@ func (h *CodexHarness) Reload() {
 	h.probeMu.Unlock()
 }
 func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return nil
 	}
 	procs := h.pool.popMatching(func(p *codexAppProc) bool { return p.threadID == sessionID })

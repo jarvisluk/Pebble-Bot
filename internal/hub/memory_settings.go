@@ -103,8 +103,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 		return err
 	}
 	if patch.Embedding != nil && patch.Embedding.APIKey != nil {
-		rawKey := strings.TrimSpace(*patch.Embedding.APIKey)
-		if strings.HasPrefix(rawKey, secretstore.RefPrefix) {
+		if rawKey := strings.TrimSpace(*patch.Embedding.APIKey); strings.HasPrefix(rawKey, secretstore.RefPrefix) {
 			resolved, err := h.ConsumeSecretRef(rawKey, "")
 			if err != nil {
 				return fmt.Errorf("resolve memory.embedding.apiKey secretRef: %w", err)
@@ -132,11 +131,10 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 		}
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.Memory = mergeMemoryConfigOnDisk(raw.Memory, prevExpanded, nextExpanded, patch)
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -269,8 +267,7 @@ func mergeMemoryConfigOnDisk(curDisk, prevExpanded, nextExpanded *config.MemoryC
 			if patch.Embedding.ClearAPIKey != nil && *patch.Embedding.ClearAPIKey {
 				out.Embedding.APIKey = ""
 			} else if patch.Embedding.APIKey != nil {
-				submitted := strings.TrimSpace(*patch.Embedding.APIKey)
-				if !isRedactedPlaceholder(submitted) {
+				if submitted := strings.TrimSpace(*patch.Embedding.APIKey); !isRedactedPlaceholder(submitted) {
 					zzIf(!(submitted == prevEmb.APIKey && config.ContainsEnvRef(out.Embedding.APIKey)), func() { out.Embedding.APIKey = submitted })
 				}
 			}

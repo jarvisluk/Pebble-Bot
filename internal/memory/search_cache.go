@@ -121,8 +121,7 @@ func extractTrigrams(s string, dst map[uint64]struct{}) {
 	var r0, r1 rune
 	n := 0
 	for _, r := range s {
-		r = unicode.ToLower(r)
-		if n >= 2 {
+		if r = unicode.ToLower(r); n >= 2 {
 			dst[packTrigram(r0, r1, r)] = struct{}{}
 		}
 		r0, r1 = r1, r
@@ -203,8 +202,7 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		docIdxByID[it.ID], docs = idx, append(docs, cachedSearchDoc{meta: cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, tags: normTags}, item: it, lowerTitle: strings.ToLower(it.Title), lowerTags: strings.ToLower(strings.Join(it.Tags, " ")), lowerBody: strings.ToLower(it.Text)})
 	}
 	rowsErr := rows.Err()
-	_ = rows.Close()
-	if rowsErr != nil {
+	if _ = rows.Close(); rowsErr != nil {
 		return nil, false, rowsErr
 	}
 	chRows, err := rdb.QueryContext(
@@ -240,8 +238,7 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		totalRawChunks++
 	}
 	chErr := chRows.Err()
-	_ = chRows.Close()
-	if chErr != nil {
+	if _ = chRows.Close(); chErr != nil {
 		return nil, false, chErr
 	}
 	chunks, chunkByID, uniPostings, triPostings := make([]cachedSearchChunk, 0, totalRawChunks), make(map[string]string, totalRawChunks), make(map[string][]memUniPosting, totalRawChunks*8), make(map[uint64][]memTriPosting, totalRawChunks*16)

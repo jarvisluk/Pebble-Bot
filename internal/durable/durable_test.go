@@ -579,11 +579,10 @@ func TestDurableFailureTerminalAndPersistedStepErrorReplay(t *testing.T) {
 	var flakyCalls atomic.Int32
 	c1, cancel1 := context.WithCancel(ctx)
 	_, err = eng.RunTask(c1, "tsk-caught", func(turnCtx context.Context, tc *TaskContext) (any, error) {
-		_, stepErr := tc.RunStep(turnCtx, 1, "probe_optional", func(context.Context) (any, error) {
+		if _, stepErr := tc.RunStep(turnCtx, 1, "probe_optional", func(context.Context) (any, error) {
 			flakyCalls.Add(1)
 			return nil, errors.New("optional tool unavailable")
-		})
-		if stepErr == nil {
+		}); stepErr == nil {
 			return nil, errors.New("expected step 1 error")
 		}
 		cancel1()
@@ -592,11 +591,10 @@ func TestDurableFailureTerminalAndPersistedStepErrorReplay(t *testing.T) {
 	})
 	tbFailIf(t, !errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
 	resumed, err := eng.ResumeTask(ctx, "tsk-caught", func(turnCtx context.Context, tc *TaskContext) (any, error) {
-		r1, stepErr := tc.RunStep(turnCtx, 1, "probe_optional", func(context.Context) (any, error) {
+		if r1, stepErr := tc.RunStep(turnCtx, 1, "probe_optional", func(context.Context) (any, error) {
 			flakyCalls.Add(1)
 			return "should-not-run", nil
-		})
-		if stepErr == nil || !r1.Replayed {
+		}); stepErr == nil || !r1.Replayed {
 			return nil, fmt.Errorf("expected replayed step 1 error, r1=%+v err=%v", r1, stepErr)
 		}
 		r2, err := tc.RunStep(turnCtx, 2, "fallback", func(context.Context) (any, error) { return "used-fallback", nil })

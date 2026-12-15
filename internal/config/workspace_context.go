@@ -88,8 +88,7 @@ func ReadWorkspaceContext(dir string) (WorkspaceContext, bool) {
 	ctx.HubURL = strings.TrimRight(strings.TrimSpace(ctx.HubURL), "/")
 	ctx.BotID = strings.TrimSpace(ctx.BotID)
 	ctx.ConfigPath = strings.TrimSpace(ctx.ConfigPath)
-	ctx.APIToken = strings.TrimSpace(ctx.APIToken)
-	if ctx.IsEmpty() {
+	if ctx.APIToken = strings.TrimSpace(ctx.APIToken); ctx.IsEmpty() {
 		return WorkspaceContext{}, false
 	}
 	return ctx, true

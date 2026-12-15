@@ -357,8 +357,7 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.compacting.Store(false)
 		}
 		if qJob.persisted && h.store != nil {
-			detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) || (errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount))
-			if detachedOrRecoverable {
+			if detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) || (errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount)); detachedOrRecoverable {
 				_ = h.store.AckDeliveryByID(qJob.id)
 			} else if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
 				_ = h.store.ReleaseDeliveryByID(qJob.id)
@@ -417,8 +416,7 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 				if prev.LastError != "" {
 					details = append(details, fmt.Sprintf("lastError=%q", firstLineSummary(prev.LastError, 120)))
 				}
-				handoffBlock := formatHandoffNoteBlock(prev.HandoffNote)
-				if len(recentMsgs) > 0 {
+				if handoffBlock := formatHandoffNoteBlock(prev.HandoffNote); len(recentMsgs) > 0 {
 					prefixParts = append(prefixParts, fmt.Sprintf("[System Note: New session started. Previous session %s (%s) is archived. Recent messages are seeded below; use search_history to search older history. Use recall_session if you need prior context.]", prev.ID, strings.Join(details, ", ")))
 					if handoffBlock != "" {
 						prefixParts = append(prefixParts, handoffBlock)
@@ -885,8 +883,7 @@ func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string
 	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
 		prefixParts = append(prefixParts, projCtx)
 	}
-	seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars})
-	if isModelSwitchOnly {
+	if seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars}); isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
 		if modelLabel == "" {
 			modelLabel = "default"
@@ -1365,7 +1362,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if prevContextWindowForSwitch == 0 && hasBinding {
 			prevContextWindowForSwitch = binding.LastContextWindowTokens
 		}
-		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc)
+		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc, bot.Env)
 		if sc.IsAutoRotate() && !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && sess.RuntimeSessionID != "" && sess.LastCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
 				idleSec, target := int(turnStart.Sub(lastTouch).Seconds()), cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
@@ -1387,11 +1384,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				laneCompactLowGain := lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == bot.Harness && (lane.compactLowGain || lane.compactFailures > 0)
 				lane.compactMu.Unlock()
 				supportsCompact := h.HarnessSupportsCompact(bot.Harness) && sc.ShouldAutoCompactHarness(bot.Harness)
-				dec := cachewindow.DecideRotation(cachewindow.RotationInput{
+				if dec := cachewindow.DecideRotation(cachewindow.RotationInput{
 					Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effectiveContextWindowTokens(sc, prevContextWindowForSwitch), EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true, WarmBloatRotate: sc.IsWarmBloatRotate(), SupportsCompact: supportsCompact, CompactLowGain: laneCompactLowGain,
 					ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
-				})
-				if dec.ShouldRotate {
+				}); dec.ShouldRotate {
 					prevSess := sess
 					if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
 						h.InvalidateBotStatusCache(bot.ID)
@@ -1403,7 +1399,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						}
 						h.InvalidateBotStatusCache(bot.ID)
 						sess, binding, hasBinding, effectiveRuntimeSessionID, hasPrevExecuted = newSess, state.HarnessBinding{}, false, "", false
-						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model)}
+						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model, bot.Env)}
 						if userMsgID != "" {
 							targetTurn := sess.TurnCount + 1
 							h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
@@ -1547,8 +1543,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				pctxCtx, pctxCancel := context.WithTimeout(ctx, 5*time.Second)
 				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: projID, NodeID: nodeID})
 				pctxCancel()
-				sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed && prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget
-				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
+				if sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed && prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget; pErr == nil && pctx != nil && !pctx.IsEmpty() {
 					if !sameSessionAndTarget || (pctx.Digest != "" && prevDigest != pctx.Digest) {
 						if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
 							effectivePrompt = block + "\n\n" + effectivePrompt
@@ -1596,8 +1591,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.turnMu.Lock()
 		lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = sess.ID, turnNum, "", nil
 		lane.turnMu.Unlock()
-		liveStart := h.now()
-		if !isAutoCompact && isUserDirectSource(opts) {
+		if liveStart := h.now(); !isAutoCompact && isUserDirectSource(opts) {
 			h.startLiveTurn(lane, sess.ID, turnNum, liveStart)
 			h.emitStatus(lane)
 		}
@@ -1973,8 +1967,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: boundRuntimeID, LastSyncedSeq: latestSeq, LastProvider: target.Provider, LastModel: modelToSave, LastContextTokens: actualContextTokens, LastContextWindowTokens: compactWindow, LastCacheTouchAt: bindingCacheTouchAt, LastCacheTTLSec: bindingCacheTTLSec, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 			}
 			var compactWarmHit *bool
-			compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
-			if firstExact && compactTelemetry && firstTotal > 0 {
+			if compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness)); firstExact && compactTelemetry && firstTotal > 0 {
 				hit := firstCacheRead >= cachewindow.MinClassifyCacheRead
 				compactWarmHit = &hit
 			}
@@ -2018,11 +2011,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			rounded := math.Round(rate*10000) / 10000
 			cacheHitRate = &rounded
 		}
-		sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key()
-		if !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
+		if sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key(); !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
-				idleSec := int(turnStart.Sub(lastTouch).Seconds())
-				if idleSec >= 0 {
+				if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec >= 0 {
 					if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
 						h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
 					}
@@ -2059,8 +2050,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage})
 			}
 			if trimmedText != "" {
-				quietMarker := isNoReplyMarker(trimmedText)
-				if userVisibleTurn {
+				if quietMarker := isNoReplyMarker(trimmedText); userVisibleTurn {
 					if sentForReply > 0 {
 						if quietMarker {
 							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
@@ -2077,8 +2067,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 							}
 						}
 					} else {
-						finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text)
-						if isNoReplyMarker(finalText) {
+						if finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {
 							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							if (len(tools) > 0 || processTrace != "") && !isSlashCmd {
 								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: tools, DurationMs: res.DurationMs})

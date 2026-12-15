@@ -43,8 +43,7 @@ func ParseSSHPrivateKey(privPEM, passphrase string) (rawKey any, pubAuthorizedKe
 	if trimmed == "" {
 		return nil, "", "", "", errors.New("SSH private key is empty")
 	}
-	data := []byte(trimmed + "\n")
-	if passphrase != "" {
+	if data := []byte(trimmed + "\n"); passphrase != "" {
 		rawKey, err = ssh.ParseRawPrivateKeyWithPassphrase(data, []byte(passphrase))
 	} else {
 		rawKey, err = ssh.ParseRawPrivateKey(data)
@@ -150,8 +149,7 @@ func (s *SSHAgentServer) Close() {
 		_ = s.keyring.RemoveAll()
 		_ = s.ln.Close()
 		_ = os.Remove(s.sockPath)
-		parent := filepath.Dir(s.sockPath)
-		if strings.HasPrefix(filepath.Base(parent), "pbl-ssh-") {
+		if parent := filepath.Dir(s.sockPath); strings.HasPrefix(filepath.Base(parent), "pbl-ssh-") {
 			_ = os.Remove(parent)
 		}
 	})

@@ -174,8 +174,7 @@ func (s *Scheduler) Sync() {
 		return
 	}
 	for key, job := range s.jobs {
-		want, ok := desired[key]
-		if !ok || !reflect.DeepEqual(job.spec, want.spec) {
+		if want, ok := desired[key]; !ok || !reflect.DeepEqual(job.spec, want.spec) {
 			job.cancel()
 			delete(s.jobs, key)
 			delete(s.watchFailState, key)
@@ -279,12 +278,11 @@ func (s *Scheduler) startTriggerAsync(ctx context.Context, botID, routineID, tri
 		return ErrRoutineAlreadyRunning
 	}
 	s.wg.Add(1)
-	started := s.hub.GoBackground(func() {
+	if started := s.hub.GoBackground(func() {
 		defer s.wg.Done()
 		defer s.finishRun(key)
 		_, _ = s.executeReserved(ctx, botID, *target, triggerName, webhookPayload, time.Time{}, "")
-	})
-	if !started {
+	}); !started {
 		s.wg.Done()
 		s.finishRun(key)
 		return hub.ErrHubClosed
@@ -359,8 +357,7 @@ func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() tim
 			timer.Stop()
 			return time.Time{}, false
 		case <-timer.C:
-			cur := nowFn()
-			if !cur.Before(target) {
+			if cur := nowFn(); !cur.Before(target) {
 				return cur, true
 			}
 		}
@@ -783,8 +780,7 @@ func higherPeerTargets(cfg *config.HubConfig) []string {
 	if cfg == nil || cfg.Sync == nil {
 		return nil
 	}
-	higherPeers := cfg.Sync.HigherPriorityPeers()
-	if len(higherPeers) > 0 {
+	if higherPeers := cfg.Sync.HigherPriorityPeers(); len(higherPeers) > 0 {
 		targets := make([]string, 0, len(higherPeers))
 		for _, p := range higherPeers {
 			if u := strings.TrimRight(strings.TrimSpace(p.URL), "/"); u != "" {
@@ -908,8 +904,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 			t0 = now
 			s.firstUnreachableAt[target] = t0
 		}
-		unreach := now.Sub(t0)
-		if firstMin || unreach < minUnreachable {
+		if unreach := now.Sub(t0); firstMin || unreach < minUnreachable {
 			minUnreachable, firstMin = unreach, false
 		}
 	}
@@ -1101,8 +1096,7 @@ func postWebhookWithBackoffs(ctx context.Context, bot config.BotConfig, sched co
 			return fmt.Errorf("build request to %s: %w", host, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := webhookHTTPClient.Do(req)
-		if err != nil {
+		if resp, err := webhookHTTPClient.Do(req); err != nil {
 			lastErr = fmt.Errorf("post to %s: %w", host, err)
 			if ctx != nil && ctx.Err() != nil {
 				return lastErr
@@ -1119,8 +1113,7 @@ func postWebhookWithBackoffs(ctx context.Context, bot config.BotConfig, sched co
 			}
 		}
 		if attempt < maxAttempts-1 {
-			delay := backoffs[attempt]
-			if delay > 0 {
+			if delay := backoffs[attempt]; delay > 0 {
 				timer := time.NewTimer(delay)
 				select {
 				case <-ctx.Done():

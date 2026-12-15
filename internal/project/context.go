@@ -90,8 +90,7 @@ func newFSContextSource(dir string) (*fsContextSource, error) {
 }
 func isSafeContextRelPath(rel string) (string, bool) {
 	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
-	p = path.Clean(p)
-	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "../") {
+	if p = path.Clean(p); p == "" || p == "." || p == ".." || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "../") {
 		return "", false
 	}
 	for _, seg := range strings.Split(p, "/") {
@@ -118,8 +117,7 @@ func (s *fsContextSource) readFile(_ context.Context, rel string, maxBytes int) 
 	if err != nil {
 		return nil, false, false
 	}
-	resolved = filepath.Clean(resolved)
-	if !isWithinCleanRoot(s.rootReal, resolved) {
+	if resolved = filepath.Clean(resolved); !isWithinCleanRoot(s.rootReal, resolved) {
 		return nil, false, false
 	}
 	info, err := os.Stat(resolved)
@@ -157,8 +155,7 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 	if err != nil {
 		return nil
 	}
-	resolvedBase = filepath.Clean(resolvedBase)
-	if !isWithinCleanRoot(s.rootReal, resolvedBase) {
+	if resolvedBase = filepath.Clean(resolvedBase); !isWithinCleanRoot(s.rootReal, resolvedBase) {
 		return nil
 	}
 	info, err := os.Stat(resolvedBase)
@@ -188,8 +185,7 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 			if rerr != nil {
 				continue
 			}
-			resolved = filepath.Clean(resolved)
-			if !isWithinCleanRoot(s.rootReal, resolved) {
+			if resolved = filepath.Clean(resolved); !isWithinCleanRoot(s.rootReal, resolved) {
 				continue
 			}
 			st, serr := os.Stat(resolved)
@@ -258,8 +254,7 @@ func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxD
 		if skipHidden {
 			continue
 		}
-		out = append(out, p)
-		if len(out) >= maxContextDirEntries {
+		if out = append(out, p); len(out) >= maxContextDirEntries {
 			break
 		}
 	}
@@ -312,8 +307,7 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 		}
 	} else {
 		var rErr error
-		resolvedRef, rErr = m.resolveDefaultContextRef(ctx, mirrorPath, opts.NodeID)
-		if rErr != nil {
+		if resolvedRef, rErr = m.resolveDefaultContextRef(ctx, mirrorPath, opts.NodeID); rErr != nil {
 			return nil, rErr
 		}
 	}
@@ -410,8 +404,7 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "- ") && (inListKey == "globs" || inListKey == "paths") {
-			val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")), `"'`)
-			if val != "" {
+			if val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")), `"'`); val != "" {
 				fm.globs = append(fm.globs, val)
 			}
 			continue
@@ -431,8 +424,7 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 		case "trigger":
 			fm.trigger = strings.ToLower(strings.Trim(val, `"'`))
 		case "alwaysapply", "always_apply":
-			low := strings.ToLower(strings.Trim(val, `"'`))
-			if low == "true" || low == "yes" || low == "1" {
+			if low := strings.ToLower(strings.Trim(val, `"'`)); low == "true" || low == "yes" || low == "1" {
 				t := true
 				fm.alwaysApply = &t
 			} else if low == "false" || low == "no" || low == "0" {
@@ -446,8 +438,7 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 			}
 			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(val, "["), "]"))
 			for _, part := range strings.Split(inner, ",") {
-				item := strings.Trim(strings.TrimSpace(part), `"'`)
-				if item != "" {
+				if item := strings.Trim(strings.TrimSpace(part), `"'`); item != "" {
 					fm.globs = append(fm.globs, item)
 				}
 			}
@@ -458,8 +449,7 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 func parseTOMLBasicMeta(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	for _, line := range strings.Split(s, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
@@ -485,8 +475,7 @@ func parseTOMLBasicMeta(content string) (name, desc string) {
 }
 func extractFirstHeading(content string) string {
 	for _, line := range strings.Split(content, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "#") {
+		if t := strings.TrimSpace(line); strings.HasPrefix(t, "#") {
 			if h := strings.TrimSpace(strings.TrimLeft(t, "#")); h != "" {
 				return truncateContextRunes(h, 120)
 			}
@@ -498,11 +487,9 @@ func parseAtImports(content string) (imports []string, remaining string) {
 	var kept []string
 	seen := make(map[string]bool)
 	for _, rawLine := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(rawLine)
-		if strings.HasPrefix(trimmed, "@") && !strings.ContainsAny(trimmed, " \t") && len(trimmed) > 1 {
+		if trimmed := strings.TrimSpace(rawLine); strings.HasPrefix(trimmed, "@") && !strings.ContainsAny(trimmed, " \t") && len(trimmed) > 1 {
 			target := strings.TrimPrefix(trimmed[1:], "./")
-			target = path.Clean(strings.ReplaceAll(target, "\\", "/"))
-			if target != "" && !strings.HasPrefix(target, "../") && !strings.HasPrefix(target, "/") {
+			if target = path.Clean(strings.ReplaceAll(target, "\\", "/")); target != "" && !strings.HasPrefix(target, "../") && !strings.HasPrefix(target, "/") {
 				if !seen[target] {
 					seen[target], imports = true, append(imports, target)
 				}
@@ -560,8 +547,7 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			return -1
 		}
 		trunc, kept := fileTruncated, trimmed
-		rc := utf8.RuneCountInString(kept)
-		if rc > remainingBudget {
+		if rc := utf8.RuneCountInString(kept); rc > remainingBudget {
 			kept = truncateContextRunes(kept, remainingBudget)
 			trunc, res.Truncated, remainingBudget = true, true, 0
 		} else {
@@ -587,8 +573,7 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 		matchedImported := false
 		for _, imp := range imports {
 			if idx, exists := instrIdxByPath[imp]; exists {
-				matchedImported = true
-				if !containsString(res.Instructions[idx].Aliases, sp.rel) {
+				if matchedImported = true; !containsString(res.Instructions[idx].Aliases, sp.rel) {
 					res.Instructions[idx].Aliases = append(res.Instructions[idx].Aliases, sp.rel)
 				}
 			}

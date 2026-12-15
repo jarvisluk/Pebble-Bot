@@ -140,8 +140,7 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	h.broadcastQuestions(items)
 	defer func() {
 		h.questionsMu.Lock()
-		_, existed := h.questions[id]
-		if existed {
+		if _, existed := h.questions[id]; existed {
 			delete(h.questions, id)
 			items := h.listQuestionsLocked("")
 			h.questionsMu.Unlock()
@@ -186,8 +185,7 @@ func (h *Hub) CancelQuestionsByBot(botID string) int {
 	return len(cancelled)
 }
 func (h *Hub) CancelQuestionsByTask(taskID string) int {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return 0
 	}
 	h.questionsMu.Lock()
@@ -227,8 +225,7 @@ func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, 
 	return items, nil
 }
 func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return false
 	}
 	h.questionsMu.Lock()
@@ -241,8 +238,7 @@ func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
 	return false
 }
 func (h *Hub) hasPendingApprovalForTask(taskID string) bool {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return false
 	}
 	h.approvalsMu.Lock()
@@ -344,8 +340,7 @@ func (h *Hub) clearTaskSessionAllow(botID, taskID string) {
 	h.allowlistMu.Unlock()
 }
 func (h *Hub) CancelApprovalsByTask(taskID string) int {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return 0
 	}
 	h.approvalsMu.Lock()
@@ -484,8 +479,7 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	h.broadcastApprovals(items)
 	defer func() {
 		h.approvalsMu.Lock()
-		_, existed := h.approvals[id]
-		if existed {
+		if _, existed := h.approvals[id]; existed {
 			delete(h.approvals, id)
 			items := h.listApprovalsLocked("")
 			h.approvalsMu.Unlock()

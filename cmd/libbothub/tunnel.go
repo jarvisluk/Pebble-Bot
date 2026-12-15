@@ -61,8 +61,7 @@ func isWorkspaceRawFilePath(p string) bool {
 }
 func hasCallerAuth(r *http.Request, expectedToken string) bool {
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
-		provided := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		if provided != "" {
+		if provided := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); provided != "" {
 			if expectedToken == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expectedToken)) == 1 {
 				return true
 			}
@@ -194,8 +193,7 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 		}
 	} else if isTailscale {
 		var err error
-		tsTarget, err = tunnel.ParseTailscaleLink(cleanLink)
-		if err != nil {
+		if tsTarget, err = tunnel.ParseTailscaleLink(cleanLink); err != nil {
 			return "", "", err
 		}
 	} else if _, _, err := tunnel.ParseLink(cleanLink); err != nil {

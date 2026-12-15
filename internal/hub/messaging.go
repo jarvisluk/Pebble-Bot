@@ -47,8 +47,7 @@ type callerTaskIDCtxKey struct{}
 type callerBotIDCtxKey struct{}
 
 func WithCallerTaskID(ctx context.Context, taskID string) context.Context {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return ctx
 	}
 	return context.WithValue(ctx, callerTaskIDCtxKey{}, taskID)
@@ -61,8 +60,7 @@ func callerTaskIDFromContext(ctx context.Context) string {
 	return strings.TrimSpace(v)
 }
 func WithCallerBotID(ctx context.Context, botID string) context.Context {
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return ctx
 	}
 	return context.WithValue(ctx, callerBotIDCtxKey{}, botID)
@@ -83,8 +81,7 @@ func (h *Hub) recordTaskHop(botID, taskID string, hop int) {
 	if h.taskHops == nil {
 		h.taskHops = make(map[string]int)
 	}
-	h.taskHops[taskID] = hop
-	if botID != "" {
+	if h.taskHops[taskID] = hop; botID != "" {
 		if h.botTaskHops == nil {
 			h.botTaskHops = make(map[string]map[string]int)
 		}
@@ -215,13 +212,11 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		err   error
 	)
 	if h.store != nil {
-		saved, err = h.store.AppendMessage(msg)
-		if err == nil {
+		if saved, err = h.store.AppendMessage(msg); err == nil {
 			h.onSessionMessageAppended(saved)
 			if bridge := h.EventLogBridge(); bridge != nil {
 				evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_, _ = bridge.RecordMessage(evCtx, saved)
-				if len(saved.Media) > 0 {
+				if _, _ = bridge.RecordMessage(evCtx, saved); len(saved.Media) > 0 {
 					if mediaDir := h.MediaDir(); mediaDir != "" {
 						for _, m := range saved.Media {
 							_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
@@ -232,8 +227,7 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 			}
 		}
 	} else if h.messages != nil {
-		saved, err = h.messages.Append(msg)
-		if err == nil {
+		if saved, err = h.messages.Append(msg); err == nil {
 			h.bumpFallbackMessageVersion(saved.BotID)
 		}
 	} else {
@@ -283,8 +277,7 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	h.notifyLocalSyncChange("messages", updated.ID)
 }
 func (h *Hub) appendInternalMessage(msg state.ChatMessage) state.ChatMessage {
-	msg.Role = "internal"
-	if h.store != nil {
+	if msg.Role = "internal"; h.store != nil {
 		if saved, err := h.store.AppendMessage(msg); err == nil {
 			return saved
 		}
@@ -372,8 +365,7 @@ func (h *Hub) bumpFallbackMessageVersion(botID string) {
 	if h == nil {
 		return
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return
 	}
 	h.msgVerMu.RLock()
@@ -384,8 +376,7 @@ func (h *Hub) bumpFallbackMessageVersion(botID string) {
 		if h.msgVers == nil {
 			h.msgVers = make(map[string]*atomic.Uint64)
 		}
-		c = h.msgVers[botID]
-		if c == nil {
+		if c = h.msgVers[botID]; c == nil {
 			c = &atomic.Uint64{}
 			h.msgVers[botID] = c
 		}
@@ -525,8 +516,7 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 			}
 			var lines []string
 			lines = append(lines, fmt.Sprintf("Focused project: %s", cur))
-			projs, _ := h.ListProjects(context.Background())
-			if len(projs) == 0 {
+			if projs, _ := h.ListProjects(context.Background()); len(projs) == 0 {
 				lines = append(lines, "Registered projects: (none)")
 			} else {
 				lines = append(lines, "Registered projects:")
@@ -593,8 +583,7 @@ func (h *Hub) validateMessageBotTarget(fromBotID, toBotID string, hop int) error
 	if fromBotID == toBotID {
 		return fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
-	hop = h.effectiveCallerHop(fromBotID, "", hop)
-	if hop >= MaxBotHopDepth {
+	if hop = h.effectiveCallerHop(fromBotID, "", hop); hop >= MaxBotHopDepth {
 		return fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
 	if _, ok := h.GetBot(toBotID); !ok {
@@ -729,8 +718,7 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
-	hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop)
-	if hop >= MaxBotHopDepth {
+	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
 	if _, ok := h.GetBot(toBotID); !ok {
@@ -768,8 +756,7 @@ func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message s
 	if fromBotID == toBotID {
 		return SendReceipt{}, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
-	hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop)
-	if hop >= MaxBotHopDepth {
+	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return SendReceipt{}, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
 	if _, ok := h.GetBot(toBotID); !ok {
@@ -800,8 +787,7 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 	if fromBotID == toBotID {
 		return nil, fmt.Errorf("bot %q cannot message itself", fromBotID)
 	}
-	hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop)
-	if hop >= MaxBotHopDepth {
+	if hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop); hop >= MaxBotHopDepth {
 		return nil, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
 	}
 	if _, ok := h.GetBot(toBotID); !ok {
@@ -914,8 +900,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 	return interrupted, nil
 }
 func (h *Hub) cancelMainSessionApprovalsByBot(botID string) int {
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0
 	}
 	h.approvalsMu.Lock()
@@ -940,8 +925,7 @@ func (h *Hub) cancelMainSessionApprovalsByBot(botID string) int {
 	return len(cancelled)
 }
 func (h *Hub) cancelMainSessionQuestionsByBot(botID string) int {
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0
 	}
 	h.questionsMu.Lock()

@@ -172,8 +172,7 @@ func sameACPModelID(applied, requested string) bool {
 	return appliedBare != "" && reqBare != "" && strings.EqualFold(appliedBare, reqBare)
 }
 func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
-	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || strings.EqualFold(modelID, "default") {
+	if modelID = strings.TrimSpace(modelID); modelID == "" || strings.EqualFold(modelID, "default") {
 		return nil
 	}
 	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
@@ -253,8 +252,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	var release func()
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		p, release, err = h.acpPool.acquireUnpooled(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) })
-		if err != nil {
+		if p, release, err = h.acpPool.acquireUnpooled(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) }); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -265,8 +263,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		}
 		defer release()
 	} else {
-		p, release, err = h.acpProcFor(ctx, bin, opts, skipPerms)
-		if err != nil {
+		if p, release, err = h.acpProcFor(ctx, bin, opts, skipPerms); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}

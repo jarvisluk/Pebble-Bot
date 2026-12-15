@@ -172,8 +172,7 @@ func seekBack(list []int32, cur *int, target int32) bool {
 	lo = max(lo, 0)
 	hi := c
 	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		if list[mid] < target {
+		if mid := int(uint(lo+hi) >> 1); list[mid] < target {
 			lo = mid + 1
 		} else {
 			hi = mid
@@ -236,8 +235,7 @@ func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter,
 			var r0, r1 rune
 			n := 0
 			for _, r := range f {
-				r = unicode.ToLower(r)
-				if n >= 2 {
+				if r = unicode.ToLower(r); n >= 2 {
 					tri, dup := packHistTrigram(r0, r1, r), false
 					for _, prev := range triSlice {
 						if prev == tri {

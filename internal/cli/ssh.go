@@ -107,8 +107,7 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 	var width, height = 80, 24
 	var restore func()
 	if f, ok := stdin.(*os.File); ok {
-		fd := int(f.Fd())
-		if term.IsTerminal(fd) {
+		if fd := int(f.Fd()); term.IsTerminal(fd) {
 			inFD, isTTY = fd, true
 			if w, h, serr := term.GetSize(fd); serr == nil && w > 0 && h > 0 {
 				width, height = w, h
@@ -120,8 +119,7 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 	stopResize := make(chan struct{})
 	defer close(stopResize)
 	if isTTY && wantPTY {
-		oldState, rerr := term.MakeRaw(inFD)
-		if rerr == nil {
+		if oldState, rerr := term.MakeRaw(inFD); rerr == nil {
 			restore = func() { _ = term.Restore(inFD, oldState) }
 			defer restore()
 		}

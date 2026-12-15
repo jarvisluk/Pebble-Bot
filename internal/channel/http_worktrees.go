@@ -49,8 +49,7 @@ func (s *HTTPServer) handlePruneWorktrees(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	p := authPrincipalFromRequest(r)
-	if p.Kind == principalScoped {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if strings.TrimSpace(req.BotID) != "" && strings.TrimSpace(req.BotID) != p.BotID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot prune another bot's worktrees"})
 			return

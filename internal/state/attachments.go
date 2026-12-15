@@ -274,8 +274,7 @@ func (s *Store) DeleteAttachment(id string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, id)
@@ -315,8 +314,7 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	storageID = strings.TrimSpace(storageID)
-	if storageID == "" {
+	if storageID = strings.TrimSpace(storageID); storageID == "" {
 		return 0, nil
 	}
 	pattern := fmt.Sprintf(`%%"mediaFileId":"%s"%%`, storageID)

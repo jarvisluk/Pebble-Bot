@@ -98,8 +98,7 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 	}
 	target, localPath := DetectInstallTarget(m.installTargetPath), strings.TrimSpace(opts.LocalPath)
 	m.mu.Lock()
-	m.installTarget = target
-	if IsApplyingState(m.state) && m.state != StateWaitingIdle {
+	if m.installTarget = target; IsApplyingState(m.state) && m.state != StateWaitingIdle {
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
 		return snap, &CheckError{Code: ErrCodeBusy, Message: "an update is already in progress"}
@@ -175,16 +174,14 @@ func (m *Manager) StartApply(ctx context.Context, opts ApplyOptions) (Status, er
 			m.mu.Unlock()
 			return snap, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("target version %s is not newer than current version %s (use force to downgrade or reinstall)", v.Normalized, m.currentVersion)}
 		}
-		targetVer = v.Normalized
-		if strings.HasPrefix(explicitVer, "v") || strings.HasPrefix(explicitVer, "V") {
+		if targetVer = v.Normalized; strings.HasPrefix(explicitVer, "v") || strings.HasPrefix(explicitVer, "V") {
 			targetTag = explicitVer
 		} else {
 			targetTag = "v" + v.Normalized
 		}
 	} else {
 		cacheChannelMatches := (m.latestCh == wantCh) || (m.latestCh == "" && wantCh == m.cfg.Channel)
-		cacheAllowedForChannel := m.latest != nil && cacheChannelMatches && !(wantCh == ChannelStable && m.latest.Prerelease)
-		if cacheAllowedForChannel && (opts.Force || IsNewer(m.latest.Version, m.currentVersion)) {
+		if cacheAllowedForChannel := m.latest != nil && cacheChannelMatches && !(wantCh == ChannelStable && m.latest.Prerelease); cacheAllowedForChannel && (opts.Force || IsNewer(m.latest.Version, m.currentVersion)) {
 			targetVer, targetTag = m.latest.Version, m.latest.Tag
 			zzIf(targetTag == "", func() { targetTag = "v" + targetVer })
 		} else {
@@ -433,8 +430,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 	}
 	zzIf(startedAt == "", func() { startedAt = time.Now().UTC().Format(time.RFC3339) })
 	draining := alreadyDraining
-	idleWait, idleSec := opts.effectiveIdleWait()
-	if !draining && !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
+	if idleWait, idleSec := opts.effectiveIdleWait(); !draining && !opts.NoRestart && idleWait > 0 && m.drainHooks != nil && m.drainHooks.WaitIdle != nil {
 		waitCtx := ctx
 		var waitCancel context.CancelFunc
 		if opts.DrainTimeoutSec > 0 {
@@ -448,8 +444,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 				cleanupStaged()
 				return context.Canceled
 			}
-			m.state = StateWaitingIdle
-			if m.drain == nil {
+			if m.state = StateWaitingIdle; m.drain == nil {
 				m.drain = &DrainStatus{StartedAt: startedAt, IdleSeconds: idleSec}
 			} else {
 				m.drain.StartedAt, m.drain.IdleSeconds = startedAt, idleSec
@@ -457,7 +452,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 			waitSnap := m.snapshotLocked()
 			m.mu.Unlock()
 			m.emit(waitSnap)
-			waitErr := m.drainHooks.WaitIdle(waitCtx, idleWait, func(cur DrainStatus) {
+			if waitErr := m.drainHooks.WaitIdle(waitCtx, idleWait, func(cur DrainStatus) {
 				cur.StartedAt, cur.IdleSeconds = startedAt, idleSec
 				m.mu.Lock()
 				if m.applyID == id && m.state == StateWaitingIdle {
@@ -467,8 +462,7 @@ func (m *Manager) finishStagedApplyWithHook(ctx context.Context, id uint64, targ
 				snap := m.snapshotLocked()
 				m.mu.Unlock()
 				m.emit(snap)
-			})
-			if waitErr != nil {
+			}); waitErr != nil {
 				cleanupStaged()
 				if ctx.Err() != nil {
 					m.cancelApplyCleanup(id, false)

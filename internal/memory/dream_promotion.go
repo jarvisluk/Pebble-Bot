@@ -222,8 +222,7 @@ func (s *Store) reinforceOrPromoteCandidate(ctx context.Context, candidateID str
 	zzSet(op.Confidence > conf, &conf, op.Confidence)
 	conf += DreamReinforceConfidenceStep
 	conf = min(conf, DreamMaxConfidence)
-	fm.Confidence = conf
-	if fm.Why == "" {
+	if fm.Confidence = conf; fm.Why == "" {
 		fm.Why = strings.TrimSpace(firstNonEmpty(op.Why, op.Reason))
 	}
 	if len(op.Tags) > 0 {
@@ -413,8 +412,7 @@ func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, n
 		}
 		unpinnedActive = append(unpinnedActive, activeEntry{id: id, fm: fm, access: stat.count, recency: recency})
 	}
-	maxActive := zzPick(scope == ScopeGlobal, DreamMaxActiveGlobal, DreamMaxActivePerBot)
-	if len(unpinnedActive) > maxActive {
+	if maxActive := zzPick(scope == ScopeGlobal, DreamMaxActiveGlobal, DreamMaxActivePerBot); len(unpinnedActive) > maxActive {
 		sort.Slice(unpinnedActive, func(i, j int) bool {
 			if ri, rj := kindRetentionRank(unpinnedActive[i].fm.Kind), kindRetentionRank(unpinnedActive[j].fm.Kind); ri != rj {
 				return ri > rj
@@ -444,8 +442,7 @@ func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, n
 		if err != nil || fm.Pin {
 			continue
 		}
-		lastAct := itemLastActivity(fm)
-		if !lastAct.IsZero() && lastAct.Before(pruneCutoff) {
+		if lastAct := itemLastActivity(fm); !lastAct.IsZero() && lastAct.Before(pruneCutoff) {
 			if _, fErr := s.Forget(ctx, id, ForgetOpts{HardDelete: true}); fErr == nil {
 				res.Pruned++
 			}
@@ -495,8 +492,7 @@ func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir str
 			continue
 		}
 		s.mu.Lock()
-		rmErr := os.Remove(safeAbs)
-		if rmErr == nil {
+		if rmErr := os.Remove(safeAbs); rmErr == nil {
 			if s.db != nil {
 				var docID string
 				if s.db.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ? LIMIT 1`, relPath).Scan(&docID) == nil && docID != "" {

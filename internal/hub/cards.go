@@ -205,8 +205,7 @@ func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload
 		return nil
 	case "update_bot_model":
 		targetBotID, _ := cardPayloadString(payload, "botId", "bot_id")
-		targetBotID = cmp.Or(targetBotID, defaultBotID)
-		if targetBotID != "" {
+		if targetBotID = cmp.Or(targetBotID, defaultBotID); targetBotID != "" {
 			if _, ok := h.GetBot(targetBotID); !ok {
 				return fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
 			}
@@ -552,8 +551,7 @@ func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.
 }
 func buildCardWakePrompt(card state.ChatCard, selectedOpt *state.ChatCardOption) string {
 	var lines []string
-	lines = append(lines, fmt.Sprintf("[Interactive Card Confirmed: %s]", card.Title))
-	if card.ResolvedLabel != "" {
+	if lines = append(lines, fmt.Sprintf("[Interactive Card Confirmed: %s]", card.Title)); card.ResolvedLabel != "" {
 		lines = append(lines, fmt.Sprintf("Action: %s (%s)", card.ResolvedLabel, card.ResolvedActionID))
 	}
 	if selectedOpt != nil {
@@ -639,8 +637,7 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	var execErr error
 	if matchedAction.Kind == "apply_settings" {
 		var updatedSettings []state.ChatCardSetting
-		updatedSettings, summary, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values)
-		if execErr != nil {
+		if updatedSettings, summary, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values); execErr != nil {
 			nextStatus = state.ChatCardStatusFailed
 		} else {
 			nextStatus, card.Settings = state.ChatCardStatusConfirmed, updatedSettings

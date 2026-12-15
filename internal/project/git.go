@@ -139,8 +139,7 @@ func (w *boundedGitWriter) Write(p []byte) (int, error) {
 	if w.limit <= 0 {
 		return w.buf.Write(p)
 	}
-	rem := w.limit - w.buf.Len()
-	if rem > 0 {
+	if rem := w.limit - w.buf.Len(); rem > 0 {
 		if len(p) <= rem {
 			_, _ = w.buf.Write(p)
 			return len(p), nil

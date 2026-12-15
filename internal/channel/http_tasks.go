@@ -62,10 +62,8 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if p.Kind == principalScoped {
 		req.CallerBotID = p.BotID
-		ctx = hub.WithCallerBotID(ctx, p.BotID)
-		if p.TaskID != "" {
-			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
-			if strings.TrimSpace(req.ParentTaskID) == "" {
+		if ctx = hub.WithCallerBotID(ctx, p.BotID); p.TaskID != "" {
+			if ctx = hub.WithCallerTaskID(ctx, p.TaskID); strings.TrimSpace(req.ParentTaskID) == "" {
 				req.ParentTaskID = p.TaskID
 			}
 			parentCeiling := config.PermissionModePlan

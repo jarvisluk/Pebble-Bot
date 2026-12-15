@@ -25,8 +25,7 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 	doc, bodyOffset := parsedDoc{relPath: meta.relPath, scope: meta.scope, botID: meta.botID, projectID: meta.projectID, docType: meta.docType, status: StatusActive, confidence: DefaultConfidence, createdAt: mtimeISO, updatedAt: mtimeISO, mtime: meta.mtime, size: meta.size, sha256: sum}, 1
 	switch meta.docType {
 	case DocTypeItem:
-		fm, body, hasFM := ParseMarkdownItem(raw)
-		if hasFM {
+		if fm, body, hasFM := ParseMarkdownItem(raw); hasFM {
 			bodyOffset = frontmatterBodyStartLine(raw)
 			if candID := strings.TrimSpace(fm.ID); candID != "" && !isReservedMemoryDocID(candID) {
 				doc.docID = candID
@@ -275,8 +274,7 @@ func chunkMarkdownWithTitle(docID, title, body string, startLineOffset int) []do
 		lineNo, trimmedLine, lineRunes := startLineOffset+i, strings.TrimSpace(line), len([]rune(line))
 		if isHeading := strings.HasPrefix(trimmedLine, "#") && len(trimmedLine) > 1 && (trimmedLine[1] == ' ' || trimmedLine[1] == '#'); isHeading {
 			zzIf(len(buf) > 0, func() { flush(lineNo - 1) })
-			curHeading = truncateEmbedInput(strings.TrimSpace(strings.TrimLeft(trimmedLine, "# ")), 200)
-			if lineRunes > maxChunkRunes {
+			if curHeading = truncateEmbedInput(strings.TrimSpace(strings.TrimLeft(trimmedLine, "# ")), 200); lineRunes > maxChunkRunes {
 				for _, part := range splitLongLine(line, maxChunkRunes) {
 					curStart, buf = lineNo, append(buf, part)
 					flush(lineNo)

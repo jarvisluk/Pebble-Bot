@@ -66,8 +66,7 @@ func (c *cacheTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions)
 		return nil, spec.err
 	}
 	sid := spec.sessionID
-	sid = cmp.Or(sid, opts.SessionID)
-	if sid == "" {
+	if sid = cmp.Or(sid, opts.SessionID); sid == "" {
 		sid = fmt.Sprintf("rt_%d", c.sessionSeq.Add(1))
 	}
 	txt := spec.text

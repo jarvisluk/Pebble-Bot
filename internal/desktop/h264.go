@@ -409,8 +409,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 		sc2, _ := findStartCode(annexB, start)
 		end := len(annexB)
 		zzSet(sc2 >= 0, &end, sc2)
-		nal := annexB[start:end]
-		if len(nal) > 0 {
+		if nal := annexB[start:end]; len(nal) > 0 {
 			if isHEVC {
 				if len(nal) >= 2 {
 					nalType := (nal[0] >> 1) & 0x3F
@@ -794,8 +793,7 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec stri
 	srcW, srcH, bounds, ok := mainDisplayMetricsWithEnv(ctx, e.Env())
 	if !ok {
 		if e.vm != nil {
-			vst := e.vm.Status()
-			if vst.Virtual {
+			if vst := e.vm.Status(); vst.Virtual {
 				if vw, vh, parsed := parseWxH(e.vm.cfg.Resolution); parsed {
 					srcW, srcH, bounds, ok = vw, vh, displayBounds{Width: float64(vw), Height: float64(vh)}, true
 				}

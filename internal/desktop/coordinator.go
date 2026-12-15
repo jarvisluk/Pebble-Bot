@@ -326,8 +326,7 @@ func (c *Coordinator) ClaimControl(target, clientID, clientName string, force bo
 		return ScreenState{}, err
 	}
 	var releaseHook func(string)
-	switchedOwner := existing != nil && existing.clientID != clientID
-	if existing != nil {
+	if switchedOwner := existing != nil && existing.clientID != clientID; existing != nil {
 		zzIf(existing.timer != nil, func() { existing.timer.Stop() })
 		zzIf(switchedOwner, func() { releaseHook = c.onControlRelease })
 	}
@@ -550,8 +549,7 @@ func (c *Coordinator) ResolveTakeover(idOrBotID, note string) bool {
 	return true
 }
 func (c *Coordinator) CancelTakeoversByTask(taskID string) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return
 	}
 	c.mu.Lock()

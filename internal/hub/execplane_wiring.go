@@ -428,8 +428,7 @@ func putTaskPlacementCacheLocked(st *hubExecPlaneState, taskID string, entry cac
 		}
 	}
 	if st.taskPlacementHead > 0 && (st.taskPlacementHead >= maxCachedTaskPlacements || st.taskPlacementHead*2 >= len(st.taskPlacementOrder)) {
-		remaining := len(st.taskPlacementOrder) - st.taskPlacementHead
-		if remaining == 0 {
+		if remaining := len(st.taskPlacementOrder) - st.taskPlacementHead; remaining == 0 {
 			st.taskPlacementOrder = st.taskPlacementOrder[:0]
 		} else {
 			copy(st.taskPlacementOrder, st.taskPlacementOrder[st.taskPlacementHead:])
@@ -445,8 +444,7 @@ func (h *Hub) InvalidateTaskPlacementCache(taskID string) {
 	}
 	st := h.execPlaneState()
 	st.mu.Lock()
-	tid := strings.TrimSpace(taskID)
-	if tid == "" {
+	if tid := strings.TrimSpace(taskID); tid == "" {
 		clear(st.taskPlacements)
 		st.taskPlacementOrder, st.taskPlacementHead = nil, 0
 	} else {
@@ -728,16 +726,14 @@ func applySplitPlacementEnv(env map[string]string, rec taskPlacementRecord) {
 	if d.Mode == "" {
 		return
 	}
-	env["PEBBLE_PLACEMENT_MODE"] = string(d.Mode)
-	if d.BrainPeerID != "" {
+	if env["PEBBLE_PLACEMENT_MODE"] = string(d.Mode); d.BrainPeerID != "" {
 		env["PEBBLE_BRAIN_PEER_ID"] = d.BrainPeerID
 	}
 	if d.HandsPeerID != "" {
 		env["PEBBLE_HANDS_PEER_ID"] = d.HandsPeerID
 	}
 	if d.IsSplit() {
-		targetID := cmp.Or(strings.TrimSpace(rec.TargetDeviceID), d.HandsPeerID)
-		if targetID != "" {
+		if targetID := cmp.Or(strings.TrimSpace(rec.TargetDeviceID), d.HandsPeerID); targetID != "" {
 			env["PEBBLE_TARGET_DEVICE_ID"] = targetID
 		}
 		if rec.TargetWorkspaceID != "" {

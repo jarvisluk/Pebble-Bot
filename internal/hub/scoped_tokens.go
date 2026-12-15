@@ -64,8 +64,7 @@ func (h *Hub) normalizeScopedClaims(claims ScopedTokenClaims, now time.Time) Sco
 	claims.BotID = strings.TrimSpace(claims.BotID)
 	claims.TaskID = strings.TrimSpace(claims.TaskID)
 	claims.DeviceID = strings.TrimSpace(claims.DeviceID)
-	claims.Role = strings.TrimSpace(claims.Role)
-	if strings.EqualFold(claims.Role, "computer_use") {
+	if claims.Role = strings.TrimSpace(claims.Role); strings.EqualFold(claims.Role, "computer_use") {
 		claims.CanApprove, claims.CanManageBots, claims.DynamicApprove = false, false, false
 	}
 	if claims.TaskID != "" {
@@ -142,8 +141,7 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	return tok
 }
 func (h *Hub) GetOrIssueBotToken(botID string) string {
-	botID = strings.TrimSpace(botID)
-	if h == nil || botID == "" {
+	if botID = strings.TrimSpace(botID); h == nil || botID == "" {
 		return ""
 	}
 	h.scopedTokensMu.RLock()
@@ -174,8 +172,7 @@ func (h *Hub) GetOrIssueBotToken(botID string) string {
 	return tok
 }
 func (h *Hub) RotateBotToken(botID string) string {
-	botID = strings.TrimSpace(botID)
-	if h == nil || botID == "" {
+	if botID = strings.TrimSpace(botID); h == nil || botID == "" {
 		return ""
 	}
 	tok := generateScopedToken()
@@ -205,8 +202,7 @@ func (h *Hub) RevokeScopedToken(token string) {
 	h.scopedTokensMu.Unlock()
 }
 func (h *Hub) RevokeBotToken(botID string) {
-	botID = strings.TrimSpace(botID)
-	if h == nil || botID == "" {
+	if botID = strings.TrimSpace(botID); h == nil || botID == "" {
 		return
 	}
 	h.scopedTokensMu.Lock()

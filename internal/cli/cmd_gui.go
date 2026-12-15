@@ -20,11 +20,9 @@ type guiCLIConfig struct {
 func guiUsageText() string {
 	return `Usage:
   pebble gui [global-flags] <subcommand> [args...]
-
 Global flags (accepted before or after subcommand):
   --session <name>       Session name for @eN snapshot refs (default: PEBBLE_GUI_SESSION or "default")
   --json                 Emit structured JSON output
-
 Subcommands:
   apps                                          List running GUI applications
   windows [--app <App>]                         List visible desktop windows
@@ -162,8 +160,7 @@ func runGUIMain(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "close-app", "quit":
 		app := ""
 		for i := 0; i < len(cfg.subArgs); i++ {
-			a := cfg.subArgs[i]
-			if a == "--app" && i+1 < len(cfg.subArgs) {
+			if a := cfg.subArgs[i]; a == "--app" && i+1 < len(cfg.subArgs) {
 				i++
 				app = cfg.subArgs[i]
 			} else if !strings.HasPrefix(a, "-") && app == "" {

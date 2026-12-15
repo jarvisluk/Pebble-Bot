@@ -55,8 +55,7 @@ func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
 	return s, len(r), len(r)
 }
 func wrapMathArgIfComplex(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
+	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
 	if len([]rune(s)) == 1 || !strings.ContainsAny(s, " \t+-*/=<>") {
@@ -79,8 +78,7 @@ func writeBoundedRune(b *strings.Builder, ch rune, maxOut int) {
 	b.WriteRune(ch)
 }
 func latexToPlain(expr string) string {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
+	if expr = strings.TrimSpace(expr); expr == "" {
 		return ""
 	}
 	expr = truncateUTF8Bytes(expr, maxPreviewInputBytes)
@@ -221,8 +219,7 @@ func stripMarkdownForPreview(s string) string {
 		line = mdQuoteRe.ReplaceAllString(line, "")
 		line = mdHeadingRe.ReplaceAllString(line, "")
 		line = mdTaskRe.ReplaceAllString(line, "")
-		line = mdListRe.ReplaceAllString(line, "")
-		if strings.HasPrefix(strings.TrimSpace(line), "|") && strings.HasSuffix(strings.TrimSpace(line), "|") {
+		if line = mdListRe.ReplaceAllString(line, ""); strings.HasPrefix(strings.TrimSpace(line), "|") && strings.HasSuffix(strings.TrimSpace(line), "|") {
 			line = strings.ReplaceAll(line, `\|`, "¦")
 			cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
 			cleaned := make([]string, 0, len(cells))
@@ -268,8 +265,7 @@ func compactPreview(s string, maxRunes int) string {
 	}
 	s = truncateUTF8Bytes(s, maxPreviewInputBytes)
 	s = stripMarkdownForPreview(s)
-	s = strings.Join(strings.Fields(s), " ")
-	if s == "" {
+	if s = strings.Join(strings.Fields(s), " "); s == "" {
 		return ""
 	}
 	r := []rune(s)

@@ -56,8 +56,7 @@ func runInitCmd(_ context.Context, args []string, cwd string, stdout, stderr io.
 	dir := cmp.Or(strings.TrimSpace(*dirFlag), cwd)
 	if dir == "" {
 		var err error
-		dir, err = os.Getwd()
-		if err != nil {
+		if dir, err = os.Getwd(); err != nil {
 			return err
 		}
 	}
@@ -112,8 +111,7 @@ func runJoinCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	dir := cmp.Or(strings.TrimSpace(*dirFlag), cwd)
 	if dir == "" {
 		var err error
-		dir, err = os.Getwd()
-		if err != nil {
+		if dir, err = os.Getwd(); err != nil {
 			return err
 		}
 	}
@@ -179,8 +177,7 @@ func runJoinCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	if fs.NArg() < 1 {
 		return errors.New("usage: pebble join [--lan] [--name ...] [--tier ...] <invite-uri>")
 	}
-	bootstrap, err = tunnel.JoinMeshByInvite(ctx, fs.Arg(0), tunnel.MeshJoinClientOptions{Identity: id, Name: devName, Role: "peer", PriorityTier: tier, ExplicitTok: strings.TrimSpace(*tokenFlag)})
-	if err != nil {
+	if bootstrap, err = tunnel.JoinMeshByInvite(ctx, fs.Arg(0), tunnel.MeshJoinClientOptions{Identity: id, Name: devName, Role: "peer", PriorityTier: tier, ExplicitTok: strings.TrimSpace(*tokenFlag)}); err != nil {
 		return err
 	}
 joined:
@@ -215,8 +212,7 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 		zzIf(raw.Sync == nil, func() { raw.Sync = &config.SyncConfig{} })
 		peerID := strings.TrimSpace(bootstrap.RemoteHostID)
 		zzIf(peerID == "", func() { peerID = strings.TrimSpace(bootstrap.InviterPeerID) })
-		peerURL := strings.TrimSpace(bootstrap.MeshLink)
-		if peerURL != "" {
+		if peerURL := strings.TrimSpace(bootstrap.MeshLink); peerURL != "" {
 			updated := false
 			for i := range raw.Sync.Peers {
 				if strings.EqualFold(strings.TrimSpace(raw.Sync.Peers[i].ID), peerID) || strings.TrimSpace(raw.Sync.Peers[i].URL) == peerURL {
@@ -235,8 +231,7 @@ func persistJoinedPeerConfig(dir, devName, tier string, bootstrap tunnel.MeshBoo
 	}); err != nil {
 		return err
 	}
-	st, err := state.NewStore(cfg.StateFile)
-	if err == nil {
+	if st, err := state.NewStore(cfg.StateFile); err == nil {
 		_ = st.SetMeta("local_setup_completed", "0")
 		_ = st.Close()
 	}

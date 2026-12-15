@@ -80,10 +80,7 @@ func TestChatCardCreateValidationAndDesktopUnblock(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.CreateChatCard("slate", ChatCardCreateRequest{Title: "Bad kind", Kind: "unknown"})) == nil, "expected error on invalid kind")
 	subID, sub := h.Subscribe()
 	defer h.Unsubscribe(subID)
-	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
-		Kind: "config", Badge: "Browser Submodel", Title: "Select desktop worker model", Description: "Choose a lighter model for browser automation.", Fields: []state.ChatCardField{{Label: "Main Model", Value: "agy / gemini-pro", Mono: true}}, Options: []state.ChatCardOption{{ID: "opt-pro", Label: "gemini-pro", Payload: map[string]any{"harness": "agy", "model": "gemini-pro"}}, {ID: "opt-flash", Label: "gemini-flash", Description: "Fast & low-cost", Badge: "Recommended", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}},
-		Actions: []state.ChatCardAction{{ID: "cancel", Label: "Dismiss", Style: "secondary", Kind: "dismiss"}, {ID: "confirm", Label: "Confirm & Enable", Style: "primary", Kind: "set_desktop_worker"}}, ContinuePrompt: "Now retry checking the status page.",
-	})
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Badge: "Browser Submodel", Title: "Select desktop worker model", Description: "Choose a lighter model for browser automation.", Fields: []state.ChatCardField{{Label: "Main Model", Value: "agy / gemini-pro", Mono: true}}, Options: []state.ChatCardOption{{ID: "opt-pro", Label: "gemini-pro", Payload: map[string]any{"harness": "agy", "model": "gemini-pro"}}, {ID: "opt-flash", Label: "gemini-flash", Description: "Fast & low-cost", Badge: "Recommended", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, Actions: []state.ChatCardAction{{ID: "cancel", Label: "Dismiss", Style: "secondary", Kind: "dismiss"}, {ID: "confirm", Label: "Confirm & Enable", Style: "primary", Kind: "set_desktop_worker"}}, ContinuePrompt: "Now retry checking the status page."})
 	tbFailIf(t, err != nil, "CreateChatCard failed: %v", err)
 	tbFailIf(t, msg.Role != "card" || msg.Card == nil, "expected role=card with Card payload, got %+v", msg)
 	tbFailIf(t, msg.ID != msg.Card.ID, "expected msg.ID == msg.Card.ID, got %q != %q", msg.ID, msg.Card.ID)

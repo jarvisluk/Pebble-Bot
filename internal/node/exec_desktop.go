@@ -256,8 +256,7 @@ func (a *Agent) openTarget(ctx context.Context, raw json.RawMessage) Result {
 	return Result{OK: true, Output: "opened"}
 }
 func isSafeDesktopOpenURL(target string) bool {
-	target = strings.TrimSpace(target)
-	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\x00\r\n\"") {
+	if target = strings.TrimSpace(target); target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\x00\r\n\"") {
 		return false
 	}
 	u, err := url.Parse(target)

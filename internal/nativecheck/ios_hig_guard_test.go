@@ -45,12 +45,7 @@ var (
 	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
 	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
 )
-
-var appleSmallControlExemptFiles = map[string]bool{
-	"apps/apple/Pebble/HubPrimitives.swift":  true,
-	"apps/apple/Pebble/ComposerStyles.swift": true,
-	"apps/apple/Pebble/Platform.swift":       true,
-}
+var appleSmallControlExemptFiles = map[string]bool{"apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/Platform.swift": true}
 
 func checkAppleNoRawSmallOrMiniControlSize(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) || appleSmallControlExemptFiles[rel] {
@@ -69,7 +64,6 @@ func checkAppleNoRawSmallOrMiniControlSize(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoHandDrawnPrimaryButtonStyle(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -80,7 +74,6 @@ func checkAppleNoHandDrawnPrimaryButtonStyle(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoUnconditionalMediumDetents(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/Platform.swift" {
 		return nil
@@ -91,19 +84,16 @@ func checkAppleNoUnconditionalMediumDetents(rel, src string) []string {
 		if !rePresentationDetentsCall.MatchString(line) {
 			continue
 		}
-		callWindow := linesRange(lines, i, 0, 4)
-		if !reMediumDetent.MatchString(callWindow) {
+		if callWindow := linesRange(lines, i, 0, 4); !reMediumDetent.MatchString(callWindow) {
 			continue
 		}
-		guardWindow := linesRange(lines, i, 6, 4)
-		if reCompactGuard.MatchString(guardWindow) {
+		if guardWindow := linesRange(lines, i, 6, 4); reCompactGuard.MatchString(guardWindow) {
 			continue
 		}
 		violations = append(violations, fmt.Sprintf("%s:%d: unconditional .presentationDetents([.medium, ...]) (use platformSheetDetents or guard with compact check): %s", rel, i+1, strings.TrimSpace(line)))
 	}
 	return violations
 }
-
 func checkAppleProminentButtonContrast(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) && rel != "apps/apple/Pebble/MacSetupView.swift" {
 		return nil
@@ -124,7 +114,6 @@ func checkAppleProminentButtonContrast(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoTinyFixedInteractiveFrames(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) || appleSmallControlExemptFiles[rel] {
 		return nil
@@ -155,8 +144,7 @@ func checkAppleNoTinyFixedInteractiveFrames(rel, src string) []string {
 					continue
 				}
 				if isOuterChain {
-					tail := linesRange(lines, j, 0, chainEnd-j)
-					if reHitTargetGuard.MatchString(tail) {
+					if tail := linesRange(lines, j, 0, chainEnd-j); reHitTargetGuard.MatchString(tail) {
 						continue
 					}
 					violations = append(violations, fmt.Sprintf("%s:%d: Button/Menu outer frame dim %.0fpt < 44pt (use platformMinHitTarget or .hubTouchTarget()): %s", rel, j+1, v, strings.TrimSpace(lines[j])))
@@ -171,7 +159,6 @@ func checkAppleNoTinyFixedInteractiveFrames(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/HubPrimitives.swift" {
 		return nil
@@ -207,8 +194,7 @@ func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
 		}
 		if !bordered {
 			for k := chainEnd + 1; k < len(lines) && k <= chainEnd+6; k++ {
-				tr := strings.TrimSpace(lines[k])
-				if tr == "" || tr == "}" || tr == ")" || strings.HasPrefix(tr, ".") {
+				if tr := strings.TrimSpace(lines[k]); tr == "" || tr == "}" || tr == ")" || strings.HasPrefix(tr, ".") {
 					if reBorderedButtonStyle.MatchString(lines[k]) {
 						bordered = true
 						break
@@ -224,7 +210,6 @@ func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoNestedSelectionListRowStyle(rel, src string) []string {
 	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/HubPrimitives.swift" {
 		return nil
@@ -239,15 +224,13 @@ func checkAppleNoNestedSelectionListRowStyle(rel, src string) []string {
 		if end == -1 || end-i > 80 {
 			continue
 		}
-		body := linesRange(lines, i, 0, end-i)
-		if !reSelectedListRowStyle.MatchString(body) {
+		if body := linesRange(lines, i, 0, end-i); !reSelectedListRowStyle.MatchString(body) {
 			continue
 		}
 		tailEnd := end
 		parenDepth := 0
 		for k := end + 1; k < len(lines) && k <= end+16; k++ {
-			tr := strings.TrimSpace(lines[k])
-			if parenDepth > 0 || tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
+			if tr := strings.TrimSpace(lines[k]); parenDepth > 0 || tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
 				tailEnd = k
 				parenDepth += strings.Count(tr, "(") - strings.Count(tr, ")")
 				if parenDepth < 0 {
@@ -257,14 +240,12 @@ func checkAppleNoNestedSelectionListRowStyle(rel, src string) []string {
 			}
 			break
 		}
-		chain := linesRange(lines, end, 0, tailEnd-end)
-		if reOuterSelectionFillBg.MatchString(chain) {
+		if chain := linesRange(lines, end, 0, tailEnd-end); reOuterSelectionFillBg.MatchString(chain) {
 			violations = append(violations, fmt.Sprintf("%s:%d: HStack with RoundedRectangle background nests HubListRowButtonStyle(selected:), causing double-layered selection pill", rel, i+1))
 		}
 	}
 	return violations
 }
-
 func checkAppleNoHardcodedPaletteHex(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Theme.swift" || rel == "apps/apple/Pebble/BotAvatar.swift" {
 		return nil
@@ -278,7 +259,6 @@ func checkAppleNoHardcodedPaletteHex(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAndroidNoShrunkenIconButtons(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	clean := strings.Join(lines, "\n")
@@ -291,8 +271,7 @@ func checkAndroidNoShrunkenIconButtons(rel, src string) []string {
 		}
 		call := clean[loc[0] : closeIdx+1]
 		for _, m := range reAndroidDPSize.FindAllStringSubmatch(call, -1) {
-			v, err := strconv.ParseFloat(m[1], 64)
-			if err == nil && v < 48 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 48 {
 				lineNum := strings.Count(clean[:loc[0]], "\n") + 1
 				violations = append(violations, fmt.Sprintf("%s:%d: Material 3 IconButton constrained below 48.dp (%.0f.dp); move visual sizing to inner child", rel, lineNum, v))
 				break
@@ -301,7 +280,6 @@ func checkAndroidNoShrunkenIconButtons(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkThemeWCAGContrast(themeSrc string) []string {
 	lines := stripCommentsLineByLine(themeSrc)
 	darkHex := map[string]string{}
@@ -321,24 +299,11 @@ func checkThemeWCAGContrast(themeSrc string) []string {
 			lightHex[m[1]] = m[2]
 		}
 	}
-	lightHex["formCard"] = lightHex["card"]
-	if darkHex["accent"] == "" || lightHex["accent"] == "" {
+	if lightHex["formCard"] = lightHex["card"]; darkHex["accent"] == "" || lightHex["accent"] == "" {
 		return []string{"failed to parse Palette tokens from Theme.swift"}
 	}
 	var violations []string
-	pairs := [][3]string{
-		{"onAccent", "accent", "primary button foreground/background"},
-		{"text", "page", "body text on page"},
-		{"text", "card", "body text on card"},
-		{"text", "formCard", "body text on formCard"},
-		{"text2", "page", "secondary text on page"},
-		{"text2", "card", "secondary text on card"},
-		{"busyInk", "s1", "busy status badge on s1"},
-		{"busyInk", "card", "busy status badge on card"},
-		{"stageText", "stagePill", "stage chrome text on stagePill"},
-		{"stageText", "stage", "stage chrome text on stage"},
-		{"danger", "page", "danger ink on page"},
-	}
+	pairs := [][3]string{{"onAccent", "accent", "primary button foreground/background"}, {"text", "page", "body text on page"}, {"text", "card", "body text on card"}, {"text", "formCard", "body text on formCard"}, {"text2", "page", "secondary text on page"}, {"text2", "card", "secondary text on card"}, {"busyInk", "s1", "busy status badge on s1"}, {"busyInk", "card", "busy status badge on card"}, {"stageText", "stagePill", "stage chrome text on stagePill"}, {"stageText", "stage", "stage chrome text on stage"}, {"danger", "page", "danger ink on page"}}
 	for mode, pal := range map[string]map[string]string{"dark": darkHex, "light": lightHex} {
 		for _, pair := range pairs {
 			fg := pal[pair[0]]
@@ -402,16 +367,13 @@ func checkThemeWCAGContrast(themeSrc string) []string {
 	}
 	return violations
 }
-
 func swiftContrastTextHex(hex string) string {
 	r, g, b := parseHexRGB(hex)
-	lum := (0.2126*r*255.0 + 0.7152*g*255.0 + 0.0722*b*255.0) / 255.0
-	if lum > 0.62 {
+	if lum := (0.2126*r*255.0 + 0.7152*g*255.0 + 0.0722*b*255.0) / 255.0; lum > 0.62 {
 		return "#171717"
 	}
 	return "#ffffff"
 }
-
 func wcagContrastRatio(hexA, hexB string) float64 {
 	l1 := relativeLuminance(hexA)
 	l2 := relativeLuminance(hexB)
@@ -420,19 +382,16 @@ func wcagContrastRatio(hexA, hexB string) float64 {
 	}
 	return (l1 + 0.05) / (l2 + 0.05)
 }
-
 func relativeLuminance(hex string) float64 {
 	r, g, b := parseHexRGB(hex)
 	return 0.2126*linearizeChannel(r) + 0.7152*linearizeChannel(g) + 0.0722*linearizeChannel(b)
 }
-
 func linearizeChannel(c float64) float64 {
 	if c <= 0.03928 {
 		return c / 12.92
 	}
 	return math.Pow((c+0.055)/1.055, 2.4)
 }
-
 func parseHexRGB(hex string) (float64, float64, float64) {
 	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	if len(h) != 6 {
@@ -444,7 +403,6 @@ func parseHexRGB(hex string) (float64, float64, float64) {
 	}
 	return float64((v>>16)&0xff) / 255.0, float64((v>>8)&0xff) / 255.0, float64(v&0xff) / 255.0
 }
-
 func advanceTrailingClosures(lines []string, end int) int {
 	for end < len(lines) {
 		cur := lines[end]
@@ -464,7 +422,6 @@ func advanceTrailingClosures(lines []string, end int) int {
 	}
 	return end
 }
-
 func braceBlockEndFromCol(lines []string, startLine, startCol int) int {
 	depth := 0
 	seen := false
@@ -488,12 +445,10 @@ func braceBlockEndFromCol(lines []string, startLine, startCol int) int {
 	}
 	return -1
 }
-
 func modifierChainEnd(lines []string, blockEndLine int) int {
 	end := blockEndLine
 	for k := blockEndLine + 1; k < len(lines) && k <= blockEndLine+14; k++ {
-		tr := strings.TrimSpace(lines[k])
-		if tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
+		if tr := strings.TrimSpace(lines[k]); tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
 			end = k
 			continue
 		}
@@ -501,7 +456,6 @@ func modifierChainEnd(lines []string, blockEndLine int) int {
 	}
 	return end
 }
-
 func parenMatchEnd(src string, openIdx int) int {
 	depth := 0
 	inStr := false
@@ -535,7 +489,6 @@ func parenMatchEnd(src string, openIdx int) int {
 	}
 	return -1
 }
-
 func linesRange(lines []string, center, before, after int) string {
 	start := center - before
 	if start < 0 {
@@ -547,11 +500,9 @@ func linesRange(lines []string, center, before, after int) string {
 	}
 	return strings.Join(lines[start:end+1], "\n")
 }
-
 func hasPatternInWindow(lines []string, center, before, after int, re *regexp.Regexp) bool {
 	return re.MatchString(linesRange(lines, center, before, after))
 }
-
 func TestAppleNoRawSmallOrMiniControlSize(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -568,7 +519,6 @@ func TestAppleNoRawSmallOrMiniControlSize(t *testing.T) {
 		t.Fatalf("iOS HIG controlSize violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoHandDrawnPrimaryButtonStyle(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -585,7 +535,6 @@ func TestAppleNoHandDrawnPrimaryButtonStyle(t *testing.T) {
 		t.Fatalf("banned HubPrimaryButtonStyle violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoUnconditionalMediumDetents(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -602,7 +551,6 @@ func TestAppleNoUnconditionalMediumDetents(t *testing.T) {
 		t.Fatalf("unconditional medium detent violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleProminentButtonContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -619,7 +567,6 @@ func TestAppleProminentButtonContrast(t *testing.T) {
 		t.Fatalf("prominent button contrast violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoTinyFixedInteractiveFrames(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -636,7 +583,6 @@ func TestAppleNoTinyFixedInteractiveFrames(t *testing.T) {
 		t.Fatalf("tiny fixed interactive frame violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -653,7 +599,6 @@ func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
 		t.Fatalf("bordered button label .hubTouchTarget() violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoNestedSelectionListRowStyle(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -670,7 +615,6 @@ func TestAppleNoNestedSelectionListRowStyle(t *testing.T) {
 		t.Fatalf("nested selection HubListRowButtonStyle violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoHardcodedPaletteHex(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -687,7 +631,6 @@ func TestAppleNoHardcodedPaletteHex(t *testing.T) {
 		t.Fatalf("hardcoded palette hex violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidNoShrunkenIconButtons(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -704,7 +647,6 @@ func TestAndroidNoShrunkenIconButtons(t *testing.T) {
 		t.Fatalf("Android Material 3 IconButton violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func checkLiveActivityTimerLayout(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -721,7 +663,6 @@ func checkLiveActivityTimerLayout(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkLiveActivityNoElapsedTimer(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -732,7 +673,6 @@ func checkLiveActivityNoElapsedTimer(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAndroidNoChronometer(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -743,7 +683,6 @@ func checkAndroidNoChronometer(rel, src string) []string {
 	}
 	return violations
 }
-
 func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -765,7 +704,6 @@ func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 		t.Fatalf("Live Activity / ongoing notification timer violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestApplePaletteWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -777,7 +715,6 @@ func TestApplePaletteWCAGContrast(t *testing.T) {
 		t.Fatalf("Apple Palette WCAG AA contrast violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 	if got := checkAppleNoRawSmallOrMiniControlSize("apps/apple/Pebble/Settings/Foo.swift", "Button(\"OK\") {}.controlSize(.small)"); len(got) != 1 {
@@ -865,13 +802,11 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 		t.Fatalf("expected native insetGrouped List row pass, got %v", got)
 	}
 }
-
 func checkAppleInsetGroupedListNoDoubleMinHeight(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
 	for i, line := range lines {
-		tr := strings.TrimSpace(line)
-		if tr != "List {" && !strings.HasPrefix(tr, "List(") {
+		if tr := strings.TrimSpace(line); tr != "List {" && !strings.HasPrefix(tr, "List(") {
 			continue
 		}
 		end := braceBlockEnd(lines, i)
@@ -879,12 +814,10 @@ func checkAppleInsetGroupedListNoDoubleMinHeight(rel, src string) []string {
 			continue
 		}
 		chainEnd := modifierChainEnd(lines, end)
-		chain := linesRange(lines, end, 0, chainEnd-end)
-		if !strings.Contains(chain, ".hubColumnList(") && !strings.Contains(chain, ".listStyle(.insetGrouped)") {
+		if chain := linesRange(lines, end, 0, chainEnd-end); !strings.Contains(chain, ".hubColumnList(") && !strings.Contains(chain, ".listStyle(.insetGrouped)") {
 			continue
 		}
-		body := linesRange(lines, i, 0, end-i)
-		if strings.Contains(body, ".listRowInsets(") {
+		if body := linesRange(lines, i, 0, end-i); strings.Contains(body, ".listRowInsets(") {
 			continue
 		}
 		for j := i; j <= end; j++ {
@@ -895,7 +828,6 @@ func checkAppleInsetGroupedListNoDoubleMinHeight(rel, src string) []string {
 	}
 	return violations
 }
-
 func TestAppleInsetGroupedListNoDoubleMinHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -912,7 +844,6 @@ func TestAppleInsetGroupedListNoDoubleMinHeight(t *testing.T) {
 		t.Fatalf("Apple insetGrouped List row height inflation violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -921,12 +852,7 @@ func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
 		t.Fatalf("read Theme.kt: %v", err)
 	}
 	src := string(raw)
-	required := []string{
-		"val secondary = 14.sp",
-		"val body = 16.sp",
-		"val cardTitle = 16.sp",
-		"labelLarge = TextStyle(fontSize = PebbleFont.secondary",
-	}
+	required := []string{"val secondary = 14.sp", "val body = 16.sp", "val cardTitle = 16.sp", "labelLarge = TextStyle(fontSize = PebbleFont.secondary"}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
 			t.Fatalf("Theme.kt missing Material 3 typography token %q", needle)

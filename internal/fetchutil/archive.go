@@ -186,7 +186,7 @@ func walkTarGz(archivePath string, opts ExtractOptions, fn func(hdr *tar.Header,
 }
 func ExtractSingleFromTarGz(archivePath, destPath string, opts ExtractOptions) error {
 	found := false
-	err := walkTarGz(archivePath, opts, func(hdr *tar.Header, r io.Reader, cleaned string) (bool, error) {
+	if err := walkTarGz(archivePath, opts, func(hdr *tar.Header, r io.Reader, cleaned string) (bool, error) {
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
 			return false, nil
 		}
@@ -211,8 +211,7 @@ func ExtractSingleFromTarGz(archivePath, destPath string, opts ExtractOptions) e
 		}
 		found = true
 		return true, nil
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	if !found {
@@ -320,8 +319,7 @@ func ExtractFlatZip(archivePath, destDir string, opts ExtractOptions) error {
 				return fmt.Errorf("invalid zip archive: %w", err)
 			}
 			rawLink, readErr := io.ReadAll(io.LimitReader(rc, 4097))
-			_ = rc.Close()
-			if readErr != nil {
+			if _ = rc.Close(); readErr != nil {
 				return fmt.Errorf("invalid zip archive: %w", readErr)
 			}
 			if len(rawLink) > 4096 {
@@ -360,8 +358,7 @@ func ExtractFlatZip(archivePath, destDir string, opts ExtractOptions) error {
 		if remaining == 0 {
 			var probe [1]byte
 			pn, perr := rc.Read(probe[:])
-			_ = rc.Close()
-			if pn > 0 {
+			if _ = rc.Close(); pn > 0 {
 				return fmt.Errorf("%w (%d total bytes)", ErrSizeExceeded, maxTotal)
 			}
 			if perr != nil && !errors.Is(perr, io.EOF) {
@@ -374,8 +371,7 @@ func ExtractFlatZip(archivePath, destDir string, opts ExtractOptions) error {
 		}
 		limit := minPositiveLimit(opts.MaxFileBytes, remaining)
 		n, writeErr := WriteFileLimited(target, rc, limit, mode, false, opts.SyncFiles)
-		_ = rc.Close()
-		if writeErr != nil {
+		if _ = rc.Close(); writeErr != nil {
 			return writeErr
 		}
 		totalWritten += n

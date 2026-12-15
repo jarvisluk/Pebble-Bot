@@ -191,8 +191,7 @@ func (b *peerWSTerminalBackend) Close() error {
 	b.closeOnce.Do(func() {
 		b.cancel()
 		_ = b.pw.Close()
-		_ = b.pr.Close()
-		if b.conn != nil {
+		if _ = b.pr.Close(); b.conn != nil {
 			err = b.conn.Close(websocket.StatusNormalClosure, "")
 		}
 		if b.release != nil {
@@ -215,8 +214,7 @@ func (b *peerWSTerminalBackend) Close() error {
 				if token != "" {
 					req.Header.Set("Authorization", "Bearer "+token)
 				}
-				resp, rerr := cli.Do(req)
-				if rerr == nil && resp != nil {
+				if resp, rerr := cli.Do(req); rerr == nil && resp != nil {
 					_ = resp.Body.Close()
 				}
 			}(b.server, b.peer, b.remoteTermID)
@@ -282,8 +280,7 @@ func (s *HTTPServer) openPeerTerminal(ctx context.Context, botID string, req hub
 		var errObj struct {
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(bodyBytes, &errObj)
-		if strings.TrimSpace(errObj.Error) != "" {
+		if _ = json.Unmarshal(bodyBytes, &errObj); strings.TrimSpace(errObj.Error) != "" {
 			return nil, fmt.Errorf("peer %s: %s", peer.ID, errObj.Error)
 		}
 		return nil, fmt.Errorf("peer %s returned HTTP %d", peer.ID, resp.StatusCode)

@@ -274,8 +274,7 @@ func (s *HTTPServer) handleHarnessInstallAllStart(w http.ResponseWriter, r *http
 					results[idx] = res
 					return
 				}
-				task, err := harness.StartInstall(kind)
-				if err != nil {
+				if task, err := harness.StartInstall(kind); err != nil {
 					res.State, res.Error = "error", err.Error()
 				} else {
 					res.State, res.Error, res.Logs = task.State, task.Error, task.Logs

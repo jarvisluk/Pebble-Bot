@@ -31,8 +31,7 @@ func (s *Store) botMsgCounter(botID string, create bool) *atomic.Uint64 {
 	if s.msgVers == nil {
 		s.msgVers = make(map[string]*atomic.Uint64)
 	}
-	c = s.msgVers[botID]
-	if c == nil {
+	if c = s.msgVers[botID]; c == nil {
 		c = &atomic.Uint64{}
 		s.msgVers[botID] = c
 	}
@@ -43,8 +42,7 @@ func (s *Store) bumpBotMessageVersion(botID string) {
 	if s == nil {
 		return
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		s.msgGlobalVer.Add(1)
 		return
 	}
@@ -160,8 +158,7 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		if err != nil {
 			return msg, err
 		}
-		rowID, _ = res.LastInsertId()
-		if summary != "" {
+		if rowID, _ = res.LastInsertId(); summary != "" {
 			_, _ = tx.Exec(
 				`
 				UPDATE sessions
@@ -190,8 +187,7 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	}
 	defer func() { _ = tx.Rollback() }()
 	var botID, text, createdAt string
-	err = tx.QueryRow(`SELECT bot_id, text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&botID, &text, &createdAt)
-	if err != nil {
+	if err = tx.QueryRow(`SELECT bot_id, text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&botID, &text, &createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -406,8 +402,7 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	if s == nil || s.db == nil || len(msgUIDs) == 0 {
 		return nil, nil
 	}
-	readAt = strings.TrimSpace(readAt)
-	if readAt == "" {
+	if readAt = strings.TrimSpace(readAt); readAt == "" {
 		readAt = formatFixedUTC(time.Now())
 	} else {
 		readAt = NormalizeTimestampUTC(readAt)
@@ -466,8 +461,7 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		_ = pendingRows.Close()
 		return nil, err
 	}
-	_ = pendingRows.Close()
-	if len(pendingSet) == 0 {
+	if _ = pendingRows.Close(); len(pendingSet) == 0 {
 		return []ChatMessage{}, nil
 	}
 	updPlaceholders, updArgs := make([]string, 0, len(pendingSet)), make([]any, 0, len(pendingSet)+1)
@@ -665,8 +659,7 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 		return nil, err
 	}
 	reverseChatMessages(out)
-	out = reorderRotationDividers(out)
-	if ver > 0 {
+	if out = reorderRotationDividers(out); ver > 0 {
 		if _, verAfter := s.BotMessageVersion(botID); verAfter == ver {
 			cached := cloneChatMessages(out)
 			s.msgCacheMu.Lock()

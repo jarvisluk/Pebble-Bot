@@ -209,14 +209,12 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		meta := opts.BotMeta[b.ID]
 		updatedAt, updatedBy, delSchedSet := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host), make(map[string]bool)
 		for _, sid := range meta.DeletedSchedules {
-			sid = strings.TrimSpace(sid)
-			if sid != "" && !activeScheds[sid] {
+			if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
 				delSchedSet[sid] = true
 			}
 		}
 		for sid := range meta.DeletedScheduleAt {
-			sid = strings.TrimSpace(sid)
-			if sid != "" && !activeScheds[sid] {
+			if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
 				delSchedSet[sid] = true
 			}
 		}
@@ -233,8 +231,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	if len(opts.BotMeta) > 0 {
 		tombstoneIDs := make([]string, 0, len(opts.BotMeta))
 		for id, meta := range opts.BotMeta {
-			id = strings.TrimSpace(id)
-			if id == "" || activeBots[id] || !meta.Deleted || !botIDRe.MatchString(id) {
+			if id = strings.TrimSpace(id); id == "" || activeBots[id] || !meta.Deleted || !botIDRe.MatchString(id) {
 				continue
 			}
 			tombstoneIDs = append(tombstoneIDs, id)
@@ -250,8 +247,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		activeProjs := make(map[string]bool, len(out.Projects))
 		for i := range out.Projects {
 			pid := strings.TrimSpace(out.Projects[i].ID)
-			activeProjs[pid] = true
-			if strings.TrimSpace(out.Projects[i].UpdatedAt) == "" {
+			if activeProjs[pid] = true; strings.TrimSpace(out.Projects[i].UpdatedAt) == "" {
 				if meta, ok := opts.ProjectMeta[pid]; ok && strings.TrimSpace(meta.UpdatedAt) != "" {
 					out.Projects[i].UpdatedAt = strings.TrimSpace(meta.UpdatedAt)
 				}
@@ -259,8 +255,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		}
 		delProjIDs := make([]string, 0, len(opts.ProjectMeta))
 		for id, meta := range opts.ProjectMeta {
-			id = strings.TrimSpace(id)
-			if id == "" || activeProjs[id] || !meta.Deleted {
+			if id = strings.TrimSpace(id); id == "" || activeProjs[id] || !meta.Deleted {
 				continue
 			}
 			delProjIDs = append(delProjIDs, id)
@@ -494,8 +489,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 	}
 	next := &MemoryConfig{}
 	if dst != nil {
-		*next = *dst
-		if dst.Enabled != nil {
+		if *next = *dst; dst.Enabled != nil {
 			v := *dst.Enabled
 			next.Enabled = &v
 		}
@@ -547,8 +541,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 		if next.Embedding != nil {
 			existingKey, existingIdle, existingMirror, existingBase, existingModel, existingUpdatedAt = next.Embedding.APIKey, next.Embedding.IdleTimeoutSec, next.Embedding.MirrorURL, next.Embedding.BaseURL, next.Embedding.Model, strings.TrimSpace(next.Embedding.UpdatedAt)
 		}
-		srcUpdatedAt := strings.TrimSpace(src.Embedding.UpdatedAt)
-		if !(existingUpdatedAt != "" && (srcUpdatedAt == "" || isLocalNewerThanRemote(existingUpdatedAt, srcUpdatedAt))) {
+		if srcUpdatedAt := strings.TrimSpace(src.Embedding.UpdatedAt); !(existingUpdatedAt != "" && (srcUpdatedAt == "" || isLocalNewerThanRemote(existingUpdatedAt, srcUpdatedAt))) {
 			baseURL := strings.TrimSpace(src.Embedding.BaseURL)
 			zzSet(ContainsEnvRef(existingBase), &baseURL, existingBase)
 			model := strings.TrimSpace(src.Embedding.Model)
@@ -673,8 +666,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	}
 	if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
-		res.ProjectCollisions = collisions
-		if projChanged {
+		if res.ProjectCollisions = collisions; projChanged {
 			cfg.Projects, res.Changed = nextProjs, true
 		}
 	}
@@ -773,19 +765,16 @@ func mergeSchedulesWithTombstones(local, remote []ScheduleConfig, deletedIDs []s
 	localBlocked := make(map[string]bool)
 	if !forceRemote {
 		for _, id := range localMeta.DeletedSchedules {
-			id = strings.TrimSpace(id)
-			if id == "" {
+			if id = strings.TrimSpace(id); id == "" {
 				continue
 			}
 			delAt := localMeta.DeletedScheduleAt[id]
-			delAt = cmp.Or(delAt, localMeta.UpdatedAt)
-			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
+			if delAt = cmp.Or(delAt, localMeta.UpdatedAt); !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
 				localBlocked[id] = true
 			}
 		}
 		for id, delAt := range localMeta.DeletedScheduleAt {
-			id = strings.TrimSpace(id)
-			if id == "" {
+			if id = strings.TrimSpace(id); id == "" {
 				continue
 			}
 			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
@@ -808,8 +797,7 @@ func mergeSchedulesWithTombstones(local, remote []ScheduleConfig, deletedIDs []s
 			continue
 		}
 		if idx, exists := idxByID[id]; exists {
-			s.WebhookSecret = out[idx].WebhookSecret
-			if strings.TrimSpace(s.WebhookURL) == "" || ContainsEnvRef(out[idx].WebhookURL) {
+			if s.WebhookSecret = out[idx].WebhookSecret; strings.TrimSpace(s.WebhookURL) == "" || ContainsEnvRef(out[idx].WebhookURL) {
 				s.WebhookURL = out[idx].WebhookURL
 			}
 			if ContainsEnvRef(out[idx].Model) {
@@ -843,8 +831,7 @@ func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig 
 	out := make([]project.ProjectConfig, 0, len(in))
 	for _, p := range in {
 		cp := CloneProjectConfig(p)
-		cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL)
-		if cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
+		if cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL); cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
 			cp.Relay.Mode = project.RelayModeHubMirror
 		}
 		if cp.Upstream != nil {
@@ -869,8 +856,7 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, rem
 	var collisions []ProjectCollision
 	for _, rp := range remote {
 		cand := CloneProjectConfig(rp)
-		cand.ID = strings.TrimSpace(cand.ID)
-		if skipProjects[cand.ID] {
+		if cand.ID = strings.TrimSpace(cand.ID); skipProjects[cand.ID] {
 			continue
 		}
 		if err := ValidateProjectConfig(cand); err != nil {
@@ -904,8 +890,7 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, rem
 			}
 			cand.CreatedAt = cmp.Or(cand.CreatedAt, cur.CreatedAt)
 			cand.RootCommit = cmp.Or(cand.RootCommit, cur.RootCommit)
-			cand.CanonicalOrigin = cmp.Or(cand.CanonicalOrigin, cur.CanonicalOrigin)
-			if !reflect.DeepEqual(cur, cand) {
+			if cand.CanonicalOrigin = cmp.Or(cand.CanonicalOrigin, cur.CanonicalOrigin); !reflect.DeepEqual(cur, cand) {
 				out[idx], changed = cand, true
 			}
 		} else {

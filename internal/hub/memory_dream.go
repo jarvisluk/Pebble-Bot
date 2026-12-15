@@ -172,8 +172,7 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 		}
 		zzIf(rowID > maxRowID, func() { maxRowID = rowID })
 		if sessID != "" {
-			lastSessionID = sessID
-			if !seenSessions[sessID] {
+			if lastSessionID = sessID; !seenSessions[sessID] {
 				seenSessions[sessID], sessionIDs = true, append(sessionIDs, sessID)
 			}
 		}

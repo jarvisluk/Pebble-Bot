@@ -324,8 +324,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	curDefModel, curPerHarness := h.DefaultModelsSnapshot()
 	nextDefModel := curDefModel
 	if hasDefModel {
-		nextDefModel = defModelVal
-		if nextDefModel != "" && nextDefHarness != "" {
+		if nextDefModel = defModelVal; nextDefModel != "" && nextDefHarness != "" {
 			if err := h.ValidateGlobalDefaultModel(ctx, nextDefHarness, nextDefModel); err != nil {
 				return nil, "", err
 			}
@@ -462,8 +461,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		}
 	}
 	for _, nid := range nodeOrder {
-		np := nodePatches[nid]
-		if nid == "" {
+		if np := nodePatches[nid]; nid == "" {
 			if err := h.SetNodePriority(np.tier, np.weight); err != nil {
 				return nil, "", err
 			}
@@ -518,8 +516,7 @@ func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 		mp.Dream.MinNewMessages = &n
 	case "memory.embedding.mode":
 		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
-		mode := strings.ToLower(strings.TrimSpace(val.(string)))
-		if mode == "off" {
+		if mode := strings.ToLower(strings.TrimSpace(val.(string))); mode == "off" {
 			f := false
 			mp.Embedding.Enabled = &f
 		} else {

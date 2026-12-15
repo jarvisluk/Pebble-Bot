@@ -71,8 +71,7 @@ func appendRecentTool(list []string, tool string) []string {
 	if t == "" || len(list) > 0 && list[len(list)-1] == t {
 		return list
 	}
-	list = append(list, t)
-	if len(list) > maxRecentTools {
+	if list = append(list, t); len(list) > maxRecentTools {
 		list = append([]string(nil), list[len(list)-maxRecentTools:]...)
 	}
 	return list
@@ -436,8 +435,7 @@ func (m *Manager) handleBotCreated(botID string, payload any) {
 		return
 	}
 	botID = cmp.Or(botID, st.ID)
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return
 	}
 	name := cmp.Or(strings.TrimSpace(st.Name), botID)
@@ -465,8 +463,7 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 			}
 		}
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return
 	}
 	m.mu.Lock()
@@ -506,8 +503,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 	if !decodePayload(payload, &st) {
 		return
 	}
-	botID = cmp.Or(botID, st.ID)
-	if botID == "" {
+	if botID = cmp.Or(botID, st.ID); botID == "" {
 		return
 	}
 	name, queued := cmp.Or(strings.TrimSpace(st.Name), botID), st.Queued
@@ -707,8 +703,7 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 			m.mu.Unlock()
 			return
 		}
-		info.LastTool = toolName
-		if info.Alias == "" {
+		if info.LastTool = toolName; info.Alias == "" {
 			if alias := strings.TrimSpace(p.Alias); alias != "" {
 				info.Alias = alias
 			} else if alias := strings.TrimSpace(p.TaskAlias); alias != "" {
@@ -728,8 +723,7 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool, run.ActiveCloneTaskID, run.LastCloneTool = toolName, taskID, toolName
-	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
-	if run.MainBusy || m.activeApprovalBots[botID] {
+	if run.RecentTools = appendRecentTool(run.RecentTools, toolName); run.MainBusy || m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}
@@ -749,8 +743,7 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	if !decodePayload(payload, &p) {
 		return
 	}
-	botID = cmp.Or(botID, p.BotID)
-	if botID == "" {
+	if botID = cmp.Or(botID, p.BotID); botID == "" {
 		return
 	}
 	toolName := compactPreview(p.Tool, 64)
@@ -770,8 +763,7 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
-	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
-	if m.activeApprovalBots[botID] {
+	if run.RecentTools = appendRecentTool(run.RecentTools, toolName); m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}
@@ -793,8 +785,7 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	if !decodePayload(payload, &msg) {
 		return
 	}
-	botID = cmp.Or(botID, msg.BotID)
-	if botID == "" || (!strings.EqualFold(msg.Role, "assistant") && !strings.EqualFold(msg.Role, "agent_reply")) {
+	if botID = cmp.Or(botID, msg.BotID); botID == "" || (!strings.EqualFold(msg.Role, "assistant") && !strings.EqualFold(msg.Role, "agent_reply")) {
 		return
 	}
 	now, preview := m.now(), compactPreview(msg.Text, 120)
@@ -802,8 +793,7 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	run := m.botRuns[botID]
 	var dur time.Duration
 	if run != nil {
-		dur = now.Sub(run.StartedAt)
-		if preview != "" {
+		if dur = now.Sub(run.StartedAt); preview != "" {
 			run.LastReplyPreview = compactPreview(preview, 90)
 		}
 	}
@@ -826,8 +816,7 @@ func (m *Manager) handleRoutineRun(botID string, payload any) {
 	if !decodePayload(payload, &run) {
 		return
 	}
-	botID = cmp.Or(botID, run.BotID)
-	if botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
+	if botID = cmp.Or(botID, run.BotID); botID == "" || !strings.EqualFold(strings.TrimSpace(run.Status), "error") {
 		return
 	}
 	name, rtName := m.resolveBotProfile(botID, "").Name, strings.TrimSpace(run.RoutineName)

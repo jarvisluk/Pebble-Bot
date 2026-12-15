@@ -45,8 +45,7 @@ func (s *x11Session) Close() error {
 	if s.closed {
 		return nil
 	}
-	s.closed = true
-	if s.conn != nil {
+	if s.closed = true; s.conn != nil {
 		return s.conn.Close()
 	}
 	return nil
@@ -103,8 +102,7 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 					return hdr, nil, err
 				}
 			}
-			gotSeq := binary.LittleEndian.Uint16(hdr[2:4])
-			if gotSeq == wantSeq {
+			if gotSeq := binary.LittleEndian.Uint16(hdr[2:4]); gotSeq == wantSeq {
 				return hdr, extra, nil
 			}
 		case 35:
@@ -158,8 +156,7 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	if qHdr[8] == 0 {
 		return errors.New("X11 server does not support XTEST extension")
 	}
-	s.xtestOpcode = qHdr[9]
-	if info.MaxKeycode >= info.MinKeycode && info.MinKeycode >= 8 {
+	if s.xtestOpcode = qHdr[9]; info.MaxKeycode >= info.MinKeycode && info.MinKeycode >= 8 {
 		count := info.MaxKeycode - info.MinKeycode + 1
 		kSeq, err := s.sendReqLocked(encodeX11GetKeyboardMapping(info.MinKeycode, count))
 		if err != nil {

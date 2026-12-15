@@ -189,8 +189,7 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		zzIf(raw.Sync == nil, func() { raw.Sync = &config.SyncConfig{} })
 		peerID := strings.TrimSpace(bootstrap.RemoteHostID)
 		zzIf(peerID == "", func() { peerID = strings.TrimSpace(bootstrap.InviterPeerID) })
-		peerURL := strings.TrimSpace(bootstrap.MeshLink)
-		if peerURL != "" {
+		if peerURL := strings.TrimSpace(bootstrap.MeshLink); peerURL != "" {
 			updated := false
 			for i := range raw.Sync.Peers {
 				if strings.EqualFold(strings.TrimSpace(raw.Sync.Peers[i].ID), peerID) || strings.TrimSpace(raw.Sync.Peers[i].URL) == peerURL {
@@ -282,8 +281,7 @@ func (h *Host) StartJoinMesh(req JoinMeshRequest) {
 	}
 }
 func (h *Host) StartLANJoinRequest(ctx context.Context, targetLink, deviceName, priorityTier string) (tunnel.LANJoinPending, error) {
-	targetLink = strings.TrimSpace(targetLink)
-	if targetLink == "" {
+	if targetLink = strings.TrimSpace(targetLink); targetLink == "" {
 		return tunnel.LANJoinPending{}, errors.New("targetLink is required")
 	}
 	h.CancelLANJoinRequest()

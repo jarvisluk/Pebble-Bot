@@ -94,8 +94,7 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	}
 	if in.Profile.Status != StatusUnsupported && in.Profile.LowerBoundSec > 0 {
 		eff := effectiveTTLForProfile(in.Profile, baselineFallback)
-		base.TTLSec = eff
-		if in.Profile.Status == StatusProbed {
+		if base.TTLSec = eff; in.Profile.Status == StatusProbed {
 			base.Source = TTLSourceProbed
 		} else {
 			base.Source = TTLSourceLearned

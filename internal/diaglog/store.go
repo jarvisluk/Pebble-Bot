@@ -88,8 +88,7 @@ func (s *Store) AppendBatch(in []Entry) []Entry {
 	s.mu.Lock()
 	for i := range sanitized {
 		s.nextSeq++
-		sanitized[i].Seq = s.nextSeq
-		if len(s.entries) >= s.cap {
+		if sanitized[i].Seq = s.nextSeq; len(s.entries) >= s.cap {
 			drop := len(s.entries) - s.cap + 1
 			copy(s.entries, s.entries[drop:])
 			s.entries = s.entries[:len(s.entries)-drop]
@@ -145,8 +144,7 @@ func (s *Store) Query(f QueryFilter) QueryResult {
 		if wantQuery != "" && !matchesQuery(e, wantQuery) {
 			continue
 		}
-		matched = append(matched, cloneEntry(e))
-		if len(matched) >= limit {
+		if matched = append(matched, cloneEntry(e)); len(matched) >= limit {
 			break
 		}
 	}

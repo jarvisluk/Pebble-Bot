@@ -114,8 +114,7 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 	return best, found, nil
 }
 func (s *EventLogStepStore) CurrentLease(ctx context.Context, taskID string) (Lease, bool, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return Lease{}, false, fmt.Errorf("task id is required")
 	}
 	s.mu.Lock()
@@ -216,8 +215,7 @@ func (s *EventLogStepStore) ReleaseLease(ctx context.Context, lease Lease) error
 	return s.sink.AppendEvent(ctx, s.streamID(taskID), EventLogKindLease, raw)
 }
 func (s *EventLogStepStore) AppendStep(ctx context.Context, record StepRecord) error {
-	record.TaskID = strings.TrimSpace(record.TaskID)
-	if record.TaskID == "" {
+	if record.TaskID = strings.TrimSpace(record.TaskID); record.TaskID == "" {
 		return fmt.Errorf("task id is required")
 	}
 	if record.EventKind == "" {
@@ -249,8 +247,7 @@ func (s *EventLogStepStore) AppendStep(ctx context.Context, record StepRecord) e
 	return s.sink.AppendEvent(ctx, s.streamID(record.TaskID), EventLogKindStep, raw)
 }
 func (s *EventLogStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	entries, err := s.sink.ReadStream(ctx, s.streamID(taskID))
@@ -268,8 +265,7 @@ func (s *EventLogStepStore) LoadSteps(ctx context.Context, taskID string) ([]Ste
 			return nil, fmt.Errorf("decode durable step from eventlog stream %q: %w", e.StreamID, err)
 		}
 		seq++
-		rec.LogSeq = seq
-		if rec.CreatedAt.IsZero() {
+		if rec.LogSeq = seq; rec.CreatedAt.IsZero() {
 			rec.CreatedAt = e.Timestamp
 		}
 		out = append(out, rec)

@@ -57,7 +57,14 @@ func TestACPHarnessRunTurn(t *testing.T) {
 	t.Setenv("GO_WANT_ACP_HELPER", "1")
 	var streamed strings.Builder
 	var tools []string
-	res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: t.TempDir()}, Prompt: "hi", OnText: func(c string) { streamed.WriteString(c) }, OnToolUse: func(name string) { tools = append(tools, name) }})
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "b1", Workspace: t.TempDir()},
+		Prompt: "hi",
+		OnText: func(c string) { streamed.WriteString(c) },
+		OnToolUse: func(name string) {
+			tools = append(tools, name)
+		},
+	})
 	if err != nil {
 		t.Fatalf("RunTurn error: %v", err)
 	}
@@ -75,7 +82,8 @@ func TestACPHarnessPassesMCPAndIsolatesEphemeral(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	logFile, script := filepath.Join(dir, "acp.log"), filepath.Join(dir, "mock-acp")
+	logFile := filepath.Join(dir, "acp.log")
+	script := filepath.Join(dir, "mock-acp")
 	body := `#!/bin/sh
 echo "START $$" >> "` + logFile + `"
 while IFS= read -r line; do
@@ -111,7 +119,8 @@ done
 	if _, err := h.RunTurn(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	opts.Ephemeral, opts.SessionID = false, res1.SessionID
+	opts.Ephemeral = false
+	opts.SessionID = res1.SessionID
 	if _, err := h.RunTurn(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +181,8 @@ func TestACPPermissionModesAndCancellation(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	logFile, script := filepath.Join(dir, "acp-perm.log"), filepath.Join(dir, "mock-acp")
+	logFile := filepath.Join(dir, "acp-perm.log")
+	script := filepath.Join(dir, "mock-acp")
 	body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -221,7 +231,8 @@ done
 	defer h.Close()
 	var sawSynthetic bool
 	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: "edit"}, Prompt: "allow_always_syn",
+		Bot:    config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: "edit"},
+		Prompt: "allow_always_syn",
 		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
 			for _, o := range req.Options {
 				if o.ID == "session_allow" && o.Kind == "allow_always" {
@@ -248,15 +259,16 @@ done
 		<-entered
 		cancel()
 	}()
-	_, err = h.RunTurn(ctx, RunOptions{
-		Bot: config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: config.PermissionModeAsk}, SessionID: res1.SessionID, Prompt: "hang",
+	if _, err = h.RunTurn(ctx, RunOptions{
+		Bot:       config.BotConfig{ID: "b1", Workspace: dir, PermissionMode: config.PermissionModeAsk},
+		SessionID: res1.SessionID,
+		Prompt:    "hang",
 		OnPermission: func(pCtx context.Context, _ PermissionRequest) (PermissionResponse, error) {
 			close(entered)
 			<-pCtx.Done()
 			return PermissionResponse{Decision: "cancelled"}, pCtx.Err()
 		},
-	})
-	if err == nil || !strings.Contains(err.Error(), "interrupted") {
+	}); err == nil || !strings.Contains(err.Error(), "interrupted") {
 		t.Fatalf("expected interrupted error, got %v", err)
 	}
 	raw, _ := os.ReadFile(logFile)
@@ -305,7 +317,23 @@ done
 	if res.Usage.ContextUsedTokens != 184000 || res.Usage.ContextWindowTokens != 1000000 {
 		t.Fatalf("expected usage_update used=184000 size=1000000, got %+v", res.Usage)
 	}
-	tbGotEq(t, res.Usage.ContextTokens(), 184000, "ContextTokens() = %d, want 184000 (preferring usage_update.used over cumulative inputTokens)")
+	if got := res.Usage.ContextTokens(); got != 184000 {
+		t.Fatalf("ContextTokens() = %d, want 184000 (preferring usage_update.used over cumulative inputTokens)", got)
+	}
+}
+func TestACPUsageTrackerPreservesInputIncludesCacheWhenPromptResultOmitsTotal(t *testing.T) {
+	t.Parallel()
+	var tracker acpUsageTracker
+	tracker.applyUsageUpdate(acpSessionUpdate{SessionUpdate: "usage_update", Used: 30000, Size: 1000000, Meta: &acpSessionUpdateMeta{Antigravity: &struct {
+		TurnUsage *acpUsagePayload `json:"turnUsage"`
+	}{TurnUsage: &acpUsagePayload{TotalTokens: 30500, InputTokens: 30000, OutputTokens: 500, CachedReadTokens: 27000}}}})
+	usage := tracker.toUsage(acpPromptResult{StopReason: "end_turn", Usage: &acpUsagePayload{InputTokens: 30000, OutputTokens: 500, CachedReadTokens: 27000}}, false)
+	if !usage.InputIncludesCache {
+		t.Fatalf("expected InputIncludesCache=true when usage_update proved inclusive input and promptResult omitted totalTokens: %+v", usage)
+	}
+	if firstTotal, firstRead, _, exact := usage.FirstStepTelemetry(); !exact || firstTotal != 30000 || firstRead != 27000 {
+		t.Fatalf("unexpected FirstStepTelemetry: total=%d read=%d exact=%v (must not double-count cache)", firstTotal, firstRead, exact)
+	}
 }
 func TestACPProtocolPrimitives(t *testing.T) {
 	if (rpcMessage{Method: "session/update"}).isRequest() {
@@ -317,9 +345,15 @@ func TestACPProtocolPrimitives(t *testing.T) {
 	if !(rpcMessage{Method: "session/request_permission", ID: json.RawMessage(`"req-1"`)}).isRequest() {
 		t.Fatal("server request with string id must be recognized")
 	}
-	tbGotEq(t, extractACPChunkText(json.RawMessage(`{"type":"text","text":"hello"}`)), "hello", "single text chunk = %q, want hello")
-	tbGotEq(t, extractACPChunkText(json.RawMessage(`{"type":"resource","text":"ignore"}`)), "", "non-text block = %q, want empty")
-	tbGotEq(t, extractACPChunkText(json.RawMessage(`[{"type":"text","text":"a"},{"type":"image","data":"x"},{"text":"b"}]`)), "ab", "array text chunks = %q, want ab")
+	if got := extractACPChunkText(json.RawMessage(`{"type":"text","text":"hello"}`)); got != "hello" {
+		t.Fatalf("single text chunk = %q, want hello", got)
+	}
+	if got := extractACPChunkText(json.RawMessage(`{"type":"resource","text":"ignore"}`)); got != "" {
+		t.Fatalf("non-text block = %q, want empty", got)
+	}
+	if got := extractACPChunkText(json.RawMessage(`[{"type":"text","text":"a"},{"type":"image","data":"x"},{"text":"b"}]`)); got != "ab" {
+		t.Fatalf("array text chunks = %q, want ab", got)
+	}
 	pr := parseACPPromptResult(json.RawMessage(`{"stopReason":"end_turn","usage":{"totalTokens":1200,"inputTokens":1000,"outputTokens":200,"cachedReadTokens":800,"cacheCreationTokens":100}}`))
 	usage := pr.toUsage(500, 200000, true)
 	if usage.InputTokens != 1000 || usage.OutputTokens != 200 || usage.CacheReadTokens != 800 || usage.CacheWriteTokens != 100 {
@@ -339,7 +373,8 @@ func TestACPProtocolPrimitives(t *testing.T) {
 		t.Fatalf("acpCommandCache.get did not return defensive copy: %+v", got)
 	}
 	var st acpTurnState
-	entered, done := make(chan struct{}), make(chan PermissionResponse, 1)
+	entered := make(chan struct{})
+	done := make(chan PermissionResponse, 1)
 	st.setTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{ID: "b1", PermissionMode: config.PermissionModeAsk},
 		OnPermission: func(ctx context.Context, _ PermissionRequest) (PermissionResponse, error) {
@@ -389,8 +424,7 @@ done
 	if err == nil || !strings.Contains(err.Error(), "interrupted") {
 		t.Fatalf("expected interrupted error for stopReason=cancelled, got %v", err)
 	}
-	_, err = h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir}, Prompt: "trigger_refusal"})
-	if err == nil || !strings.Contains(err.Error(), "refused") {
+	if _, err = h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir}, Prompt: "trigger_refusal"}); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("expected refusal error for stopReason=refusal, got %v", err)
 	}
 }
@@ -398,7 +432,9 @@ func TestACPHarnessEmptySessionIDStartsFreshAndResumesNonEmpty(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	logFile, seqFile, script := filepath.Join(dir, "acp-session.log"), filepath.Join(dir, "seq.txt"), filepath.Join(dir, "mock-acp")
+	logFile := filepath.Join(dir, "acp-session.log")
+	seqFile := filepath.Join(dir, "seq.txt")
+	script := filepath.Join(dir, "mock-acp")
 	body := `#!/bin/sh
 echo "START $$" >> "` + logFile + `"
 while IFS= read -r line; do
@@ -496,7 +532,8 @@ func TestACPClientPermissionFailClosedDuringOpenSession(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	respFile, script := filepath.Join(dir, "perm-resp.log"), filepath.Join(dir, "mock-acp-early-perm")
+	respFile := filepath.Join(dir, "perm-resp.log")
+	script := filepath.Join(dir, "mock-acp-early-perm")
 	body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -539,7 +576,9 @@ func TestACPPermissionModePoolIsolationAndFailClosed(t *testing.T) {
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		pidLog, promptLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "prompts.log"), filepath.Join(dir, "mock-acp-bypass-only")
+		pidLog := filepath.Join(dir, "pids.log")
+		promptLog := filepath.Join(dir, "prompts.log")
+		script := filepath.Join(dir, "mock-acp-bypass-only")
 		body := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
@@ -586,7 +625,9 @@ done
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		pidLog, promptLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "prompts.log"), filepath.Join(dir, "mock-acp-setmode-err")
+		pidLog := filepath.Join(dir, "pids.log")
+		promptLog := filepath.Join(dir, "prompts.log")
+		script := filepath.Join(dir, "mock-acp-setmode-err")
 		body := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
@@ -642,9 +683,11 @@ func TestACPSessionResumeErrorsVsUnsupportedFallback(t *testing.T) {
 		t.Fatalf("acpControlRPCTimeout = %v, want >= 15s", acpControlRPCTimeout)
 	}
 	cases := []struct {
-		name, resumeErr         string
-		wantFallback, wantFatal bool
-		wantErrKind             ErrorKind
+		name,
+		resumeErr string
+		wantFallback,
+		wantFatal bool
+		wantErrKind ErrorKind
 	}{{name: "missing session fails explicitly without session/new fallback", resumeErr: `{"code":-32000,"message":"session not found"}`, wantFallback: false, wantFatal: true}, {name: "invalid session params fails explicitly without session/new fallback", resumeErr: `{"code":-32602,"message":"invalid sessionId"}`, wantFallback: false, wantFatal: true}, {name: "method not found (-32601) falls back to session/new", resumeErr: `{"code":-32601,"message":"Method not found"}`, wantFallback: true}, {name: "unsupported capability message falls back to session/new", resumeErr: `{"code":-32000,"message":"session/resume is not supported"}`, wantFallback: true}, {name: "auth error does not fall back and does not wrap as failed to resume", resumeErr: `{"code":-32000,"message":"HTTP 401 unauthorized"}`, wantFallback: false, wantFatal: false, wantErrKind: ErrorKindAuthRequired}, {name: "transient 502 error does not fall back and does not wrap as failed to resume", resumeErr: `{"code":-32000,"message":"HTTP 502 Bad Gateway"}`, wantFallback: false, wantFatal: false, wantErrKind: ErrorKindTransient}, {name: "transient connection reset does not fall back and does not wrap as failed to resume", resumeErr: `{"code":-32000,"message":"read tcp: connection reset by peer"}`, wantFallback: false, wantFatal: false, wantErrKind: ErrorKindTransient}}
 	for _, tc := range cases {
 		tc := tc
@@ -652,7 +695,8 @@ func TestACPSessionResumeErrorsVsUnsupportedFallback(t *testing.T) {
 			t.Parallel()
 			acquireShellSlot(t)
 			dir := t.TempDir()
-			logFile, script := filepath.Join(dir, "acp-resume.log"), filepath.Join(dir, "mock-acp-resume")
+			logFile := filepath.Join(dir, "acp-resume.log")
+			script := filepath.Join(dir, "mock-acp-resume")
 			body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -719,50 +763,56 @@ done
 }
 func TestWithTurnTimeoutAndPoolEnvDigest(t *testing.T) {
 	t.Parallel()
-	ctxQ, cancelQ := withTurnTimeout(context.Background(), 300, RunOptions{Bot: config.BotConfig{PermissionMode: config.PermissionModeAuto}, OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil }})
+	ctxQ, cancelQ := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:        config.BotConfig{PermissionMode: config.PermissionModeAuto},
+		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
+	})
 	defer cancelQ()
 	if dl, ok := ctxQ.Deadline(); !ok || time.Until(dl) < 890*time.Second {
 		t.Fatalf("OnQuestion deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
 	}
-	ctxP, cancelP := withTurnTimeout(context.Background(), 300, RunOptions{Bot: config.BotConfig{PermissionMode: config.PermissionModeAsk}, OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil }})
+	ctxP, cancelP := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAsk},
+		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
+	})
 	defer cancelP()
 	if dl, ok := ctxP.Deadline(); !ok || time.Until(dl) < 890*time.Second {
 		t.Fatalf("OnPermission ask deadline too short: ok=%v remaining=%v", ok, time.Until(dl))
 	}
-	ctxAuto, cancelAuto := withTurnTimeout(context.Background(), 300, RunOptions{Bot: config.BotConfig{PermissionMode: config.PermissionModeAuto}, OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil }})
+	ctxAuto, cancelAuto := withTurnTimeout(context.Background(), 300, RunOptions{
+		Bot:          config.BotConfig{PermissionMode: config.PermissionModeAuto},
+		OnPermission: func(context.Context, PermissionRequest) (PermissionResponse, error) { return PermissionResponse{}, nil },
+	})
 	defer cancelAuto()
 	if dl, ok := ctxAuto.Deadline(); !ok || time.Until(dl) > 305*time.Second {
 		t.Fatalf("auto mode without OnQuestion should not extend 300s timeout: ok=%v remaining=%v", ok, time.Until(dl))
 	}
-	ctxBig, cancelBig := withTurnTimeout(context.Background(), 1200, RunOptions{OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil }})
+	ctxBig, cancelBig := withTurnTimeout(context.Background(), 1200, RunOptions{
+		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
+	})
 	defer cancelBig()
 	if dl, ok := ctxBig.Deadline(); !ok || time.Until(dl) < 1190*time.Second {
 		t.Fatalf("larger timeout 1200s must not be shrunk: ok=%v remaining=%v", ok, time.Until(dl))
 	}
 	base := RunOptions{Bot: config.BotConfig{Env: map[string]string{"FOO": "1", "BAR": "2"}}, ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1", "AGENT_BROWSER_SESSION": "bot-a"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"}}
 	sameHop := base
-	sameHop.ExtraEnv = map[string]string{"PEBBLE_HOP": "3", "PEBBLE_API_TOKEN": "tok-1", "AGENT_BROWSER_SESSION": "bot-a"}
-	if poolEnvDigest(base) != poolEnvDigest(sameHop) {
+	if sameHop.ExtraEnv = map[string]string{"PEBBLE_HOP": "3", "PEBBLE_API_TOKEN": "tok-1", "AGENT_BROWSER_SESSION": "bot-a"}; poolEnvDigest(base) != poolEnvDigest(sameHop) {
 		t.Fatal("poolEnvDigest must ignore transient PEBBLE_HOP changes")
 	}
 	diffToken := base
-	diffToken.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}
-	if poolEnvDigest(base) == poolEnvDigest(diffToken) {
+	if diffToken.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}; poolEnvDigest(base) == poolEnvDigest(diffToken) {
 		t.Fatal("poolEnvDigest must change when MCPEnv PEBBLE_API_TOKEN rotates")
 	}
 	diffRole := base
-	diffRole.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "worker"}
-	if poolEnvDigest(base) == poolEnvDigest(diffRole) {
+	if diffRole.MCPEnv = map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "worker"}; poolEnvDigest(base) == poolEnvDigest(diffRole) {
 		t.Fatal("poolEnvDigest must change when PEBBLE_MCP_ROLE changes")
 	}
 	diffBrowser := base
-	diffBrowser.ExtraEnv = map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1", "AGENT_BROWSER_SESSION": "bot-b"}
-	if poolEnvDigest(base) == poolEnvDigest(diffBrowser) {
+	if diffBrowser.ExtraEnv = map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1", "AGENT_BROWSER_SESSION": "bot-b"}; poolEnvDigest(base) == poolEnvDigest(diffBrowser) {
 		t.Fatal("poolEnvDigest must change when AGENT_BROWSER_* changes")
 	}
 	diffBotEnv := base
-	diffBotEnv.Bot.Env = map[string]string{"FOO": "9", "BAR": "2"}
-	if poolEnvDigest(base) == poolEnvDigest(diffBotEnv) {
+	if diffBotEnv.Bot.Env = map[string]string{"FOO": "9", "BAR": "2"}; poolEnvDigest(base) == poolEnvDigest(diffBotEnv) {
 		t.Fatal("poolEnvDigest must change when Bot.Env changes")
 	}
 }
@@ -770,7 +820,13 @@ func TestACPTurnAccumulatorThoughtAndPlan(t *testing.T) {
 	t.Parallel()
 	var texts, thoughts []string
 	var plans []PlanProgress
-	acc := &acpTurnAccumulator{opts: RunOptions{OnText: func(c string) { texts = append(texts, c) }, OnThought: func(c string) { thoughts = append(thoughts, c) }, OnPlan: func(p PlanProgress) { plans = append(plans, p) }}}
+	acc := &acpTurnAccumulator{
+		opts: RunOptions{
+			OnText:    func(c string) { texts = append(texts, c) },
+			OnThought: func(c string) { thoughts = append(thoughts, c) },
+			OnPlan:    func(p PlanProgress) { plans = append(plans, p) },
+		},
+	}
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "agent_thought_chunk", Content: json.RawMessage(`{"type":"text","text":"Checking catalog registry."}`)})
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "plan", Entries: []acpPlanEntry{{Content: "Inspect catalog", Status: "completed"}, {Content: "Register module", Status: "in_progress"}, {Content: "Rebuild index", Status: "pending"}}})
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "agent_message_chunk", Content: json.RawMessage(`{"type":"text","text":"All done."}`)})
@@ -792,7 +848,8 @@ func TestACPHarnessTurn1InstructionsAndIsolation(t *testing.T) {
 	if err := os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	promptLog, script := filepath.Join(dir, "prompts.log"), filepath.Join(dir, "mock-acp-inst")
+	promptLog := filepath.Join(dir, "prompts.log")
+	script := filepath.Join(dir, "mock-acp-inst")
 	body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -866,7 +923,8 @@ func TestACPHarnessBestEffortModelSwitching(t *testing.T) {
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		rpcLog, script := filepath.Join(dir, "rpc.log"), filepath.Join(dir, "mock-acp-models")
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "mock-acp-models")
 		body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -923,7 +981,8 @@ done
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		rpcLog, script := filepath.Join(dir, "rpc.log"), filepath.Join(dir, "mock-acp-cfgopt")
+		rpcLog := filepath.Join(dir, "rpc.log")
+		script := filepath.Join(dir, "mock-acp-cfgopt")
 		body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -965,7 +1024,8 @@ done
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		rpcLog, scriptUnadv := filepath.Join(dir, "rpc-failopen.log"), filepath.Join(dir, "mock-acp-unadv")
+		rpcLog := filepath.Join(dir, "rpc-failopen.log")
+		scriptUnadv := filepath.Join(dir, "mock-acp-unadv")
 		bodyUnadv := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -1040,7 +1100,8 @@ done
 		t.Parallel()
 		acquireShellSlot(t)
 		dir := t.TempDir()
-		rpcLog, scriptReject := filepath.Join(dir, "rpc-reject.log"), filepath.Join(dir, "mock-acp-reject")
+		rpcLog := filepath.Join(dir, "rpc-reject.log")
+		scriptReject := filepath.Join(dir, "mock-acp-reject")
 		bodyReject := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -1114,8 +1175,7 @@ done
 		t.Fatalf("initialize: %v", err)
 	}
 	c.sessionOpenTimeout = 200 * time.Millisecond
-	_, err = c.openSession(context.Background(), dir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir}, Ephemeral: true}, true, "agy-acp", nil)
-	if err == nil {
+	if _, err = c.openSession(context.Background(), dir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir}, Ephemeral: true}, true, "agy-acp", nil); err == nil {
 		t.Fatal("expected session/new timeout error, got nil")
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {

@@ -27,8 +27,7 @@ func TestDistFSContainsIndexAndReferencedAssets(t *testing.T) {
 	var hasThemeInit bool
 	for _, sm := range scriptMatches {
 		attrs, body := sm[1], strings.TrimSpace(sm[2])
-		srcMatch := scriptSrcAttrRE.FindStringSubmatch(attrs)
-		if srcMatch == nil || strings.TrimSpace(srcMatch[1]) == "" {
+		if srcMatch := scriptSrcAttrRE.FindStringSubmatch(attrs); srcMatch == nil || strings.TrimSpace(srcMatch[1]) == "" {
 			t.Errorf("index.html contains inline <script> without external src (breaks script-src 'self'): %q", sm[0])
 		} else if srcMatch[1] == "/assets/theme-init.js" {
 			hasThemeInit = true

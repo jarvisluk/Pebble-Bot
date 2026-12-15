@@ -29,8 +29,7 @@ func (h isolatedDirHandle) cleanup() {
 	}
 }
 func isFilesystemRootPath(p string) bool {
-	p = strings.TrimSpace(p)
-	if p == "" {
+	if p = strings.TrimSpace(p); p == "" {
 		return false
 	}
 	clean := filepath.Clean(p)
@@ -250,8 +249,7 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 	return h, nil
 }
 func isSafeSessionFileID(sid string) bool {
-	sid = strings.TrimSpace(sid)
-	if sid == "" || sid == "." || sid == ".." {
+	if sid = strings.TrimSpace(sid); sid == "" || sid == "." || sid == ".." {
 		return false
 	}
 	if strings.ContainsAny(sid, `/\`) {
@@ -260,8 +258,7 @@ func isSafeSessionFileID(sid string) bool {
 	return filepath.Base(sid) == sid
 }
 func agySessionFilesExist(appDir, sid string) bool {
-	sid = strings.TrimSpace(sid)
-	if strings.TrimSpace(appDir) == "" || !isSafeSessionFileID(sid) {
+	if sid = strings.TrimSpace(sid); strings.TrimSpace(appDir) == "" || !isSafeSessionFileID(sid) {
 		return false
 	}
 	convDir := filepath.Join(appDir, "conversations")
@@ -273,8 +270,7 @@ func agySessionFilesExist(appDir, sid string) bool {
 	return false
 }
 func findLegacyAgySessionDir(hostGemini, targetDir, sid string) string {
-	sid = strings.TrimSpace(sid)
-	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) {
+	if sid = strings.TrimSpace(sid); strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) {
 		return ""
 	}
 	if strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
@@ -351,8 +347,7 @@ func copyDirBestEffort(srcDir, dstDir string) error {
 	return nil
 }
 func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid string) bool {
-	sid = strings.TrimSpace(sid)
-	if !isSafeSessionFileID(sid) || agySessionFilesExist(appDir, sid) {
+	if sid = strings.TrimSpace(sid); !isSafeSessionFileID(sid) || agySessionFilesExist(appDir, sid) {
 		return false
 	}
 	srcAppDir := findLegacyAgySessionDir(hostGemini, targetGeminiDir, sid)
@@ -417,8 +412,7 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 	}
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
-	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
-	if hostDir != "" && !sameAsHost {
+	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		ensureSymlinkOrCopy(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
 		if raw, rerr := os.ReadFile(filepath.Join(hostDir, "config.toml")); rerr == nil {
 			filtered := filterCodexConfigTOML(string(raw), !strict)
@@ -709,8 +703,7 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 	if home := hostUserHomeDir(); home != "" {
 		hostDir = filepath.Join(home, ".qoder")
 	}
-	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
-	if hostDir != "" && !sameAsHost {
+	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		for _, name := range []string{".auth", ".models"} {
 			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
 		}

@@ -141,8 +141,7 @@ func TestRealQUICDatagramsNALUInputAndPLI(t *testing.T) {
 		},
 	})
 	receiver.HandleDatagram(DatagramVideoNALU, func(_ PeerID, hdr DatagramHeader, payload []byte) {
-		frame, err := reassembler.PushDecoded(hdr, payload)
-		if err == nil && frame != nil {
+		if frame, err := reassembler.PushDecoded(hdr, payload); err == nil && frame != nil {
 			select {
 			case videoDoneCh <- frame:
 			default:

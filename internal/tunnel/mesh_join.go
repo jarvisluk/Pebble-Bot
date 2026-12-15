@@ -177,8 +177,7 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 			cleanup()
 			cancel()
 			if jerr != nil {
-				lastErr = jerr
-				if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest {
+				if lastErr = jerr; status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest {
 					return MeshBootstrapResult{}, jerr
 				}
 				continue

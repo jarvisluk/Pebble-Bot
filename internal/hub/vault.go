@@ -465,12 +465,10 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 		envKey := sanitizeEnvKeyCandidate(item.Label)
 		in.Env = map[string]string{envKey: strings.TrimSpace(params.Value)}
 	} else {
-		in.Kind = vault.KindSystemKey
-		if len(item.Fields) > 0 {
+		if in.Kind = vault.KindSystemKey; len(item.Fields) > 0 {
 			envMap := make(map[string]string)
 			for _, f := range item.Fields {
-				v := params.Values[f.Name]
-				if strings.TrimSpace(v) != "" {
+				if v := params.Values[f.Name]; strings.TrimSpace(v) != "" {
 					envMap[sanitizeEnvKeyCandidate(f.Name)] = v
 				}
 			}
@@ -479,12 +477,10 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 			}
 			in.Subkind, in.Env = vault.SubkindAPIEnv, envMap
 		} else {
-			lblLower := strings.ToLower(item.Label + " " + item.Reason)
-			if strings.Contains(lblLower, "sudo") || strings.Contains(lblLower, "system") || strings.Contains(lblLower, "root") || strings.Contains(lblLower, "login password") {
+			if lblLower := strings.ToLower(item.Label + " " + item.Reason); strings.Contains(lblLower, "sudo") || strings.Contains(lblLower, "system") || strings.Contains(lblLower, "root") || strings.Contains(lblLower, "login password") {
 				in.Subkind = vault.SubkindOSPassword
 				pw := params.Value
-				in.Password = &pw
-				if in.TargetNodeID == "" {
+				if in.Password = &pw; in.TargetNodeID == "" {
 					in.TargetNodeID = h.HostID()
 				}
 			} else {
@@ -516,8 +512,7 @@ func sanitizeEnvKeyCandidate(raw string) string {
 	var b strings.Builder
 	lastUnderscore := false
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && b.Len() > 0) {
+		if c := s[i]; (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && b.Len() > 0) {
 			b.WriteByte(c)
 			lastUnderscore = false
 		} else if !lastUnderscore && b.Len() > 0 {

@@ -96,8 +96,7 @@ func (h *Hub) PauseTurnTimeoutForTakeover(taskID, botID string) func() {
 	var resumes []func()
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		if run := h.lookupTaskRun(tid); run != nil {
-			resumes = append(resumes, run.pauseActiveTurn())
-			if run.req.ManagedDelivery {
+			if resumes = append(resumes, run.pauseActiveTurn()); run.req.ManagedDelivery {
 				resumes = append(resumes, h.pauseBotLaneTurnTimeout(run.botID))
 			}
 		}
@@ -151,7 +150,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 		return nil, false
 	}
 	handle := h.desktop.StartTakeover(coordTarget, bid, botName, reason, app, "", deviceID, h.HostID())
-	watched := func() {
+	if watched := func() {
 		baseCtx := h.bgCtx
 		if baseCtx == nil {
 			baseCtx = context.Background()
@@ -165,8 +164,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 			_, _ = h.Send(baseCtx, bid, prompt, SendOptions{Source: "system:takeover"})
 		case <-baseCtx.Done():
 		}
-	}
-	if !h.GoBackground(watched) {
+	}; !h.GoBackground(watched) {
 		h.desktop.CancelTakeoversByBot(bid)
 		return nil, false
 	}
@@ -174,8 +172,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 }
 func buildMainBotTakeoverResumePrompt(target, reason, note string) string {
 	var lines []string
-	lines = append(lines, "[Human Takeover Completed]")
-	if strings.TrimSpace(target) != "" {
+	if lines = append(lines, "[Human Takeover Completed]"); strings.TrimSpace(target) != "" {
 		lines = append(lines, fmt.Sprintf("Target desktop: %s", strings.TrimSpace(target)))
 	}
 	if strings.TrimSpace(reason) != "" {
@@ -197,8 +194,7 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 			parts = append(parts, "[Progress Before Human Takeover]\n"+truncateRunes(prevOut, 2000))
 		}
 		var resumeLines []string
-		resumeLines = append(resumeLines, "[Human Takeover Completed]")
-		if strings.TrimSpace(target) != "" {
+		if resumeLines = append(resumeLines, "[Human Takeover Completed]"); strings.TrimSpace(target) != "" {
 			resumeLines = append(resumeLines, fmt.Sprintf("Target desktop: %s", strings.TrimSpace(target)))
 		}
 		if strings.TrimSpace(reason) != "" {
@@ -212,8 +208,7 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 		return strings.Join(parts, "\n\n")
 	}
 	var lines []string
-	lines = append(lines, "[Human Takeover Completed]")
-	if strings.TrimSpace(target) != "" {
+	if lines = append(lines, "[Human Takeover Completed]"); strings.TrimSpace(target) != "" {
 		lines = append(lines, fmt.Sprintf("Target desktop: %s", strings.TrimSpace(target)))
 	}
 	if strings.TrimSpace(reason) != "" {

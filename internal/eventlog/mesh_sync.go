@@ -366,8 +366,7 @@ func (m *MeshSync) FetchGitSnapshotPack(ctx context.Context, peer mesh.PeerID, r
 	stopWatch := watchContextDeadline(ctx, stream)
 	if err := writeFramedCBOR(stream, req); err != nil {
 		stopWatch()
-		_ = stream.Close()
-		if ctx.Err() != nil {
+		if _ = stream.Close(); ctx.Err() != nil {
 			return GitSnapshot{}, nil, ctx.Err()
 		}
 		return GitSnapshot{}, nil, fmt.Errorf("write git pack request: %w", err)
@@ -375,8 +374,7 @@ func (m *MeshSync) FetchGitSnapshotPack(ctx context.Context, peer mesh.PeerID, r
 	var resp gitPackStreamResponse
 	if err := readFramedCBOR(stream, &resp); err != nil {
 		stopWatch()
-		_ = stream.Close()
-		if ctx.Err() != nil {
+		if _ = stream.Close(); ctx.Err() != nil {
 			return GitSnapshot{}, nil, ctx.Err()
 		}
 		return GitSnapshot{}, nil, fmt.Errorf("read git pack response: %w", err)

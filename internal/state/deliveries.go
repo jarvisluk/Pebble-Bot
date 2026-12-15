@@ -83,8 +83,7 @@ func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
 	return rest, failed, true
 }
 func FormatQueuedDisplayText(kind, raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return ""
 	}
 	switch kind {
@@ -114,8 +113,7 @@ func FormatQueuedDisplayText(kind, raw string) string {
 		}
 		return raw
 	case QueuedKindBot:
-		lines := strings.SplitN(raw, "\n", 2)
-		if len(lines) == 2 && strings.HasPrefix(strings.TrimSpace(lines[0]), "[Message from bot:") {
+		if lines := strings.SplitN(raw, "\n", 2); len(lines) == 2 && strings.HasPrefix(strings.TrimSpace(lines[0]), "[Message from bot:") {
 			if body := strings.TrimSpace(lines[1]); body != "" {
 				return body
 			}
@@ -160,8 +158,7 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 		return AgentDelivery{}, fmt.Errorf("invalid delivery status %q", d.Status)
 	}
 	d.BoardSeq = max(d.BoardSeq, 0)
-	d.DispatchSeq = max(d.DispatchSeq, 0)
-	if d.Priority <= 0 {
+	if d.DispatchSeq = max(d.DispatchSeq, 0); d.Priority <= 0 {
 		d.Priority = DeliveryPriorityUser
 	}
 	d.Mode = strings.ToLower(strings.TrimSpace(d.Mode))
@@ -256,8 +253,7 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 		_ = rows.Close()
 		return nil, err
 	}
-	_ = rows.Close()
-	if len(claimed) == 0 {
+	if _ = rows.Close(); len(claimed) == 0 {
 		return []AgentDelivery{}, nil
 	}
 	now := formatFixedUTC(time.Now())
@@ -410,8 +406,7 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 	if s == nil || s.reader() == nil || len(targetIDs) == 0 {
 		return out, nil
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	if targetKind == "" {
+	if targetKind = strings.ToLower(strings.TrimSpace(targetKind)); targetKind == "" {
 		return out, nil
 	}
 	if targetKind == DeliveryTargetTask {
@@ -441,8 +436,7 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 	if len(unique) == 0 {
 		return out, nil
 	}
-	dverBefore := s.deliveryVer.Load()
-	if targetKind == DeliveryTargetTask {
+	if dverBefore := s.deliveryVer.Load(); targetKind == DeliveryTargetTask {
 		var hasAny int
 		if err := s.reader().QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_deliveries WHERE target_kind = 'task' AND status = 'pending' LIMIT 1)`).Scan(&hasAny); err == nil && hasAny == 0 {
 			if s.deliveryVer.Load() == dverBefore {

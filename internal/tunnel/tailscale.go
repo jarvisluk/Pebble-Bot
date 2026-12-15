@@ -367,8 +367,7 @@ func buildTailscalePeers(raw *ipnstate.Status) []TailscalePeer {
 		}
 		dnsName, ip := strings.TrimSuffix(strings.TrimSpace(p.DNSName), "."), pickPreferredIP(p.TailscaleIPs)
 		target := dnsName
-		target = cmp.Or(target, ip)
-		if target == "" {
+		if target = cmp.Or(target, ip); target == "" {
 			continue
 		}
 		host := cmp.Or(strings.TrimSpace(p.HostName), target)

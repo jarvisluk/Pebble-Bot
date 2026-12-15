@@ -76,8 +76,7 @@ func (r *managedRun) appendEventLocked(f Frame) int64 {
 		r.baseSeq = f.Seq
 	} else if len(r.events) >= maxBufferedEventsPerRun {
 		trim := maxBufferedEventsPerRun / 4
-		trim = max(trim, 1)
-		if trim > len(r.events) {
+		if trim = max(trim, 1); trim > len(r.events) {
 			trim = len(r.events)
 		}
 		r.events = append([]Frame(nil), r.events[trim:]...)
@@ -260,8 +259,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 	meta := Meta{PID: os.Getpid(), Version: strings.TrimSpace(opts.Version), Commit: strings.TrimSpace(opts.Commit), BinaryPath: binPath, Network: netKind, Address: actualAddr, Token: tok, ProtocolVersion: ProtocolVersion, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	if err := writeMetaAtomic(stateDir, meta); err != nil {
-		_ = ln.Close()
-		if netKind == "unix" {
+		if _ = ln.Close(); netKind == "unix" {
 			_ = os.Remove(actualAddr)
 		}
 		return nil, err
@@ -324,10 +322,8 @@ func (s *Server) Close() {
 	})
 }
 func (s *Server) cleanupOwnedFiles() {
-	cur, err := ReadMeta(s.stateDir)
-	if err == nil && cur.PID == s.meta.PID && cur.Token == s.meta.Token {
-		_ = os.Remove(MetaPath(s.stateDir))
-		if s.network == "unix" && cur.Address == s.address {
+	if cur, err := ReadMeta(s.stateDir); err == nil && cur.PID == s.meta.PID && cur.Token == s.meta.Token {
+		if _ = os.Remove(MetaPath(s.stateDir)); s.network == "unix" && cur.Address == s.address {
 			_ = os.Remove(s.address)
 		}
 	}
@@ -643,8 +639,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	chunkBatcher.Flush()
 	run.mu.Lock()
 	run.finished = true
-	run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if run.doneCh != nil {
+	if run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano); run.doneCh != nil {
 		close(run.doneCh)
 	}
 	if err != nil {
@@ -741,8 +736,7 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 				steerMu.Unlock()
 				go func() {
 					defer steerWG.Done()
-					err := s.steerRun(run.runID, prompt, attachments)
-					if reqID != "" {
+					if err := s.steerRun(run.runID, prompt, attachments); reqID != "" {
 						resp := Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID}
 						if err != nil {
 							resp.Error = err.Error()

@@ -279,8 +279,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-			if *msg == "" && fs.NArg() > 1 {
+			if *id = fs.Arg(0); *msg == "" && fs.NArg() > 1 {
 				*msg = strings.Join(fs.Args()[1:], " ")
 			}
 		}
@@ -317,8 +316,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return errors.New("--text (or positional text), --image, or --file is required")
 		}
 		resolvePath := func(p string) string {
-			p = strings.TrimSpace(p)
-			if p == "" {
+			if p = strings.TrimSpace(p); p == "" {
 				return ""
 			}
 			zzSet(!filepath.IsAbs(p) && cwd != "", &p, filepath.Join(cwd, p))

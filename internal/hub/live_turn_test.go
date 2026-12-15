@@ -268,8 +268,7 @@ func TestTaskEventPayloadEnrichment(t *testing.T) {
 			continue
 		}
 		var payload map[string]any
-		_ = json.Unmarshal(mustJSON(evt.Payload), &payload)
-		if payload["taskId"] != tk.ID {
+		if _ = json.Unmarshal(mustJSON(evt.Payload), &payload); payload["taskId"] != tk.ID {
 			continue
 		}
 		seq, wantType := int64(payload["seq"].(float64)), state.TaskEventChunk
@@ -375,8 +374,7 @@ func TestTaskLiveTextHydrationCoalescingAndMonotonicSeqAcrossFollowUp(t *testing
 			continue
 		}
 		var payload map[string]any
-		_ = json.Unmarshal(mustJSON(evt.Payload), &payload)
-		if payload["taskId"] != tk.ID {
+		if _ = json.Unmarshal(mustJSON(evt.Payload), &payload); payload["taskId"] != tk.ID {
 			continue
 		}
 		if seq := int64(payload["seq"].(float64)); seq <= t1MaxSeq {

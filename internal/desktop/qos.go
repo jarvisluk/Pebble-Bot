@@ -144,8 +144,7 @@ func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDi
 	if maxViewportDim > 0 {
 		c.maxViewportDim = maxViewportDim
 	}
-	want := strings.ToLower(strings.TrimSpace(requestedPreset))
-	if want == "" || want == "auto" {
+	if want := strings.ToLower(strings.TrimSpace(requestedPreset)); want == "" || want == "auto" {
 		c.autoMode = true
 		p, initKbps, maxP, maxCeil := InitialAutoProfile(c.transport, c.maxViewportDim)
 		c.curPreset, c.curBitrateKbps, c.maxPreset, c.maxCeilingKbps = p, initKbps, maxP, maxCeil
@@ -205,8 +204,7 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 		}
 		return QoSAction{}
 	}
-	durMs := float64(writeDur) / float64(time.Millisecond)
-	if !c.ewmaInit {
+	if durMs := float64(writeDur) / float64(time.Millisecond); !c.ewmaInit {
 		c.ewmaWriteMs, c.ewmaInit = durMs, true
 	} else {
 		c.ewmaWriteMs = (1.0-qosEWMAAlpha)*c.ewmaWriteMs + qosEWMAAlpha*durMs
@@ -300,8 +298,7 @@ func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction
 		c.atFloorSince = now
 		return QoSAction{}
 	}
-	stepHold := zzPick(severe || c.transport == TransportCellular, qosSevereStepDownHold, qosFloorStepDownHold)
-	if c.autoMode && now.Sub(c.atFloorSince) >= stepHold {
+	if stepHold := zzPick(severe || c.transport == TransportCellular, qosSevereStepDownHold, qosFloorStepDownHold); c.autoMode && now.Sub(c.atFloorSince) >= stepHold {
 		if nextPreset, ok := StepDownPreset(c.curPreset); ok {
 			c.curPreset = nextPreset
 			_, initKbps, ceilKbps := c.tierBoundsLocked()
@@ -324,8 +321,7 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 		return QoSAction{BitrateChanged: true, NewBitrateKbps: next}
 	}
 	if c.autoMode && c.curPreset != c.maxPreset {
-		hold := zzPick(c.transport == TransportLAN, qosPresetUpHoldLAN, qosPresetUpHoldWAN)
-		if now.Sub(c.healthySince) >= hold && (c.lastPresetChangeAt.IsZero() || now.Sub(c.lastPresetChangeAt) >= hold) {
+		if hold := zzPick(c.transport == TransportLAN, qosPresetUpHoldLAN, qosPresetUpHoldWAN); now.Sub(c.healthySince) >= hold && (c.lastPresetChangeAt.IsZero() || now.Sub(c.lastPresetChangeAt) >= hold) {
 			if nextPreset, ok := StepUpPreset(c.curPreset); ok && PresetRank(nextPreset) <= PresetRank(c.maxPreset) {
 				c.curPreset = nextPreset
 				_, initKbps, nextCeil := c.tierBoundsLocked()

@@ -57,8 +57,7 @@ func (h *Hub) activeBotSessionID(botID string, lane *botLane) string {
 	return ""
 }
 func effectiveBotProjectTargetForSession(bot config.BotConfig, lane *botLane, sessID string) (effective, scope, persistent, session string) {
-	persistent = strings.TrimSpace(bot.ProjectTarget)
-	if lane != nil {
+	if persistent = strings.TrimSpace(bot.ProjectTarget); lane != nil {
 		lane.projCtxMu.Lock()
 		st, ss := strings.TrimSpace(lane.sessionProjTarget), strings.TrimSpace(lane.sessionProjSessID)
 		lane.projCtxMu.Unlock()
@@ -206,15 +205,13 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 	if err != nil {
 		return BotProjectFocus{}, err
 	}
-	includeCtx := req.IncludeContext == nil || *req.IncludeContext
-	if includeCtx {
+	if includeCtx := req.IncludeContext == nil || *req.IncludeContext; includeCtx {
 		pctxCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: projID, NodeID: nodeID, MaxChars: req.MaxChars})
 		cancel()
 		if pErr == nil && pctx != nil && !pctx.IsEmpty() {
 			res.ContextDigest = pctx.Digest
-			res.ContextMarkdown = strings.TrimSpace(pctx.FormatForCoordinator())
-			if lane.busy.Load() {
+			if res.ContextMarkdown = strings.TrimSpace(pctx.FormatForCoordinator()); lane.busy.Load() {
 				lane.turnMu.Lock()
 				inFlightSess := strings.TrimSpace(lane.activeSessionID)
 				lane.turnMu.Unlock()

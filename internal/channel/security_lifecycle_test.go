@@ -63,8 +63,7 @@ func TestWebhooksFailClosedWhenSecretUnset(t *testing.T) {
 	defer srv.Shutdown(context.Background())
 	doReq := func(s *HTTPServer, path, host, auth, secret string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"event":"push"}`))
-		req.Host = host
-		if auth != "" {
+		if req.Host = host; auth != "" {
 			req.Header.Set("Authorization", auth)
 		}
 		if secret != "" {
@@ -155,8 +154,7 @@ func TestDeviceTokenScopesAndResultOwnership(t *testing.T) {
 	_ = h
 	req := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Host = "127.0.0.1:3789"
-		if token != "" {
+		if r.Host = "127.0.0.1:3789"; token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()
@@ -201,8 +199,7 @@ func TestScopedTokensServerSideEnforcement(t *testing.T) {
 	defer srv.Shutdown(context.Background())
 	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Host = "127.0.0.1:3789"
-		if token != "" {
+		if r.Host = "127.0.0.1:3789"; token != "" {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
 		rec := httptest.NewRecorder()

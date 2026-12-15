@@ -35,8 +35,7 @@ func syntheticDeterministicVec(text string, dims int) []float32 {
 		h := fnv.New32a()
 		_, _ = h.Write([]byte(string(runes[i : i+3])))
 		sum := h.Sum32()
-		idx := int(sum % uint32(dims))
-		if (sum>>31)&1 == 0 {
+		if idx := int(sum % uint32(dims)); (sum>>31)&1 == 0 {
 			vec[idx] += 1.0
 		} else {
 			vec[idx] -= 1.0

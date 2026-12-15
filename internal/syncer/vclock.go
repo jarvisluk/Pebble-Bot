@@ -19,8 +19,7 @@ type VectorClock map[string]uint64
 
 func ParseVectorClock(raw string) VectorClock {
 	vc := make(VectorClock)
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "{}" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "{}" {
 		return vc
 	}
 	_ = json.Unmarshal([]byte(raw), &vc)
@@ -56,8 +55,7 @@ func (vc VectorClock) Compare(other VectorClock) VCOrder {
 		if v == 0 {
 			continue
 		}
-		ov := other[k]
-		if v < ov {
+		if ov := other[k]; v < ov {
 			less = true
 		} else if v > ov {
 			greater = true
@@ -67,8 +65,7 @@ func (vc VectorClock) Compare(other VectorClock) VCOrder {
 		if ov == 0 {
 			continue
 		}
-		v := vc[k]
-		if v < ov {
+		if v := vc[k]; v < ov {
 			less = true
 		} else if v > ov {
 			greater = true

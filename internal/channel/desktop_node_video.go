@@ -134,8 +134,7 @@ func (s *HTTPServer) tryServeNodeDesktopV2VideoTunnel(parentCtx context.Context,
 		defer close(tunnel.done)
 		defer tunnel.conn.CloseNow()
 		s.logDiag("info", "desktop", "node video tunnel spliced", map[string]string{"nodeId": spec.NodeID, "streamId": streamID, "codec": rawCodec, "transport": string(transportClass), "waitMs": fmt.Sprintf("%d", time.Since(start).Milliseconds())})
-		spliceErr := splicePeerV2VideoWebSockets(parentCtx, conn, tunnel.conn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
-		if spliceErr != nil && parentCtx.Err() == nil {
+		if spliceErr := splicePeerV2VideoWebSockets(parentCtx, conn, tunnel.conn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline()); spliceErr != nil && parentCtx.Err() == nil {
 			s.logDiag("warn", "desktop", "node video tunnel splice ended with error", map[string]string{"nodeId": spec.NodeID, "streamId": streamID, "err": spliceErr.Error()})
 		}
 		return true

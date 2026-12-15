@@ -114,15 +114,13 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 					if t == "" || seen[t] {
 						continue
 					}
-					seen[t] = true
-					if len(clean) >= 16 {
+					if seen[t] = true; len(clean) >= 16 {
 						break
 					}
 					clean = append(clean, &gridTargetSlot{idx: uint8(len(clean)), target: t})
 				}
 				mu.Lock()
-				slots = clean
-				if msg.MaxDim >= 240 && msg.MaxDim <= 1280 {
+				if slots = clean; msg.MaxDim >= 240 && msg.MaxDim <= 1280 {
 					maxDim = msg.MaxDim
 				}
 				if msg.MaxFPS > 0 && msg.MaxFPS <= 4 {

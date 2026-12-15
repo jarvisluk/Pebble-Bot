@@ -83,8 +83,7 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			absTarget, err = rejectSymlinkComponents(absRoot, relTrim)
-			if err != nil {
+			if absTarget, err = rejectSymlinkComponents(absRoot, relTrim); err != nil {
 				http.Error(w, "forbidden path", http.StatusForbidden)
 				return
 			}
@@ -92,8 +91,7 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			absTarget, err = rejectSymlinkComponents(absRoot, relTrim)
-			if err != nil {
+			if absTarget, err = rejectSymlinkComponents(absRoot, relTrim); err != nil {
 				http.Error(w, "forbidden path", http.StatusForbidden)
 				return
 			}
@@ -122,8 +120,7 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				http.Error(w, "webdav is read-only", http.StatusForbidden)
 				return
 			}
-			absTarget, err = rejectSymlinkComponents(absRoot, relTrim)
-			if err != nil {
+			if absTarget, err = rejectSymlinkComponents(absRoot, relTrim); err != nil {
 				http.Error(w, "forbidden path", http.StatusForbidden)
 				return
 			}
@@ -160,8 +157,7 @@ func normalizeWebDAVMountPrefix(mountPrefix string) string {
 	if p == "" || p == "/" {
 		return ""
 	}
-	p = path.Clean("/" + strings.TrimPrefix(p, "/"))
-	if p == "/" {
+	if p = path.Clean("/" + strings.TrimPrefix(p, "/")); p == "/" {
 		return ""
 	}
 	return strings.TrimRight(p, "/")

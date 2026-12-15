@@ -171,8 +171,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		var apnsErr struct {
 			Reason string `json:"reason"`
 		}
-		_ = json.Unmarshal(respBody, &apnsErr)
-		if resp.StatusCode == http.StatusForbidden && (apnsErr.Reason == "ExpiredProviderToken" || apnsErr.Reason == "InvalidProviderToken") {
+		if _ = json.Unmarshal(respBody, &apnsErr); resp.StatusCode == http.StatusForbidden && (apnsErr.Reason == "ExpiredProviderToken" || apnsErr.Reason == "InvalidProviderToken") {
 			s.invalidateJWT(jwtStr)
 			if attempt == 0 {
 				continue
@@ -238,8 +237,7 @@ func parseP8PrivateKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 		return nil, errors.New("invalid APNs .p8 PEM")
 	}
 	var ec *ecdsa.PrivateKey
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-	if err != nil {
+	if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err != nil {
 		ecKey, ecErr := x509.ParseECPrivateKey(block.Bytes)
 		if ecErr != nil {
 			return nil, fmt.Errorf("parse APNs private key: %w", err)
@@ -247,8 +245,7 @@ func parseP8PrivateKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
 		ec = ecKey
 	} else {
 		ok := false
-		ec, ok = parsed.(*ecdsa.PrivateKey)
-		if !ok {
+		if ec, ok = parsed.(*ecdsa.PrivateKey); !ok {
 			return nil, errors.New("APNs key is not ECDSA")
 		}
 	}

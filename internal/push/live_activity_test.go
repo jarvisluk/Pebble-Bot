@@ -21,8 +21,7 @@ func (s *selectiveErrorSender) Mode() string { return "direct" }
 func (s *selectiveErrorSender) Send(_ context.Context, req SendRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reqs = append(s.reqs, req)
-	if req.Token == s.failToken && (!s.failOnlyOnce || !s.failed) {
+	if s.reqs = append(s.reqs, req); req.Token == s.failToken && (!s.failOnlyOnce || !s.failed) {
 		s.failed = true
 		return s.failErr
 	}

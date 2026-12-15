@@ -133,8 +133,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-			if *msg == "" && fs.NArg() > 1 {
+			if *id = fs.Arg(0); *msg == "" && fs.NArg() > 1 {
 				*msg = strings.Join(fs.Args()[1:], " ")
 			}
 		} else if *msg == "" && fs.NArg() > 0 {

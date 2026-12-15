@@ -946,8 +946,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	var lastEventID string
 	if r.URL.Query().Has("since") {
-		rawSince := strings.TrimSpace(r.URL.Query().Get("since"))
-		if rawSince == "" {
+		if rawSince := strings.TrimSpace(r.URL.Query().Get("since")); rawSince == "" {
 			lastEventID = "0"
 		} else {
 			if _, err := hub.ParseSSECursor(rawSince); err != nil {

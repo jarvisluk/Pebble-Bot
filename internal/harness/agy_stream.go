@@ -67,14 +67,12 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		p, release, err = h.pool.acquireUnpooled(func() (*agyProc, error) { return h.startProc(bin, opts, opts.Ephemeral) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*agyProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
 			return nil, err
 		}
 		defer release()
 	} else {
-		p, release, err = h.proc(bin, opts)
-		if err != nil {
+		if p, release, err = h.proc(bin, opts); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -93,8 +91,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 		agyImages = append(agyImages, map[string]any{"type": "image", "data": img.DataB64, "mimeType": img.MimeType})
 	}
 	zzIf(len(agyImages) > 0, func() { msgPayload["images"] = agyImages })
-	err = p.send(map[string]any{"event": "user", "message": msgPayload})
-	if err != nil {
+	if err = p.send(map[string]any{"event": "user", "message": msgPayload}); err != nil {
 		dropProc()
 		return nil, fmt.Errorf("agy process: %w", err)
 	}

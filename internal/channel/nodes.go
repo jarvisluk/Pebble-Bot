@@ -90,8 +90,7 @@ func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	}
 	isLocalTarget := strings.EqualFold(nodeID, "local")
 	if !isLocalTarget && s.hub != nil {
-		ns := s.hub.NodeSettings()
-		if (ns.ID != "" && ns.ID == nodeID) || (s.selfHostID() != "" && s.selfHostID() == nodeID) {
+		if ns := s.hub.NodeSettings(); (ns.ID != "" && ns.ID == nodeID) || (s.selfHostID() != "" && s.selfHostID() == nodeID) {
 			if _, existsInRemote := s.nodes().Get(nodeID); !existsInRemote {
 				isLocalTarget = true
 			}
@@ -275,8 +274,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	}
 	var enforcedSlot string
 	if isScoped {
-		req.BotID = p.BotID
-		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+		if req.BotID = p.BotID; strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 			switch action {
 			case "exec", "file_read", "file_write", "file_list":
 			default:
@@ -391,8 +389,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 						m["browserProfileBotId"] = req.BotID
 					}
 				}
-				effectiveSlot := zzPick(enforcedSlot != "", enforcedSlot, boundSlot)
-				if effectiveSlot != "" && (enforcedSlot != "" || nodeID == "" || nodeID == boundNodeID) && (!hasTargetNode || targetNode.HasCapability(protocol.CapNodeVirtualSlots)) {
+				if effectiveSlot := zzPick(enforcedSlot != "", enforcedSlot, boundSlot); effectiveSlot != "" && (enforcedSlot != "" || nodeID == "" || nodeID == boundNodeID) && (!hasTargetNode || targetNode.HasCapability(protocol.CapNodeVirtualSlots)) {
 					if isScoped {
 						m["desktopSlot"] = effectiveSlot
 					} else if _, ok := m["desktopSlot"]; !ok {

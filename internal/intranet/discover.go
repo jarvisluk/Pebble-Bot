@@ -64,8 +64,7 @@ func (s *Scanner) Scan(ctx context.Context, force bool) []DiscoveredService {
 	if s == nil {
 		return nil
 	}
-	now := time.Now()
-	if !force {
+	if now := time.Now(); !force {
 		s.mu.Lock()
 		if now.Before(s.cachedUntil) {
 			out := append([]DiscoveredService(nil), s.cached...)

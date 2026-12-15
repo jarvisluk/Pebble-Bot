@@ -158,8 +158,7 @@ func TestWSSRelayAuthHealthzReconnectAndSlowReceiver(t *testing.T) {
 		t.Fatalf("GET /healthz: %v", err)
 	}
 	healthRaw, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if _ = resp.Body.Close(); resp.StatusCode != http.StatusOK {
 		t.Fatalf("/healthz status = %d", resp.StatusCode)
 	}
 	if strings.Contains(string(healthRaw), "wss-secret") || strings.Contains(string(healthRaw), "should-never-leak") {
@@ -256,8 +255,7 @@ func TestWSSRelayAuthHealthzReconnectAndSlowReceiver(t *testing.T) {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	src, got, err = cliB2.Receive(ctx)
-	if err != nil {
+	if src, got, err = cliB2.Receive(ctx); err != nil {
 		t.Fatalf("cliB2 Receive: %v", err)
 	}
 	if src != idA.PeerID || string(got) != "after-restart" {
@@ -330,12 +328,10 @@ func TestPeerToPeerOverUDPRelayAndWSSRelayQUICE2E(t *testing.T) {
 				ts := httptest.NewServer(wssSrv.Handler())
 				relayURL = strings.Replace(ts.URL, "http://", "ws://", 1) + "/relay"
 				var err error
-				relayA, err = NewWSSRelayClient(ctx, idA.PeerID, relayURL, WSSRelayClientOptions{})
-				if err != nil {
+				if relayA, err = NewWSSRelayClient(ctx, idA.PeerID, relayURL, WSSRelayClientOptions{}); err != nil {
 					t.Fatalf("WSS relayA: %v", err)
 				}
-				relayB, err = NewWSSRelayClient(ctx, idB.PeerID, relayURL, WSSRelayClientOptions{})
-				if err != nil {
+				if relayB, err = NewWSSRelayClient(ctx, idB.PeerID, relayURL, WSSRelayClientOptions{}); err != nil {
 					t.Fatalf("WSS relayB: %v", err)
 				}
 				cleanup = func() {
@@ -420,8 +416,7 @@ func TestPeerToPeerOverUDPRelayAndWSSRelayQUICE2E(t *testing.T) {
 				_ = cw.CloseWrite()
 			}
 			respBytes, err := io.ReadAll(st)
-			_ = st.Close()
-			if err != nil {
+			if _ = st.Close(); err != nil {
 				t.Fatalf("ReadAll stream: %v", err)
 			}
 			if wantStream := fmt.Sprintf("echo:%s:http-over-relay", idA.PeerID.ShortString()); string(respBytes) != wantStream {

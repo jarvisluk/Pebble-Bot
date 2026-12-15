@@ -136,8 +136,7 @@ func releaseDisplay(disp string) {
 	reservedDisplayMu.Unlock()
 }
 func parseResolution(res string) (int, int) {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(res)), "x")
-	if len(parts) == 2 {
+	if parts := strings.Split(strings.ToLower(strings.TrimSpace(res)), "x"); len(parts) == 2 {
 		w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
 		if h, err2 := strconv.Atoi(strings.TrimSpace(parts[1])); err1 == nil && err2 == nil && w >= 640 && h >= 480 && w <= 7680 && h <= 4320 {
 			return w, h

@@ -164,8 +164,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 	if normScope == ScopeAll {
 		return nil, fmt.Errorf("%w: dream scope must be global or bot", ErrInvalidScope)
 	}
-	botID = strings.TrimSpace(botID)
-	if normScope == ScopeGlobal {
+	if botID = strings.TrimSpace(botID); normScope == ScopeGlobal {
 		botID = ""
 	} else if err := validateBotID(botID); err != nil {
 		return nil, err
@@ -236,8 +235,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD %q: matches dismissed memory", title))
 				continue
 			}
-			fp := Fingerprint(opScope, opBotID, title, op.Text)
-			if dedupIdx.activeFPs[fp] {
+			if fp := Fingerprint(opScope, opBotID, title, op.Text); dedupIdx.activeFPs[fp] {
 				res.Skipped++
 				continue
 			}

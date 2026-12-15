@@ -152,8 +152,7 @@ func (m *virtualManager) Status() VirtualStatus {
 	useVirtual := m.isVirtualModeLocked(probe)
 	st := VirtualStatus{Virtual: useVirtual, KeepAwake: m.keepAwake, DisplayServer: probe.DisplayServer, VirtualReady: probe.VirtualReady, UsingNative: probe.HasNativeDisplay && !useVirtual, InstallCommand: probe.InstallCommand}
 	if useVirtual {
-		st.PowerState = m.state
-		if !probe.VirtualReady {
+		if st.PowerState = m.state; !probe.VirtualReady {
 			st.Installable, st.MissingDeps = probe.Installable, append([]string(nil), probe.MissingDeps...)
 		}
 	}
@@ -533,8 +532,7 @@ func mergeEnv(base, extra []string) []string {
 	}
 	out, seen := make([]string, 0, len(base)+len(extra)), make(map[string]bool, len(extra))
 	for _, kv := range base {
-		k, _, ok := strings.Cut(kv, "=")
-		if ok {
+		if k, _, ok := strings.Cut(kv, "="); ok {
 			if v, override := m[k]; override {
 				out, seen[k] = append(out, k+"="+v), true
 				continue

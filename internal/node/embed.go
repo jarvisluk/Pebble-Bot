@@ -32,8 +32,7 @@ func (a *Agent) execEmbed(ctx context.Context, rawArgs json.RawMessage) Result {
 	if err := json.Unmarshal(rawArgs, &req); err != nil {
 		return Result{OK: false, Error: "invalid embed arguments: " + err.Error()}
 	}
-	req.Model = strings.TrimSpace(req.Model)
-	if len(req.Inputs) == 0 {
+	if req.Model = strings.TrimSpace(req.Model); len(req.Inputs) == 0 {
 		out, _ := json.Marshal(EmbedRPCResponse{Model: req.Model})
 		return Result{OK: true, Output: string(out)}
 	}

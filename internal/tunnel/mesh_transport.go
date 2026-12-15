@@ -42,8 +42,7 @@ func NewMeshTransport(opts MeshTransportOptions) (*MeshTransport, error) {
 	node, ownsNode := opts.Node, opts.OwnsNode
 	if node == nil {
 		var err error
-		node, err = mesh.NewNode(mesh.NodeConfig{Identity: opts.Identity, StateDir: opts.StateDir, ListenAddr: opts.ListenAddr, Relay: opts.Relay, Manifest: opts.Manifest, IsRevoked: opts.IsRevoked, DirectDialTimeout: opts.DirectDialTimeout})
-		if err != nil {
+		if node, err = mesh.NewNode(mesh.NodeConfig{Identity: opts.Identity, StateDir: opts.StateDir, ListenAddr: opts.ListenAddr, Relay: opts.Relay, Manifest: opts.Manifest, IsRevoked: opts.IsRevoked, DirectDialTimeout: opts.DirectDialTimeout}); err != nil {
 			return nil, fmt.Errorf("start mesh transport node: %w", err)
 		}
 		ownsNode = true

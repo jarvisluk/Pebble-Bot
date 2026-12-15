@@ -46,8 +46,7 @@ func parseFrontmatterBlock(block string) Frontmatter {
 		}
 		if strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t") {
 			if strings.HasPrefix(trimmed, "-") {
-				val := parseYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")))
-				if val != "" {
+				if val := parseYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))); val != "" {
 					switch activeListKey {
 					case "tags":
 						fm.Tags = append(fm.Tags, val)
@@ -176,8 +175,7 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 	if fm.Explicit {
 		b.WriteString("explicit: true\n")
 	}
-	tags := NormalizeTags(fm.Tags)
-	if len(tags) > 0 {
+	if tags := NormalizeTags(fm.Tags); len(tags) > 0 {
 		writeYAMLStringList(&b, "tags", tags)
 	} else {
 		b.WriteString("tags: []\n")
@@ -222,8 +220,7 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 		writeYAMLField(&b, "why", fm.Why)
 	}
 	b.WriteString("---\n\n")
-	trimmed := strings.TrimSpace(body)
-	if trimmed != "" {
+	if trimmed := strings.TrimSpace(body); trimmed != "" {
 		b.WriteString(trimmed)
 		b.WriteByte('\n')
 	}

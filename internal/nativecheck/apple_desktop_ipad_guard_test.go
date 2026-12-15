@@ -82,7 +82,6 @@ func linesInIOSOnlyBranch(lines []string) []bool {
 	}
 	return inIOS
 }
-
 func collectFramedSheetHelpers(src string) map[string]bool {
 	helpers := map[string]bool{}
 	lines := stripCommentsLineByLine(src)
@@ -93,11 +92,9 @@ func collectFramedSheetHelpers(src string) map[string]bool {
 			if len(m) < 2 {
 				continue
 			}
-			end := braceBlockEnd(lines, i)
-			if end > i {
+			if end := braceBlockEnd(lines, i); end > i {
 				chainEnd := modifierChainEnd(lines, end)
-				body := linesRange(lines, i, 0, chainEnd-i)
-				if reHubSheetFrameCall.MatchString(body) {
+				if body := linesRange(lines, i, 0, chainEnd-i); reHubSheetFrameCall.MatchString(body) {
 					helpers[m[1]] = true
 				}
 			}
@@ -105,7 +102,6 @@ func collectFramedSheetHelpers(src string) map[string]bool {
 	}
 	return helpers
 }
-
 func checkAppleMacSheetsHaveFrame(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/HubPrimitives.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" {
 		return nil
@@ -141,7 +137,6 @@ func checkAppleMacSheetsHaveFrame(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoRaw44ptInSharedViews(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" {
 		return nil
@@ -159,7 +154,6 @@ func checkAppleNoRaw44ptInSharedViews(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleNoRawControlSize(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" {
 		return nil
@@ -177,7 +171,6 @@ func checkAppleNoRawControlSize(rel, src string) []string {
 	}
 	return violations
 }
-
 func advanceInteractiveClosures(lines []string, end int) int {
 	for end < len(lines) {
 		cur := lines[end]
@@ -197,7 +190,6 @@ func advanceInteractiveClosures(lines []string, end int) int {
 	}
 	return end
 }
-
 func checkAppleNoHandDrawnCapsulePlainButtonsGlobal(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" {
 		return nil
@@ -214,18 +206,15 @@ func checkAppleNoHandDrawnCapsulePlainButtonsGlobal(rel, src string) []string {
 		}
 		end = advanceInteractiveClosures(lines, end)
 		chainEnd := modifierChainEnd(lines, end)
-		fullBlock := linesRange(lines, i, 0, chainEnd-i)
-		if !rePlainButtonStyle.MatchString(fullBlock) {
+		if fullBlock := linesRange(lines, i, 0, chainEnd-i); !rePlainButtonStyle.MatchString(fullBlock) {
 			continue
 		}
-		innerAndModifiers := linesRange(lines, i, 0, chainEnd-i)
-		if reGlobalCapsuleFill.MatchString(innerAndModifiers) {
+		if innerAndModifiers := linesRange(lines, i, 0, chainEnd-i); reGlobalCapsuleFill.MatchString(innerAndModifiers) {
 			violations = append(violations, fmt.Sprintf("%s:%d: hand-drawn Capsule/pill Button with .buttonStyle(.plain) (use native .bordered/.borderedProminent): %s", rel, i+1, strings.TrimSpace(line)))
 		}
 	}
 	return violations
 }
-
 func checkApplePopoversAdaptToCompact(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" {
 		return nil
@@ -251,7 +240,6 @@ func checkApplePopoversAdaptToCompact(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAppleCommandsOnBothMacAndIPad(src string) []string {
 	var violations []string
 	if !strings.Contains(src, "struct HubAppCommands: Commands") {
@@ -330,8 +318,7 @@ func checkAppleCommandsOnBothMacAndIPad(src string) []string {
 	if !macCommands {
 		violations = append(violations, "PebbleApp.swift: #elseif os(macOS) scene must attach .commands { HubAppCommands(hub: hub) }")
 	}
-	rootIdx := strings.Index(src, "struct RootView:")
-	if rootIdx == -1 {
+	if rootIdx := strings.Index(src, "struct RootView:"); rootIdx == -1 {
 		violations = append(violations, "PebbleApp.swift: missing RootView")
 	} else {
 		rootSrc := src[rootIdx:]
@@ -347,19 +334,16 @@ func checkAppleCommandsOnBothMacAndIPad(src string) []string {
 	}
 	return violations
 }
-
 func extractInteractiveLabelSlice(lines []string, starterLine, closureEnd int) string {
 	for k := starterLine + 1; k <= closureEnd; k++ {
 		if reLabelClosureDecl.MatchString(lines[k]) {
-			lblEnd := braceBlockEnd(lines, k)
-			if lblEnd != -1 && lblEnd <= closureEnd {
+			if lblEnd := braceBlockEnd(lines, k); lblEnd != -1 && lblEnd <= closureEnd {
 				return linesRange(lines, k, 0, lblEnd-k)
 			}
 		}
 	}
 	return linesRange(lines, starterLine, 0, closureEnd-starterLine)
 }
-
 func checkAppleIconButtonsHaveA11yAndHelp(rel, src string) []string {
 	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/QRScannerView.swift" || strings.HasPrefix(rel, "apps/apple/Pebble/Markdown/") {
 		return nil
@@ -402,7 +386,6 @@ func checkAppleIconButtonsHaveA11yAndHelp(rel, src string) []string {
 	}
 	return violations
 }
-
 func TestAppleMacSheetsHaveFrame(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -419,7 +402,6 @@ func TestAppleMacSheetsHaveFrame(t *testing.T) {
 		t.Fatalf("macOS sheet sizing violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoRaw44ptInSharedViews(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -436,7 +418,6 @@ func TestAppleNoRaw44ptInSharedViews(t *testing.T) {
 		t.Fatalf("hardcoded 44pt frame violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoRawControlSize(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -453,7 +434,6 @@ func TestAppleNoRawControlSize(t *testing.T) {
 		t.Fatalf("raw .controlSize violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleNoHandDrawnCapsulePlainButtonsGlobal(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -470,7 +450,6 @@ func TestAppleNoHandDrawnCapsulePlainButtonsGlobal(t *testing.T) {
 		t.Fatalf("hand-drawn Capsule + .plain button violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestApplePopoversAdaptToCompact(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -487,7 +466,6 @@ func TestApplePopoversAdaptToCompact(t *testing.T) {
 		t.Fatalf("popover compact adaptation violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleCommandsOnBothMacAndIPad(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -499,7 +477,6 @@ func TestAppleCommandsOnBothMacAndIPad(t *testing.T) {
 		t.Fatalf("Apple Commands / iPadOS shortcuts violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -516,7 +493,6 @@ func TestAppleIconButtonsHaveA11yAndHelp(t *testing.T) {
 		t.Fatalf("Apple icon-only accessibility / help tooltip violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAppleMacComposerHidesPlaceholderDuringIMEComposition(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -532,7 +508,6 @@ func TestAppleMacComposerHidesPlaceholderDuringIMEComposition(t *testing.T) {
 		t.Fatalf("HubNSComposerTextView must override setMarkedText and unmarkText to track IME composition")
 	}
 }
-
 func checkAppleNoUnboundedFixedSizeInViewThatFits(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var out []string
@@ -557,7 +532,6 @@ func checkAppleNoUnboundedFixedSizeInViewThatFits(rel, src string) []string {
 	}
 	return out
 }
-
 func checkAppleRootSplitViewPanesClampMinHeight(src string) []string {
 	lines := stripCommentsLineByLine(src)
 	start := -1
@@ -571,13 +545,11 @@ func checkAppleRootSplitViewPanesClampMinHeight(src string) []string {
 		return []string{"PebbleApp.swift: missing NavigationSplitView in RootView"}
 	}
 	end := min(len(lines), start+80)
-	block := strings.Join(lines[start:end], "\n")
-	if len(reMinHeightZeroFrame.FindAllStringIndex(block, -1)) < 3 {
+	if block := strings.Join(lines[start:end], "\n"); len(reMinHeightZeroFrame.FindAllStringIndex(block, -1)) < 3 {
 		return []string{"PebbleApp.swift: NavigationSplitView sidebar, detail, and inspector panes must each clamp .frame(...minHeight: 0) to prevent NSSplitView height inflation"}
 	}
 	return nil
 }
-
 func TestAppleNoUnboundedFixedSizeInViewThatFits(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -594,7 +566,6 @@ func TestAppleNoUnboundedFixedSizeInViewThatFits(t *testing.T) {
 		t.Fatalf("ViewThatFits contains .fixedSize(horizontal: false, vertical: true), which explodes macOS NSSplitView minHeight on zero-width probing:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func extractSwiftStructBlock(src, decl string) (string, bool) {
 	lines := stripCommentsLineByLine(src)
 	start := -1
@@ -620,11 +591,9 @@ func extractSwiftStructBlock(src, decl string) (string, bool) {
 	}
 	return "", false
 }
-
 func checkAppleMacTopScrollFadeGuard(platformSrc, chatSrc, detailSrc string) []string {
 	var out []string
-	toolbarBlock, ok := extractSwiftStructBlock(platformSrc, "struct MacSeamlessWindowToolbarModifier")
-	if !ok {
+	if toolbarBlock, ok := extractSwiftStructBlock(platformSrc, "struct MacSeamlessWindowToolbarModifier"); !ok {
 		out = append(out, "Platform.swift: missing MacSeamlessWindowToolbarModifier")
 	} else {
 		if !strings.Contains(toolbarBlock, "#available(macOS 26.0") {
@@ -649,7 +618,6 @@ func checkAppleMacTopScrollFadeGuard(platformSrc, chatSrc, detailSrc string) []s
 	}
 	return out
 }
-
 func TestAppleMacTopScrollFadeGuard(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -669,7 +637,6 @@ func TestAppleMacTopScrollFadeGuard(t *testing.T) {
 		t.Fatalf("macOS top scroll-edge fade guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -681,7 +648,6 @@ func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
 		t.Fatalf("RootView split-view minHeight guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 	if got := checkAppleMacSheetsHaveFrame("apps/apple/Pebble/Foo.swift", "VStack {}\n.sheet(isPresented: $open) {\n  MyCustomView()\n}"); len(got) != 1 {
@@ -800,8 +766,7 @@ func checkAppleNoBoxedStandaloneSegmentedSection(rel, src string) []string {
 			continue
 		}
 		extraStmt := false
-		pos := strings.Index(inner, "(")
-		if pos >= 0 {
+		if pos := strings.Index(inner, "("); pos >= 0 {
 			d := 0
 			closeIdx := -1
 			for idx := pos; idx < len(inner); idx++ {
@@ -818,8 +783,7 @@ func checkAppleNoBoxedStandaloneSegmentedSection(rel, src string) []string {
 			if closeIdx >= 0 {
 				tail := strings.TrimSpace(inner[closeIdx+1:])
 				for _, tline := range strings.Split(tail, "\n") {
-					tr := strings.TrimSpace(tline)
-					if tr == "" || strings.HasPrefix(tr, ".") || tr == "}" {
+					if tr := strings.TrimSpace(tline); tr == "" || strings.HasPrefix(tr, ".") || tr == "}" {
 						continue
 					}
 					extraStmt = true
@@ -833,7 +797,6 @@ func checkAppleNoBoxedStandaloneSegmentedSection(rel, src string) []string {
 	}
 	return out
 }
-
 func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -864,7 +827,6 @@ func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
 		t.Fatalf("Apple segmented picker guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -876,7 +838,6 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 		}
 		return string(b)
 	}
-
 	var violations []string
 	platformSrc := read("apps/apple/Pebble/Platform.swift")
 	if idx := strings.Index(platformSrc, "static var hubStageTabs"); idx >= 0 {
@@ -890,7 +851,6 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	} else {
 		violations = append(violations, "apps/apple/Pebble/Platform.swift: missing hubStageTabs placement")
 	}
-
 	desktopSrc := read("apps/apple/Pebble/DesktopView.swift")
 	if strings.Count(desktopSrc, ".hubStageFullscreenEdges(desktopFullscreen)") < 4 {
 		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: fullscreen stage branches and inner stageBody must apply .hubStageFullscreenEdges(desktopFullscreen) to avoid iPad bottom black bar")
@@ -925,7 +885,6 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: remote desktop actions belong inside StageDesktopCanvas, not shared stageTrailingActions")
 		}
 	}
-
 	termSrc := read("apps/apple/Pebble/Stage/StageTerminalView.swift")
 	if !strings.Contains(termSrc, ".hubIgnoreUndockedKeyboard()") {
 		violations = append(violations, "apps/apple/Pebble/Stage/StageTerminalView.swift: terminal view must apply .hubIgnoreUndockedKeyboard() for iPad floating mini-keyboard")
@@ -933,7 +892,6 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	if !strings.Contains(termSrc, "controller.blur()") {
 		violations = append(violations, "apps/apple/Pebble/Stage/StageTerminalView.swift: terminal view must call controller.blur() on deactivation/disappear so keyboard dismisses when switching tabs")
 	}
-
 	tabBarSrc := read("apps/apple/Pebble/Stage/StageTabBar.swift")
 	if strings.Contains(tabBarSrc, "if inToolbar {\n                    addButton") {
 		violations = append(violations, "apps/apple/Pebble/Stage/StageTabBar.swift: addButton must live inside the tab strip HStack immediately after the last tab")
@@ -941,21 +899,17 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	if strings.Contains(tabBarSrc, "glassEffect") || strings.Contains(tabBarSrc, "hubStageTabPillBackground") || strings.Contains(tabBarSrc, "hubStageAddTabBackground") {
 		violations = append(violations, "apps/apple/Pebble/Stage/StageTabBar.swift: Stage tabs must keep unified custom RoundedRectangle tab styling across macOS, iPad, and iPhone instead of Liquid Glass capsules")
 	}
-
 	if len(violations) > 0 {
 		t.Fatalf("Apple Stage toolbar/fullscreen/keyboard guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
 	var violations []string
-	closeBlock, ok := extractSwiftStructBlock(src, "func closeStage()")
-	if !ok {
+	if closeBlock, ok := extractSwiftStructBlock(src, "func closeStage()"); !ok {
 		violations = append(violations, "PebbleApp.swift: missing Router.closeStage()")
 	} else if strings.Contains(closeBlock, "withAnimation(") {
 		violations = append(violations, "PebbleApp.swift: Router.closeStage() must not animate desktop = nil on macOS; cross-fading DesktopView's NavigationSplitView and RootView's NavigationSplitView breaks sidebar titlebar safe-area insets")
 	}
-
 	lines := stripCommentsLineByLine(src)
 	macBranch := ""
 	for i, line := range lines {
@@ -963,8 +917,7 @@ func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
 		if idx < 0 {
 			continue
 		}
-		openCol := strings.Index(line[idx:], "{")
-		if openCol >= 0 {
+		if openCol := strings.Index(line[idx:], "{"); openCol >= 0 {
 			if end := braceBlockEndFromCol(lines, i, idx+openCol); end >= i {
 				macBranch = linesRange(lines, i, 0, end-i)
 			}
@@ -976,9 +929,7 @@ func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
 	} else if strings.Contains(macBranch, ".transition(") {
 		violations = append(violations, "PebbleApp.swift: macStage DesktopView branch must not attach .transition(...) because overlapping NavigationSplitViews corrupt NSWindow toolbar and sidebar safe-area binding")
 	}
-
-	rootIdx := strings.Index(src, "struct RootView:")
-	if rootIdx < 0 {
+	if rootIdx := strings.Index(src, "struct RootView:"); rootIdx < 0 {
 		violations = append(violations, "PebbleApp.swift: missing RootView")
 	} else {
 		rootSrc := src[rootIdx:]
@@ -991,7 +942,6 @@ func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
 	}
 	return violations
 }
-
 func TestAppleMacStageCloseDoesNotCrossFadeSplitViews(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -1002,7 +952,6 @@ func TestAppleMacStageCloseDoesNotCrossFadeSplitViews(t *testing.T) {
 	if violations := checkAppleMacStageCloseDoesNotCrossFadeSplitViews(string(raw)); len(violations) > 0 {
 		t.Fatalf("macOS stage close split-view guard violations:\n%s", strings.Join(violations, "\n"))
 	}
-
 	bad := `
 final class Router {
     func closeStage() {
@@ -1028,7 +977,6 @@ struct RootView: View {
 		t.Fatalf("expected 4 violations for bad macOS stage close snippet, got %d: %v", len(got), got)
 	}
 }
-
 func checkAppleScrollViewAvoidsContainerRelativeFrame(rel, src string) []string {
 	var violations []string
 	for idx, line := range stripCommentsLineByLine(src) {
@@ -1038,7 +986,6 @@ func checkAppleScrollViewAvoidsContainerRelativeFrame(rel, src string) []string 
 	}
 	return violations
 }
-
 func checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(src string) []string {
 	var violations []string
 	lines := stripCommentsLineByLine(src)
@@ -1046,21 +993,19 @@ func checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(src string) []stri
 		if !strings.Contains(line, "let inspectorPresented = Binding<Bool>(") {
 			continue
 		}
-		block := linesRange(lines, i, 0, 14)
-		if strings.Contains(block, "selectedBotId") {
+		if block := linesRange(lines, i, 0, 14); strings.Contains(block, "selectedBotId") {
 			violations = append(violations, fmt.Sprintf("PebbleApp.swift:%d: inspectorPresented Binding must read router/hub dynamically instead of capturing local selectedBotId snapshot (cached stale nil collapses macOS .inspector immediately on open)", i+1))
 		}
 		break
 	}
 	return violations
 }
-
 func TestAppleScrollViewAvoidsContainerRelativeFrame(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	appleDir := filepath.Join(root, "apps", "apple", "Pebble")
 	var violations []string
-	err := filepath.WalkDir(appleDir, func(path string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(appleDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1072,19 +1017,16 @@ func TestAppleScrollViewAvoidsContainerRelativeFrame(t *testing.T) {
 			return rerr
 		}
 		rel, _ := filepath.Rel(root, path)
-		violations = append(violations, checkAppleScrollViewAvoidsContainerRelativeFrame(filepath.ToSlash(rel), string(raw))...)
-		if filepath.Base(path) == "PebbleApp.swift" {
+		if violations = append(violations, checkAppleScrollViewAvoidsContainerRelativeFrame(filepath.ToSlash(rel), string(raw))...); filepath.Base(path) == "PebbleApp.swift" {
 			violations = append(violations, checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(string(raw))...)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("walk %s: %v", appleDir, err)
 	}
 	if len(violations) > 0 {
 		t.Fatalf("Apple ScrollView/Inspector guard violations:\n%s", strings.Join(violations, "\n"))
 	}
-
 	bad := `
 ScrollView(.vertical) {
     VStack { Text("hi") }
@@ -1094,7 +1036,6 @@ ScrollView(.vertical) {
 	if got := checkAppleScrollViewAvoidsContainerRelativeFrame("ChatView.swift", bad); len(got) != 1 {
 		t.Fatalf("expected 1 violation for .containerRelativeFrame(.horizontal), got %d: %v", len(got), got)
 	}
-
 	badInspector := `
 let inspectorPresented = Binding<Bool>(
     get: { selectedBotId != nil && router.detailOpen },
@@ -1107,7 +1048,6 @@ let inspectorPresented = Binding<Bool>(
 		t.Fatalf("expected 1 violation for stale selectedBotId capture in inspectorPresented, got %d: %v", len(got), got)
 	}
 }
-
 func checkAppleChatLayoutUnconstrainedVerticalHeight(src string) []string {
 	var violations []string
 	lines := stripCommentsLineByLine(src)
@@ -1128,22 +1068,19 @@ func checkAppleChatLayoutUnconstrainedVerticalHeight(src string) []string {
 		}
 		colBlock := strings.Join(lines[colIdx:end], "\n")
 		if placePos := strings.Index(colBlock, "func placeSubviews"); placePos >= 0 {
-			placeBody := colBlock[placePos:]
-			if !strings.Contains(placeBody, "height: nil") {
+			if placeBody := colBlock[placePos:]; !strings.Contains(placeBody, "height: nil") {
 				violations = append(violations, "MessageBubble.swift: ChatThreadColumnLayout.placeSubviews must propose height: nil to its VStack child so SwiftUI never compresses tall message bubbles into overlap")
 			}
 		}
 	}
 	if bubIdx >= 0 {
 		end := min(len(lines), bubIdx+130)
-		bubBlock := strings.Join(lines[bubIdx:end], "\n")
-		if strings.Contains(bubBlock, "proposal.height") {
+		if bubBlock := strings.Join(lines[bubIdx:end], "\n"); strings.Contains(bubBlock, "proposal.height") {
 			violations = append(violations, "MessageBubble.swift: ChatBubbleRowLayout must not forward proposal.height in sizeThatFits (causes VStack constrained-height compression while placeSubviews draws full natural height)")
 		}
 	}
 	return violations
 }
-
 func TestAppleChatLayoutUnconstrainedVerticalHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -1154,7 +1091,6 @@ func TestAppleChatLayoutUnconstrainedVerticalHeight(t *testing.T) {
 	if violations := checkAppleChatLayoutUnconstrainedVerticalHeight(string(raw)); len(violations) > 0 {
 		t.Fatalf("Apple chat layout vertical height guard violations:\n%s", strings.Join(violations, "\n"))
 	}
-
 	bad := `
 struct ChatThreadColumnLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

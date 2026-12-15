@@ -110,8 +110,7 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 	var gotMeta map[string]any
 	var gotBinary bool
 	for !gotBinary || gotMeta == nil {
-		typ, data := tbVal2(conn.Read(ctx))(t, "read initial v1 frame: %v")
-		if typ == websocket.MessageText {
+		if typ, data := tbVal2(conn.Read(ctx))(t, "read initial v1 frame: %v"); typ == websocket.MessageText {
 			var m map[string]any
 			if json.Unmarshal(data, &m) == nil && m["type"] == "meta" {
 				gotMeta = m
@@ -131,8 +130,7 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 	deadline := time.Now().Add(2 * time.Second)
 	var ack V2InputAckMsg
 	for time.Now().Before(deadline) {
-		typ, data := tbVal2(conn.Read(ctx))(t, "read input_ack: %v")
-		if typ == websocket.MessageText {
+		if typ, data := tbVal2(conn.Read(ctx))(t, "read input_ack: %v"); typ == websocket.MessageText {
 			var m V2InputAckMsg
 			if json.Unmarshal(data, &m) == nil && m.Type == "input_ack" {
 				ack = m

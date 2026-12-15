@@ -25,8 +25,7 @@ func NewRedactWriter(dst io.Writer, secrets []string) *RedactWriter {
 		if _, ok := seen[s]; !ok {
 			seen[s], list = struct{}{}, append(list, s)
 		}
-		trimmed := strings.TrimRight(s, "\r\n")
-		if trimmed != "" && trimmed != s {
+		if trimmed := strings.TrimRight(s, "\r\n"); trimmed != "" && trimmed != s {
 			if _, ok := seen[trimmed]; !ok {
 				seen[trimmed], list = struct{}{}, append(list, trimmed)
 			}
@@ -51,8 +50,7 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 	w.pending = append(w.pending, p...)
 	w.pending = redactAll(w.pending, w.secrets)
 	keep := w.maxLen - 1
-	keep = max(keep, 0)
-	if len(w.pending) > keep {
+	if keep = max(keep, 0); len(w.pending) > keep {
 		emit := w.pending[:len(w.pending)-keep]
 		if _, err := w.dst.Write(emit); err != nil {
 			return 0, err

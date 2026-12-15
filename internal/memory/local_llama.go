@@ -311,8 +311,7 @@ func (m *LocalLlamaManager) StartInstall(baseCtx context.Context, modelID, mirro
 			onDone(preset.ID, err)
 		}
 		m.mu.Lock()
-		m.installCancel = nil
-		if err != nil {
+		if m.installCancel = nil; err != nil {
 			if errors.Is(err, context.Canceled) {
 				m.installState = nil
 			} else {
@@ -350,8 +349,7 @@ func (m *LocalLlamaManager) setInstallStage(modelID, stage string, done, total i
 func (m *LocalLlamaManager) setInstallProgress(done, total int64) {
 	m.mu.Lock()
 	if m.installState != nil && m.installState.Active {
-		m.installState.BytesDone = done
-		if total > 0 {
+		if m.installState.BytesDone = done; total > 0 {
 			m.installState.BytesTotal = total
 		}
 	}
@@ -428,8 +426,7 @@ func (m *LocalLlamaManager) downloadWithFallback(ctx context.Context, urls []str
 		if err == nil {
 			return nil
 		}
-		lastErr = err
-		if errors.Is(err, context.Canceled) {
+		if lastErr = err; errors.Is(err, context.Canceled) {
 			return err
 		}
 	}
@@ -654,8 +651,7 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	case <-done:
 		m.mu.Unlock()
 		m.procMu.Unlock()
-		tail := strings.TrimSpace(stderrBuf.String())
-		if tail != "" {
+		if tail := strings.TrimSpace(stderrBuf.String()); tail != "" {
 			return "", nil, fmt.Errorf("llama-server exited during startup (%s)", tail)
 		}
 		return "", nil, errors.New("llama-server exited during startup")
@@ -699,13 +695,11 @@ func (m *LocalLlamaManager) waitForHealth(ctx context.Context, baseURL string, d
 			return err
 		}
 		reqCtx, cancel := context.WithTimeout(healthCtx, 1500*time.Millisecond)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, healthURL, nil)
-		if err == nil {
+		if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, healthURL, nil); err == nil {
 			resp, reqErr := client.Do(req)
 			cancel()
 			if reqErr == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
+				if _ = resp.Body.Close(); resp.StatusCode == http.StatusOK {
 					return nil
 				}
 			}
@@ -736,8 +730,7 @@ func (m *LocalLlamaManager) makeReleaseFunc(gen uint64) func() {
 				if m.activeReqs > 0 {
 					m.activeReqs--
 				}
-				m.lastUsedAt = time.Now()
-				if m.cmd != nil && m.activeReqs == 0 {
+				if m.lastUsedAt = time.Now(); m.cmd != nil && m.activeReqs == 0 {
 					m.armIdleTimerLocked()
 				}
 			}
@@ -850,8 +843,7 @@ func killProcess(cmd *exec.Cmd, done <-chan struct{}) {
 		return
 	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		_ = cmd.Process.Kill()
-		if done != nil {
+		if _ = cmd.Process.Kill(); done != nil {
 			<-done
 		}
 		return
@@ -886,8 +878,7 @@ func appendEnvPath(env []string, key, dir string) []string {
 	prefix := key + "="
 	for i, kv := range env {
 		if strings.HasPrefix(kv, prefix) {
-			cur := strings.TrimPrefix(kv, prefix)
-			if cur == "" {
+			if cur := strings.TrimPrefix(kv, prefix); cur == "" {
 				env[i] = prefix + dir
 			} else {
 				env[i] = prefix + dir + string(os.PathListSeparator) + cur

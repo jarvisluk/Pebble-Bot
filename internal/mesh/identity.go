@@ -62,8 +62,7 @@ func PeerIDFromPublicKey(pub ed25519.PublicKey) (PeerID, error) {
 func ParsePeerID(raw string) (PeerID, error) {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimPrefix(s, "peer:")
-	s = strings.TrimPrefix(s, "PEER:")
-	if len(s) != 64 {
+	if s = strings.TrimPrefix(s, "PEER:"); len(s) != 64 {
 		return ZeroPeerID, fmt.Errorf("%w: expected 64 hex chars, got %d", ErrInvalidPeerID, len(s))
 	}
 	decoded, err := hex.DecodeString(s)
@@ -87,8 +86,7 @@ type PeerLinkOptions struct {
 }
 
 func FormatPeerLink(peer PeerID, addr string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
+	if addr = strings.TrimSpace(addr); addr == "" {
 		return "mesh://" + peer.String()
 	}
 	return "mesh://" + peer.String() + "@" + addr
@@ -295,8 +293,7 @@ func SaveIdentity(path string, id *Identity) error {
 	pqPriv, pqPub := id.PQPrivateKey, id.PQPublicKey
 	if pqPriv == nil {
 		var derr error
-		pqPriv, derr = derivePQKeyFromEdSeed(id.PrivateKey.Seed())
-		if derr != nil {
+		if pqPriv, derr = derivePQKeyFromEdSeed(id.PrivateKey.Seed()); derr != nil {
 			return derr
 		}
 		pqPub = pqPriv.PublicKey()
@@ -361,8 +358,7 @@ func LoadOrCreateIdentity(stateDir string) (*Identity, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	id, err = GenerateIdentity()
-	if err != nil {
+	if id, err = GenerateIdentity(); err != nil {
 		return nil, err
 	}
 	if err := SaveIdentity(path, id); err != nil {

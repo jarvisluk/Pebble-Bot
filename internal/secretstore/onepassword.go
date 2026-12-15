@@ -47,8 +47,7 @@ type opFullItem struct {
 }
 
 func ExtractHost(rawURL string) string {
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
+	if rawURL = strings.TrimSpace(rawURL); rawURL == "" {
 		return ""
 	}
 	zzIf(!strings.Contains(rawURL, "://"), func() { rawURL = "https://" + rawURL })
@@ -110,16 +109,14 @@ func matchOPItemsJSON(raw []byte, targetHost string) []ProviderMatch {
 		if !matched {
 			continue
 		}
-		matches = append(matches, ProviderMatch{Provider: "onepassword", ItemID: strings.TrimSpace(item.ID), Title: strings.TrimSpace(item.Title), Username: strings.TrimSpace(item.AdditionalInfo), Vault: strings.TrimSpace(item.Vault.Name)})
-		if len(matches) >= 5 {
+		if matches = append(matches, ProviderMatch{Provider: "onepassword", ItemID: strings.TrimSpace(item.ID), Title: strings.TrimSpace(item.Title), Username: strings.TrimSpace(item.AdditionalInfo), Vault: strings.TrimSpace(item.Vault.Name)}); len(matches) >= 5 {
 			break
 		}
 	}
 	return matches
 }
 func ReadOnePasswordItem(ctx context.Context, itemID string, fields []FieldMapping) (map[string]string, error) {
-	itemID = strings.TrimSpace(itemID)
-	if itemID == "" {
+	if itemID = strings.TrimSpace(itemID); itemID == "" {
 		return nil, errors.New("itemId is required")
 	}
 	opBin, err := exec.LookPath("op")

@@ -34,7 +34,6 @@ CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-
 CREATE TABLE IF NOT EXISTS sessions (
   id                      TEXT PRIMARY KEY,
   bot_id                  TEXT NOT NULL,
@@ -61,7 +60,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_bot_active ON sessions(bot_id, last_active_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_runtime    ON sessions(runtime_session_id);
-
+CREATE INDEX IF NOT EXISTS idx_sessions_sync_watermark ON sessions(MAX(created_at, last_active_at, ended_at) ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30);
 CREATE TABLE IF NOT EXISTS messages (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   msg_uid            TEXT NOT NULL UNIQUE,
@@ -95,7 +95,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_turn    ON messages(session_id, 
 CREATE INDEX IF NOT EXISTS idx_messages_bot_id          ON messages(bot_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_created     ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
 CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at DESC, id DESC);
-
 CREATE TRIGGER IF NOT EXISTS messages_norm_ts_ai AFTER INSERT ON messages
 WHEN LENGTH(new.created_at) != 30 OR SUBSTR(new.created_at, 20, 1) != '.' OR SUBSTR(new.created_at, 30, 1) != 'Z'
 BEGIN
@@ -107,27 +106,22 @@ BEGIN
   END
   WHERE id = new.id;
 END;
-
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   text,
   content='messages',
   content_rowid='id',
   tokenize='trigram'
 );
-
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
 END;
-
 CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
   INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
-
 CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF text ON messages BEGIN
   INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
   INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
 END;
-
 CREATE TABLE IF NOT EXISTS routine_runs (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -151,7 +145,8 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_routine_runs_pending     ON routine_runs(bot_id, delivery, status, injected_at);
-
+CREATE INDEX IF NOT EXISTS idx_routine_runs_started_id  ON routine_runs(started_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_legacy_ts   ON routine_runs(id) WHERE LENGTH(started_at) != 30;
 CREATE TABLE IF NOT EXISTS routine_watch_state (
   bot_id            TEXT NOT NULL,
   routine_id        TEXT NOT NULL,
@@ -161,7 +156,6 @@ CREATE TABLE IF NOT EXISTS routine_watch_state (
   last_triggered_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (bot_id, routine_id)
 );
-
 CREATE TABLE IF NOT EXISTS routine_error_acks (
   bot_id         TEXT NOT NULL,
   routine_id     TEXT NOT NULL,
@@ -172,7 +166,6 @@ CREATE TABLE IF NOT EXISTS routine_error_acks (
   PRIMARY KEY (bot_id, routine_id)
 );
 CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_at ON routine_error_acks(acked_at);
-
 CREATE TABLE IF NOT EXISTS push_devices (
   device_id                 TEXT PRIMARY KEY,
   platform                  TEXT NOT NULL,
@@ -184,7 +177,6 @@ CREATE TABLE IF NOT EXISTS push_devices (
   enabled                   INTEGER NOT NULL DEFAULT 1,
   updated_at                TEXT NOT NULL
 );
-
 CREATE TABLE IF NOT EXISTS sync_files (
   path       TEXT PRIMARY KEY,
   sha256     TEXT NOT NULL DEFAULT '',
@@ -195,7 +187,6 @@ CREATE TABLE IF NOT EXISTS sync_files (
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''
 );
-
 CREATE TABLE IF NOT EXISTS memory_docs (
   doc_id         TEXT PRIMARY KEY,
   path           TEXT NOT NULL UNIQUE,
@@ -224,7 +215,6 @@ CREATE TABLE IF NOT EXISTS memory_docs (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_docs_scope_bot ON memory_docs(scope, bot_id, status);
 CREATE INDEX IF NOT EXISTS idx_memory_docs_type      ON memory_docs(doc_type, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS memory_chunks (
   chunk_id    TEXT PRIMARY KEY,
   doc_id      TEXT NOT NULL,
@@ -237,7 +227,6 @@ CREATE TABLE IF NOT EXISTS memory_chunks (
   FOREIGN KEY(doc_id) REFERENCES memory_docs(doc_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_doc ON memory_chunks(doc_id, chunk_index);
-
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_uni USING fts5(
   chunk_id UNINDEXED,
   doc_id UNINDEXED,
@@ -246,7 +235,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_uni USING fts5(
   text,
   tokenize='unicode61 remove_diacritics 2'
 );
-
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_tri USING fts5(
   chunk_id UNINDEXED,
   doc_id UNINDEXED,
@@ -255,7 +243,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_tri USING fts5(
   text,
   tokenize='trigram'
 );
-
 CREATE TABLE IF NOT EXISTS memory_embeddings (
   chunk_id   TEXT PRIMARY KEY,
   model      TEXT NOT NULL DEFAULT '',
@@ -264,13 +251,11 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
   updated_at TEXT NOT NULL DEFAULT '',
   FOREIGN KEY(chunk_id) REFERENCES memory_chunks(chunk_id) ON DELETE CASCADE
 );
-
 CREATE TABLE IF NOT EXISTS memory_stats (
   doc_id           TEXT PRIMARY KEY,
   access_count     INTEGER NOT NULL DEFAULT 0,
   last_accessed_at TEXT NOT NULL DEFAULT ''
 );
-
 CREATE TABLE IF NOT EXISTS memory_dismissed (
   fingerprint  TEXT PRIMARY KEY,
   scope        TEXT NOT NULL DEFAULT '',
@@ -278,7 +263,6 @@ CREATE TABLE IF NOT EXISTS memory_dismissed (
   summary      TEXT NOT NULL DEFAULT '',
   dismissed_at TEXT NOT NULL DEFAULT ''
 );
-
 CREATE TABLE IF NOT EXISTS bot_tasks (
   id                 TEXT PRIMARY KEY,
   bot_id             TEXT NOT NULL,
@@ -335,7 +319,6 @@ CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created ON bot_tasks(status, cre
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_routine        ON bot_tasks(bot_id, routine_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_slot_key       ON bot_tasks(slot_key);
 CREATE INDEX IF NOT EXISTS idx_bot_tasks_pending        ON bot_tasks(bot_id, delivery, status, injected_at);
-
 CREATE TABLE IF NOT EXISTS bot_task_events (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id      TEXT NOT NULL,
@@ -347,7 +330,6 @@ CREATE TABLE IF NOT EXISTS bot_task_events (
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq  ON bot_task_events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_nonchunk  ON bot_task_events(task_id, seq) WHERE event_type != 'chunk';
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_placement ON bot_task_events(task_id, seq DESC) WHERE event_type = 'placement';
-
 CREATE TABLE IF NOT EXISTS ripples (
   id                   TEXT PRIMARY KEY,
   bot_id               TEXT NOT NULL,
@@ -373,7 +355,6 @@ CREATE TABLE IF NOT EXISTS ripples (
 );
 CREATE INDEX IF NOT EXISTS idx_ripples_bot_created ON ripples(bot_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ripples_status      ON ripples(status);
-
 CREATE TABLE IF NOT EXISTS ripple_posts (
   seq              INTEGER PRIMARY KEY AUTOINCREMENT,
   ripple_id        TEXT NOT NULL,
@@ -389,13 +370,11 @@ CREATE TABLE IF NOT EXISTS ripple_posts (
   created_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ripple_posts_ripple_seq ON ripple_posts(ripple_id, seq);
-
 CREATE TABLE IF NOT EXISTS bot_stage_latest (
   bot_id     TEXT PRIMARY KEY,
   stage_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-
 CREATE TABLE IF NOT EXISTS sync_conflicts (
   conflict_id   TEXT PRIMARY KEY,
   path          TEXT NOT NULL,
@@ -410,7 +389,6 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
   resolved_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS cache_window_profiles (
   profile_key       TEXT PRIMARY KEY,
   harness           TEXT NOT NULL,
@@ -426,7 +404,6 @@ CREATE TABLE IF NOT EXISTS cache_window_profiles (
   last_observed_at  TEXT NOT NULL DEFAULT '',
   updated_at        TEXT NOT NULL DEFAULT ''
 );
-
 CREATE TABLE IF NOT EXISTS cache_window_observations (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   profile_key        TEXT NOT NULL,
@@ -445,7 +422,6 @@ CREATE TABLE IF NOT EXISTS cache_window_observations (
 );
 CREATE INDEX IF NOT EXISTS idx_cache_window_obs_profile_created
   ON cache_window_observations(profile_key, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS context_rotations (
   id                               TEXT PRIMARY KEY,
   bot_id                           TEXT NOT NULL,
@@ -476,7 +452,6 @@ CREATE INDEX IF NOT EXISTS idx_context_rotations_bot_created
   ON context_rotations(bot_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_context_rotations_new_session
   ON context_rotations(new_session_id);
-
 CREATE TABLE IF NOT EXISTS harness_bindings (
   owner_kind                 TEXT NOT NULL, -- 'session' | 'task'
   owner_id                   TEXT NOT NULL, -- sessions.id or bot_tasks.id
@@ -492,7 +467,6 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
-
 CREATE TABLE IF NOT EXISTS session_turn_embeddings (
   msg_uid      TEXT NOT NULL,
   session_id   TEXT NOT NULL,
@@ -511,7 +485,6 @@ CREATE INDEX IF NOT EXISTS idx_session_turn_embed_bot_model
   ON session_turn_embeddings(bot_id, model, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_session_turn_embed_session
   ON session_turn_embeddings(session_id, model);
-
 CREATE TABLE IF NOT EXISTS agent_deliveries (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   target_kind  TEXT NOT NULL, -- 'bot' | 'task'
@@ -527,7 +500,6 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
   updated_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
-
 CREATE TABLE IF NOT EXISTS attachments (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -552,7 +524,6 @@ CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, sessio
 CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
 CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
 CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
-
 CREATE TABLE IF NOT EXISTS trashed_bots (
   id           TEXT PRIMARY KEY,
   bot_json     TEXT NOT NULL,
@@ -562,7 +533,6 @@ CREATE TABLE IF NOT EXISTS trashed_bots (
   deleted_by   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
-
 CREATE TABLE IF NOT EXISTS inflight_runs (
   run_id             TEXT PRIMARY KEY,
   owner_kind         TEXT NOT NULL,
@@ -769,8 +739,7 @@ func normalizeLegacyMessageTimestamps(db *sql.DB) error {
 			_ = rows.Close()
 			return err
 		}
-		norm := NormalizeTimestampUTC(r.createdAt)
-		if norm != r.createdAt {
+		if norm := NormalizeTimestampUTC(r.createdAt); norm != r.createdAt {
 			updates = append(updates, msgTSRow{id: r.id, createdAt: norm})
 		}
 	}
@@ -778,8 +747,7 @@ func normalizeLegacyMessageTimestamps(db *sql.DB) error {
 		_ = rows.Close()
 		return err
 	}
-	_ = rows.Close()
-	if len(updates) == 0 {
+	if _ = rows.Close(); len(updates) == 0 {
 		return setMetaMarker(db, metaKeyMigrationMessagesNormTS)
 	}
 	tx, err := db.Begin()
@@ -836,8 +804,7 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 		_ = rows.Close()
 		return err
 	}
-	_ = rows.Close()
-	if len(updates) == 0 {
+	if _ = rows.Close(); len(updates) == 0 {
 		return setMetaMarker(db, metaKeyMigrationRoutinesNormTS)
 	}
 	tx, err := db.Begin()
@@ -1155,8 +1122,7 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max-1]) + "…"
 }
 func firstLineSummary(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
+	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
 	s = strings.Join(strings.Fields(s), " ")
@@ -1186,15 +1152,13 @@ func (s *Store) migrateLegacyIfNeeded() error {
 	}
 	legacyMsgsByBot := map[string][]ChatMessage{}
 	if s.legacyMessagesDir != "" {
-		entries, err := os.ReadDir(s.legacyMessagesDir)
-		if err == nil {
+		if entries, err := os.ReadDir(s.legacyMessagesDir); err == nil {
 			for _, ent := range entries {
 				if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".jsonl") {
 					continue
 				}
 				botID := strings.TrimSuffix(ent.Name(), ".jsonl")
-				msgs := readLegacyJSONL(filepath.Join(s.legacyMessagesDir, ent.Name()), botID)
-				if len(msgs) > 0 {
+				if msgs := readLegacyJSONL(filepath.Join(s.legacyMessagesDir, ent.Name()), botID); len(msgs) > 0 {
 					legacyMsgsByBot[botID] = msgs
 				}
 			}
@@ -1361,8 +1325,7 @@ func splitLegacySegments(msgs []ChatMessage) []legacySegment {
 				flush()
 			}
 		}
-		cur = append(cur, m)
-		if msgRuntime != "" && curRuntime == "" {
+		if cur = append(cur, m); msgRuntime != "" && curRuntime == "" {
 			curRuntime = msgRuntime
 		}
 		if isReset {
@@ -1459,8 +1422,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
 	m.Card = decodeCardJSON(cardJSON)
-	m.Tools = decodeToolsJSON(toolsJSON)
-	if cacheHitRate >= 0 {
+	if m.Tools = decodeToolsJSON(toolsJSON); cacheHitRate >= 0 {
 		v := cacheHitRate
 		m.CacheHitRate = &v
 	}
@@ -1469,8 +1431,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	return m, nil
 }
 func decodeReplyToJSON(raw string) *MessageReplyTo {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" || raw == "{}" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
 		return nil
 	}
 	var out MessageReplyTo
@@ -1480,8 +1441,7 @@ func decodeReplyToJSON(raw string) *MessageReplyTo {
 	return &out
 }
 func decodeRotationJSON(raw string) *ContextRotationRecord {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" || raw == "{}" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
 		return nil
 	}
 	var out ContextRotationRecord
@@ -1501,8 +1461,7 @@ func decodeMediaJSON(raw string) []MessageMedia {
 	return out
 }
 func decodeStageJSON(raw string) *StageRef {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" || raw == "{}" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
 		return nil
 	}
 	var out StageRef
@@ -1512,8 +1471,7 @@ func decodeStageJSON(raw string) *StageRef {
 	return &out
 }
 func decodeCardJSON(raw string) *ChatCard {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" || raw == "{}" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
 		return nil
 	}
 	var out ChatCard
@@ -1598,8 +1556,7 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 			end := start + maxRunes
 			if end > len(runes) {
 				end = len(runes)
-				start = end - maxRunes
-				if start < 0 {
+				if start = end - maxRunes; start < 0 {
 					start = 0
 				}
 			}

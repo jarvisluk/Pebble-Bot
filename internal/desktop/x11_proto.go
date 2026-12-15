@@ -338,8 +338,7 @@ func lookupX11Keysym(name string) (uint32, bool) {
 	if name == " " {
 		return 0x0020, true
 	}
-	runes := []rune(name)
-	if len(runes) == 1 {
+	if runes := []rune(name); len(runes) == 1 {
 		r := runes[0]
 		if r >= 0x20 && r <= 0x7E {
 			return uint32(r), true

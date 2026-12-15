@@ -128,8 +128,7 @@ func BuildArchive(entries []ArchiveEntry, mode, passphrase string, kr *Keyring, 
 	}
 	sum := sha512.Sum512(plainBytes)
 	af := ArchiveFile{Magic: ArchiveMagicV1, Version: 1, Suite: PQCSuiteV1, ExportedAt: nowStr, PayloadSHA512: hex.EncodeToString(sum[:])}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
+	if mode = strings.ToLower(strings.TrimSpace(mode)); mode == "" {
 		if strings.TrimSpace(passphrase) != "" {
 			mode = ExportModePassphrase
 		} else if kr != nil {
@@ -179,8 +178,7 @@ func BuildArchive(entries []ArchiveEntry, mode, passphrase string, kr *Keyring, 
 	}
 	if signer != nil && !signer.PeerID.IsZero() && signer.PQPrivateKey != nil {
 		af.OriginPeerID = signer.PeerID.String()
-		sig, sErr := signer.SignHybrid(archiveSignDomain, archiveTranscript(af))
-		if sErr == nil {
+		if sig, sErr := signer.SignHybrid(archiveSignDomain, archiveTranscript(af)); sErr == nil {
 			af.Signature = &sig
 		}
 	}
@@ -205,8 +203,7 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 		if kr == nil || af.KEMEnvelope == nil {
 			return ArchivePayload{}, ErrClusterKeyNeeded
 		}
-		plainBytes, err = DecapsulateHybrid(kr.KEMPrivate(), af.KEMEnvelope, "archive:"+af.PayloadSHA512)
-		if err != nil {
+		if plainBytes, err = DecapsulateHybrid(kr.KEMPrivate(), af.KEMEnvelope, "archive:"+af.PayloadSHA512); err != nil {
 			return ArchivePayload{}, err
 		}
 	case ExportModePassphrase:
@@ -241,8 +238,7 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 			return ArchivePayload{}, aErr
 		}
 		aad := []byte(ArchiveMagicV1 + "|" + af.Suite + "|" + af.PayloadSHA512)
-		plainBytes, err = aead.Open(nil, nonce, sealed, aad)
-		if err != nil {
+		if plainBytes, err = aead.Open(nil, nonce, sealed, aad); err != nil {
 			return ArchivePayload{}, errors.New("incorrect archive passphrase or corrupted ciphertext")
 		}
 	case ExportModePlain:
@@ -329,8 +325,7 @@ func ParseDotEnv(raw string) []EnvPair {
 		val := strings.TrimSpace(s[eq+1:])
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			q := val[0]
-			val = val[1 : len(val)-1]
-			if q == '"' {
+			if val = val[1 : len(val)-1]; q == '"' {
 				val = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t", `\"`, `"`, `\\`, `\`).Replace(val)
 			}
 		} else if hashIdx := strings.Index(val, " #"); hashIdx >= 0 {
@@ -352,8 +347,7 @@ func FormatDotEnv(env map[string]string) string {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		v := env[k]
-		if strings.ContainsAny(v, " \t\n\r\"'#") {
+		if v := env[k]; strings.ContainsAny(v, " \t\n\r\"'#") {
 			escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`).Replace(v)
 			b.WriteString(k + `="` + escaped + "\"\n")
 		} else {

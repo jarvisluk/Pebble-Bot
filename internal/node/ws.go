@@ -535,8 +535,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		case FrameHello:
 			var upd WSHelloPayload
 			if json.Unmarshal(frame.Payload, &upd) == nil && strings.TrimSpace(upd.ID) == nodeID {
-				_, _, _, _, latePrompts, _, chg, uerr := r.registerWSNode(upd, wsc, auth)
-				if uerr == nil {
+				if _, _, _, _, latePrompts, _, chg, uerr := r.registerWSNode(upd, wsc, auth); uerr == nil {
 					for i, pf := range latePrompts {
 						if werr := wsc.writeRawFrame(connCtx, pf.frame); werr != nil {
 							r.requeuePendingPromptFrames(nodeID, latePrompts[i:])
@@ -609,8 +608,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 				r.mu.Lock()
 				changed := false
 				if e, ok := r.nodes[nodeID]; ok {
-					nextSt := strings.TrimSpace(upd.State)
-					if e.info.UpdateState != nextSt {
+					if nextSt := strings.TrimSpace(upd.State); e.info.UpdateState != nextSt {
 						e.info.UpdateState, changed = nextSt, true
 					}
 				}
@@ -738,8 +736,7 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 		} else {
 			tier = protocol.EffectivePriorityTier(tier)
 		}
-		weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight)
-		if !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
+		if weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight); !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
 			e.reportedPriorityTier, e.reportedPriorityWeight, e.priorityOverride = tier, weight, false
 			if e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
 				e.info.PriorityTier, e.info.PriorityWeight, changed = tier, weight, true
@@ -748,8 +745,7 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 	}
 	if p.ActiveTaskCount != nil {
 		cnt := *p.ActiveTaskCount
-		cnt = max(cnt, 0)
-		if e.reportedActiveTasks != cnt {
+		if cnt = max(cnt, 0); e.reportedActiveTasks != cnt {
 			e.reportedActiveTasks, e.info.ActiveTaskCount = cnt, cnt
 		}
 	}
@@ -953,8 +949,7 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 		r.mu.Unlock()
 		return fmt.Errorf("node %q does not have an active WebSocket connection", resolvedID)
 	}
-	task = r.agentTasks[taskID]
-	if task == nil || task.nodeID != resolvedID {
+	if task = r.agentTasks[taskID]; task == nil || task.nodeID != resolvedID {
 		r.mu.Unlock()
 		return fmt.Errorf("unknown remote agent task %q", taskID)
 	}
@@ -980,8 +975,7 @@ func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason s
 	return r.CancelAgentTaskWithDispatch(ctx, nodeID, taskID, 0, reason)
 }
 func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, taskID string, dispatchSeq int64, reason string) error {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return errors.New("taskId is required")
 	}
 	r.mu.Lock()
@@ -1057,8 +1051,7 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 		r.mu.Unlock()
 		return
 	}
-	isTerminal := evt.Type == AgentEventDone || evt.Type == AgentEventError
-	if isTerminal {
+	if isTerminal := evt.Type == AgentEventDone || evt.Type == AgentEventError; isTerminal {
 		if e, ok := r.nodes[nodeID]; ok {
 			delete(e.activeTasks, evt.TaskID)
 		}
@@ -1131,8 +1124,7 @@ func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalReques
 		respMsg.Response = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
 	} else {
 		zzIf(taskCtx == nil, func() { taskCtx = context.Background() })
-		resp, err := handler(taskCtx, req)
-		if err != nil {
+		if resp, err := handler(taskCtx, req); err != nil {
 			respMsg.Error, respMsg.Response = err.Error(), harness.PermissionResponse{Decision: "cancelled", Reason: err.Error()}
 		} else {
 			respMsg.Response = resp
@@ -1156,8 +1148,7 @@ func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionReques
 		respMsg.Response = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
 	} else {
 		zzIf(taskCtx == nil, func() { taskCtx = context.Background() })
-		resp, err := handler(taskCtx, req)
-		if err != nil {
+		if resp, err := handler(taskCtx, req); err != nil {
 			respMsg.Error, respMsg.Response = err.Error(), harness.QuestionResponse{Cancelled: true, Message: err.Error()}
 		} else {
 			respMsg.Response = resp

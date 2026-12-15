@@ -246,10 +246,8 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 	zzSet(failoverGrace <= 0, &failoverGrace, 25*time.Second)
 	prioByHost, anyPeerReachable, bestHigherOnline, bestHigherPrio := map[string]int{selfHostID: selfPriority}, false, "", 0
 	for _, p := range peers {
-		prioByHost[p.HostID] = p.Priority
-		if p.Online {
-			anyPeerReachable = true
-			if p.Incompatible && p.CompatReason == "peer_version_too_old" {
+		if prioByHost[p.HostID] = p.Priority; p.Online {
+			if anyPeerReachable = true; p.Incompatible && p.CompatReason == "peer_version_too_old" {
 				continue
 			}
 			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) {
@@ -317,8 +315,7 @@ func (f *FleetRuntime) Snapshot() (RoleState, string, string, string) {
 }
 func (f *FleetRuntime) SetState(st RoleState, activeHostID string) {
 	f.mu.Lock()
-	f.roleState = st
-	if activeHostID != "" {
+	if f.roleState = st; activeHostID != "" {
 		f.activeHostID = activeHostID
 	}
 	if st != RoleHandingBack {
@@ -351,8 +348,7 @@ func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []Pee
 	} else if f.roleState == RoleHandingBack && !f.yieldedUntil.IsZero() && !now.Before(f.yieldedUntil) {
 		f.yieldedUntil = time.Time{}
 	}
-	f.roleState = decision.State
-	if decision.ActiveHostID != "" {
+	if f.roleState = decision.State; decision.ActiveHostID != "" {
 		f.activeHostID = decision.ActiveHostID
 	}
 	return decision

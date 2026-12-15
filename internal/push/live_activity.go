@@ -31,8 +31,7 @@ func (m *Manager) OnActivityTokenRegistered(deviceID, activityKey, token string)
 	devID, tok := strings.TrimSpace(deviceID), strings.TrimSpace(token)
 	m.mu.Lock()
 	if tok != "" {
-		m.botActivityAlive = true
-		if devID != "" && m.lastStartSentAt != nil {
+		if m.botActivityAlive = true; devID != "" && m.lastStartSentAt != nil {
 			delete(m.lastStartSentAt, devID)
 		}
 	}
@@ -191,8 +190,7 @@ func (m *Manager) deliverUnifiedBotActivity(attrs LiveActivityAttributes, stateV
 			continue
 		}
 		if actToken := strings.TrimSpace(d.ActivityTokens[unifiedBotActivityKey]); actToken != "" {
-			err := m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
-			if errors.Is(err, ErrInvalidToken) && allowStart && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+			if err := m.sendSingleLiveActivity(parentCtx, d, "update", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0); errors.Is(err, ErrInvalidToken) && allowStart && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 				if m.tryMarkStartSent(d.DeviceID, now) {
 					_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", unifiedBotActivityKey, attrs, stateVal, nowUnix, 0)
 				}
@@ -282,8 +280,7 @@ func (m *Manager) sendUnifiedBotEnd(attrs LiveActivityAttributes, stateVal LiveA
 		if actToken == "" {
 			continue
 		}
-		_ = m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, dismissDate)
-		if parentCtx.Err() == nil {
+		if _ = m.sendSingleLiveActivity(parentCtx, d, "end", actToken, "activity", unifiedBotActivityKey, attrs, stateVal, nowUnix, dismissDate); parentCtx.Err() == nil {
 			_ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", unifiedBotActivityKey, actToken)
 		}
 	}

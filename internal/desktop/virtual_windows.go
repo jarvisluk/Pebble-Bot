@@ -129,8 +129,7 @@ func enumWindowsMonitors() []winMonitor {
 	cb := syscall.NewCallback(func(hMonitor, hdcMonitor, lprcMonitor, dwData uintptr) uintptr {
 		var mi winMonitorInfoEx
 		mi.CbSize = uint32(unsafe.Sizeof(mi))
-		r, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi)))
-		if r != 0 {
+		if r, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi))); r != 0 {
 			dev := syscall.UTF16ToString(mi.SzDevice[:])
 			adapter, w, h := adapters[strings.ToUpper(dev)], int(mi.RcMonitor.Right-mi.RcMonitor.Left), int(mi.RcMonitor.Bottom-mi.RcMonitor.Top)
 			if w > 0 && h > 0 {
@@ -341,8 +340,7 @@ func findWindowsTargetWindow(app string, windowID uint32) (hwnd uintptr, pid uin
 		}
 		return 1
 	})
-	_, _, _ = procEnumWindows.Call(cb, 0)
-	if exactHWND != 0 {
+	if _, _, _ = procEnumWindows.Call(cb, 0); exactHWND != 0 {
 		return exactHWND, exactPID, exactApp, exactTitle, nil
 	}
 	if partialHWND != 0 {
@@ -464,8 +462,7 @@ func (b *windowsVirtualBackend) BorrowedWindows() []BorrowedWindow {
 	return out
 }
 func parseWindowsVirtualResolution(res string) (int, int) {
-	parts := strings.Split(strings.ToLower(strings.TrimSpace(res)), "x")
-	if len(parts) == 2 {
+	if parts := strings.Split(strings.ToLower(strings.TrimSpace(res)), "x"); len(parts) == 2 {
 		w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
 		if h, err2 := strconv.Atoi(strings.TrimSpace(parts[1])); err1 == nil && err2 == nil && w >= 640 && h >= 480 && w <= 7680 && h <= 4320 {
 			return w, h

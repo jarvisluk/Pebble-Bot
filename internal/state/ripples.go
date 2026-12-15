@@ -97,8 +97,7 @@ func scanRipplePostRow(scanner interface{ Scan(...any) error }) (RipplePost, err
 	if err := scanner.Scan(&p.Seq, &p.RippleID, &p.BotID, &p.AuthorKind, &p.AuthorID, &p.AuthorAlias, &mentionsJSON, &p.Kind, &p.Body, &attJSON, &p.Hop, &p.CreatedAt); err != nil {
 		return RipplePost{}, err
 	}
-	p.Mentions = decodeStringSliceJSON(mentionsJSON)
-	if attJSON != "" && attJSON != "{}" && attJSON != "null" {
+	if p.Mentions = decodeStringSliceJSON(mentionsJSON); attJSON != "" && attJSON != "{}" && attJSON != "null" {
 		var m map[string]any
 		zzIf(json.Unmarshal([]byte(attJSON), &m) == nil && len(m) > 0, func() { p.Attachments = m })
 	}

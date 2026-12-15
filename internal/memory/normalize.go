@@ -237,8 +237,7 @@ func sliceLines(raw string, startLine, endLine int) (content string, outStart, o
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(norm, "\n")
 	zzIf(len(lines) > 0 && lines[len(lines)-1] == "", func() { lines = lines[:len(lines)-1] })
-	total = len(lines)
-	if total == 0 {
+	if total = len(lines); total == 0 {
 		return "", 0, 0, 0, false
 	}
 	s := startLine

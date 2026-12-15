@@ -36,8 +36,7 @@ func (s *stubHealthScheduler) TriggerWebhook(context.Context, string, string, st
 func doHealthGET(t *testing.T, srv *HTTPServer, path, authHeader string) (*httptest.ResponseRecorder, HealthReport) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
-	req.Host = "127.0.0.1:3789"
-	if authHeader != "" {
+	if req.Host = "127.0.0.1:3789"; authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
 	rec := httptest.NewRecorder()
@@ -155,8 +154,7 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 	}
 	tbFailIf(t, report.Healthy || len(report.Issues) != 1 || report.Issues[0].Code != "queue_backlog" || report.Issues[0].Severity != "warn", "expected only queue_backlog warn, got %+v", report)
 	srv.healthNowFn = func() time.Time { return time.Now().UTC().Add(20 * time.Minute) }
-	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	if rec.Code != http.StatusOK {
+	if rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", ""); rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	tbFailIf(t, report.Healthy || len(report.Issues) != 2 || report.Summary.Errors != 1 || report.Summary.Warnings != 1, "expected 1 error + 1 warn, got %+v", report)
@@ -236,8 +234,7 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 	tbFailIf(t, report.Issues[1].Code != "watch_probe_failed" || report.Issues[1].TargetID != "watch-fail", "unexpected issue[1]: %+v", report.Issues[1])
 	tbFailIf(t, report.Issues[2].Code != "watch_probe_stale" || report.Issues[2].TargetID != "watch-stale", "unexpected issue[2]: %+v", report.Issues[2])
 	srv.startedAt = now.Add(-45 * time.Minute)
-	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	if rec.Code != http.StatusOK || len(report.Issues) != 4 {
+	if rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", ""); rec.Code != http.StatusOK || len(report.Issues) != 4 {
 		t.Fatalf("expected watch-brand-new to flag once uptime >= 30m without future timer, got %+v", report.Issues)
 	}
 	foundBrandNew := false
@@ -248,8 +245,7 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 		t.Fatalf("missing watch-brand-new stale issue: %+v", report.Issues)
 	}
 	srv.SetScheduler(&stubHealthScheduler{status: map[string]map[string]scheduler.RoutineRuntimeStatus{"mercury": {"watch-self-running": {Running: true}, "watch-brand-new": {NextRunAt: now.Add(5 * time.Minute).Format(time.RFC3339)}}}})
-	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	if rec.Code != http.StatusOK || len(report.Issues) != 3 {
+	if rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", ""); rec.Code != http.StatusOK || len(report.Issues) != 3 {
 		t.Fatalf("expected newly armed future watch routine not to false-alarm, got %+v", report.Issues)
 	}
 }

@@ -161,8 +161,7 @@ func (c *botHostClient) readLoop(cmd *exec.Cmd, stdout io.Reader, done chan stru
 	_ = cmd.Wait()
 	c.mu.Lock()
 	if c.cmd == cmd {
-		c.cmd = nil
-		if c.stdin != nil {
+		if c.cmd = nil; c.stdin != nil {
 			_ = c.stdin.Close()
 			c.stdin = nil
 		}

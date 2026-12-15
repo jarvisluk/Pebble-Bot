@@ -67,8 +67,7 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	var remoteNodeID, remoteNodeTier string
 	var remoteNodeWeight int
 	h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
-		remoteNodeID = nodeID
-		if tier != nil {
+		if remoteNodeID = nodeID; tier != nil {
 			remoteNodeTier = *tier
 		}
 		if weight != nil {
@@ -78,16 +77,7 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	})
 	preRotate, preRecent := true, 12
 	tbMustf(t, tbDrop1(h.UpdateBot("slate", BotUpdate{AllowedProjects: []string{"proj-alpha"}, SessionContext: &config.SessionContextConfig{AutoRotate: &preRotate, RecentMessages: &preRecent}})), "seed bot update failed: %v")
-	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
-		Title: "Full settings update",
-		Settings: []state.ChatCardSetting{
-			{Key: "defaults.harness", Value: "agy"}, {Key: "defaults.model", Value: "gemini-flash"}, {Key: "defaults.models.agy", Value: "gemini-flash"}, {Key: "defaults.permissionMode", Value: "ask"}, {Key: "bot.harness", Value: "claude"}, {Key: "bot.model", Value: "claude-haiku-4"}, {Key: "bot.permissionMode", Value: "plan"}, {Key: "bot.browserMode", Value: "isolated"}, {Key: "bot.workspaceSandbox", Value: true}, {Key: "bot.privateSessions", Value: true}, {Key: "bot.coordinatorCanApprove", Value: true}, {Key: "bot.description", Value: "Updated via card"}, {Key: "bot.instructions", Value: "Always reply concisely."},
-			{Key: "bot.avatar", Value: "pebble-3"}, {Key: "bot.color", Value: "#4a90e2"}, {Key: "bot.allowedProjects", Value: []string{}}, {Key: "bot.sessionContext.autoCompact", Value: true}, {Key: "bot.sessionContext.autoCompactThresholdPct", Value: 75}, {Key: "sessionContext.autoCompact", Value: true}, {Key: "sessionContext.autoCompactThresholdPct", Value: 80}, {Key: "sessionContext.autoCompactHarnesses", Value: []string{"claude"}}, {Key: "memory.enabled", Value: true}, {Key: "memory.coexistence", Value: "isolated"}, {Key: "memory.snapshotMaxChars", Value: 12000}, {Key: "memory.dream.enabled", Value: true},
-			{Key: "memory.dream.dailyAt", Value: "04:30"}, {Key: "memory.dream.model", Value: "gemini-flash"}, {Key: "memory.dream.minNewMessages", Value: 15}, {Key: "memory.embedding.mode", Value: "local"}, {Key: "memory.embedding.localModel", Value: "qwen3-embedding-0.6b"}, {Key: "memory.embedding.idleTimeoutSec", Value: 600}, {Key: "node.priorityTier", Value: "primary"}, {Key: "node.priorityWeight", Value: 250}, {Key: "node.priorityTier", Target: "mac-mini", Value: "on_demand"}, {Key: "node.priorityWeight", Target: "mac-mini", Value: 50}, {Key: "general.sharedUserMd", Value: "Prefer concise replies."},
-			{Key: "update.autoCheck", Value: false}, {Key: "update.autoFollowPeers", Value: false}, {Key: "update.interval", Value: "6h"}, {Key: "update.channel", Value: "prerelease"}, {Key: "update.proxy", Value: "http://127.0.0.1:7890"},
-		},
-		WakeOnResolve: boolPtr(false),
-	})
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{Title: "Full settings update", Settings: []state.ChatCardSetting{{Key: "defaults.harness", Value: "agy"}, {Key: "defaults.model", Value: "gemini-flash"}, {Key: "defaults.models.agy", Value: "gemini-flash"}, {Key: "defaults.permissionMode", Value: "ask"}, {Key: "bot.harness", Value: "claude"}, {Key: "bot.model", Value: "claude-haiku-4"}, {Key: "bot.permissionMode", Value: "plan"}, {Key: "bot.browserMode", Value: "isolated"}, {Key: "bot.workspaceSandbox", Value: true}, {Key: "bot.privateSessions", Value: true}, {Key: "bot.coordinatorCanApprove", Value: true}, {Key: "bot.description", Value: "Updated via card"}, {Key: "bot.instructions", Value: "Always reply concisely."}, {Key: "bot.avatar", Value: "pebble-3"}, {Key: "bot.color", Value: "#4a90e2"}, {Key: "bot.allowedProjects", Value: []string{}}, {Key: "bot.sessionContext.autoCompact", Value: true}, {Key: "bot.sessionContext.autoCompactThresholdPct", Value: 75}, {Key: "sessionContext.autoCompact", Value: true}, {Key: "sessionContext.autoCompactThresholdPct", Value: 80}, {Key: "sessionContext.autoCompactHarnesses", Value: []string{"claude"}}, {Key: "memory.enabled", Value: true}, {Key: "memory.coexistence", Value: "isolated"}, {Key: "memory.snapshotMaxChars", Value: 12000}, {Key: "memory.dream.enabled", Value: true}, {Key: "memory.dream.dailyAt", Value: "04:30"}, {Key: "memory.dream.model", Value: "gemini-flash"}, {Key: "memory.dream.minNewMessages", Value: 15}, {Key: "memory.embedding.mode", Value: "local"}, {Key: "memory.embedding.localModel", Value: "qwen3-embedding-0.6b"}, {Key: "memory.embedding.idleTimeoutSec", Value: 600}, {Key: "node.priorityTier", Value: "primary"}, {Key: "node.priorityWeight", Value: 250}, {Key: "node.priorityTier", Target: "mac-mini", Value: "on_demand"}, {Key: "node.priorityWeight", Target: "mac-mini", Value: 50}, {Key: "general.sharedUserMd", Value: "Prefer concise replies."}, {Key: "update.autoCheck", Value: false}, {Key: "update.autoFollowPeers", Value: false}, {Key: "update.interval", Value: "6h"}, {Key: "update.channel", Value: "prerelease"}, {Key: "update.proxy", Value: "http://127.0.0.1:7890"}}, WakeOnResolve: boolPtr(false)})
 	tbFailIf(t, err != nil, "CreateChatCard all domains failed: %v", err)
 	_, failErr := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{ActionID: "apply", Values: map[string]any{"defaults.model": "nonexistent-model-xyz"}})
 	tbFailNowIf(t, failErr == nil, "expected error for unknown model override")

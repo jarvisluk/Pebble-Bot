@@ -62,8 +62,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	if hk := strings.TrimSpace(opts.Harness); hk != "" && hk != bot.Harness {
-		bot.Harness = hk
-		if strings.TrimSpace(opts.Model) == "" {
+		if bot.Harness = hk; strings.TrimSpace(opts.Model) == "" {
 			h.lanesMu.RLock()
 			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 			h.lanesMu.RUnlock()
@@ -163,8 +162,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			extraEnv["PEBBLE_API_TOKEN"], mcpEnv = scopedTok, map[string]string{"PEBBLE_API_TOKEN": scopedTok}
 		}
 		if role != "" {
-			extraEnv["PEBBLE_MCP_ROLE"] = role
-			if mcpEnv == nil {
+			if extraEnv["PEBBLE_MCP_ROLE"] = role; mcpEnv == nil {
 				mcpEnv = make(map[string]string, 1)
 			}
 			mcpEnv["PEBBLE_MCP_ROLE"] = role
@@ -257,8 +255,7 @@ func (h *Hub) UpsertRoutine(botID string, raw config.ScheduleConfig) (config.Sch
 	return h.saveRoutine(botID, raw, strings.TrimSpace(raw.ID), false)
 }
 func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config.ScheduleConfig, error) {
-	routineID = strings.TrimSpace(routineID)
-	if routineID == "" {
+	if routineID = strings.TrimSpace(routineID); routineID == "" {
 		return config.ScheduleConfig{}, fmt.Errorf("routine id is required: %w", ErrRoutineNotFound)
 	}
 	h.lanesMu.RLock()
@@ -368,8 +365,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 		}
 	} else {
 		matchID := strings.TrimSpace(targetID)
-		matchID = cmp.Or(matchID, clean.ID)
-		if matchID != "" {
+		if matchID = cmp.Or(matchID, clean.ID); matchID != "" {
 			for i, sc := range curExpanded {
 				if sc.EffectiveID() == matchID {
 					idx = i
@@ -405,7 +401,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 		idx = len(nextRawList) - 1
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
+		if err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
 				rb := &rawCfg.Bots[i]
 				if rb.ID != botID {
@@ -422,10 +418,8 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 						}
 					}
 				}
-				toDisk := clean
-				if diskIdx >= 0 {
-					toDisk = preserveRoutineEnvRefs(toDisk, rb.Schedules[diskIdx], prevExpanded)
-					if toDisk.ID == "" {
+				if toDisk := clean; diskIdx >= 0 {
+					if toDisk = preserveRoutineEnvRefs(toDisk, rb.Schedules[diskIdx], prevExpanded); toDisk.ID == "" {
 						toDisk.ID = normExisting[diskIdx].EffectiveID()
 					}
 					rb.Schedules[diskIdx] = toDisk
@@ -437,8 +431,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 				return nil
 			}
 			return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-		})
-		if err != nil {
+		}); err != nil {
 			h.lanesMu.Unlock()
 			return config.ScheduleConfig{}, fmt.Errorf("save config: %w", err)
 		}
@@ -459,8 +452,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 	return saved, nil
 }
 func (h *Hub) DeleteRoutine(botID, routineID string) error {
-	routineID = strings.TrimSpace(routineID)
-	if routineID == "" {
+	if routineID = strings.TrimSpace(routineID); routineID == "" {
 		return fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
 	h.lanesMu.Lock()
@@ -482,7 +474,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 		return fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
+		if err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
 				rb := &rawCfg.Bots[i]
 				if rb.ID != botID {
@@ -499,8 +491,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 				return nil
 			}
 			return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-		})
-		if err != nil {
+		}); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -666,8 +657,7 @@ func (h *Hub) AckRoutineError(botID, routineID string) (state.RoutineErrorAck, e
 	}
 	if strings.TrimSpace(target.WatchCommand) != "" {
 		if ws, ok := h.GetRoutineWatchState(botID, routineID); ok && ws.LastExitCode != 0 {
-			ackWatchAt = ws.LastCheckedAt
-			if ackWatchAt == "" {
+			if ackWatchAt = ws.LastCheckedAt; ackWatchAt == "" {
 				ackWatchAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
 			}
 		}
@@ -715,8 +705,7 @@ func (h *Hub) AckAllRoutineErrors(botID string) (int, error) {
 		if strings.TrimSpace(sc.WatchCommand) != "" {
 			if ws, ok := h.GetRoutineWatchState(botID, rid); ok && ws.LastExitCode != 0 {
 				if !hasExisting || !state.IsWatchErrorAcked(existing, ws.LastCheckedAt) {
-					needWatchAt = ws.LastCheckedAt
-					if needWatchAt == "" {
+					if needWatchAt = ws.LastCheckedAt; needWatchAt == "" {
 						needWatchAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
 					}
 				}

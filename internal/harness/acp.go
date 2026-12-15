@@ -150,8 +150,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	var iso isolatedDirHandle
 	args := append([]string(nil), h.opts.Args...)
 	if flag := strings.TrimSpace(h.opts.ConfigDirFlag); flag != "" && h.opts.Kind == "qoder" {
-		iso, err = prepareQoderConfigDir(h.opts.StateDir, opts)
-		if err != nil {
+		if iso, err = prepareQoderConfigDir(h.opts.StateDir, opts); err != nil {
 			return nil, err
 		}
 		if iso.dir != "" {
@@ -169,8 +168,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		return nil, err
 	}
 	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), tempDir: iso.tempDir}
-	ap.envDigest = poolEnvDigest(opts)
-	if EffectivePermissionMode(opts) == config.PermissionModeAuto {
+	if ap.envDigest = poolEnvDigest(opts); EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
 	if err := ap.initialize(ctx); err != nil {
@@ -186,8 +184,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	return ap, nil
 }
 func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error {
-	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || strings.EqualFold(modelID, "default") {
+	if modelID = strings.TrimSpace(modelID); modelID == "" || strings.EqualFold(modelID, "default") {
 		return nil
 	}
 	if !p.advertisesModels && p.modelConfigID == "" {
@@ -259,8 +256,7 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 	return nil
 }
 func (p *acpProc) setAgentBestEffort(ctx context.Context, agent string) error {
-	agent = strings.TrimSpace(agent)
-	if agent == "" || p.agentConfigID == "" || strings.EqualFold(p.appliedAgent, agent) {
+	if agent = strings.TrimSpace(agent); agent == "" || p.agentConfigID == "" || strings.EqualFold(p.appliedAgent, agent) {
 		return nil
 	}
 	if err := p.setConfigOption(ctx, p.agentConfigID, agent); err != nil {
@@ -304,14 +300,12 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		p, release, err = h.pool.acquireUnpooled(func() (*acpProc, error) { return h.startProc(ctx, opts) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*acpProc, error) { return h.startProc(ctx, opts) }); err != nil {
 			return nil, err
 		}
 		defer release()
 	} else {
-		p, release, err = h.getOrStartProc(ctx, opts)
-		if err != nil {
+		if p, release, err = h.getOrStartProc(ctx, opts); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -326,8 +320,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	mode := EffectivePermissionMode(opts)
 	p.setTurn(ctx, opts)
 	defer p.clearTurn()
-	targetMode := pickACPMode(p.availableModes, mode)
-	if mode != config.PermissionModeAuto {
+	if targetMode := pickACPMode(p.availableModes, mode); mode != config.PermissionModeAuto {
 		if targetMode == "" {
 			if len(p.availableModes) > 0 || isACPBypassMode(p.appliedMode) {
 				dropProc()

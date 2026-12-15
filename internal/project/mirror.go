@@ -160,8 +160,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 	if err != nil {
 		return nil, err
 	}
-	upstreamURL = strings.TrimSpace(upstreamURL)
-	if upstreamURL != "" {
+	if upstreamURL = strings.TrimSpace(upstreamURL); upstreamURL != "" {
 		if err := ValidateRemoteURL(upstreamURL); err != nil {
 			return nil, err
 		}
@@ -197,8 +196,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 		return nil, err
 	}
 	defer authEnv.cleanup()
-	_, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*")
-	if err != nil {
+	if _, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*"); err != nil {
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)
@@ -242,12 +240,10 @@ func detectUpstreamDefaultBranch(ctx context.Context, mirrorPath string, authEnv
 		return ""
 	}
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "ref: refs/heads/") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "ref: refs/heads/") {
 			rest := strings.TrimPrefix(line, "ref: refs/heads/")
 			branch, _, _ := strings.Cut(rest, "\t")
-			branch = strings.TrimSpace(branch)
-			if branch != "" && ValidateBranchName(branch) == nil {
+			if branch = strings.TrimSpace(branch); branch != "" && ValidateBranchName(branch) == nil {
 				return branch
 			}
 		}
@@ -466,8 +462,7 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 	}
 	upURL, _ := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
-	upURL = SanitizeURL(strings.TrimSpace(upURL))
-	if upURL != "" || len(upBranches) > 0 || len(upTags) > 0 {
+	if upURL = SanitizeURL(strings.TrimSpace(upURL)); upURL != "" || len(upBranches) > 0 || len(upTags) > 0 {
 		upDefault := ""
 		if sym, err := runGitReadOnly(ctx, mirrorPath, "symbolic-ref", "-q", "refs/upstream/HEAD"); err == nil {
 			upDefault = strings.TrimPrefix(strings.TrimSpace(sym), "refs/upstream/heads/")
@@ -703,8 +698,7 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 	}
 	statusByPath := make(map[string]string)
 	for _, line := range strings.Split(statusOut, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
 		parts := strings.SplitN(line, "\t", 2)

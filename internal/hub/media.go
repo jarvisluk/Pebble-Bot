@@ -182,8 +182,7 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 	if requireImage {
 		mimeType = http.DetectContentType(raw)
 		var ok bool
-		ext, ok = imageExtForMIME(mimeType)
-		if !ok {
+		if ext, ok = imageExtForMIME(mimeType); !ok {
 			return state.MessageMedia{}, fmt.Errorf("unsupported image type %q", mimeType)
 		}
 		zzIf(name == "" || name == "." || name == string(filepath.Separator), func() { name = "image" + ext })

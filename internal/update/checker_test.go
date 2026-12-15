@@ -187,8 +187,7 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 	var lastManifestIfNoneMatch, lastAPIAuth string
 	manifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		manifestHits.Add(1)
-		lastManifestIfNoneMatch = r.Header.Get("If-None-Match")
-		if manifestMode.Load() == 0 {
+		if lastManifestIfNoneMatch = r.Header.Get("If-None-Match"); manifestMode.Load() == 0 {
 			http.NotFound(w, r)
 			return
 		}

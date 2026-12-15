@@ -12,7 +12,7 @@ func TestOpenSQLiteMigratesLegacyRoutineRunsSlotKey(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacyDB.Exec(`
+	if _, err = legacyDB.Exec(`
 CREATE TABLE routine_runs (
   id            TEXT PRIMARY KEY,
   bot_id        TEXT NOT NULL,
@@ -31,8 +31,7 @@ CREATE TABLE routine_runs (
   started_at    TEXT NOT NULL,
   finished_at   TEXT NOT NULL,
   injected_at   TEXT NOT NULL DEFAULT ''
-);`)
-	if err != nil {
+);`); err != nil {
 		_ = legacyDB.Close()
 		t.Fatal(err)
 	}
@@ -123,7 +122,7 @@ func TestOpenSQLiteMigratesLegacyBotTasksWorktreeColumns(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacyDB.Exec(`
+	if _, err = legacyDB.Exec(`
 CREATE TABLE bot_tasks (
   id                 TEXT PRIMARY KEY,
   bot_id             TEXT NOT NULL,
@@ -155,8 +154,7 @@ CREATE TABLE bot_tasks (
   started_at         TEXT NOT NULL DEFAULT '',
   finished_at        TEXT NOT NULL DEFAULT '',
   injected_at        TEXT NOT NULL DEFAULT ''
-);`)
-	if err != nil {
+);`); err != nil {
 		_ = legacyDB.Close()
 		t.Fatal(err)
 	}
@@ -201,7 +199,7 @@ func TestOpenSQLiteMigratesLegacyRipplesWorktreeColumns(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacyDB.Exec(`
+	if _, err = legacyDB.Exec(`
 CREATE TABLE ripples (
   id                   TEXT PRIMARY KEY,
   bot_id               TEXT NOT NULL,
@@ -216,8 +214,7 @@ CREATE TABLE ripples (
   created_at           TEXT NOT NULL,
   updated_at           TEXT NOT NULL,
   finished_at          TEXT NOT NULL DEFAULT ''
-);`)
-	if err != nil {
+);`); err != nil {
 		_ = legacyDB.Close()
 		t.Fatal(err)
 	}

@@ -97,8 +97,7 @@ func precheckMacOSAppZip(archivePath string) error {
 				return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid symlink entry %q in release zip: %v", zf.Name, err), Err: err}
 			}
 			rawLink, readErr := io.ReadAll(io.LimitReader(rc, 4097))
-			_ = rc.Close()
-			if readErr != nil || len(rawLink) > 4096 {
+			if _ = rc.Close(); readErr != nil || len(rawLink) > 4096 {
 				return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid symlink target for %q in release zip", zf.Name)}
 			}
 			target := strings.TrimSpace(string(rawLink))
@@ -152,8 +151,7 @@ func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (s
 		cmd := exec.CommandContext(vctx, binPath, "version", "--json")
 		cmd.Stdin = nil
 		cmd.Env = minimalVerifyEnv()
-		out, err = cmd.Output()
-		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "text file busy") || attempt == 5 {
+		if out, err = cmd.Output(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "text file busy") || attempt == 5 {
 			break
 		}
 		select {
@@ -178,8 +176,7 @@ func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (s
 	ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(doc.Version), "v"), "V")
 	if expected := strings.TrimSpace(expectedVersion); expected != "" {
 		wantV, wantOK := ParseVersion(expected)
-		gotV, gotOK := ParseVersion(doc.Version)
-		if wantOK {
+		if gotV, gotOK := ParseVersion(doc.Version); wantOK {
 			if !gotOK || Compare(wantV, gotV) != 0 {
 				return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("staged binary version %q does not match expected %q", doc.Version, expectedVersion)}
 			}
@@ -203,21 +200,17 @@ func parseCodesignInfo(raw string) codesignInfo {
 		case strings.HasPrefix(line, "Identifier="):
 			info.Identifier = strings.TrimSpace(strings.TrimPrefix(line, "Identifier="))
 		case strings.HasPrefix(line, "TeamIdentifier="):
-			tid := strings.TrimSpace(strings.TrimPrefix(line, "TeamIdentifier="))
-			if tid != "" && !strings.EqualFold(tid, "not set") {
+			if tid := strings.TrimSpace(strings.TrimPrefix(line, "TeamIdentifier=")); tid != "" && !strings.EqualFold(tid, "not set") {
 				info.TeamID = tid
 			}
 		case strings.HasPrefix(line, "Authority="):
-			auth := strings.TrimSpace(strings.TrimPrefix(line, "Authority="))
-			if auth != "" {
-				info.Authorities = append(info.Authorities, auth)
-				if strings.HasPrefix(auth, "Developer ID Application:") {
+			if auth := strings.TrimSpace(strings.TrimPrefix(line, "Authority=")); auth != "" {
+				if info.Authorities = append(info.Authorities, auth); strings.HasPrefix(auth, "Developer ID Application:") {
 					info.IsDeveloperID = true
 				}
 			}
 		case strings.HasPrefix(line, "Signature="):
-			sig := strings.TrimSpace(strings.TrimPrefix(line, "Signature="))
-			if strings.EqualFold(sig, "adhoc") {
+			if sig := strings.TrimSpace(strings.TrimPrefix(line, "Signature=")); strings.EqualFold(sig, "adhoc") {
 				info.IsAdHoc = true
 			}
 		}
@@ -242,8 +235,7 @@ func buildCodesignRequirement(info codesignInfo) string {
 		return ""
 	}
 	var parts []string
-	parts = append(parts, "anchor apple generic")
-	if bundleID != "" && isSafeCodesignLiteral(bundleID) {
+	if parts = append(parts, "anchor apple generic"); bundleID != "" && isSafeCodesignLiteral(bundleID) {
 		parts = append(parts, fmt.Sprintf(`identifier "%s"`, bundleID))
 	}
 	if info.IsDeveloperID {
@@ -274,8 +266,7 @@ func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req
 	}
 	if target := strings.TrimSpace(policy.TargetApp); target != "" {
 		if targetInfo, inspectErr := inspectMacOSAppCodesign(ctx, target); inspectErr == nil {
-			info.Identifier = cmp.Or(info.Identifier, targetInfo.Identifier)
-			if !targetInfo.IsAdHoc && targetInfo.TeamID != "" {
+			if info.Identifier = cmp.Or(info.Identifier, targetInfo.Identifier); !targetInfo.IsAdHoc && targetInfo.TeamID != "" {
 				targetInfo.Identifier = info.Identifier
 				return buildCodesignRequirement(targetInfo), info.Identifier, nil
 			}
@@ -431,8 +422,7 @@ func verifyStagedMacOSApp(ctx context.Context, stagedApp, expectedVersion string
 func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, target InstallTarget, targetVer string, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath string, err error) {
 	switch target.Kind {
 	case InstallKindBinary:
-		stagedPath, err = extractBinaryFromTarGz(archivePath, filepath.Dir(target.Path))
-		if err != nil {
+		if stagedPath, err = extractBinaryFromTarGz(archivePath, filepath.Dir(target.Path)); err != nil {
 			return "", "", err
 		}
 		if _, err := verifyPebbleBinary(ctx, stagedPath, targetVer); err != nil {
@@ -441,8 +431,7 @@ func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, targe
 		}
 		return "", stagedPath, nil
 	case InstallKindMacOSApp:
-		stageDir, stagedPath, err = extractMacOSAppFromZip(ctx, archivePath, filepath.Dir(target.Path))
-		if err != nil {
+		if stageDir, stagedPath, err = extractMacOSAppFromZip(ctx, archivePath, filepath.Dir(target.Path)); err != nil {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", err
 		}
@@ -464,24 +453,20 @@ func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target I
 	cleaned = filepath.Clean(cleaned)
 	switch target.Kind {
 	case InstallKindBinary:
-		stagedPath, err = stageLocalBinary(cleaned, target.Path)
-		if err != nil {
+		if stagedPath, err = stageLocalBinary(cleaned, target.Path); err != nil {
 			return "", "", "", err
 		}
-		targetVer, err = verifyPebbleBinary(ctx, stagedPath, "")
-		if err != nil {
+		if targetVer, err = verifyPebbleBinary(ctx, stagedPath, ""); err != nil {
 			_ = os.Remove(stagedPath)
 			return "", "", "", err
 		}
 		return "", stagedPath, targetVer, nil
 	case InstallKindMacOSApp:
-		stageDir, stagedPath, err = stageLocalMacOSApp(ctx, cleaned, target.Path)
-		if err != nil {
+		if stageDir, stagedPath, err = stageLocalMacOSApp(ctx, cleaned, target.Path); err != nil {
 			return "", "", "", err
 		}
 		policy.TargetApp = target.Path
-		targetVer, err = verifyStagedMacOSApp(ctx, stagedPath, "", skipCodesign, policy)
-		if err != nil {
+		if targetVer, err = verifyStagedMacOSApp(ctx, stagedPath, "", skipCodesign, policy); err != nil {
 			cleanupStagedArtifact(stageDir, stagedPath)
 			return "", "", "", err
 		}

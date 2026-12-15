@@ -99,8 +99,7 @@ func ValidateConfig(cfg Config) (Config, error) {
 		return Config{}, fmt.Errorf("invalid update interval %q (expected 30m, 1h, 6h, or 24h)", cfg.Interval)
 	}
 	ch := strings.ToLower(strings.TrimSpace(cfg.Channel))
-	ch = cmp.Or(ch, ChannelStable)
-	if ch != ChannelStable && ch != ChannelPrerelease {
+	if ch = cmp.Or(ch, ChannelStable); ch != ChannelStable && ch != ChannelPrerelease {
 		return Config{}, fmt.Errorf("invalid update channel %q (expected stable or prerelease)", cfg.Channel)
 	}
 	proxy, err := ValidateProxyURL(cfg.Proxy)
@@ -193,8 +192,7 @@ func (m *Manager) load() {
 			m.latestCh = m.cfg.Channel
 		}
 	}
-	m.checked = strings.TrimSpace(ps.CheckedAt)
-	if m.latest != nil {
+	if m.checked = strings.TrimSpace(ps.CheckedAt); m.latest != nil {
 		m.state = zzPick(IsNewer(m.latest.Version, m.currentVersion), StateAvailable, StateUpToDate)
 	} else if m.checked != "" {
 		m.state = StateUpToDate
@@ -258,8 +256,7 @@ func (m *Manager) snapshotLocked() Status {
 		hasUpdate = IsNewer(cp.Version, m.currentVersion)
 	}
 	st := m.state
-	st = cmp.Or(st, StateIdle)
-	if st == StateUpToDate && hasUpdate {
+	if st = cmp.Or(st, StateIdle); st == StateUpToDate && hasUpdate {
 		st = StateAvailable
 	} else if st == StateAvailable && !hasUpdate {
 		st = StateUpToDate
@@ -324,8 +321,7 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	}
 	channelChanged, autoFollowChanged := validated.Channel != m.cfg.Channel, validated.AutoFollowPeers != m.cfg.AutoFollowPeers
 	scheduleChanged := validated.AutoCheck != m.cfg.AutoCheck || validated.Interval != m.cfg.Interval || channelChanged
-	m.cfg = validated
-	if channelChanged || autoFollowChanged {
+	if m.cfg = validated; channelChanged || autoFollowChanged {
 		m.peerFailures = nil
 	}
 	if channelChanged {
@@ -412,8 +408,7 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 	var snap Status
 	if channelOverride {
 		snap = m.snapshotLocked()
-		snap.CheckedAt = now
-		if err != nil {
+		if snap.CheckedAt = now; err != nil {
 			snap.State, snap.Error = StateError, err.Error()
 			snap.ErrorCode = ErrorCodeOf(err)
 			snap.ErrorCode, snap.Latest, snap.HasUpdate = cmp.Or(snap.ErrorCode, ErrCodeNetwork), nil, false

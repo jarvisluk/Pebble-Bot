@@ -38,8 +38,7 @@ func readSSEFrames(t *testing.T, body *bufio.Scanner, count int) []parsedSSEFram
 			cur.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
 			d := strings.TrimPrefix(line, "data:")
-			d = strings.TrimPrefix(d, " ")
-			if cur.Data == "" {
+			if d = strings.TrimPrefix(d, " "); cur.Data == "" {
 				cur.Data = d
 			} else {
 				cur.Data += "\n" + d
@@ -329,8 +328,7 @@ func TestHTTPSSESlowConsumerReceivesResyncAndDisconnects(t *testing.T) {
 			cur.Event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
 			d := strings.TrimPrefix(line, "data:")
-			d = strings.TrimPrefix(d, " ")
-			if cur.Data == "" {
+			if d = strings.TrimPrefix(d, " "); cur.Data == "" {
 				cur.Data = d
 			} else {
 				cur.Data += "\n" + d

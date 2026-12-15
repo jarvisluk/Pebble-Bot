@@ -386,8 +386,7 @@ func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
 	if parsed.Relay != "" && n.magic.Relay() == nil {
 		n.relayInitMu.Lock()
 		if n.magic.Relay() == nil && n.ctx.Err() == nil {
-			rc, rerr := DialRelay(ctx, n.id.PeerID, parsed.Relay, "")
-			if rerr == nil {
+			if rc, rerr := DialRelay(ctx, n.id.PeerID, parsed.Relay, ""); rerr == nil {
 				if n.ctx.Err() != nil {
 					_ = rc.Close()
 				} else {
@@ -635,8 +634,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			n.registerConn(peer, conn)
 			return conn, nil
 		}
-		lastErr = derr
-		if isFatalSecurityDialErr(derr) || ctx.Err() != nil {
+		if lastErr = derr; isFatalSecurityDialErr(derr) || ctx.Err() != nil {
 			return nil, derr
 		}
 	}
@@ -650,8 +648,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		}
 		uaddr, uerr := dialer(dctx, n, peer, u.kind, u.target)
 		if uerr != nil {
-			lastErr = uerr
-			if ctx.Err() != nil {
+			if lastErr = uerr; ctx.Err() != nil {
 				return nil, uerr
 			}
 			continue
@@ -662,8 +659,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			return conn, nil
 		}
 		n.magic.ReleaseUnderlayAddr(uaddr)
-		lastErr = derr
-		if isFatalSecurityDialErr(derr) || ctx.Err() != nil {
+		if lastErr = derr; isFatalSecurityDialErr(derr) || ctx.Err() != nil {
 			return nil, derr
 		}
 	}
@@ -914,8 +910,7 @@ func (n *Node) OpenStream(ctx context.Context, peer PeerID, kind StreamKind) (io
 				err = werr
 			}
 		}
-		lastErr = err
-		if ctx.Err() != nil {
+		if lastErr = err; ctx.Err() != nil {
 			return nil, err
 		}
 		n.evictConn(peer, conn)

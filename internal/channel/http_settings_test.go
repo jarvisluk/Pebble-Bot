@@ -189,8 +189,7 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 	defer s.Shutdown(t.Context())
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Host = "127.0.0.1:3789"
-		if body != "" {
+		if req.Host = "127.0.0.1:3789"; body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()

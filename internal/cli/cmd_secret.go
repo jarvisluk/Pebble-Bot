@@ -121,8 +121,7 @@ func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, st
 		}
 		val := string(data)
 		zzSet(!*keepRaw, &val, strings.TrimRight(val, "\r\n"))
-		env = append(env, name+"="+val)
-		if val != "" {
+		if env = append(env, name+"="+val); val != "" {
 			secrets = append(secrets, val)
 		}
 	}

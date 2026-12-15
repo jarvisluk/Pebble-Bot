@@ -114,21 +114,18 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		if err != nil {
 			return nil, err
 		}
-		stdout, err = cur.StdoutPipe()
-		if err != nil {
+		if stdout, err = cur.StdoutPipe(); err != nil {
 			_ = stdin.Close()
 			return nil, err
 		}
 		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: &tailWriter{}}
 		cur.Stderr = p.stderr
 		configureProcessGroup(cur)
-		err = cur.Start()
-		if err == nil {
+		if err = cur.Start(); err == nil {
 			break
 		}
 		_ = stdin.Close()
-		_ = stdout.Close()
-		if isTextFileBusy(err) && attempt < 5 {
+		if _ = stdout.Close(); isTextFileBusy(err) && attempt < 5 {
 			time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
 			var args []string
 			if len(cur.Args) > 1 {
@@ -223,8 +220,7 @@ func (p *lineProc) kill() {
 	p.killMu.Lock()
 	firstStop := !p.stopped
 	if firstStop {
-		p.stopped = true
-		if p.stop != nil {
+		if p.stopped = true; p.stop != nil {
 			close(p.stop)
 		}
 	}
@@ -319,8 +315,7 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 func augmentedEnv(extra map[string]string) []string {
 	env, pathVal, extraPaths := os.Environ(), os.Getenv("PATH"), defaultExtraBinDirs()
 	if len(extraPaths) > 0 {
-		joined := strings.Join(extraPaths, string(os.PathListSeparator))
-		if pathVal != "" {
+		if joined := strings.Join(extraPaths, string(os.PathListSeparator)); pathVal != "" {
 			pathVal = pathVal + string(os.PathListSeparator) + joined
 		} else {
 			pathVal = joined
@@ -624,8 +619,7 @@ func (p *procPool[P]) releaseFunc(botID string, entry *procEntry[P]) func() {
 			if entry.inUse > 0 {
 				entry.inUse--
 			}
-			entry.lastUsed = time.Now()
-			if entry.evicted && entry.inUse == 0 {
+			if entry.lastUsed = time.Now(); entry.evicted && entry.inUse == 0 {
 				delete(p.unpooled, entry.proc)
 				killProc = true
 			}

@@ -107,8 +107,7 @@ func (h *Hub) buildMemorySnapshot(ctx context.Context, bot config.BotConfig, max
 	return snap
 }
 func (h *Hub) buildProjectMemorySnapshot(ctx context.Context, bot config.BotConfig, projectID string, maxCharsOverride int) string {
-	projectID = strings.TrimSpace(projectID)
-	if h.memory == nil || !h.memoryEnabled() || projectID == "" || !bot.CanAccessProject(projectID) {
+	if projectID = strings.TrimSpace(projectID); h.memory == nil || !h.memoryEnabled() || projectID == "" || !bot.CanAccessProject(projectID) {
 		return ""
 	}
 	h.lanesMu.RLock()
@@ -146,8 +145,7 @@ func (h *Hub) checkCallerProjectAccess(callerBotID, projectID string) error {
 	return nil
 }
 func (h *Hub) callerProjectACL(callerBotID string) (bool, []string) {
-	callerBotID = strings.TrimSpace(callerBotID)
-	if callerBotID == "" {
+	if callerBotID = strings.TrimSpace(callerBotID); callerBotID == "" {
 		return false, nil
 	}
 	bot, ok := h.GetBot(callerBotID)
@@ -181,8 +179,7 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	opts.BotID = strings.TrimSpace(opts.BotID)
-	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
-	if opts.BotID != "" && opts.BotID != "*" {
+	if opts.ProjectID = strings.TrimSpace(opts.ProjectID); opts.BotID != "" && opts.BotID != "*" {
 		if _, ok := h.GetBot(opts.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", opts.BotID, ErrBotNotFound)
 		}
@@ -202,8 +199,7 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 	return res, err
 }
 func (h *Hub) memoryItemOwner(ctx context.Context, id string) (botID, projectID string) {
-	id = strings.TrimSpace(id)
-	if id == "" || h.store == nil || h.store.DB() == nil {
+	if id = strings.TrimSpace(id); id == "" || h.store == nil || h.store.DB() == nil {
 		return "", ""
 	}
 	zzIf(h.memory != nil, func() { _, _ = h.memory.SyncFromDisk(ctx) })
@@ -216,8 +212,7 @@ func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.Get
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	opts.BotID = strings.TrimSpace(opts.BotID)
-	opts.ProjectID = strings.TrimSpace(opts.ProjectID)
-	if opts.BotID != "" {
+	if opts.ProjectID = strings.TrimSpace(opts.ProjectID); opts.BotID != "" {
 		if _, ok := h.GetBot(opts.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", opts.BotID, ErrBotNotFound)
 		}
@@ -273,8 +268,7 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	req.BotID = strings.TrimSpace(req.BotID)
-	req.ProjectID = strings.TrimSpace(req.ProjectID)
-	if req.BotID != "" {
+	if req.ProjectID = strings.TrimSpace(req.ProjectID); req.BotID != "" {
 		if _, ok := h.GetBot(req.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", req.BotID, ErrBotNotFound)
 		}
@@ -412,8 +406,7 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 		}
 		recent = filtered
 	} else if callerBotID != "" {
-		excluded := h.privateBotIDsExcept(callerBotID)
-		if len(excluded) > 0 {
+		if excluded := h.privateBotIDsExcept(callerBotID); len(excluded) > 0 {
 			if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, ExcludedBotIDs: excluded, Limit: 1}); err == nil && list != nil {
 				counts = list.Counts
 			}
@@ -499,8 +492,7 @@ func (h *Hub) UninstallLocalEmbed(modelID string, removeRuntime bool) (memory.Lo
 	h.lanesMu.RLock()
 	emb := h.cfg.Memory.EffectiveEmbedding()
 	h.lanesMu.RUnlock()
-	normID := strings.ToLower(strings.TrimSpace(modelID))
-	if emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal && (removeRuntime || normID == "" || normID == emb.LocalModel || !h.memory.LocalLlama().IsModelInstalled(emb.LocalModel)) {
+	if normID := strings.ToLower(strings.TrimSpace(modelID)); emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal && (removeRuntime || normID == "" || normID == emb.LocalModel || !h.memory.LocalLlama().IsModelInstalled(emb.LocalModel)) {
 		if len(h.MeshEmbedCandidates(context.Background(), emb.LocalModel)) == 0 {
 			disabled := false
 			_ = h.SetMemoryConfig(MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{Enabled: &disabled}})
@@ -525,8 +517,7 @@ func (h *Hub) MemoryImportMagpie(ctx context.Context, opts memory.ImportOpts) (*
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
-	opts.BotID = strings.TrimSpace(opts.BotID)
-	if opts.BotID != "" {
+	if opts.BotID = strings.TrimSpace(opts.BotID); opts.BotID != "" {
 		if _, ok := h.GetBot(opts.BotID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", opts.BotID, ErrBotNotFound)
 		}

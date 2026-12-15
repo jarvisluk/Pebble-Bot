@@ -233,8 +233,7 @@ func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool
 	return ""
 }
 func truncateRunesSummary(s string, max int) string {
-	s = strings.TrimSpace(s)
-	if s == "" || max <= 0 {
+	if s = strings.TrimSpace(s); s == "" || max <= 0 {
 		return s
 	}
 	r := []rune(s)
@@ -349,16 +348,13 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		},
 		OnStatus: func(rawStatus string) {
 			bridge.markStartedOnNode()
-			st := strings.TrimSpace(rawStatus)
-			if (st == state.TaskStatusRunning || st == state.TaskStatusQueued) && h.store != nil {
+			if st := strings.TrimSpace(rawStatus); (st == state.TaskStatusRunning || st == state.TaskStatusQueued) && h.store != nil {
 				var updatedTask state.BotTask
 				var didUpdate bool
 				h.tasksMu.Lock()
-				run := h.taskRuns[task.ID]
-				if run != nil && !run.isCancelled() {
+				if run := h.taskRuns[task.ID]; run != nil && !run.isCancelled() {
 					if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok && !state.IsTaskTerminalStatus(cur.Status) && cur.Status != st && cur.Status != state.TaskStatusWaitingApproval && cur.Status != state.TaskStatusWaitingQuestion && cur.Status != state.TaskStatusWaitingSecret && cur.Status != state.TaskStatusWaitingTakeover {
-						cur.Status = st
-						if dispatchSeq > 0 {
+						if cur.Status = st; dispatchSeq > 0 {
 							if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
 								updatedTask, didUpdate = cur, true
 							}
@@ -376,10 +372,8 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 			}
 		},
 		OnCheckpoint: func(ckpt string) {
-			ckpt = strings.TrimSpace(ckpt)
-			if ckpt != "" {
-				task.CheckpointRef = ckpt
-				if h.store != nil {
+			if ckpt = strings.TrimSpace(ckpt); ckpt != "" {
+				if task.CheckpointRef = ckpt; h.store != nil {
 					_ = h.store.UpdateBotTaskCheckpoint(task.ID, ckpt)
 				}
 			}

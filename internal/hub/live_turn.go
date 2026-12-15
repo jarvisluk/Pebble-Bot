@@ -59,8 +59,7 @@ func (l *LiveTurnStatus) syncThoughtLocked() {
 	if l == nil || !l.thoughtDirty {
 		return
 	}
-	l.thoughtDirty = false
-	if l.InterimKind != "thought" {
+	if l.thoughtDirty = false; l.InterimKind != "thought" {
 		return
 	}
 	summary := extractThoughtSummary(l.activeThoughtBuf.String())
@@ -245,8 +244,7 @@ func extractThoughtSummary(raw string) string {
 		s = strings.TrimLeft(s, "#>-*• ")
 		s = strings.ReplaceAll(s, "**", "")
 		s = strings.ReplaceAll(s, "__", "")
-		s = strings.TrimSpace(s)
-		if s != "" {
+		if s = strings.TrimSpace(s); s != "" {
 			cleaned = append(cleaned, s)
 		}
 	}
@@ -291,8 +289,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lane.liveMu.Unlock()
 		return
 	}
-	lt.hasStreamedProse = true
-	if lt.proseSealed || lt.InterimKind == "thought" {
+	if lt.hasStreamedProse = true; lt.proseSealed || lt.InterimKind == "thought" {
 		if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
 			toBroadcast[nEvents] = evt
 			nEvents++
@@ -490,8 +487,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		lt.ToolCount++
 		lt.LastTool = tool
 		lt.Tools = formatToolCounts(lt.toolOrder, lt.toolCounts)
-		lt.sawTool = true
-		if lt.textBuf.Len() > 0 || lt.Text != "" {
+		if lt.sawTool = true; lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
 		if strings.TrimSpace(lt.activeProseBuf.String()) != "" {
@@ -702,8 +698,7 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 	if s.run != nil {
 		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
 	}
-	s.pending = append(s.pending, chunk...)
-	if len(s.pending) >= liveChunkFlushBytes {
+	if s.pending = append(s.pending, chunk...); len(s.pending) >= liveChunkFlushBytes {
 		s.flushLocked()
 	} else if s.timer == nil {
 		s.timer = time.AfterFunc(liveChunkFlushDelay, s.Flush)
@@ -748,8 +743,7 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 	}
 	s.toolCounts[toolName]++
 	s.toolTotal++
-	s.formattedTools = formatToolCounts(s.toolOrder, s.toolCounts)
-	if s.liveTextBuf.Len() > 0 {
+	if s.formattedTools = formatToolCounts(s.toolOrder, s.toolCounts); s.liveTextBuf.Len() > 0 {
 		s.needNewline = true
 	}
 	if s.run != nil {

@@ -71,8 +71,7 @@ func (h *Hub) SetIntranetPortHidden(port int, hidden bool) (IntranetSettings, er
 	if h.cfg.Intranet != nil {
 		cur = append([]int(nil), h.cfg.Intranet.HiddenPorts...)
 	}
-	idx := slices.Index(cur, port)
-	if hidden && idx < 0 {
+	if idx := slices.Index(cur, port); hidden && idx < 0 {
 		cur = append(cur, port)
 		slices.Sort(cur)
 	} else if !hidden && idx >= 0 {

@@ -47,7 +47,7 @@ func TestOpenSQLiteMigratesExistingDBWithHarnessBindings(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 	legacy, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacy.Exec(`
+	if _, err = legacy.Exec(`
 		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 		CREATE TABLE sessions (
 			id TEXT PRIMARY KEY,
@@ -68,8 +68,7 @@ func TestOpenSQLiteMigratesExistingDBWithHarnessBindings(t *testing.T) {
 		);
 		INSERT INTO sessions(id, bot_id, runtime_session_id, harness, model, status, turn_count, created_at, last_active_at)
 		VALUES ('ses_legacy_1', 'dev', 'rt_legacy_codex', 'codex', 'o3', 'active', 2, '2026-11-01T00:00:00Z', '2026-11-01T00:05:00Z');
-	`)
-	if err != nil {
+	`); err != nil {
 		_ = legacy.Close()
 		t.Fatal(err)
 	}

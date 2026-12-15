@@ -140,8 +140,7 @@ func (c *Clock) Restore(h HLC) {
 func (c *Clock) Now() HLC {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pt := c.nowFunc().UTC().UnixMilli()
-	if pt > c.last.PhysicalMs {
+	if pt := c.nowFunc().UTC().UnixMilli(); pt > c.last.PhysicalMs {
 		c.last.PhysicalMs, c.last.Logical = pt, 0
 	} else {
 		if c.last.Logical == math.MaxUint32 {

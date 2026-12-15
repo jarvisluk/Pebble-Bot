@@ -87,8 +87,7 @@ func resolveCodexInstructions(opts RunOptions) string {
 	return inst
 }
 func prependPlatformInstructions(prompt, inst string) string {
-	inst = strings.TrimSpace(inst)
-	if inst == "" {
+	if inst = strings.TrimSpace(inst); inst == "" {
 		return prompt
 	}
 	const prefix = "[Pebble Platform Instructions]\n"
@@ -104,8 +103,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	var release func()
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) }); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -116,8 +114,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 		defer release()
 	} else {
-		p, release, err = h.appProcFor(ctx, bin, opts)
-		if err != nil {
+		if p, release, err = h.appProcFor(ctx, bin, opts); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -269,14 +266,12 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				switch pld.Item.Type {
 				case "commandExecution":
 					textTracker.markBoundary()
-					tools = append(tools, "shell")
-					if opts.OnToolUse != nil {
+					if tools = append(tools, "shell"); opts.OnToolUse != nil {
 						opts.OnToolUse("shell")
 					}
 				case "fileChange":
 					textTracker.markBoundary()
-					tools = append(tools, "file_change")
-					if opts.OnToolUse != nil {
+					if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 						opts.OnToolUse("file_change")
 					}
 				case "mcpToolCall":
@@ -285,8 +280,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					if name == "" {
 						name = "mcp"
 					}
-					tools = append(tools, name)
-					if opts.OnToolUse != nil {
+					if tools = append(tools, name); opts.OnToolUse != nil {
 						opts.OnToolUse(name)
 					}
 				}
@@ -348,8 +342,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					}
 				}
 				if tu.TokenUsage.Last != nil {
-					last := tu.TokenUsage.Last
-					if last.InputTokens > 0 || last.CachedInputTokens > 0 {
+					if last := tu.TokenUsage.Last; last.InputTokens > 0 || last.CachedInputTokens > 0 {
 						step := StepUsage{InputTokens: last.InputTokens, OutputTokens: last.OutputTokens, CacheReadTokens: last.CachedInputTokens}
 						usage.Steps++
 						if usage.FirstStep == nil {
@@ -430,8 +423,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	}
 	var rawStart json.RawMessage
 	if isCompact {
-		rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify)
-		if err != nil {
+		if rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify); err != nil {
 			partial.Text = textTracker.finalText()
 			partial.Tools = tools
 			dropProc()
@@ -441,8 +433,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			return partial, false, fmt.Errorf("codex compact for bot %q: %w", bot.ID, err)
 		}
 	} else {
-		rawStart, err = p.call(ctx, "turn/start", turnStartParams, onNotify)
-		if err != nil {
+		if rawStart, err = p.call(ctx, "turn/start", turnStartParams, onNotify); err != nil {
 			partial.Text = textTracker.finalText()
 			partial.Tools = tools
 			dropProc()
@@ -460,8 +451,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	_ = json.Unmarshal(rawStart, &startOut)
-	if startOut.Turn != nil {
+	if _ = json.Unmarshal(rawStart, &startOut); startOut.Turn != nil {
 		turnID = startOut.Turn.ID
 	}
 	steerCh := opts.SteerCh
@@ -474,8 +464,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			p.cancelAllPerms()
 			p.sendInterrupt(turnID)
 			p.drainBrieflyOnInterrupt(onNotify, func() bool { return turnDone })
-			partial.Text = textTracker.finalText()
-			if partial.Text == "" {
+			if partial.Text = textTracker.finalText(); partial.Text == "" {
 				partial.Text = fallbackMsg
 			}
 			partial.Tools = tools
@@ -507,8 +496,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		case line, ok := <-p.lines:
 			if !ok {
 				p.cancelAllPerms()
-				partial.Text = textTracker.finalText()
-				if partial.Text == "" {
+				if partial.Text = textTracker.finalText(); partial.Text == "" {
 					partial.Text = fallbackMsg
 				}
 				partial.Tools = tools
@@ -540,8 +528,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if hasLatestTotal {
 		p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline = latestTotalIn, latestTotalOut, latestTotalCached, true
 	}
-	partial.Tools = tools
-	if interrupted {
+	if partial.Tools = tools; interrupted {
 		partial.Text = finalText
 		return partial, false, fmt.Errorf("bot %q interrupted", bot.ID)
 	}
@@ -676,8 +663,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			killMu.Unlock()
 			break
 		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) > 0 {
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
 			var evt codexEvent
 			if json.Unmarshal(trimmed, &evt) == nil {
 				if evt.ThreadID != "" {
@@ -696,8 +682,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 									texts = append(texts, t)
 								}
 								if strings.HasPrefix(evt.Item.Text, lastText) {
-									delta := strings.TrimPrefix(evt.Item.Text, lastText)
-									if delta != "" && opts.OnText != nil {
+									if delta := strings.TrimPrefix(evt.Item.Text, lastText); delta != "" && opts.OnText != nil {
 										opts.OnText(delta)
 									}
 								} else {
@@ -721,8 +706,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 								}
 								seenToolIDs[evt.Item.ID] = true
 							}
-							tools = append(tools, "shell")
-							if opts.OnToolUse != nil {
+							if tools = append(tools, "shell"); opts.OnToolUse != nil {
 								opts.OnToolUse("shell")
 							}
 						case "file_change":
@@ -732,8 +716,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 								}
 								seenToolIDs[evt.Item.ID] = true
 							}
-							tools = append(tools, "file_change")
-							if opts.OnToolUse != nil {
+							if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 								opts.OnToolUse("file_change")
 							}
 						case "mcp_tool_call":
@@ -747,8 +730,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 							if name == "" {
 								name = "mcp"
 							}
-							tools = append(tools, name)
-							if opts.OnToolUse != nil {
+							if tools = append(tools, name); opts.OnToolUse != nil {
 								opts.OnToolUse(name)
 							}
 						case "plan":
@@ -758,8 +740,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 				case "turn.plan.updated":
 					emitCodexPlan(evt.Plan, opts.OnPlan)
 				case "turn.completed":
-					errMsg = ""
-					if evt.Usage != nil {
+					if errMsg = ""; evt.Usage != nil {
 						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = evt.Usage.InputTokens, evt.Usage.OutputTokens, evt.Usage.CachedInputTokens
 						if evt.Usage.CostUSD > 0 {
 							usage.CostUSD = evt.Usage.CostUSD
@@ -793,8 +774,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if ctx.Err() != nil {
 		waitErr, reapedNow = waitCmdBounded(cmd, lineProcKillWait)
 	} else {
-		waitErr, reapedNow = waitCmdBounded(cmd, lineProcPostEOFWait)
-		if !reapedNow {
+		if waitErr, reapedNow = waitCmdBounded(cmd, lineProcPostEOFWait); !reapedNow {
 			_ = killProcessGroup(cmd)
 			waitErr, reapedNow = waitCmdBounded(cmd, lineProcKillWait)
 		}

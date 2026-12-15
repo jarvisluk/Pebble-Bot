@@ -95,8 +95,7 @@ func (h *Hub) isLocalTerminalTarget(raw string) bool {
 	if t == "" || strings.EqualFold(t, "local") {
 		return true
 	}
-	selfID := strings.TrimSpace(h.HostID())
-	if selfID != "" {
+	if selfID := strings.TrimSpace(h.HostID()); selfID != "" {
 		if strings.EqualFold(t, selfID) || strings.EqualFold(t, "host:"+selfID) {
 			return true
 		}

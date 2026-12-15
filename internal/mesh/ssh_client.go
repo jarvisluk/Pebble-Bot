@@ -85,8 +85,7 @@ func DialSSH(ctx context.Context, node *Node, peer PeerID, opts SSHDialOptions) 
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, peer.String(), cfg)
 	close(handshakeDone)
 	if err != nil {
-		_ = stream.Close()
-		if dctx.Err() != nil {
+		if _ = stream.Close(); dctx.Err() != nil {
 			return nil, fmt.Errorf("mesh ssh handshake canceled: %w", dctx.Err())
 		}
 		return nil, fmt.Errorf("mesh ssh handshake: %w", err)
@@ -125,8 +124,7 @@ func (c *SSHClient) ExecStream(ctx context.Context, cmd string, stdin io.Reader,
 		case <-done:
 		}
 	}()
-	err = sess.Run(cmd)
-	if err == nil {
+	if err = sess.Run(cmd); err == nil {
 		return 0, nil
 	}
 	var exitErr *ssh.ExitError
@@ -282,8 +280,7 @@ func (c *SSHClient) InteractiveShell(ctx context.Context, opts ShellOptions) err
 		case <-done:
 		}
 	}()
-	err = sess.Wait()
-	if err != nil {
+	if err = sess.Wait(); err != nil {
 		var exitMissing *ssh.ExitMissingError
 		if errors.As(err, &exitMissing) {
 			if ctx.Err() != nil {

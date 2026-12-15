@@ -337,8 +337,7 @@ func (s *HTTPServer) handleUploadAttachment(w http.ResponseWriter, r *http.Reque
 		}
 		filename := part.FileName()
 		att, serr := s.hub.SaveInboundAttachmentStream(r.Context(), botID, filename, part)
-		_ = part.Close()
-		if serr != nil {
+		if _ = part.Close(); serr != nil {
 			writeAttachmentErr(w, serr)
 			return
 		}

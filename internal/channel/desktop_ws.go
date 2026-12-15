@@ -211,8 +211,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 					zzIf(ctrl != nil, func() { ctrl.SetBitrate(msg.BitrateKbps) })
 				}
 			case "profile":
-				action := qos.SetProfile(msg.Preset, 0)
-				if action.PresetChanged {
+				if action := qos.SetProfile(msg.Preset, 0); action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -296,8 +295,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 						if !ok {
 							break
 						}
-						needLen := 1 + len(chunk.Data)
-						if cap(pktBuf) < needLen {
+						if needLen := 1 + len(chunk.Data); cap(pktBuf) < needLen {
 							pktBuf = make([]byte, needLen)
 						} else {
 							pktBuf = pktBuf[:needLen]

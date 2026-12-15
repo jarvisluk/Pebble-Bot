@@ -88,8 +88,7 @@ func ShellEnv() {
 	}
 }
 func AppendPathIfMissing(pathEnv, dir string) string {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
 		return pathEnv
 	}
 	cleanDir := filepath.Clean(dir)

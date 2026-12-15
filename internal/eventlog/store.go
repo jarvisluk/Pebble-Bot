@@ -1,7 +1,6 @@
 package eventlog
 
 import (
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"database/sql"
@@ -14,17 +13,29 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-const eventSigDomain, defaultMaxBlobSize = "pebble:eventlog:v1:", 512 << 20
+const (
+	eventSigDomain     = "pebble:eventlog:v1:"
+	defaultMaxBlobSize = 512 << 20
+)
 
-var ErrInvalidPrivateKey, ErrInvalidEvent, ErrInvalidEventID, ErrInvalidSignature, ErrLogClosed = errors.New("invalid ed25519 private key"), errors.New("invalid event fields"), errors.New("event id mismatch"), errors.New("invalid event signature"), errors.New("event log is closed")
-var cborEncMode cbor.EncMode
-var cborDecMode cbor.DecMode
+var (
+	ErrInvalidPrivateKey = errors.New("invalid ed25519 private key")
+	ErrInvalidEvent      = errors.New("invalid event fields")
+	ErrInvalidEventID    = errors.New("event id mismatch")
+	ErrInvalidSignature  = errors.New("invalid event signature")
+	ErrLogClosed         = errors.New("event log is closed")
+)
+var (
+	cborEncMode cbor.EncMode
+	cborDecMode cbor.DecMode
+)
 
 func init() {
 	var err error
@@ -32,7 +43,11 @@ func init() {
 	if err != nil {
 		panic(fmt.Sprintf("init canonical cbor enc mode: %v", err))
 	}
-	cborDecMode, err = cbor.DecOptions{MaxNestedLevels: 32, MaxArrayElements: 100000, MaxMapPairs: 100000}.DecMode()
+	cborDecMode, err = cbor.DecOptions{
+		MaxNestedLevels:  32,
+		MaxArrayElements: 100000,
+		MaxMapPairs:      100000,
+	}.DecMode()
 	if err != nil {
 		panic(fmt.Sprintf("init cbor dec mode: %v", err))
 	}
@@ -49,9 +64,10 @@ type Event struct {
 	Sig        []byte   `json:"sig"`
 }
 type StreamCursor struct {
-	HLCMs               int64
-	HLCSeq              uint32
-	AuthorPeer, EventID [32]byte
+	HLCMs      int64
+	HLCSeq     uint32
+	AuthorPeer [32]byte
+	EventID    [32]byte
 }
 
 func (c StreamCursor) IsZero() bool {
@@ -60,7 +76,9 @@ func (c StreamCursor) IsZero() bool {
 func (e Event) Cursor() StreamCursor {
 	return StreamCursor{HLCMs: e.HLC.PhysicalMs, HLCSeq: e.HLC.Logical, AuthorPeer: e.AuthorPeer, EventID: e.ID}
 }
-func (e Event) IDHex() string { return hex.EncodeToString(e.ID[:]) }
+func (e Event) IDHex() string {
+	return hex.EncodeToString(e.ID[:])
+}
 
 type canonicalEventBody struct {
 	StreamID   string   `cbor:"1,keyasint"`
@@ -73,7 +91,9 @@ type canonicalEventBody struct {
 
 func (e Event) CanonicalBytes() ([]byte, error) {
 	payload := e.Payload
-	zzIf(payload == nil, func() { payload = []byte{} })
+	if payload == nil {
+		payload = []byte{}
+	}
 	body := canonicalEventBody{StreamID: e.StreamID, HLCMs: e.HLC.PhysicalMs, HLCSeq: e.HLC.Logical, AuthorPeer: e.AuthorPeer, Kind: e.Kind, Payload: payload}
 	return cborEncMode.Marshal(body)
 }
@@ -94,7 +114,8 @@ func SignEvent(priv ed25519.PrivateKey, streamID string, hlc HLC, kind string, p
 	if len(priv) != ed25519.PrivateKeySize {
 		return Event{}, ErrInvalidPrivateKey
 	}
-	streamID, kind = strings.TrimSpace(streamID), strings.TrimSpace(kind)
+	streamID = strings.TrimSpace(streamID)
+	kind = strings.TrimSpace(kind)
 	if streamID == "" || kind == "" {
 		return Event{}, fmt.Errorf("%w: stream_id and kind must be non-empty", ErrInvalidEvent)
 	}
@@ -133,7 +154,10 @@ func VerifyEvent(ev Event) error {
 	if ev.ID != expectedID {
 		return ErrInvalidEventID
 	}
-	if len(ev.Sig) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(ev.AuthorPeer[:]), eventSigInput(ev.ID), ev.Sig) {
+	if len(ev.Sig) != ed25519.SignatureSize {
+		return ErrInvalidSignature
+	}
+	if !ed25519.Verify(ed25519.PublicKey(ev.AuthorPeer[:]), eventSigInput(ev.ID), ev.Sig) {
 		return ErrInvalidSignature
 	}
 	return nil
@@ -150,8 +174,10 @@ type Reader interface {
 	Subscribe(streamPrefix string, bufSize int) (<-chan Event, func())
 }
 
-var _ Appender = (*Log)(nil)
-var _ Reader = (*Log)(nil)
+var (
+	_ Appender = (*Log)(nil)
+	_ Reader   = (*Log)(nil)
+)
 
 const eventLogSchemaSQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -166,14 +192,12 @@ CREATE TABLE IF NOT EXISTS events (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_events_hlc ON events(hlc_ms, hlc_seq, author_peer, event_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream_hlc ON events(stream_id, hlc_ms, hlc_seq, author_peer, event_id);
-
 CREATE TABLE IF NOT EXISTS blobs (
   hash       BLOB PRIMARY KEY,
   mime       TEXT NOT NULL DEFAULT '',
   size       INTEGER NOT NULL,
   created_ms INTEGER NOT NULL
 ) WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS lww_entities (
   entity_type TEXT NOT NULL,
   entity_id   TEXT NOT NULL,
@@ -188,7 +212,6 @@ CREATE TABLE IF NOT EXISTS lww_entities (
   PRIMARY KEY (entity_type, entity_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_lww_entities_type_deleted ON lww_entities(entity_type, deleted, entity_id);
-
 CREATE TABLE IF NOT EXISTS project_conflicts (
   conflict_id       TEXT PRIMARY KEY,
   project_id        TEXT NOT NULL,
@@ -219,14 +242,27 @@ type openConfig struct {
 }
 
 func WithBlobDir(dir string) Option {
-	return func(c *openConfig) { c.blobDir = strings.TrimSpace(dir) }
+	return func(c *openConfig) {
+		c.blobDir = strings.TrimSpace(dir)
+	}
 }
 func WithClockMaxDrift(d time.Duration) Option {
-	return func(c *openConfig) { c.maxDrift, c.hasMaxDrift = d, true }
+	return func(c *openConfig) {
+		c.maxDrift = d
+		c.hasMaxDrift = true
+	}
 }
-func WithClockNowFunc(fn func() time.Time) Option { return func(c *openConfig) { c.nowFunc = fn } }
+func WithClockNowFunc(fn func() time.Time) Option {
+	return func(c *openConfig) {
+		c.nowFunc = fn
+	}
+}
 func WithMaxBlobSize(maxBytes int64) Option {
-	return func(c *openConfig) { zzIf(maxBytes > 0, func() { c.maxBlobSize = maxBytes }) }
+	return func(c *openConfig) {
+		if maxBytes > 0 {
+			c.maxBlobSize = maxBytes
+		}
+	}
 }
 
 type subscriber struct {
@@ -235,33 +271,37 @@ type subscriber struct {
 	ch     chan Event
 }
 type Log struct {
-	db              *sql.DB
-	dbPath, blobDir string
-	privKey         ed25519.PrivateKey
-	peerID          [32]byte
-	clock           *Clock
-	maxBlobSize     int64
-	memBlobMu       sync.RWMutex
-	memBlobs        map[[32]byte][]byte
-	subMu           sync.RWMutex
-	nextID          uint64
-	subs            map[uint64]*subscriber
-	closeMu         sync.Mutex
-	closed          bool
-	eventCount      atomic.Int64
+	db          *sql.DB
+	dbPath      string
+	blobDir     string
+	privKey     ed25519.PrivateKey
+	peerID      [32]byte
+	clock       *Clock
+	maxBlobSize int64
+	memBlobMu   sync.RWMutex
+	memBlobs    map[[32]byte][]byte
+	subMu       sync.RWMutex
+	nextID      uint64
+	subs        map[uint64]*subscriber
+	closeMu     sync.Mutex
+	closed      bool
+	eventCount  atomic.Int64
+	idIdx       idIndex
 }
 
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == "" || dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
 		return "", err
 	}
 	slash := filepath.ToSlash(absPath)
-	zzIf(!strings.HasPrefix(slash, "/"), func() { slash = "/" + slash })
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)"}
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(268435456)&_pragma=wal_autocheckpoint(4000)"}
 	return u.String(), nil
 }
 func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, error) {
@@ -276,14 +316,20 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 	copy(peerID[:], pub)
 	cfg := openConfig{maxBlobSize: defaultMaxBlobSize}
 	for _, opt := range opts {
-		zzIf(opt != nil, func() { opt(&cfg) })
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
-	dbPath = cmp.Or(dbPath, ":memory:")
+	if dbPath == "" {
+		dbPath = ":memory:"
+	}
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 			return nil, fmt.Errorf("create eventlog dir: %w", err)
 		}
-		zzIf(cfg.blobDir == "", func() { cfg.blobDir = filepath.Join(filepath.Dir(dbPath), "blobs") })
+		if cfg.blobDir == "" {
+			cfg.blobDir = filepath.Join(filepath.Dir(dbPath), "blobs")
+		}
 	}
 	if cfg.blobDir != "" {
 		if err := os.MkdirAll(cfg.blobDir, 0o755); err != nil {
@@ -308,8 +354,12 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 		return nil, fmt.Errorf("init eventlog schema: %w", err)
 	}
 	var clockOpts []ClockOption
-	zzIf(cfg.hasMaxDrift, func() { clockOpts = append(clockOpts, WithMaxDrift(cfg.maxDrift)) })
-	zzIf(cfg.nowFunc != nil, func() { clockOpts = append(clockOpts, WithNowFunc(cfg.nowFunc)) })
+	if cfg.hasMaxDrift {
+		clockOpts = append(clockOpts, WithMaxDrift(cfg.maxDrift))
+	}
+	if cfg.nowFunc != nil {
+		clockOpts = append(clockOpts, WithNowFunc(cfg.nowFunc))
+	}
 	clk := NewClock(peerID, clockOpts...)
 	var maxMs int64
 	var maxSeq uint32
@@ -319,17 +369,32 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 	keyCopy := make(ed25519.PrivateKey, len(privKey))
 	copy(keyCopy, privKey)
 	l := &Log{db: db, dbPath: dbPath, blobDir: cfg.blobDir, privKey: keyCopy, peerID: peerID, clock: clk, maxBlobSize: cfg.maxBlobSize, subs: make(map[uint64]*subscriber)}
-	zzIf(cfg.blobDir == "", func() { l.memBlobs = make(map[[32]byte][]byte) })
-	var initialCount int64
-	if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&initialCount); err == nil {
-		l.eventCount.Store(initialCount)
+	if cfg.blobDir == "" {
+		l.memBlobs = make(map[[32]byte][]byte)
+	}
+	if existingIDs, qerr := l.loadAllEventIDsFromDB(context.Background()); qerr == nil {
+		l.eventCount.Store(int64(len(existingIDs)))
+		l.idIdx.load(existingIDs)
+	} else {
+		var initialCount int64
+		if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&initialCount); err == nil {
+			l.eventCount.Store(initialCount)
+		}
 	}
 	return l, nil
 }
-func (l *Log) PeerID() [32]byte { return l.peerID }
-func (l *Log) Clock() *Clock    { return l.clock }
-func (l *Log) DBPath() string   { return l.dbPath }
-func (l *Log) BlobDir() string  { return l.blobDir }
+func (l *Log) PeerID() [32]byte {
+	return l.peerID
+}
+func (l *Log) Clock() *Clock {
+	return l.clock
+}
+func (l *Log) DBPath() string {
+	return l.dbPath
+}
+func (l *Log) BlobDir() string {
+	return l.blobDir
+}
 func (l *Log) Close() error {
 	if l == nil {
 		return nil
@@ -365,7 +430,9 @@ func (l *Log) ensureOpen() error {
 	return nil
 }
 func (l *Log) Subscribe(streamPrefix string, bufSize int) (<-chan Event, func()) {
-	zzIf(bufSize <= 0, func() { bufSize = 64 })
+	if bufSize <= 0 {
+		bufSize = 64
+	}
 	ch := make(chan Event, bufSize)
 	l.closeMu.Lock()
 	if l.closed {
@@ -418,7 +485,9 @@ func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []
 	if err != nil {
 		return Event{}, err
 	}
-	zzIf(inserted, func() { l.notifySubscribers(ev) })
+	if inserted {
+		l.notifySubscribers(ev)
+	}
 	return ev, nil
 }
 func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
@@ -432,7 +501,9 @@ func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	zzIf(inserted, func() { l.notifySubscribers(ev) })
+	if inserted {
+		l.notifySubscribers(ev)
+	}
 	return inserted, nil
 }
 func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
@@ -442,6 +513,53 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 	}
 	return len(inserted), nil
 }
+func verifyEventsParallel(events []Event) error {
+	if len(events) < 8 {
+		for i := range events {
+			if err := VerifyEvent(events[i]); err != nil {
+				return fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
+			}
+		}
+		return nil
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > len(events) {
+		workers = len(events)
+	}
+	var (
+		nextIdx  atomic.Int64
+		firstErr atomic.Pointer[error]
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if firstErr.Load() != nil {
+					return
+				}
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(events) {
+					return
+				}
+				if err := VerifyEvent(events[idx]); err != nil {
+					wrapped := fmt.Errorf("verify event %x: %w", events[idx].ID[:4], err)
+					firstErr.CompareAndSwap(nil, &wrapped)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if errPtr := firstErr.Load(); errPtr != nil {
+		return *errPtr
+	}
+	return nil
+}
 func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
@@ -449,21 +567,21 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	if len(events) == 0 {
 		return nil, nil
 	}
-	for i := range events {
-		if err := VerifyEvent(events[i]); err != nil {
-			return nil, fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
-		}
+	if err := verifyEventsParallel(events); err != nil {
+		return nil, err
+	}
+	candidates, usedIdx := l.idIdx.filterNew(events)
+	if usedIdx && len(candidates) == 0 {
+		return nil, nil
+	}
+	if !usedIdx {
+		candidates = events
 	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin event batch tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
-	if err != nil {
-		return nil, fmt.Errorf("prepare duplicate check: %w", err)
-	}
-	defer checkStmt.Close()
 	insStmt, err := tx.PrepareContext(ctx, `
 		INSERT OR IGNORE INTO events(event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -473,19 +591,34 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	}
 	defer insStmt.Close()
 	var newEvents []Event
-	for _, ev := range events {
-		var exists int
-		err := checkStmt.QueryRowContext(ctx, ev.ID[:]).Scan(&exists)
-		if err == nil {
-			continue
+	if usedIdx {
+		newEvents = make([]Event, 0, len(candidates))
+		for _, ev := range candidates {
+			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
+				return nil, err
+			}
+			newEvents = append(newEvents, ev)
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("check duplicate event: %w", err)
+	} else {
+		checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
+		if err != nil {
+			return nil, fmt.Errorf("prepare duplicate check: %w", err)
 		}
-		if err := l.clock.ValidateDrift(ev.HLC); err != nil {
-			return nil, err
+		defer checkStmt.Close()
+		for _, ev := range candidates {
+			var exists int
+			err := checkStmt.QueryRowContext(ctx, ev.ID[:]).Scan(&exists)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("check duplicate event: %w", err)
+			}
+			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
+				return nil, err
+			}
+			newEvents = append(newEvents, ev)
 		}
-		newEvents = append(newEvents, ev)
 	}
 	var newlyInserted []Event
 	for _, ev := range newEvents {
@@ -493,7 +626,9 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 			return nil, err
 		}
 		payload := ev.Payload
-		zzIf(payload == nil, func() { payload = []byte{} })
+		if payload == nil {
+			payload = []byte{}
+		}
 		res, err := insStmt.ExecContext(ctx, ev.ID[:], ev.StreamID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.Kind, payload, ev.Sig)
 		if err != nil {
 			return nil, fmt.Errorf("insert event: %w", err)
@@ -513,7 +648,14 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit event batch tx: %w", err)
 	}
-	zzIf(len(newlyInserted) > 0, func() { l.eventCount.Add(int64(len(newlyInserted))) })
+	if len(newlyInserted) > 0 {
+		l.eventCount.Add(int64(len(newlyInserted)))
+		ids := make([][32]byte, len(newlyInserted))
+		for i := range newlyInserted {
+			ids[i] = newlyInserted[i].ID
+		}
+		l.idIdx.addBatch(ids)
+	}
 	for _, ev := range newlyInserted {
 		l.notifySubscribers(ev)
 	}
@@ -539,7 +681,9 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 		}
 	}
 	payload := ev.Payload
-	zzIf(payload == nil, func() { payload = []byte{} })
+	if payload == nil {
+		payload = []byte{}
+	}
 	res, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO events(event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -561,12 +705,16 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 		return false, fmt.Errorf("commit event tx: %w", err)
 	}
 	l.eventCount.Add(1)
+	l.idIdx.add(ev.ID)
 	return true, nil
 }
 func scanEventRow(scanner interface{ Scan(...any) error }) (Event, error) {
-	var ev Event
-	var idBytes, peerBytes []byte
-	var hlcSeq int64
+	var (
+		ev        Event
+		idBytes   []byte
+		peerBytes []byte
+		hlcSeq    int64
+	)
 	if err := scanner.Scan(&idBytes, &ev.StreamID, &ev.HLC.PhysicalMs, &hlcSeq, &peerBytes, &ev.Kind, &ev.Payload, &ev.Sig); err != nil {
 		return Event{}, err
 	}
@@ -601,8 +749,10 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
-	var query string
-	var args []any
+	var (
+		query string
+		args  []any
+	)
 	if afterHLC.IsZero() {
 		query = `
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
@@ -692,8 +842,10 @@ func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, e
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
-	var query string
-	var args []any
+	var (
+		query string
+		args  []any
+	)
 	if afterHLC.IsZero() {
 		query = `
 			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
@@ -742,10 +894,58 @@ func (l *Log) CountEvents(_ context.Context) (int64, error) {
 	}
 	return l.eventCount.Load(), nil
 }
-func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
+func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 256
+	byID := make(map[[32]byte]Event, len(ids))
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(chunk))
+		for i := range chunk {
+			args[i] = chunk[i][:]
+		}
+		rows, err := l.db.QueryContext(ctx, `
+			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
+			FROM events
+			WHERE event_id IN (`+ph+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			ev, serr := scanEventRow(rows)
+			if serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			byID[ev.ID] = ev
+		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return nil, rerr
+		}
+		_ = rows.Close()
+	}
+	out := make([]Event, 0, len(byID))
+	for _, id := range ids {
+		if ev, ok := byID[id]; ok {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+func (l *Log) loadAllEventIDsFromDB(ctx context.Context) ([][32]byte, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
 	if err != nil {
 		return nil, err
@@ -765,4 +965,13 @@ func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
+	if err := l.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if ids, ok := l.idIdx.listInRange(nil, nil); ok {
+		return ids, nil
+	}
+	return l.loadAllEventIDsFromDB(ctx)
 }

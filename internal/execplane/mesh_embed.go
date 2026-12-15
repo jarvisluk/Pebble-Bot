@@ -109,8 +109,7 @@ func (s *MeshEmbedServer) handleStream(ctx context.Context, peer mesh.PeerID, st
 		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: false, Error: "invalid embedding request"})
 		return
 	}
-	req.Model = strings.TrimSpace(req.Model)
-	if len(req.Inputs) == 0 {
+	if req.Model = strings.TrimSpace(req.Model); len(req.Inputs) == 0 {
 		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: true, Model: req.Model})
 		return
 	}

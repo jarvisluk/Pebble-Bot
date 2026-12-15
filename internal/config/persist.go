@@ -111,8 +111,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		cfg.DefaultModels[k] = strings.TrimSpace(expandEnv(v))
 	}
 	cfg.DesktopHarness = strings.TrimSpace(cfg.DesktopHarness)
-	cfg.DesktopModel = strings.TrimSpace(expandEnv(cfg.DesktopModel))
-	if cfg.BackgroundModel != nil {
+	if cfg.DesktopModel = strings.TrimSpace(expandEnv(cfg.DesktopModel)); cfg.BackgroundModel != nil {
 		if err := ValidateBackgroundModelConfig(cfg.BackgroundModel); err != nil {
 			return nil, cfgPath, err
 		}
@@ -159,8 +158,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			ws.AutoFastForward = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
 			ws.RootCommit = strings.TrimSpace(ws.RootCommit)
 			ws.CanonicalOrigin = strings.TrimSpace(ws.CanonicalOrigin)
-			ws.UpstreamURL = strings.TrimSpace(expandEnv(ws.UpstreamURL))
-			if ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~" {
+			if ws.UpstreamURL = strings.TrimSpace(expandEnv(ws.UpstreamURL)); ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~" {
 				ws.Path = absFrom(projectRoot, ws.Path)
 			}
 			if err := ValidateNodeWorkspaceConfig(*ws); err != nil {
@@ -191,16 +189,14 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		}
 	}
 	cfg.Push.RelayURL = strings.TrimSpace(expandEnv(cfg.Push.RelayURL))
-	cfg.Push.APNs.KeyPath = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPath))
-	if cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath) {
+	if cfg.Push.APNs.KeyPath = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPath)); cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath) {
 		cfg.Push.APNs.KeyPath = absFrom(projectRoot, cfg.Push.APNs.KeyPath)
 	}
 	cfg.Push.APNs.KeyPEM = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPEM))
 	cfg.Push.APNs.KeyID = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyID))
 	cfg.Push.APNs.TeamID = strings.TrimSpace(expandEnv(cfg.Push.APNs.TeamID))
 	cfg.Push.APNs.BundleID = strings.TrimSpace(expandEnv(cfg.Push.APNs.BundleID))
-	cfg.Push.APNs.DefaultEnv = strings.ToLower(strings.TrimSpace(expandEnv(cfg.Push.APNs.DefaultEnv)))
-	if cfg.Memory != nil {
+	if cfg.Push.APNs.DefaultEnv = strings.ToLower(strings.TrimSpace(expandEnv(cfg.Push.APNs.DefaultEnv))); cfg.Memory != nil {
 		if err := ValidateMemoryConfig(cfg.Memory); err != nil {
 			return nil, cfgPath, err
 		}
@@ -233,17 +229,14 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		p.RootCommit = strings.TrimSpace(p.RootCommit)
 		p.CanonicalOrigin = strings.TrimSpace(p.CanonicalOrigin)
 		p.Relay.Mode = p.Relay.EffectiveMode()
-		p.Relay.URL = strings.TrimSpace(expandEnv(p.Relay.URL))
-		if p.Relay.URL != "" {
+		if p.Relay.URL = strings.TrimSpace(expandEnv(p.Relay.URL)); p.Relay.URL != "" {
 			if err := project.ValidateRemoteURL(p.Relay.URL); err != nil {
 				return nil, cfgPath, fmt.Errorf("project %q relay.url: %w", p.ID, err)
 			}
 		}
 		p.Relay.RefNamespace = p.Relay.EffectiveRefNamespace()
-		p.Relay.CredEnvVar = strings.TrimSpace(p.Relay.CredEnvVar)
-		if p.Upstream != nil {
-			p.Upstream.URL = strings.TrimSpace(expandEnv(p.Upstream.URL))
-			if p.Upstream.URL != "" {
+		if p.Relay.CredEnvVar = strings.TrimSpace(p.Relay.CredEnvVar); p.Upstream != nil {
+			if p.Upstream.URL = strings.TrimSpace(expandEnv(p.Upstream.URL)); p.Upstream.URL != "" {
 				if err := project.ValidateRemoteURL(p.Upstream.URL); err != nil {
 					return nil, cfgPath, fmt.Errorf("project %q upstream.url: %w", p.ID, err)
 				}
@@ -257,8 +250,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	cfg.StateFile = cmp.Or(cfg.StateFile, "./state/sessions.json")
 	cfg.StateFile = absFrom(projectRoot, cfg.StateFile)
 	cfg.MessagesDir = cmp.Or(cfg.MessagesDir, "./state/messages")
-	cfg.MessagesDir = absFrom(projectRoot, cfg.MessagesDir)
-	if cfg.HTTP.Host == "" {
+	if cfg.MessagesDir = absFrom(projectRoot, cfg.MessagesDir); cfg.HTTP.Host == "" {
 		cfg.HTTP.Host = "127.0.0.1"
 	}
 	if cfg.HTTP.Port == 0 {

@@ -54,8 +54,7 @@ func (s *HTTPServer) initIntranet() {
 			}
 			return false
 		})
-		s.intranetMesh = intranet.NewMeshServer(intranet.MeshServerOptions{AllowAccess: s.peerIntranetAllowed, IsRevoked: s.isMeshPeerRevoked, IsPortDenied: s.isLocalIntranetPortBlocked, Discover: func(ctx context.Context) []intranet.DiscoveredService { return s.intranetScanner.Scan(ctx, false) }})
-		if s.hub != nil {
+		if s.intranetMesh = intranet.NewMeshServer(intranet.MeshServerOptions{AllowAccess: s.peerIntranetAllowed, IsRevoked: s.isMeshPeerRevoked, IsPortDenied: s.isLocalIntranetPortBlocked, Discover: func(ctx context.Context) []intranet.DiscoveredService { return s.intranetScanner.Scan(ctx, false) }}); s.hub != nil {
 			snap := s.hub.IntranetSettingsSnapshot()
 			s.intranetForwards.SyncRules(snap.Forwards)
 		}
@@ -260,8 +259,7 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 	var wg sync.WaitGroup
 	selfID, selfTarget := strings.TrimSpace(s.selfHostID()), "local"
 	zzSet(selfID != "", &selfTarget, "host:"+selfID)
-	selfName := s.resolveIntranetDeviceName("local")
-	if !callerViaTunnel || s.peerIntranetAllowed() {
+	if selfName := s.resolveIntranetDeviceName("local"); !callerViaTunnel || s.peerIntranetAllowed() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -392,8 +390,7 @@ func (s *HTTPServer) handleCreateIntranetSession(w http.ResponseWriter, r *http.
 			}
 			if reqPath == "" {
 				p := u.EscapedPath()
-				p = cmp.Or(p, "/")
-				if u.RawQuery != "" {
+				if p = cmp.Or(p, "/"); u.RawQuery != "" {
 					p += "?" + u.RawQuery
 				}
 				if u.Fragment != "" {
@@ -460,8 +457,7 @@ func (s *HTTPServer) resolveSessionBindAndPublicHost(r *http.Request) (bindHost 
 	if h, _, err := net.SplitHostPort(reqHost); err == nil {
 		reqHost = h
 	}
-	reqHost = strings.Trim(reqHost, "[]")
-	if reqHost == "" || reqHost == "127.0.0.1" || strings.EqualFold(reqHost, "localhost") || reqHost == "::1" {
+	if reqHost = strings.Trim(reqHost, "[]"); reqHost == "" || reqHost == "127.0.0.1" || strings.EqualFold(reqHost, "localhost") || reqHost == "::1" {
 		if strings.EqualFold(reqHost, "localhost") {
 			return "127.0.0.1", "localhost"
 		}
@@ -555,8 +551,7 @@ func (s *HTTPServer) handleUpsertIntranetForward(w http.ResponseWriter, r *http.
 		snap := s.hub.IntranetSettingsSnapshot()
 		for _, existing := range snap.Forwards {
 			if existing.ID == pathID {
-				body.Target = cmp.Or(body.Target, existing.Target)
-				if body.RemotePort == 0 {
+				if body.Target = cmp.Or(body.Target, existing.Target); body.RemotePort == 0 {
 					body.RemotePort = existing.RemotePort
 				}
 				if body.LocalPort == 0 {
@@ -694,8 +689,7 @@ func (c *wsNetConn) Read(p []byte) (int, error) {
 		if c.curR != nil {
 			n, err := c.curR.Read(p)
 			if err == io.EOF {
-				c.curR = nil
-				if n > 0 {
+				if c.curR = nil; n > 0 {
 					return n, nil
 				}
 				continue
@@ -722,8 +716,7 @@ func (c *wsNetConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.cancel()
-		err = c.ws.Close(websocket.StatusNormalClosure, "")
-		if c.cleanup != nil {
+		if err = c.ws.Close(websocket.StatusNormalClosure, ""); c.cleanup != nil {
 			c.cleanup()
 		}
 	})

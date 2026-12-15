@@ -50,8 +50,7 @@ func TestQuestionsHTTPAPI(t *testing.T) {
 		var body struct {
 			Items []hub.PendingQuestion `json:"items"`
 		}
-		_ = json.Unmarshal(listRec.Body.Bytes(), &body)
-		if len(body.Items) == 1 {
+		if _ = json.Unmarshal(listRec.Body.Bytes(), &body); len(body.Items) == 1 {
 			qID = body.Items[0].ID
 			break
 		}
@@ -108,13 +107,11 @@ func TestApprovalsAndDefaultPermissionModeHTTPRoutes(t *testing.T) {
 	var aprID string
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		rec := doReq(http.MethodGet, "/api/approvals?botId=assistant", "", "Bearer secret-token")
-		if rec.Code == http.StatusOK {
+		if rec := doReq(http.MethodGet, "/api/approvals?botId=assistant", "", "Bearer secret-token"); rec.Code == http.StatusOK {
 			var doc struct {
 				Items []hub.PendingApproval `json:"items"`
 			}
-			_ = json.Unmarshal(rec.Body.Bytes(), &doc)
-			if len(doc.Items) == 1 {
+			if _ = json.Unmarshal(rec.Body.Bytes(), &doc); len(doc.Items) == 1 {
 				aprID = doc.Items[0].ID
 				break
 			}

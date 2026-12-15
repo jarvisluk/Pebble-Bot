@@ -116,8 +116,7 @@ func sanitizeRenameSuffix(raw string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range s {
-		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
-		if isAlnum {
+		if isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'); isAlnum {
 			b.WriteRune(r)
 			prevDash = false
 		} else if (r == '-' || r == '_') && b.Len() > 0 && !prevDash {
@@ -185,8 +184,7 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 			plan.Bots = append(plan.Bots, BotMergeItem{BotID: id, Classification: BotPlanKeepLocalOnly, LocalName: lb.Name, LocalDescription: lb.Description, LocalScheduleCount: len(lb.Schedules)})
 			plan.Summary.BotsKeepLocalOnly++
 		case hasLocal && hasRemote:
-			diffs := diffPortableBot(lb, rb)
-			if len(diffs) == 0 {
+			if diffs := diffPortableBot(lb, rb); len(diffs) == 0 {
 				plan.Bots = append(plan.Bots, BotMergeItem{BotID: id, Classification: BotPlanIdentical, LocalName: lb.Name, RemoteName: rb.Name, LocalDescription: lb.Description, RemoteDescription: rb.Description, LocalScheduleCount: len(lb.Schedules), RemoteScheduleCount: len(rb.Schedules), RemoteUpdatedAt: rb.UpdatedAt})
 				plan.Summary.BotsIdentical++
 			} else {

@@ -53,8 +53,7 @@ func matchETag(cachedETag, prefix string, tagged bool) string {
 	return ""
 }
 func tagETag(etag, prefix string, tagged bool) string {
-	etag = strings.TrimSpace(etag)
-	if etag == "" || !tagged {
+	if etag = strings.TrimSpace(etag); etag == "" || !tagged {
 		return etag
 	}
 	return prefix + etag
@@ -177,8 +176,7 @@ func (c *Checker) checkManifest(ctx context.Context, client *http.Client, repo, 
 		if !ok {
 			continue
 		}
-		v, _ := ParseVersion(info.Version)
-		if best == nil || Compare(v, bestVer) > 0 {
+		if v, _ := ParseVersion(info.Version); best == nil || Compare(v, bestVer) > 0 {
 			best, bestVer = info, v
 		}
 	}
@@ -235,8 +233,7 @@ func (c *Checker) checkGitHubWeb(ctx context.Context, client *http.Client, repo,
 		if sameCached {
 			atomETagReq = matchETag(cachedETag, etagPrefixAtom, taggedETag)
 		}
-		entries, atomETag, notModified, atomErr := c.fetchAtomFeed(ctx, client, repo, webBase, atomETagReq, sameCached)
-		if atomErr == nil {
+		if entries, atomETag, notModified, atomErr := c.fetchAtomFeed(ctx, client, repo, webBase, atomETagReq, sameCached); atomErr == nil {
 			if notModified && sameCached {
 				cp := *cached
 				return &cp, tagETag(atomETag, etagPrefixAtom, taggedETag), nil
@@ -427,8 +424,7 @@ func extractTagFromReleasePath(p string) (string, bool) {
 	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
 		rest = rest[:slash]
 	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
+	if rest = strings.TrimSpace(rest); rest == "" {
 		return "", false
 	}
 	if unesc, err := url.PathUnescape(rest); err == nil && unesc != "" {
@@ -527,8 +523,7 @@ func applyHTMLTagBreak(b *strings.Builder, name string, closing bool) {
 		if closing {
 			ensureNewline()
 		} else {
-			s := b.String()
-			if len(s) > 0 && !strings.HasSuffix(s, "\n\n") {
+			if s := b.String(); len(s) > 0 && !strings.HasSuffix(s, "\n\n") {
 				if !strings.HasSuffix(s, "\n") {
 					b.WriteString("\n\n")
 				} else {

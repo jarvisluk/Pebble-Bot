@@ -303,8 +303,7 @@ func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Resu
 	}
 	opts := project.ContextOptions{ProjectID: strings.TrimSpace(args.ProjectID), NodeID: a.nodeID, MaxChars: args.MaxChars}
 	if ws != nil {
-		opts.WorkspaceID = ws.ID
-		if opts.ProjectID == "" {
+		if opts.WorkspaceID = ws.ID; opts.ProjectID == "" {
 			opts.ProjectID = strings.TrimSpace(ws.ProjectID)
 		}
 	}
@@ -455,8 +454,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	if relayMode == "" {
 		meta := a.relayMetaFor(projectID)
 		relayMode = meta.effectiveMode()
-		relayURL = cmp.Or(relayURL, meta.RelayURL)
-		if refNS == "" {
+		if relayURL = cmp.Or(relayURL, meta.RelayURL); refNS == "" {
 			refNS = meta.effectiveRefNamespace()
 		}
 		credEnv = cmp.Or(credEnv, meta.CredEnvVar)
@@ -466,8 +464,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		if refNS != "" {
 			m.RefNamespace = refNS
 		}
-		m.CredEnvVar = credEnv
-		if args.ExpectedRoot != "" {
+		if m.CredEnvVar = credEnv; args.ExpectedRoot != "" {
 			m.ExpectedRoot = strings.TrimSpace(args.ExpectedRoot)
 		}
 		if args.AutoFastForward != "" {
@@ -482,8 +479,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		return projectErrorResult(err)
 	}
 	direction := strings.ToLower(strings.TrimSpace(args.Direction))
-	direction = cmp.Or(direction, "both")
-	if direction != "both" && direction != "push" && direction != "fetch" {
+	if direction = cmp.Or(direction, "both"); direction != "both" && direction != "push" && direction != "fetch" {
 		return projectErrorResult(&project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("invalid sync direction %q (expected both, push, or fetch)", args.Direction)})
 	}
 	remoteName, shadowWIP := cmp.Or(strings.TrimSpace(args.RemoteName), project.DefaultRemoteName), false
@@ -492,8 +488,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	} else if ws != nil && ws.ShadowWIP != nil {
 		shadowWIP = *ws.ShadowWIP
 	} else {
-		meta := a.relayMetaFor(projectID)
-		if meta.ShadowWIP != nil {
+		if meta := a.relayMetaFor(projectID); meta.ShadowWIP != nil {
 			shadowWIP = *meta.ShadowWIP
 		}
 	}
@@ -511,8 +506,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
-		resp.Push = pushRes
-		if pushRes != nil && pushRes.RefsDigest != "" && !pushRes.Deferred {
+		if resp.Push = pushRes; pushRes != nil && pushRes.RefsDigest != "" && !pushRes.Deferred {
 			a.recordWorkspaceDigest(projectID, dir, pushRes.RefsDigest)
 		}
 		if pushRes != nil && pushRes.Pushed && strings.EqualFold(relayMode, project.RelayModeExternal) {
@@ -568,12 +562,10 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 		if strings.TrimSpace(args.RelayMode) != "" {
 			m.RelayMode = strings.TrimSpace(args.RelayMode)
 		}
-		m.RelayURL = strings.TrimSpace(args.RelayURL)
-		if strings.TrimSpace(args.RefNamespace) != "" {
+		if m.RelayURL = strings.TrimSpace(args.RelayURL); strings.TrimSpace(args.RefNamespace) != "" {
 			m.RefNamespace = strings.TrimSpace(args.RefNamespace)
 		}
-		m.CredEnvVar = strings.TrimSpace(args.RelayCredEnv)
-		if res.RootCommit != "" {
+		if m.CredEnvVar = strings.TrimSpace(args.RelayCredEnv); res.RootCommit != "" {
 			m.ExpectedRoot = res.RootCommit
 		}
 	})
@@ -793,8 +785,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 				fcancel()
 				if ferr == nil && (fres == nil || !fres.Deferred) {
 					a.projSyncMu.Lock()
-					st.fetchQueued = false
-					if dueReconcile {
+					if st.fetchQueued = false; dueReconcile {
 						st.lastReconcile = now
 					}
 					a.projSyncMu.Unlock()

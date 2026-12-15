@@ -42,11 +42,10 @@ func listOSListeningPorts(_ context.Context) []rawListeningPort {
 				continue
 			}
 			inode := fields[9]
-			entries = append(entries, struct {
+			if entries = append(entries, struct {
 				port  int
 				inode string
-			}{port: port, inode: inode})
-			if inode != "0" && inode != "" {
+			}{port: port, inode: inode}); inode != "0" && inode != "" {
 				inodes[inode] = port
 			}
 		}
@@ -70,8 +69,7 @@ func parseProcNetLocalAddr(raw string) (int, bool) {
 	if err != nil || port64 == 0 {
 		return 0, false
 	}
-	ipHex := parts[0]
-	if len(ipHex) == 8 {
+	if ipHex := parts[0]; len(ipHex) == 8 {
 		b, err := hex.DecodeString(ipHex)
 		if err != nil || len(b) != 4 {
 			return 0, false
@@ -131,8 +129,7 @@ func resolveLinuxInodeProcesses(wanted map[string]int) map[string]string {
 				b, _ := os.ReadFile(filepath.Join("/proc", name, "comm"))
 				comm = strings.TrimSpace(string(b))
 			}
-			out[inode] = comm
-			if len(out) >= len(wanted) {
+			if out[inode] = comm; len(out) >= len(wanted) {
 				return out
 			}
 		}

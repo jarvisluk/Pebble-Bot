@@ -54,8 +54,7 @@ func TestHTTPRippleEndToEnd(t *testing.T) {
 	for time.Now().Before(deadline) {
 		gRec := doJSON(http.MethodGet, "/api/ripples/"+created.ID, "")
 		var cur state.Ripple
-		_ = json.Unmarshal(gRec.Body.Bytes(), &cur)
-		if cur.WaitingCount >= 1 {
+		if _ = json.Unmarshal(gRec.Body.Bytes(), &cur); cur.WaitingCount >= 1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

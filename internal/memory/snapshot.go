@@ -38,24 +38,20 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	if userMD := s.readSharedUserMD(); userMD != "" {
 		sections = append(sections, "## User Profile\n"+truncateSnapshotSection(userMD, userBudget))
 	}
-	globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal)
-	if globalSummary != "" {
+	if globalSummary := s.renderGlobalSnapshotSection(ctx, dedupExternal); globalSummary != "" {
 		sections = append(sections, "## Global Memory\n"+truncateSnapshotSection(globalSummary, globalBudget))
 	}
 	if projectID != "" && validateProjectID(projectID) == nil {
-		projSummary := s.renderProjectSnapshotSection(ctx, projectID)
-		if projSummary != "" {
+		if projSummary := s.renderProjectSnapshotSection(ctx, projectID); projSummary != "" {
 			sections = append(sections, fmt.Sprintf("## Project Memory (%s)\n%s", projectID, truncateSnapshotSection(projSummary, botBudget)))
 		}
 	}
 	if botID != "" && validateBotID(botID) == nil {
-		botSummary := s.renderBotSnapshotSection(ctx, botID)
-		if botSummary != "" {
+		if botSummary := s.renderBotSnapshotSection(ctx, botID); botSummary != "" {
 			sections = append(sections, fmt.Sprintf("## Bot Memory (%s)\n%s", botID, truncateSnapshotSection(botSummary, botBudget)))
 		}
 	}
-	dailyHeadings := s.collectRecentDailyHeadings(botID, projectID, now)
-	if dailyHeadings != "" {
+	if dailyHeadings := s.collectRecentDailyHeadings(botID, projectID, now); dailyHeadings != "" {
 		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
 	}
 	var boundarySection string
@@ -100,8 +96,7 @@ func (s *Store) readSharedUserMD() string {
 	return strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
 }
 func (s *Store) renderGlobalSnapshotSection(ctx context.Context, omitImportedGlobal bool) string {
-	idxDoc, err := s.ReadIndex(ctx, ScopeGlobal, "")
-	if err == nil && strings.TrimSpace(idxDoc.Content) != "" {
+	if idxDoc, err := s.ReadIndex(ctx, ScopeGlobal, ""); err == nil && strings.TrimSpace(idxDoc.Content) != "" {
 		content := strings.TrimSpace(idxDoc.Content)
 		if omitImportedGlobal {
 			content = s.filterImportedGlobalLines(ctx, content)
@@ -219,8 +214,7 @@ func (s *Store) filterImportedGlobalLines(ctx context.Context, content string) s
 func pruneEmptyMarkdownSections(lines []string) string {
 	var out []string
 	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(trimmed, "#") {
+		if trimmed := strings.TrimSpace(lines[i]); strings.HasPrefix(trimmed, "#") {
 			hasContent := false
 			for j := i + 1; j < len(lines); j++ {
 				t := strings.TrimSpace(lines[j])
@@ -288,10 +282,8 @@ func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Tim
 func extractMarkdownHeadings(raw string) []string {
 	var out []string
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
-			h := strings.TrimSpace(strings.TrimLeft(trimmed, "# "))
-			if h != "" {
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+			if h := strings.TrimSpace(strings.TrimLeft(trimmed, "# ")); h != "" {
 				out = append(out, h)
 			}
 		}
@@ -306,8 +298,7 @@ func buildExternalMemoryBoundaryDirective(privateSessions bool) string {
 	return "## Memory Boundary\n" + line1 + "\n" + line2
 }
 func truncateSnapshotSection(s string, maxRunes int) string {
-	s = strings.TrimSpace(s)
-	if maxRunes <= 0 {
+	if s = strings.TrimSpace(s); maxRunes <= 0 {
 		return s
 	}
 	runes := []rune(s)

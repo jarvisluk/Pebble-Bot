@@ -28,8 +28,7 @@ func TestTaskEventsExcludeChunks(t *testing.T) {
 	mux := srv.srv.Handler
 	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Host = "127.0.0.1:3789"
-		if body != "" {
+		if req.Host = "127.0.0.1:3789"; body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		rec := httptest.NewRecorder()
@@ -45,8 +44,7 @@ func TestTaskEventsExcludeChunks(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		getRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID, "")
-		_ = json.Unmarshal(getRec.Body.Bytes(), &spawned)
-		if spawned.Status == state.TaskStatusCompleted {
+		if _ = json.Unmarshal(getRec.Body.Bytes(), &spawned); spawned.Status == state.TaskStatusCompleted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

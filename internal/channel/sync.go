@@ -6,7 +6,6 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -44,8 +43,7 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 			cfg = s.hub.Config()
 			store = s.hub.Store()
 		}
-		s.syncSvc = syncer.NewWithStore(cfg, store)
-		if s.hub != nil {
+		if s.syncSvc = syncer.NewWithStore(cfg, store); s.hub != nil {
 			s.syncSvc.SetApplyPortableFunc(s.hub.ApplyPortableBundle)
 			s.syncSvc.SetExportPortableFunc(s.hub.ExportPortableBundle)
 		}
@@ -94,9 +92,11 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+	if res.Changed {
+		if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	resp := map[string]any{"ok": true, "changed": res.Changed, "added": res.Added, "updated": res.Updated}
 	if len(res.Deleted) > 0 {
@@ -118,7 +118,8 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	includeMedia, svc := r.URL.Query().Get("media") == "1" || strings.EqualFold(r.URL.Query().Get("media"), "true"), s.syncService()
+	includeMedia := r.URL.Query().Get("media") == "1" || strings.EqualFold(r.URL.Query().Get("media"), "true")
+	svc := s.syncService()
 	m, err := syncer.BuildManifestWithStore(s.hub.Config().ProjectRoot, svc.HostID(), s.hub.Store(), includeMedia)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -169,7 +170,9 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is not syncable"})
 		return
 	}
-	host, deleted, mtimeSec := strings.TrimSpace(r.URL.Query().Get("host")), r.URL.Query().Get("deleted") == "1" || strings.EqualFold(r.URL.Query().Get("deleted"), "true"), int64(0)
+	host := strings.TrimSpace(r.URL.Query().Get("host"))
+	deleted := r.URL.Query().Get("deleted") == "1" || strings.EqualFold(r.URL.Query().Get("deleted"), "true")
+	mtimeSec := int64(0)
 	if rawMtime := strings.TrimSpace(r.URL.Query().Get("mtime")); rawMtime != "" {
 		if sec, err := strconv.ParseInt(rawMtime, 10, 64); err == nil && sec > 0 {
 			mtimeSec = sec
@@ -179,8 +182,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		limited := http.MaxBytesReader(w, r.Body, syncer.MaxSyncFileSize+1)
 		var rErr error
-		data, rErr = io.ReadAll(io.LimitReader(limited, syncer.MaxSyncFileSize+1))
-		if rErr != nil {
+		if data, rErr = io.ReadAll(io.LimitReader(limited, syncer.MaxSyncFileSize+1)); rErr != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(rErr, &maxErr) {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
@@ -204,8 +206,15 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		}
 		sha = actualSHA
 	}
-	entry, svc := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(r.URL.Query().Get("vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}, s.syncService()
-	_, conflict, err := syncer.ApplyRemoteFileEntry(s.hub.Config().ProjectRoot, svc.HostID(), s.hub.Store(), entry, func() ([]byte, error) { return data, nil })
+	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(r.URL.Query().Get("vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	svc := s.syncService()
+	_, conflict, err := syncer.ApplyRemoteFileEntry(
+		s.hub.Config().ProjectRoot,
+		svc.HostID(),
+		s.hub.Store(),
+		entry,
+		func() ([]byte, error) { return data, nil },
+	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -252,9 +261,14 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			afterMsgID = n
 		}
 	}
-	afterRunAt, afterAckAt, hasSessionParam, afterSessionAt, excludeOrigin, limit := strings.TrimSpace(r.URL.Query().Get("afterRunAt")), strings.TrimSpace(r.URL.Query().Get("afterAckAt")), r.URL.Query().Has("afterSessionAt"), strings.TrimSpace(r.URL.Query().Get("afterSessionAt")), strings.TrimSpace(r.URL.Query().Get("excludeOrigin")), 500
+	afterRunAt := strings.TrimSpace(r.URL.Query().Get("afterRunAt"))
+	afterAckAt := strings.TrimSpace(r.URL.Query().Get("afterAckAt"))
+	hasSessionParam := r.URL.Query().Has("afterSessionAt")
+	afterSessionAt := strings.TrimSpace(r.URL.Query().Get("afterSessionAt"))
+	excludeOrigin := strings.TrimSpace(r.URL.Query().Get("excludeOrigin"))
+	limit := 1000
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 1000 {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
 			limit = n
 		}
 	}
@@ -279,8 +293,7 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		nextSession string
 	)
 	if hasSessionParam || afterMsgID == 0 {
-		sessions, nextSession, err = store.ExportSessionsSince(afterSessionAt, limit)
-		if err != nil {
+		if sessions, nextSession, err = store.ExportSessionsSince(afterSessionAt, limit); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -292,8 +305,7 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		}
 		var missingIDs []string
 		for _, m := range msgs {
-			sid := strings.TrimSpace(m.SessionID)
-			if sid != "" && !haveSess[sid] {
+			if sid := strings.TrimSpace(m.SessionID); sid != "" && !haveSess[sid] {
 				haveSess[sid] = true
 				missingIDs = append(missingIDs, sid)
 			}
@@ -356,8 +368,8 @@ func (s *HTTPServer) handleSyncPeerPush(w http.ResponseWriter, r *http.Request) 
 	s.handleSyncPeer(w, r, false)
 }
 func samePeerOrigin(a, b string) bool {
-	a, b = strings.TrimRight(strings.TrimSpace(a), "/"), strings.TrimRight(strings.TrimSpace(b), "/")
-	if a == "" || b == "" {
+	a = strings.TrimRight(strings.TrimSpace(a), "/")
+	if b = strings.TrimRight(strings.TrimSpace(b), "/"); a == "" || b == "" {
 		return false
 	}
 	if strings.HasPrefix(strings.ToLower(a), "mesh://") || strings.HasPrefix(strings.ToLower(b), "mesh://") {
@@ -421,7 +433,8 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&body)
 	_, _, cfgPeerURL, cfgPeerToken := s.hub.ClusterSyncSnapshot()
 	reqPeerURL := strings.TrimSpace(body.PeerURL)
-	peerURL, peerToken := reqPeerURL, strings.TrimSpace(body.PeerToken)
+	peerURL := reqPeerURL
+	peerToken := strings.TrimSpace(body.PeerToken)
 	if peerURL == "" {
 		peerURL = strings.TrimSpace(cfgPeerURL)
 	}
@@ -438,21 +451,33 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 			return
 		}
 		defer cleanup()
-		cli, peerURL, peerToken = dcli, dbase, cmp.Or(peerToken, dtok)
+		cli = dcli
+		if peerURL = dbase; peerToken == "" {
+			peerToken = dtok
+		}
 	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailcat://") {
 		link, linkTok := tunnel.ExtractTokenFromLink(peerURL)
-		peerToken = cmp.Or(peerToken, linkTok)
+		if peerToken == "" {
+			peerToken = linkTok
+		}
 		dial, closeClient, err := tunnel.Connect(r.Context(), link)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
 		defer func() { _ = closeClient() }()
-		cli = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}}
+		cli = &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+			},
+		}
 		peerURL = "http://tailcat.local"
 	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailscale://") {
 		cleanLink, linkTok := tunnel.ExtractTokenFromLink(peerURL)
-		peerToken = cmp.Or(peerToken, linkTok)
+		if peerToken == "" {
+			peerToken = linkTok
+		}
 		addr, err := tunnel.ParseTailscaleLink(cleanLink)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -471,7 +496,8 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 			},
 		}
 		defer tr.CloseIdleConnections()
-		cli, peerURL = &http.Client{Timeout: 30 * time.Second, Transport: tr}, "http://"+addr
+		cli = &http.Client{Timeout: 30 * time.Second, Transport: tr}
+		peerURL = "http://" + addr
 	}
 	if peerToken == "" {
 		cli.Transport = stripAuthTransport{base: cli.Transport}
@@ -515,7 +541,8 @@ func (s *HTTPServer) mountWebDAVIfEnabled(mux *http.ServeMux) {
 	if !cfg.Sync.WebDAVEnabled() {
 		return
 	}
-	prefix, wsRoot := cfg.Sync.WebDAV.EffectivePrefix(), filepath.Join(cfg.ProjectRoot, "workspaces")
+	prefix := cfg.Sync.WebDAV.EffectivePrefix()
+	wsRoot := filepath.Join(cfg.ProjectRoot, "workspaces")
 	dav := syncer.NewWebDAVHandlerWithPrefix(wsRoot, prefix, cfg.Sync.WebDAVReadOnly())
 	mux.Handle(prefix+"/", http.StripPrefix(prefix, dav))
 	mux.Handle(prefix, http.StripPrefix(prefix, dav))
@@ -644,7 +671,8 @@ func (s *HTTPServer) handleUpdateBotWithMeta(w http.ResponseWriter, r *http.Requ
 	}
 }
 func (s *HTTPServer) handleDeleteBotWithTombstone(w http.ResponseWriter, r *http.Request) {
-	botID, cw := strings.TrimSpace(r.PathValue("id")), &statusCaptureWriter{ResponseWriter: w}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	cw := &statusCaptureWriter{ResponseWriter: w}
 	s.handleDeleteBot(cw, r)
 	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" {
 		s.hub.RecordBotDeletionTombstone(botID)
@@ -672,7 +700,9 @@ func (s *HTTPServer) handleUpdateRoutineWithMeta(w http.ResponseWriter, r *http.
 	}
 }
 func (s *HTTPServer) handleDeleteRoutineWithTombstone(w http.ResponseWriter, r *http.Request) {
-	botID, routineID, cw := strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("routineId")), &statusCaptureWriter{ResponseWriter: w}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	routineID := strings.TrimSpace(r.PathValue("routineId"))
+	cw := &statusCaptureWriter{ResponseWriter: w}
 	s.handleDeleteRoutine(cw, r)
 	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" && routineID != "" {
 		s.hub.RecordScheduleDeletionTombstone(botID, routineID)

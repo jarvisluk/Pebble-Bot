@@ -173,8 +173,7 @@ func (c *Client) token() string {
 }
 func isLongRunningEndpoint(method, path string) bool {
 	cleanPath, rawQuery, _ := strings.Cut(path, "?")
-	cleanPath = strings.TrimRight(cleanPath, "/")
-	if rawQuery != "" {
+	if cleanPath = strings.TrimRight(cleanPath, "/"); rawQuery != "" {
 		if q, err := url.ParseQuery(rawQuery); err == nil {
 			if w := strings.TrimSpace(q.Get("wait")); w != "" && w != "0" && !strings.EqualFold(w, "false") {
 				return true
@@ -215,8 +214,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	var rawBody []byte
 	if payload != nil {
 		var err error
-		rawBody, err = json.Marshal(payload)
-		if err != nil {
+		if rawBody, err = json.Marshal(payload); err != nil {
 			return nil, err
 		}
 	}
@@ -260,8 +258,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			if ctx.Err() != nil {
 				break
 			}
-			code, b, err = doOnce(tok)
-			if err == nil || !isDialConnectError(err) {
+			if code, b, err = doOnce(tok); err == nil || !isDialConnectError(err) {
 				break
 			}
 		}
@@ -274,8 +271,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			c.mu.Lock()
 			c.cachedToken = fresh
 			c.mu.Unlock()
-			code, b, err = doOnce(fresh)
-			if err != nil {
+			if code, b, err = doOnce(fresh); err != nil {
 				return nil, err
 			}
 		}

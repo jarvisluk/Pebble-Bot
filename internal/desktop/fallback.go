@@ -45,8 +45,7 @@ func fallbackBounds(ctx context.Context) displayBounds {
 		script := `ObjC.import('CoreGraphics');
 var b = $.CGDisplayBounds($.CGMainDisplayID());
 JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height});`
-		out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output()
-		if err == nil {
+		if out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output(); err == nil {
 			var b displayBounds
 			if json.Unmarshal(bytes.TrimSpace(out), &b) == nil && b.Width > 0 {
 				macBoundsCache.mu.Lock()
@@ -58,8 +57,7 @@ JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.siz
 		return displayBounds{Width: 1440, Height: 900}
 	case "windows":
 		ps := `try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}; Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress`
-		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
-		if err == nil {
+		if out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output(); err == nil {
 			var b displayBounds
 			if json.Unmarshal(bytes.TrimSpace(out), &b) == nil && b.Width > 0 {
 				return b
@@ -170,8 +168,7 @@ $bmp.Dispose()
 			return nil, err
 		}
 		var b displayBounds
-		_ = json.Unmarshal(bytes.TrimSpace(out), &b)
-		if b.Width <= 0 {
+		if _ = json.Unmarshal(bytes.TrimSpace(out), &b); b.Width <= 0 {
 			b = displayBounds{Width: float64(cfg.Width), Height: float64(cfg.Height)}
 		}
 		return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(data), ImageWidth: cfg.Width, ImageHeight: cfg.Height, LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, Backend: "fallback-win32", Timestamp: time.Now().UnixMilli()}, nil
@@ -218,8 +215,7 @@ func focusFallbackWindow(ctx context.Context, extraEnv []string, app, windowID s
 	if runtime.GOOS == "linux" {
 		return focusLinuxFallbackWindow(ctx, extraEnv, app, windowID)
 	}
-	app = strings.TrimSpace(app)
-	if app == "" {
+	if app = strings.TrimSpace(app); app == "" {
 		return nil
 	}
 	switch runtime.GOOS {

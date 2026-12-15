@@ -56,8 +56,7 @@ func (s *Store) UpsertInFlightRun(r InFlightRun) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	r.RunID = strings.TrimSpace(r.RunID)
-	if r.RunID == "" {
+	if r.RunID = strings.TrimSpace(r.RunID); r.RunID == "" {
 		return errors.New("inflight run_id is required")
 	}
 	r.Status = cmp.Or(r.Status, InFlightStatusRunning)
@@ -119,8 +118,7 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 	if s == nil || s.db == nil {
 		return nil
 	}
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
+	if runID = strings.TrimSpace(runID); runID == "" {
 		return nil
 	}
 	toolsJSON := "[]"
@@ -149,8 +147,7 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
+	if runID = strings.TrimSpace(runID); runID == "" {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
@@ -177,8 +174,7 @@ func (s *Store) DeleteInFlightRun(runID string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
+	if runID = strings.TrimSpace(runID); runID == "" {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM inflight_runs WHERE run_id = ?`, runID)

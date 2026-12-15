@@ -72,8 +72,7 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 	for _, p := range allPeers {
 		if p.IsLocal {
 			cp := p
-			localPeer = &cp
-			if !p.IsClientOnly() && p.Online {
+			if localPeer = &cp; !p.IsClientOnly() && p.Online {
 				cands = append(cands, leaderCandidate{peer: p, canonicalID: selfID, isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand})
 			}
 			continue
@@ -150,8 +149,7 @@ func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	_, _ = evLog.AppendLocal(ctx, meshRoutineSlotStreamPrefix+slotKey, meshRoutineSlotEventKind, raw)
 }
 func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
-	slotKey = strings.TrimSpace(slotKey)
-	if h == nil || slotKey == "" {
+	if slotKey = strings.TrimSpace(slotKey); h == nil || slotKey == "" {
 		return false
 	}
 	if h.store != nil {

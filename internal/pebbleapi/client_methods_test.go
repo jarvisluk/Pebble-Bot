@@ -120,8 +120,7 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lastMethod = r.Method
 		lastPath = r.URL.RequestURI()
-		lastBody = nil
-		if r.Body != nil {
+		if lastBody = nil; r.Body != nil {
 			var m map[string]any
 			tbIf(json.NewDecoder(r.Body).Decode(&m) == nil, func() { lastBody = m })
 		}
@@ -375,8 +374,7 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lastMethod = r.Method
 		lastPath = r.URL.RequestURI()
-		lastBody = nil
-		if r.Body != nil {
+		if lastBody = nil; r.Body != nil {
 			var m map[string]any
 			tbIf(json.NewDecoder(r.Body).Decode(&m) == nil, func() { lastBody = m })
 		}

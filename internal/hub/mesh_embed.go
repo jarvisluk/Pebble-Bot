@@ -115,8 +115,7 @@ func (h *Hub) enrichSemanticMeshStatus(ctx context.Context, sem *memory.Semantic
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
 	peers, router := h.buildExecPlanePeers(ctx, ""), h.ExecPlane().Router()
-	allCands := router.SelectEmbeddingPeers(peers, "")
-	if len(allCands) > 0 {
+	if allCands := router.SelectEmbeddingPeers(peers, ""); len(allCands) > 0 {
 		out := make([]memory.MeshEmbedPeerInfo, 0, len(allCands))
 		for _, c := range allCands {
 			out = append(out, memory.MeshEmbedPeerInfo{PeerID: c.PeerID, Name: c.DisplayName(), IsLocal: c.IsLocal, Warm: c.EmbeddingWarm, Models: append([]string(nil), c.EmbeddingModels...)})

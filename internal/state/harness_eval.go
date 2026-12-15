@@ -201,8 +201,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			}
 			zzSet(startTokens <= 0 && hasTools == 0, &startTokens, ctxTokens)
 			if startTokens > 0 {
-				acc.firstTokens = append(acc.firstTokens, startTokens)
-				if sessionID != "" {
+				if acc.firstTokens = append(acc.firstTokens, startTokens); sessionID != "" {
 					seenFirstTurnSessions[sessionID] = true
 				}
 				if durMs > 0 {
@@ -243,8 +242,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			continue
 		}
 		if rs.newSessID == "" || !seenFirstTurnSessions[rs.newSessID] {
-			acc.firstTokens = append(acc.firstTokens, rs.actual)
-			if rs.newSessID != "" {
+			if acc.firstTokens = append(acc.firstTokens, rs.actual); rs.newSessID != "" {
 				seenFirstTurnSessions[rs.newSessID] = true
 			}
 		}
@@ -313,8 +311,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		if acc.passiveCount > 0 {
 			ev.PassiveHitRate = math.Round(float64(acc.passiveHitSum)/float64(acc.passiveCount)*10000) / 10000
 		}
-		ev.StartupHealth = ClassifyStartupHealth(ev.FirstTurnCount, ev.AvgFirstTurnTokens)
-		if ev.WarmTurnCount > 0 {
+		if ev.StartupHealth = ClassifyStartupHealth(ev.FirstTurnCount, ev.AvgFirstTurnTokens); ev.WarmTurnCount > 0 {
 			ev.CacheHealth = ClassifyCacheHealth(ev.WarmTurnCount, ev.AvgCacheHitRate)
 		} else {
 			ev.CacheHealth = ClassifyCacheHealth(ev.PassiveEvalCount, ev.PassiveHitRate)

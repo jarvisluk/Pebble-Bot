@@ -39,8 +39,7 @@ func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.
 	rec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: sess.ID, NewSessionID: sess.ID, Harness: target.Harness, Provider: target.Provider, Model: model, Reason: "auto_compact", PrevContextTokens: beforeTokens, ActualFirstTurnContextTokens: afterTokens, SavedTokens: saved, WarmHit: warmHit, CreatedAt: nowStr, CompletedAt: completedAt}
 	recCopy := rec
 	dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "context_rotation", From: "system", Text: "", Rotation: &recCopy})
-	rec.DividerMsgUID = dividerMsg.ID
-	if h.store != nil {
+	if rec.DividerMsgUID = dividerMsg.ID; h.store != nil {
 		if _, err := h.store.InsertContextRotation(rec); err != nil {
 			log.Printf("hub: failed to insert auto-compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
 		}

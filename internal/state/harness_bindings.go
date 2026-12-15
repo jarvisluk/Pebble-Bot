@@ -155,8 +155,7 @@ func normalizeHarnessBinding(b HarnessBinding) (HarnessBinding, error) {
 	b.LastProvider = strings.TrimSpace(b.LastProvider)
 	b.LastModel = strings.TrimSpace(b.LastModel)
 	b.LastCacheTouchAt = strings.TrimSpace(b.LastCacheTouchAt)
-	b.UpdatedAt = strings.TrimSpace(b.UpdatedAt)
-	if b.OwnerKind == "" {
+	if b.UpdatedAt = strings.TrimSpace(b.UpdatedAt); b.OwnerKind == "" {
 		return HarnessBinding{}, fmt.Errorf("harness binding owner_kind is required")
 	}
 	if b.OwnerID == "" {
@@ -234,8 +233,7 @@ func (s *Store) LatestSessionMessageSeq(sessionID string) (int64, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
 	}
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return 0, nil
 	}
 	var seq int64
@@ -245,8 +243,7 @@ func (s *Store) LatestSessionMessageSeq(sessionID string) (int64, error) {
 	return seq, nil
 }
 func latestSessionMessageSeqTx(tx *sql.Tx, sessionID string) (int64, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return 0, nil
 	}
 	var seq int64

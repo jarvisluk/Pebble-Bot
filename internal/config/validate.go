@@ -24,8 +24,7 @@ func ParseCron(expr string) (cron.Schedule, error) {
 	return cronParser.Parse(strings.TrimSpace(expr))
 }
 func ResolveLocation(tz string) (*time.Location, error) {
-	tz = strings.TrimSpace(tz)
-	if tz == "" {
+	if tz = strings.TrimSpace(tz); tz == "" {
 		return time.Local, nil
 	}
 	loc, err := time.LoadLocation(tz)
@@ -139,8 +138,7 @@ func slugifyRoutineID(name string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range lower {
-		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_'
-		if isAlnum {
+		if isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_'; isAlnum {
 			b.WriteRune(r)
 			prevDash = false
 		} else if !prevDash && b.Len() > 0 {
@@ -298,12 +296,10 @@ func ParseProjectTarget(v string) (projectID, nodeID string) {
 		return "", ""
 	}
 	left, right, hasAt := strings.Cut(s, "@")
-	projectID = strings.TrimSpace(left)
-	if !hasAt {
+	if projectID = strings.TrimSpace(left); !hasAt {
 		return projectID, ""
 	}
-	nodeID = strings.TrimSpace(right)
-	if strings.EqualFold(nodeID, "local") {
+	if nodeID = strings.TrimSpace(right); strings.EqualFold(nodeID, "local") {
 		nodeID = "local"
 	}
 	return projectID, nodeID
@@ -324,8 +320,7 @@ func NormalizeProjectTarget(v string) (string, error) {
 	if !hasAt {
 		return projID, nil
 	}
-	nodeID = strings.TrimSpace(nodeID)
-	if nodeID == "" {
+	if nodeID = strings.TrimSpace(nodeID); nodeID == "" {
 		return "", fmt.Errorf("invalid projectTarget %q: node id after @ is empty", v)
 	}
 	if strings.EqualFold(nodeID, "local") {
@@ -645,8 +640,7 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 		}
 	}
 	b.Harness = strings.TrimSpace(b.Harness)
-	b.HarnessInherited = b.Harness == ""
-	if b.HarnessInherited {
+	if b.HarnessInherited = b.Harness == ""; b.HarnessInherited {
 		b.Harness = cfg.EffectiveDefaultHarness()
 	}
 	if expand {
@@ -654,19 +648,16 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	} else {
 		b.Model = strings.TrimSpace(b.Model)
 	}
-	b.ModelInherited = b.Model == ""
-	if b.ModelInherited {
+	if b.ModelInherited = b.Model == ""; b.ModelInherited {
 		b.Model = cfg.DefaultModelFor(b.Harness)
 	}
-	b.TimeoutInherited = b.TimeoutSec <= 0
-	if b.TimeoutInherited {
+	if b.TimeoutInherited = b.TimeoutSec <= 0; b.TimeoutInherited {
 		b.TimeoutSec = DefaultBotTimeoutSec
 	}
 	if b.Workspace == "" {
 		b.Workspace = filepath.Join("./workspaces", b.ID)
 	}
-	b.Workspace = absFrom(cfg.ProjectRoot, b.Workspace)
-	if expand {
+	if b.Workspace = absFrom(cfg.ProjectRoot, b.Workspace); expand {
 		for k, v := range b.Env {
 			b.Env[k] = expandEnv(v)
 		}

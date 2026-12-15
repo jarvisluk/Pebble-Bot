@@ -101,8 +101,7 @@ func CheckpointRefName(taskID string) string {
 	return "refs/pebble/checkpoints/" + SanitizeSegment(taskID)
 }
 func EvalCleanPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
+	if p = strings.TrimSpace(p); p == "" {
 		return ""
 	}
 	abs, err := filepath.Abs(p)
@@ -178,8 +177,7 @@ func PebbleExcludePathspecs() []string {
 }
 func IsPebbleExcludedPath(rel string) bool {
 	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
-	p = strings.TrimSuffix(p, "/")
-	if p == "" {
+	if p = strings.TrimSuffix(p, "/"); p == "" {
 		return false
 	}
 	lower := strings.ToLower(p)
@@ -241,8 +239,7 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	if w.limit <= 0 {
 		return w.buf.Write(p)
 	}
-	rem := w.limit - w.buf.Len()
-	if rem > 0 {
+	if rem := w.limit - w.buf.Len(); rem > 0 {
 		if len(p) <= rem {
 			_, _ = w.buf.Write(p)
 			return len(p), nil
@@ -318,8 +315,7 @@ func MainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	}
 	if commonDir, err := RunGit(ctx, dir, nil, "rev-parse", "--git-common-dir"); err == nil && strings.TrimSpace(commonDir) != "" {
 		zzIf(!filepath.IsAbs(commonDir), func() { commonDir = filepath.Join(dir, commonDir) })
-		commonDir = EvalCleanPath(commonDir)
-		if filepath.Base(commonDir) == ".git" {
+		if commonDir = EvalCleanPath(commonDir); filepath.Base(commonDir) == ".git" {
 			return filepath.Dir(commonDir), true
 		}
 		return commonDir, true
@@ -408,8 +404,7 @@ func branchExists(ctx context.Context, repoRoot, branch string) bool {
 	return err == nil
 }
 func ValidateBranchName(ctx context.Context, repoRoot, branch string) error {
-	branch = strings.TrimSpace(branch)
-	if branch == "" {
+	if branch = strings.TrimSpace(branch); branch == "" {
 		return errors.New("branch name is empty")
 	}
 	if _, err := RunGit(ctx, repoRoot, nil, "check-ref-format", "--branch", branch); err != nil {
@@ -615,11 +610,9 @@ func EffectiveExecDir(wtPath, isolation, origWorkdir, fallback string) string {
 	if strings.TrimSpace(wtPath) != "" {
 		if isolation == IsolationWorktree && strings.TrimSpace(origWorkdir) != "" {
 			if repoRoot, ok := RepoTopLevel(context.Background(), origWorkdir); ok {
-				cleanWorkdir := EvalCleanPath(origWorkdir)
-				if IsPathWithinDir(repoRoot, cleanWorkdir) {
+				if cleanWorkdir := EvalCleanPath(origWorkdir); IsPathWithinDir(repoRoot, cleanWorkdir) {
 					if rel, err := filepath.Rel(repoRoot, cleanWorkdir); err == nil && rel != "." && rel != "" {
-						sub := filepath.Join(wtPath, rel)
-						if IsPathWithinDir(wtPath, sub) {
+						if sub := filepath.Join(wtPath, rel); IsPathWithinDir(wtPath, sub) {
 							if info, err := os.Stat(sub); err == nil && info.IsDir() {
 								return sub
 							}

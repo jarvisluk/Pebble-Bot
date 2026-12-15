@@ -210,8 +210,7 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 		}()
 		if buffered := br.Buffered(); buffered > 0 {
 			rest := make([]byte, buffered)
-			n, _ := br.Read(rest)
-			if n > 0 {
+			if n, _ := br.Read(rest); n > 0 {
 				if _, werr := upstream.Write(rest[:n]); werr != nil {
 					return
 				}
@@ -298,8 +297,7 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 	var reader io.Reader = st
 	if buffered := br.Buffered(); buffered > 0 {
 		prefix := make([]byte, buffered)
-		n, _ := br.Read(prefix)
-		if n > 0 {
+		if n, _ := br.Read(prefix); n > 0 {
 			reader = io.MultiReader(bytesReader(prefix[:n]), st)
 		}
 	}

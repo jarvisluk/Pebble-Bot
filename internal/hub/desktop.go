@@ -144,8 +144,7 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 		snap = h.resetActiveDesktopTargetLocked()
 	} else {
 		curNow := strings.TrimSpace(h.activeDesktopTarget)
-		specNow := desktop.ParseTarget(curNow)
-		if specNow.IsLocal() && specNow.IsVirtualSlot() {
+		if specNow := desktop.ParseTarget(curNow); specNow.IsLocal() && specNow.IsVirtualSlot() {
 			if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
 				h.desktopTargetMu.Unlock()
 				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName("local", specNow.VirtualSlot), Temporary: false}
@@ -337,8 +336,7 @@ func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 		}
 	}
 	if strings.TrimSpace(bot.DesktopTarget) != "" && h.localDeskPool != nil {
-		spec := desktop.ParseTarget(bot.DesktopTarget)
-		if spec.IsLocalFor(h.HostID()) && spec.IsVirtualSlot() {
+		if spec := desktop.ParseTarget(bot.DesktopTarget); spec.IsLocalFor(h.HostID()) && spec.IsVirtualSlot() {
 			for _, kv := range h.localDeskPool.SlotEnv(spec.VirtualSlot) {
 				if k, v, ok := strings.Cut(kv, "="); ok && v != "" {
 					if _, exists := bot.Env[k]; !exists {
@@ -357,10 +355,8 @@ func (h *Hub) GetBotBrowserInfo(botID string) (session string, isolated bool, bo
 	}
 	session = strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"])
 	zzSet(session == "", &session, "bot-"+bot.ID)
-	isolated = bot.EffectiveBrowserMode() == "isolated"
-	if strings.TrimSpace(bot.DesktopTarget) != "" {
-		spec := desktop.ParseTarget(bot.DesktopTarget)
-		if !spec.IsLocalFor(h.HostID()) {
+	if isolated = bot.EffectiveBrowserMode() == "isolated"; strings.TrimSpace(bot.DesktopTarget) != "" {
+		if spec := desktop.ParseTarget(bot.DesktopTarget); !spec.IsLocalFor(h.HostID()) {
 			boundNodeID, boundSlot = spec.NodeID, spec.VirtualSlot
 		}
 	}
@@ -380,8 +376,7 @@ func (h *Hub) closeBrowserSession(session string) {
 	closeBrowserSession(session)
 }
 func closeBrowserSession(session string) {
-	session = strings.TrimSpace(session)
-	if session == "" {
+	if session = strings.TrimSpace(session); session == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -520,8 +515,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		browserSession = newTaskBrowserSession(botID)
 		taskEnv = map[string]string{"AGENT_BROWSER_SESSION": browserSession}
 	} else {
-		lockKey = desktop.CanonicalTarget(target, selfHostID)
-		if !isLocalTarget {
+		if lockKey = desktop.CanonicalTarget(target, selfHostID); !isLocalTarget {
 			h.touchActiveDesktopTarget(spec.HostKey())
 		}
 		h.desktopTaskMu.Lock()
@@ -556,8 +550,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			return nil, err
 		}
 		if h.desktop != nil && isLocalTarget && !spec.IsVirtualSlot() {
-			isVirtualDefault := h.localDeskPool != nil && h.localDeskPool.Default().VirtualStatus().Virtual
-			if !isVirtualDefault {
+			if isVirtualDefault := h.localDeskPool != nil && h.localDeskPool.Default().VirtualStatus().Virtual; !isVirtualDefault {
 				if err := h.desktop.WaitPhysicalUserIdle(waitCtx, desktopPhysicalIdleMin(), desktopPhysicalIdlePoll()); err != nil {
 					if cancelWait != nil {
 						cancelWait()
@@ -618,25 +611,18 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			}
 		}
 	}
-	cuWorkdir, err = os.MkdirTemp("", "pebble-cu-*")
-	if err != nil {
+	if cuWorkdir, err = os.MkdirTemp("", "pebble-cu-*"); err != nil {
 		return nil, fmt.Errorf("create computer-use workdir: %w", err)
 	}
 	var lines []string
 	if isBrowserMode {
-		lines = append(lines, "[Computer Use Worker · Browser]", fmt.Sprintf("Target: %s", target))
-		if browserSession != "" {
+		if lines = append(lines, "[Computer Use Worker · Browser]", fmt.Sprintf("Target: %s", target)); browserSession != "" {
 			lines = append(lines, fmt.Sprintf("Browser session: %s", browserSession))
 		}
 		if app := strings.TrimSpace(req.App); app != "" {
 			lines = append(lines, fmt.Sprintf("Target app: %s", app))
 		}
-		lines = append(
-			lines, "Tools & Rules:", "- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.", "- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.", "- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
-			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user chooses 'Remote desktop' (`status='takeover_requested'`), escalate to `request_takeover` or report that clearly for visible desktop takeover.",
-			"- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
-			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal,
-		)
+		lines = append(lines, "Tools & Rules:", "- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.", "- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.", "- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.", "- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user chooses 'Remote desktop' (`status='takeover_requested'`), escalate to `request_takeover` or report that clearly for visible desktop takeover.", "- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.", "- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal)
 	} else {
 		lines = append(lines, "[Computer Use Worker · Desktop]", fmt.Sprintf("Target desktop: %s", target))
 		if app := strings.TrimSpace(req.App); app != "" {
@@ -650,13 +636,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 				lines = append(lines, fmt.Sprintf("Borrowed window: %s (%s, windowId=%d) moved onto the virtual display and will be automatically returned when this task finishes.", borrowedWin.ID, borrowedWin.App, borrowedWin.WindowID))
 			}
 		}
-		lines = append(
-			lines, "Tools & Rules:", "- Layer 1 (Web/DOM): Use `pebble browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `pebble gui launch <App> --cdp 9222` can hand off web contents via `pebble browser --cdp 9222`).", "- Layer 2 (Native GUI headless AX): Prefer `pebble gui snapshot --app <App> -i -c` and ref actions (`click`, `dblclick`, `set-value`, `type`, `press`, `scroll`) which operate through the OS accessibility tree without stealing pointer focus.",
-			"- Layer 3 (Virtual Display & Window Borrowing): When on a `virtual:<slot>` target and a macOS app needs visual screenshots, `--headed` pointer clicks, or Stage takeover, borrow its window with `pebble desktop window borrow --target "+target+" --app <App>` (and return early with `pebble desktop window return --target "+target+" --all` if done; all borrowed windows are also auto-returned on task completion).", "- On remote targets, run CLI commands via `node_exec`.",
-			"- Save tokens: prefer compact snapshots (`pebble gui snapshot --app <App> -i -c`, `pebble browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.", "- Inspect the current UI state before clicking/typing; verify the final state after acting.",
-			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. Only call `request_takeover(reason=...)` if the user clicks 'Remote desktop' (`status='takeover_requested'`) or for visual/hardware steps that cannot be entered as text (QR code, CAPTCHA, Passkey/biometrics, payment confirmation); right after calling `request_takeover`, immediately stop calling tools and end this turn so the task remains paused and automatically resumes once the user clicks 'Done & Resume AI'.",
-			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.", "- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was done and observed; if blocked by something outside visible desktop scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal,
-		)
+		lines = append(lines, "Tools & Rules:", "- Layer 1 (Web/DOM): Use `pebble browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `pebble gui launch <App> --cdp 9222` can hand off web contents via `pebble browser --cdp 9222`).", "- Layer 2 (Native GUI headless AX): Prefer `pebble gui snapshot --app <App> -i -c` and ref actions (`click`, `dblclick`, `set-value`, `type`, `press`, `scroll`) which operate through the OS accessibility tree without stealing pointer focus.", "- Layer 3 (Virtual Display & Window Borrowing): When on a `virtual:<slot>` target and a macOS app needs visual screenshots, `--headed` pointer clicks, or Stage takeover, borrow its window with `pebble desktop window borrow --target "+target+" --app <App>` (and return early with `pebble desktop window return --target "+target+" --all` if done; all borrowed windows are also auto-returned on task completion).", "- On remote targets, run CLI commands via `node_exec`.", "- Save tokens: prefer compact snapshots (`pebble gui snapshot --app <App> -i -c`, `pebble browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.", "- Inspect the current UI state before clicking/typing; verify the final state after acting.", "- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. Only call `request_takeover(reason=...)` if the user clicks 'Remote desktop' (`status='takeover_requested'`) or for visual/hardware steps that cannot be entered as text (QR code, CAPTCHA, Passkey/biometrics, payment confirmation); right after calling `request_takeover`, immediately stop calling tools and end this turn so the task remains paused and automatically resumes once the user clicks 'Done & Resume AI'.", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.", "- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was done and observed; if blocked by something outside visible desktop scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal)
 	}
 	title := firstLineSummary(goal, 80)
 	if app := strings.TrimSpace(req.App); app != "" {
@@ -685,22 +665,20 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	leaseMu.Lock()
 	activeTaskID = task.ID
-	alreadyReleased := leaseReleased
-	if !alreadyReleased && !isBrowserMode && h.desktop != nil {
+	if alreadyReleased := leaseReleased; !alreadyReleased && !isBrowserMode && h.desktop != nil {
 		h.desktop.BeginAITask(coordTarget, botID, h.BotName(botID), task.ID, selfHostID)
 	}
 	leaseMu.Unlock()
 	if req.Async {
 		handedOff = true
 		taskID, workdir := task.ID, cuWorkdir
-		watchAsync := func() {
+		if watchAsync := func() {
 			if finished, waitErr := h.WaitTask(h.TurnContext(), taskID); waitErr != nil || !state.IsTaskTerminalStatus(finished.Status) {
 				return
 			}
 			releaseDesktopResources(taskID)
 			h.cleanupDesktopWorkdir(taskID, workdir)
-		}
-		if !h.GoBackground(watchAsync) {
+		}; !h.GoBackground(watchAsync) {
 			go watchAsync()
 		}
 		msg := fmt.Sprintf("Desktop task started in background (taskId=%s, mode=%s, target=%s, delivery=%s).", task.ID, mode, target, delivery)
@@ -773,8 +751,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			}
 			if isLocalTarget && h.localDeskPool != nil {
 				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
-					releaseEngineLease = eng.AcquireTaskLease()
-					if spec.IsVirtualSlot() {
+					if releaseEngineLease = eng.AcquireTaskLease(); spec.IsVirtualSlot() {
 						virtualSlotEng = eng
 					}
 				}
@@ -805,8 +782,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			}
 			if workdir != "" {
 				fid := finished.ID
-				cleanup := func() { h.cleanupDesktopWorkdir(fid, workdir) }
-				if !h.GoBackground(cleanup) {
+				if cleanup := func() { h.cleanupDesktopWorkdir(fid, workdir) }; !h.GoBackground(cleanup) {
 					go cleanup()
 				}
 			}
@@ -842,11 +818,10 @@ func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
 		h.tasksMu.Unlock()
 		if stillRunning != nil {
 			doneCh := stillRunning.done
-			cleanup := func() {
+			if cleanup := func() {
 				<-doneCh
 				_ = os.RemoveAll(dir)
-			}
-			if !h.GoBackground(cleanup) {
+			}; !h.GoBackground(cleanup) {
 				go cleanup()
 			}
 			return

@@ -17,8 +17,7 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	statsMap := s.loadAccessCounts(ctx, cands)
 	var lexList, vecList []*searchCandidate
 	for _, c := range cands {
-		c.accessCount = statsMap[c.docID]
-		if c.lexScore > 0 {
+		if c.accessCount = statsMap[c.docID]; c.lexScore > 0 {
 			lexList = append(lexList, c)
 		}
 		if c.vecScore > 0 {
@@ -89,8 +88,7 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 					maxSim = sim
 				}
 			}
-			val := lambda*rel - (1.0-lambda)*maxSim
-			if val > bestVal {
+			if val := lambda*rel - (1.0-lambda)*maxSim; val > bestVal {
 				bestVal, bestIdx = val, i
 			}
 		}
@@ -391,8 +389,7 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 		hasBotFilter, hasProjFilter := opts.BotID != "" && opts.BotID != "*", opts.ProjectID != "" && opts.ProjectID != "*"
 		if hasBotFilter || hasProjFilter {
 			branches := []string{alias + ".scope = ?"}
-			args = append(args, ScopeGlobal)
-			if hasBotFilter {
+			if args = append(args, ScopeGlobal); hasBotFilter {
 				branches, args = append(branches, "("+alias+".scope = ? AND "+alias+".bot_id = ?)"), append(args, ScopeBot, opts.BotID)
 			} else {
 				branches, args = append(branches, alias+".scope = ?"), append(args, ScopeBot)
@@ -434,10 +431,8 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 		args = append(args, NormalizeKind(k))
 	}
 	st := strings.ToLower(strings.TrimSpace(opts.Status))
-	st = cmp.Or(st, StatusActive)
-	if st != "all" {
-		parts := strings.Split(st, ",")
-		if len(parts) == 1 {
+	if st = cmp.Or(st, StatusActive); st != "all" {
+		if parts := strings.Split(st, ","); len(parts) == 1 {
 			where = append(where, alias+".status = ?")
 			args = append(args, NormalizeStatus(parts[0]))
 		} else {

@@ -154,8 +154,7 @@ func cloneTask(t SetupTask) SetupTask {
 	return t
 }
 func appendTaskLog(key, line string) {
-	line = strings.TrimSpace(line)
-	if line == "" {
+	if line = strings.TrimSpace(line); line == "" {
 		return
 	}
 	zzSet(strings.Contains(strings.ToLower(line), "sk-") || strings.Contains(strings.ToLower(line), "bearer "), &line, "[redacted]")
@@ -165,8 +164,7 @@ func appendTaskLog(key, line string) {
 	if !ok {
 		return
 	}
-	ent.task.Logs = append(ent.task.Logs, line)
-	if len(ent.task.Logs) > 40 {
+	if ent.task.Logs = append(ent.task.Logs, line); len(ent.task.Logs) > 40 {
 		ent.task.Logs = ent.task.Logs[len(ent.task.Logs)-40:]
 	}
 	ent.task.UpdatedAt = time.Now().UnixMilli()
@@ -234,8 +232,7 @@ func StartInstall(target string) (SetupTask, error) {
 			return
 		}
 		cur.cmd, cur.cancel = nil, nil
-		cur.task.UpdatedAt = time.Now().UnixMilli()
-		if cur.task.State == "done" {
+		if cur.task.UpdatedAt = time.Now().UnixMilli(); cur.task.State == "done" {
 			return
 		}
 		if ctx.Err() == context.DeadlineExceeded {
@@ -351,8 +348,7 @@ func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 			return
 		}
 		cur.cmd, cur.cancel, cur.task.AuthStatus, cur.task.AuthDetail = nil, nil, status, detail
-		cur.task.UpdatedAt = time.Now().UnixMilli()
-		if cur.task.State == "done" {
+		if cur.task.UpdatedAt = time.Now().UnixMilli(); cur.task.State == "done" {
 			return
 		}
 		if status == "ready" {

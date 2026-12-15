@@ -158,16 +158,14 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 	wg.Wait()
 }
 func (h *Hub) ValidateHarnessKey(kind string) error {
-	kind = strings.TrimSpace(kind)
-	if kind == "" {
+	if kind = strings.TrimSpace(kind); kind == "" {
 		return errors.New("harness ID is required")
 	}
 	_, err := h.registry.Get(kind)
 	return err
 }
 func (h *Hub) HarnessSupportsCompact(kind string) bool {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	if kind == "" {
+	if kind = strings.ToLower(strings.TrimSpace(kind)); kind == "" {
 		return false
 	}
 	r, err := h.registry.Get(kind)

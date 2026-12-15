@@ -168,10 +168,7 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 			t.Fatalf("invalid case %d (%+v) should have failed Validate", i, s)
 		}
 	}
-	validCronAndWebhook := []ScheduleConfig{
-		{Name: "five", Cron: "0 9 * * 1-5", Prompt: "x"}, {Name: "six-sec", Cron: "*/15 * * * * *", Prompt: "x"}, {Name: "every-sec", Cron: "@every 30s", Prompt: "x"}, {Name: "hook-only", WebhookTrigger: true, WebhookURL: "https://hooks.example.com/notify", Prompt: "x"}, {Name: "once-rfc3339", RunAt: "2026-12-13T02:30:00+08:00", Prompt: "remind"}, {Name: "once-local", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "remind"}, {Name: "once-iso-local", RunAt: "2026-12-13T02:30", Timezone: "America/New_York", Prompt: "remind"},
-		{Name: "watch-valid", EveryMinutes: 5, WatchCommand: "echo ${HOME}", WatchTimeoutSec: 45, Prompt: "check"},
-	}
+	validCronAndWebhook := []ScheduleConfig{{Name: "five", Cron: "0 9 * * 1-5", Prompt: "x"}, {Name: "six-sec", Cron: "*/15 * * * * *", Prompt: "x"}, {Name: "every-sec", Cron: "@every 30s", Prompt: "x"}, {Name: "hook-only", WebhookTrigger: true, WebhookURL: "https://hooks.example.com/notify", Prompt: "x"}, {Name: "once-rfc3339", RunAt: "2026-12-13T02:30:00+08:00", Prompt: "remind"}, {Name: "once-local", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "remind"}, {Name: "once-iso-local", RunAt: "2026-12-13T02:30", Timezone: "America/New_York", Prompt: "remind"}, {Name: "watch-valid", EveryMinutes: 5, WatchCommand: "echo ${HOME}", WatchTimeoutSec: 45, Prompt: "check"}}
 	for i, s := range validCronAndWebhook {
 		tbMustf(t, s.Validate(), "valid case %d (%+v) unexpectedly failed: %v", i, s)
 	}

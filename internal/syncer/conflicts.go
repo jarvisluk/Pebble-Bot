@@ -40,8 +40,7 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 			return "", 0, ""
 		}
 		size = fi.Size()
-		mtime = fi.ModTime().UTC().Format(time.RFC3339)
-		if !includePreview {
+		if mtime = fi.ModTime().UTC().Format(time.RFC3339); !includePreview {
 			return "", size, mtime
 		}
 		f, err := os.Open(abs)
@@ -49,8 +48,7 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 			return "", size, mtime
 		}
 		raw, err := io.ReadAll(io.LimitReader(f, maxConflictPreviewBytes))
-		_ = f.Close()
-		if err != nil {
+		if _ = f.Close(); err != nil {
 			return "", size, mtime
 		}
 		if size > int64(len(raw)) {
@@ -82,8 +80,7 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 	act := strings.ToLower(strings.TrimSpace(action))
 	switch act {
 	case "keep_local", "keep_winner":
-		act = "keep_local"
-		if strings.TrimSpace(c.ConflictPath) != "" {
+		if act = "keep_local"; strings.TrimSpace(c.ConflictPath) != "" {
 			if abs, jerr := safeJoin(projectRoot, c.ConflictPath); jerr == nil {
 				_ = os.Remove(abs)
 			}

@@ -131,8 +131,7 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 	zzSet(rawModel == "default", &rawModel, "")
 	if meta != nil {
 		meta.mu.Lock()
-		rawModel = meta.rawModel
-		if len(meta.botEnv) > 0 {
+		if rawModel = meta.rawModel; len(meta.botEnv) > 0 {
 			envCopy = make(map[string]string, len(meta.botEnv))
 			for k, v := range meta.botEnv {
 				envCopy[k] = v
@@ -192,8 +191,7 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 	return cachewindow.ProbeTurnOutput{SessionID: sessID, TotalInputTokens: totalInput, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, TelemetryPresent: telemetryPresent, AggregatedOnly: !exact}, nil
 }
 func (r *hubProbeRunner) releaseSession(runner harness.Harness, meta *probeRunMeta, sessionID string) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return
 	}
 	var dir string
@@ -328,8 +326,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 	}
 	probeCtx, probeCancel := context.WithCancel(bgCtx)
 	runHandle := &activeHubProbe{cancel: probeCancel, done: make(chan struct{}), harness: target.Harness}
-	h.probeJobs[profileKey] = initialJob
-	if h.probeRuns == nil {
+	if h.probeJobs[profileKey] = initialJob; h.probeRuns == nil {
 		h.probeRuns = make(map[string]*activeHubProbe)
 	}
 	h.probeRuns[profileKey] = runHandle
@@ -400,8 +397,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 					h.appendProbeObservation(target, o)
 				}
 			}
-			now := h.now().UTC()
-			if res.Profile.Status == cachewindow.StatusUnsupported {
+			if now := h.now().UTC(); res.Profile.Status == cachewindow.StatusUnsupported {
 				_ = h.store.UpsertCacheWindowProfile(cacheWindowProfileToState(res.Profile, now))
 				h.InvalidateBotStatusCache("")
 			} else if len(res.Observations) > 0 {
@@ -439,8 +435,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 	return initialJob, nil
 }
 func (h *Hub) CancelCacheWindowProbe(profileKey string) bool {
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey == "" {
+	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return false
 	}
 	cancelled := false
@@ -467,8 +462,7 @@ func (h *Hub) cancelAllCacheProbes() {
 	}
 }
 func (h *Hub) DeleteCacheWindowProfile(profileKey string) error {
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey == "" {
+	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return errors.New("profileKey is required")
 	}
 	var waitDone chan struct{}
@@ -579,8 +573,7 @@ func (h *Hub) recomputeAndUpsertProfile(target cachewindow.Target, markProbed bo
 	}
 	prof := cachewindow.RecomputeProfileForTarget(target, obs, now)
 	if markProbed && prof.Status != cachewindow.StatusUnsupported && prof.LowerBoundSec > 0 {
-		prof.Status = cachewindow.StatusProbed
-		if prof.LastProbedAt.IsZero() {
+		if prof.Status = cachewindow.StatusProbed; prof.LastProbedAt.IsZero() {
 			prof.LastProbedAt = now
 		}
 	}

@@ -231,7 +231,7 @@ func TestOpenSQLiteMigratesLegacyBotTasksDispatchSeq(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy_tasks.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacyDB.Exec(`
+	if _, err = legacyDB.Exec(`
 CREATE TABLE bot_tasks (
   id                 TEXT PRIMARY KEY,
   bot_id             TEXT NOT NULL,
@@ -278,8 +278,7 @@ CREATE TABLE bot_tasks (
 );
 INSERT INTO bot_tasks(id, bot_id, prompt, status, created_at)
 VALUES ('tsk_legacy_1', 'dev', 'legacy prompt', 'completed', '2026-11-25T10:00:00.000000000Z');
-`)
-	if err != nil {
+`); err != nil {
 		_ = legacyDB.Close()
 		t.Fatal(err)
 	}

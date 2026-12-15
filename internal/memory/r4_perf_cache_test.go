@@ -181,8 +181,7 @@ func TestBatchedRecordAccessAccuracyAndConcurrency(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range iters {
-				r, sErr := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "ZIRCON_ACCESS_BATCH", Limit: 10})
-				if sErr != nil {
+				if r, sErr := ms.Search(ctx, SearchOpts{Scope: ScopeGlobal, Query: "ZIRCON_ACCESS_BATCH", Limit: 10}); sErr != nil {
 					errCh <- sErr
 				} else if len(r.Items) != 5 {
 					errCh <- fmt.Errorf("expected 5 hits, got %d", len(r.Items))

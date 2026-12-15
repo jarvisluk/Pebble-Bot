@@ -136,7 +136,7 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 	lines = append(lines, fmt.Sprintf("Page: %s (%s)", title, curURL))
 	refSeq, emitted := 0, 0
 	var walk func(nodeID string, depth int)
-	walk = func(nodeID string, depth int) {
+	if walk = func(nodeID string, depth int) {
 		if emitted >= maxNodes {
 			return
 		}
@@ -179,8 +179,7 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 			}
 			walk(cid, nextDepth)
 		}
-	}
-	if len(nodes) > 0 {
+	}; len(nodes) > 0 {
 		walk(nodes[0].NodeID, 0)
 	}
 	return strings.Join(lines, "\n"), refs

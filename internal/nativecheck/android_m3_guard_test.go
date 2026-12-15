@@ -33,7 +33,6 @@ func androidUIWalk(t *testing.T, root string) []string {
 	t.Helper()
 	return walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt")
 }
-
 func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	clean := strings.Join(lines, "\n")
@@ -56,8 +55,7 @@ func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 		}
 		call := clean[loc[0] : closeIdx+1]
 		for _, m := range reAndroidDPDim.FindAllStringSubmatch(call, -1) {
-			v, err := strconv.ParseFloat(m[1], 64)
-			if err == nil && v < 48 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 48 {
 				lineNum := strings.Count(clean[:loc[0]], "\n") + 1
 				violations = append(violations, fmt.Sprintf("%s:%d: Material 3 interactive control sized below 48.dp (%.0f.dp); allow M3 minimum touch target or size inner icon instead", rel, lineNum, v))
 				break
@@ -66,7 +64,6 @@ func checkAndroidNoShrunkenInteractiveControls(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAndroidNoTinyClickableBox(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -79,8 +76,7 @@ func checkAndroidNoTinyClickableBox(rel, src string) []string {
 			continue
 		}
 		for _, m := range reAndroidDPDim.FindAllStringSubmatch(chain, -1) {
-			v, err := strconv.ParseFloat(m[1], 64)
-			if err == nil && v < 48 {
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && v < 48 {
 				violations = append(violations, fmt.Sprintf("%s:%d: clickable/selectable modifier constrained below 48.dp (%.0f.dp); wrap inner visual in 48.dp hit target", rel, i+1, v))
 				break
 			}
@@ -88,20 +84,17 @@ func checkAndroidNoTinyClickableBox(rel, src string) []string {
 	}
 	return violations
 }
-
 func extractModifierChain(lines []string, start int) string {
 	var b strings.Builder
 	b.WriteString(lines[start])
 	for j := start + 1; j < len(lines) && j <= start+18; j++ {
-		tr := strings.TrimSpace(lines[j])
-		if tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") || strings.HasPrefix(tr, "selected =") || strings.HasPrefix(tr, "role =") || strings.HasPrefix(tr, "onClick =") || strings.HasPrefix(tr, "indication =") || strings.HasPrefix(tr, "interactionSource =") {
+		if tr := strings.TrimSpace(lines[j]); tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") || strings.HasPrefix(tr, "selected =") || strings.HasPrefix(tr, "role =") || strings.HasPrefix(tr, "onClick =") || strings.HasPrefix(tr, "indication =") || strings.HasPrefix(tr, "interactionSource =") {
 			b.WriteByte('\n')
 			b.WriteString(lines[j])
 			continue
 		}
 		if strings.HasSuffix(strings.TrimSpace(lines[j-1]), "{") {
-			end := braceBlockEnd(lines, j-1)
-			if end > j-1 && end <= start+18 {
+			if end := braceBlockEnd(lines, j-1); end > j-1 && end <= start+18 {
 				for k := j; k <= end; k++ {
 					b.WriteByte('\n')
 					b.WriteString(lines[k])
@@ -114,7 +107,6 @@ func extractModifierChain(lines []string, start int) string {
 	}
 	return b.String()
 }
-
 func checkAndroidNoHardcodedColorLiterals(rel, src string) []string {
 	isThemeOrAvatar := rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt" ||
 		rel == "apps/android/app/src/main/java/ai/pebble/android/ui/theme/BotAvatar.kt"
@@ -130,7 +122,6 @@ func checkAndroidNoHardcodedColorLiterals(rel, src string) []string {
 	}
 	return violations
 }
-
 func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 	lines := stripCommentsLineByLine(themeSrc)
 	joined := strings.Join(lines, "\n")
@@ -147,7 +138,6 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 	if endComp := strings.Index(lightPart, "\n    }"); endComp != -1 {
 		lightPart = lightPart[:endComp]
 	}
-
 	parseTokens := func(part string) map[string]string {
 		out := map[string]string{}
 		for _, l := range strings.Split(part, "\n") {
@@ -157,25 +147,10 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 		}
 		return out
 	}
-
 	darkHex := parseTokens(darkPart)
 	lightHex := parseTokens(lightPart)
 	var violations []string
-	pairs := [][3]string{
-		{"onAccent", "accent", "primary button foreground/background"},
-		{"text", "page", "body text on page"},
-		{"text", "card", "body text on card"},
-		{"text", "formCard", "body text on formCard"},
-		{"text", "s1", "body text on s1"},
-		{"text2", "page", "secondary text on page"},
-		{"text2", "card", "secondary text on card"},
-		{"busyInk", "page", "busy status badge on page"},
-		{"busyInk", "card", "busy status badge on card"},
-		{"busyInk", "s1", "busy status badge on s1"},
-		{"stageText", "stagePill", "stage chrome text on stagePill"},
-		{"stageText", "stage", "stage chrome text on stage"},
-		{"danger", "page", "danger ink on page"},
-	}
+	pairs := [][3]string{{"onAccent", "accent", "primary button foreground/background"}, {"text", "page", "body text on page"}, {"text", "card", "body text on card"}, {"text", "formCard", "body text on formCard"}, {"text", "s1", "body text on s1"}, {"text2", "page", "secondary text on page"}, {"text2", "card", "secondary text on card"}, {"busyInk", "page", "busy status badge on page"}, {"busyInk", "card", "busy status badge on card"}, {"busyInk", "s1", "busy status badge on s1"}, {"stageText", "stagePill", "stage chrome text on stagePill"}, {"stageText", "stage", "stage chrome text on stage"}, {"danger", "page", "danger ink on page"}}
 	for mode, pal := range map[string]map[string]string{"dark": darkHex, "light": lightHex} {
 		for _, tok := range []string{"formCard", "busyInk"} {
 			if pal[tok] == "" {
@@ -198,14 +173,12 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 			violations = append(violations, fmt.Sprintf("Theme.kt %s destructive button (#ffffff on %s) contrast %.2f < 3.00", mode, danger, ratio))
 		}
 	}
-
 	if fg := swiftContrastTextHex("#ffffff"); fg != "#171717" {
 		violations = append(violations, fmt.Sprintf("contrastText(#ffffff) = %s, expected #171717", fg))
 	}
 	if fg := swiftContrastTextHex("#171717"); fg != "#ffffff" {
 		violations = append(violations, fmt.Sprintf("contrastText(#171717) = %s, expected #ffffff", fg))
 	}
-
 	pebbleHex := ""
 	if pm := reAndroidKtPebbleHex.FindStringSubmatch(joined); len(pm) == 2 {
 		pebbleHex = pm[1]
@@ -239,7 +212,6 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 	}
 	return violations
 }
-
 func checkAndroidIconButtonsRequireLabel(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -269,18 +241,15 @@ func checkAndroidIconButtonsRequireLabel(rel, src string) []string {
 		if end == -1 {
 			continue
 		}
-		blk := linesRange(lines, startLine, 0, end-startLine)
-		if strings.Contains(blk, "contentDescription = null") && !strings.Contains(blk, "Text(") && !strings.Contains(blk, "semantics") {
+		if blk := linesRange(lines, startLine, 0, end-startLine); strings.Contains(blk, "contentDescription = null") && !strings.Contains(blk, "Text(") && !strings.Contains(blk, "semantics") {
 			countNull := strings.Count(blk, "contentDescription = null")
-			countAll := strings.Count(blk, "contentDescription =")
-			if countNull >= countAll {
+			if countAll := strings.Count(blk, "contentDescription ="); countNull >= countAll {
 				violations = append(violations, fmt.Sprintf("%s:%d: IconButton/FAB has contentDescription = null with no localized TalkBack label", rel, i+1))
 			}
 		}
 	}
 	return violations
 }
-
 func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -300,10 +269,8 @@ func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 				}
 			}
 			if bodyStart != -1 {
-				end := braceBlockEnd(lines, bodyStart)
-				if end > bodyStart {
-					body := linesRange(lines, bodyStart, 0, end-bodyStart)
-					if strings.Contains(body, ".padding(innerPadding)") && strings.Contains(body, ".navigationBarsPadding()") && !strings.Contains(body, ".consumeWindowInsets(innerPadding)") {
+				if end := braceBlockEnd(lines, bodyStart); end > bodyStart {
+					if body := linesRange(lines, bodyStart, 0, end-bodyStart); strings.Contains(body, ".padding(innerPadding)") && strings.Contains(body, ".navigationBarsPadding()") && !strings.Contains(body, ".consumeWindowInsets(innerPadding)") {
 						violations = append(violations, fmt.Sprintf("%s:%d: Scaffold combines .padding(innerPadding) and .navigationBarsPadding() without .consumeWindowInsets(innerPadding)", rel, bodyStart+1))
 					}
 				}
@@ -325,10 +292,8 @@ func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 				}
 			}
 			if contentStart != -1 {
-				end := braceBlockEndFromCol(lines, contentStart, contentCol)
-				if end > contentStart {
-					body := linesRange(lines, contentStart, 0, end-contentStart)
-					if reAndroidTextFieldCall.MatchString(body) && !strings.Contains(body, "imePadding(") && !strings.Contains(body, "ConnectScreen(") && !strings.Contains(body, "CreateBotSheet(") && !strings.Contains(body, "BotInfoSheet(") && !strings.Contains(body, "BotDetailScreen(") {
+				if end := braceBlockEndFromCol(lines, contentStart, contentCol); end > contentStart {
+					if body := linesRange(lines, contentStart, 0, end-contentStart); reAndroidTextFieldCall.MatchString(body) && !strings.Contains(body, "imePadding(") && !strings.Contains(body, "ConnectScreen(") && !strings.Contains(body, "CreateBotSheet(") && !strings.Contains(body, "BotInfoSheet(") && !strings.Contains(body, "BotDetailScreen(") {
 						violations = append(violations, fmt.Sprintf("%s:%d: ModalBottomSheet with text input field missing .imePadding()", rel, i+1))
 					}
 				}
@@ -337,7 +302,6 @@ func checkAndroidEdgeToEdgeAndNoDeprecatedPrimitives(rel, src string) []string {
 	}
 	return violations
 }
-
 func TestAndroidNoShrunkenInteractiveControls(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -354,7 +318,6 @@ func TestAndroidNoShrunkenInteractiveControls(t *testing.T) {
 		t.Fatalf("Android M3 shrunken interactive control violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidNoTinyClickableBox(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -371,7 +334,6 @@ func TestAndroidNoTinyClickableBox(t *testing.T) {
 		t.Fatalf("Android M3 tiny clickable Box violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidNoHardcodedColorLiterals(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -388,7 +350,6 @@ func TestAndroidNoHardcodedColorLiterals(t *testing.T) {
 		t.Fatalf("Android hardcoded color violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidPaletteWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -400,7 +361,6 @@ func TestAndroidPaletteWCAGContrast(t *testing.T) {
 		t.Fatalf("Android Theme WCAG contrast violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAndroidIconButtonsRequireLabel(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -417,7 +377,6 @@ func TestAndroidIconButtonsRequireLabel(t *testing.T) {
 		t.Fatalf("Android TalkBack icon button label violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidEdgeToEdgeAndNoDeprecatedPrimitives(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -434,7 +393,6 @@ func TestAndroidEdgeToEdgeAndNoDeprecatedPrimitives(t *testing.T) {
 		t.Fatalf("Android Edge-to-Edge / deprecated API violations:\n%s", strings.Join(all, "\n"))
 	}
 }
-
 func TestAndroidM3MatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 	if got := checkAndroidNoShrunkenInteractiveControls("apps/android/.../Foo.kt", "OutlinedButton(onClick = {}, modifier = Modifier.height(30.dp)) { Text(\"Go\") }"); len(got) != 1 {

@@ -21,8 +21,7 @@ func ProfileKey(harness, provider, model string) string {
 func NormalizeTarget(harness, runtimeProvider, runtimeModel, configuredModel string) Target {
 	h, rp, rm, cm := normalizeSegment(harness, defaultHarness), cleanToken(runtimeProvider), cleanToken(runtimeModel), cleanToken(configuredModel)
 	provider, model := rp, rm
-	model = cmp.Or(model, cm)
-	if provider != "" {
+	if model = cmp.Or(model, cm); provider != "" {
 		prefix := provider + "/"
 		zzIf(strings.HasPrefix(model, prefix) && len(model) > len(prefix), func() { model = strings.TrimSpace(model[len(prefix):]) })
 	} else {
@@ -43,8 +42,7 @@ func splitProviderModel(raw string) (provider, model string, ok bool) {
 		return "", "", false
 	}
 	p = cleanToken(p)
-	rest = cleanToken(rest)
-	if p == "" || rest == "" {
+	if rest = cleanToken(rest); p == "" || rest == "" {
 		return "", "", false
 	}
 	return p, rest, true

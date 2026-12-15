@@ -212,8 +212,7 @@ func SlugifyProjectID(name string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range lower {
-		isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
-		if isAlnum {
+		if isAlnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'); isAlnum {
 			b.WriteRune(r)
 			prevDash = false
 		} else if (r == '-' || r == '_') && b.Len() > 0 && !prevDash {
@@ -312,8 +311,7 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	if ns == "" {
 		return DefaultRefNamespace, nil
 	}
-	ns = strings.TrimRight(ns, "/")
-	if !strings.HasPrefix(ns, "refs/") {
+	if ns = strings.TrimRight(ns, "/"); !strings.HasPrefix(ns, "refs/") {
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q must start with \"refs/\"", raw), nil)
 	}
 	if err := ValidateRefName(ns); err != nil {
@@ -447,8 +445,7 @@ func SanitizeURL(rawURL string) string {
 			return "<invalid-url>"
 		}
 		if u.User != nil {
-			scheme := strings.ToLower(u.Scheme)
-			if scheme == "ssh" {
+			if scheme := strings.ToLower(u.Scheme); scheme == "ssh" {
 				if user := u.User.Username(); user != "" {
 					u.User = url.User(user)
 				} else {
@@ -461,8 +458,7 @@ func SanitizeURL(rawURL string) string {
 		return u.String()
 	}
 	if atIdx := strings.IndexByte(s, '@'); atIdx >= 0 {
-		prefix := s[:atIdx]
-		if !strings.ContainsAny(prefix, "/\\") {
+		if prefix := s[:atIdx]; !strings.ContainsAny(prefix, "/\\") {
 			if colonIdx := strings.IndexByte(prefix, ':'); colonIdx >= 0 {
 				if colonIdx == 0 {
 					return s[atIdx+1:]
@@ -494,8 +490,7 @@ func CanonicalOriginURL(rawURL string) string {
 			zzIf((scheme == "http" && port == "80") || (scheme == "https" && port == "443") || (scheme == "ssh" && port == "22") || (scheme == "git" && port == "9418"), func() { host = h })
 		}
 		p := strings.Trim(path.Clean("/"+u.Path), "/")
-		p = strings.ToLower(trimGitSuffix(p))
-		if host == "" {
+		if p = strings.ToLower(trimGitSuffix(p)); host == "" {
 			return ""
 		}
 		if p == "" {
@@ -505,8 +500,7 @@ func CanonicalOriginURL(rawURL string) string {
 	}
 	if m := scpURLRe.FindStringSubmatch(s); m != nil {
 		host, p := strings.ToLower(strings.TrimSpace(m[2])), strings.Trim(strings.ReplaceAll(strings.TrimSpace(m[3]), "\\", "/"), "/")
-		p = strings.ToLower(trimGitSuffix(p))
-		if p == "" {
+		if p = strings.ToLower(trimGitSuffix(p)); p == "" {
 			return host
 		}
 		return host + "/" + p
@@ -528,8 +522,7 @@ func IsSensitiveGitPath(rel string) bool {
 		return false
 	}
 	p = path.Clean("/" + p)
-	p = strings.TrimPrefix(p, "/")
-	if p == "" || p == "." {
+	if p = strings.TrimPrefix(p, "/"); p == "" || p == "." {
 		return false
 	}
 	lower := strings.ToLower(p)

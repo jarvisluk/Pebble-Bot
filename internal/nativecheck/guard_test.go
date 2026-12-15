@@ -27,14 +27,11 @@ func repoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
-
 func stripCommentsLineByLine(src string) []string {
 	lines := strings.Split(src, "\n")
 	out := make([]string, len(lines))
-
 	inBlockComment := false
 	inTripleQuote := false
-
 	for idx, rawLine := range lines {
 		if strings.Contains(rawLine, "nativecheck:allow") {
 			out[idx] = ""
@@ -43,10 +40,8 @@ func stripCommentsLineByLine(src string) []string {
 		var b strings.Builder
 		n := len(rawLine)
 		inDouble := false
-
 		for i := 0; i < n; i++ {
 			c := rawLine[i]
-
 			if inBlockComment {
 				if c == '*' && i+1 < n && rawLine[i+1] == '/' {
 					inBlockComment = false
@@ -54,7 +49,6 @@ func stripCommentsLineByLine(src string) []string {
 				}
 				continue
 			}
-
 			if inTripleQuote {
 				b.WriteByte(c)
 				if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
@@ -64,7 +58,6 @@ func stripCommentsLineByLine(src string) []string {
 				}
 				continue
 			}
-
 			if inDouble {
 				b.WriteByte(c)
 				if c == '\\' && i+1 < n {
@@ -77,7 +70,6 @@ func stripCommentsLineByLine(src string) []string {
 				}
 				continue
 			}
-
 			if c == '/' && i+1 < n {
 				if rawLine[i+1] == '/' {
 					break
@@ -88,27 +80,23 @@ func stripCommentsLineByLine(src string) []string {
 					continue
 				}
 			}
-
 			if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
 				b.WriteString(`"""`)
 				i += 2
 				inTripleQuote = true
 				continue
 			}
-
 			if c == '"' {
 				b.WriteByte(c)
 				inDouble = true
 				continue
 			}
-
 			b.WriteByte(c)
 		}
 		out[idx] = b.String()
 	}
 	return out
 }
-
 func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	t.Helper()
 	absDir := filepath.Join(root, relDir)
@@ -116,13 +104,12 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 		return nil
 	}
 	var files []string
-	err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+	if err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" || strings.HasSuffix(base, "Tests") {
+			if base := d.Name(); base == ".git" || base == "build" || base == ".build" || base == "DerivedData" || base == ".gradle" || strings.HasSuffix(base, "Tests") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -132,38 +119,13 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 		}
 		files = append(files, path)
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("walk %s: %v", relDir, err)
 	}
 	return files
 }
 
-var applePlatformShellFiles = map[string]bool{
-	"apps/apple/Pebble/API.swift":                       true,
-	"apps/apple/Pebble/ComposerStyles.swift":            true,
-	"apps/apple/Pebble/DesktopHostManager.swift":        true,
-	"apps/apple/Pebble/DesktopView.swift":               true,
-	"apps/apple/Pebble/H264StreamView.swift":            true,
-	"apps/apple/Pebble/HubForm.swift":                   true,
-	"apps/apple/Pebble/HubPrimitives.swift":             true,
-	"apps/apple/Pebble/KeyboardAvoidance.swift":         true,
-	"apps/apple/Pebble/LiveActivityManager.swift":       true,
-	"apps/apple/Pebble/MacMenuBar.swift":                true,
-	"apps/apple/Pebble/MacSetupView.swift":              true,
-	"apps/apple/Pebble/Models.swift":                    true,
-	"apps/apple/Pebble/PebbleApp.swift":                 true,
-	"apps/apple/Pebble/PermissionsManager.swift":        true,
-	"apps/apple/Pebble/Platform.swift":                  true,
-	"apps/apple/Pebble/PlatformAttachmentPicker.swift":  true,
-	"apps/apple/Pebble/PlatformMarkdownSelection.swift": true,
-	"apps/apple/Pebble/PushManager.swift":               true,
-	"apps/apple/Pebble/QRScannerView.swift":             true,
-	"apps/apple/Pebble/Store.swift":                     true,
-	"apps/apple/Pebble/Strings.swift":                   true,
-	"apps/apple/Pebble/Theme.swift":                     true,
-	"apps/apple/Pebble/UnboxPermissionsView.swift":      true,
-}
+var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}
 
 func isApplePlatformOrShellFile(rel string) bool {
 	if applePlatformShellFiles[rel] {
@@ -172,12 +134,7 @@ func isApplePlatformOrShellFile(rel string) bool {
 	return strings.HasPrefix(rel, "apps/apple/Pebble/Store/")
 }
 
-var allowedBusinessViewOSCapabilitySymbols = map[string][]string{
-	"apps/apple/Pebble/Chat/ChatComposerView.swift":       {"PhotosUI", "PhotosPickerItem", ".photosPicker", "showPhotoPicker"},
-	"apps/apple/Pebble/Chat/MessageBubble.swift":          {"ShareSheet", "NSSavePanel"},
-	"apps/apple/Pebble/Settings/SettingsGeneralTab.swift": {".ephemeral"},
-}
-
+var allowedBusinessViewOSCapabilitySymbols = map[string][]string{"apps/apple/Pebble/Chat/ChatComposerView.swift": {"PhotosUI", "PhotosPickerItem", ".photosPicker", "showPhotoPicker"}, "apps/apple/Pebble/Chat/MessageBubble.swift": {"ShareSheet", "NSSavePanel"}, "apps/apple/Pebble/Settings/SettingsGeneralTab.swift": {".ephemeral"}}
 var (
 	reIfOS             = regexp.MustCompile(`^\s*#(?:if|elseif)\b.*\bos\s*\(`)
 	reDirectiveIf      = regexp.MustCompile(`^\s*#if\b`)
@@ -201,21 +158,18 @@ func checkAppleBusinessViewIfOS(rel, src string) []string {
 	}
 	lines := stripCommentsLineByLine(src)
 	allowedSyms := allowedBusinessViewOSCapabilitySymbols[rel]
-
 	var violations []string
 	for i, line := range lines {
 		if !reIfOS.MatchString(line) {
 			continue
 		}
-		blockLines := collectPreprocessorBranch(lines, i)
-		if matchesAnySymbol(blockLines, allowedSyms) {
+		if blockLines := collectPreprocessorBranch(lines, i); matchesAnySymbol(blockLines, allowedSyms) {
 			continue
 		}
 		violations = append(violations, fmt.Sprintf("%s:%d: %s", rel, i+1, strings.TrimSpace(line)))
 	}
 	return violations
 }
-
 func collectPreprocessorBranch(lines []string, startIdx int) string {
 	depth := 0
 	var b strings.Builder
@@ -240,7 +194,6 @@ func collectPreprocessorBranch(lines []string, startIdx int) string {
 	}
 	return b.String()
 }
-
 func matchesAnySymbol(body string, syms []string) bool {
 	for _, s := range syms {
 		if strings.Contains(body, s) {
@@ -249,7 +202,6 @@ func matchesAnySymbol(body string, syms []string) bool {
 	}
 	return false
 }
-
 func checkAppleNoSidebarListStyle(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
@@ -260,7 +212,6 @@ func checkAppleNoSidebarListStyle(rel, src string) []string {
 	}
 	return violations
 }
-
 func braceBlockEnd(lines []string, startLine int) int {
 	depth := 0
 	opened := false
@@ -292,17 +243,14 @@ var allowedLegacySheetNavigationStack = map[string]string{}
 func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
 	lines := stripCommentsLineByLine(src)
 	var violations []string
-
 	for i, line := range lines {
 		if reSheetToolbar.MatchString(line) {
 			violations = append(violations, fmt.Sprintf("%s:%d: forbidden SheetToolbar: %s", rel, i+1, strings.TrimSpace(line)))
 		}
 	}
-
 	if isApplePlatformOrShellFile(rel) {
 		return violations
 	}
-
 	flaggedLines := make(map[int]bool)
 	for i, line := range lines {
 		if reSheetContainer.MatchString(line) {
@@ -329,7 +277,6 @@ func checkAppleSheetAndToolbarPrimitives(rel, src string) []string {
 	}
 	return violations
 }
-
 func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, flagged map[int]bool) []string {
 	var violations []string
 	for j := start; j <= end; j++ {
@@ -344,8 +291,7 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 		if winEnd > end {
 			winEnd = end
 		}
-		window := strings.Join(lines[winStart:winEnd+1], "\n")
-		if reCapsuleFill.MatchString(window) && !flagged[j] {
+		if window := strings.Join(lines[winStart:winEnd+1], "\n"); reCapsuleFill.MatchString(window) && !flagged[j] {
 			flagged[j] = true
 			violations = append(violations, fmt.Sprintf("%s:%d: fake Capsule + .buttonStyle(.plain) toolbar/sheet button (use native .bordered/.borderedProminent or ToolbarItem): %s", rel, j+1, strings.TrimSpace(lines[j])))
 		}
@@ -353,11 +299,7 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 	return violations
 }
 
-var appleFontSizeExemptFiles = map[string]bool{
-	"apps/apple/Pebble/Platform.swift":              true,
-	"apps/apple/Pebble/Theme.swift":                 true,
-	"apps/apple/Pebble/Markdown/MarkdownMath.swift": true,
-}
+var appleFontSizeExemptFiles = map[string]bool{"apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/Markdown/MarkdownMath.swift": true}
 
 func checkAppleHardcodedFontSizes(rel, src string) []string {
 	if appleFontSizeExemptFiles[rel] {
@@ -371,8 +313,7 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 			if len(m) < 2 {
 				continue
 			}
-			sizeVal, err := strconv.ParseFloat(m[1], 64)
-			if err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
+			if sizeVal, err := strconv.ParseFloat(m[1], 64); err == nil && sizeVal >= 24 && isPrecededBySFSymbolIcon(lines, i) {
 				continue
 			}
 			violations = append(violations, fmt.Sprintf("%s:%d: fixed Apple font size %s (use AppFont.font(...) for Dynamic Type support): %s", rel, i+1, m[1], strings.TrimSpace(line)))
@@ -380,7 +321,6 @@ func checkAppleHardcodedFontSizes(rel, src string) []string {
 	}
 	return violations
 }
-
 func isPrecededBySFSymbolIcon(lines []string, idx int) bool {
 	start := idx - 2
 	if start < 0 {
@@ -394,9 +334,7 @@ func isPrecededBySFSymbolIcon(lines []string, idx int) bool {
 	return false
 }
 
-var androidFontSizeExemptFiles = map[string]bool{
-	"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true,
-}
+var androidFontSizeExemptFiles = map[string]bool{"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true}
 
 func checkAndroidHardcodedFontSizes(rel, src string) []string {
 	if androidFontSizeExemptFiles[rel] {
@@ -411,7 +349,6 @@ func checkAndroidHardcodedFontSizes(rel, src string) []string {
 	}
 	return violations
 }
-
 func TestAppleBusinessViewsNoUIPlatformBranching(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -435,7 +372,6 @@ func TestAppleBusinessViewsNoUIPlatformBranching(t *testing.T) {
 		t.Fatalf("found UI-level #if os(...) in Apple business views (branch on hubCompact or move OS bridges to Platform.swift/HubPrimitives.swift):\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleNoSidebarListStyle(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -456,7 +392,6 @@ func TestAppleNoSidebarListStyle(t *testing.T) {
 		t.Fatalf("found forbidden .listStyle(.sidebar) in Apple views (use unified ScrollView + LazyVStack 12pt sidebar):\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestAppleSheetAndToolbarPrimitives(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -477,12 +412,10 @@ func TestAppleSheetAndToolbarPrimitives(t *testing.T) {
 		t.Fatalf("found sheet/popover/toolbar primitive violations in Apple views:\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestNativeNoHardcodedFontSizes(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	var violations []string
-
 	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
 		rel, err := filepath.Rel(root, abs)
 		if err != nil {
@@ -494,7 +427,6 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 		}
 		violations = append(violations, checkAppleHardcodedFontSizes(filepath.ToSlash(rel), string(raw))...)
 	}
-
 	androidFiles := walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt")
 	if len(androidFiles) == 0 {
 		t.Fatal("expected Android Kotlin UI files under apps/android/app/src/main/java/ai/pebble/android/ui")
@@ -510,7 +442,6 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 		}
 		violations = append(violations, checkAndroidHardcodedFontSizes(filepath.ToSlash(rel), string(raw))...)
 	}
-
 	if len(violations) > 0 {
 		t.Fatalf("found hardcoded font sizes in native business views (use AppFont on Apple and PebbleFont on Android, or annotate intentional exceptions with nativecheck:allow):\n%s", strings.Join(violations, "\n"))
 	}
@@ -528,7 +459,6 @@ func checkAppleNoGlobalRepeatForever(rel, src string) []string {
 	}
 	return out
 }
-
 func TestAppleNoGlobalRepeatForeverAnimation(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -536,7 +466,6 @@ func TestAppleNoGlobalRepeatForeverAnimation(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("expected Apple Swift files under apps/apple/Pebble")
 	}
-
 	var violations []string
 	for _, abs := range files {
 		rel, err := filepath.Rel(root, abs)
@@ -553,10 +482,8 @@ func TestAppleNoGlobalRepeatForeverAnimation(t *testing.T) {
 		t.Fatalf("found global withAnimation(...repeatForever...) in Apple views (use scoped .animation(..., value:) or TimelineView to avoid polluting layout/toolbar transactions):\n%s", strings.Join(violations, "\n"))
 	}
 }
-
 func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
-
 	if got := checkAppleBusinessViewIfOS("apps/apple/Pebble/BotListView.swift", "#if os(macOS)\nText(\"mac\")\n#endif\n"); len(got) != 1 {
 		t.Fatalf("expected 1 #if os violation in BotListView.swift, got %v", got)
 	}
@@ -569,11 +496,9 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleBusinessViewIfOS("apps/apple/Pebble/BotListView.swift", "#if os(macOS) // nativecheck:allow\nText(\"ok\")\n#endif\n"); len(got) != 0 {
 		t.Fatalf("expected nativecheck:allow opt-in to pass, got %v", got)
 	}
-
 	if got := checkAppleNoSidebarListStyle("apps/apple/Pebble/BotListView.swift", "List { }.listStyle(.sidebar)\n"); len(got) != 1 {
 		t.Fatalf("expected .listStyle(.sidebar) violation, got %v", got)
 	}
-
 	if got := checkAppleSheetAndToolbarPrimitives("apps/apple/Pebble/CreateBotView.swift", "SheetToolbar(title: \"x\")\n"); len(got) != 1 {
 		t.Fatalf("expected SheetToolbar violation, got %v", got)
 	}
@@ -585,7 +510,6 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleSheetAndToolbarPrimitives("apps/apple/Pebble/CreateBotView.swift", fakeToolbarBtn); len(got) != 1 {
 		t.Fatalf("expected fake capsule toolbar button violation, got %v", got)
 	}
-
 	if got := checkAppleHardcodedFontSizes("apps/apple/Pebble/BotListView.swift", "Text(\"hi\").font(.system(size: 14))\n"); len(got) != 1 {
 		t.Fatalf("expected Apple hardcoded font size violation, got %v", got)
 	}

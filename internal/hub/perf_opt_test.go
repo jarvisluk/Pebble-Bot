@@ -64,8 +64,7 @@ func BenchmarkListTasks50(b *testing.B) {
 	for i := 0; i < 50; i++ {
 		status := state.TaskStatusCompleted
 		tbIf(i < 5, func() { status = state.TaskStatusRunning })
-		tk := tbVal(store.CreateBotTask(state.BotTask{ID: fmt.Sprintf("tsk_bench_%02d", i), BotID: "alpha", Kind: state.TaskKindWorker, Title: fmt.Sprintf("Task %d", i), Prompt: "benchmark task", Status: status}))(b)
-		if i%5 == 0 {
+		if tk := tbVal(store.CreateBotTask(state.BotTask{ID: fmt.Sprintf("tsk_bench_%02d", i), BotID: "alpha", Kind: state.TaskKindWorker, Title: fmt.Sprintf("Task %d", i), Prompt: "benchmark task", Status: status}))(b); i%5 == 0 {
 			_, _ = store.AppendBotTaskEvent(tk.ID, tk.BotID, TaskEventPlacement, map[string]any{"mode": string(execplane.ModeLocalSamePeer), "brainPeerId": "local", "brainIsLocal": true, "handsPeerId": "local", "handsIsLocal": true})
 		}
 	}

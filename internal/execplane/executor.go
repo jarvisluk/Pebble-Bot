@@ -96,8 +96,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 		return nil, err
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
-	taskID := strings.TrimSpace(req.TaskID)
-	if taskID != "" {
+	if taskID := strings.TrimSpace(req.TaskID); taskID != "" {
 		e.mu.Lock()
 		e.cancels[taskID] = localCancelEntry{dispatchSeq: req.DispatchSeq, cancel: cancel}
 		e.mu.Unlock()
@@ -115,8 +114,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 	return runner.RunTurn(turnCtx, harness.RunOptions{Bot: req.Bot, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, ReadOnlyPaths: append([]string(nil), req.ReadOnlyPaths...), PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, SystemPromptAppend: req.SystemPromptAppend, MCPCommand: req.MCPCommand, MCPEnv: req.MCPEnv, ExtraEnv: req.ExtraEnv, OnText: req.OnText, OnToolUse: req.OnToolUse, OnQuestion: req.OnQuestion, OnPermission: req.OnPermission, SteerCh: req.SteerCh})
 }
 func (e *LocalExecutor) CancelTurn(_ context.Context, taskID string, dispatchSeq int64, _ string) error {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil
 	}
 	e.mu.Lock()
@@ -397,8 +395,7 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	}
 	var dispatchErr error
 	if req.IsFollowUp && wasStarted {
-		dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req)
-		if dispatchErr != nil && strings.Contains(dispatchErr.Error(), "unknown remote agent task") {
+		if dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req); dispatchErr != nil && strings.Contains(dispatchErr.Error(), "unknown remote agent task") {
 			dispatchErr = e.bridge.StartTurn(ctx, e.peerID, req, callbacks)
 		}
 	} else {

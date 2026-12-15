@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -107,8 +109,7 @@ func (s *Store) OpenEventLog(opts ...EventLogOption) (*EventLogBridge, error) {
 	dbPath := cfg.dbPath
 	var stateDir string
 	if s.dbPath != "" && s.dbPath != ":memory:" {
-		stateDir = filepath.Dir(s.dbPath)
-		if dbPath == "" {
+		if stateDir = filepath.Dir(s.dbPath); dbPath == "" {
 			dbPath = filepath.Join(stateDir, eventLogDBFilename)
 		}
 	} else if dbPath == "" {
@@ -154,7 +155,8 @@ func loadOrCreateEventLogKey(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpPath, cleanup := tmpFile.Name(), true
+	tmpPath := tmpFile.Name()
+	cleanup := true
 	defer func() {
 		if cleanup {
 			_ = os.Remove(tmpPath)
@@ -272,10 +274,12 @@ func (b *EventLogBridge) AppendAndRecordMessage(ctx context.Context, msg ChatMes
 }
 
 type ReplayMessagesResult struct {
-	EventsRead, Imported int
-	Inserted, Updated    []ChatMessage
-	TouchedBots          []string
-	LastHLC              eventlog.HLC
+	EventsRead  int
+	Imported    int
+	Inserted    []ChatMessage
+	Updated     []ChatMessage
+	TouchedBots []string
+	LastHLC     eventlog.HLC
 }
 
 func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, afterHLC eventlog.HLC, limit int) (ReplayMessagesResult, error) {
@@ -294,12 +298,20 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 	if err != nil {
 		return ReplayMessagesResult{}, err
 	}
+	return b.ReplayMessageEvents(events)
+}
+func (b *EventLogBridge) ReplayMessageEvents(events []eventlog.Event) (ReplayMessagesResult, error) {
+	if b == nil || b.store == nil {
+		return ReplayMessagesResult{}, errors.New("eventlog bridge unavailable")
+	}
 	var (
 		res  ReplayMessagesResult
 		rows []SyncMessageRow
 	)
 	for _, ev := range events {
-		res.LastHLC = ev.HLC
+		if res.LastHLC.IsZero() || ev.HLC.Compare(res.LastHLC) > 0 {
+			res.LastHLC = ev.HLC
+		}
 		if ev.Kind != EventKindMsgAppended {
 			continue
 		}
@@ -330,7 +342,10 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 		if err != nil {
 			return res, err
 		}
-		res.Imported, res.Inserted, res.Updated, res.TouchedBots = impRes.Affected, impRes.Inserted, impRes.Updated, impRes.TouchedBots
+		res.Imported = impRes.Affected
+		res.Inserted = impRes.Inserted
+		res.Updated = impRes.Updated
+		res.TouchedBots = impRes.TouchedBots
 	}
 	return res, nil
 }
@@ -375,10 +390,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
 	}
-	return SyncMessageRow{
-		MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens,
-		CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt),
-	}
+	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
 }
 
 type TaskEventRecord struct {
@@ -398,21 +410,22 @@ type ReplayedTaskEvent struct {
 	Inserted   bool
 }
 type ReplayTaskEventsResult struct {
-	EventsRead, Imported int
-	LastHLC              eventlog.HLC
-	Events               []ReplayedTaskEvent
+	EventsRead int
+	Imported   int
+	LastHLC    eventlog.HLC
+	Events     []ReplayedTaskEvent
 }
 
 func (b *EventLogBridge) RecordTaskEvent(ctx context.Context, ev BotTaskEvent, originHost string) (eventlog.Event, error) {
 	if b == nil || b.log == nil {
 		return eventlog.Event{}, errors.New("eventlog bridge unavailable")
 	}
-	taskID, eventType := strings.TrimSpace(ev.TaskID), strings.TrimSpace(ev.EventType)
+	taskID := strings.TrimSpace(ev.TaskID)
+	eventType := strings.TrimSpace(ev.EventType)
 	if taskID == "" || eventType == "" {
 		return eventlog.Event{}, errors.New("taskId and eventType are required")
 	}
-	originHost = strings.TrimSpace(originHost)
-	if originHost == "" {
+	if originHost = strings.TrimSpace(originHost); originHost == "" {
 		originHost = b.originHost
 	}
 	createdAt := NormalizeTimestampUTC(ev.CreatedAt)
@@ -463,8 +476,26 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 	if err != nil {
 		return ReplayTaskEventsResult{}, err
 	}
+	return b.ReplayTaskEventSlice(ctx, events)
+}
+func (b *EventLogBridge) ReplayTaskEventSlice(ctx context.Context, events []eventlog.Event) (ReplayTaskEventsResult, error) {
+	if b == nil || b.store == nil {
+		return ReplayTaskEventsResult{}, errors.New("eventlog bridge unavailable")
+	}
 	var res ReplayTaskEventsResult
 	if len(events) == 0 {
+		return res, nil
+	}
+	var taskEvs []eventlog.Event
+	for _, ev := range events {
+		if res.LastHLC.IsZero() || ev.HLC.Compare(res.LastHLC) > 0 {
+			res.LastHLC = ev.HLC
+		}
+		if ev.Kind == EventKindTaskEvent {
+			taskEvs = append(taskEvs, ev)
+		}
+	}
+	if len(taskEvs) == 0 {
 		return res, nil
 	}
 	tx, err := b.store.db.BeginTx(ctx, nil)
@@ -485,11 +516,7 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 		return res, err
 	}
 	defer evStmt.Close()
-	for _, ev := range events {
-		res.LastHLC = ev.HLC
-		if ev.Kind != EventKindTaskEvent {
-			continue
-		}
+	for _, ev := range taskEvs {
 		res.EventsRead++
 		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
 		if err != nil {
@@ -509,8 +536,7 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 		if originHost == "" {
 			originHost = hex.EncodeToString(ev.AuthorPeer[:8])
 		}
-		rec.OriginHost = originHost
-		if strings.TrimSpace(rec.CreatedAt) == "" {
+		if rec.OriginHost = originHost; strings.TrimSpace(rec.CreatedAt) == "" {
 			rec.CreatedAt = formatFixedUTC(time.UnixMilli(ev.HLC.PhysicalMs))
 		} else {
 			rec.CreatedAt = NormalizeTimestampUTC(rec.CreatedAt)
@@ -572,8 +598,12 @@ type MediaBlobRecord struct {
 	OriginHost string `json:"originHost,omitempty"`
 }
 type ReplayMediaBlobsResult struct {
-	EventsRead, Materialized, Fetched, Skipped, Failed int
-	LastHLC                                            eventlog.HLC
+	EventsRead   int
+	Materialized int
+	Fetched      int
+	Skipped      int
+	Failed       int
+	LastHLC      eventlog.HLC
 }
 
 func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m MessageMedia) (eventlog.Event, bool, error) {
@@ -609,8 +639,7 @@ func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m
 		return eventlog.Event{}, false, err
 	}
 	ref, err := b.log.PutBlob(ctx, strings.TrimSpace(m.MimeType), f)
-	_ = f.Close()
-	if err != nil {
+	if _ = f.Close(); err != nil {
 		return eventlog.Event{}, false, err
 	}
 	hashHex := ref.Hex()
@@ -636,7 +665,28 @@ func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m
 	_ = b.store.SetMeta(mediaBlobMetaPrefix+m.ID, hashHex)
 	return ev, true, nil
 }
-func (b *EventLogBridge) ReplayMediaBlobs(ctx context.Context, mediaDir string, afterHLC eventlog.HLC, limit int, fetchFn func(ctx context.Context, hash [32]byte) error) (ReplayMediaBlobsResult, error) {
+func (b *EventLogBridge) ReplayMediaBlobs(
+	ctx context.Context,
+	mediaDir string,
+	afterHLC eventlog.HLC,
+	limit int,
+	fetchFn func(ctx context.Context, hash [32]byte) error,
+) (ReplayMediaBlobsResult, error) {
+	if b == nil || b.log == nil {
+		return ReplayMediaBlobsResult{}, errors.New("eventlog bridge unavailable")
+	}
+	events, err := b.log.QueryAll(ctx, afterHLC, limit)
+	if err != nil {
+		return ReplayMediaBlobsResult{}, err
+	}
+	return b.ReplayMediaBlobEvents(ctx, mediaDir, events, fetchFn)
+}
+func (b *EventLogBridge) ReplayMediaBlobEvents(
+	ctx context.Context,
+	mediaDir string,
+	events []eventlog.Event,
+	fetchFn func(ctx context.Context, hash [32]byte) error,
+) (ReplayMediaBlobsResult, error) {
 	if b == nil || b.log == nil {
 		return ReplayMediaBlobsResult{}, errors.New("eventlog bridge unavailable")
 	}
@@ -644,109 +694,164 @@ func (b *EventLogBridge) ReplayMediaBlobs(ctx context.Context, mediaDir string, 
 	if dir == "" {
 		return ReplayMediaBlobsResult{}, errors.New("mediaDir is required")
 	}
-	events, err := b.log.QueryAll(ctx, afterHLC, limit)
-	if err != nil {
-		return ReplayMediaBlobsResult{}, err
+	if len(events) == 0 {
+		return ReplayMediaBlobsResult{}, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ReplayMediaBlobsResult{}, err
 	}
-	var (
-		res        ReplayMediaBlobsResult
-		hadFailure bool
-	)
-	for _, ev := range events {
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
-		if ev.Kind != EventKindMediaBlob {
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+	type mediaJob struct {
+		idx    int
+		ev     eventlog.Event
+		target string
+		hash   [32]byte
+	}
+	type itemOutcome struct {
+		hlc          eventlog.HLC
+		skipped      bool
+		materialized bool
+		fetched      bool
+		failed       bool
+	}
+	outcomes := make([]itemOutcome, len(events))
+	var jobs []mediaJob
+	var res ReplayMediaBlobsResult
+	for i, ev := range events {
+		if outcomes[i].hlc = ev.HLC; ev.Kind != EventKindMediaBlob {
 			continue
 		}
 		res.EventsRead++
 		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
 		if err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		var rec MediaBlobRecord
 		if err := json.Unmarshal(ep.Data, &rec); err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		if strings.TrimSpace(rec.MediaID) == "" {
 			rec.MediaID = strings.TrimSpace(ep.EntityID)
 		}
 		if !IsSafeMediaBlobID(rec.MediaID) {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		hash, err := eventlog.ParseBlobHash(rec.BlobHash)
 		if err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		target := filepath.Join(dir, rec.MediaID)
-		if info, lerr := os.Lstat(target); lerr == nil {
-			_ = info
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+		if _, lerr := os.Lstat(target); lerr == nil {
+			outcomes[i].skipped = true
 			continue
 		} else if !os.IsNotExist(lerr) {
+			outcomes[i].failed = true
+			continue
+		}
+		jobs = append(jobs, mediaJob{idx: i, ev: ev, target: target, hash: hash})
+	}
+	if len(jobs) > 0 {
+		workers := 8
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		jobCh := make(chan mediaJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					if ctx.Err() != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					rc, _, err := b.log.GetBlob(ctx, j.hash)
+					fetched := false
+					if errors.Is(err, eventlog.ErrBlobNotFound) && fetchFn != nil {
+						if ferr := fetchFn(ctx, j.hash); ferr == nil {
+							fetched = true
+							rc, _, err = b.log.GetBlob(ctx, j.hash)
+						} else {
+							err = ferr
+						}
+					}
+					if err != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					writeErr := writeMediaBlobAtomic(dir, j.target, rc)
+					if _ = rc.Close(); writeErr != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					outcomes[j.idx].fetched = fetched
+					outcomes[j.idx].materialized = true
+				}
+			}()
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+	}
+	hadFailure := false
+	for _, o := range outcomes {
+		if o.skipped {
+			res.Skipped++
+		}
+		if o.fetched {
+			res.Fetched++
+		}
+		if o.materialized {
+			res.Materialized++
+		}
+		if o.failed {
 			res.Failed++
 			hadFailure = true
 			continue
 		}
-		rc, _, err := b.log.GetBlob(ctx, hash)
-		if errors.Is(err, eventlog.ErrBlobNotFound) && fetchFn != nil {
-			if ferr := fetchFn(ctx, hash); ferr == nil {
-				res.Fetched++
-				rc, _, err = b.log.GetBlob(ctx, hash)
-			} else {
-				err = ferr
-			}
-		}
-		if err != nil {
-			res.Failed++
-			hadFailure = true
-			continue
-		}
-		writeErr := writeMediaBlobAtomic(dir, target, rc)
-		_ = rc.Close()
-		if writeErr != nil {
-			res.Failed++
-			hadFailure = true
-			continue
-		}
-		res.Materialized++
-		if !hadFailure {
-			res.LastHLC = ev.HLC
+		if !hadFailure && (res.LastHLC.IsZero() || o.hlc.Compare(res.LastHLC) > 0) {
+			res.LastHLC = o.hlc
 		}
 	}
 	return res, nil
+}
+
+type ReplayAllResult struct {
+	Messages ReplayMessagesResult
+	Tasks    ReplayTaskEventsResult
+	Media    ReplayMediaBlobsResult
+}
+
+func SortEventsByHLC(events []eventlog.Event) []eventlog.Event {
+	if len(events) <= 1 {
+		return events
+	}
+	sorted := make([]eventlog.Event, len(events))
+	copy(sorted, events)
+	sort.Slice(sorted, func(i, j int) bool {
+		if cmp := sorted[i].HLC.Compare(sorted[j].HLC); cmp != 0 {
+			return cmp < 0
+		}
+		return string(sorted[i].ID[:]) < string(sorted[j].ID[:])
+	})
+	return sorted
 }
 func writeMediaBlobAtomic(dir, target string, src io.Reader) error {
 	tmpFile, err := os.CreateTemp(dir, ".media-*")
 	if err != nil {
 		return err
 	}
-	tmpPath, cleanup := tmpFile.Name(), true
+	tmpPath := tmpFile.Name()
+	cleanup := true
 	defer func() {
 		if cleanup {
 			_ = os.Remove(tmpPath)

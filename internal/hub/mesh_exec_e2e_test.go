@@ -95,8 +95,7 @@ func TestHubMeshAgentTurnE2E(t *testing.T) {
 	}
 	_, _ = hubA.WaitTask(ctx, hangTask.ID)
 	hubB.RevokeMeshPeer(hubA.MeshNode().PeerID())
-	revokedTask, err := hubA.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "revoked task", Prompt: "should fail closed", DeviceID: "hub-b", Harness: "claude"})
-	if err == nil {
+	if revokedTask, err := hubA.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "revoked task", Prompt: "should fail closed", DeviceID: "hub-b", Harness: "claude"}); err == nil {
 		finishedRevoked, _ := hubA.WaitTask(ctx, revokedTask.ID)
 		tbFailIf(t, finishedRevoked.Status == state.TaskStatusCompleted, "expected revoked peer task not to complete, got %+v", finishedRevoked)
 	}

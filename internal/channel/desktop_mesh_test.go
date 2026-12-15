@@ -76,8 +76,7 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 	defer func() { _ = viewerNode.Close() }()
 	reasm, framesCh := mesh.NewDatagramReassembler(mesh.ReassemblerConfig{}), make(chan mesh.ReassembledFrame, 16)
 	viewerNode.HandleDatagram(mesh.DatagramVideoNALU, func(_ mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
-		frame, rerr := reasm.PushDecoded(hdr, payload)
-		if rerr == nil && frame != nil {
+		if frame, rerr := reasm.PushDecoded(hdr, payload); rerr == nil && frame != nil {
 			select {
 			case framesCh <- *frame:
 			default:

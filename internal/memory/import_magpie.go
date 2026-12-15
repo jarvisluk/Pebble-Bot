@@ -16,8 +16,7 @@ func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportR
 		return nil, fmt.Errorf("%w: store is nil", ErrInvalidRequest)
 	}
 	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
-	mode = cmp.Or(mode, "bots_only")
-	if mode != "bots_only" && mode != "all" {
+	if mode = cmp.Or(mode, "bots_only"); mode != "bots_only" && mode != "all" {
 		return nil, fmt.Errorf("%w: import mode must be bots_only or all", ErrInvalidRequest)
 	}
 	filterBot, magpieDir := strings.TrimSpace(opts.BotID), strings.TrimSpace(opts.MagpieDir)
@@ -99,8 +98,7 @@ func (s *Store) ImportFromMagpie(ctx context.Context, opts ImportOpts) (*ImportR
 		fileName := fmt.Sprintf("%s-%s.md", Slugify(title), fileHash)
 		absPath := filepath.Join(targetDir, "items", fileName)
 		relPath, _ := filepath.Rel(s.workspacesDir, absPath)
-		relPath = filepath.ToSlash(relPath)
-		if !opts.DryRun {
+		if relPath = filepath.ToSlash(relPath); !opts.DryRun {
 			rendered := RenderMarkdownItem(outFM, body)
 			s.mu.Lock()
 			wErr := AtomicWriteFile(absPath, []byte(rendered), 0o644)

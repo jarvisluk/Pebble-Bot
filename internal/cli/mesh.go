@@ -117,8 +117,7 @@ func runMeshListen(ctx context.Context, args []string, cwd string, stdout, stder
 	}
 	wsRoot := cmp.Or(strings.TrimSpace(*rootDir), cwd)
 	if wsRoot == "" {
-		wsRoot, err = os.Getwd()
-		if err != nil {
+		if wsRoot, err = os.Getwd(); err != nil {
 			return fmt.Errorf("resolve workspace root: %w", err)
 		}
 	}
@@ -232,8 +231,7 @@ func runMeshPing(ctx context.Context, args []string, cwd string, stdout, stderr 
 		}
 		peerID = *expectedPeer
 	} else if addr != "" {
-		peerID, err = node.DialAddr(pctx, addr, nil)
-		if err != nil {
+		if peerID, err = node.DialAddr(pctx, addr, nil); err != nil {
 			return fmt.Errorf("dial mesh peer %s: %w", addr, err)
 		}
 	} else {

@@ -346,8 +346,7 @@ func (w *stalledSSEWriter) FlushError() error {
 }
 func (w *stalledSSEWriter) SetWriteDeadline(t time.Time) error {
 	w.mu.Lock()
-	w.lastDeadline = t
-	if !t.IsZero() && !t.After(time.Now().Add(200*time.Millisecond)) {
+	if w.lastDeadline = t; !t.IsZero() && !t.After(time.Now().Add(200*time.Millisecond)) {
 		w.aborted = true
 		w.abortOnce.Do(func() { close(w.abortCh) })
 	}

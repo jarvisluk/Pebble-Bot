@@ -50,8 +50,7 @@ func normalizeCodexModel(m string) string {
 }
 func (p *codexAppProc) coversReadOnlyPaths(paths []string) bool {
 	for _, dir := range paths {
-		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir = strings.TrimSpace(dir); dir == "" {
 			continue
 		}
 		if _, ok := p.readOnlyPaths[dir]; !ok {
@@ -214,8 +213,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		Model         string `json:"model"`
 		ModelProvider string `json:"modelProvider"`
 	}
-	_ = json.Unmarshal(res, &out)
-	if out.Thread != nil && out.Thread.ID != "" {
+	if _ = json.Unmarshal(res, &out); out.Thread != nil && out.Thread.ID != "" {
 		p.threadID = out.Thread.ID
 	} else if out.ThreadID != "" {
 		p.threadID = out.ThreadID
@@ -266,8 +264,7 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 				}
 				continue
 			}
-			gotID := strings.TrimSpace(string(msg.ID))
-			if gotID == wantID {
+			if gotID := strings.TrimSpace(string(msg.ID)); gotID == wantID {
 				if msg.Error != nil {
 					return nil, &acpRPCError{prefix: "codex", method: method, code: msg.Error.Code, message: msg.Error.Message}
 				}

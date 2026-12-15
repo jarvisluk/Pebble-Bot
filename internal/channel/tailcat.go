@@ -160,8 +160,7 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	req.APIToken = strings.TrimSpace(req.APIToken)
-	if req.APIToken != "" && config.ContainsEnvRef(req.APIToken) {
+	if req.APIToken = strings.TrimSpace(req.APIToken); req.APIToken != "" && config.ContainsEnvRef(req.APIToken) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "apiToken cannot contain ${VAR} environment references via API; edit config/bots.json or .env directly"})
 		return
 	}
@@ -181,8 +180,7 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 	token := prevToken
 	if req.ResetToken {
 		var err error
-		token, err = newAPIToken()
-		if err != nil {
+		if token, err = newAPIToken(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -190,13 +188,12 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 		token = req.APIToken
 	} else if enable && token == "" {
 		var err error
-		token, err = newAPIToken()
-		if err != nil {
+		if token, err = newAPIToken(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
+	if err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
 		if req.Enabled != nil {
 			if enable {
 				if raw.HTTP.Tailcat == nil {
@@ -211,8 +208,7 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 			raw.HTTP.APIToken = token
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save config: %v", err)})
 		return
 	}

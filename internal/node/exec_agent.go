@@ -64,8 +64,7 @@ func slugifyWorkspaceID(raw string) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range lower {
-		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
-		if ok {
+		if ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-'; ok {
 			b.WriteRune(r)
 			prevDash = false
 		} else if !prevDash && b.Len() > 0 {
@@ -416,8 +415,7 @@ func isAllowedAgentExtraEnvKey(k string) bool {
 	return zzPick(strings.HasPrefix(k, "AGENT_BROWSER_") && k != "AGENT_BROWSER_EXECUTABLE_PATH" && k != "AGENT_BROWSER_PROFILE", true, false)
 }
 func isLoopbackURL(raw string) bool {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return false
 	}
 	u, err := url.Parse(raw)
@@ -505,8 +503,7 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 		if !filepath.IsAbs(cand) {
 			cand = filepath.Join(matched.Path, cand)
 		}
-		cand = filepath.Clean(cand)
-		if !isWithinRoot(matched.Path, cand) {
+		if cand = filepath.Clean(cand); !isWithinRoot(matched.Path, cand) {
 			return "", "", fmt.Errorf("workdir %q escapes authorized workspace %q", workdir, wsID)
 		}
 		return cand, "", nil
@@ -519,8 +516,7 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 		if !filepath.IsAbs(cand) {
 			return "", "", fmt.Errorf("workdir %q must be an absolute path when workspaceId is omitted", workdir)
 		}
-		cand = filepath.Clean(cand)
-		if len(workspaces) > 0 {
+		if cand = filepath.Clean(cand); len(workspaces) > 0 {
 			for _, ws := range workspaces {
 				if isWithinRoot(ws.Path, cand) {
 					return cand, "", nil
@@ -660,8 +656,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	if wtPath != "" && strings.TrimSpace(req.WorkspaceID) == "" && strings.TrimSpace(req.Workdir) == "" {
 		baseWorkdir = ""
 	} else {
-		baseWorkdir, scratchDir, err = a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID)
-		if err != nil {
+		if baseWorkdir, scratchDir, err = a.resolveTaskWorkdir(req.WorkspaceID, req.Workdir, taskID); err != nil {
 			a.sendAgentError(taskID, req.DispatchSeq, err.Error())
 			return
 		}
@@ -1077,8 +1072,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	}
 	var doneEvt AgentEvent
 	doneEvt.TaskID, doneEvt.DispatchSeq, doneEvt.Type = task.taskID, dispatchSeq, AgentEventDone
-	doneEvt.CheckpointRef = a.captureRemoteTaskCheckpoint(task)
-	if res != nil {
+	if doneEvt.CheckpointRef = a.captureRemoteTaskCheckpoint(task); res != nil {
 		if res.SessionID != "" {
 			task.mu.Lock()
 			if task.activeTurnID == turnID && (dispatchSeq == 0 || task.latestDispatchSeq <= dispatchSeq) {

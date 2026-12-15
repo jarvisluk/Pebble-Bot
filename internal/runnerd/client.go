@@ -59,8 +59,7 @@ func NewClient(opts ClientOptions) *Client {
 func resolveDaemonWorkDir(stateDir, configPath string) string {
 	var candidates []string
 	if cp := strings.TrimSpace(configPath); cp != "" {
-		cfgDir := filepath.Dir(filepath.Clean(cp))
-		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+		if cfgDir := filepath.Dir(filepath.Clean(cp)); strings.EqualFold(filepath.Base(cfgDir), "config") {
 			candidates = append(candidates, filepath.Dir(cfgDir))
 		}
 	}
@@ -307,8 +306,7 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 		c.lastMeta, c.lastVerifiedAt = &cp, time.Now()
 		return m, nil
 	}
-	release, locked := acquireSpawnLock(c.stateDir)
-	if locked {
+	if release, locked := acquireSpawnLock(c.stateDir); locked {
 		defer release()
 		if m, _, ok := c.tryExisting(ctx); ok {
 			cp := m
@@ -457,12 +455,10 @@ func (c *Client) StartRun(ctx context.Context, detachCh <-chan struct{}, req Sta
 	conn, br, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		c.clearCachedMeta()
-		m, err = c.EnsureReady(ctx)
-		if err != nil {
+		if m, err = c.EnsureReady(ctx); err != nil {
 			return nil, err
 		}
-		conn, br, fw, err = c.dialMeta(ctx, m)
-		if err != nil {
+		if conn, br, fw, err = c.dialMeta(ctx, m); err != nil {
 			return nil, err
 		}
 	}

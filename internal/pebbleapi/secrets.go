@@ -61,8 +61,7 @@ func (c *Client) RevokeSecret(ctx context.Context, secretID string) ([]byte, err
 	if err := c.Check(CapSecretRequest, "secret revoke"); err != nil {
 		return nil, err
 	}
-	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
+	if secretID = strings.TrimSpace(secretID); secretID == "" {
 		return nil, errors.New("secretId is required")
 	}
 	return c.DoJSON(ctx, http.MethodDelete, "/api/secrets/"+url.PathEscape(secretID), nil)

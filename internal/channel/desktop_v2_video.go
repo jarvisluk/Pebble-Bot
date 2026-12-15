@@ -356,8 +356,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 				if msg.MaxHeight > maxDim {
 					maxDim = msg.MaxHeight
 				}
-				action := qos.SetProfile(msg.Preset, maxDim)
-				if action.PresetChanged {
+				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -375,8 +374,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
 				}
 			case "qos_feedback":
-				action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth})
-				if action.PresetChanged {
+				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -455,8 +453,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			return writeJSONMsg(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: meta.Backend, TransportClass: string(transportClass)})
 		}
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
-			lastMeta = meta
-			if !subEpochMapped && !readySentThisSub {
+			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
 				ep := nextWireEpoch()
 				readySentThisSub = true
 				return sendVideoReady(ep, meta.Codec, meta)
@@ -724,8 +721,7 @@ func (s *HTTPServer) serveLocalDesktopV2JPEGWS(ctx context.Context, cancel conte
 		imgW, imgH := resolveJPEGDimensions(raw, fr.ImageWidth, fr.ImageHeight)
 		logW, logH, logX, logY := fr.LogicalWidth, fr.LogicalHeight, fr.LogicalX, fr.LogicalY
 		if logW <= 0 || logH <= 0 {
-			m := s.localDisplayMetricsV2(fctx, eng, slot)
-			if m.LogicalWidth > 0 && m.LogicalHeight > 0 {
+			if m := s.localDisplayMetricsV2(fctx, eng, slot); m.LogicalWidth > 0 && m.LogicalHeight > 0 {
 				logW, logH, logX, logY = m.LogicalWidth, m.LogicalHeight, m.LogicalX, m.LogicalY
 			}
 		}
@@ -1024,8 +1020,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 				triggerWake()
 			case "qos_feedback":
 				mu.Lock()
-				clientRTTMs = msg.RTTMs
-				if msg.RTTMs >= 450 {
+				if clientRTTMs = msg.RTTMs; msg.RTTMs >= 450 {
 					if curQuality > 38 {
 						curQuality -= 8
 					}
@@ -1128,8 +1123,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 			}
 			nextDelay = v2StillOfflineRetryInterval
 		} else {
-			consecutiveErrors = 0
-			if lastState != "live" && lastState != "" {
+			if consecutiveErrors = 0; lastState != "live" && lastState != "" {
 				lastState = "live"
 				_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "live"})
 			} else if lastState == "" {
@@ -1153,8 +1147,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 			}
 			if sendFr != nil && sendFr.ImageWidth > 0 && sendFr.ImageHeight > 0 {
 				seq++
-				wireBytes, berr := BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: epoch, Seq: seq, PTSUs: uint64(time.Now().UnixMicro()), Flags: flags, Width: clampToUint16(sendFr.ImageWidth), Height: clampToUint16(sendFr.ImageHeight), LogicalW: clampToUint16(int(math.Round(sendFr.LogicalWidth))), LogicalH: clampToUint16(int(math.Round(sendFr.LogicalHeight))), LogicalX: clampToInt16(int(math.Round(sendFr.LogicalX))), LogicalY: clampToInt16(int(math.Round(sendFr.LogicalY))), JPEG: sendFr.JPEG})
-				if berr == nil {
+				if wireBytes, berr := BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: epoch, Seq: seq, PTSUs: uint64(time.Now().UnixMicro()), Flags: flags, Width: clampToUint16(sendFr.ImageWidth), Height: clampToUint16(sendFr.ImageHeight), LogicalW: clampToUint16(int(math.Round(sendFr.LogicalWidth))), LogicalH: clampToUint16(int(math.Round(sendFr.LogicalHeight))), LogicalX: clampToInt16(int(math.Round(sendFr.LogicalX))), LogicalY: clampToInt16(int(math.Round(sendFr.LogicalY))), JPEG: sendFr.JPEG}); berr == nil {
 					writeDur, werr := writeBinaryMsg(ctx, wireBytes)
 					if werr != nil {
 						return

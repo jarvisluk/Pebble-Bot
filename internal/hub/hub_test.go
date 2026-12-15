@@ -476,8 +476,7 @@ func TestSendAndSendAsyncNoOrphanUserMessageOnEnqueueFailure(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, sendErr := h.SendAsync("a", fmt.Sprintf("flood-%d", idx), SendOptions{Source: "web"})
-			if sendErr == nil {
+			if _, sendErr := h.SendAsync("a", fmt.Sprintf("flood-%d", idx), SendOptions{Source: "web"}); sendErr == nil {
 				accepted.Add(1)
 			} else if errors.Is(sendErr, ErrBotQueueFull) {
 				queueFull.Add(1)

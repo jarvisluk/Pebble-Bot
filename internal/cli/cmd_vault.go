@@ -226,8 +226,7 @@ func loadVaultEnvIntoProcess(ctx context.Context, c *pebbleapi.Client, items []s
 				}
 				v := string(b)
 				zzSet(!keepRaw, &v, strings.TrimRight(v, "\r\n"))
-				injected = append(injected, k+"="+v)
-				if v != "" {
+				if injected = append(injected, k+"="+v); v != "" {
 					redactSecrets = append(redactSecrets, v)
 				}
 			}
@@ -239,8 +238,7 @@ func loadVaultEnvIntoProcess(ctx context.Context, c *pebbleapi.Client, items []s
 			v := string(b)
 			zzSet(!keepRaw, &v, strings.TrimRight(v, "\r\n"))
 			keyName := sanitizeEnvVarFlagName(res.Title)
-			injected = append(injected, keyName+"="+v)
-			if v != "" {
+			if injected = append(injected, keyName+"="+v); v != "" {
 				redactSecrets = append(redactSecrets, v)
 			}
 		}
@@ -251,8 +249,7 @@ func sanitizeEnvVarFlagName(s string) string {
 	s = strings.ToUpper(strings.TrimSpace(s))
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && b.Len() > 0) || c == '_' {
+		if c := s[i]; (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && b.Len() > 0) || c == '_' {
 			b.WriteByte(c)
 		} else if b.Len() > 0 {
 			b.WriteByte('_')

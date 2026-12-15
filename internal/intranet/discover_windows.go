@@ -39,8 +39,7 @@ func listOSListeningPorts(ctx context.Context) []rawListeningPort {
 		if err != nil || !IsValidPort(port) {
 			continue
 		}
-		h := strings.Trim(strings.TrimSpace(host), "[]")
-		if h != "0.0.0.0" && h != "::" && h != "127.0.0.1" && h != "::1" {
+		if h := strings.Trim(strings.TrimSpace(host), "[]"); h != "0.0.0.0" && h != "::" && h != "127.0.0.1" && h != "::1" {
 			if ip := net.ParseIP(h); ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) {
 				continue
 			}

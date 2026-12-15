@@ -112,7 +112,7 @@ func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotatio
 	zzIf(strings.TrimSpace(rec.ID) == "", func() { rec.ID = NewContextRotationID() })
 	zzIf(strings.TrimSpace(rec.CreatedAt) == "", func() { rec.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano) })
 	recalledInt := zzPick(rec.RecalledAfter, 1, 0)
-	_, err := s.db.Exec(
+	if _, err := s.db.Exec(
 		`
 		INSERT INTO context_rotations(
 			id, bot_id, old_session_id, new_session_id, harness, provider, model, reason, ttl_source,
@@ -123,8 +123,7 @@ func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotatio
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		rec.ID, rec.BotID, rec.OldSessionID, rec.NewSessionID, rec.Harness, rec.Provider, rec.Model, rec.Reason, rec.TTLSource, rec.IdleSec, rec.EffectiveTTLSec, rec.HitProb, rec.PrevContextTokens, rec.SeedMessages, rec.SeedChars, rec.MemorySnapshotChars, rec.EstSeedTokens, rec.ActualFirstTurnContextTokens, rec.SavedTokens, encodeWarmHit(rec.WarmHit), recalledInt, rec.DividerMsgUID, rec.CreatedAt, rec.CompletedAt,
-	)
-	if err != nil {
+	); err != nil {
 		return rec, err
 	}
 	return rec, nil
@@ -153,8 +152,7 @@ func (s *Store) MarkRecentRotationRecalled(botID, sessionID string) error {
 	return err
 }
 func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
-	newSessionID = strings.TrimSpace(newSessionID)
-	if newSessionID == "" || actualFirstTurnContextTokens <= 0 {
+	if newSessionID = strings.TrimSpace(newSessionID); newSessionID == "" || actualFirstTurnContextTokens <= 0 {
 		return nil, nil
 	}
 	tx, err := s.db.Begin()

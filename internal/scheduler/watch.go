@@ -160,8 +160,7 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 		}
 		merged[k] = v
 	}
-	merged["PEBBLE_BOT_ID"] = bot.ID
-	if strings.TrimSpace(hubURL) != "" {
+	if merged["PEBBLE_BOT_ID"] = bot.ID; strings.TrimSpace(hubURL) != "" {
 		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
 	}
 	if strings.TrimSpace(scopedToken) != "" {

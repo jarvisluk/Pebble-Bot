@@ -29,11 +29,10 @@ func repoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
-
 func collectFiles(t *testing.T, root string, ext string) []string {
 	t.Helper()
 	var out []string
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+	if err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -47,14 +46,12 @@ func collectFiles(t *testing.T, root string, ext string) []string {
 			out = append(out, p)
 		}
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("walk %s: %v", root, err)
 	}
 	sort.Strings(out)
 	return out
 }
-
 func stripCSSComments(src string) string {
 	var b strings.Builder
 	b.Grow(len(src))
@@ -78,7 +75,6 @@ func stripCSSComments(src string) string {
 	}
 	return b.String()
 }
-
 func parseTokenBlock(src string, header string) map[string]string {
 	idx := strings.Index(src, header)
 	if idx < 0 {
@@ -108,10 +104,8 @@ func parseTokenBlock(src string, header string) map[string]string {
 	}
 	return tokens
 }
-
 func parseHexColor(s string) (r, g, b float64, ok bool) {
-	s = strings.TrimPrefix(strings.TrimSpace(s), "#")
-	if len(s) == 3 {
+	if s = strings.TrimPrefix(strings.TrimSpace(s), "#"); len(s) == 3 {
 		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
 	}
 	if len(s) != 6 {
@@ -123,7 +117,6 @@ func parseHexColor(s string) (r, g, b float64, ok bool) {
 	}
 	return float64((v>>16)&0xff) / 255.0, float64((v>>8)&0xff) / 255.0, float64(v&0xff) / 255.0, true
 }
-
 func relativeLuminance(r, g, b float64) float64 {
 	lin := func(c float64) float64 {
 		if c <= 0.03928 {
@@ -133,7 +126,6 @@ func relativeLuminance(r, g, b float64) float64 {
 	}
 	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
 }
-
 func wcagContrast(hexA, hexB string) (float64, error) {
 	r1, g1, b1, ok1 := parseHexColor(hexA)
 	r2, g2, b2, ok2 := parseHexColor(hexB)
@@ -147,7 +139,6 @@ func wcagContrast(hexA, hexB string) (float64, error) {
 	}
 	return (l1 + 0.05) / (l2 + 0.05), nil
 }
-
 func TestWebTokensWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -161,26 +152,7 @@ func TestWebTokensWCAGContrast(t *testing.T) {
 	if len(light) == 0 || len(dark) == 0 {
 		t.Fatalf("failed to parse light (%d) or dark (%d) token blocks", len(light), len(dark))
 	}
-
-	pairs := [][2]string{
-		{"--text", "--page"},
-		{"--text", "--card"},
-		{"--text-2", "--page"},
-		{"--text-2", "--card"},
-		{"--busy-ink", "--page"},
-		{"--busy-ink", "--card"},
-		{"--danger", "--page"},
-		{"--danger", "--card"},
-		{"--pink-ink", "--pink"},
-		{"--lilac-ink", "--lilac"},
-		{"--sage-ink", "--sage"},
-		{"--accent-text", "--accent"},
-		{"--on-accent-bad", "--danger"},
-		{"--stage-text", "--stage"},
-		{"--stage-text", "--stage-pill"},
-		{"--stage-danger-ink", "--stage-danger-bg"},
-	}
-
+	pairs := [][2]string{{"--text", "--page"}, {"--text", "--card"}, {"--text-2", "--page"}, {"--text-2", "--card"}, {"--busy-ink", "--page"}, {"--busy-ink", "--card"}, {"--danger", "--page"}, {"--danger", "--card"}, {"--pink-ink", "--pink"}, {"--lilac-ink", "--lilac"}, {"--sage-ink", "--sage"}, {"--accent-text", "--accent"}, {"--on-accent-bad", "--danger"}, {"--stage-text", "--stage"}, {"--stage-text", "--stage-pill"}, {"--stage-danger-ink", "--stage-danger-bg"}}
 	for _, mode := range []struct {
 		name string
 		vars map[string]string
@@ -206,29 +178,11 @@ func TestWebTokensWCAGContrast(t *testing.T) {
 		}
 	}
 }
-
 func checkUndefinedCSSVars(files map[string]string) []string {
 	defRe := regexp.MustCompile(`(?:^|[;{\s])(--[a-zA-Z0-9_-]+)\s*:`)
 	propRe := regexp.MustCompile(`@property\s+(--[a-zA-Z0-9_-]+)`)
 	varRe := regexp.MustCompile(`var\(\s*(--[a-zA-Z0-9_-]+)\s*(,|\))`)
-
-	defined := map[string]bool{
-		"--side-w":              true,
-		"--bot-accent":          true,
-		"--bot-accent-text":     true,
-		"--bot-accent-soft":     true,
-		"--bot-collab-bg-mix":   true,
-		"--bot-collab-ink-mix":  true,
-		"--bot-collab-ink-base": true,
-		"--wails-draggable":     true,
-		"--scroll-fade-t":       true,
-		"--scroll-fade-b":       true,
-		"--composer-h":          true,
-		"--composer-fade":       true,
-		"--keyboard-h":          true,
-		"--cset-dir":            true,
-	}
-
+	defined := map[string]bool{"--side-w": true, "--bot-accent": true, "--bot-accent-text": true, "--bot-accent-soft": true, "--bot-collab-bg-mix": true, "--bot-collab-ink-mix": true, "--bot-collab-ink-base": true, "--wails-draggable": true, "--scroll-fade-t": true, "--scroll-fade-b": true, "--composer-h": true, "--composer-fade": true, "--keyboard-h": true, "--cset-dir": true}
 	for _, src := range files {
 		clean := stripCSSComments(src)
 		for _, m := range defRe.FindAllStringSubmatch(clean, -1) {
@@ -238,21 +192,18 @@ func checkUndefinedCSSVars(files map[string]string) []string {
 			defined[m[1]] = true
 		}
 	}
-
 	var violations []string
 	var paths []string
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	for _, p := range paths {
 		clean := stripCSSComments(files[p])
 		lines := strings.Split(clean, "\n")
 		for idx, line := range lines {
 			if strings.Contains(files[p], "webcheck:allow") {
-				origLines := strings.Split(files[p], "\n")
-				if idx < len(origLines) && strings.Contains(origLines[idx], "webcheck:allow") {
+				if origLines := strings.Split(files[p], "\n"); idx < len(origLines) && strings.Contains(origLines[idx], "webcheck:allow") {
 					continue
 				}
 			}
@@ -268,7 +219,6 @@ func checkUndefinedCSSVars(files map[string]string) []string {
 	}
 	return violations
 }
-
 func TestWebCSSNoUndefinedVars(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -286,7 +236,6 @@ func TestWebCSSNoUndefinedVars(t *testing.T) {
 		t.Fatalf("undefined CSS variables:\n%s", strings.Join(v, "\n"))
 	}
 }
-
 func checkCSSHardcodedHexAndPxFont(files map[string]string) []string {
 	hexRe := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
 	pxFontRe := regexp.MustCompile(`font-size\s*:\s*\d+(?:\.\d+)?px\b`)
@@ -296,7 +245,6 @@ func checkCSSHardcodedHexAndPxFont(files map[string]string) []string {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	var violations []string
 	for _, p := range paths {
 		if strings.HasSuffix(p, "tokens.css") {
@@ -330,7 +278,6 @@ func checkCSSHardcodedHexAndPxFont(files map[string]string) []string {
 	}
 	return violations
 }
-
 func TestWebCSSNoHardcodedHexOrPxFontSize(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -348,18 +295,15 @@ func TestWebCSSNoHardcodedHexOrPxFontSize(t *testing.T) {
 		t.Fatalf("CSS token/typography violations:\n%s", strings.Join(v, "\n"))
 	}
 }
-
 func checkTSXStaticInlineStyle(files map[string]string) []string {
 	inlineRe := regexp.MustCompile(`style=\{\{([^}]*)\}\}`)
 	hexRe := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
 	staticPropRe := regexp.MustCompile(`\b(?:fontSize|padding|margin)\s*:\s*(?:\d+|['"][^'"]+['"])`)
-
 	var paths []string
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	var violations []string
 	for _, p := range paths {
 		src := files[p]
@@ -375,15 +319,13 @@ func checkTSXStaticInlineStyle(files map[string]string) []string {
 			if strings.Contains(src[lineStart:lineEnd], "webcheck:allow") {
 				continue
 			}
-			body := src[m[2]:m[3]]
-			if hexRe.MatchString(body) || staticPropRe.MatchString(body) {
+			if body := src[m[2]:m[3]]; hexRe.MatchString(body) || staticPropRe.MatchString(body) {
 				violations = append(violations, fmt.Sprintf("%s:%d: static inline style literal %q", p, ln, strings.TrimSpace(body)))
 			}
 		}
 	}
 	return violations
 }
-
 func TestWebTSXNoStaticInlineLayoutStyle(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -401,7 +343,6 @@ func TestWebTSXNoStaticInlineLayoutStyle(t *testing.T) {
 		t.Fatalf("static TSX inline style violations:\n%s", strings.Join(v, "\n"))
 	}
 }
-
 func checkCSSFocusAndMotion(files map[string]string) []string {
 	var violations []string
 	prim, ok := files["web/src/styles/primitives.css"]
@@ -424,24 +365,20 @@ func checkCSSFocusAndMotion(files map[string]string) []string {
 			}
 		}
 	}
-
 	ruleRe := regexp.MustCompile(`([^{}@]+)\{([^{}]*)\}`)
 	outlineNoneRe := regexp.MustCompile(`outline\s*:\s*(?:none|0)\b`)
 	hasFocusSel := regexp.MustCompile(`:focus-visible`)
-
 	var paths []string
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	for _, p := range paths {
 		src := stripCSSComments(files[p])
 		lines := strings.Split(files[p], "\n")
 		for _, m := range ruleRe.FindAllStringSubmatchIndex(src, -1) {
 			sel := strings.TrimSpace(src[m[2]:m[3]])
-			body := src[m[4]:m[5]]
-			if !outlineNoneRe.MatchString(body) {
+			if body := src[m[4]:m[5]]; !outlineNoneRe.MatchString(body) {
 				continue
 			}
 			ln := strings.Count(src[:m[0]], "\n") + 1
@@ -471,7 +408,6 @@ func checkCSSFocusAndMotion(files map[string]string) []string {
 	}
 	return violations
 }
-
 func TestWebCSSFocusVisibilityAndReducedMotion(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -489,7 +425,6 @@ func TestWebCSSFocusVisibilityAndReducedMotion(t *testing.T) {
 		t.Fatalf("focus/reduced-motion violations:\n%s", strings.Join(v, "\n"))
 	}
 }
-
 func checkWebTargetSizes(files map[string]string) []string {
 	var violations []string
 	prim := ""
@@ -504,33 +439,14 @@ func checkWebTargetSizes(files map[string]string) []string {
 			violations = append(violations, "primitives.css missing @media (max-width: 820px), (pointer: coarse) 44px touch targets")
 		}
 	}
-
-	targetSels := []string{
-		".att-rm",
-		".chat-search-clear",
-		".cset-search-clear",
-		".stage-tab-close",
-		".stage-icon-btn",
-		".stage-tab-add",
-		".btn",
-		".icon-btn",
-		".ghost",
-		".send",
-		".composer-plus",
-		".jump-latest",
-		".subchat-copy-btn",
-		".stage-layout-seg button",
-	}
-
+	targetSels := []string{".att-rm", ".chat-search-clear", ".cset-search-clear", ".stage-tab-close", ".stage-icon-btn", ".stage-tab-add", ".btn", ".icon-btn", ".ghost", ".send", ".composer-plus", ".jump-latest", ".subchat-copy-btn", ".stage-layout-seg button"}
 	ruleRe := regexp.MustCompile(`([^{}@]+)\{([^{}]*)\}`)
 	dimRe := regexp.MustCompile(`\b(?:width|height|min-width|min-height)\s*:\s*(\d+)px\b`)
-
 	var paths []string
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	for _, p := range paths {
 		clean := stripCSSComments(files[p])
 		origLines := strings.Split(files[p], "\n")
@@ -561,8 +477,7 @@ func checkWebTargetSizes(files map[string]string) []string {
 				continue
 			}
 			for _, dm := range dimRe.FindAllStringSubmatch(body, -1) {
-				val, err := strconv.Atoi(dm[1])
-				if err == nil && val > 0 && val < 24 {
+				if val, err := strconv.Atoi(dm[1]); err == nil && val > 0 && val < 24 {
 					violations = append(violations, fmt.Sprintf("%s:%d: interactive target %q sets sub-24px size %spx", p, ln, sel, dm[1]))
 				}
 			}
@@ -570,7 +485,6 @@ func checkWebTargetSizes(files map[string]string) []string {
 	}
 	return violations
 }
-
 func TestWebInteractiveTargetSizes(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -590,10 +504,10 @@ func TestWebInteractiveTargetSizes(t *testing.T) {
 }
 
 type jsxTag struct {
-	name        string
-	attrs       string
-	line        int
-	isClose     bool
+	name,
+	attrs string
+	line int
+	isClose,
 	selfClosing bool
 }
 
@@ -603,7 +517,6 @@ func scanTSXTags(src string) []jsxTag {
 	i := 0
 	line := 1
 	inJSXText := false
-
 	skipString := func(q byte) {
 		i++
 		for i < n {
@@ -622,7 +535,6 @@ func scanTSXTags(src string) []jsxTag {
 			i++
 		}
 	}
-
 	skipComment := func() bool {
 		if i+1 >= n {
 			return false
@@ -650,18 +562,8 @@ func scanTSXTags(src string) []jsxTag {
 		}
 		return false
 	}
-
-	targetTags := map[string]bool{
-		"button":   true,
-		"div":      true,
-		"input":    true,
-		"textarea": true,
-		"select":   true,
-		"img":      true,
-		"label":    true,
-	}
+	targetTags := map[string]bool{"button": true, "div": true, "input": true, "textarea": true, "select": true, "img": true, "label": true}
 	_ = inJSXText
-
 	for i < n {
 		c := src[i]
 		if c == '\n' {
@@ -680,14 +582,12 @@ func scanTSXTags(src string) []jsxTag {
 			i++
 			continue
 		}
-
 		if i+1 < n && src[i+1] == '/' {
 			j := i + 2
 			for j < n && ((src[j] >= 'a' && src[j] <= 'z') || (src[j] >= 'A' && src[j] <= 'Z') || (src[j] >= '0' && src[j] <= '9')) {
 				j++
 			}
-			name := src[i+2 : j]
-			if targetTags[name] && j < n && (src[j] == '>' || src[j] == ' ' || src[j] == '\t' || src[j] == '\n') {
+			if name := src[i+2 : j]; targetTags[name] && j < n && (src[j] == '>' || src[j] == ' ' || src[j] == '\t' || src[j] == '\n') {
 				k := j
 				for k < n && src[k] != '>' {
 					if src[k] == '\n' {
@@ -695,8 +595,7 @@ func scanTSXTags(src string) []jsxTag {
 					}
 					k++
 				}
-				tags = append(tags, jsxTag{name: name, line: line, isClose: true})
-				if k < n {
+				if tags = append(tags, jsxTag{name: name, line: line, isClose: true}); k < n {
 					i = k + 1
 				} else {
 					i = k
@@ -706,7 +605,6 @@ func scanTSXTags(src string) []jsxTag {
 			i++
 			continue
 		}
-
 		j := i + 1
 		for j < n && ((src[j] >= 'a' && src[j] <= 'z') || (src[j] >= 'A' && src[j] <= 'Z') || (src[j] >= '0' && src[j] <= '9')) {
 			j++
@@ -717,13 +615,11 @@ func scanTSXTags(src string) []jsxTag {
 			continue
 		}
 		if i > 0 {
-			prev := src[i-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
+			if prev := src[i-1]; (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
 				i++
 				continue
 			}
 		}
-
 		startLine := line
 		attrStart := j
 		k := j
@@ -772,12 +668,7 @@ func scanTSXTags(src string) []jsxTag {
 				if selfClosing {
 					rawAttrs = strings.TrimSuffix(rawAttrs, "/")
 				}
-				tags = append(tags, jsxTag{
-					name:        name,
-					attrs:       rawAttrs,
-					line:        startLine,
-					selfClosing: selfClosing,
-				})
+				tags = append(tags, jsxTag{name: name, attrs: rawAttrs, line: startLine, selfClosing: selfClosing})
 				i = k + 1
 				break
 			}
@@ -789,14 +680,12 @@ func scanTSXTags(src string) []jsxTag {
 	}
 	return tags
 }
-
 func checkTSXSemanticsAndAria(files map[string]string) []string {
 	var paths []string
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-
 	var violations []string
 	for _, p := range paths {
 		src := files[p]
@@ -805,7 +694,6 @@ func checkTSXSemanticsAndAria(files map[string]string) []string {
 		btnDepth := 0
 		labelDepth := 0
 		divStack := []bool{}
-
 		for _, tg := range tags {
 			if tg.line-1 >= 0 && tg.line-1 < len(lines) && strings.Contains(lines[tg.line-1], "webcheck:allow") {
 				continue
@@ -844,8 +732,7 @@ func checkTSXSemanticsAndAria(files map[string]string) []string {
 						divStack = divStack[:len(divStack)-1]
 					}
 				} else {
-					isRoleBtn := strings.Contains(tg.attrs, `role="button"`)
-					if !tg.selfClosing {
+					if isRoleBtn := strings.Contains(tg.attrs, `role="button"`); !tg.selfClosing {
 						divStack = append(divStack, isRoleBtn)
 					}
 					if strings.Contains(tg.attrs, "dlg-wrap") || strings.Contains(tg.attrs, "img-lightbox") || strings.Contains(tg.attrs, "subchat-sheet-shade") {
@@ -886,7 +773,6 @@ func checkTSXSemanticsAndAria(files map[string]string) []string {
 	}
 	return violations
 }
-
 func TestWebSemanticsAndAria(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -904,11 +790,9 @@ func TestWebSemanticsAndAria(t *testing.T) {
 		t.Fatalf("HTML5/WAI-ARIA violations:\n%s", strings.Join(v, "\n"))
 	}
 }
-
 func TestWebMacShellConsistency(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-
 	macShellBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/macShell.ts"))
 	if err != nil {
 		t.Fatal(err)
@@ -916,7 +800,6 @@ func TestWebMacShellConsistency(t *testing.T) {
 	if !strings.Contains(string(macShellBytes), ".stage-topbar") {
 		t.Error("web/src/lib/macShell.ts inBar selector missing .stage-topbar")
 	}
-
 	dragBarBytes, err := os.ReadFile(filepath.Join(root, "web/src/components/DragBar.tsx"))
 	if err != nil {
 		t.Fatal(err)
@@ -928,7 +811,6 @@ func TestWebMacShellConsistency(t *testing.T) {
 	if !strings.Contains(dragBar, `aria-hidden="true"`) {
 		t.Error("web/src/components/DragBar.tsx missing aria-hidden=\"true\"")
 	}
-
 	unboxBytes, err := os.ReadFile(filepath.Join(root, "web/src/styles/features/unbox.css"))
 	if err != nil {
 		t.Fatal(err)
@@ -940,7 +822,6 @@ func TestWebMacShellConsistency(t *testing.T) {
 	if !strings.Contains(unbox, "html:not(.mac-app) .dsetup-drag") {
 		t.Error("web/src/styles/features/unbox.css must hide .dsetup-drag outside html.mac-app")
 	}
-
 	layoutBytes, err := os.ReadFile(filepath.Join(root, "web/src/styles/layout.css"))
 	if err != nil {
 		t.Fatal(err)
@@ -951,7 +832,6 @@ func TestWebMacShellConsistency(t *testing.T) {
 			t.Errorf("web/src/styles/layout.css missing %q", req)
 		}
 	}
-
 	themeInitBytes, err := os.ReadFile(filepath.Join(root, "web/public/assets/theme-init.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -960,48 +840,24 @@ func TestWebMacShellConsistency(t *testing.T) {
 		t.Error("web/public/assets/theme-init.js still reads dead bothub.accent")
 	}
 }
-
 func TestWebCheckMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
-
-	if v := checkUndefinedCSSVars(map[string]string{
-		"a.css": `.x { color: var(--not-defined); }`,
-	}); len(v) == 0 {
+	if v := checkUndefinedCSSVars(map[string]string{"a.css": `.x {color: var(--not-defined);}`}); len(v) == 0 {
 		t.Error("expected undefined CSS var to fail")
 	}
-
-	if v := checkCSSHardcodedHexAndPxFont(map[string]string{
-		"a.css": `.x { color: #123456; font-size: 11px; }`,
-		"b.css": `.y { color: var(--busy); }`,
-	}); len(v) < 3 {
+	if v := checkCSSHardcodedHexAndPxFont(map[string]string{"a.css": `.x {color: #123456; font-size: 11px;}`, "b.css": `.y {color: var(--busy);}`}); len(v) < 3 {
 		t.Errorf("expected hex, px font-size, and busy color violations, got: %v", v)
 	}
-
-	if v := checkTSXStaticInlineStyle(map[string]string{
-		"A.tsx": `export const A = () => <div style={{ color: '#fff', fontSize: 12 }} />;`,
-	}); len(v) == 0 {
+	if v := checkTSXStaticInlineStyle(map[string]string{"A.tsx": `export const A = () => <div style={{color: '#fff', fontSize: 12}} />;`}); len(v) == 0 {
 		t.Error("expected static TSX inline style to fail")
 	}
-
-	if v := checkCSSFocusAndMotion(map[string]string{
-		"a.css": `.btn-x { outline: none; }`,
-	}); len(v) == 0 {
+	if v := checkCSSFocusAndMotion(map[string]string{"a.css": `.btn-x {outline: none;}`}); len(v) == 0 {
 		t.Error("expected bare outline: none to fail")
 	}
-
-	if v := checkWebTargetSizes(map[string]string{
-		"a.css": `.att-rm { width: 18px; height: 18px; }`,
-	}); len(v) == 0 {
+	if v := checkWebTargetSizes(map[string]string{"a.css": `.att-rm {width: 18px; height: 18px;}`}); len(v) == 0 {
 		t.Error("expected sub-24px target size to fail")
 	}
-
-	if v := checkTSXSemanticsAndAria(map[string]string{
-		"NestedBtn.tsx":  `const A = () => <button type="button" onClick={() => 1}><button type="button">x</button></button>;`,
-		"DivBtnNest.tsx": `const B = () => <div role="button"><button type="button">x</button></div>;`,
-		"BadModal.tsx":   `const C = () => <div className="dlg-wrap open" onMouseDown={() => 1} />;`,
-		"BadInput.tsx":   `const D = () => <input type="text" placeholder="name" />;`,
-		"BadImg.tsx":     `const E = () => <img src="/x.png" />;`,
-	}); len(v) < 5 {
+	if v := checkTSXSemanticsAndAria(map[string]string{"NestedBtn.tsx": `const A = () => <button type="button" onClick={() => 1}><button type="button">x</button></button>;`, "DivBtnNest.tsx": `const B = () => <div role="button"><button type="button">x</button></div>;`, "BadModal.tsx": `const C = () => <div className="dlg-wrap open" onMouseDown={() => 1} />;`, "BadInput.tsx": `const D = () => <input type="text" placeholder="name" />;`, "BadImg.tsx": `const E = () => <img src="/x.png" />;`}); len(v) < 5 {
 		t.Errorf("expected all 5 TSX semantics checks to fail, got: %v", v)
 	}
 }

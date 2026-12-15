@@ -43,12 +43,7 @@ func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, 
 	return 0, string(out), nil
 }
 
-var harnessInstallMeta = map[string]HarnessInstallInfo{
-	"opencode": {Binary: "opencode", Command: "curl -fsSL https://opencode.ai/install | bash", URL: "https://opencode.ai", CanAutoInstall: true, RequiresLogin: false, Category: "recommended", Summary: "No login · Built-in free models"}, "codebuddy": {Binary: "codebuddy", Command: "npm install -g @tencent-ai/codebuddy-code", URL: "https://www.codebuddy.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "WeChat QR · Direct in China"},
-	"qoder": {Binary: "qoderclicn", Binaries: []string{"qoderclicn", "qoder"}, Command: "curl -fsSL https://qoder.com.cn/install | bash", URL: "https://qoder.com", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Direct in China · No Node required"}, "codex": {Binary: "codex", Command: "npm install -g @openai/codex", URL: "https://developers.openai.com/codex/cli", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "ChatGPT subscription"},
-	"claude": {Binary: "claude", Command: "curl -fsSL https://claude.ai/install.sh | bash", URL: "https://docs.anthropic.com/en/docs/claude-code", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Claude subscription"}, "grok": {Binary: "grok", Command: "curl -fsSL https://x.ai/cli/install.sh | bash", URL: "https://x.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "SuperGrok / X subscription"}, "trae": {Binary: "traecli", Command: "", URL: "https://www.trae.cn", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "ByteDance Trae ACP"},
-	"pi": {Binary: "pi", Command: "npm install -g @mariozechner/pi-coding-agent", URL: "https://github.com/badlogic/pi-mono", CanAutoInstall: true, RequiresLogin: false, Category: "advanced", Summary: "Lightweight CLI agent"}, "dsh": {Binary: "dsh", Command: "", URL: "https://github.com/deepseek-ai/deepseek-harness", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "DeepSeek CLI"}, "agy": {Binary: "agy", Command: "", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "Antigravity CLI"},
-}
+var harnessInstallMeta = map[string]HarnessInstallInfo{"opencode": {Binary: "opencode", Command: "curl -fsSL https://opencode.ai/install | bash", URL: "https://opencode.ai", CanAutoInstall: true, RequiresLogin: false, Category: "recommended", Summary: "No login · Built-in free models"}, "codebuddy": {Binary: "codebuddy", Command: "npm install -g @tencent-ai/codebuddy-code", URL: "https://www.codebuddy.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "WeChat QR · Direct in China"}, "qoder": {Binary: "qoderclicn", Binaries: []string{"qoderclicn", "qoder"}, Command: "curl -fsSL https://qoder.com.cn/install | bash", URL: "https://qoder.com", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Direct in China · No Node required"}, "codex": {Binary: "codex", Command: "npm install -g @openai/codex", URL: "https://developers.openai.com/codex/cli", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "ChatGPT subscription"}, "claude": {Binary: "claude", Command: "curl -fsSL https://claude.ai/install.sh | bash", URL: "https://docs.anthropic.com/en/docs/claude-code", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Claude subscription"}, "grok": {Binary: "grok", Command: "curl -fsSL https://x.ai/cli/install.sh | bash", URL: "https://x.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "SuperGrok / X subscription"}, "trae": {Binary: "traecli", Command: "", URL: "https://www.trae.cn", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "ByteDance Trae ACP"}, "pi": {Binary: "pi", Command: "npm install -g @mariozechner/pi-coding-agent", URL: "https://github.com/badlogic/pi-mono", CanAutoInstall: true, RequiresLogin: false, Category: "advanced", Summary: "Lightweight CLI agent"}, "dsh": {Binary: "dsh", Command: "", URL: "https://github.com/deepseek-ai/deepseek-harness", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "DeepSeek CLI"}, "agy": {Binary: "agy", Command: "", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "Antigravity CLI"}}
 
 func HarnessInstallMeta(kind string) HarnessInstallInfo {
 	if info, ok := harnessInstallMeta[kind]; ok {
@@ -340,8 +335,7 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 	}
 }
 func claudeAuthOutputLoggedIn(out string) bool {
-	trimmed := strings.TrimSpace(out)
-	if strings.HasPrefix(trimmed, "{") {
+	if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "{") {
 		var parsed struct {
 			LoggedIn *bool `json:"loggedIn"`
 		}
@@ -367,8 +361,7 @@ func dirHasAuthFile(dir string) bool {
 		if e.IsDir() {
 			continue
 		}
-		name := strings.ToLower(e.Name())
-		if strings.Contains(name, "auth") || strings.Contains(name, "cred") || strings.Contains(name, "token") || strings.Contains(name, "session") {
+		if name := strings.ToLower(e.Name()); strings.Contains(name, "auth") || strings.Contains(name, "cred") || strings.Contains(name, "token") || strings.Contains(name, "session") {
 			if nonEmptyFile(filepath.Join(dir, e.Name())) {
 				return true
 			}

@@ -149,8 +149,7 @@ func TestNodesHTTPHandlers(t *testing.T) {
 	for time.Now().Before(deadline) {
 		r, _ := http.NewRequest("GET", ts.URL+"/api/nodes", nil)
 		r.Header.Set("Authorization", "Bearer t-node")
-		resp, err := http.DefaultClient.Do(r)
-		if err == nil {
+		if resp, err := http.DefaultClient.Do(r); err == nil {
 			var list struct {
 				Nodes []node.NodeInfo `json:"nodes"`
 			}

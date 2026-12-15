@@ -170,8 +170,7 @@ func decodeStringSliceJSON(raw string) []string {
 func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 	var t BotTask
 	var depsJSON, toolsJSON string
-	err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt)
-	if err != nil {
+	if err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt); err != nil {
 		return BotTask{}, err
 	}
 	t.DependsOn = decodeStringSliceJSON(depsJSON)
@@ -575,8 +574,7 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || len(seqs) == 0 {
 		return nil, nil
 	}
-	readAt = strings.TrimSpace(readAt)
-	if readAt == "" {
+	if readAt = strings.TrimSpace(readAt); readAt == "" {
 		readAt = formatFixedUTC(time.Now())
 	} else {
 		readAt = NormalizeTimestampUTC(readAt)
@@ -892,8 +890,7 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 		_ = rows.Close()
 		return nil, err
 	}
-	_ = rows.Close()
-	if len(pending) == 0 {
+	if _ = rows.Close(); len(pending) == 0 {
 		return nil, nil
 	}
 	now := formatFixedUTC(time.Now())

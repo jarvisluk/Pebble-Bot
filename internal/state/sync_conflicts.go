@@ -154,10 +154,9 @@ func (s *Store) FindMessageByClientMsgID(botID, clientMsgID string) (string, boo
 		return "", false
 	}
 	var msgUID string
-	err := s.reader().QueryRow(`
+	if err := s.reader().QueryRow(`
 		SELECT msg_uid FROM messages WHERE bot_id = ? AND client_msg_id = ? LIMIT 1
-	`, strings.TrimSpace(botID), strings.TrimSpace(clientMsgID)).Scan(&msgUID)
-	if err != nil || msgUID == "" {
+	`, strings.TrimSpace(botID), strings.TrimSpace(clientMsgID)).Scan(&msgUID); err != nil || msgUID == "" {
 		return "", false
 	}
 	return msgUID, true
@@ -277,8 +276,7 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	return out, nil
 }
 func (s *Store) RecordBotTombstone(botID, hostID string, at time.Time) error {
-	botID = strings.TrimSpace(botID)
-	if s == nil || botID == "" {
+	if botID = strings.TrimSpace(botID); s == nil || botID == "" {
 		return nil
 	}
 	if at.IsZero() {
@@ -317,8 +315,7 @@ func (s *Store) RecordScheduleTombstone(botID, scheduleID, hostID string, at tim
 	return err
 }
 func (s *Store) RecordProjectTombstone(projectID, hostID string, at time.Time) error {
-	projectID = strings.TrimSpace(projectID)
-	if s == nil || projectID == "" {
+	if projectID = strings.TrimSpace(projectID); s == nil || projectID == "" {
 		return nil
 	}
 	if at.IsZero() {

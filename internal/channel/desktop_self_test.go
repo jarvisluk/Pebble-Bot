@@ -109,8 +109,7 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	rawTargets, _ := targetsResp["targets"].([]any)
 	foundLocalSelf := false
 	for _, item := range rawTargets {
-		m, _ := item.(map[string]any)
-		if m["id"] == "local" && m["selfControl"] == true {
+		if m, _ := item.(map[string]any); m["id"] == "local" && m["selfControl"] == true {
 			foundLocalSelf = true
 		}
 	}
@@ -174,8 +173,7 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	rawOtherTargets, _ := otherTargets["targets"].([]any)
 	foundLocalExplicitFalse := false
 	for _, item := range rawOtherTargets {
-		m, _ := item.(map[string]any)
-		if m["id"] == "local" {
+		if m, _ := item.(map[string]any); m["id"] == "local" {
 			if sc, ok := m["selfControl"].(bool); ok && !sc {
 				foundLocalExplicitFalse = true
 			}

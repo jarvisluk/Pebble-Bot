@@ -202,8 +202,7 @@ func mergeBackgroundModelOnDisk(curDisk, prevExpanded, nextExpanded *config.Back
 	if patch.ClearAPIKey != nil && *patch.ClearAPIKey {
 		out.APIKey = ""
 	} else if patch.APIKey != nil {
-		submitted := strings.TrimSpace(*patch.APIKey)
-		if !isRedactedPlaceholder(submitted) {
+		if submitted := strings.TrimSpace(*patch.APIKey); !isRedactedPlaceholder(submitted) {
 			zzIf(!(submitted == prevKey && config.ContainsEnvRef(out.APIKey)), func() { out.APIKey = submitted })
 		}
 	}
@@ -237,8 +236,7 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 		return err
 	}
 	if patch.APIKey != nil {
-		rawKey := strings.TrimSpace(*patch.APIKey)
-		if strings.HasPrefix(rawKey, secretstore.RefPrefix) {
+		if rawKey := strings.TrimSpace(*patch.APIKey); strings.HasPrefix(rawKey, secretstore.RefPrefix) {
 			resolved, err := h.ConsumeSecretRef(rawKey, "")
 			if err != nil {
 				return fmt.Errorf("resolve backgroundModel.apiKey secretRef: %w", err)
@@ -267,12 +265,11 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 		}
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.BackgroundModel = mergeBackgroundModelOnDisk(raw.BackgroundModel, prevExpanded, nextExpanded, patch)
 			zzIf(raw.Memory != nil && raw.Memory.Dream != nil && raw.Memory.Dream.Model != "", func() { raw.Memory.Dream.Model = "" })
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -379,8 +376,7 @@ func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackg
 	h.lanesMu.RLock()
 	if targetHarness == "" && target.legacy && opts.BotID != "" {
 		if lane := h.lanes[opts.BotID]; lane != nil {
-			targetHarness = strings.TrimSpace(lane.bot.Harness)
-			if len(lane.bot.Env) > 0 {
+			if targetHarness = strings.TrimSpace(lane.bot.Harness); len(lane.bot.Env) > 0 {
 				botEnv = make(map[string]string, len(lane.bot.Env))
 				for k, v := range lane.bot.Env {
 					botEnv[k] = v
@@ -473,8 +469,7 @@ type openAIChatResponse struct {
 }
 
 func parseOpenAIMessageContent(raw json.RawMessage) string {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+	if raw = bytes.TrimSpace(raw); len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return ""
 	}
 	var asStr string
@@ -530,8 +525,7 @@ func runBackgroundOpenAITurn(ctx context.Context, target resolvedBackgroundTarge
 		return nil, fmt.Errorf("read openai background response: %w", err)
 	}
 	var parsed openAIChatResponse
-	_ = json.Unmarshal(rawResp, &parsed)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if _ = json.Unmarshal(rawResp, &parsed); resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := ""
 		if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
 			msg = strings.TrimSpace(parsed.Error.Message)

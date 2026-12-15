@@ -156,8 +156,7 @@ func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error 
 		return err
 	}
 	zzIf(d.ActivityTokens == nil, func() { d.ActivityTokens = make(map[string]string) })
-	tok := strings.TrimSpace(token)
-	if tok == "" {
+	if tok := strings.TrimSpace(token); tok == "" {
 		delete(d.ActivityTokens, key)
 	} else {
 		d.ActivityTokens[key] = tok
@@ -215,8 +214,7 @@ func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expec
 	}
 	hasExpected, expected := len(expectedToken) > 0, ""
 	if hasExpected {
-		expected = strings.TrimSpace(expectedToken[0])
-		if expected == "" {
+		if expected = strings.TrimSpace(expectedToken[0]); expected == "" {
 			return nil
 		}
 	}

@@ -8,7 +8,6 @@ package desktop
 #include "input_darwin.h"
 */
 import "C"
-
 import (
 	"context"
 	"fmt"
@@ -20,22 +19,19 @@ import (
 )
 
 const (
-	macMouseMove = int(C.BH_MOUSE_MOVE)
-	macMouseDown = int(C.BH_MOUSE_DOWN)
-	macMouseUp   = int(C.BH_MOUSE_UP)
-	macMouseDrag = int(C.BH_MOUSE_DRAG)
-
-	macBtnLeft   = int(C.BH_BTN_LEFT)
-	macBtnRight  = int(C.BH_BTN_RIGHT)
-	macBtnMiddle = int(C.BH_BTN_MIDDLE)
-
-	macFlagShift   uint64 = 1 << 17
-	macFlagControl uint64 = 1 << 18
-	macFlagOption  uint64 = 1 << 19
-	macFlagCommand uint64 = 1 << 20
-
-	macUnicodeChunkMax = 20
-	axTrustedCacheTTL  = time.Second
+	macMouseMove              = int(C.BH_MOUSE_MOVE)
+	macMouseDown              = int(C.BH_MOUSE_DOWN)
+	macMouseUp                = int(C.BH_MOUSE_UP)
+	macMouseDrag              = int(C.BH_MOUSE_DRAG)
+	macBtnLeft                = int(C.BH_BTN_LEFT)
+	macBtnRight               = int(C.BH_BTN_RIGHT)
+	macBtnMiddle              = int(C.BH_BTN_MIDDLE)
+	macFlagShift       uint64 = 1 << 17
+	macFlagControl     uint64 = 1 << 18
+	macFlagOption      uint64 = 1 << 19
+	macFlagCommand     uint64 = 1 << 20
+	macUnicodeChunkMax        = 20
+	axTrustedCacheTTL         = time.Second
 )
 
 type macNativeInputOps struct {
@@ -97,7 +93,6 @@ var defaultMacNativeOps = macNativeInputOps{
 		return nil
 	},
 }
-
 var (
 	macNativeOpsMu sync.RWMutex
 	macNativeOps   = defaultMacNativeOps
@@ -122,7 +117,6 @@ func invalidateAccessibilityCache() {
 	axTrustCache.trusted = false
 	axTrustCache.mu.Unlock()
 }
-
 func focusedElementEditableNative(ctx context.Context) (bool, bool) {
 	if ctx != nil && ctx.Err() != nil {
 		return false, false
@@ -136,7 +130,6 @@ func focusedElementEditableNative(ctx context.Context) (bool, bool) {
 	}
 	return ops.focusedEditable()
 }
-
 func isAccessibilityTrusted() bool {
 	axTrustCache.mu.Lock()
 	if !axTrustCache.checked.IsZero() && time.Since(axTrustCache.checked) < axTrustedCacheTTL {
@@ -145,13 +138,11 @@ func isAccessibilityTrusted() bool {
 		return v
 	}
 	axTrustCache.mu.Unlock()
-
 	ops := getMacNativeOps()
 	trusted := false
 	if ops.axTrusted != nil {
 		trusted = ops.axTrusted()
 	}
-
 	axTrustCache.mu.Lock()
 	axTrustCache.trusted = trusted
 	axTrustCache.checked = time.Now()
@@ -163,9 +154,9 @@ type macInputState struct {
 	mu          sync.Mutex
 	heldButtons uint8
 	heldMods    keyModifiers
-	lastX       float64
-	lastY       float64
-	hasLastPos  bool
+	lastX,
+	lastY float64
+	hasLastPos bool
 }
 
 var globalMacInputState macInputState
@@ -179,7 +170,6 @@ func resetMacInputState() {
 	globalMacInputState.hasLastPos = false
 	globalMacInputState.mu.Unlock()
 }
-
 func macButtonCode(btn string) (int, uint8) {
 	switch strings.ToLower(strings.TrimSpace(btn)) {
 	case "right":
@@ -190,7 +180,6 @@ func macButtonCode(btn string) (int, uint8) {
 		return macBtnLeft, 1 << 0
 	}
 }
-
 func macActiveDragButton(held uint8) (int, bool) {
 	if held&(1<<0) != 0 {
 		return macBtnLeft, true
@@ -203,7 +192,6 @@ func macActiveDragButton(held uint8) (int, bool) {
 	}
 	return macBtnLeft, false
 }
-
 func macModifierFlags(m keyModifiers) uint64 {
 	var flags uint64
 	if m.Shift {
@@ -220,20 +208,12 @@ func macModifierFlags(m keyModifiers) uint64 {
 	}
 	return flags
 }
-
 func mergeModifiers(a, b keyModifiers) keyModifiers {
-	return keyModifiers{
-		Shift: a.Shift || b.Shift,
-		Ctrl:  a.Ctrl || b.Ctrl,
-		Alt:   a.Alt || b.Alt,
-		Meta:  a.Meta || b.Meta,
-	}
+	return keyModifiers{Shift: a.Shift || b.Shift, Ctrl: a.Ctrl || b.Ctrl, Alt: a.Alt || b.Alt, Meta: a.Meta || b.Meta}
 }
-
 func macScrollPixelDeltas(ev UnifiedInput) (dx, dy int32) {
 	dx = int32(math.Round(-ev.DX))
-	dy = int32(math.Round(-ev.DY))
-	if dx == 0 && ev.DeltaX != 0 {
+	if dy = int32(math.Round(-ev.DY)); dx == 0 && ev.DeltaX != 0 {
 		dx = int32(math.Round(ev.DeltaX * 24))
 	}
 	if dy == 0 && ev.DeltaY != 0 {
@@ -241,7 +221,6 @@ func macScrollPixelDeltas(ev UnifiedInput) (dx, dy int32) {
 	}
 	return dx, dy
 }
-
 func splitUTF16Chunks(text string, maxUnits int) [][]uint16 {
 	if text == "" {
 		return nil
@@ -256,8 +235,7 @@ func splitUTF16Chunks(text string, maxUnits int) [][]uint16 {
 		if end >= len(units) {
 			end = len(units)
 		} else if end > off+1 {
-			last := units[end-1]
-			if last >= 0xD800 && last <= 0xDBFF {
+			if last := units[end-1]; last >= 0xD800 && last <= 0xDBFF {
 				end--
 			}
 		}
@@ -266,7 +244,6 @@ func splitUTF16Chunks(text string, maxUnits int) [][]uint16 {
 	}
 	return chunks
 }
-
 func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -274,20 +251,12 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	if !isAccessibilityTrusted() {
 		return ErrAccessibilityDenied
 	}
-
 	ops := getMacNativeOps()
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	if ev.App != "" && kind != "move" {
 		_ = focusFallbackWindow(ctx, nil, ev.App, ev.WindowID)
 	}
-
-	evMods := keyModifiers{
-		Shift: ev.Shift,
-		Ctrl:  ev.Ctrl,
-		Alt:   ev.Alt,
-		Meta:  ev.Meta,
-	}
-
+	evMods := keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
 	switch kind {
 	case "move", "down", "up", "click", "double_click", "dblclick", "right_click", "rightclick":
 		globalMacInputState.mu.Lock()
@@ -304,7 +273,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		}
 		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
 		flags := macModifierFlags(mods)
-
 		switch kind {
 		case "move":
 			dragBtn, dragging := macActiveDragButton(globalMacInputState.heldButtons)
@@ -313,7 +281,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 				return ops.postMouse(macMouseDrag, x, y, dragBtn, 0, flags)
 			}
 			return ops.postMouse(macMouseMove, x, y, macBtnLeft, 0, flags)
-
 		case "down":
 			btnCode, bit := macButtonCode(ev.Button)
 			globalMacInputState.heldButtons |= bit
@@ -323,7 +290,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 				clicks = 1
 			}
 			return ops.postMouse(macMouseDown, x, y, btnCode, clicks, flags)
-
 		case "up":
 			btnCode, bit := macButtonCode(ev.Button)
 			globalMacInputState.heldButtons &^= bit
@@ -333,14 +299,12 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 				clicks = 1
 			}
 			return ops.postMouse(macMouseUp, x, y, btnCode, clicks, flags)
-
 		case "click", "double_click", "dblclick", "right_click", "rightclick":
 			globalMacInputState.mu.Unlock()
 			btnStr := ev.Button
 			clicks := ev.ClickCount
 			if kind == "right_click" || kind == "rightclick" {
-				btnStr = "right"
-				if clicks < 1 {
+				if btnStr = "right"; clicks < 1 {
 					clicks = 1
 				}
 			} else if kind == "double_click" || kind == "dblclick" {
@@ -361,7 +325,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			}
 			return nil
 		}
-
 	case "wheel", "scroll":
 		globalMacInputState.mu.Lock()
 		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
@@ -375,7 +338,6 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			needMove = true
 		}
 		globalMacInputState.mu.Unlock()
-
 		flags := macModifierFlags(mods)
 		if needMove {
 			_ = ops.postMouse(macMouseMove, moveX, moveY, macBtnLeft, 0, flags)
@@ -385,22 +347,18 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			return nil
 		}
 		return ops.postScroll(dx, dy, flags)
-
 	case "type", "text":
 		if ev.Text == "" {
 			return nil
 		}
 		return injectMacOSNativeText(ops, ev.Text)
-
 	case "key", "keydown", "keyup":
 		return injectMacOSNativeKey(ops, kind, ev)
-
 	default:
 		return fmt.Errorf("unsupported input kind %q", ev.Kind)
 	}
 	return nil
 }
-
 func injectMacOSNativeText(ops macNativeInputOps, text string) error {
 	postSpecial := func(keyCode uint16) error {
 		if err := ops.postKey(keyCode, true, 0); err != nil {
@@ -456,7 +414,6 @@ func injectMacOSNativeText(ops macNativeInputOps, text string) error {
 	}
 	return flushSeg()
 }
-
 func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) error {
 	if modName := canonicalModifierKey(ev.Key, ev.Code); modName != "" && !strings.Contains(ev.Key, "+") {
 		kc, ok := macOSKeyCode(ev.Key, ev.Code)
@@ -497,7 +454,6 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 			return postMod(false, upFlags)
 		}
 	}
-
 	combo := ev.Key
 	if combo == "" {
 		combo = ev.Code
@@ -506,14 +462,7 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 	if keyName == "" && strings.TrimSpace(combo) == "+" {
 		keyName = "+"
 	}
-
-	evMods := keyModifiers{
-		Shift: ev.Shift || comboMods.Shift,
-		Ctrl:  ev.Ctrl || comboMods.Ctrl,
-		Alt:   ev.Alt || comboMods.Alt,
-		Meta:  ev.Meta || comboMods.Meta,
-	}
-
+	evMods := keyModifiers{Shift: ev.Shift || comboMods.Shift, Ctrl: ev.Ctrl || comboMods.Ctrl, Alt: ev.Alt || comboMods.Alt, Meta: ev.Meta || comboMods.Meta}
 	code, shiftedChar, ok := macOSKeyCodeDetailed(keyName, ev.Code)
 	if !ok {
 		if len([]rune(keyName)) == 1 && !evMods.any() {
@@ -532,12 +481,10 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 	if shiftedChar {
 		evMods.Shift = true
 	}
-
 	globalMacInputState.mu.Lock()
 	combinedMods := mergeModifiers(evMods, globalMacInputState.heldMods)
 	globalMacInputState.mu.Unlock()
 	flags := macModifierFlags(combinedMods)
-
 	switch kind {
 	case "keydown":
 		return ops.postKey(uint16(code), true, flags)
@@ -550,7 +497,6 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 		return ops.postKey(uint16(code), false, flags)
 	}
 }
-
 func setModField(m *keyModifiers, modName string, val bool) {
 	switch modName {
 	case "Shift":

@@ -163,8 +163,7 @@ func encodeBotQueuePayload(p botQueuePayload) string {
 	return string(b)
 }
 func decodeBotQueuePayload(raw string) botQueuePayload {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "{}" || raw == "null" {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "{}" || raw == "null" {
 		return botQueuePayload{}
 	}
 	var p botQueuePayload
@@ -308,8 +307,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 }
 func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int) (state.ChatMessage, string, bool) {
 	role, from, to := "user", opts.Source, ""
-	from = cmp.Or(from, "user")
-	if opts.FromBotID != "" {
+	if from = cmp.Or(from, "user"); opts.FromBotID != "" {
 		role, from, to = "bot_in", "bot:"+opts.FromBotID, "bot:"+botID
 	}
 	sessID, turnNum := sessionOverride, turnOverride
@@ -376,8 +374,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		}
 	}
 	slash := isSlashPrompt(prompt)
-	wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer
-	if wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
+	if wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
 		if h.botSupportsSteer(laneBot) {
 			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
@@ -459,8 +456,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	)
 	if fastStart {
 		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0)
-		queuedSessID = sessID
-		if !internalWakeup {
+		if queuedSessID = sessID; !internalWakeup {
 			userMsgID = userMsg.ID
 		}
 		msgPersisted = true
@@ -549,8 +545,7 @@ func (h *Hub) DeleteBotQueueItem(botID string, itemID int64) error {
 	return nil
 }
 func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state.QueuedItem, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	if text = strings.TrimSpace(text); text == "" {
 		return state.QueuedItem{}, errors.New("message text is required")
 	}
 	h.lanesMu.RLock()
@@ -575,8 +570,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 		lane.queueMu.Unlock()
 		return state.QueuedItem{}, ErrQueueItemNotEditable
 	}
-	target.job.prompt = text
-	if strings.TrimSpace(target.job.opts.displayText) != "" {
+	if target.job.prompt = text; strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
 	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo)}), target.toQueuedItem()
@@ -737,8 +731,7 @@ func applyTaskPendingDeliveries(t *state.BotTask, pending []state.AgentDelivery,
 		display := state.FormatQueuedDisplayText(kind, txt)
 		items = append(items, state.QueuedItem{ID: d.ID, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: d.Source, Mode: mode, Priority: d.Priority, Media: append([]state.MessageMedia(nil), p.Media...), CreatedAt: d.CreatedAt})
 	}
-	t.Queued = len(items)
-	if len(items) == 0 {
+	if t.Queued = len(items); len(items) == 0 {
 		t.QueuedItems = nil
 	} else {
 		t.QueuedItems = items
@@ -760,8 +753,7 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 	if t == nil {
 		return
 	}
-	t.SupportsSteer = h.taskSupportsSteer(*t)
-	if skipTaskPendingDeliveriesLookup(t) {
+	if t.SupportsSteer = h.taskSupportsSteer(*t); skipTaskPendingDeliveriesLookup(t) {
 		t.Queued, t.QueuedItems, t.QueueHeld = 0, nil, false
 		return
 	}
@@ -782,8 +774,7 @@ func (h *Hub) hydrateTasksQueueState(tasks []state.BotTask) {
 	var activeIDs []string
 	for i := range tasks {
 		t := &tasks[i]
-		t.SupportsSteer = h.taskSupportsSteer(*t)
-		if skipTaskPendingDeliveriesLookup(t) {
+		if t.SupportsSteer = h.taskSupportsSteer(*t); skipTaskPendingDeliveriesLookup(t) {
 			t.Queued, t.QueuedItems, t.QueueHeld = 0, nil, false
 			continue
 		}
@@ -877,8 +868,7 @@ func (h *Hub) DeleteTaskQueueItem(taskID string, itemID int64) (*state.BotTask, 
 	return &task, nil
 }
 func (h *Hub) UpdateTaskQueueItem(taskID string, itemID int64, text string) (*state.BotTask, state.QueuedItem, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	if text = strings.TrimSpace(text); text == "" {
 		return nil, state.QueuedItem{}, errors.New("message text is required")
 	}
 	if h.store == nil {
@@ -937,8 +927,7 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 		return nil, SendReceipt{}, ErrQueueItemNotFound
 	}
 	p, run := decodeTaskDeliveryPayload(cur.PayloadJSON), h.lookupTaskRun(taskID)
-	canTrySteer := run != nil && !isSlashPrompt(p.Text) && h.taskSupportsSteer(task)
-	if canTrySteer {
+	if canTrySteer := run != nil && !isSlashPrompt(p.Text) && h.taskSupportsSteer(task); canTrySteer {
 		if steered, _, _, _ := run.steer.trySteer(ctx, p.Text, p.Attachments); steered {
 			_ = h.store.AckDeliveryByID(itemID)
 			evPayload := map[string]any{"role": "user", "text": p.Text, "intent": "steer"}
@@ -956,11 +945,9 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 			return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
 		}
 	}
-	_, _, _ = h.store.PromotePendingDelivery(state.DeliveryTargetTask, taskID, itemID, state.DeliveryPriorityFront, state.DeliveryModeQueuedFront)
-	if run == nil {
+	if _, _, _ = h.store.PromotePendingDelivery(state.DeliveryTargetTask, taskID, itemID, state.DeliveryPriorityFront, state.DeliveryModeQueuedFront); run == nil {
 		h.setTaskQueueHeld(taskID, false)
-		woken, wErr := h.wakeTaskForDeliveries(ctx, taskID)
-		if wErr == nil && woken != nil {
+		if woken, wErr := h.wakeTaskForDeliveries(ctx, taskID); wErr == nil && woken != nil {
 			task = *woken
 		}
 	}

@@ -166,8 +166,7 @@ func normalizeSecretFieldKind(raw string, isSecret bool) string {
 	}
 }
 func normalizeSecretURL(raw string) (string, string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return "", "", nil
 	}
 	u, err := url.Parse(raw)
@@ -286,8 +285,7 @@ func (h *Hub) broadcastSecrets(items []PendingSecretRequest) {
 	h.notifyDrainState()
 }
 func (h *Hub) hasPendingSecretForTask(taskID string) bool {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return false
 	}
 	h.secretsMu.Lock()
@@ -395,8 +393,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		return SecretRequestResult{}, err
 	}
 	ttl, delivery := secretstore.NormalizeTTL(time.Duration(params.TTLSec)*time.Second), strings.TrimSpace(params.Delivery)
-	delivery = cmp.Or(delivery, SecretDeliveryFile)
-	if delivery != SecretDeliveryFile && delivery != SecretDeliveryRef {
+	if delivery = cmp.Or(delivery, SecretDeliveryFile); delivery != SecretDeliveryFile && delivery != SecretDeliveryRef {
 		return SecretRequestResult{}, fmt.Errorf("invalid delivery %q (expected file or secretRef)", delivery)
 	}
 	if params.ForceFileOnly && delivery != SecretDeliveryFile {
@@ -520,8 +517,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	}
 	defer func() {
 		h.secretsMu.Lock()
-		_, existed := h.secrets[id]
-		if existed {
+		if _, existed := h.secrets[id]; existed {
 			delete(h.secrets, id)
 			rem := h.listSecretsLocked("")
 			h.secretsMu.Unlock()
@@ -615,8 +611,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return nil, ErrSecretNotFound
 	}
 	action := strings.ToLower(strings.TrimSpace(params.Action))
@@ -638,8 +633,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	case "takeover":
 		status, res = SecretStatusTakeoverRequested, SecretRequestResult{Status: SecretStatusTakeoverRequested, SecretID: id, NodeID: item.NodeID, Note: strings.TrimSpace(params.Note)}
 	case "provider":
-		prov := strings.ToLower(strings.TrimSpace(params.Provider))
-		if prov == "vault" {
+		if prov := strings.ToLower(strings.TrimSpace(params.Provider)); prov == "vault" {
 			svc, vErr := h.EnsureVault()
 			if vErr != nil {
 				return nil, vErr
@@ -659,8 +653,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if mErr != nil {
 				return nil, mErr
 			}
-			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi)
-			if err != nil {
+			if res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi); err != nil {
 				return nil, err
 			}
 			res.VaultItemID = rec.ID
@@ -748,8 +741,7 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
+	if secretID = strings.TrimSpace(secretID); secretID == "" {
 		return 0, fmt.Errorf("secretId is required")
 	}
 	h.secretsMu.Lock()
@@ -809,8 +801,7 @@ func (h *Hub) CancelSecretsByBot(botID string) int {
 	return len(cancelled)
 }
 func (h *Hub) CancelSecretsByTask(taskID string) int {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return 0
 	}
 	h.secretsMu.Lock()
@@ -833,8 +824,7 @@ func (h *Hub) CancelSecretsByTask(taskID string) int {
 	return len(cancelled)
 }
 func (h *Hub) cancelMainSessionSecretsByBot(botID string) int {
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0
 	}
 	h.secretsMu.Lock()

@@ -153,8 +153,7 @@ func TestNegentropyRejectsInvalidSignatureAndPeerMismatch(t *testing.T) {
 			rogueDone <- err
 			return
 		}
-		rogueInitiator := bytes.Compare(roguePeer[:], victim.peerID[:]) < 0
-		if !rogueInitiator {
+		if rogueInitiator := bytes.Compare(roguePeer[:], victim.peerID[:]) < 0; !rogueInitiator {
 			var first reconcileMsg
 			if err := readFramedCBOR(connRogue, &first); err != nil {
 				rogueDone <- err

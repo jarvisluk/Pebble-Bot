@@ -314,16 +314,14 @@ func (h *Hub) StartMesh() error {
 		if stateDir != "" {
 			evPath = filepath.Join(stateDir, "eventlog.db")
 		}
-		evLog, err = h.OpenEventLog(evPath, id.PrivateKey)
-		if err != nil {
+		if evLog, err = h.OpenEventLog(evPath, id.PrivateKey); err != nil {
 			h.setMeshStartError(err)
 			return fmt.Errorf("open mesh eventlog: %w", err)
 		}
 		openedEvLog = true
 	}
 	var relay mesh.RelayTransport
-	relayAddr := meshCfg.EffectiveRelayAddr()
-	if relayAddr != "" {
+	if relayAddr := meshCfg.EffectiveRelayAddr(); relayAddr != "" {
 		relayToken := meshCfg.EffectiveRelayToken()
 		if relayToken == "" {
 			relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN"))
@@ -356,8 +354,7 @@ func (h *Hub) StartMesh() error {
 		}),
 	)
 	if err != nil {
-		_ = mn.Close()
-		if relay != nil {
+		if _ = mn.Close(); relay != nil {
 			_ = relay.Close()
 		}
 		h.setMeshStartError(err)
@@ -366,8 +363,7 @@ func (h *Hub) StartMesh() error {
 	sshSrv, err := mesh.NewSSHServer(id, h.authorizeMeshSSH)
 	if err != nil {
 		ms.Close()
-		_ = mn.Close()
-		if relay != nil {
+		if _ = mn.Close(); relay != nil {
 			_ = relay.Close()
 		}
 		h.setMeshStartError(err)
@@ -391,8 +387,7 @@ func (h *Hub) StartMesh() error {
 		turnSrv.Close()
 		sshSrv.Close()
 		ms.Close()
-		_ = mn.Close()
-		if relay != nil {
+		if _ = mn.Close(); relay != nil {
 			_ = relay.Close()
 		}
 		if wasClosed && openedEvLog && evLog != nil {
@@ -467,8 +462,7 @@ func (h *Hub) MeshStatus() MeshStatus {
 	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
 		st.ListenAddrs = []string{la.String()}
 	}
-	peers := mn.ConnectedPeers()
-	if len(peers) > 0 {
+	if peers := mn.ConnectedPeers(); len(peers) > 0 {
 		st.ConnectedPeers = make([]string, 0, len(peers))
 		for _, p := range peers {
 			st.ConnectedPeers = append(st.ConnectedPeers, p.String())
@@ -552,8 +546,7 @@ func (h *Hub) localMeshNodePermissions() (tier string, perms []string, explicitP
 	if h.cfg == nil || h.cfg.Node == nil {
 		return protocol.PeerPriorityStandard, nil, false
 	}
-	tier = h.cfg.Node.EffectivePriorityTier()
-	if h.cfg.Node.Permissions == nil {
+	if tier = h.cfg.Node.EffectivePriorityTier(); h.cfg.Node.Permissions == nil {
 		return tier, nil, false
 	}
 	out := make([]string, len(h.cfg.Node.Permissions))
@@ -660,8 +653,7 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 			if err != nil {
 				return execplane.MeshTurnAuthPolicy{}, err
 			}
-			allowedWorkdir = workDir
-			if wd != "" {
+			if allowedWorkdir = workDir; wd != "" {
 				if _, subDir, _, _, subErr := h.authorizeMeshWorkspace(peer, wd); subErr == nil && isPathWithinDir(allowedRoot, subDir) {
 					allowedWorkdir = subDir
 				}

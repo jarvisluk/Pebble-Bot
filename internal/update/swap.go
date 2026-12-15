@@ -32,8 +32,7 @@ func defaultRelaunchMacOSApp(targetApp string, hadWaitPIDs bool) error {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		cmd := exec.Command("/usr/bin/open", "-g", targetApp)
-		lastOut, lastErr = cmd.CombinedOutput()
-		if lastErr == nil {
+		if lastOut, lastErr = cmd.CombinedOutput(); lastErr == nil {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -205,8 +204,7 @@ func spawnDetachedAppSwapHelper(stagedApp, targetApp, stageDir, logDir string, w
 	}
 	cmd := exec.Command(helperBin, args...)
 	configureDetachedProcess(cmd)
-	cmd.Stdin = nil
-	if logDir != "" {
+	if cmd.Stdin = nil; logDir != "" {
 		_ = os.MkdirAll(logDir, 0o755)
 		if lf, err := os.OpenFile(filepath.Join(logDir, "update-apply.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			cmd.Stdout, cmd.Stderr = lf, lf

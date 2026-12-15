@@ -331,8 +331,7 @@ func shouldAvoidWorkspaceMutation(opts RunOptions) bool {
 	return opts.isTextOnly() || opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || opts.isComputerUseRole() || isExternalWorkspace(opts)
 }
 func readPlatformInstructions(path string) string {
-	path = strings.TrimSpace(path)
-	if path == "" {
+	if path = strings.TrimSpace(path); path == "" {
 		return ""
 	}
 	raw, err := os.ReadFile(path)
@@ -378,8 +377,7 @@ func providerFromBaseURL(envKey, defaultProvider, defaultDomain string, envMaps 
 	return providerFromURLValue(lookupEnvMaps(envKey, envMaps...), defaultProvider, defaultDomain)
 }
 func providerFromURLValue(raw, defaultProvider, defaultDomain string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return defaultProvider
 	}
 	u, err := url.Parse(raw)
@@ -505,8 +503,7 @@ func parseCodexConfigProvider(content string) string {
 		if idx := strings.Index(val, "#"); idx >= 0 && !strings.HasPrefix(val, `"`) && !strings.HasPrefix(val, `'`) {
 			val = strings.TrimSpace(val[:idx])
 		}
-		val = strings.Trim(val, `"'`)
-		if section == "" && key == "model_provider" && val != "" {
+		if val = strings.Trim(val, `"'`); section == "" && key == "model_provider" && val != "" {
 			modelProvider = val
 		} else if strings.HasPrefix(section, "model_providers.") && key == "base_url" && val != "" {
 			provID := strings.TrimPrefix(section, "model_providers.")
@@ -683,8 +680,7 @@ func scanSharedSkills(workspace string) []SlashCommand {
 func parseTOMLTopFields(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	for _, line := range strings.Split(s, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {

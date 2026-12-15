@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -13,13 +14,33 @@ import (
 	"time"
 )
 
-const reconcileHelloMagic, reconcileProtoVersion, reconcileHelloSize, reconcileMaxFrameBytes, reconcileMaxRounds, reconcileMaxRangesPerMsg, reconcileMaxIDListsPerMsg, DefaultRangeThreshold, DefaultSplitFactor, DefaultEventBatchSize = "PBLN", byte(1), 4 + 1 + 3 + 32 + 8, 16 << 20, 1024, 4096, 4096, 32, 4, 128
+const (
+	reconcileHelloMagic       = "PBLN"
+	reconcileProtoVersion     = byte(1)
+	reconcileHelloSize        = 4 + 1 + 3 + 32 + 8
+	reconcileMaxFrameBytes    = 16 << 20
+	reconcileMaxRounds        = 1024
+	reconcileMaxRangesPerMsg  = 4096
+	reconcileMaxIDListsPerMsg = 4096
+	DefaultRangeThreshold     = 64
+	DefaultSplitFactor        = 8
+	DefaultEventBatchSize     = 512
+)
 
-var ErrInvalidReconcileFrame, ErrInvalidRange, ErrPeerMismatch, ErrReconcileMaxRounds = errors.New("invalid reconcile protocol frame"), errors.New("invalid reconcile range bounds"), errors.New("remote peer id mismatch"), errors.New("reconcile exceeded maximum rounds")
+var (
+	ErrInvalidReconcileFrame = errors.New("invalid reconcile protocol frame")
+	ErrInvalidRange          = errors.New("invalid reconcile range bounds")
+	ErrPeerMismatch          = errors.New("remote peer id mismatch")
+	ErrReconcileMaxRounds    = errors.New("reconcile exceeded maximum rounds")
+)
 
 type ReconcileStats struct {
-	Sent, Received, SkippedRanges, Rounds int
-	MinReceivedHLC                        HLC
+	Sent,
+	Received,
+	SkippedRanges,
+	Rounds int
+	MinReceivedHLC HLC
+	ReceivedEvents []Event
 }
 type RangeFingerprint struct {
 	LowerKey      []byte   `cbor:"1,keyasint,omitempty"`
@@ -45,12 +66,16 @@ type wireEvent struct {
 
 func toWireEvent(ev Event) wireEvent {
 	payload := ev.Payload
-	zzIf(payload == nil, func() { payload = []byte{} })
+	if payload == nil {
+		payload = []byte{}
+	}
 	return wireEvent{ID: ev.ID, StreamID: ev.StreamID, HLCMs: ev.HLC.PhysicalMs, HLCSeq: ev.HLC.Logical, AuthorPeer: ev.AuthorPeer, Kind: ev.Kind, Payload: payload, Sig: ev.Sig}
 }
 func fromWireEvent(we wireEvent) Event {
 	payload := we.Payload
-	zzIf(payload == nil, func() { payload = []byte{} })
+	if payload == nil {
+		payload = []byte{}
+	}
 	return Event{ID: we.ID, StreamID: we.StreamID, HLC: HLC{PhysicalMs: we.HLCMs, Logical: we.HLCSeq, Peer: we.AuthorPeer}, AuthorPeer: we.AuthorPeer, Kind: we.Kind, Payload: payload, Sig: we.Sig}
 }
 
@@ -85,7 +110,9 @@ func watchContextDeadline(ctx context.Context, rw io.ReadWriteCloser) func() {
 	return func() {
 		close(done)
 		wg.Wait()
-		zzIf(ctx.Err() == nil, func() { _ = d.SetDeadline(time.Time{}) })
+		if ctx.Err() == nil {
+			_ = d.SetDeadline(time.Time{})
+		}
 	}
 }
 func writeFramedCBOR(w io.Writer, v any) error {
@@ -96,17 +123,11 @@ func writeFramedCBOR(w io.Writer, v any) error {
 	if len(raw) > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, len(raw), reconcileMaxFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if len(raw) > 0 {
-		if _, err := w.Write(raw); err != nil {
-			return err
-		}
-	}
-	return nil
+	buf := make([]byte, 4+len(raw))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
+	copy(buf[4:], raw)
+	_, err = w.Write(buf)
+	return err
 }
 func readFramedCBOR(r io.Reader, dst any) error {
 	var hdr [4]byte
@@ -159,8 +180,13 @@ func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]by
 	if err := validateRangeBounds(lower, upper); err != nil {
 		return nil, err
 	}
-	var rows *sql.Rows
-	var err error
+	if ids, ok := l.idIdx.listInRange(lower, upper); ok {
+		return ids, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
 	switch {
 	case len(lower) == 0 && len(upper) == 0:
 		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
@@ -197,8 +223,13 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 	if err := validateRangeBounds(lower, upper); err != nil {
 		return RangeFingerprint{}, err
 	}
-	var rows *sql.Rows
-	var err error
+	if cnt, fp, ok := l.idIdx.rangeFingerprint(lower, upper); ok {
+		return RangeFingerprint{LowerKey: cloneBound(lower), UpperKey: cloneBound(upper), Count: cnt, Fingerprint16: fp}, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
 	switch {
 	case len(lower) == 0 && len(upper) == 0:
 		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
@@ -213,9 +244,11 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 		return RangeFingerprint{}, err
 	}
 	defer rows.Close()
-	var fp [16]byte
-	var count uint64
-	var raw []byte
+	var (
+		fp    [16]byte
+		count uint64
+		raw   []byte
+	)
 	for rows.Next() {
 		if err := rows.Scan(&raw); err != nil {
 			return RangeFingerprint{}, err
@@ -235,9 +268,15 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 }
 func splitRangeFingerprints(lower, upper []byte, ids [][32]byte, factor int) []RangeFingerprint {
 	n := len(ids)
-	factor = max(factor, 2)
-	zzIf(n < factor, func() { factor = n })
-	out, curLower, startIdx := make([]RangeFingerprint, 0, factor), cloneBound(lower), 0
+	if factor < 2 {
+		factor = 2
+	}
+	if n < factor {
+		factor = n
+	}
+	out := make([]RangeFingerprint, 0, factor)
+	curLower := cloneBound(lower)
+	startIdx := 0
 	for b := 0; b < factor; b++ {
 		var endIdx int
 		var nextUpper []byte
@@ -245,8 +284,9 @@ func splitRangeFingerprints(lower, upper []byte, ids [][32]byte, factor int) []R
 			endIdx = n
 			nextUpper = cloneBound(upper)
 		} else {
-			endIdx = (n * (b + 1)) / factor
-			zzIf(endIdx <= startIdx, func() { endIdx = startIdx + 1 })
+			if endIdx = (n * (b + 1)) / factor; endIdx <= startIdx {
+				endIdx = startIdx + 1
+			}
 			if endIdx >= n {
 				endIdx = n
 				nextUpper = cloneBound(upper)
@@ -255,11 +295,11 @@ func splitRangeFingerprints(lower, upper []byte, ids [][32]byte, factor int) []R
 			}
 		}
 		slice := ids[startIdx:endIdx]
-		out = append(out, RangeFingerprint{LowerKey: curLower, UpperKey: nextUpper, Count: uint64(len(slice)), Fingerprint16: computeFingerprint16(slice)})
-		if endIdx >= n {
+		if out = append(out, RangeFingerprint{LowerKey: curLower, UpperKey: nextUpper, Count: uint64(len(slice)), Fingerprint16: computeFingerprint16(slice)}); endIdx >= n {
 			break
 		}
-		curLower, startIdx = nextUpper, endIdx
+		curLower = nextUpper
+		startIdx = endIdx
 	}
 	return out
 }
@@ -295,16 +335,21 @@ func (l *Log) reconcileHandshake(rw io.ReadWriteCloser, expectedRemote [32]byte)
 		return false, [32]byte{}, fmt.Errorf("%w: got %x, expected %x", ErrPeerMismatch, remotePeer[:4], expectedRemote[:4])
 	}
 	cmp := bytes.Compare(l.peerID[:], remotePeer[:])
-	zzIf(cmp == 0, func() { cmp = bytes.Compare(localHello[40:48], remoteHello[40:48]) })
+	if cmp == 0 {
+		cmp = bytes.Compare(localHello[40:48], remoteHello[40:48])
+	}
 	return cmp < 0, remotePeer, nil
 }
 
 type reconcileSession struct {
-	log                               *Log
-	threshold, splitFactor, batchSize int
-	pendingSendQueue                  [][32]byte
-	queuedOrSent, requestedWant       map[[32]byte]struct{}
-	stats                             ReconcileStats
+	log *Log
+	threshold,
+	splitFactor,
+	batchSize int
+	pendingSendQueue [][32]byte
+	queuedOrSent,
+	requestedWant map[[32]byte]struct{}
+	stats ReconcileStats
 }
 
 func (s *reconcileSession) enqueueSend(id [32]byte) {
@@ -319,18 +364,17 @@ func (s *reconcileSession) drainSendBatch(ctx context.Context) ([]wireEvent, err
 		return nil, nil
 	}
 	n := len(s.pendingSendQueue)
-	zzIf(n > s.batchSize, func() { n = s.batchSize })
+	if n > s.batchSize {
+		n = s.batchSize
+	}
 	batchIDs := s.pendingSendQueue[:n]
 	s.pendingSendQueue = s.pendingSendQueue[n:]
-	events := make([]wireEvent, 0, len(batchIDs))
-	for _, id := range batchIDs {
-		ev, ok, err := s.log.GetEvent(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
+	fetched, err := s.log.GetEventsBatch(ctx, batchIDs)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]wireEvent, 0, len(fetched))
+	for _, ev := range fetched {
 		events = append(events, toWireEvent(ev))
 		s.stats.Sent++
 	}
@@ -350,8 +394,11 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 			return reconcileMsg{}, false, fmt.Errorf("ingest event batch: %w", err)
 		}
 		s.stats.Received += len(newlyInserted)
+		s.stats.ReceivedEvents = append(s.stats.ReceivedEvents, newlyInserted...)
 		for _, ev := range newlyInserted {
-			zzIf(s.stats.MinReceivedHLC.IsZero() || ev.HLC.Compare(s.stats.MinReceivedHLC) < 0, func() { s.stats.MinReceivedHLC = ev.HLC })
+			if s.stats.MinReceivedHLC.IsZero() || ev.HLC.Compare(s.stats.MinReceivedHLC) < 0 {
+				s.stats.MinReceivedHLC = ev.HLC
+			}
 		}
 	}
 	var out reconcileMsg
@@ -375,7 +422,8 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 			peerSet[id] = struct{}{}
 			if _, have := localSet[id]; !have {
 				if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
-					s.requestedWant[id], out.WantIDs = struct{}{}, append(out.WantIDs, id)
+					s.requestedWant[id] = struct{}{}
+					out.WantIDs = append(out.WantIDs, id)
 				}
 			}
 		}
@@ -389,16 +437,19 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		if err := validateRangeBounds(r.LowerKey, r.UpperKey); err != nil {
 			return reconcileMsg{}, false, err
 		}
+		localFPRes, err := s.log.ComputeRangeFingerprint(ctx, r.LowerKey, r.UpperKey)
+		if err != nil {
+			return reconcileMsg{}, false, err
+		}
+		if localFPRes.Count == r.Count && localFPRes.Fingerprint16 == r.Fingerprint16 {
+			s.stats.SkippedRanges++
+			continue
+		}
 		localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
 		if err != nil {
 			return reconcileMsg{}, false, err
 		}
-		localCount := uint64(len(localIDs))
-		if localFP := computeFingerprint16(localIDs); localCount == r.Count && localFP == r.Fingerprint16 {
-			s.stats.SkippedRanges++
-			continue
-		}
-		if r.Count == 0 && localCount > 0 {
+		if localCount := uint64(len(localIDs)); r.Count == 0 && localCount > 0 {
 			for _, id := range localIDs {
 				s.enqueueSend(id)
 			}
@@ -414,7 +465,8 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 	if err != nil {
 		return reconcileMsg{}, false, err
 	}
-	out.Events, out.MoreToSend = eventsBatch, len(s.pendingSendQueue) > 0
+	out.Events = eventsBatch
+	out.MoreToSend = len(s.pendingSendQueue) > 0
 	localHasWork := len(out.Ranges) > 0 || len(out.IDLists) > 0 || len(out.WantIDs) > 0 || len(out.Events) > 0 || out.MoreToSend
 	if in.Done && !localHasWork {
 		return reconcileMsg{}, true, nil
@@ -444,17 +496,22 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 		}
 		return ReconcileStats{}, err
 	}
+	br := bufio.NewReaderSize(rw, 64*1024)
 	sess := &reconcileSession{log: l, threshold: DefaultRangeThreshold, splitFactor: DefaultSplitFactor, batchSize: DefaultEventBatchSize, queuedOrSent: make(map[[32]byte]struct{}), requestedWant: make(map[[32]byte]struct{})}
 	if initiator {
-		allIDs, err := l.listIDsInRange(ctx, nil, nil)
+		rootFP, err := l.ComputeRangeFingerprint(ctx, nil, nil)
 		if err != nil {
 			return sess.stats, err
 		}
 		var first reconcileMsg
-		if len(allIDs) <= sess.threshold {
+		if rootFP.Count <= uint64(sess.threshold) {
+			allIDs, err := l.listIDsInRange(ctx, nil, nil)
+			if err != nil {
+				return sess.stats, err
+			}
 			first.IDLists = []idListRange{{IDs: allIDs}}
 		} else {
-			first.Ranges = []RangeFingerprint{{Count: uint64(len(allIDs)), Fingerprint16: computeFingerprint16(allIDs)}}
+			first.Ranges = []RangeFingerprint{{Count: rootFP.Count, Fingerprint16: rootFP.Fingerprint16}}
 		}
 		sess.stats.Rounds++
 		if err := writeFramedCBOR(rw, first); err != nil {
@@ -472,7 +529,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 			return sess.stats, ErrReconcileMaxRounds
 		}
 		var in reconcileMsg
-		if err := readFramedCBOR(rw, &in); err != nil {
+		if err := readFramedCBOR(br, &in); err != nil {
 			if ctx.Err() != nil {
 				return sess.stats, ctx.Err()
 			}

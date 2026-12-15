@@ -43,8 +43,7 @@ func TestBuildRoutineTriagePromptModes(t *testing.T) {
 	if strings.Contains(triagePrompt, autoHealResolvedMarker) {
 		t.Fatalf("did not expect auto-heal marker in read-only triage prompt")
 	}
-	healPrompt := buildRoutineTriagePrompt(sched, run, config.RoutineOnErrorAutoHeal)
-	if !strings.Contains(healPrompt, "AUTO_HEAL mode") || !strings.Contains(healPrompt, autoHealResolvedMarker) {
+	if healPrompt := buildRoutineTriagePrompt(sched, run, config.RoutineOnErrorAutoHeal); !strings.Contains(healPrompt, "AUTO_HEAL mode") || !strings.Contains(healPrompt, autoHealResolvedMarker) {
 		t.Fatalf("expected AUTO_HEAL instructions and resolved marker: %s", healPrompt)
 	}
 }

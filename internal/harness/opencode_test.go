@@ -693,8 +693,7 @@ func TestOpenCodeLateInterruptedDoesNotAbortNextTurn(t *testing.T) {
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_late"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_late/prompt":
 			n := promptNum.Add(1)
-			_, _ = w.Write([]byte(`{}`))
-			if n == 1 {
+			if _, _ = w.Write([]byte(`{}`)); n == 1 {
 				evCh <- `{"type":"session.text.delta","data":{"sessionID":"ses_late","delta":"starting"}}`
 			} else {
 				turn2Prompted <- struct{}{}
@@ -884,8 +883,7 @@ func TestHelperOpenCodeServer(t *testing.T) {
 	if capture := os.Getenv("PEBBLE_TEST_OC_CAPTURE"); capture != "" {
 		rec := map[string]any{"pid": os.Getpid(), "pebble_api_token": os.Getenv("PEBBLE_API_TOKEN"), "pebble_mcp_role": os.Getenv("PEBBLE_MCP_ROLE"), "opencode_config": os.Getenv("OPENCODE_CONFIG"), "opencode_content": os.Getenv("OPENCODE_CONFIG_CONTENT")}
 		b, _ := json.Marshal(rec)
-		f, err := os.OpenFile(capture, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err == nil {
+		if f, err := os.OpenFile(capture, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			_, _ = f.Write(append(b, '\n'))
 			_ = f.Close()
 		}
@@ -980,8 +978,7 @@ func TestOpenCodeWaitAckFiltersByExecutionID(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
 			_, _ = w.Write([]byte(`{"data":{"id":"ses_ack"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_ack/prompt":
-			n := promptNum.Add(1)
-			if n == 1 {
+			if n := promptNum.Add(1); n == 1 {
 				_, _ = w.Write([]byte(`{"data":{"executionID":"exec-1"}}`))
 				evCh <- `{"type":"session.text.delta","data":{"sessionID":"ses_ack","executionID":"exec-1","delta":"working"}}`
 			} else {

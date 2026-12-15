@@ -60,8 +60,7 @@ func virtualDisplayIDFromEnv(extraEnv []string) uint32 {
 }
 func parseWindowIDUint32(raw string) uint32 {
 	s := strings.TrimSpace(raw)
-	s = strings.TrimPrefix(s, "w-")
-	if s == "" {
+	if s = strings.TrimPrefix(s, "w-"); s == "" {
 		return 0
 	}
 	v, err := strconv.ParseUint(s, 10, 32)

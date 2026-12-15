@@ -127,8 +127,7 @@ func TestHealthCLIWorkspaceScopedTokenEndToEnd(t *testing.T) {
 	baseURL, ready := fmt.Sprintf("http://127.0.0.1:%d", port), false
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
 		if resp, gerr := http.Get(baseURL + "/healthz"); gerr == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if _ = resp.Body.Close(); resp.StatusCode == http.StatusOK {
 				ready = true
 				break
 			}

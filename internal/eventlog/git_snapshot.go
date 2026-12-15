@@ -64,8 +64,7 @@ func sanitizeGitEnv(extra ...string) []string {
 }
 func runGit(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", safeGitArgs(args...)...)
-	cmd.Dir = dir
-	if env != nil {
+	if cmd.Dir = dir; env != nil {
 		cmd.Env = env
 	} else {
 		cmd.Env = sanitizeGitEnv()
@@ -179,8 +178,7 @@ func ExportGitPack(ctx context.Context, repoDir, commitSHA, baseCommit string, w
 	if err != nil {
 		return err
 	}
-	commitSHA = strings.TrimSpace(commitSHA)
-	if !isValidGitSHA(commitSHA) {
+	if commitSHA = strings.TrimSpace(commitSHA); !isValidGitSHA(commitSHA) {
 		return fmt.Errorf("%w: commit %q", ErrInvalidGitSHA, commitSHA)
 	}
 	resolvedCommit, err := runGit(ctx, topLevel, nil, nil, "rev-parse", "--verify", commitSHA+"^{commit}")
@@ -193,8 +191,7 @@ func ExportGitPack(ctx context.Context, repoDir, commitSHA, baseCommit string, w
 	}
 	parentSHA, _ := runGit(ctx, topLevel, nil, nil, "rev-parse", "--verify", resolvedCommit+"^1")
 	rootCommit, revRange := findRootCommit(ctx, topLevel, resolvedCommit), resolvedCommit
-	baseCommit = strings.TrimSpace(baseCommit)
-	if baseCommit != "" {
+	if baseCommit = strings.TrimSpace(baseCommit); baseCommit != "" {
 		if !isValidGitSHA(baseCommit) {
 			return fmt.Errorf("%w: base commit %q", ErrInvalidGitSHA, baseCommit)
 		}

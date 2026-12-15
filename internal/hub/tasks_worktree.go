@@ -127,8 +127,7 @@ func normalizeTaskIsolation(raw string) (string, error) {
 	}
 }
 func evalCleanPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
+	if p = strings.TrimSpace(p); p == "" {
 		return ""
 	}
 	abs, err := filepath.Abs(p)
@@ -237,8 +236,7 @@ func pebbleGitExcludePathspecs() []string {
 }
 func isPebbleExcludedPath(rel string) bool {
 	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
-	p = strings.TrimSuffix(p, "/")
-	if p == "" {
+	if p = strings.TrimSuffix(p, "/"); p == "" {
 		return false
 	}
 	lower := strings.ToLower(p)
@@ -300,8 +298,7 @@ func (w *boundedGitWriter) Write(p []byte) (int, error) {
 	if w.limit <= 0 {
 		return w.buf.Write(p)
 	}
-	rem := w.limit - w.buf.Len()
-	if rem > 0 {
+	if rem := w.limit - w.buf.Len(); rem > 0 {
 		if len(p) <= rem {
 			_, _ = w.buf.Write(p)
 			return len(p), nil
@@ -377,8 +374,7 @@ func gitMainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	}
 	if commonDir, err := runGit(ctx, dir, nil, "rev-parse", "--git-common-dir"); err == nil && strings.TrimSpace(commonDir) != "" {
 		zzIf(!filepath.IsAbs(commonDir), func() { commonDir = filepath.Join(dir, commonDir) })
-		commonDir = evalCleanPath(commonDir)
-		if filepath.Base(commonDir) == ".git" {
+		if commonDir = evalCleanPath(commonDir); filepath.Base(commonDir) == ".git" {
 			return filepath.Dir(commonDir), true
 		}
 		return commonDir, true
@@ -501,8 +497,7 @@ func (h *Hub) prepareTaskIsolation(ctx context.Context, task *state.BotTask, aut
 		} else if includeDirty {
 			if statusOut, serr := runGit(ctx, repoRoot, nil, "status", "--porcelain", "-unormal"); serr == nil && strings.TrimSpace(statusOut) != "" {
 				if dirtyTree, terr := snapshotWorkingTreeTree(ctx, repoRoot, headSHA); terr == nil && dirtyTree != "" {
-					headTree, _ := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", headSHA+"^{tree}")
-					if dirtyTree != headTree {
+					if headTree, _ := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", headSHA+"^{tree}"); dirtyTree != headTree {
 						gitEnv := []string{"GIT_AUTHOR_NAME=Pebble", "GIT_AUTHOR_EMAIL=pebble@local", "GIT_COMMITTER_NAME=Pebble", "GIT_COMMITTER_EMAIL=pebble@local"}
 						if commitSHA, cerr := runGit(ctx, repoRoot, gitEnv, "commit-tree", dirtyTree, "-p", headSHA, "-m", "pebble dirty base "+seg); cerr == nil && commitSHA != "" {
 							startSHA = commitSHA
@@ -618,11 +613,9 @@ func (h *Hub) effectiveTaskExecDir(task state.BotTask, botWorkspace string) stri
 	if strings.TrimSpace(task.WorktreePath) != "" {
 		if task.Isolation == state.TaskIsolationWorktree && strings.TrimSpace(task.Workdir) != "" {
 			if repoRoot, ok := gitRepoTopLevel(context.Background(), task.Workdir); ok {
-				cleanWorkdir := evalCleanPath(task.Workdir)
-				if isPathWithinDir(repoRoot, cleanWorkdir) {
+				if cleanWorkdir := evalCleanPath(task.Workdir); isPathWithinDir(repoRoot, cleanWorkdir) {
 					if rel, err := filepath.Rel(repoRoot, cleanWorkdir); err == nil && rel != "." && rel != "" {
-						sub := filepath.Join(task.WorktreePath, rel)
-						if isPathWithinDir(task.WorktreePath, sub) {
+						if sub := filepath.Join(task.WorktreePath, rel); isPathWithinDir(task.WorktreePath, sub) {
 							if info, err := os.Stat(sub); err == nil && info.IsDir() {
 								return sub
 							}
@@ -768,8 +761,7 @@ func parseRawNumstatZ(data []byte) ([]TaskDiffFile, []string) {
 				if _, exists := statusByPath[p]; !exists {
 					rawOrder = append(rawOrder, p)
 				}
-				statusByPath[p] = st
-				if (oldMode == "160000" || newMode == "160000") && !gitlinkSeen[p] {
+				if statusByPath[p] = st; (oldMode == "160000" || newMode == "160000") && !gitlinkSeen[p] {
 					gitlinkSeen[p], gitlinks = true, append(gitlinks, p)
 				}
 			}
@@ -811,8 +803,7 @@ func parseRawNumstatZ(data []byte) ([]TaskDiffFile, []string) {
 	return files, gitlinks
 }
 func prepareIntentToAddIndex(ctx context.Context, repoDir string) (tmpDir, idxPath string, err error) {
-	tmpDir, err = os.MkdirTemp("", "pebble-diff-*")
-	if err != nil {
+	if tmpDir, err = os.MkdirTemp("", "pebble-diff-*"); err != nil {
 		return "", "", err
 	}
 	idxPath = filepath.Join(tmpDir, "index")
@@ -874,8 +865,7 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 	}
 	if task.CheckpointRef != "" {
 		if _, verr := runGit(ctx, repoDir, nil, "rev-parse", "--verify", task.CheckpointRef); verr == nil {
-			targetRef = task.CheckpointRef
-			if baseRef == "" {
+			if targetRef = task.CheckpointRef; baseRef == "" {
 				if recordedBaseSHA != "" {
 					baseRef = recordedBaseSHA
 				} else if parent, perr := runGit(ctx, repoDir, nil, "rev-parse", "--verify", task.CheckpointRef+"^"); perr == nil && parent != "" {
@@ -888,21 +878,17 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 	}
 	var metaRaw, patchRaw []byte
 	var truncated bool
-	excludes := append([]string{"--", "."}, pebbleGitExcludePathspecs()...)
-	if targetRef != "" {
+	if excludes := append([]string{"--", "."}, pebbleGitExcludePathspecs()...); targetRef != "" {
 		metaArgs := append(deterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef, targetRef), excludes...)
-		metaRaw, _, err = runGitRaw(ctx, repoDir, nil, 0, metaArgs...)
-		if err != nil {
+		if metaRaw, _, err = runGitRaw(ctx, repoDir, nil, 0, metaArgs...); err != nil {
 			return nil, err
 		}
 		patchArgs := append(deterministicGitDiffArgs("--binary", "--no-color", baseRef, targetRef), excludes...)
-		patchRaw, truncated, err = runGitRaw(ctx, repoDir, nil, maxTaskDiffBytes, patchArgs...)
-		if err != nil {
+		if patchRaw, truncated, err = runGitRaw(ctx, repoDir, nil, maxTaskDiffBytes, patchArgs...); err != nil {
 			return nil, err
 		}
 	} else {
-		baseRef = cmp.Or(baseRef, recordedBaseSHA)
-		if baseRef == "" {
+		if baseRef = cmp.Or(baseRef, recordedBaseSHA); baseRef == "" {
 			headSHA, herr := runGit(ctx, repoDir, nil, "rev-parse", "--verify", "HEAD")
 			if herr != nil || headSHA == "" {
 				return res, nil
@@ -915,13 +901,11 @@ func (h *Hub) GetTaskDiff(ctx context.Context, taskID string) (*TaskDiffResult, 
 		}
 		defer os.RemoveAll(tmpDir)
 		gitEnv, metaArgs := []string{"GIT_INDEX_FILE=" + idxPath}, append(deterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef), excludes...)
-		metaRaw, _, err = runGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...)
-		if err != nil {
+		if metaRaw, _, err = runGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...); err != nil {
 			return nil, err
 		}
 		patchArgs := append(deterministicGitDiffArgs("--binary", "--no-color", baseRef), excludes...)
-		patchRaw, truncated, err = runGitRaw(ctx, repoDir, gitEnv, maxTaskDiffBytes, patchArgs...)
-		if err != nil {
+		if patchRaw, truncated, err = runGitRaw(ctx, repoDir, gitEnv, maxTaskDiffBytes, patchArgs...); err != nil {
 			return nil, err
 		}
 	}
@@ -1033,8 +1017,7 @@ func (h *Hub) RollbackTask(ctx context.Context, taskID string, removeWorktree bo
 		var mainRepo string
 		zzIf(task.Workdir != "", func() { mainRepo, _ = gitMainRepoRoot(rbCtx, task.Workdir) })
 		zzIf(mainRepo == "" && task.WorktreePath != "", func() { mainRepo, _ = gitMainRepoRoot(rbCtx, task.WorktreePath) })
-		unlockRepo := h.lockRepos(mainRepo)
-		if removeWorktree {
+		if unlockRepo := h.lockRepos(mainRepo); removeWorktree {
 			if task.WorktreePath != "" {
 				if mainRepo != "" {
 					if _, err := runGit(rbCtx, mainRepo, nil, "worktree", "remove", "--force", task.WorktreePath); err != nil {
@@ -1193,8 +1176,7 @@ func (h *Hub) EnsureRippleTargetWorktree(ctx context.Context, repoRoot, rippleID
 		return "", false, err
 	}
 	for _, entry := range parseGitWorktreeListPorcelain(porcelain) {
-		entryPath := evalCleanPath(entry.Path)
-		if entry.BranchRef == wantBranchRef {
+		if entryPath := evalCleanPath(entry.Path); entry.BranchRef == wantBranchRef {
 			if entryPath == wantWT {
 				if info, serr := os.Stat(wtPath); serr == nil && info.IsDir() {
 					return wtPath, false, nil
@@ -1223,8 +1205,7 @@ func (h *Hub) CleanupRippleTargetWorktree(ctx context.Context, repoRoot, wtPath 
 	return h.CleanupRippleTargetWorktreeForDevice(ctx, "local", "", repoRoot, wtPath, "", false)
 }
 func (h *Hub) CleanupRippleTargetWorktreeForDevice(ctx context.Context, deviceID, workspaceID, repoRoot, wtPath, targetBranch string, deleteBranch bool) error {
-	wtPath = strings.TrimSpace(wtPath)
-	if wtPath == "" {
+	if wtPath = strings.TrimSpace(wtPath); wtPath == "" {
 		return nil
 	}
 	if isRemoteAgentTask(state.TaskKindWorker, deviceID) {
@@ -1399,8 +1380,7 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 	}
 	mainRepo, ok := gitRepoTopLevel(ctx, task.Workdir)
 	if !ok {
-		mainRepo, ok = gitMainRepoRoot(ctx, wtRepo)
-		if !ok {
+		if mainRepo, ok = gitMainRepoRoot(ctx, wtRepo); !ok {
 			return nil, fmt.Errorf("main workspace %q is not a git repository", task.Workdir)
 		}
 	}
@@ -1487,8 +1467,7 @@ func (h *Hub) landTaskToTargetOpts(ctx context.Context, taskID string, removeWor
 	} else if len(files) == 0 {
 		res.Landed, res.Clean = true, true
 	} else {
-		checkStderr, checkErr := streamGitDiffApply(ctx, wtRepo, baseRef, task.CheckpointRef, destDir, false, true)
-		if checkErr == nil {
+		if checkStderr, checkErr := streamGitDiffApply(ctx, wtRepo, baseRef, task.CheckpointRef, destDir, false, true); checkErr == nil {
 			if applyStderr, applyErr := streamGitDiffApply(ctx, wtRepo, baseRef, task.CheckpointRef, destDir, false, false); applyErr != nil {
 				unlockRepos()
 				res.Landed, res.Error = false, applyStderr
@@ -1625,8 +1604,7 @@ func parseMergeTreeConflictsZ(out []byte) []string {
 		if len(tokens[i]) == 0 {
 			break
 		}
-		p := string(tokens[i])
-		if p != "" && !seen[p] {
+		if p := string(tokens[i]); p != "" && !seen[p] {
 			seen[p], conflicts = true, append(conflicts, p)
 		}
 	}
@@ -1659,15 +1637,13 @@ func parseGitApplyConflicts(stderr string) []string {
 	var out []string
 	add := func(cand string) {
 		cand = strings.TrimSpace(cand)
-		cand = strings.Trim(cand, "'\"")
-		if cand == "" || seen[cand] {
+		if cand = strings.Trim(cand, "'\""); cand == "" || seen[cand] {
 			return
 		}
 		seen[cand], out = true, append(out, cand)
 	}
 	for _, line := range strings.Split(stderr, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "error: ") {
+		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "error: ") {
 			continue
 		}
 		rest := strings.TrimPrefix(line, "error: ")

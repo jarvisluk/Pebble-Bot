@@ -140,8 +140,7 @@ func TestPriorityTierNormalizationAndWeights(t *testing.T) {
 		wantErr                bool
 	}{{raw: "", wantNorm: "", wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard}, {raw: " primary ", wantNorm: PeerPriorityPrimary, wantEff: PeerPriorityPrimary, wantWeight: DefaultWeightPrimary}, {raw: "STANDARD", wantNorm: PeerPriorityStandard, wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard}, {raw: "on_demand", wantNorm: PeerPriorityOnDemand, wantEff: PeerPriorityOnDemand, wantWeight: DefaultWeightOnDemand}, {raw: "Client_Only", wantNorm: PeerPriorityClientOnly, wantEff: PeerPriorityClientOnly, wantWeight: DefaultWeightClientOnly}, {raw: "master", wantErr: true, wantEff: PeerPriorityStandard, wantWeight: DefaultWeightStandard}}
 	for _, tc := range cases {
-		norm, err := NormalizePriorityTier(tc.raw)
-		if tc.wantErr {
+		if norm, err := NormalizePriorityTier(tc.raw); tc.wantErr {
 			tbLazyF(t, err == nil, "NormalizePriorityTier(%q) expected error, got %q", func() []any { return []any{tc.raw, norm} })
 		} else {
 			tbLazyF(t, err != nil || norm != tc.wantNorm, "NormalizePriorityTier(%q) = (%q, %v), want (%q, nil)", func() []any { return []any{tc.raw, norm, err, tc.wantNorm} })

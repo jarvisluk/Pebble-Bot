@@ -50,8 +50,7 @@ func CanServeSelfBundleFor(target InstallTarget, hostOS, hostArch, wantOS, wantA
 	osReq := strings.ToLower(strings.TrimSpace(wantOS))
 	osReq = cmp.Or(osReq, hostOS)
 	archReq := strings.ToLower(strings.TrimSpace(wantArch))
-	archReq = cmp.Or(archReq, hostArch)
-	if osReq != hostOS || archReq != hostArch {
+	if archReq = cmp.Or(archReq, hostArch); osReq != hostOS || archReq != hostArch {
 		return "", false
 	}
 	kindReq := strings.ToLower(strings.TrimSpace(wantKind))
@@ -193,8 +192,7 @@ func DownloadPeerBundleToFile(ctx context.Context, client *http.Client, endpoint
 			Code  string `json:"code"`
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(rawErr, &errDoc)
-		if errDoc.Code == ErrCodeBundleIncompatible || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
+		if _ = json.Unmarshal(rawErr, &errDoc); errDoc.Code == ErrCodeBundleIncompatible || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
 			msg := strings.TrimSpace(errDoc.Error)
 			zzIf(msg == "", func() { msg = fmt.Sprintf("peer bundle incompatible (HTTP %d)", resp.StatusCode) })
 			return BundleMeta{}, "", &CheckError{Code: ErrCodeBundleIncompatible, Message: msg}
@@ -247,8 +245,7 @@ func DownloadPeerBundleToFile(ctx context.Context, client *http.Client, endpoint
 		if rerr != nil {
 			_ = out.Close()
 			out = nil
-			_ = os.Remove(destPath)
-			if ctx.Err() != nil {
+			if _ = os.Remove(destPath); ctx.Err() != nil {
 				return BundleMeta{}, "", ctx.Err()
 			}
 			return BundleMeta{}, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("peer bundle stream failed: %v", rerr), Err: rerr}

@@ -167,8 +167,7 @@ func opencodeTaskIDFromOpts(opts RunOptions) string {
 	return strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"])
 }
 func sanitizeOpenCodeTaskKey(taskID string) string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return ""
 	}
 	var b strings.Builder
@@ -214,8 +213,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			return "", "", nil, chmodErr
 		}
 	} else {
-		tmpDir, err = os.MkdirTemp("", "pebble-oc-iso-*")
-		if err != nil {
+		if tmpDir, err = os.MkdirTemp("", "pebble-oc-iso-*"); err != nil {
 			return "", "", nil, fmt.Errorf("create isolated opencode dir: %w", err)
 		}
 		if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
@@ -250,12 +248,10 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			hasPlatFile = true
 		}
 	}
-	externalOrIsolated := shouldAvoidWorkspaceMutation(opts)
-	if !textOnly && (sysAppend != "" || hasTaskID) {
+	if externalOrIsolated := shouldAvoidWorkspaceMutation(opts); !textOnly && (sysAppend != "" || hasTaskID) {
 		if sysAppend != "" {
 			instrPath, wantContent := filepath.Join(tmpDir, "instructions.md"), []byte(sysAppend+"\n")
-			existing, rerr := os.ReadFile(instrPath)
-			if rerr != nil || string(existing) != string(wantContent) {
+			if existing, rerr := os.ReadFile(instrPath); rerr != nil || string(existing) != string(wantContent) {
 				if werr := os.WriteFile(instrPath, wantContent, 0o600); werr != nil {
 					cleanupOnErr()
 					return "", "", nil, fmt.Errorf("write isolated opencode instructions: %w", werr)
@@ -269,8 +265,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		var nextInstr []string
 		seenInstr := map[string]bool{}
 		addInstr := func(p string) {
-			p = strings.TrimSpace(p)
-			if p == "" || seenInstr[p] {
+			if p = strings.TrimSpace(p); p == "" || seenInstr[p] {
 				return
 			}
 			seenInstr[p], nextInstr = true, append(nextInstr, p)
@@ -335,8 +330,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		servers[config.MCPServerName] = srvCfg
 	}
 	mcpMap["servers"] = servers
-	doc["mcp"] = mcpMap
-	if !textOnly {
+	if doc["mcp"] = mcpMap; !textOnly {
 		if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 {
 			permMap, _ := doc["permission"].(map[string]any)
 			zzSet(permMap == nil && doc["permission"] == nil, &permMap, map[string]any{})
@@ -355,8 +349,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			}
 		}
 	}
-	cfgJSON, err = json.Marshal(doc)
-	if err != nil {
+	if cfgJSON, err = json.Marshal(doc); err != nil {
 		cleanupOnErr()
 		return "", "", nil, err
 	}
@@ -819,8 +812,7 @@ func (h *OpenCodeHarness) resetLocked() {
 func (h *OpenCodeHarness) Close() {
 	h.mu.Lock()
 	if !h.closed {
-		h.closed = true
-		if h.closeCh != nil {
+		if h.closed = true; h.closeCh != nil {
 			close(h.closeCh)
 		}
 	}

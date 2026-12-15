@@ -159,8 +159,7 @@ func (s *controlServer) handler() http.Handler {
 			return
 		}
 		mode := strings.ToLower(strings.TrimSpace(req.Mode))
-		mode = cmp.Or(mode, "local")
-		if mode != "local" {
+		if mode = cmp.Or(mode, "local"); mode != "local" {
 			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": "remote proxy mode has been removed; use /control/join to join an existing mesh as a peer", "code": "remote_mode_removed"})
 			return
 		}
@@ -322,8 +321,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	dir := opts.Dir
 	if dir == "" {
 		var err error
-		dir, err = DataDir()
-		if err != nil {
+		if dir, err = DataDir(); err != nil {
 			return err
 		}
 	}
@@ -388,8 +386,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	if _, err := fmt.Fprintf(out, "%s\n", rawHS); err != nil {
 		cancel()
 	}
-	p := host.Prefs()
-	if p.Mode == "local" {
+	if p := host.Prefs(); p.Mode == "local" {
 		go host.Start(p)
 	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
 		go host.StartJoinMesh(JoinMeshRequest{Link: p.LegacyRemoteLink, Token: p.LegacyRemoteToken, DeviceName: p.DeviceName, PriorityTier: p.PriorityTier, LegacyMigrate: true})

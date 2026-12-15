@@ -206,8 +206,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 		id := fmt.Sprintf("ws-node-%02d", i+1)
 		n, err := startMockWSNode(t, rootCtx, wsURL, adminToken, id)
 		tbFailIf(t, err != nil, "start WS node %s: %v", id, err)
-		activeNodes[id] = n
-		if i < nodeCount/2 {
+		if activeNodes[id] = n; i < nodeCount/2 {
 			steadyIDs = append(steadyIDs, id)
 		} else {
 			churnIDs = append(churnIDs, id)
@@ -262,8 +261,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 				}
 				t0 := time.Now()
 				res, resolved, err := h.Nodes().Call(rootCtx, nid, "exec", map[string]string{"command": "ping"}, 5*time.Second)
-				dur := time.Since(t0)
-				if err != nil || resolved != nid || res == nil || !res.OK || !strings.HasPrefix(res.Output, "ok:"+nid+":") {
+				if dur := time.Since(t0); err != nil || resolved != nid || res == nil || !res.OK || !strings.HasPrefix(res.Output, "ok:"+nid+":") {
 					rpcSteadyErrs.Add(1)
 				} else {
 					rpcDirectOK.Add(1)
@@ -284,8 +282,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 					return
 				default:
 				}
-				res, _, err := h.Nodes().Call(rootCtx, nid, "exec", map[string]string{"command": "churn"}, 3*time.Second)
-				if err == nil && res != nil && res.OK {
+				if res, _, err := h.Nodes().Call(rootCtx, nid, "exec", map[string]string{"command": "churn"}, 3*time.Second); err == nil && res != nil && res.OK {
 					rpcChurnOK.Add(1)
 				} else if err != nil && strings.Contains(err.Error(), "timed out") {
 					rpcChurnTimeout.Add(1)
@@ -308,8 +305,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			activeNodesMu.Unlock()
 			tbIf(old != nil, func() { old.Close() })
 			time.Sleep(8 * time.Millisecond)
-			reconn, err := startMockWSNode(t, rootCtx, wsURL, adminToken, nid)
-			if err == nil {
+			if reconn, err := startMockWSNode(t, rootCtx, wsURL, adminToken, nid); err == nil {
 				activeNodesMu.Lock()
 				activeNodes[nid] = reconn
 				activeNodesMu.Unlock()
@@ -339,8 +335,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 				req, _ := http.NewRequest(http.MethodPost, iso.BaseURL+"/api/nodes/result", bytes.NewReader(badRes))
 				req.Header.Set("Authorization", "Bearer "+plainDevTok)
 				req.Header.Set("Content-Type", "application/json")
-				resp, err := httpClient.Do(req)
-				if err == nil {
+				if resp, err := httpClient.Do(req); err == nil {
 					_ = resp.Body.Close()
 					tbIf(resp.StatusCode == http.StatusForbidden, func() { fuzzRejects.Add(1) })
 					fuzzChecked.Add(1)
@@ -349,8 +344,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			if i%5 == 0 {
 				req, _ := http.NewRequest(http.MethodPost, iso.BaseURL+"/api/nodes/poll", strings.NewReader("{bad-json"))
 				req.Header.Set("Authorization", "Bearer "+adminToken)
-				resp, err := httpClient.Do(req)
-				if err == nil {
+				if resp, err := httpClient.Do(req); err == nil {
 					_ = resp.Body.Close()
 					tbIf(resp.StatusCode == http.StatusBadRequest, func() { fuzzRejects.Add(1) })
 					fuzzChecked.Add(1)
@@ -358,8 +352,7 @@ func TestNodeRegistryWSRPCAuthAndFuzzStress(t *testing.T) {
 			}
 		}
 		octx, ocancel := context.WithTimeout(rootCtx, 5*time.Second)
-		conn, _, err := websocket.Dial(octx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + adminToken}}})
-		if err == nil {
+		if conn, _, err := websocket.Dial(octx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + adminToken}}}); err == nil {
 			oversized := bytes.Repeat([]byte("A"), (16<<20)+4096)
 			_ = conn.Write(octx, websocket.MessageBinary, oversized)
 			_, _, rerr := conn.Read(octx)

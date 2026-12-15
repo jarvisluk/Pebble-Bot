@@ -214,13 +214,11 @@ func ownerFromRelPath(relPath string) (scope, botID, projectID string) {
 func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (absPath, relPath string, err error) {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
-	p = strings.TrimPrefix(p, "workspaces/")
-	if strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") {
+	if p = strings.TrimPrefix(p, "workspaces/"); strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") {
 		return "", "", ErrPathOutsideJail
 	}
 	if strings.HasPrefix(p, "memory/") || p == "MEMORY.md" || strings.HasPrefix(p, "items/") || strings.HasPrefix(p, "daily/") || strings.HasPrefix(p, "dreams/") {
-		normScope, scopeErr := NormalizeScopeWithProject(scope, botID, projectID)
-		if scopeErr == nil && normScope != ScopeAll {
+		if normScope, scopeErr := NormalizeScopeWithProject(scope, botID, projectID); scopeErr == nil && normScope != ScopeAll {
 			prefix := "_shared"
 			switch normScope {
 			case ScopeBot:
@@ -250,8 +248,7 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 	}
 	allowed, ownerRel, isProjectPath := cleaned == "_shared/USER.md", "", false
 	if !allowed {
-		parts := strings.Split(cleaned, "/")
-		if len(parts) >= 5 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" && validateProjectID(parts[2]) == nil {
+		if parts := strings.Split(cleaned, "/"); len(parts) >= 5 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" && validateProjectID(parts[2]) == nil {
 			allowed, isProjectPath, ownerRel = true, true, filepath.Join("_shared", "projects", parts[2])
 		} else if len(parts) >= 3 && parts[1] == "memory" && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
 			zzIf(parts[0] == "_shared" || validateBotID(parts[0]) == nil, func() { allowed, ownerRel = true, parts[0] })
@@ -274,16 +271,14 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 			if vErr := validateBotID(botID); vErr != nil {
 				return "", "", ErrPathOutsideJail
 			}
-			wantPrefix := strings.TrimSpace(botID) + "/memory/"
-			if !strings.HasPrefix(cleaned, wantPrefix) {
+			if wantPrefix := strings.TrimSpace(botID) + "/memory/"; !strings.HasPrefix(cleaned, wantPrefix) {
 				return "", "", ErrPathOutsideJail
 			}
 		case ScopeProject:
 			if vErr := validateProjectID(projectID); vErr != nil {
 				return "", "", ErrPathOutsideJail
 			}
-			wantPrefix := "_shared/projects/" + strings.TrimSpace(projectID) + "/memory/"
-			if !strings.HasPrefix(cleaned, wantPrefix) {
+			if wantPrefix := "_shared/projects/" + strings.TrimSpace(projectID) + "/memory/"; !strings.HasPrefix(cleaned, wantPrefix) {
 				return "", "", ErrPathOutsideJail
 			}
 		}
@@ -300,13 +295,11 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 		}
 		rootResolved = s.workspacesDir
 	}
-	rootResolved = filepath.Clean(rootResolved)
-	if cleaned == "_shared/USER.md" {
+	if rootResolved = filepath.Clean(rootResolved); cleaned == "_shared/USER.md" {
 		expectedShared := filepath.Join(rootResolved, "_shared")
 		expectedTarget := filepath.Join(expectedShared, "USER.md")
 		if resolved, err := filepath.EvalSymlinks(absCandidate); err == nil {
-			resolved = filepath.Clean(resolved)
-			if resolved != expectedTarget {
+			if resolved = filepath.Clean(resolved); resolved != expectedTarget {
 				return "", "", ErrPathOutsideJail
 			}
 			return resolved, cleaned, nil
@@ -340,8 +333,7 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 	expectedOwnerDir := filepath.Join(rootResolved, ownerRel)
 	expectedJailDir := filepath.Join(expectedOwnerDir, "memory")
 	if resolved, err := filepath.EvalSymlinks(absCandidate); err == nil {
-		resolved = filepath.Clean(resolved)
-		if strings.EqualFold(filepath.Base(resolved), "AGENTS.md") {
+		if resolved = filepath.Clean(resolved); strings.EqualFold(filepath.Base(resolved), "AGENTS.md") {
 			return "", "", ErrProtectedFile
 		}
 		if !isWithinDir(expectedJailDir, resolved) || resolved == expectedJailDir {

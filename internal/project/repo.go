@@ -69,8 +69,7 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	if branch, err := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
 		probe.CurrentBranch = strings.TrimSpace(branch)
 	}
-	probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch)
-	if probe.HeadSHA != "" {
+	if probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch); probe.HeadSHA != "" {
 		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); err == nil {
 			probe.RootCommit = lastNonEmptyLine(roots)
 		}
@@ -154,8 +153,7 @@ func isGitDirBusy(gitDir, commonDir string) (bool, string) {
 			return true, chk[1]
 		}
 	}
-	commonChecks := [][2]string{{"packed-refs.lock", "packed_refs_lock"}, {"shallow.lock", "shallow_lock"}}
-	if commonDir != "" {
+	if commonChecks := [][2]string{{"packed-refs.lock", "packed_refs_lock"}, {"shallow.lock", "shallow_lock"}}; commonDir != "" {
 		for _, chk := range commonChecks {
 			if _, err := os.Stat(filepath.Join(commonDir, chk[0])); err == nil {
 				return true, chk[1]
@@ -314,8 +312,7 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 		if out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", LocalWIPRefPrefix); err == nil {
 			strip := LocalWIPRefPrefix + "/"
 			for _, line := range strings.Split(out, "\n") {
-				ref := strings.TrimSpace(line)
-				if strings.HasPrefix(ref, strip) {
+				if ref := strings.TrimSpace(line); strings.HasPrefix(ref, strip) {
 					targets = append(targets, fmt.Sprintf("%s/%s/wip/%s", ns, nodeID, strings.TrimPrefix(ref, strip)))
 				}
 			}
@@ -656,8 +653,7 @@ func listWorktreeBranches(ctx context.Context, dir, currentBranch string) map[st
 	}
 	res := make(map[string]bool)
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "branch refs/heads/") {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "branch refs/heads/") {
 			b := strings.TrimPrefix(line, "branch refs/heads/")
 			zzIf(b != "" && b != currentBranch, func() { res[b] = true })
 		}
@@ -953,8 +949,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			cleanupTarget()
 			return nil, err
 		}
-		targetBranch := cmp.Or(strings.TrimSpace(opts.Branch), inferredBranch)
-		if targetBranch != "" {
+		if targetBranch := cmp.Or(strings.TrimSpace(opts.Branch), inferredBranch); targetBranch != "" {
 			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", targetBranch, resolvedSHA, "--"); err != nil {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("checkout branch %q at %s failed: %s", targetBranch, fromRef, err.Error()), err)
@@ -1011,8 +1006,7 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 		if out, rErr := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalNodeTrackingBase); rErr == nil {
 			var matchSHA string
 			for _, line := range strings.Split(out, "\n") {
-				fields := strings.Fields(line)
-				if len(fields) == 2 && inferBranchFromRef(fields[0]) == fromRef {
+				if fields := strings.Fields(line); len(fields) == 2 && inferBranchFromRef(fields[0]) == fromRef {
 					if matchSHA == "" {
 						matchSHA = fields[1]
 					} else if matchSHA != fields[1] {

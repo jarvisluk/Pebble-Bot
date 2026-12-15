@@ -10,8 +10,7 @@ import (
 )
 
 func TestPhysicalUserIdleDurationNativeAndHook(t *testing.T) {
-	idle, supported := PhysicalUserIdleDuration()
-	if runtime.GOOS == "darwin" {
+	if idle, supported := PhysicalUserIdleDuration(); runtime.GOOS == "darwin" {
 		tbFailIf(t, supported && idle < 0, "expected non-negative idle duration on darwin, got %v", idle)
 	} else if supported {
 		t.Fatalf("expected supported=false on %s, got supported=true idle=%v", runtime.GOOS, idle)

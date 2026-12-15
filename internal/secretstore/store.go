@@ -35,8 +35,7 @@ type Store struct {
 }
 
 func New(dir string) (*Store, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
 		return nil, errors.New("secret store dir is required")
 	}
 	if err := ensurePrivateDir(dir); err != nil {
@@ -233,8 +232,7 @@ func (s *Store) Revoke(secretID string) int {
 	if s == nil {
 		return 0
 	}
-	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
+	if secretID = strings.TrimSpace(secretID); secretID == "" {
 		return 0
 	}
 	s.mu.Lock()

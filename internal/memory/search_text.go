@@ -119,8 +119,7 @@ func textNgrams(s string) map[string]struct{} {
 	}
 	out := make(map[string]struct{})
 	for _, w := range strings.Fields(norm) {
-		runes := []rune(w)
-		if hasCJKRunes(runes) {
+		if runes := []rune(w); hasCJKRunes(runes) {
 			zzIf(len(runes) == 1, func() { out[string(runes)] = struct{}{} })
 			for i := 0; i+2 <= len(runes); i++ {
 				out[string(runes[i:i+2])] = struct{}{}

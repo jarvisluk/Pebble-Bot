@@ -179,8 +179,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 	observations = append(observations, smokeObs)
 	lo, hi := cfg.smokeDelaySec, 0
 	emit(ProbePhaseSmoke, 0, lo, hi, &smokeObs, StatusLearning, fmt.Sprintf("smoke test hit at %ds", cfg.smokeDelaySec))
-	anchors := filterAnchors(cfg.anchorsSec, cfg.smokeDelaySec)
-	if len(anchors) > 0 {
+	if anchors := filterAnchors(cfg.anchorsSec, cfg.smokeDelaySec); len(anchors) > 0 {
 		emit(ProbePhaseBracketing, stepCounter, lo, hi, nil, StatusLearning, fmt.Sprintf("probing %d bracket anchors", len(anchors)))
 		type anchorOutcome struct {
 			obs Observation
@@ -237,8 +236,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 					break
 				}
 				stepCounter++
-				observations = append(observations, res.obs)
-				if res.obs.Hit {
+				if observations = append(observations, res.obs); res.obs.Hit {
 					lo = delaySec
 					emit(ProbePhaseBracketing, stepCounter, lo, hi, &res.obs, StatusLearning, fmt.Sprintf("anchor %ds hit", delaySec))
 					continue
@@ -277,8 +275,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 			}
 			return failedResult(lo, hi, err)
 		}
-		observations = append(observations, obs)
-		if obs.Hit {
+		if observations = append(observations, obs); obs.Hit {
 			lo = mid
 			emit(ProbePhaseBinarySearch, stepCounter, lo, hi, &obs, StatusLearning, fmt.Sprintf("midpoint %ds hit", mid))
 			continue
@@ -295,8 +292,7 @@ func (p *Prober) StartProbe(ctx context.Context, target Target, opts ProbeOption
 				}
 				return failedResult(lo, hi, cErr)
 			}
-			observations = append(observations, confirmObs)
-			if confirmObs.Hit {
+			if observations = append(observations, confirmObs); confirmObs.Hit {
 				lo = mid
 				emit(ProbePhaseBinarySearch, stepCounter, lo, hi, &confirmObs, StatusLearning, fmt.Sprintf("flake-guard confirmation at %ds hit", mid))
 				continue

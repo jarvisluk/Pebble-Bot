@@ -129,8 +129,7 @@ func (m *mockX11Server) serve(conn net.Conn) {
 			rep[0] = 1
 			binary.LittleEndian.PutUint16(rep[2:4], seq)
 			nameN := int(binary.LittleEndian.Uint16(reqBody[0:2]))
-			extName := string(reqBody[4 : 4+nameN])
-			if extName == "XTEST" {
+			if extName := string(reqBody[4 : 4+nameN]); extName == "XTEST" {
 				rep[8], rep[9] = 1, m.xtestOpcode
 			}
 			_, _ = conn.Write(rep[:])

@@ -95,8 +95,7 @@ func parseXrandrCurrent(out string) (int, int, bool) {
 		if comma := strings.IndexByte(rest, ','); comma >= 0 {
 			rest = rest[:comma]
 		}
-		parts := strings.Fields(rest)
-		if len(parts) >= 3 && strings.EqualFold(parts[1], "x") {
+		if parts := strings.Fields(rest); len(parts) >= 3 && strings.EqualFold(parts[1], "x") {
 			w, errW := strconv.Atoi(parts[0])
 			if h, errH := strconv.Atoi(parts[2]); errW == nil && errH == nil && w > 0 && h > 0 {
 				return w, h, true

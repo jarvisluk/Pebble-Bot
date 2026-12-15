@@ -155,8 +155,7 @@ func stripMarkdownCodeForMentions(s string) string {
 						} else {
 							line = s[pos:]
 						}
-						trimmed := strings.TrimLeft(line, " ")
-						if len(line)-len(trimmed) <= 3 && len(trimmed) >= fenceLen {
+						if trimmed := strings.TrimLeft(line, " "); len(line)-len(trimmed) <= 3 && len(trimmed) >= fenceLen {
 							m := 0
 							for m < len(trimmed) && trimmed[m] == ch {
 								m++
@@ -314,10 +313,8 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	var repoRoot, targetWorktreePath string
 	if projectID == "" && workdir == "" && workspaceID == "" && deviceID == "" {
 		if effTarget := h.EffectiveBotProjectTarget(bot.ID); effTarget != "" {
-			inheritedProj, inheritedNode := config.ParseProjectTarget(effTarget)
-			if inheritedProj != "" && h.ProjectExists(inheritedProj) {
-				projectID = inheritedProj
-				if inheritedNode != "" {
+			if inheritedProj, inheritedNode := config.ParseProjectTarget(effTarget); inheritedProj != "" && h.ProjectExists(inheritedProj) {
+				if projectID = inheritedProj; inheritedNode != "" {
 					deviceID = inheritedNode
 				}
 			}
@@ -452,8 +449,7 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	}
 	var briefLines []string
 	briefLines = append(briefLines, fmt.Sprintf("Started Ripple **%s**", created.Title))
-	briefLines = append(briefLines, "Goal: "+created.Goal)
-	if created.ProjectID != "" {
+	if briefLines = append(briefLines, "Goal: "+created.Goal); created.ProjectID != "" {
 		briefLines = append(briefLines, "Project ID: `"+created.ProjectID+"`")
 	}
 	if created.DeviceID != "" && created.DeviceID != "local" {
@@ -651,8 +647,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 				if opErr != nil {
 					continue
 				}
-				mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, m, []string{r.RepoRoot, r.Workdir})
-				if mainRepo != "" {
+				if mainRepo := h.resolveCurrentTaskMainRepo(cleanCtx, m, []string{r.RepoRoot, r.Workdir}); mainRepo != "" {
 					unlockRepo := h.lockRepos(mainRepo)
 					deleteTaskRefs(cleanCtx, mainRepo, m)
 					unlockRepo()
@@ -694,8 +689,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 			_ = h.store.UpdateRipple(r)
 		}
 	}
-	doCleanup := req.CleanupWorktrees || req.ForceCleanupWorktrees
-	if closing {
+	if doCleanup := req.CleanupWorktrees || req.ForceCleanupWorktrees; closing {
 		h.cancelRippleCoordWake(r.ID)
 		members, _ := h.store.ListRippleMembers(r.ID)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -723,8 +717,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 					h.broadcast(Event{Type: "task_completed", BotID: settled.BotID, Payload: *settled})
 				}
 			} else {
-				_, _ = h.CancelTask(m.ID)
-				if doCleanup || m.WorktreePath != "" {
+				if _, _ = h.CancelTask(m.ID); doCleanup || m.WorktreePath != "" {
 					h.waitTaskRunStopped(m.ID, 5*time.Second)
 				}
 			}
@@ -736,8 +729,7 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 		cleanupTargetWorktree()
 		summary := strings.TrimSpace(req.Summary)
 		zzSet(summary == "", &summary, fmt.Sprintf("Ripple marked **%s**.", r.Status))
-		post, err := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Kind: state.RipplePostKindDecision, Body: summary})
-		if err == nil {
+		if post, err := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorCoordinator, AuthorID: "coordinator", AuthorAlias: "coordinator", Kind: state.RipplePostKindDecision, Body: summary}); err == nil {
 			h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: post})
 		}
 		postPreservedDirtyNotice(preservedDirty)
@@ -870,8 +862,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		}
 	}
 	targetHarness := strings.TrimSpace(req.Harness)
-	targetHarness = cmp.Or(targetHarness, bot.Harness)
-	if !remote {
+	if targetHarness = cmp.Or(targetHarness, bot.Harness); !remote {
 		if _, err := h.registry.Get(targetHarness); err != nil {
 			return nil, err
 		}
@@ -901,8 +892,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 		return nil, err
 	}
 	if isolation == "" {
-		defaultIso := ResolveRippleWorktreeDefault(role)
-		if defaultIso == state.TaskIsolationWorktree {
+		if defaultIso := ResolveRippleWorktreeDefault(role); defaultIso == state.TaskIsolationWorktree {
 			if !remote {
 				if repoRoot, isGit := gitRepoTopLevel(ctx, resolvedWorkdir); isGit {
 					if headSHA, herr := runGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
@@ -950,8 +940,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 	publicBody := strings.Join(mentionPrefix, " ") + " " + brief
 	if len(req.Tasks) > 0 {
 		var lines []string
-		lines = append(lines, strings.Join(mentionPrefix, " "))
-		if brief != "" {
+		if lines = append(lines, strings.Join(mentionPrefix, " ")); brief != "" {
 			lines = append(lines, brief)
 		}
 		for _, sp := range specs {
@@ -1002,8 +991,7 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 }
 func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkContext string) string {
 	var headerLines []string
-	headerLines = append(headerLines, "[Ripple Member Session]", fmt.Sprintf("Ripple: %s (id=%s)", r.Title, r.ID), fmt.Sprintf("Your alias: @%s | Role: %s", alias, role), "Overall goal: "+r.Goal)
-	if strings.TrimSpace(r.ProjectID) != "" {
+	if headerLines = append(headerLines, "[Ripple Member Session]", fmt.Sprintf("Ripple: %s (id=%s)", r.Title, r.ID), fmt.Sprintf("Your alias: @%s | Role: %s", alias, role), "Overall goal: "+r.Goal); strings.TrimSpace(r.ProjectID) != "" {
 		headerLines = append(headerLines, "Project ID: "+r.ProjectID)
 	}
 	if strings.TrimSpace(r.DeviceID) != "" && r.DeviceID != "local" {
@@ -1021,8 +1009,7 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	}
 	var parts []string
 	parts = append(parts, strings.Join(headerLines, "\n"))
-	parts = append(parts, strings.Join([]string{"Execution rules:", "- Focus strictly on your assigned slice/files; do not silently touch another member's ownership.", "- Run relevant local checks or tests for your changes before finishing.", "- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.", fmt.Sprintf("- Only post manually via `pebble ripple post --id %s --body \"...\"` if you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).", r.ID)}, "\n"))
-	if role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
+	if parts = append(parts, strings.Join([]string{"Execution rules:", "- Focus strictly on your assigned slice/files; do not silently touch another member's ownership.", "- Run relevant local checks or tests for your changes before finishing.", "- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.", fmt.Sprintf("- Only post manually via `pebble ripple post --id %s --body \"...\"` if you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).", r.ID)}, "\n")); role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
 		targetNote := ""
 		if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
 			targetNote = fmt.Sprintf(" If reviewing landed changes on `%s`, inspect and test inside `%s`.", r.TargetBranch, r.TargetWorktreePath)
@@ -1054,8 +1041,7 @@ func (h *Hub) buildTaskHandoffSummary(t state.BotTask, header string) string {
 }
 func (h *Hub) buildTaskHandoffSummaryExcluding(t state.BotTask, header string, excludeSeqs map[int64]bool) string {
 	var lines []string
-	lines = append(lines, "["+header+"]")
-	if t.Alias != "" {
+	if lines = append(lines, "["+header+"]"); t.Alias != "" {
 		lines = append(lines, fmt.Sprintf("Member: @%s (role=%s, harness=%s, model=%s)", t.Alias, t.Role, t.Harness, t.Model))
 	} else if t.Title != "" || t.ID != "" {
 		lines = append(lines, fmt.Sprintf("Task: %s (id=%s, harness=%s, model=%s)", t.Title, t.ID, t.Harness, t.Model))
@@ -1076,8 +1062,7 @@ func (h *Hub) buildTaskHandoffSummaryExcluding(t state.BotTask, header string, e
 				}
 				role, _ := m["role"].(string)
 				text, _ := m["text"].(string)
-				text = strings.TrimSpace(text)
-				if text == "" {
+				if text = strings.TrimSpace(text); text == "" {
 					continue
 				}
 				msgs = append(msgs, fmt.Sprintf("- %s: %s", role, truncateRunes(text, 800)))
@@ -1194,8 +1179,7 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 			}
 			if !hasUnreadOther && post.Seq-1 > t.LastReadSeq {
 				const scanLimit = 50
-				between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: t.LastReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit})
-				if bErr != nil {
+				if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: t.LastReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit}); bErr != nil {
 					hasUnreadOther = true
 				} else {
 					for _, bp := range between {
@@ -1215,8 +1199,7 @@ func (h *Hub) PostRippleBoard(ctx context.Context, rippleID string, req RipplePo
 		hasUnreadOther := false
 		if post.Seq-1 > r.CoordinatorReadSeq {
 			const scanLimit = 50
-			between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: r.CoordinatorReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit})
-			if bErr != nil {
+			if between, bErr := h.store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: r.CoordinatorReadSeq, UpToSeq: post.Seq - 1, Limit: scanLimit}); bErr != nil {
 				hasUnreadOther = true
 			} else {
 				for _, bp := range between {
@@ -1254,8 +1237,7 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 			reason = fmt.Sprintf("Worker-to-worker ping-pong limit reached (%d hops).", post.Hop)
 		}
 		if post.AuthorKind != state.RippleAuthorSystem {
-			sysPost, err := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Mentions: []string{"coordinator"}, Kind: state.RipplePostKindSystem, Body: fmt.Sprintf("@coordinator %s Pausing automatic worker wakeups; please review the board and decide next steps.", reason)})
-			if err == nil {
+			if sysPost, err := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Mentions: []string{"coordinator"}, Kind: state.RipplePostKindSystem, Body: fmt.Sprintf("@coordinator %s Pausing automatic worker wakeups; please review the board and decide next steps.", reason)}); err == nil {
 				h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: sysPost})
 				h.broadcastRippleUpdated(r.ID)
 				h.wakeRippleCoordinator(r, sysPost)
@@ -1294,8 +1276,7 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		if matched := wakeAll || explicitMatch; !matched || wokenTaskIDs[m.ID] {
 			continue
 		}
-		wokenTaskIDs[m.ID] = true
-		if m.Status == state.TaskStatusPausedQuota {
+		if wokenTaskIDs[m.ID] = true; m.Status == state.TaskStatusPausedQuota {
 			if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: m.ID, Source: "ripple:" + r.ID, BoardSeq: post.Seq, PayloadJSON: "{}"}); err != nil {
 				log.Printf("[ripple] enqueue paused member @%s (task=%s) failed: %v", m.Alias, m.ID, err)
 			}
@@ -1335,8 +1316,7 @@ func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq
 		}
 	}
 	var lines []string
-	lines = append(lines, fmt.Sprintf("[Ripple Board Updates: %s (id=%s)]", r.Title, r.ID))
-	if omitted > 0 {
+	if lines = append(lines, fmt.Sprintf("[Ripple Board Updates: %s (id=%s)]", r.Title, r.ID)); omitted > 0 {
 		lines = append(lines, fmt.Sprintf("[... %d earlier unread post(s) omitted; run `pebble ripple read --id %s --after-seq %d` to inspect earlier messages]", omitted, r.ID, afterSeq))
 	}
 	included := 0
@@ -1449,8 +1429,7 @@ func (h *Hub) cleanupRippleCoordWakeRegistry() {
 	reg.mu.Unlock()
 }
 func (h *Hub) cancelRippleCoordWake(rippleID string) {
-	rippleID = strings.TrimSpace(rippleID)
-	if h == nil || rippleID == "" {
+	if rippleID = strings.TrimSpace(rippleID); h == nil || rippleID == "" {
 		return
 	}
 	reg := h.rippleCoordWakeReg(false)
@@ -1696,8 +1675,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("member %q not found in ripple %s: %w", alias, r.ID, state.ErrTaskNotFound)
 		}
-		member = fresh
-		if member.Status != state.TaskStatusWaiting && member.Status != state.TaskStatusPausedQuota && member.Status != state.TaskStatusCompleted {
+		if member = fresh; member.Status != state.TaskStatusWaiting && member.Status != state.TaskStatusPausedQuota && member.Status != state.TaskStatusCompleted {
 			h.tasksMu.Unlock()
 			return nil, fmt.Errorf("member @%s must be completed, waiting, or paused_quota to switch model (current: %s)", member.Alias, member.Status)
 		}
@@ -1721,8 +1699,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		harnessChanged := false
 		if newHarness != "" && newHarness != member.Harness {
 			h.switchTaskHarnessBinding(&member, prevHarness, prevModel, newHarness)
-			harnessChanged = true
-			if newModel == "" {
+			if harnessChanged = true; newModel == "" {
 				member.Model = defaultModelForNewHarness
 				if incoming, found, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, member.ID, newHarness); err == nil && found && strings.TrimSpace(incoming.LastModel) != "" {
 					member.Model = strings.TrimSpace(incoming.LastModel)
@@ -1737,8 +1714,7 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			}
 			member.Model = newModel
 		}
-		wasPaused = member.Status == state.TaskStatusPausedQuota
-		if wasPaused {
+		if wasPaused = member.Status == state.TaskStatusPausedQuota; wasPaused {
 			member.Status = state.TaskStatusCompleted
 		}
 		member.Error = ""
@@ -1832,8 +1808,7 @@ func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, remo
 	} else if res.Clean {
 		body = fmt.Sprintf("Landed @%s (no file changes).", member.Alias)
 	} else {
-		body = fmt.Sprintf("Landed @%s (%d files: `%s`)", member.Alias, len(res.AppliedFiles), strings.Join(res.AppliedFiles, "`, `"))
-		if res.TargetBranch != "" {
+		if body = fmt.Sprintf("Landed @%s (%d files: `%s`)", member.Alias, len(res.AppliedFiles), strings.Join(res.AppliedFiles, "`, `")); res.TargetBranch != "" {
 			if res.CommitSHA != "" {
 				shortSHA := res.CommitSHA
 				if len(shortSHA) > 12 {
@@ -1846,8 +1821,7 @@ func (h *Hub) LandRippleMember(ctx context.Context, rippleID, alias string, remo
 		}
 		body += "."
 	}
-	post, pErr := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Body: body})
-	if pErr == nil {
+	if post, pErr := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Body: body}); pErr == nil {
 		h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: post})
 	}
 	h.broadcastRippleUpdated(r.ID)
@@ -1912,8 +1886,7 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 	if !state.IsTaskTerminalStatus(member.Status) {
 		h.tasksMu.Lock()
 		if cur, found, gerr := h.store.GetBotTask(member.ID); gerr == nil && found && !state.IsTaskTerminalStatus(cur.Status) {
-			cur.Status = state.TaskStatusCompleted
-			if cur.FinishedAt == "" {
+			if cur.Status = state.TaskStatusCompleted; cur.FinishedAt == "" {
 				cur.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			}
 			_ = h.store.UpdateBotTask(cur)
@@ -1938,8 +1911,7 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 			member = latest
 		}
 	}
-	post, pErr := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Body: fmt.Sprintf("Retired @%s.", member.Alias)})
-	if pErr == nil {
+	if post, pErr := h.store.AppendRipplePost(state.RipplePost{RippleID: r.ID, BotID: r.BotID, AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Body: fmt.Sprintf("Retired @%s.", member.Alias)}); pErr == nil {
 		h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: post})
 	}
 	h.broadcastRippleUpdated(r.ID)
@@ -2009,8 +1981,7 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 	}
 	header := fmt.Sprintf("[Ripple Progress: %d/%d completed, %d active, %d blocked, %d failed/cancelled]", completedCount, len(members), runningCount, blockedCount, failedCount)
 	out := []string{header}
-	out = append(out, memberLines...)
-	if len(overlaps) > 0 {
+	if out = append(out, memberLines...); len(overlaps) > 0 {
 		if len(overlaps) > 10 {
 			overlaps = append(overlaps[:10], fmt.Sprintf("... (+%d more)", len(overlaps)-10))
 		}
@@ -2130,8 +2101,7 @@ func (h *Hub) checkStalledRipplesAt(now time.Time) {
 		}
 		h.rippleStallNotified[r.ID] = lastSeq
 		h.rippleMu.Unlock()
-		post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, Body: fmt.Sprintf("@coordinator Watchdog notice: all %d active member(s) in Ripple **%s** have been idle for %ds (%d waiting, %d paused). Review progress, assign next steps, or close the Ripple.", hydrated.WaitingCount+hydrated.PausedCount, r.Title, timeoutSec, hydrated.WaitingCount, hydrated.PausedCount)})
-		if perr == nil && post != nil {
+		if post, perr := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, Body: fmt.Sprintf("@coordinator Watchdog notice: all %d active member(s) in Ripple **%s** have been idle for %ds (%d waiting, %d paused). Review progress, assign next steps, or close the Ripple.", hydrated.WaitingCount+hydrated.PausedCount, r.Title, timeoutSec, hydrated.WaitingCount, hydrated.PausedCount)}); perr == nil && post != nil {
 			h.rippleMu.Lock()
 			if post.Seq > h.rippleStallNotified[r.ID] {
 				h.rippleStallNotified[r.ID] = post.Seq

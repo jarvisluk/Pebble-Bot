@@ -171,8 +171,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	curDefaultHarness := s.hub.DefaultHarness()
 	nextDefaultHarness := curDefaultHarness
 	if body.DefaultHarness != nil {
-		trimmed := strings.TrimSpace(*body.DefaultHarness)
-		if trimmed != "" {
+		if trimmed := strings.TrimSpace(*body.DefaultHarness); trimmed != "" {
 			if err := s.hub.ValidateHarnessKey(trimmed); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
@@ -240,8 +239,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	curDeskHarness, curDeskModel := s.hub.DesktopWorkerSnapshot()
 	nextDeskHarness, nextDeskModel := curDeskHarness, curDeskModel
 	if body.DesktopHarness != nil {
-		nextDeskHarness = strings.TrimSpace(*body.DesktopHarness)
-		if nextDeskHarness != "" {
+		if nextDeskHarness = strings.TrimSpace(*body.DesktopHarness); nextDeskHarness != "" {
 			if err := s.hub.ValidateHarnessKey(nextDeskHarness); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
@@ -356,8 +354,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		desktopTargetChanged := nextDeskHarness != curDeskHarness || (nextDeskHarness == "" && nextDefaultHarness != curDefaultHarness)
-		if (body.DesktopModel != nil || desktopTargetChanged) && nextDeskModel != "" {
+		if desktopTargetChanged := nextDeskHarness != curDeskHarness || (nextDeskHarness == "" && nextDefaultHarness != curDefaultHarness); (body.DesktopModel != nil || desktopTargetChanged) && nextDeskModel != "" {
 			target := nextDeskHarness
 			target = cmp.Or(target, nextDefaultHarness)
 			if err := s.hub.ValidateModelForHarness(vctx, target, nextDeskModel); err != nil {

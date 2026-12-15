@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	defaultFastPeerSyncDebounce = 25 * time.Millisecond
+	defaultFastPeerSyncDebounce = 15 * time.Millisecond
 	fastPeerSyncTimeout         = 5 * time.Second
-	fastPeerSyncMaxConcurrency  = 4
+	fastPeerSyncMaxConcurrency  = 8
 	inlineSyncedMsgLimit        = 20
 )
 
@@ -55,7 +55,9 @@ func (s *HTTPServer) stopFastPeerSync() {
 		s.fastSyncTimer.Stop()
 		s.fastSyncTimer = nil
 	}
-	s.fastSyncPortable, s.fastSyncMessages, s.fastSyncMsgUIDs = false, false, nil
+	s.fastSyncPortable = false
+	s.fastSyncMessages = false
+	s.fastSyncMsgUIDs = nil
 	s.fastSyncMu.Unlock()
 }
 func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
@@ -73,8 +75,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	case "portable":
 		s.fastSyncPortable = true
 	case "messages":
-		s.fastSyncMessages = true
-		if msgID != "" {
+		if s.fastSyncMessages = true; msgID != "" {
 			if s.fastSyncMsgUIDs == nil {
 				s.fastSyncMsgUIDs = make(map[string]struct{})
 			}
@@ -105,8 +106,7 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 	}
 	ctx := s.serverBaseContext()
 	s.fastSyncMu.Lock()
-	s.fastSyncTimer = nil
-	if ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncMessages) {
+	if s.fastSyncTimer = nil; ctx.Err() != nil || s.fastSyncRunning || (!s.fastSyncPortable && !s.fastSyncMessages) {
 		s.fastSyncMu.Unlock()
 		return
 	}
@@ -117,8 +117,7 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 		defer func() {
 			s.fastSyncMu.Lock()
 			s.fastSyncRunning = false
-			hasMore := ctx.Err() == nil && (s.fastSyncPortable || s.fastSyncMessages)
-			if hasMore && s.fastSyncTimer == nil {
+			if hasMore := ctx.Err() == nil && (s.fastSyncPortable || s.fastSyncMessages); hasMore && s.fastSyncTimer == nil {
 				debounce := s.fastSyncDebounceOverride
 				if debounce <= 0 {
 					debounce = defaultFastPeerSyncDebounce
@@ -135,7 +134,8 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 				return
 			}
 			s.fastSyncMu.Lock()
-			doPortable, doMessages := s.fastSyncPortable, s.fastSyncMessages
+			doPortable := s.fastSyncPortable
+			doMessages := s.fastSyncMessages
 			var msgUIDs []string
 			if len(s.fastSyncMsgUIDs) > 0 {
 				msgUIDs = make([]string, 0, len(s.fastSyncMsgUIDs))
@@ -143,7 +143,9 @@ func (s *HTTPServer) startFastPeerSyncWorker() {
 					msgUIDs = append(msgUIDs, uid)
 				}
 			}
-			s.fastSyncPortable, s.fastSyncMessages, s.fastSyncMsgUIDs = false, false, nil
+			s.fastSyncPortable = false
+			s.fastSyncMessages = false
+			s.fastSyncMsgUIDs = nil
 			s.fastSyncMu.Unlock()
 			if !doPortable && !doMessages {
 				return
@@ -169,7 +171,8 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doMes
 		obsSnap[k] = v
 	}
 	s.fleetObsMu.Unlock()
-	svc, sem := s.syncService(), make(chan struct{}, fastPeerSyncMaxConcurrency)
+	svc := s.syncService()
+	sem := make(chan struct{}, fastPeerSyncMaxConcurrency)
 	var wg sync.WaitGroup
 	for _, p := range peers {
 		if ctx.Err() != nil {
@@ -235,8 +238,7 @@ func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerI
 		return mesh.ZeroPeerID, false
 	}
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
-	cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
-	if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
@@ -251,8 +253,7 @@ func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerI
 			return *parsed.Peer, true
 		}
 	}
-	key := strings.ToLower(strings.TrimSpace(p.ID))
-	if key != "" {
+	if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
 		s.peerMeshMu.Lock()
 		ep, ok := s.peerMeshEndpoints[key]
 		s.peerMeshMu.Unlock()

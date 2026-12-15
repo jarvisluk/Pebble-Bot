@@ -61,8 +61,7 @@ func (c CodecConfigV2) EncodePayload() []byte {
 		} else {
 			nt = ps[0] & 0x1F
 		}
-		items = append(items, psItem{nalType: nt, data: ps})
-		if len(items) == 255 {
+		if items = append(items, psItem{nalType: nt, data: ps}); len(items) == 255 {
 			break
 		}
 	}
@@ -193,8 +192,7 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		return false
 	}
 	if pkt.Flags&FlagIDR != 0 {
-		q.deltas = q.deltas[:0]
-		if q.markDiscontinuity {
+		if q.deltas = q.deltas[:0]; q.markDiscontinuity {
 			pkt.Flags |= FlagDiscontinuity
 			q.markDiscontinuity = false
 		}
@@ -960,8 +958,7 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 			if len(avcc) == 0 && len(chunk.Data) > 0 {
 				var extractedPS [][]byte
 				var hasIDR bool
-				avcc, extractedPS, hasIDR = AnnexBToAVCC(chunk.Data, isHEVC)
-				if len(paramSets) == 0 && len(extractedPS) > 0 {
+				if avcc, extractedPS, hasIDR = AnnexBToAVCC(chunk.Data, isHEVC); len(paramSets) == 0 && len(extractedPS) > 0 {
 					paramSets = extractedPS
 				}
 				if hasIDR {

@@ -295,8 +295,7 @@ func (s *SSHServer) handleSessionChannel(ctx context.Context, peer PeerID, polic
 							nextReq.Workspace = strings.TrimSpace(v)
 						}
 						if nextReq != activeReq {
-							pol, aerr := s.authorize(peer, nextReq)
-							if aerr != nil {
+							if pol, aerr := s.authorize(peer, nextReq); aerr != nil {
 								accepted = false
 							} else if vpol, verr := validateSSHPolicy(pol); verr != nil {
 								accepted = false
@@ -363,12 +362,11 @@ func (s *SSHServer) handleSessionChannel(ctx context.Context, peer PeerID, polic
 				capturedPTY, capturedEnv, capturedSID, capturedPolicy := ptyCfg, copyStringMap(clientEnv), sessionID, activePolicy
 				startCh <- func() {
 					if capturedSID != "" {
-						code, exited := s.runPersistentShell(ctx, peer, capturedPolicy, capturedSID, capturedPTY, capturedEnv, ch, func(ps *persistentSession) {
+						if code, exited := s.runPersistentShell(ctx, peer, capturedPolicy, capturedSID, capturedPTY, capturedEnv, ch, func(ps *persistentSession) {
 							procMu.Lock()
 							activePS = ps
 							procMu.Unlock()
-						})
-						if exited {
+						}); exited {
 							sendExitStatus(ch, code)
 						}
 					} else {
@@ -381,8 +379,7 @@ func (s *SSHServer) handleSessionChannel(ctx context.Context, peer PeerID, polic
 					}
 				}
 			case "subsystem":
-				subName, ok := parseSingleString(req.Payload)
-				if !ok || started || subName != "sftp" || !activePolicy.AllowSFTP {
+				if subName, ok := parseSingleString(req.Payload); !ok || started || subName != "sftp" || !activePolicy.AllowSFTP {
 					if req.WantReply {
 						_ = req.Reply(false, nil)
 					}
@@ -717,7 +714,7 @@ func (s *SSHServer) getOrCreatePersistentSession(peer PeerID, sessionID string, 
 }
 func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 	defer close(ps.doneCh)
-	pump := func(r io.Reader) {
+	if pump := func(r io.Reader) {
 		buf := make([]byte, 4096)
 		for {
 			n, err := r.Read(buf)
@@ -736,8 +733,7 @@ func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 				return
 			}
 		}
-	}
-	if ps.ptmx != nil {
+	}; ps.ptmx != nil {
 		pump(ps.ptmx)
 	} else {
 		var wg sync.WaitGroup

@@ -206,8 +206,7 @@ func FormatAXTree(root *AXNode, app string, pid int, windowID uint32, opts AXSna
 		header += fmt.Sprintf(", windowId=%d", windowID)
 	}
 	header += ")"
-	lines = append(lines, header)
-	if root == nil {
+	if lines = append(lines, header); root == nil {
 		return strings.Join(lines, "\n"), refs
 	}
 	refSeq, emitted := 0, 0

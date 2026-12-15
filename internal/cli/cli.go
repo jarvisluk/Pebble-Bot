@@ -471,8 +471,7 @@ func resolveAbsFrom(cwd, p string) string {
 }
 func inferConfigProjectRoot(cwd, stateDir, cfgFlag string) string {
 	if cfgAbs := resolveAbsFrom(cwd, cfgFlag); cfgAbs != "" {
-		cfgDir := filepath.Dir(cfgAbs)
-		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+		if cfgDir := filepath.Dir(cfgAbs); strings.EqualFold(filepath.Base(cfgDir), "config") {
 			if parent := filepath.Dir(cfgDir); !isFilesystemRoot(parent) {
 				return parent
 			}
@@ -745,8 +744,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	default:
 	}
 	if pendingRestart == nil && srvStartErr == nil {
-		act := h.BeginDrain("shutdown")
-		if act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
+		if act := h.BeginDrain("shutdown"); act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
 			log.Printf("[hub] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)", h.DetachedRunnerRuns(), act.ActiveTurns, act.ActiveTasks)
 			h.BeginDetach()
 		} else if drainTimeout > 0 && act.Total() > 0 {

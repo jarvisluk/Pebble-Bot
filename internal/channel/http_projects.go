@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -134,7 +135,9 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	status := http.StatusCreated
-	zzSet(view != nil && view.Deduplicated, &status, http.StatusOK)
+	if view != nil && view.Deduplicated {
+		status = http.StatusOK
+	}
 	writeJSON(w, status, view)
 }
 func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +185,8 @@ func (s *HTTPServer) handleDeleteProject(w http.ResponseWriter, r *http.Request)
 	if !s.requireProjectAdmin(w, r) {
 		return
 	}
-	id, deleteMirror := strings.TrimSpace(r.PathValue("id")), queryBool(r, "deleteMirror")
+	id := strings.TrimSpace(r.PathValue("id"))
+	deleteMirror := queryBool(r, "deleteMirror")
 	if err := s.hub.RemoveProject(r.Context(), id, deleteMirror); err != nil {
 		writeHubErr(w, err)
 		return
@@ -286,7 +290,8 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectAccess(w, r, id) {
 		return
 	}
-	ref, limit := strings.TrimSpace(r.URL.Query().Get("ref")), project.DefaultLogLimit
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	limit := project.DefaultLogLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
@@ -314,7 +319,8 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectAccess(w, r, id) {
 		return
 	}
-	fromRef, toRef := strings.TrimSpace(r.URL.Query().Get("from")), strings.TrimSpace(r.URL.Query().Get("to"))
+	fromRef := strings.TrimSpace(r.URL.Query().Get("from"))
+	toRef := strings.TrimSpace(r.URL.Query().Get("to"))
 	if fromRef == "" || toRef == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "from and to query parameters are required", "code": project.ErrCodeInvalidRef})
 		return
@@ -340,7 +346,8 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	q, projectID := r.URL.Query(), strings.TrimSpace(r.PathValue("id"))
+	q := r.URL.Query()
+	projectID := strings.TrimSpace(r.PathValue("id"))
 	if projectID == "" {
 		projectID = strings.TrimSpace(q.Get("projectId"))
 	}
@@ -404,8 +411,7 @@ func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	rawTarget := strings.TrimSpace(req.Target)
-	if rawTarget != "" && !strings.EqualFold(rawTarget, "off") && !strings.EqualFold(rawTarget, "clear") && !strings.EqualFold(rawTarget, "none") {
+	if rawTarget := strings.TrimSpace(req.Target); rawTarget != "" && !strings.EqualFold(rawTarget, "off") && !strings.EqualFold(rawTarget, "clear") && !strings.EqualFold(rawTarget, "none") {
 		if norm, nErr := config.NormalizeProjectTarget(rawTarget); nErr == nil {
 			if projID, _ := config.ParseProjectTarget(norm); projID != "" && !s.requireProjectAccess(w, r, projID) {
 				return
@@ -426,9 +432,12 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 			mirrors = s.hub.Mirrors()
 		}
 		s.gitHandler = project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-			Mirrors: mirrors, PathPrefix: "/api/git/", AutoEnsure: false,
+			Mirrors:    mirrors,
+			PathPrefix: "/api/git/",
+			AutoEnsure: false,
 			Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
-				p, refNS := authPrincipalFromRequest(r), project.DefaultRefNamespace
+				p := authPrincipalFromRequest(r)
+				refNS := project.DefaultRefNamespace
 				if s.hub != nil {
 					refNS = s.hub.ProjectRefNamespace(projectID)
 				}
@@ -441,7 +450,9 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 					if boundNodeID != "" && hasReg && regNodeID != boundNodeID {
 						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token node binding mismatch", Err: project.ErrWriteForbidden}
 					}
-					zzSet(boundNodeID == "" && hasReg, &boundNodeID, regNodeID)
+					if boundNodeID == "" && hasReg {
+						boundNodeID = regNodeID
+					}
 					if boundNodeID == "" {
 						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token is not bound to a registered node", Err: project.ErrWriteForbidden}
 					}
@@ -468,7 +479,10 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 }
 func needsLocalGitProxy(peerURL, base string) bool {
 	trimmed := strings.TrimSpace(peerURL)
-	return strings.HasPrefix(trimmed, "tailcat://") || strings.HasPrefix(trimmed, "mesh://") || strings.EqualFold(base, "http://tailcat.local") || strings.EqualFold(base, "http://mesh.local")
+	return strings.HasPrefix(trimmed, "tailcat://") ||
+		strings.HasPrefix(trimmed, "mesh://") ||
+		strings.EqualFold(base, "http://tailcat.local") ||
+		strings.EqualFold(base, "http://mesh.local")
 }
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
@@ -479,15 +493,21 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 		return
 	}
 	selfHostID := s.selfHostID()
+	var wg sync.WaitGroup
 	for _, peer := range peers {
 		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
 			continue
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		_, _ = s.syncPeerProjectMirrors(ctx, peer)
+		wg.Add(1)
+		go func(p config.SyncPeerConfig) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = s.syncPeerProjectMirrors(ctx, p)
+		}(peer)
 	}
+	wg.Wait()
 }
 func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.SyncPeerConfig) (int, error) {
 	if s.hub == nil {
@@ -498,8 +518,17 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 		return 0, err
 	}
 	defer cleanup()
+	return s.syncPeerProjectMirrorsWithClient(ctx, peer, cli, base, tok)
+}
+func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer config.SyncPeerConfig, cli *http.Client, base, tok string) (int, error) {
+	if s.hub == nil {
+		return 0, nil
+	}
+	peerDigests, hasDigests, needSync := s.hub.ProjectMirrorsNeedSync(ctx, cli, base, tok)
+	if !needSync {
+		return 0, nil
+	}
 	gitBase := base
-	var closeProxy func()
 	if needsLocalGitProxy(peer.URL, base) {
 		upstream, uerr := url.Parse(base)
 		if uerr != nil {
@@ -510,20 +539,22 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 			return 0, lerr
 		}
 		rp := &httputil.ReverseProxy{
-			Transport: cli.Transport, FlushInterval: -1,
+			Transport:     cli.Transport,
+			FlushInterval: -1,
 			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = upstream.Scheme, upstream.Host, upstream.Host
+				pr.Out.URL.Scheme = upstream.Scheme
+				pr.Out.URL.Host = upstream.Host
+				pr.Out.Host = upstream.Host
 			},
 		}
 		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
-		closeProxy = func() {
+		defer func() {
 			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = srv.Shutdown(sctx)
 			cancel()
-		}
-		defer closeProxy()
+		}()
 		gitBase = "http://" + ln.Addr().String()
 	}
-	return s.hub.SyncProjectMirrorsFromPeer(ctx, gitBase, tok)
+	return s.hub.SyncProjectMirrorsFromPeerWithDigests(ctx, gitBase, tok, peerDigests, hasDigests)
 }

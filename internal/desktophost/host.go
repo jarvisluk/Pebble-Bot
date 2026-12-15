@@ -257,8 +257,7 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.notify()
 }
 func readLocalHostID(dir string) string {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+	if dir = strings.TrimSpace(dir); dir == "" {
 		return ""
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "state", "cluster-identity.json"))

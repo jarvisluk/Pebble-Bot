@@ -212,7 +212,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		nextPinnedAt = now.Format(state.FixedWidthUTCFormat)
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(
+		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
@@ -226,8 +226,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 				if !found {
 					return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
 				}
-				raw.Bots = filtered
-				if pinnedChanged {
+				if raw.Bots = filtered; pinnedChanged {
 					if len(nextPinned) > 0 {
 						raw.PinnedBots = append([]string(nil), nextPinned...)
 					} else {
@@ -237,8 +236,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 				}
 				return nil
 			},
-		)
-		if err != nil {
+		); err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
@@ -371,8 +369,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	if err := json.Unmarshal([]byte(rec.BotJSON), &rawBot); err != nil {
 		return nil, fmt.Errorf("decode trashed bot %q: %w", id, err)
 	}
-	rawBot.ID = id
-	if strings.TrimSpace(rawBot.Name) == "" {
+	if rawBot.ID = id; strings.TrimSpace(rawBot.Name) == "" {
 		rawBot.Name = id
 	}
 	if strings.TrimSpace(rawBot.Harness) == "" {
@@ -381,8 +378,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	runner, err := h.registry.Get(rawBot.Harness)
 	if err != nil {
 		rawBot.Harness = h.DefaultHarness()
-		runner, err = h.registry.Get(rawBot.Harness)
-		if err != nil {
+		if runner, err = h.registry.Get(rawBot.Harness); err != nil {
 			return nil, err
 		}
 	}
@@ -494,8 +490,7 @@ func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 	}
 	h.lanesMu.RUnlock()
 	if !active {
-		_ = h.store.PurgeBotData(id)
-		if managed && !wsInUse {
+		if _ = h.store.PurgeBotData(id); managed && !wsInUse {
 			if err := os.RemoveAll(wsTarget); err != nil {
 				log.Printf("[bot-trash] remove workspace %s failed: %v", wsTarget, err)
 			}

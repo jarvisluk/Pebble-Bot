@@ -186,8 +186,7 @@ func (a *Agent) resolveWorktreeBaseDir(workspaceID, workdir string, required boo
 	return dir, nil
 }
 func (a *Agent) validateManagedDirPath(stateDir, p string) error {
-	p = strings.TrimSpace(p)
-	if p == "" {
+	if p = strings.TrimSpace(p); p == "" {
 		return nil
 	}
 	if !worktree.IsManagedDirPath(stateDir, p) {
@@ -431,8 +430,7 @@ func (a *Agent) rpcWorktreeList(ctx context.Context, raw json.RawMessage) Result
 		if wtPath != "" {
 			if info, statErr := os.Stat(wtPath); statErr == nil && info.IsDir() {
 				st.Exists = true
-				st.UpdatedAt = info.ModTime().UTC().Format(time.RFC3339)
-				if st.Kind != worktree.IsolationTempDir {
+				if st.UpdatedAt = info.ModTime().UTC().Format(time.RFC3339); st.Kind != worktree.IsolationTempDir {
 					if mainRepo, ok := worktree.MainRepoRoot(ctx, wtPath); ok {
 						st.RepoRoot = mainRepo
 					}

@@ -598,8 +598,7 @@ func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 		return DisplayMetrics{LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, PixelWidth: pw, PixelHeight: ph}
 	}
 	if e != nil && e.vm != nil {
-		vst := e.vm.Status()
-		if vst.Virtual {
+		if vst := e.vm.Status(); vst.Virtual {
 			if vw, vh, ok := parseWxH(e.vm.cfg.Resolution); ok {
 				return DisplayMetrics{LogicalX: 0, LogicalY: 0, LogicalWidth: float64(vw), LogicalHeight: float64(vh), PixelWidth: vw, PixelHeight: vh}
 			}
@@ -652,10 +651,8 @@ func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
-	ev = resolveInputCoordinates(ctx, ev, e.DisplayMetrics)
-	if e.host != nil && e.host.Available() {
-		events, ok := toBotHostEvents(ev)
-		if ok {
+	if ev = resolveInputCoordinates(ctx, ev, e.DisplayMetrics); e.host != nil && e.host.Available() {
+		if events, ok := toBotHostEvents(ev); ok {
 			if ev.App != "" && strings.ToLower(ev.Kind) != "move" {
 				_ = focusFallbackWindow(ctx, e.Env(), ev.App, ev.WindowID)
 			}

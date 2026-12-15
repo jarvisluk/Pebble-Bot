@@ -52,8 +52,7 @@ func isHexString(s string) bool {
 }
 func SelectAssetForTarget(sums map[string]string, version, installKind, goos, goarch string) (string, string, bool) {
 	ver := strings.TrimPrefix(strings.TrimSpace(version), "v")
-	ver = strings.TrimPrefix(ver, "V")
-	if ver == "" {
+	if ver = strings.TrimPrefix(ver, "V"); ver == "" {
 		return "", "", false
 	}
 	var candidates []string
@@ -135,8 +134,7 @@ func (c *Checker) downloadReleaseAssetToFile(ctx context.Context, client *http.C
 		return "", ctx.Err()
 	}
 	apiBase := c.explicitAPIBase()
-	apiBase = cmp.Or(apiBase, DefaultAPIBase)
-	if statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
 		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
 			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
 			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {

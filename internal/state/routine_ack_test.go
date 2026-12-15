@@ -26,8 +26,7 @@ func TestRoutineErrorAckWatermarkAndAutoRearm(t *testing.T) {
 		t.Fatalf("AckRoutineError(run): %v", err)
 	}
 	tbGotEq(t, st.CountRoutineErrors("pebble", []string{"morning-inspection", "disk-watch"}, []string{"disk-watch"}), 1, "after run ack CountRoutineErrors = %d, want 1")
-	latest, ok := st.LatestRoutineRun("pebble", "morning-inspection")
-	if !ok || latest.Status != "error" || latest.ID != run1.ID {
+	if latest, ok := st.LatestRoutineRun("pebble", "morning-inspection"); !ok || latest.Status != "error" || latest.ID != run1.ID {
 		t.Fatalf("expected run history preserved, got %+v (ok=%v)", latest, ok)
 	}
 	// Ack watch error -> count drops to 0.
@@ -78,8 +77,7 @@ func TestRoutineErrorAckSyncLWW(t *testing.T) {
 	if n, err := s2.ImportRoutineErrorAcks([]RoutineErrorAck{stale}); err != nil || n != 0 {
 		t.Fatalf("stale import = %d, %v; want 0, nil", n, err)
 	}
-	got, ok := s2.GetRoutineErrorAck("pebble", "morning-inspection")
-	if !ok || got.AckedRunID != "tsk_1" {
+	if got, ok := s2.GetRoutineErrorAck("pebble", "morning-inspection"); !ok || got.AckedRunID != "tsk_1" {
 		t.Fatalf("got ack %+v, want AckedRunID=tsk_1", got)
 	}
 }

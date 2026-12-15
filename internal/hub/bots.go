@@ -192,8 +192,7 @@ func (h *Hub) updateCachedBotSession(botID string, rec state.SessionRecord, harn
 	h.botStatsMu.Lock()
 	if cached, ok := h.botStats[botID]; ok && cached.hasSession && cached.session.ID == rec.ID && cached.profileKey == wantKey {
 		cached.session = rec
-		h.botStats[botID] = cached
-		if h.botStatsGen == nil {
+		if h.botStats[botID] = cached; h.botStatsGen == nil {
 			h.botStatsGen = make(map[string]uint64)
 		}
 		h.botStatsGen[botID]++
@@ -367,8 +366,7 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 				routineIDs := make([]string, 0, len(enabledRoutines))
 				var watchIDs []string
 				for _, ref := range enabledRoutines {
-					routineIDs = append(routineIDs, ref.id)
-					if ref.hasWatch {
+					if routineIDs = append(routineIDs, ref.id); ref.hasWatch {
 						watchIDs = append(watchIDs, ref.id)
 					}
 				}
@@ -433,10 +431,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			sessPtr = &recCopy
 		}
 	}
-	return BotStatus{
-		ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove,
-		AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount,
-	}
+	return BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
 }
 func (h *Hub) Status(botID string) ([]BotStatus, error) {
 	h.lanesMu.RLock()
@@ -492,8 +487,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if err := config.ValidateModelID(req.Model); err != nil {
 		return nil, err
 	}
-	req.Harness = strings.TrimSpace(req.Harness)
-	if req.Harness == "" {
+	if req.Harness = strings.TrimSpace(req.Harness); req.Harness == "" {
 		req.Harness = h.DefaultHarness()
 	}
 	runner, err := h.registry.Get(req.Harness)
@@ -559,8 +553,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		h.lanesMu.Unlock()
 		return nil, fmt.Errorf("init workspace for %q: %w", req.ID, err)
 	}
-	h.cfg.Bots = append(h.cfg.Bots, bot)
-	if h.cfg.ProjectRoot != "" {
+	if h.cfg.Bots = append(h.cfg.Bots, bot); h.cfg.ProjectRoot != "" {
 		if _, err := config.SaveLocal(h.cfg); err != nil {
 			h.cfg.Bots = h.cfg.Bots[:len(h.cfg.Bots)-1]
 			h.RevokeBotToken(bot.ID)
@@ -760,8 +753,7 @@ func (h *Hub) ValidateBotUpdate(ctx context.Context, botID string, upd BotUpdate
 		nextWorkspaceSandbox = *upd.WorkspaceSandbox
 	}
 	if runner, err := h.registry.Get(nextHarness); err == nil {
-		caps := harness.CapabilitiesOf(runner)
-		if nextWorkspaceSandbox && !caps.SupportsNativeSandbox {
+		if caps := harness.CapabilitiesOf(runner); nextWorkspaceSandbox && !caps.SupportsNativeSandbox {
 			if upd.WorkspaceSandbox != nil && *upd.WorkspaceSandbox {
 				return nil, fmt.Errorf("harness %q does not support native workspace sandbox", nextHarness)
 			}
@@ -876,7 +868,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(
+		if err := config.UpdateRaw(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for i := range raw.Bots {
@@ -897,14 +889,12 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 						rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)
 					}
 					if upd.PermissionMode != nil || harnessChanged {
-						rb.PermissionMode = bot.PermissionMode
-						if upd.PermissionMode != nil || rb.PermissionMode != "" {
+						if rb.PermissionMode = bot.PermissionMode; upd.PermissionMode != nil || rb.PermissionMode != "" {
 							rb.AutoApprove = nil
 						}
 					}
 					if upd.Model != nil || harnessChanged {
-						rb.Model = ""
-						if !bot.ModelInherited {
+						if rb.Model = ""; !bot.ModelInherited {
 							rb.Model = bot.Model
 						}
 					}
@@ -912,8 +902,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				}
 				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
 			},
-		)
-		if err != nil {
+		); err != nil {
 			h.lanesMu.Unlock()
 			return nil, fmt.Errorf("save config: %w", err)
 		}
@@ -995,8 +984,7 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 		return nil
 	}
 	cp := *sc
-	cp.ClearContextWindow = false
-	if sc.AutoRotate != nil {
+	if cp.ClearContextWindow = false; sc.AutoRotate != nil {
 		v := *sc.AutoRotate
 		cp.AutoRotate = &v
 	}

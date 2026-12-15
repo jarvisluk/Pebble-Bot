@@ -71,8 +71,7 @@ func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 		}
 	}
 	for slot, eng := range slotsCopy {
-		target := "virtual:" + slot
-		if fn != nil {
+		if target := "virtual:" + slot; fn != nil {
 			eng.SetHasTakeover(func() bool { return fn(target) })
 		} else {
 			eng.SetHasTakeover(nil)

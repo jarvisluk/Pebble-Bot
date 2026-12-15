@@ -1000,8 +1000,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
 			}
 			clipSyncMu.Lock()
-			lastSyncedClipText = txt
-			if useNativeClipWatch {
+			if lastSyncedClipText = txt; useNativeClipWatch {
 				if cc, ok := desktop.NativeClipboardChangeCount(); ok {
 					lastClipChangeCount = cc
 				}
@@ -1048,8 +1047,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 }
 func v2EventToUnified(ev V2InputEvent, metrics V2DisplayMetrics) desktop.UnifiedInput {
 	u := ev.ToUnifiedInput(metrics)
-	u.ClickCount = ev.ClickCount
-	if u.X == nil && ev.NX != nil && ev.NY != nil && !math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) && !math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0) {
+	if u.ClickCount = ev.ClickCount; u.X == nil && ev.NX != nil && ev.NY != nil && !math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) && !math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0) {
 		nx, ny := clampFloat64(*ev.NX, 0, 1), clampFloat64(*ev.NY, 0, 1)
 		u.NX, u.NY = &nx, &ny
 	}
@@ -1280,8 +1278,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 			curNode, curFound := s.nodes().Get(spec.NodeID)
 			curOnline := curFound && curNode.Connected
 			if curOnline {
-				offlineStreak = 0
-				if lastState == "offline" {
+				if offlineStreak = 0; lastState == "offline" {
 					lastState = "live"
 					s.logDiag("info", "desktop", "node v2 control recovered online", map[string]string{"target": target, "nodeId": spec.NodeID})
 					var st desktop.HostStatus

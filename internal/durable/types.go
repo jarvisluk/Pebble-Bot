@@ -163,8 +163,7 @@ type TaskSnapshot struct {
 }
 
 func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	if len(steps) == 0 {
@@ -181,8 +180,7 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 			snap.State = StateQueued
 			zzIf(rec.State != "", func() { snap.State = rec.State })
 		case EventTaskPlaced:
-			snap.State = StatePlaced
-			if len(rec.Payload) > 0 {
+			if snap.State = StatePlaced; len(rec.Payload) > 0 {
 				var pm PlacementMeta
 				if err := json.Unmarshal(rec.Payload, &pm); err == nil {
 					snap.Placement = &pm

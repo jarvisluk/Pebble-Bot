@@ -79,8 +79,7 @@ func TestIntranetCrossPeerWSConnectAndForwards(t *testing.T) {
 			break
 		}
 	}
-	_ = wsConn.Close(websocket.StatusNormalClosure, "")
-	if !strings.Contains(respBuf.String(), "hello-from-mini:/mobile-check") {
+	if _ = wsConn.Close(websocket.StatusNormalClosure, ""); !strings.Contains(respBuf.String(), "hello-from-mini:/mobile-check") {
 		t.Fatalf("unexpected WS raw TCP response: %q", respBuf.String())
 	}
 	freeLn, _ := net.Listen("tcp", "127.0.0.1:0")

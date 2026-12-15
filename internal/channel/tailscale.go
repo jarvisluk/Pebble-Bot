@@ -171,8 +171,7 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	req.APIToken = strings.TrimSpace(req.APIToken)
-	if req.APIToken != "" && config.ContainsEnvRef(req.APIToken) {
+	if req.APIToken = strings.TrimSpace(req.APIToken); req.APIToken != "" && config.ContainsEnvRef(req.APIToken) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "apiToken cannot contain ${VAR} environment references via API; edit config/bots.json or .env directly"})
 		return
 	}
@@ -214,8 +213,7 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 		enable = *req.Enabled
 	}
 	nextTS := prevTS
-	nextTS.Enabled = enable
-	if req.Hostname != nil {
+	if nextTS.Enabled = enable; req.Hostname != nil {
 		nextTS.Hostname = strings.TrimSpace(*req.Hostname)
 	}
 	if req.ControlURL != nil {
@@ -224,16 +222,14 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 	if req.Logout {
 		nextTS.AuthKey = ""
 	} else if req.AuthKey != nil {
-		ak := strings.TrimSpace(*req.AuthKey)
-		if ak != "" {
+		if ak := strings.TrimSpace(*req.AuthKey); ak != "" {
 			nextTS.AuthKey = ak
 		}
 	}
 	token := prevToken
 	if req.ResetToken {
 		var err error
-		token, err = newAPIToken()
-		if err != nil {
+		if token, err = newAPIToken(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -241,19 +237,17 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 		token = req.APIToken
 	} else if enable && token == "" {
 		var err error
-		token, err = newAPIToken()
-		if err != nil {
+		if token, err = newAPIToken(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 	}
 	if s.hub != nil {
-		err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
+		if err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
 			if raw.HTTP.Tailscale == nil {
 				raw.HTTP.Tailscale = &config.TailscaleConfig{}
 			}
-			raw.HTTP.Tailscale.Enabled = enable
-			if req.Hostname != nil {
+			if raw.HTTP.Tailscale.Enabled = enable; req.Hostname != nil {
 				if !(nextTS.Hostname == prevTS.Hostname && config.ContainsEnvRef(raw.HTTP.Tailscale.Hostname)) {
 					raw.HTTP.Tailscale.Hostname = nextTS.Hostname
 				}
@@ -274,8 +268,7 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 				raw.HTTP.APIToken = token
 			}
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save config: %v", err)})
 			return
 		}

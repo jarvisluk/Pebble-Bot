@@ -41,11 +41,9 @@ func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.Atta
 		return meta
 	}
 	if baseMIME == "application/zip" || ext == ".zip" {
-		entries, total := inspectZipEntries(filePath)
-		if total > 0 {
+		if entries, total := inspectZipEntries(filePath); total > 0 {
 			meta.ArchiveEntries, meta.ArchiveCount = entries, total
-			preview := strings.Join(entries[:min(len(entries), 5)], ", ")
-			if total > 5 {
+			if preview := strings.Join(entries[:min(len(entries), 5)], ", "); total > 5 {
 				meta.Summary = fmt.Sprintf("%d files (%s, ...)", total, preview)
 			} else {
 				meta.Summary = fmt.Sprintf("%d files (%s)", total, preview)
@@ -68,10 +66,8 @@ func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.Atta
 		}
 	}
 	if isLikelyTextAttachment(baseMIME, ext) {
-		lines, truncated := countTextLines(filePath)
-		if lines > 0 {
-			meta.LineCount = lines
-			if truncated {
+		if lines, truncated := countTextLines(filePath); lines > 0 {
+			if meta.LineCount = lines; truncated {
 				meta.Summary = fmt.Sprintf("%d+ lines", lines)
 			} else {
 				meta.Summary = fmt.Sprintf("%d lines", lines)
@@ -147,13 +143,11 @@ func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 	}
 	cols := make([]string, 0, min(len(header), maxInspectCSVColHeader))
 	for _, h := range header {
-		h = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff"))
-		if h == "" {
+		if h = strings.TrimSpace(strings.TrimPrefix(h, "\ufeff")); h == "" {
 			continue
 		}
 		zzIf(len(h) > 32, func() { h = h[:32] })
-		cols = append(cols, h)
-		if len(cols) >= maxInspectCSVColHeader {
+		if cols = append(cols, h); len(cols) >= maxInspectCSVColHeader {
 			break
 		}
 	}

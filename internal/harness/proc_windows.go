@@ -84,8 +84,7 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		default:
 		}
 	}
-	pid := cmd.Process.Pid
-	if grace > 0 && exited != nil {
+	if pid := cmd.Process.Pid; grace > 0 && exited != nil {
 		if runTaskkill(pid, false) == nil {
 			timer := time.NewTimer(grace)
 			defer timer.Stop()
@@ -101,8 +100,7 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 			}
 		}
 	}
-	_ = killProcessGroup(cmd)
-	if exited != nil {
+	if _ = killProcessGroup(cmd); exited != nil {
 		waitTimer := time.NewTimer(2 * time.Second)
 		defer waitTimer.Stop()
 		select {

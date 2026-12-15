@@ -103,8 +103,7 @@ func poolEnvDigest(opts RunOptions) string {
 	h := sha256.New()
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
 		_, _ = io.WriteString(h, tag)
-		_, _ = io.WriteString(h, "\x00")
-		if len(m) == 0 {
+		if _, _ = io.WriteString(h, "\x00"); len(m) == 0 {
 			_, _ = io.WriteString(h, "\x00")
 			return
 		}
@@ -132,8 +131,7 @@ func poolEnvDigest(opts RunOptions) string {
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
 	writeMap("mcp", opts.MCPEnv, false)
-	_, _ = io.WriteString(h, "workspace_sandbox\x00")
-	if opts.WorkspaceSandbox {
+	if _, _ = io.WriteString(h, "workspace_sandbox\x00"); opts.WorkspaceSandbox {
 		_, _ = io.WriteString(h, "1\x00")
 	} else {
 		_, _ = io.WriteString(h, "0\x00")
@@ -167,8 +165,7 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 		req.Title = cmp.Or(req.Title, t)
 		req.Summary = cmp.Or(req.Summary, s)
 	}
-	req.RawInput = SanitizePermissionInput(req.RawInput)
-	if len(req.Options) == 0 {
+	if req.RawInput = SanitizePermissionInput(req.RawInput); len(req.Options) == 0 {
 		req.Options = StandardPermissionOptions(true)
 	}
 	resp, err := opts.OnPermission(ctx, req)
@@ -281,8 +278,7 @@ func extractInputPaths(input map[string]any) []string {
 	return out
 }
 func SummarizeToolCall(toolName string, input map[string]any) (title, summary string) {
-	title = cmp.Or(strings.TrimSpace(toolName), "tool")
-	if len(input) == 0 {
+	if title = cmp.Or(strings.TrimSpace(toolName), "tool"); len(input) == 0 {
 		return title, ""
 	}
 	for _, key := range []string{"command", "CommandLine", "cmd", "script", "file_path", "filePath", "TargetFile", "target_file", "path", "Path", "url", "Url", "uri", "directory", "DirectoryPath", "goal", "reason", "query", "Query", "pattern"} {

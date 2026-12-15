@@ -50,8 +50,7 @@ func EnsureGitIgnore(projectRoot string) error {
 		end += endMarkerLen
 		updated = existing[:start] + block + existing[end:]
 	} else {
-		trimmed := strings.TrimRight(existing, "\r\n")
-		if trimmed == "" {
+		if trimmed := strings.TrimRight(existing, "\r\n"); trimmed == "" {
 			updated = block + "\n"
 		} else {
 			updated = trimmed + "\n\n" + block + "\n"
@@ -315,8 +314,7 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 			}
 			continue
 		}
-		combined := strings.ToLower(stdout.String() + "\n" + stderr.String())
-		if strings.Contains(combined, "nothing to commit") || strings.Contains(combined, "no changes") || strings.Contains(combined, "empty") {
+		if combined := strings.ToLower(stdout.String() + "\n" + stderr.String()); strings.Contains(combined, "nothing to commit") || strings.Contains(combined, "no changes") || strings.Contains(combined, "empty") {
 			if _, skipErr := runGit(ctx, root, "rebase", "--skip"); skipErr == nil && !isRebaseInProgress(root) {
 				return resolvedAny, nil
 			}

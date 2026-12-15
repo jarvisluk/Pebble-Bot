@@ -52,8 +52,7 @@ func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Reque
 		}
 		zzIf(p.TaskID != "" && strings.TrimSpace(req.TaskID) == "", func() { req.TaskID = p.TaskID })
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-			isCU = true
-			if strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(p.DeviceID) != "" {
+			if isCU = true; strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(p.DeviceID) != "" {
 				allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
 				zzIf(allowedNode != "", func() { req.NodeID = allowedNode })
 			}

@@ -93,8 +93,7 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 	defer cancel()
 	gotCmdCh := make(chan node.Command, 1)
 	go func() {
-		cmd, err := h.Nodes().Poll(ctx, node.PollRequest{ID: "linux-box", Name: "Linux Box", OS: "linux", Arch: "amd64", Permissions: []string{node.PermExec, node.PermDesktop}, ProtocolVersion: protocol.CurrentProtocol, Capabilities: []string{protocol.CapNodeExecEnv, protocol.CapNodeBrowserProfile, protocol.CapNodeVirtualSlots}}, 2*time.Second)
-		if err == nil && cmd != nil {
+		if cmd, err := h.Nodes().Poll(ctx, node.PollRequest{ID: "linux-box", Name: "Linux Box", OS: "linux", Arch: "amd64", Permissions: []string{node.PermExec, node.PermDesktop}, ProtocolVersion: protocol.CurrentProtocol, Capabilities: []string{protocol.CapNodeExecEnv, protocol.CapNodeBrowserProfile, protocol.CapNodeVirtualSlots}}, 2*time.Second); err == nil && cmd != nil {
 			gotCmdCh <- *cmd
 			_ = h.Nodes().Deliver(node.Result{CallID: cmd.CallID, NodeID: "linux-box", OK: true, Output: "done"})
 		}

@@ -207,8 +207,7 @@ func TestTaskPlacementViewHTTPAndSSE(t *testing.T) {
 			case strings.HasPrefix(line, "event:"):
 				curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 			case strings.HasPrefix(line, "data:"):
-				d := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-				if curData == "" {
+				if d := strings.TrimSpace(strings.TrimPrefix(line, "data:")); curData == "" {
 					curData = d
 				} else {
 					curData += "\n" + d
@@ -232,8 +231,7 @@ func TestTaskPlacementViewHTTPAndSSE(t *testing.T) {
 	for time.Now().Before(waitDeadline) {
 		getResp := tbVal(http.Get(ts.URL + "/api/tasks/" + spawned.ID))(t)
 		_ = json.NewDecoder(getResp.Body).Decode(&detail)
-		_ = getResp.Body.Close()
-		if detail.Status == state.TaskStatusCompleted {
+		if _ = getResp.Body.Close(); detail.Status == state.TaskStatusCompleted {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)

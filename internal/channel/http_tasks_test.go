@@ -93,8 +93,7 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 	for time.Now().Before(deadline) {
 		getRec := doJSON(http.MethodGet, "/api/tasks/"+spawned.ID, "")
 		tbFailIf(t, getRec.Code != http.StatusOK, "GET /api/tasks/{id} failed: %d", getRec.Code)
-		_ = json.Unmarshal(getRec.Body.Bytes(), &got)
-		if got.Status == state.TaskStatusCompleted {
+		if _ = json.Unmarshal(getRec.Body.Bytes(), &got); got.Status == state.TaskStatusCompleted {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -111,8 +110,7 @@ func TestHTTPTaskLifecycleAndCoordinatorApproval(t *testing.T) {
 	}
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		_ = json.Unmarshal(doJSON(http.MethodGet, "/api/tasks/"+spawned.ID, "").Body.Bytes(), &got)
-		if got.Status == state.TaskStatusCompleted && got.Output == "ok:follow-up" {
+		if _ = json.Unmarshal(doJSON(http.MethodGet, "/api/tasks/"+spawned.ID, "").Body.Bytes(), &got); got.Status == state.TaskStatusCompleted && got.Output == "ok:follow-up" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -173,8 +171,7 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 	sc1 := bufio.NewScanner(resp1.Body)
 	var firstSeq, curID, curEvent string
 	for sc1.Scan() {
-		line := sc1.Text()
-		if strings.HasPrefix(line, "id: ") {
+		if line := sc1.Text(); strings.HasPrefix(line, "id: ") {
 			curID = strings.TrimPrefix(line, "id: ")
 		} else if strings.HasPrefix(line, "event: ") {
 			curEvent = strings.TrimPrefix(line, "event: ")
@@ -200,11 +197,9 @@ func TestSSEMonotonicSeqAndSinceReplay(t *testing.T) {
 	var replayed []string
 	var sawT2Completed bool
 	for sc2.Scan() {
-		line := sc2.Text()
-		if strings.HasPrefix(line, "data: ") {
+		if line := sc2.Text(); strings.HasPrefix(line, "data: ") {
 			data := strings.TrimPrefix(line, "data: ")
-			replayed = append(replayed, data)
-			if strings.Contains(data, t2.ID) && strings.Contains(data, `"task_completed"`) {
+			if replayed = append(replayed, data); strings.Contains(data, t2.ID) && strings.Contains(data, `"task_completed"`) {
 				sawT2Completed = true
 				break
 			}

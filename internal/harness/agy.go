@@ -190,10 +190,8 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	list, names := parseAgyModelList(string(out))
-	if len(list) > 0 {
-		h.models = list
-		if len(names) > 0 {
+	if list, names := parseAgyModelList(string(out)); len(list) > 0 {
+		if h.models = list; len(names) > 0 {
 			h.modelNames = names
 		} else {
 			h.modelNames = nil

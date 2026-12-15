@@ -29,8 +29,7 @@ func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
 	if !ok {
 		return false
 	}
-	addr = addr.Unmap()
-	if !addr.IsValid() {
+	if addr = addr.Unmap(); !addr.IsValid() {
 		return false
 	}
 	if tunnelFakeIPv4Prefix.Contains(addr) || singBoxFakeIPv6Prefix.Contains(addr) {
@@ -43,8 +42,7 @@ func ValidatePublicIP(ip net.IP) error {
 	if !ok {
 		return fmt.Errorf("%w: invalid IP %q", ErrBlockedAddress, ip.String())
 	}
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() || !addr.IsGlobalUnicast() {
+	if addr = addr.Unmap(); !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() || !addr.IsGlobalUnicast() {
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, addr.String())
 	}
 	for _, pfx := range disallowedPrefixes {
@@ -200,8 +198,7 @@ func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Reque
 		}
 		if len(via) > 0 {
 			first, last := via[0].URL, via[len(via)-1].URL
-			sameOrigin := strings.EqualFold(r.URL.Host, first.Host) && strings.EqualFold(r.URL.Scheme, first.Scheme) && strings.EqualFold(r.URL.Host, last.Host) && strings.EqualFold(r.URL.Scheme, last.Scheme)
-			if !sameOrigin {
+			if sameOrigin := strings.EqualFold(r.URL.Host, first.Host) && strings.EqualFold(r.URL.Scheme, first.Scheme) && strings.EqualFold(r.URL.Host, last.Host) && strings.EqualFold(r.URL.Scheme, last.Scheme); !sameOrigin {
 				r.Header.Del("Authorization")
 				r.Header.Del("Cookie")
 				r.Header.Del("Proxy-Authorization")
@@ -270,8 +267,7 @@ func PercentProgress(minStep int, onPct func(pct int)) func(written, total int64
 		}
 		pct := int(written * 100 / total)
 		pct = max(pct, 0)
-		pct = min(pct, 100)
-		if pct != lastPct && (pct == 100 || pct-lastPct >= minStep) {
+		if pct = min(pct, 100); pct != lastPct && (pct == 100 || pct-lastPct >= minStep) {
 			lastPct = pct
 			onPct(pct)
 		}

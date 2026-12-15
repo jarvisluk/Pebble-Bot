@@ -174,8 +174,7 @@ func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 }
 func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag string, cached *ReleaseInfo) (*ReleaseInfo, string, error) {
 	ch := strings.ToLower(strings.TrimSpace(channel))
-	ch = cmp.Or(ch, ChannelStable)
-	if ch != ChannelStable && ch != ChannelPrerelease {
+	if ch = cmp.Or(ch, ChannelStable); ch != ChannelStable && ch != ChannelPrerelease {
 		return nil, "", fmt.Errorf("invalid update channel %q (expected stable or prerelease)", channel)
 	}
 	client, cleanupClient, err := c.httpClient(proxyURL)

@@ -90,8 +90,7 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 	agent.Configure(true, "MacBook Pro", []string{PermFiles})
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		list = reg.List()
-		if len(list) == 1 && len(list[0].Permissions) == 1 && list[0].Permissions[0] == PermFiles {
+		if list = reg.List(); len(list) == 1 && len(list[0].Permissions) == 1 && list[0].Permissions[0] == PermFiles {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -100,8 +99,7 @@ func TestRegistryAndAgentEndToEnd(t *testing.T) {
 	agent.Configure(false, "", nil)
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		list = reg.List()
-		if len(list) == 1 && !list[0].Connected {
+		if list = reg.List(); len(list) == 1 && !list[0].Connected {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

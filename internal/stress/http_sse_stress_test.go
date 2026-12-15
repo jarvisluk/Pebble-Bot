@@ -205,8 +205,7 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 					sc.Buffer(make([]byte, 0, 32*1024), 512*1024)
 					seen := 0
 					for sc.Scan() {
-						line := sc.Text()
-						if strings.HasPrefix(line, "id: ") {
+						if line := sc.Text(); strings.HasPrefix(line, "id: ") {
 							lastSeq = strings.TrimSpace(strings.TrimPrefix(line, "id: "))
 						} else if strings.HasPrefix(line, "data:") {
 							churnFrames.Add(1)
@@ -255,8 +254,7 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 					restErrors.Add(1)
 				} else {
 					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-					if resp.StatusCode != http.StatusOK {
+					if _ = resp.Body.Close(); resp.StatusCode != http.StatusOK {
 						restErrors.Add(1)
 					} else {
 						restBotsLat.Record(time.Since(t0))
@@ -271,8 +269,7 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 					restErrors.Add(1)
 				} else {
 					_, _ = io.Copy(io.Discard, resp2.Body)
-					_ = resp2.Body.Close()
-					if resp2.StatusCode != http.StatusOK {
+					if _ = resp2.Body.Close(); resp2.StatusCode != http.StatusOK {
 						restErrors.Add(1)
 					} else {
 						restMsgsLat.Record(time.Since(t1))
@@ -290,8 +287,7 @@ func TestHTTPSSEFanoutSlowReaderAndReconnectStorm(t *testing.T) {
 						restErrors.Add(1)
 					} else {
 						raw, _ := io.ReadAll(resp3.Body)
-						_ = resp3.Body.Close()
-						if resp3.StatusCode == http.StatusOK || resp3.StatusCode == http.StatusAccepted {
+						if _ = resp3.Body.Close(); resp3.StatusCode == http.StatusOK || resp3.StatusCode == http.StatusAccepted {
 							restPostLat.Record(time.Since(t2))
 						} else if resp3.StatusCode == http.StatusBadRequest && strings.Contains(string(raw), "queue is full") {
 							restQueue400.Add(1)

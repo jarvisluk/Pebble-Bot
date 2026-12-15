@@ -230,8 +230,7 @@ func (s *Store) Reindex(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	cfg, embedClient := s.runtimeConfig()
-	if embedClient != nil && cfg.Semantic.Enabled {
+	if cfg, embedClient := s.runtimeConfig(); embedClient != nil && cfg.Semantic.Enabled {
 		_, _ = s.SyncEmbeddings(ctx)
 	}
 	return stats, nil
@@ -389,8 +388,7 @@ func isSymlinkWithinDir(jailDir, absPath string) bool {
 	if err != nil {
 		return false
 	}
-	resolved = filepath.Clean(resolved)
-	if strings.EqualFold(filepath.Base(resolved), "AGENTS.md") {
+	if resolved = filepath.Clean(resolved); strings.EqualFold(filepath.Base(resolved), "AGENTS.md") {
 		return false
 	}
 	return isWithinDir(jailDir, resolved) && resolved != filepath.Clean(jailDir)
@@ -590,8 +588,7 @@ func relWithinRoot(root, abs string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel = filepath.ToSlash(rel)
-	if rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+	if rel = filepath.ToSlash(rel); rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
 		return "", false
 	}
 	return rel, true

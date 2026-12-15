@@ -248,8 +248,7 @@ func (h *PiHarness) Reload() {
 }
 func (h *PiHarness) drop(botID string, p *piProc) { h.pool.drop(botID, p) }
 func (h *PiHarness) CleanupSession(_ context.Context, sessionID string) error {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
 		return nil
 	}
 	for _, p := range h.pool.popMatching(func(p *piProc) bool { return p.sessionID == sessionID }) {
@@ -290,8 +289,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 	} else if strict || (!textOnly && len(opts.MCPCommand) > 0) {
 		var err error
-		isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir)
-		if err != nil {
+		if isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
 			return nil, err
 		}
 	}
@@ -362,8 +360,7 @@ func piAgentDir(opts RunOptions) string {
 	return ""
 }
 func piWorkspaceDefinesPebbleMCP(workspace string) bool {
-	workspace = strings.TrimSpace(workspace)
-	if workspace == "" {
+	if workspace = strings.TrimSpace(workspace); workspace == "" {
 		return false
 	}
 	raw, err := os.ReadFile(filepath.Join(workspace, ".pi", "mcp.json"))
@@ -379,8 +376,7 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
 func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, err error) {
-	tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*")
-	if err != nil {
+	if tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*"); err != nil {
 		return "", "", fmt.Errorf("create isolated pi agent dir: %w", err)
 	}
 	if chmodErr := os.Chmod(tmpDir, 0o700); chmodErr != nil {
@@ -422,7 +418,7 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
 	doc, servers := map[string]any{}, map[string]any{}
-	mergeMCPFile := func(path string) {
+	if mergeMCPFile := func(path string) {
 		if path == "" {
 			return
 		}
@@ -450,8 +446,7 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 				servers[k] = v
 			}
 		}
-	}
-	if !strict && role != "computer_use" {
+	}; !strict && role != "computer_use" {
 		if baseAgentDir != "" {
 			mergeMCPFile(filepath.Join(baseAgentDir, "mcp.json"))
 		}
@@ -508,29 +503,24 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if opts.Ephemeral {
 		bin := h.effectiveBinary()
-		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, "", true) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, "", true) }); err != nil {
 			return nil, err
 		}
 		defer release()
 	} else if opts.NoPool || opts.isTextOnly() {
 		bin := h.effectiveBinary()
-		sessionID = opts.SessionID
-		if sessionID == "" {
+		if sessionID = opts.SessionID; sessionID == "" {
 			sessionID = newUUID()
 		}
-		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) })
-		if err != nil {
+		if p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) }); err != nil {
 			return nil, err
 		}
 		defer release()
 	} else {
-		sessionID = opts.SessionID
-		if sessionID == "" {
+		if sessionID = opts.SessionID; sessionID == "" {
 			sessionID = newUUID()
 		}
-		p, release, err = h.proc(opts, sessionID)
-		if err != nil {
+		if p, release, err = h.proc(opts, sessionID); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -568,8 +558,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	_, hasCachedCmds := h.commands[bot.ID]
 	h.mu.Unlock()
 	if !hasCachedCmds && !opts.Ephemeral {
-		evt, err := h.call(ctx, p, map[string]any{"type": "get_commands"})
-		if err != nil {
+		if evt, err := h.call(ctx, p, map[string]any{"type": "get_commands"}); err != nil {
 			if !isPiRPCError(err) {
 				dropProc()
 				if ctx.Err() != nil {
@@ -592,8 +581,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 	if !p.stateChecked && !opts.Ephemeral {
-		stateEvt, err := h.call(ctx, p, map[string]any{"type": "get_state"})
-		if err != nil {
+		if stateEvt, err := h.call(ctx, p, map[string]any{"type": "get_state"}); err != nil {
 			if !isPiRPCError(err) {
 				dropProc()
 				if ctx.Err() != nil {
@@ -603,8 +591,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			p.stateChecked = true
 		} else {
-			p.stateChecked = true
-			if stateEvt != nil {
+			if p.stateChecked = true; stateEvt != nil {
 				var st struct {
 					Model *struct {
 						ContextWindow int `json:"contextWindow"`
@@ -635,8 +622,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 		usage := Usage{ContextWindowTokens: p.contextWindow}
 		if usage.ContextWindowTokens == 0 {
-			stats, statsErr := h.call(ctx, p, map[string]any{"type": "get_session_stats"})
-			if statsErr != nil {
+			if stats, statsErr := h.call(ctx, p, map[string]any{"type": "get_session_stats"}); statsErr != nil {
 				if !isPiRPCError(statsErr) {
 					dropProc()
 				}
@@ -803,10 +789,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if evt.AME != nil && evt.AME.Delta != "" {
 					switch evt.AME.Type {
 					case "text_delta":
-						streamedText = true
-						if needTextBreak {
-							needTextBreak = false
-							if opts.OnTextBreak != nil {
+						if streamedText = true; needTextBreak {
+							if needTextBreak = false; opts.OnTextBreak != nil {
 								opts.OnTextBreak()
 							}
 						}
@@ -928,10 +912,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if p.contextWindow > 0 && usage.ContextWindowTokens == 0 {
 					usage.ContextWindowTokens = p.contextWindow
 				}
-				partial.Usage = usage
-				if interrupted || evt.Aborted {
-					partial.Text = lastNonEmptyText(texts)
-					if lastErr != "" {
+				if partial.Usage = usage; interrupted || evt.Aborted {
+					if partial.Text = lastNonEmptyText(texts); lastErr != "" {
 						if interrupted {
 							return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
 						}

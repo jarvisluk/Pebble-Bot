@@ -159,8 +159,7 @@ func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	}
 	if len(out) == 0 && s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil && mn.LocalAddr() != nil {
-			a := strings.TrimSpace(mn.LocalAddr().String())
-			if a != "" {
+			if a := strings.TrimSpace(mn.LocalAddr().String()); a != "" {
 				out = append(out, a)
 			}
 		}
@@ -262,8 +261,7 @@ func (s *HTTPServer) effectiveTailcatMeshAddr(mn *mesh.Node) (string, string) {
 	s.tailcat.mu.Unlock()
 	tcAddr := ""
 	if mn != nil {
-		tcAddr = strings.TrimSpace(mn.AdvertisedTailcatAddr())
-		if tcAddr == "" && tcState == "ready" {
+		if tcAddr = strings.TrimSpace(mn.AdvertisedTailcatAddr()); tcAddr == "" && tcState == "ready" {
 			s.attachTailcatMeshUnderlay(mn)
 			tcAddr = strings.TrimSpace(mn.AdvertisedTailcatAddr())
 		}
@@ -287,8 +285,7 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 			if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil {
 				relay = cfg.Mesh.EffectiveRelayAddr()
 			}
-			tcAddr, tcLink = s.effectiveTailcatMeshAddr(mn)
-			if len(addrs) > 0 {
+			if tcAddr, tcLink = s.effectiveTailcatMeshAddr(mn); len(addrs) > 0 {
 				meshLink = mesh.FormatPeerLinkWithOptions(mn.PeerID(), addrs[0], mesh.PeerLinkOptions{Relay: relay, TailcatAddr: tcAddr})
 				for _, extra := range addrs[1:] {
 					fallbackLinks = append(fallbackLinks, mesh.FormatPeerLinkWithOptions(mn.PeerID(), extra, mesh.PeerLinkOptions{Relay: relay, TailcatAddr: tcAddr}))
@@ -307,17 +304,15 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 		fallbackLinks = append(fallbackLinks, tcLink)
 	}
 	seenLinks := map[string]struct{}{meshLink: {}}
-	addFallback := func(l string) {
-		l = strings.TrimSpace(l)
-		if l == "" {
+	if addFallback := func(l string) {
+		if l = strings.TrimSpace(l); l == "" {
 			return
 		}
 		if _, ok := seenLinks[l]; ok {
 			return
 		}
 		seenLinks[l], fallbackLinks = struct{}{}, append(fallbackLinks, l)
-	}
-	if s.hub != nil {
+	}; s.hub != nil {
 		ns := s.hub.NodeSettings()
 		peersOut = append(peersOut, meshBootstrapPeer{HostID: s.selfHostID(), PeerID: inviterPeerID, Name: s.localDeviceDisplayName(), PriorityTier: ns.PriorityTier, Link: meshLink, Online: true})
 		if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil {

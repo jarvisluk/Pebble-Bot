@@ -9,7 +9,6 @@ package desktop
 #include "sck_darwin.h"
 */
 import "C"
-
 import (
 	"context"
 	"encoding/binary"
@@ -23,21 +22,19 @@ import (
 )
 
 type sckSession struct {
-	mu         sync.Mutex
-	cbMu       sync.RWMutex
-	ptr        unsafe.Pointer
-	closed     atomic.Bool
-	skipAnnexB bool
-	onChunk    func(H264Chunk) error
-	errCh      chan error
-
-	cfgMu     sync.RWMutex
-	paramSets [][]byte
-	codecDesc []byte
-
-	setBitrateFn    func(unsafe.Pointer, int)
-	forceKeyframeFn func(unsafe.Pointer)
-	stopFn          func(unsafe.Pointer)
+	mu           sync.Mutex
+	cbMu         sync.RWMutex
+	ptr          unsafe.Pointer
+	closed       atomic.Bool
+	skipAnnexB   bool
+	onChunk      func(H264Chunk) error
+	errCh        chan error
+	cfgMu        sync.RWMutex
+	paramSets    [][]byte
+	codecDesc    []byte
+	setBitrateFn func(unsafe.Pointer, int)
+	forceKeyframeFn,
+	stopFn func(unsafe.Pointer)
 }
 
 var (
@@ -51,19 +48,9 @@ var (
 func cgoSCKStart(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 	return cgoSCKStartDisplay(handle, 0, w, h, fps, bitrateKbps, isHEVC)
 }
-
 func cgoSCKStartDisplay(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 	var errPtr *C.char
-	ptr := C.bh_sck_start(
-		C.uintptr_t(handle),
-		C.uint32_t(displayID),
-		C.int(w),
-		C.int(h),
-		C.int(fps),
-		C.int(bitrateKbps),
-		C.int(isHEVC),
-		&errPtr,
-	)
+	ptr := C.bh_sck_start(C.uintptr_t(handle), C.uint32_t(displayID), C.int(w), C.int(h), C.int(fps), C.int(bitrateKbps), C.int(isHEVC), &errPtr)
 	if ptr == nil {
 		msg := "ScreenCaptureKit start failed"
 		if errPtr != nil {
@@ -74,19 +61,15 @@ func cgoSCKStartDisplay(handle cgo.Handle, displayID uint32, w, h, fps, bitrateK
 	}
 	return ptr, nil
 }
-
 func cgoSCKSetBitrate(ptr unsafe.Pointer, kbps int) {
 	C.bh_sck_set_bitrate(ptr, C.int(kbps))
 }
-
 func cgoSCKForceKeyframe(ptr unsafe.Pointer) {
 	C.bh_sck_force_keyframe(ptr)
 }
-
 func cgoSCKStop(ptr unsafe.Pointer) {
 	C.bh_sck_stop(ptr)
 }
-
 func parseSCKParamSetsBlob(blob []byte) [][]byte {
 	if len(blob) < 1 {
 		return nil
@@ -169,14 +152,12 @@ func goSCKOnError(handle C.uintptr_t, msg *C.char, errCode C.int) {
 	}
 	sess.deliverError(text, int(errCode))
 }
-
 func (s *sckSession) setConfig(desc []byte, paramSets [][]byte) {
 	s.cfgMu.Lock()
 	s.codecDesc = desc
 	s.paramSets = paramSets
 	s.cfgMu.Unlock()
 }
-
 func (s *sckSession) snapshotConfig() (desc []byte, paramSets [][]byte) {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
@@ -189,7 +170,6 @@ func (s *sckSession) snapshotConfig() (desc []byte, paramSets [][]byte) {
 	}
 	return desc, paramSets
 }
-
 func (s *sckSession) deliverError(msg string, errCode int) {
 	s.cbMu.RLock()
 	defer s.cbMu.RUnlock()
@@ -202,10 +182,8 @@ func (s *sckSession) deliverError(msg string, errCode int) {
 	default:
 	}
 }
-
 func classifySCKError(msg string, errCode int) error {
-	lower := strings.ToLower(strings.TrimSpace(msg))
-	if errCode == -3801 ||
+	if lower := strings.ToLower(strings.TrimSpace(msg)); errCode == -3801 ||
 		strings.Contains(lower, "declined") ||
 		strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "tcc") {
@@ -216,24 +194,19 @@ func classifySCKError(msg string, errCode int) error {
 	}
 	return fmt.Errorf("%w: %s", ErrCaptureInterrupted, msg)
 }
-
 func (s *sckSession) deliverFrame(buf []byte, isKey bool) {
 	s.cbMu.RLock()
 	defer s.cbMu.RUnlock()
 	if s.closed.Load() || s.onChunk == nil {
 		return
 	}
-	if err := s.onChunk(H264Chunk{
-		Data: buf,
-		Key:  isKey,
-	}); err != nil {
+	if err := s.onChunk(H264Chunk{Data: buf, Key: isKey}); err != nil {
 		select {
 		case s.errCh <- err:
 		default:
 		}
 	}
 }
-
 func (s *sckSession) deliverAVCCFrame(avccBuf []byte, isKey bool, ptsUs uint64, idleHeartbeat bool) {
 	s.cbMu.RLock()
 	defer s.cbMu.RUnlock()
@@ -249,15 +222,7 @@ func (s *sckSession) deliverAVCCFrame(avccBuf []byte, isKey bool, ptsUs uint64, 
 	if !s.skipAnnexB {
 		annexB = avccToAnnexB(avccBuf, paramSets)
 	}
-	chunk := H264Chunk{
-		Data:          annexB,
-		Key:           isKey,
-		AVCCData:      avccBuf,
-		ParamSets:     paramSets,
-		CodecDesc:     desc,
-		PTSUs:         ptsUs,
-		IdleHeartbeat: idleHeartbeat,
-	}
+	chunk := H264Chunk{Data: annexB, Key: isKey, AVCCData: avccBuf, ParamSets: paramSets, CodecDesc: desc, PTSUs: ptsUs, IdleHeartbeat: idleHeartbeat}
 	if err := s.onChunk(chunk); err != nil {
 		select {
 		case s.errCh <- err:
@@ -265,7 +230,6 @@ func (s *sckSession) deliverAVCCFrame(avccBuf []byte, isKey bool, ptsUs uint64, 
 		}
 	}
 }
-
 func (s *sckSession) SetBitrate(kbps int) {
 	if kbps <= 0 || s.closed.Load() {
 		return
@@ -281,7 +245,6 @@ func (s *sckSession) SetBitrate(kbps int) {
 	}
 	fn(s.ptr, kbps)
 }
-
 func (s *sckSession) ForceKeyframe() {
 	if s.closed.Load() {
 		return
@@ -297,17 +260,14 @@ func (s *sckSession) ForceKeyframe() {
 	}
 	fn(s.ptr)
 }
-
 func (s *sckSession) stop() {
 	s.closed.Store(true)
 	s.cbMu.Lock()
 	s.cbMu.Unlock()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.ptr
-	s.ptr = nil
-	if p != nil {
+	if s.ptr = nil; p != nil {
 		fn := s.stopFn
 		if fn == nil {
 			fn = cgoSCKStop
@@ -315,11 +275,9 @@ func (s *sckSession) stop() {
 		fn(p)
 	}
 }
-
 func nativeCaptureAvailable() bool {
 	return true
 }
-
 func startNativeVideoStream(
 	ctx context.Context,
 	w, h, fps, bitrateKbps int,
@@ -327,22 +285,13 @@ func startNativeVideoStream(
 	onReady func(StreamControl),
 	onChunk func(H264Chunk) error,
 ) error {
-	sess := &sckSession{
-		onChunk:         onChunk,
-		errCh:           make(chan error, 1),
-		skipAnnexB:      lazyAnnexBFromContext(ctx),
-		setBitrateFn:    sckSetBitrateFn,
-		forceKeyframeFn: sckForceKeyframeFn,
-		stopFn:          sckStopFn,
-	}
+	sess := &sckSession{onChunk: onChunk, errCh: make(chan error, 1), skipAnnexB: lazyAnnexBFromContext(ctx), setBitrateFn: sckSetBitrateFn, forceKeyframeFn: sckForceKeyframeFn, stopFn: sckStopFn}
 	handle := cgo.NewHandle(sess)
 	defer handle.Delete()
-
 	isHEVC := 0
 	if codec == "hevc" {
 		isHEVC = 1
 	}
-
 	var (
 		ptr unsafe.Pointer
 		err error
@@ -359,16 +308,13 @@ func startNativeVideoStream(
 	if err != nil {
 		return err
 	}
-
 	sess.mu.Lock()
 	sess.ptr = ptr
 	sess.mu.Unlock()
 	defer sess.stop()
-
 	if onReady != nil {
 		onReady(sess)
 	}
-
 	var retErr error
 	select {
 	case <-ctx.Done():
@@ -376,7 +322,6 @@ func startNativeVideoStream(
 	case err := <-sess.errCh:
 		retErr = err
 	}
-
 	sess.stop()
 	return retErr
 }

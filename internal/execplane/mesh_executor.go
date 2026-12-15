@@ -322,8 +322,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, Text: "taskId is required"})
 		return
 	}
-	start.TaskID = taskID
-	if s.local == nil {
+	if start.TaskID = taskID; s.local == nil {
 		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "local executor unavailable"})
 		return
 	}
@@ -707,8 +706,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				defer wg.Done()
 				var resp harness.PermissionResponse
 				if req.OnPermission != nil {
-					r, perr := req.OnPermission(ctx, pReq)
-					if perr != nil {
+					if r, perr := req.OnPermission(ctx, pReq); perr != nil {
 						resp = harness.PermissionResponse{Decision: "reject", Reason: perr.Error()}
 					} else {
 						resp = r
@@ -728,8 +726,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				defer wg.Done()
 				var resp harness.QuestionResponse
 				if req.OnQuestion != nil {
-					r, qerr := req.OnQuestion(ctx, qReq)
-					if qerr != nil {
+					if r, qerr := req.OnQuestion(ctx, qReq); qerr != nil {
 						resp = harness.QuestionResponse{Cancelled: true, Message: qerr.Error()}
 					} else {
 						resp = r
@@ -767,8 +764,7 @@ func (e *MeshRemoteExecutor) CancelTurn(ctx context.Context, taskID string, disp
 	if e == nil || e.node == nil || e.peer.IsZero() {
 		return nil
 	}
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil
 	}
 	if ctx == nil {

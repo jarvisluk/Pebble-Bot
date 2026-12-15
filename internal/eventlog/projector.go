@@ -33,8 +33,7 @@ func DecodeEntityPayload(raw []byte) (EntityPayload, error) {
 	if len(raw) == 0 {
 		return EntityPayload{}, nil
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) > 0 && trimmed[0] == '{' {
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
 		var j struct {
 			EntityID   string          `json:"entityId"`
 			ID         string          `json:"id"`
@@ -121,8 +120,7 @@ func projectedEntityType(kind string) (string, bool) {
 	}
 }
 func deriveEntityID(entityType, streamID string) string {
-	streamID = strings.TrimSpace(streamID)
-	if streamID == "" {
+	if streamID = strings.TrimSpace(streamID); streamID == "" {
 		return ""
 	}
 	if strings.HasPrefix(streamID, entityType+":") {

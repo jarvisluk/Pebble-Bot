@@ -133,8 +133,7 @@ func Prepare(ctx context.Context, locker *Locker, req PrepareRequest) (*PrepareR
 		} else if req.IncludeDirty {
 			if statusOut, serr := RunGit(ctx, repoRoot, nil, "status", "--porcelain", "-unormal"); serr == nil && strings.TrimSpace(statusOut) != "" {
 				if dirtyTree, terr := SnapshotWorkingTreeTree(ctx, repoRoot, headSHA); terr == nil && dirtyTree != "" {
-					headTree, _ := RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", headSHA+"^{tree}")
-					if dirtyTree != headTree {
+					if headTree, _ := RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", headSHA+"^{tree}"); dirtyTree != headTree {
 						gitEnv := []string{"GIT_AUTHOR_NAME=Pebble", "GIT_AUTHOR_EMAIL=pebble@local", "GIT_COMMITTER_NAME=Pebble", "GIT_COMMITTER_EMAIL=pebble@local"}
 						if commitSHA, cerr := RunGit(ctx, repoRoot, gitEnv, "commit-tree", dirtyTree, "-p", headSHA, "-m", "pebble dirty base "+seg); cerr == nil && commitSHA != "" {
 							startSHA = commitSHA
@@ -319,8 +318,7 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 				if _, exists := statusByPath[p]; !exists {
 					rawOrder = append(rawOrder, p)
 				}
-				statusByPath[p] = st
-				if (oldMode == "160000" || newMode == "160000") && !gitlinkSeen[p] {
+				if statusByPath[p] = st; (oldMode == "160000" || newMode == "160000") && !gitlinkSeen[p] {
 					gitlinkSeen[p], gitlinks = true, append(gitlinks, p)
 				}
 			}
@@ -362,8 +360,7 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 	return files, gitlinks
 }
 func prepareIntentToAddIndex(ctx context.Context, repoDir string) (tmpDir, idxPath string, err error) {
-	tmpDir, err = os.MkdirTemp("", "pebble-diff-*")
-	if err != nil {
+	if tmpDir, err = os.MkdirTemp("", "pebble-diff-*"); err != nil {
 		return "", "", err
 	}
 	idxPath = filepath.Join(tmpDir, "index")
@@ -412,8 +409,7 @@ func Diff(ctx context.Context, req DiffRequest) (*DiffResult, error) {
 	}
 	if req.CheckpointRef != "" {
 		if _, verr := RunGit(ctx, repoDir, nil, "rev-parse", "--verify", req.CheckpointRef); verr == nil {
-			targetRef = req.CheckpointRef
-			if baseRef == "" {
+			if targetRef = req.CheckpointRef; baseRef == "" {
 				if recordedBaseSHA != "" {
 					baseRef = recordedBaseSHA
 				} else if parent, perr := RunGit(ctx, repoDir, nil, "rev-parse", "--verify", req.CheckpointRef+"^"); perr == nil && parent != "" {
@@ -426,21 +422,17 @@ func Diff(ctx context.Context, req DiffRequest) (*DiffResult, error) {
 	}
 	var metaRaw, patchRaw []byte
 	var truncated bool
-	excludes := append([]string{"--", "."}, PebbleExcludePathspecs()...)
-	if targetRef != "" {
+	if excludes := append([]string{"--", "."}, PebbleExcludePathspecs()...); targetRef != "" {
 		metaArgs := append(DeterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef, targetRef), excludes...)
-		metaRaw, _, err = RunGitRaw(ctx, repoDir, nil, 0, metaArgs...)
-		if err != nil {
+		if metaRaw, _, err = RunGitRaw(ctx, repoDir, nil, 0, metaArgs...); err != nil {
 			return nil, err
 		}
 		patchArgs := append(DeterministicGitDiffArgs("--binary", "--no-color", baseRef, targetRef), excludes...)
-		patchRaw, truncated, err = RunGitRaw(ctx, repoDir, nil, MaxDiffBytes, patchArgs...)
-		if err != nil {
+		if patchRaw, truncated, err = RunGitRaw(ctx, repoDir, nil, MaxDiffBytes, patchArgs...); err != nil {
 			return nil, err
 		}
 	} else {
-		baseRef = cmp.Or(baseRef, recordedBaseSHA)
-		if baseRef == "" {
+		if baseRef = cmp.Or(baseRef, recordedBaseSHA); baseRef == "" {
 			headSHA, herr := RunGit(ctx, repoDir, nil, "rev-parse", "--verify", "HEAD")
 			if herr != nil || headSHA == "" {
 				return res, nil
@@ -453,13 +445,11 @@ func Diff(ctx context.Context, req DiffRequest) (*DiffResult, error) {
 		}
 		defer os.RemoveAll(tmpDir)
 		gitEnv, metaArgs := []string{"GIT_INDEX_FILE=" + idxPath}, append(DeterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef), excludes...)
-		metaRaw, _, err = RunGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...)
-		if err != nil {
+		if metaRaw, _, err = RunGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...); err != nil {
 			return nil, err
 		}
 		patchArgs := append(DeterministicGitDiffArgs("--binary", "--no-color", baseRef), excludes...)
-		patchRaw, truncated, err = RunGitRaw(ctx, repoDir, gitEnv, MaxDiffBytes, patchArgs...)
-		if err != nil {
+		if patchRaw, truncated, err = RunGitRaw(ctx, repoDir, gitEnv, MaxDiffBytes, patchArgs...); err != nil {
 			return nil, err
 		}
 	}
@@ -592,8 +582,7 @@ func parseMergeTreeConflictsZ(out []byte) []string {
 		if len(tokens[i]) == 0 {
 			break
 		}
-		p := string(tokens[i])
-		if p != "" && !seen[p] {
+		if p := string(tokens[i]); p != "" && !seen[p] {
 			seen[p], conflicts = true, append(conflicts, p)
 		}
 	}
@@ -604,15 +593,13 @@ func ParseGitApplyConflicts(stderr string) []string {
 	var out []string
 	add := func(cand string) {
 		cand = strings.TrimSpace(cand)
-		cand = strings.Trim(cand, "'\"")
-		if cand == "" || seen[cand] {
+		if cand = strings.Trim(cand, "'\""); cand == "" || seen[cand] {
 			return
 		}
 		seen[cand], out = true, append(out, cand)
 	}
 	for _, line := range strings.Split(stderr, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "error: ") {
+		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "error: ") {
 			continue
 		}
 		rest := strings.TrimPrefix(line, "error: ")
@@ -708,8 +695,7 @@ func Land(ctx context.Context, locker *Locker, req LandRequest) (*LandResult, La
 	}
 	mainRepo, ok := RepoTopLevel(ctx, req.Workdir)
 	if !ok {
-		mainRepo, ok = MainRepoRoot(ctx, wtRepo)
-		if !ok {
+		if mainRepo, ok = MainRepoRoot(ctx, wtRepo); !ok {
 			return nil, stateUpd, fmt.Errorf("main workspace %q is not a git repository", req.Workdir)
 		}
 	}
@@ -795,8 +781,7 @@ func Land(ctx context.Context, locker *Locker, req LandRequest) (*LandResult, La
 	} else if len(files) == 0 {
 		res.Landed, res.Clean = true, true
 	} else {
-		checkStderr, checkErr := StreamGitDiffApply(ctx, wtRepo, baseRef, ckptRef, destDir, false, true)
-		if checkErr == nil {
+		if checkStderr, checkErr := StreamGitDiffApply(ctx, wtRepo, baseRef, ckptRef, destDir, false, true); checkErr == nil {
 			if applyStderr, applyErr := StreamGitDiffApply(ctx, wtRepo, baseRef, ckptRef, destDir, false, false); applyErr != nil {
 				res.Landed, res.Error = false, applyStderr
 				res.Conflicts = ParseGitApplyConflicts(applyStderr)
@@ -1213,8 +1198,7 @@ func CountDirtyFilesStrict(ctx context.Context, wtPath, baseRef, fallbackBaseRef
 	}
 	if resolvedBase != "" {
 		diffArgs := append([]string{"diff", "--name-only", "-z", resolvedBase, "HEAD", "--", "."}, PebbleExcludePathspecs()...)
-		raw, _, derr := RunGitRaw(ctx, wtPath, nil, 0, diffArgs...)
-		if derr == nil {
+		if raw, _, derr := RunGitRaw(ctx, wtPath, nil, 0, diffArgs...); derr == nil {
 			for _, tok := range bytes.Split(raw, []byte{0}) {
 				p := string(tok)
 				zzIf(p != "" && !IsPebbleExcludedPath(p), func() { seen[p] = true })

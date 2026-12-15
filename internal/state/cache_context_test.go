@@ -13,7 +13,7 @@ func TestOpenSQLiteMigratesLegacySessionsAndMessagesCacheColumns(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "hub.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	tbMust(t, err)
-	_, err = legacyDB.Exec(`
+	if _, err = legacyDB.Exec(`
 CREATE TABLE sessions (
   id                 TEXT PRIMARY KEY,
   bot_id             TEXT NOT NULL,
@@ -49,8 +49,7 @@ CREATE TABLE messages (
   input_tokens  INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL
-);`)
-	if err != nil {
+);`); err != nil {
 		_ = legacyDB.Close()
 		t.Fatal(err)
 	}

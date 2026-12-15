@@ -269,8 +269,7 @@ func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia
 			continue
 		}
 		if h.store != nil {
-			rec, found, err := h.store.GetAttachment(id)
-			if err == nil && found && rec.Status != state.AttachmentStatusDeleted {
+			if rec, found, err := h.store.GetAttachment(id); err == nil && found && rec.Status != state.AttachmentStatusDeleted {
 				storagePath := filepath.Join(h.mediaDir, rec.StorageMediaID())
 				if st, serr := os.Stat(storagePath); serr == nil && !st.IsDir() {
 					m, a := rec.ToMessageMedia(), harness.Attachment{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, OriginPeerID: rec.OriginPeer, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}
@@ -291,8 +290,7 @@ func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	if _, ok := h.GetBot(botID); !ok {
 		return ErrBotNotFound
 	}
-	attID = strings.TrimSpace(attID)
-	if attID == "" {
+	if attID = strings.TrimSpace(attID); attID == "" {
 		return ErrAttachmentNotFound
 	}
 	var storageID string
@@ -329,8 +327,7 @@ func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	return nil
 }
 func (h *Hub) removeUnreferencedMediaFile(storageID string) {
-	storageID = strings.TrimSpace(storageID)
-	if storageID == "" || !validMediaIDRe.MatchString(storageID) {
+	if storageID = strings.TrimSpace(storageID); storageID == "" || !validMediaIDRe.MatchString(storageID) {
 		return
 	}
 	if h.store != nil {
@@ -412,8 +409,7 @@ func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reade
 		return ChunkedUploadSession{}, ErrAttachmentTooLarge
 	}
 	h.chunkUploadsMu.Lock()
-	sess, ok = h.chunkUploads[uploadID]
-	if !ok {
+	if sess, ok = h.chunkUploads[uploadID]; !ok {
 		h.chunkUploadsMu.Unlock()
 		return ChunkedUploadSession{}, ErrUploadNotFound
 	}
@@ -500,8 +496,7 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 	}
 	cleaned := 0
 	if h.store != nil {
-		expired, err := h.store.ListExpiredStagedAttachments(now, 200)
-		if err == nil {
+		if expired, err := h.store.ListExpiredStagedAttachments(now, 200); err == nil {
 			for _, rec := range expired {
 				_ = h.store.DeleteAttachment(rec.ID)
 				h.inboundAttsMu.Lock()

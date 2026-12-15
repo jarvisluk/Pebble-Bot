@@ -160,18 +160,15 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected manual RunNow prompt to include changed probe output, got:\n%s", fh.lastCall().Prompt)
 	}
 	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
-	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(20), "interval")
-	if err != nil || run != nil || fh.callCount() != 3 {
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(20), "interval"); err != nil || run != nil || fh.callCount() != 3 {
 		t.Fatalf("expected zero-token skip on cleared output, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644))
-	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(25), "interval")
-	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4 {
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(25), "interval"); err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4 {
 		t.Fatalf("expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	tbMust(t, os.WriteFile(modeFile, []byte("err"), 0o644))
-	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(30), "interval")
-	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5 {
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(30), "interval"); err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5 {
 		t.Fatalf("expected non-zero watch error to wake LLM, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=2)]\ndisk fail stderr\nALERT: /var 95%") {
@@ -179,12 +176,10 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, wsState.LastExitCode != 2, "expected LastExitCode=2, got %+v", wsState)
-	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(35), "interval")
-	if err != nil || run != nil || fh.callCount() != 5 {
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(35), "interval"); err != nil || run != nil || fh.callCount() != 5 {
 		t.Fatalf("expected unchanged watch error to skip, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
-	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err == nil || run == nil || run.Status != "error" || run.Trigger != "manual" || fh.callCount() != 5 {
+	if run, err = s.RunNow(context.Background(), "ops", "disk-watch"); err == nil || run == nil || run.Status != "error" || run.Trigger != "manual" || fh.callCount() != 5 {
 		t.Fatalf("expected manual RunNow on unchanged watch error to report error without calling LLM (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	if !strings.Contains(run.Error, "watch probe failed (exit 2)") {
@@ -192,8 +187,7 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	}
 	tbMust(t, os.WriteFile(modeFile, []byte("ok"), 0o644))
 	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
-	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
+	if run, err = s.RunNow(context.Background(), "ops", "disk-watch"); err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
 		t.Fatalf("expected manual RunNow with empty probe to skip LLM silently (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
@@ -267,8 +261,7 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 	if fh.callCount() != 1 {
 		t.Fatalf("completed one-shot routine must not re-fire after restart, got %d calls", fh.callCount())
 	}
-	list, _ = h.ListRoutines("ops")
-	if list[0].IsEnabled() {
+	if list, _ = h.ListRoutines("ops"); list[0].IsEnabled() {
 		t.Fatalf("expected already-completed one-shot routine re-disabled on Sync, got %+v", list[0])
 	}
 	fh.mu.Lock()
@@ -628,8 +621,7 @@ func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
 	}
 	interpSched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "py-mail-watch", Name: "Python Mail Watch", EveryMinutes: 10, WatchCommand: `echo "python3: can't open file '/tmp/missing_mail.py': [Errno 2] No such file or directory" >&2; exit 2`, WatchTimeoutSec: 10, Prompt: "Check mail.", MainDelivery: config.RoutineDeliveryReceipt})
 	tbMust(t, err)
-	run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval")
-	if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
+	if run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval"); err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
 		t.Fatalf("expected interpreter missing-script error to fail fast with 0 LLM calls, got run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	if !strings.Contains(run.Error, "No such file or directory") {

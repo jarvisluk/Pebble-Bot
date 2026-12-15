@@ -195,15 +195,13 @@ func TestMCPSearchHistoryTool(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/assistant/history":
-			q := r.URL.Query()
-			if q.Get("query") != "cache ttl" || q.Get("callerBotId") != "assistant" || q.Get("limit") != "5" || q.Get("sessionId") != "ses_1" {
+			if q := r.URL.Query(); q.Get("query") != "cache ttl" || q.Get("callerBotId") != "assistant" || q.Get("limit") != "5" || q.Get("sessionId") != "ses_1" {
 				http.Error(w, `{"error":"bad bot history query"}`, http.StatusBadRequest)
 				return
 			}
 			_, _ = w.Write([]byte(`{"query":"cache ttl","total":1,"returned":1,"hits":[{"messageId":"m1","sessionId":"ses_1","excerpt":"discussed cache ttl"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/history":
-			q := r.URL.Query()
-			if q.Get("botId") != "*" || q.Get("query") != "deploy" || q.Get("callerBotId") != "assistant" {
+			if q := r.URL.Query(); q.Get("botId") != "*" || q.Get("query") != "deploy" || q.Get("callerBotId") != "assistant" {
 				http.Error(w, `{"error":"bad wildcard history query"}`, http.StatusBadRequest)
 				return
 			}
@@ -326,12 +324,7 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 	tbLazyF(t, !strings.Contains(mainByID["2"], "opened Safari and logged in") || gotDesktopMode != "browser", "expected desktop_task output and mode=browser, got mode=%q line=%s", func() []any { return []any{gotDesktopMode, mainByID["2"]} })
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
-	blockedCalls := []string{
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"hi"}}}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_bot","arguments":{"botId":"ops","message":"hi"}}}`, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"p"}}}`, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"task_status","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"task_read","arguments":{"taskId":"tsk_1"}}}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"task_send","arguments":{"taskId":"tsk_1","message":"m"}}}`, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"task_cancel","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_1","decision":"allow_once"}}}`, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"open_stage","arguments":{"kind":"desktop"}}}`, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"recall_session","arguments":{"tail":5}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"search_history","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"read_memory","arguments":{"id":"mem_1"}}}`, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save_memory","arguments":{"text":"x"}}}`, `{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"forget_memory","arguments":{"id":"mem_1"}}}`,
-		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"nested"}}}`, `{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"send_card","arguments":{"title":"Blocked"}}}`,
-	}
+	blockedCalls := []string{`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"hi"}}}`, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_bot","arguments":{"botId":"ops","message":"hi"}}}`, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"p"}}}`, `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"task_status","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"task_read","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"task_send","arguments":{"taskId":"tsk_1","message":"m"}}}`, `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"task_cancel","arguments":{"taskId":"tsk_1"}}}`, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_1","decision":"allow_once"}}}`, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"open_stage","arguments":{"kind":"desktop"}}}`, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"recall_session","arguments":{"tail":5}}}`, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"search_history","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"recall_memory","arguments":{"query":"x"}}}`, `{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"read_memory","arguments":{"id":"mem_1"}}}`, `{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save_memory","arguments":{"text":"x"}}}`, `{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"forget_memory","arguments":{"id":"mem_1"}}}`, `{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"nested"}}}`, `{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"send_card","arguments":{"title":"Blocked"}}}`}
 	allowedCalls, cuInputs := []string{`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"echo ok"}}}`, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"scan qr"}}}`}, append([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`}, blockedCalls...)
 	cuInputs = append(cuInputs, allowedCalls...)
 	cuInputs = append(cuInputs, "")

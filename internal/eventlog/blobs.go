@@ -12,10 +12,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
-var ErrBlobNotFound, ErrBlobHashMismatch, ErrBlobTooLarge, ErrInvalidBlobHash = errors.New("blob not found"), errors.New("blob integrity hash mismatch"), errors.New("blob exceeds maximum allowed size"), errors.New("invalid blob hash")
+const blobCopyBufSize = 256 * 1024
+
+var blobCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, blobCopyBufSize)
+		return &b
+	},
+}
+var (
+	ErrBlobNotFound     = errors.New("blob not found")
+	ErrBlobHashMismatch = errors.New("blob integrity hash mismatch")
+	ErrBlobTooLarge     = errors.New("blob exceeds maximum allowed size")
+	ErrInvalidBlobHash  = errors.New("invalid blob hash")
+)
 
 type BlobRef struct {
 	Hash      [32]byte `cbor:"1,keyasint" json:"hash"`
@@ -24,7 +38,9 @@ type BlobRef struct {
 	CreatedMs int64    `cbor:"4,keyasint,omitempty" json:"createdMs,omitempty"`
 }
 
-func (b BlobRef) Hex() string { return hex.EncodeToString(b.Hash[:]) }
+func (b BlobRef) Hex() string {
+	return hex.EncodeToString(b.Hash[:])
+}
 func ParseBlobHash(s string) ([32]byte, error) {
 	raw, err := hex.DecodeString(strings.TrimSpace(s))
 	if err != nil || len(raw) != 32 {
@@ -59,29 +75,36 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 	if err != nil {
 		return BlobRef{}, fmt.Errorf("init blake2b hasher: %w", err)
 	}
-	var tmpFile *os.File
-	var tmpPath string
-	var memBuf bytes.Buffer
-	var dst io.Writer
+	var (
+		tmpFile *os.File
+		tmpPath string
+		memBuf  bytes.Buffer
+		dst     io.Writer
+	)
 	if l.blobDir != "" {
 		tmpDir := filepath.Join(l.blobDir, ".tmp")
 		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 			return BlobRef{}, fmt.Errorf("create blob tmp dir: %w", err)
 		}
-		tmpFile, err = os.CreateTemp(tmpDir, "blob-*")
-		if err != nil {
+		if tmpFile, err = os.CreateTemp(tmpDir, "blob-*"); err != nil {
 			return BlobRef{}, fmt.Errorf("create blob temp file: %w", err)
 		}
 		tmpPath = tmpFile.Name()
 		defer func() {
-			zzIf(tmpFile != nil, func() { _ = tmpFile.Close() })
-			zzIf(tmpPath != "", func() { _ = os.Remove(tmpPath) })
+			if tmpFile != nil {
+				_ = tmpFile.Close()
+			}
+			if tmpPath != "" {
+				_ = os.Remove(tmpPath)
+			}
 		}()
 		dst = io.MultiWriter(tmpFile, hasher)
 	} else {
 		dst = io.MultiWriter(&memBuf, hasher)
 	}
-	buf := make([]byte, 32*1024)
+	bufPtr := blobCopyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer blobCopyBufPool.Put(bufPtr)
 	var written int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -113,9 +136,6 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		return BlobRef{}, fmt.Errorf("%w: got %x, expected %x", ErrBlobHashMismatch, hash[:4], expectedHash[:4])
 	}
 	if l.blobDir != "" {
-		if err := tmpFile.Sync(); err != nil {
-			return BlobRef{}, fmt.Errorf("sync blob temp file: %w", err)
-		}
 		if err := tmpFile.Close(); err != nil {
 			tmpFile = nil
 			return BlobRef{}, fmt.Errorf("close blob temp file: %w", err)
@@ -142,24 +162,15 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		l.memBlobMu.Unlock()
 	}
 	nowMs := time.Now().UTC().UnixMilli()
-	if _, err := l.db.ExecContext(
-		ctx,
-		`
+	ref := BlobRef{Hash: hash}
+	if err = l.db.QueryRowContext(ctx, `
 		INSERT INTO blobs(hash, mime, size, created_ms)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			mime = CASE WHEN blobs.mime = '' THEN excluded.mime ELSE blobs.mime END
-	`,
-		hash[:], mime, written, nowMs,
-	); err != nil {
+		RETURNING mime, size, created_ms
+	`, hash[:], mime, written, nowMs).Scan(&ref.Mime, &ref.Size, &ref.CreatedMs); err != nil {
 		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
-	}
-	ref, ok, err := l.getBlobMeta(ctx, hash)
-	if err != nil {
-		return BlobRef{}, err
-	}
-	if !ok {
-		return BlobRef{Hash: hash, Mime: mime, Size: written, CreatedMs: nowMs}, nil
 	}
 	return ref, nil
 }
@@ -282,7 +293,11 @@ func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error 
 		return fmt.Errorf("write blob response header: %w", err)
 	}
 	if ref.Size > 0 {
-		if _, err := io.CopyN(rw, rc, ref.Size); err != nil {
+		bufPtr := blobCopyBufPool.Get().(*[]byte)
+		buf := *bufPtr
+		_, err := io.CopyBuffer(rw, io.LimitReader(rc, ref.Size), buf)
+		blobCopyBufPool.Put(bufPtr)
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

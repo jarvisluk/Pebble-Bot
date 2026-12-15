@@ -329,8 +329,7 @@ func (r *DatagramReassembler) onFrameCompletedLocked(skey slotKey, hdr DatagramH
 	}
 	var plis []pliNotification
 	if r.hasLastDone[skey] {
-		prev := r.lastDoneFrame[skey]
-		if frameIDLess(prev+1, hdr.FrameID) && !hdr.IsKeyframe() {
+		if prev := r.lastDoneFrame[skey]; frameIDLess(prev+1, hdr.FrameID) && !hdr.IsKeyframe() {
 			lostID := prev + 1
 			for k := range r.pending {
 				if k.displaySlot == hdr.DisplaySlot && k.kind == DatagramVideoNALU && frameIDLess(k.frameID, hdr.FrameID) {

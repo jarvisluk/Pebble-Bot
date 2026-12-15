@@ -53,8 +53,7 @@ func scanCacheWindowProfile(scanner interface{ Scan(...any) error }) (CacheWindo
 	return p, err
 }
 func (s *Store) GetCacheWindowProfile(profileKey string) (CacheWindowProfile, bool, error) {
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey == "" {
+	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return CacheWindowProfile{}, false, nil
 	}
 	row := s.reader().QueryRow(
@@ -96,8 +95,7 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	return out, rows.Err()
 }
 func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
-	p.ProfileKey = strings.TrimSpace(p.ProfileKey)
-	if p.ProfileKey == "" {
+	if p.ProfileKey = strings.TrimSpace(p.ProfileKey); p.ProfileKey == "" {
 		return errors.New("profileKey is required")
 	}
 	zzIf(strings.TrimSpace(p.Status) == "", func() { p.Status = "unknown" })
@@ -128,8 +126,7 @@ func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	return err
 }
 func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey == "" {
+	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -146,8 +143,7 @@ func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 	return tx.Commit()
 }
 func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheWindowObservation, error) {
-	obs.ProfileKey = strings.TrimSpace(obs.ProfileKey)
-	if obs.ProfileKey == "" {
+	if obs.ProfileKey = strings.TrimSpace(obs.ProfileKey); obs.ProfileKey == "" {
 		return obs, errors.New("profileKey is required")
 	}
 	zzIf(strings.TrimSpace(obs.Source) == "", func() { obs.Source = "passive" })
@@ -194,8 +190,7 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	return obs, nil
 }
 func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]CacheWindowObservation, error) {
-	profileKey = strings.TrimSpace(profileKey)
-	if profileKey == "" {
+	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return []CacheWindowObservation{}, nil
 	}
 	zzIf(limit <= 0 || limit > MaxCacheWindowObservationsPerProfile, func() { limit = MaxCacheWindowObservationsPerProfile })

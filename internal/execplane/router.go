@@ -140,8 +140,7 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID,
 		}
 		return nil, true, &PlacementError{Code: ErrCodeTargetPeerNotFound, TargetPeerID: dev, Message: fmt.Sprintf("remote device %q not found", dev)}
 	}
-	wsID := strings.TrimSpace(targetWorkspaceID)
-	if wsID != "" {
+	if wsID := strings.TrimSpace(targetWorkspaceID); wsID != "" {
 		var matched []PeerCapability
 		for _, p := range peers {
 			zzIf(p.HasWorkspace(wsID), func() { matched = append(matched, p) })

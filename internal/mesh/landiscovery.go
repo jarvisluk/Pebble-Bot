@@ -210,8 +210,7 @@ func (p InvitePayload) CandidateMeshLinks() []string {
 	var out []string
 	seen := make(map[string]struct{})
 	add := func(l string) {
-		l = strings.TrimSpace(l)
-		if l == "" {
+		if l = strings.TrimSpace(l); l == "" {
 			return
 		}
 		if _, ok := seen[l]; ok {
@@ -220,8 +219,7 @@ func (p InvitePayload) CandidateMeshLinks() []string {
 		seen[l], out = struct{}{}, append(out, l)
 	}
 	for _, a := range p.Addrs {
-		a = strings.TrimSpace(a)
-		if a != "" {
+		if a = strings.TrimSpace(a); a != "" {
 			add(FormatPeerLinkWithOptions(pid, a, PeerLinkOptions{Relay: p.Relay, TailcatAddr: p.Tailcat}))
 		}
 	}
@@ -934,8 +932,7 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 					}
 					seen[a], merged = struct{}{}, append(merged, a)
 				}
-				p.Addrs = merged
-				if len(merged) > 0 {
+				if p.Addrs = merged; len(merged) > 0 {
 					if pid, perr := ParsePeerID(p.PeerID); perr == nil {
 						p.MeshLink = FormatPeerLink(pid, merged[0])
 					}

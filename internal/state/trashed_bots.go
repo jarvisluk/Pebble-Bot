@@ -47,8 +47,7 @@ func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return TrashedBotRecord{}, false, nil
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return TrashedBotRecord{}, false, nil
 	}
 	var rec TrashedBotRecord
@@ -95,8 +94,7 @@ func (s *Store) DeleteTrashedBot(id string) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, nil
 	}
-	id = strings.TrimSpace(id)
-	if id == "" {
+	if id = strings.TrimSpace(id); id == "" {
 		return false, nil
 	}
 	res, err := s.db.Exec(`DELETE FROM trashed_bots WHERE id = ?`, id)
@@ -139,8 +137,7 @@ func (s *Store) PurgeBotData(botID string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	botID = strings.TrimSpace(botID)
-	if botID == "" {
+	if botID = strings.TrimSpace(botID); botID == "" {
 		return nil
 	}
 	tx, err := s.db.Begin()

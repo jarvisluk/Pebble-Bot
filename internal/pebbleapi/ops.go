@@ -289,13 +289,11 @@ func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest
 		return nil, errors.New("reason is required")
 	}
 	payload, taskID := map[string]any{"target": req.NodeID, "botId": c.selfBotID, "reason": req.Reason, "app": req.App}, strings.TrimSpace(req.TaskID)
-	taskID = cmp.Or(taskID, c.taskID)
-	if taskID != "" {
+	if taskID = cmp.Or(taskID, c.taskID); taskID != "" {
 		payload["taskId"] = taskID
 	}
 	deviceID := strings.TrimSpace(req.DeviceID)
-	deviceID = cmp.Or(deviceID, c.deviceID)
-	if deviceID != "" {
+	if deviceID = cmp.Or(deviceID, c.deviceID); deviceID != "" {
 		payload["deviceId"] = deviceID
 	}
 	if req.TimeoutSec > 0 {

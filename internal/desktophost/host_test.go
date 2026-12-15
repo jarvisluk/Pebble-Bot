@@ -39,8 +39,7 @@ func startDummyLocalHTTP(t *testing.T, dir string) func(ctx context.Context, d s
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		}()
-		err = srv.ListenAndServe()
-		if err == http.ErrServerClosed {
+		if err = srv.ListenAndServe(); err == http.ErrServerClosed {
 			return nil
 		}
 		return err

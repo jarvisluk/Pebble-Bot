@@ -94,8 +94,7 @@ func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment)
 	out, hasMaterialized := make([]harness.Attachment, len(atts)), false
 	for i, a := range atts {
 		cp := a
-		src := strings.TrimSpace(cp.Path)
-		if src != "" {
+		if src := strings.TrimSpace(cp.Path); src != "" {
 			if _, serr := os.Stat(src); serr == nil {
 				safeName := sanitizeUploadFilename(cp.Name)
 				dstName := cp.ID + "-" + safeName
@@ -137,8 +136,7 @@ func (h *Hub) MaterializeAttachmentByID(ctx context.Context, botID, attID string
 	if _, ok := h.GetBot(botID); !ok {
 		return nil, ErrBotNotFound
 	}
-	attID = strings.TrimSpace(attID)
-	if attID == "" || h.store == nil {
+	if attID = strings.TrimSpace(attID); attID == "" || h.store == nil {
 		return nil, ErrAttachmentNotFound
 	}
 	rec, found, err := h.store.GetAttachment(attID)
@@ -263,8 +261,7 @@ func (h *Hub) MaterializeRemoteMeshAttachments(ctx context.Context, remotePeer m
 		safeName := sanitizeUploadFilename(cp.Name)
 		dstName := cp.ID + "-" + safeName
 		zzIf(cp.ID == "", func() { dstName = safeName })
-		dstPath := filepath.Join(scopeDir, dstName)
-		if cp.BlobHash != "" {
+		if dstPath := filepath.Join(scopeDir, dstName); cp.BlobHash != "" {
 			peerStr := strings.TrimSpace(cp.OriginPeerID)
 			zzIf(peerStr == "" && !remotePeer.IsZero(), func() { peerStr = remotePeer.String() })
 			matPath, err := h.materializeBlobToPath(ctx, peerStr, cp.BlobHash, dstPath)
@@ -321,10 +318,8 @@ func (h *Hub) ResolveMediaThumbnail(mediaID string, requestedSize int) (string, 
 		if tmp, terr := os.CreateTemp(thumbDir, ".thumb-*"); terr == nil {
 			tmpPath := tmp.Name()
 			_, werr := tmp.Write(data)
-			cerr := tmp.Close()
-			if werr == nil && cerr == nil {
-				_ = os.Chmod(tmpPath, 0o644)
-				if os.Rename(tmpPath, thumbPath) == nil {
+			if cerr := tmp.Close(); werr == nil && cerr == nil {
+				if _ = os.Chmod(tmpPath, 0o644); os.Rename(tmpPath, thumbPath) == nil {
 					return thumbPath, outMIME, nil
 				}
 			}

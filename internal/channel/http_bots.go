@@ -269,11 +269,10 @@ func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(con
 		err error
 	}
 	done := make(chan result, 1)
-	run := func() {
+	if run := func() {
 		v, e := fn(workCtx)
 		done <- result{val: v, err: e}
-	}
-	if h != nil {
+	}; h != nil {
 		if !h.GoBackground(run) {
 			var zero T
 			return zero, hub.ErrHubClosed, false
@@ -312,8 +311,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	callerTaskID := strings.TrimSpace(req.FromTaskID)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
-		req.FromBotID = p.BotID
-		if p.TaskID != "" {
+		if req.FromBotID = p.BotID; p.TaskID != "" {
 			callerTaskID = p.TaskID
 		}
 	}
@@ -373,8 +371,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	src := req.Source
-	src = cmp.Or(src, "web")
-	if strings.TrimSpace(src) == "auto_compact" {
+	if src = cmp.Or(src, "web"); strings.TrimSpace(src) == "auto_compact" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
 		return
 	}

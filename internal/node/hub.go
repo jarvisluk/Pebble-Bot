@@ -368,8 +368,7 @@ func NewRegistry(onChange func()) *Registry {
 	return &Registry{nodes: make(map[string]*nodeEntry), tokenNode: make(map[string]string), pending: make(map[string]chan Result), pendingNode: make(map[string]string), agentTasks: make(map[string]*agentTaskEntry), maxIdleAgentTasks: defaultMaxIdleAgentTasks, disconnectGracePeriod: defaultDisconnectGracePeriod, onChange: onChange}
 }
 func (r *Registry) RemoveAgentTask(taskID string) {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return
 	}
 	r.mu.Lock()
@@ -476,8 +475,7 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	info := e.info
 	info.Permissions, info.Capabilities, info.Harnesses = append([]string(nil), e.info.Permissions...), append([]string(nil), e.info.Capabilities...), append([]NodeHarnessInfo(nil), e.info.Harnesses...)
 	info.Workspaces = cloneNodeWorkspaces(e.info.Workspaces)
-	info.MeshListenAddrs = append([]string(nil), e.info.MeshListenAddrs...)
-	if len(e.activeTasks) > 0 {
+	if info.MeshListenAddrs = append([]string(nil), e.info.MeshListenAddrs...); len(e.activeTasks) > 0 {
 		ids := make([]string, 0, len(e.activeTasks))
 		for tid := range e.activeTasks {
 			ids = append(ids, tid)
@@ -566,8 +564,7 @@ func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeIn
 	var normTier string
 	if tier != nil {
 		var err error
-		normTier, err = protocol.NormalizePriorityTier(*tier)
-		if err != nil {
+		if normTier, err = protocol.NormalizePriorityTier(*tier); err != nil {
 			return NodeInfo{}, err
 		}
 		normTier = cmp.Or(normTier, protocol.PeerPriorityStandard)
@@ -585,8 +582,7 @@ func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeIn
 	}
 	nextTier, nextWeight := protocol.EffectivePriorityTier(e.info.PriorityTier), e.info.PriorityWeight
 	if tier != nil {
-		nextTier = normTier
-		if weight == nil {
+		if nextTier = normTier; weight == nil {
 			nextWeight = protocol.DefaultPriorityWeight(nextTier)
 		}
 	}
@@ -671,8 +667,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	defer func() {
 		r.mu.Lock()
 		e.activePolls--
-		e.lastSeen = time.Now()
-		if e.activePolls <= 0 && e.connected && e.ws == nil && !e.inGrace {
+		if e.lastSeen = time.Now(); e.activePolls <= 0 && e.connected && e.ws == nil && !e.inGrace {
 			if e.offlineTimer != nil {
 				e.offlineTimer.Stop()
 			}
@@ -779,8 +774,7 @@ func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(st
 			continue
 		}
 		if task.running {
-			task.running = false
-			if task.cancel != nil {
+			if task.running = false; task.cancel != nil {
 				task.cancel()
 			}
 			lost = append(lost, task)
@@ -802,8 +796,7 @@ func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlin
 	}
 	lostIDs := make([]string, 0, len(lost))
 	for _, task := range lost {
-		lostIDs = append(lostIDs, task.taskID)
-		if task.cb.OnEvent != nil {
+		if lostIDs = append(lostIDs, task.taskID); task.cb.OnEvent != nil {
 			task.cb.OnEvent(AgentEvent{TaskID: task.taskID, DispatchSeq: task.dispatchSeq, Type: AgentEventError, Error: reason})
 		}
 	}

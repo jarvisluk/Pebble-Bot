@@ -271,8 +271,7 @@ func normalizeBrowserPath(raw string) string {
 	if strings.HasPrefix(strings.ToLower(p), "http://") || strings.HasPrefix(strings.ToLower(p), "https://") {
 		if u, err := url.Parse(p); err == nil {
 			out := u.EscapedPath()
-			out = cmp.Or(out, "/")
-			if u.RawQuery != "" {
+			if out = cmp.Or(out, "/"); u.RawQuery != "" {
 				out += "?" + u.RawQuery
 			}
 			if u.Fragment != "" {
@@ -448,8 +447,7 @@ func (m *ForwardManager) SyncRules(rules []config.PortForwardConfig) {
 	}
 	var toStop []*activeForward
 	for id, existing := range m.byID {
-		nr, keep := nextIDs[id]
-		if !keep || !sameForwardSpec(existing.cfg, nr) || (nr.IsEnabled() && existing.status != ForwardStatusListening) {
+		if nr, keep := nextIDs[id]; !keep || !sameForwardSpec(existing.cfg, nr) || (nr.IsEnabled() && existing.status != ForwardStatusListening) {
 			toStop = append(toStop, existing)
 			delete(m.byID, id)
 		} else {

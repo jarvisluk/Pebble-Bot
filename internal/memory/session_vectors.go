@@ -36,8 +36,7 @@ func (s *Store) invalidateSessionVecCache() {
 	s.vecCacheMu.Unlock()
 }
 func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
-	model = strings.TrimSpace(model)
-	if s == nil || s.readerDB() == nil || model == "" {
+	if model = strings.TrimSpace(model); s == nil || s.readerDB() == nil || model == "" {
 		return nil, nil
 	}
 	s.vecCacheMu.RLock()
@@ -130,8 +129,7 @@ func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUI
 			zzIf(rows.Scan(&uid, &hash) == nil, func() { out[uid] = hash })
 		}
 		rErr := rows.Err()
-		_ = rows.Close()
-		if rErr != nil {
+		if _ = rows.Close(); rErr != nil {
 			return nil, rErr
 		}
 	}
@@ -236,8 +234,7 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		}
 		roleLabel := "Assistant"
 		if m.role == "user" || m.role == "bot_in" {
-			roleLabel = "User"
-			if doc.excerpt == "" {
+			if roleLabel = "User"; doc.excerpt == "" {
 				doc.msgUID = m.msgUID
 				doc.excerpt = trimRunesCompact(m.text, sessionTurnEmbedExcerptMax)
 			}
@@ -274,8 +271,7 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		if existingHashes[cand.msgUID] == cand.hash {
 			continue
 		}
-		pending = append(pending, cand)
-		if len(pending) >= maxTurns {
+		if pending = append(pending, cand); len(pending) >= maxTurns {
 			break
 		}
 	}
@@ -426,8 +422,7 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 			}
 		}
 		if len(e.vec) == len(qVec) && e.norm > 0 {
-			sim := cosineSimilarityWithNorms(qVec, qNorm, e.vec, e.norm)
-			if sim >= minScore {
+			if sim := cosineSimilarityWithNorms(qVec, qNorm, e.vec, e.norm); sim >= minScore {
 				hits = append(hits, SessionVectorHit{MessageID: e.messageID, SessionID: e.sessionID, BotID: e.botID, Turn: e.turn, Excerpt: e.excerpt, Score: math.Round(sim*10000) / 10000, CreatedAt: e.createdAt})
 			}
 		}
@@ -524,8 +519,7 @@ func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec [
 }
 func PreRecallMinScore() float64 { return sessionTurnPreRecallMinSim }
 func trimRunesCompact(s string, maxRunes int) string {
-	s = strings.TrimSpace(s)
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+	if s = strings.TrimSpace(s); maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
 	runes := []rune(s)
