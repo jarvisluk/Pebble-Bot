@@ -303,7 +303,20 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	if peerID.IsZero() {
 		return res, mesh.ErrInvalidPeerID
 	}
+	s.peerMeshMu.Lock()
+	if s.activeMeshSync == nil {
+		s.activeMeshSync = make(map[mesh.PeerID]int)
+	}
+	s.activeMeshSync[peerID]++
+	s.peerMeshMu.Unlock()
 	stats, err := ms.SyncEventLog(ctx, peerID)
+	s.peerMeshMu.Lock()
+	if n := s.activeMeshSync[peerID]; n <= 1 {
+		delete(s.activeMeshSync, peerID)
+	} else {
+		s.activeMeshSync[peerID] = n - 1
+	}
+	s.peerMeshMu.Unlock()
 	if err != nil {
 		res.Error = err.Error()
 		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())

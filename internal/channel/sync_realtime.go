@@ -221,6 +221,12 @@ func (s *HTTPServer) onPassiveMeshEventSync(peer mesh.PeerID, stats eventlog.Rec
 	if s == nil || s.hub == nil || stats.Received <= 0 {
 		return
 	}
+	s.peerMeshMu.Lock()
+	active := s.activeMeshSync[peer] > 0
+	s.peerMeshMu.Unlock()
+	if active {
+		return
+	}
 	ctx := s.serverBaseContext()
 	if ctx.Err() != nil {
 		return

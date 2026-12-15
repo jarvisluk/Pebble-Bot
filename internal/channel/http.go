@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -126,6 +127,7 @@ type HTTPServer struct {
 	meshBridge                                          *DesktopMeshBridge
 	peerMeshMu                                          sync.Mutex
 	peerMeshEndpoints                                   map[string]peerMeshEndpoint
+	activeMeshSync                                      map[mesh.PeerID]int
 	lastMeshSync                                        *MeshSyncSnapshot
 	meshOnboard                                         meshOnboardingState
 	intranetOnce                                        sync.Once

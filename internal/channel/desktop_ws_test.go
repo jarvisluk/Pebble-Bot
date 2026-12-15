@@ -39,9 +39,9 @@ func TestDesktopStreamWSAuthAndUpgrade(t *testing.T) {
 func TestResolveWSProfileUpdate(t *testing.T) {
 	t.Parallel()
 	cur, maxP, reconf := resolveWSProfileUpdate("preview", "preview", "auto")
-	tbFailIf(t, cur != "medium" || maxP != "high" || !reconf, "preview->auto got (%q, %q, %v), want (medium, high, true)", cur, maxP, reconf)
+	tbFailIf(t, cur != "high" || maxP != "ultra" || !reconf, "preview->auto got (%q, %q, %v), want (high, ultra, true)", cur, maxP, reconf)
 	cur, maxP, reconf = resolveWSProfileUpdate("high", "high", "auto")
-	tbFailIf(t, cur != "high" || maxP != "high" || reconf, "high->auto got (%q, %q, %v), want (high, high, false)", cur, maxP, reconf)
+	tbFailIf(t, cur != "high" || maxP != "ultra" || reconf, "high->auto got (%q, %q, %v), want (high, ultra, false)", cur, maxP, reconf)
 	cur, maxP, reconf = resolveWSProfileUpdate("high", "ultra", "preview")
 	tbFailIf(t, cur != "preview" || maxP != "preview" || !reconf, "high->preview got (%q, %q, %v), want (preview, preview, true)", cur, maxP, reconf)
 }
