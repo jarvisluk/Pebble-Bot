@@ -8,14 +8,9 @@ import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.
 import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotUpdate; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MemoryItem; import ai.pebble.android.data.MemoryList; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveDefaultModel; import ai.pebble.android.ui.settings.localizedMemoryKind; import ai.pebble.android.ui.settings.settingsHarnessList; import ai.pebble.android.ui.chat.BotTasksBlock; import ai.pebble.android.ui.chat.ContextUsageDetailBlock; import ai.pebble.android.ui.chat.rememberContextThermal; import ai.pebble.android.ui.desktop.DesktopGridClient; import ai.pebble.android.ui.desktop.DesktopStreamHub
 import ai.pebble.android.ui.theme.BotAppearancePicker; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import java.util.Locale; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.Role; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.role; import androidx.compose.ui.semantics.semantics; import ai.pebble.android.ui.theme.PebbleIcons
 @OptIn(ExperimentalMaterial3Api::class) @Composable
-fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStreamHub = remember { DesktopStreamHub() }, showClose: Boolean = true, inSheet: Boolean = false, onClose: () -> Unit, onOpenDesktop: (String) -> Unit, onOpenAllScreens: (() -> Unit)? = null, onOpenTask: (BotTask) -> Unit) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var err by remember(botId) { mutableStateOf("") }; val previewGridClient = remember(botId) { DesktopGridClient() }; var previewFallbackBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }; var previewFrameError by remember(botId) { mutableStateOf("") }; var selectedPreviewTarget by remember(botId) { mutableStateOf<String?>(null) }; var targetMenuOpen by remember(botId) { mutableStateOf(false) }; val viewerClientId = remember { "android-side-${java.util.UUID.randomUUID().toString().take(8)}" }; var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }; var creatingRoutine by remember(botId) { mutableStateOf(false) }; var savingAllowedProjects by remember(botId) { mutableStateOf(false) }; var savingEnvRefs by remember(botId) { mutableStateOf(false) }; val detailBotForProjects = store.bots.firstOrNull { it.id == botId }
-    val serverAllowedProjects = remember(detailBotForProjects?.allowedProjects) {
-        detailBotForProjects?.allowedProjects.orEmpty().map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-    }
-    var restrictProjects by remember(botId) { mutableStateOf(serverAllowedProjects.isNotEmpty()) }; LaunchedEffect(serverAllowedProjects) { if (serverAllowedProjects.isNotEmpty()) { restrictProjects = true } }; LaunchedEffect(botId, store.isConnected) { if (!store.isConnected) return@LaunchedEffect; runCatching { store.refreshDesktopTargets() }; runCatching { store.fetchBotTasks(botId) }; runCatching { store.fetchRoutines(botId) }; if (store.supports("projects")) { runCatching { store.refreshProjects() } } }
+fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStreamHub = remember { DesktopStreamHub() }, showClose: Boolean = true, inSheet: Boolean = false, onClose: () -> Unit, onOpenBotInfo: () -> Unit = {}, onOpenDesktop: (String) -> Unit, onOpenAllScreens: (() -> Unit)? = null, onOpenTask: (BotTask) -> Unit) {
+    val p = LocalPalette.current; var err by remember(botId) { mutableStateOf("") }; val previewGridClient = remember(botId) { DesktopGridClient() }; var previewFallbackBitmap by remember(botId) { mutableStateOf<ImageBitmap?>(null) }; var previewFrameError by remember(botId) { mutableStateOf("") }; var selectedPreviewTarget by remember(botId) { mutableStateOf<String?>(null) }; var targetMenuOpen by remember(botId) { mutableStateOf(false) }; val viewerClientId = remember { "android-side-${java.util.UUID.randomUUID().toString().take(8)}" }; var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }; var creatingRoutine by remember(botId) { mutableStateOf(false) }
+    LaunchedEffect(botId, store.isConnected) { if (!store.isConnected) return@LaunchedEffect; runCatching { store.refreshDesktopTargets() }; runCatching { store.fetchBotTasks(botId) }; runCatching { store.fetchRoutines(botId) } }
     if (creatingRoutine || editingRoutine != null) {
         ModalBottomSheet(onDismissRequest = { creatingRoutine = false; editingRoutine = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) { RoutineEditorSheet(store = store, botId = botId, routine = editingRoutine, onDismiss = { creatingRoutine = false; editingRoutine = null }) }
     }
@@ -39,7 +34,35 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
             )
         },
     ) { innerPadding -> Column(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding() .verticalScroll(rememberScrollState()) .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-            if (err.isNotEmpty()) { SectionCard { Box(modifier = Modifier.padding(14.dp)) { StatusTextBanner(text = err, error = true) } } }; val detailBot = store.bots.firstOrNull { it.id == botId }; val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) } }
+            if (err.isNotEmpty()) { SectionCard { Box(modifier = Modifier.padding(14.dp)) { StatusTextBanner(text = err, error = true) } } }
+            val detailBotIndex = store.bots.indexOfFirst { it.id == botId }
+            val detailBot = if (detailBotIndex >= 0) store.bots[detailBotIndex] else null
+            if (detailBot != null) {
+                SectionCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenBotInfo() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        BotAvatar(id = detailBot.id, size = 40.dp, index = detailBotIndex, avatar = detailBot.avatar, color = detailBot.color)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = detailBot.displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = listOfNotNull(detailBot.harness?.takeIf { it.isNotBlank() }, detailBot.model?.takeIf { it.isNotBlank() }).joinToString(" · ").ifEmpty { "@${detailBot.id}" },
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(painterResource(PebbleIcons.ChevronRight), contentDescription = store.t("botOpenFullInfo"), tint = p.mute, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            val detailFill = computeContextFillState(session = detailBot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, detailBot?.sessionContext)); val detailThermal = if (store.showContextStatsInChatFor(botId, detailBot?.sessionContext)) { rememberContextThermal(session = detailBot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, detailBot?.sessionContext)) } else { null }; if (detailFill != null) { SectionCard { ContextUsageDetailBlock(store = store, fill = detailFill, thermal = detailThermal, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) } }
             if (store.isConnected) {
                 val previewThumb = if (useGridPreview) { previewGridClient.thumbs[previewTarget] ?: previewFallbackBitmap } else { previewFallbackBitmap }; val liveGridState = previewGridClient.targetStates[previewTarget]
                 val displayPreviewErr = when {
@@ -74,43 +97,6 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                 }
             }
             RoutinesBlock(store = store, botId = botId, onCreate = { creatingRoutine = true }, onEdit = { editingRoutine = it }, onSelectTask = { taskId, title -> val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }; onOpenTask(existing ?: BotTask(id = taskId, botId = botId, kind = "routine", title = title.orEmpty(), status = "completed")) }, onError = { err = it }); BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
-            if (store.isConnected && store.supports("projects")) {
-                fun persistAllowedProjects(nextList: List<String>) { if (savingAllowedProjects) return; err = ""; savingAllowedProjects = true; scope.launch { try { store.updateBotAllowedProjects(botId, nextList) } catch (e: Throwable) { err = errText(e, store.t("saveFailed")) } finally { savingAllowedProjects = false } } }
-                BotAllowedProjectsSection(
-                    store = store,
-                    restricted = restrictProjects,
-                    selectedProjectIds = serverAllowedProjects,
-                    saving = savingAllowedProjects,
-                    onToggleUnrestricted = { unrestricted -> if (unrestricted) { restrictProjects = false; if (serverAllowedProjects.isNotEmpty()) { persistAllowedProjects(emptyList()) } } else { restrictProjects = true } },
-                    onToggleProject = { projectId, checked -> val nextSet = if (checked) { serverAllowedProjects + projectId } else { serverAllowedProjects - projectId }
-                        val ordered = store.projects.map { it.config.id }.filter { it in nextSet } +
-                            nextSet.filter { id -> store.projects.none { it.config.id == id } }.sorted()
-                        persistAllowedProjects(ordered)
-                    },
-                )
-            }
-            val serverEnvRefs = remember(detailBotForProjects?.envRefs) { normalizeVaultEnvRefs(detailBotForProjects?.envRefs) }
-            if (store.isConnected && (store.supports("vault") || serverEnvRefs.isNotEmpty())) {
-                fun persistEnvRefs(nextList: List<String>) { if (savingEnvRefs) return; err = ""; savingEnvRefs = true; scope.launch { try { store.updateBot(botId, BotUpdate(envRefs = nextList)) } catch (e: Throwable) { err = errText(e, store.t("saveFailed")) } finally { savingEnvRefs = false } } }
-                VaultEnvRefsSection(
-                    store = store,
-                    selectedRefs = serverEnvRefs,
-                    saving = savingEnvRefs,
-                    onToggleRef = { refId, checked ->
-                        val nextList = if (checked) normalizeVaultEnvRefs(serverEnvRefs + refId) else serverEnvRefs.filterNot { it == refId }
-                        persistEnvRefs(nextList)
-                    },
-                )
-            }
-            if (store.isConnected) {
-                BotRuntimeEnvSection(
-                    store = store,
-                    botId = botId,
-                    serverBins = detailBotForProjects?.requiresBins.orEmpty(),
-                    serverSetupCommand = detailBotForProjects?.setupCommand.orEmpty(),
-                    onError = { err = it },
-                )
-            }
             Spacer(Modifier.height(16.dp))
         }
     }

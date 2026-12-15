@@ -12,7 +12,37 @@ const CreateBotModalInner: React.FC<CreateBotModalProps> = ({ open, bots, settin
           <div className="two"><div className="fld"><label htmlFor="fName">{t('name')}</label><input id="fName" placeholder="Nix · Infra" required value={name} onChange={(e) => { const v = e.target.value; setName(v); if (!idTouched) { setId(v .trim() .toLowerCase() .replace(/[^a-z0-9_-]+/g, '-') .replace(/^-+|-+$/g, '')); } }} /></div><div className="fld"><label> ID <em>a-z 0-9 - _</em></label><input id="fId" className="mono" placeholder="nix" pattern="[A-Za-z0-9_-]+" required spellCheck={false} value={id} onChange={(e) => { setIdTouched(true); setId(e.target.value); }} /></div></div>
           <div className="two"><div className="fld"><label htmlFor="fTag">{t('botTag')}</label><input id="fTag" maxLength={16} placeholder={t('botTagPh')} value={tag} onChange={(e) => setTag(e.target.value.replace(/[\r\n\t]+/g, ' '))} /></div><div className="fld"><label htmlFor="fDesc" dangerouslySetInnerHTML={{ __html: t('descOptional') }} /><input id="fDesc" placeholder={t('descPh')} value={desc} onChange={(e) => setDesc(e.target.value)} /></div></div>
           <BotAppearancePicker botId={id || 'new'} bots={bots} avatar={avatar} color={color} lang={lang} onAvatarChange={setAvatar} onColorChange={setColor} />
-          <div className="two"><div className="fld"><label>Harness</label><select id="fHarness" value={harness} disabled={installed.length === 0} onChange={(e) => { const nextH = e.target.value; setHarness(nextH); setModel(''); if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses ?? installed)) { setWorkspaceSandbox(false); } void onLoadModels(nextH); }}>{installed.length === 0 ? (<option value="">{t('notInstalled')}</option>) : (installed.map((h) => (<option key={h.id} value={h.id}>{h.label}</option>)))}</select>{installed.length === 0 && (<div className="set-card-desc mt-4">{t('engineNoInstalled')}</div>)}</div><div className="fld"><label htmlFor="fModel" dangerouslySetInnerHTML={{ __html: t('modelDefaultOptional') }} /><ModelPickerField id="fModel" title={t('model')} value={model} onChange={setModel} harness={harness} harnesses={settings?.harnesses} models={models} modelNames={modelNames} lang={lang} placeholder={t('inheritGlobalPh')} resolvedDefaultModel={defModel} onLoadModels={onLoadModels} /></div></div>
+          <div className="fld">
+            <label htmlFor="fModel" dangerouslySetInnerHTML={{ __html: t('modelDefaultOptional') }} />
+            <ModelPickerField
+              id="fModel"
+              title={t('model')}
+              value={model}
+              harness={harness}
+              harnesses={settings?.harnesses}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              placeholder={t('inheritGlobalPh')}
+              resolvedDefaultModel={defModel}
+              disabled={installed.length === 0}
+              onChangeHarnessModel={(nextH, nextM) => {
+                setHarness(nextH);
+                setModel(nextM);
+                if (nextH !== harness) {
+                  const nextModes = resolveHarnessPermissionModes(nextH, installed);
+                  setPermMode((cur) => clampPermissionMode(cur, nextModes));
+                  if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses ?? installed)) {
+                    setWorkspaceSandbox(false);
+                  }
+                  if (nextH) void onLoadModels(nextH);
+                }
+              }}
+              onLoadModels={onLoadModels}
+            />
+            {installed.length === 0 && (<div className="set-card-desc mt-4">{t('engineNoInstalled')}</div>)}
+          </div>
           <div className="fld"><label htmlFor="fPermMode">{t('permMode')}</label><select id="fPermMode" disabled={supportedModes.length <= 1} value={effectivePermMode} onChange={(e) => setPermMode(e.target.value as PermissionMode)}>{supportedModes.map((m) => (<option key={m} value={m}>{t(`permMode_${m}`)}</option>))}</select><div className="set-card-desc mt-4">{supportedModes.length <= 1 ? t('permModeUnsupported', { mode: t(`permMode_${supportedModes[0] || 'auto'}`) }) : t(`permDesc_${effectivePermMode}`)}</div></div>
           <div className="stack6"><label className={`perm self-start${!sandboxSupported ? ' disabled' : ''}`}><input type="checkbox" id="fWorkspaceSandbox" checked={sandboxSupported && workspaceSandbox} disabled={!sandboxSupported || submitting} onChange={(e) => setWorkspaceSandbox(e.target.checked)} /><span>{t('botWorkspaceSandbox')}</span></label><div className="set-card-desc">{sandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}</div></div>
           <div className="fld"><label dangerouslySetInnerHTML={{ __html: t('agentsAutoOptional') }} /><textarea id="fInst" placeholder={t('agentsCreatePh')} spellCheck={false} value={inst} onChange={(e) => setInst(e.target.value)} /></div>

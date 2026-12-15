@@ -17,23 +17,21 @@ internal fun BackgroundModelCard(store: PebbleStore, draft: BackgroundModelDraft
                 }
             }
             if (draft.provider == "harness") {
-                Box {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
-                            .clickable(enabled = installedHarnesses.isNotEmpty()) { harnessOpen = true }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) { Unit; Text(text = store.t("bgModelHarness"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(text = if (draft.harness.isBlank()) { store.t("bgModelHarnessAuto") } else { harnessLabelForSelection(draft.harness, store) }, color = if (installedHarnesses.isEmpty()) p.mute else p.text2, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium); if (installedHarnesses.isNotEmpty()) { Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute) } }
-                    DropdownMenu(expanded = harnessOpen, onDismissRequest = { harnessOpen = false }, containerColor = p.card) {
-                        DropdownMenuItem(text = { Text(store.t("bgModelHarnessAuto"), color = p.text, fontSize = PebbleFont.body) }, onClick = { if (draft.harness.isNotEmpty()) { update(draft.copy(harness = "", model = "")) }; harnessOpen = false })
-                        installedHarnesses.forEach { h -> DropdownMenuItem(text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) }, onClick = { if (h.id != draft.harness) { update(draft.copy(harness = h.id, model = "")); if (store.models[h.id].isNullOrEmpty() && store.isConnected) { onLoadModels(h.id, false) } }; harnessOpen = false })
+                HarnessModelInputWithMenu(
+                    harness = draft.harness,
+                    model = draft.model,
+                    placeholder = store.t("bgModelModelPh"),
+                    store = store,
+                    onSelect = { nextH, nextM ->
+                        if (nextH != draft.harness || nextM != draft.model) {
+                            update(draft.copy(harness = nextH, model = nextM))
                         }
-                    }
-                }
-                CardDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(text = store.t("bgModelModel"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); ModelInputWithMenu(value = draft.model, placeholder = store.t("bgModelModelPh"), harness = effectiveHarness, candidates = store.models[effectiveHarness].orEmpty(), loading = effectiveHarness in loadingModelsFor, onLoadCandidates = { onLoadModels(effectiveHarness, false) }, onRefreshCandidates = { onLoadModels(effectiveHarness, true) }, onValueChange = { next -> if (next != draft.model) { update(draft.copy(model = next)) } }, store = store, title = store.t("bgModelModel"), defaultRowModel = "")
-                }
+                    },
+                    label = store.t("bgModelModel"),
+                    title = store.t("bgModelModel"),
+                    allowFollowParent = true,
+                    followParentLabel = store.t("bgModelHarnessAuto"),
+                )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(store.t("bgModelBaseUrl"), color = p.text2, fontSize = PebbleFont.caption); OutlinedTextField(value = draft.baseUrl, onValueChange = { update(draft.copy(baseUrl = it)) }, placeholder = { Text(store.t("bgModelBaseUrlPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); Text(store.t("bgModelModel"), color = p.text2, fontSize = PebbleFont.caption); OutlinedTextField(value = draft.model, onValueChange = { update(draft.copy(model = it)) }, placeholder = { Text(store.t("bgModelOpenAIModelPh"), fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, singleLine = true, textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); Text(store.t("bgModelApiKey"), color = p.text2, fontSize = PebbleFont.caption)

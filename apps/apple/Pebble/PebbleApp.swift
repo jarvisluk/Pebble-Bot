@@ -159,12 +159,10 @@ private struct MacWindowRootView: View {
 enum SheetRoute: Identifiable, Equatable {
     case connect(scan: Bool)
     case createBot
-    case botInfo(String)
     var id: String {
         switch self {
         case let .connect(scan): return "connect-\(scan)"
         case .createBot: return "create"
-        case let .botInfo(botId): return "botInfo-\(botId)"
         }
     }
 }
@@ -255,6 +253,7 @@ final class Router {
     var selected: String?
     var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar
     var sheet: SheetRoute?
+    var botInfoBotId: String? = nil
     var detailOpen = false
     var desktop: DesktopPresentation?
     var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var vaultSubTab: VaultSubTab = .credentials; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil
@@ -286,6 +285,7 @@ final class Router {
                   !self.inSettings,
                   self.desktop == nil,
                   self.sheet == nil,
+                  self.botInfoBotId == nil,
                   self.selected != nil else { return }
             self.detailOpen = false; self.selected = nil
         }
@@ -327,7 +327,7 @@ final class Router {
     func openBot(_ id: String) {
         cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
-        if case .botInfo = sheet { sheet = nil }
+        if botInfoBotId != nil { botInfoBotId = nil }
         if inSettings { leaveSettings() }
         if selected != id { selected = id }
         if preferredColumn != .detail { preferredColumn = .detail }
@@ -336,14 +336,27 @@ final class Router {
             clearUnreadLatestStage(botId: id)
         }
     }
+    func openBotInfo(_ id: String) {
+        cancelCompactPopCleanup()
+        if pendingBotId == id { pendingBotId = nil }
+        if inSettings { leaveSettings() }
+        if selected != id { selected = id }
+        detailOpen = false
+        botInfoBotId = id
+        if preferredColumn != .detail { preferredColumn = .detail }
+    }
+    func closeBotInfo() {
+        botInfoBotId = nil
+    }
     func closeBot() {
         cancelCompactPopCleanup()
-        detailOpen = false; selected = nil; preferredColumn = .sidebar
+        detailOpen = false; botInfoBotId = nil; selected = nil; preferredColumn = .sidebar
     }
     func openSettings(compact: Bool) {
         cancelCompactPopCleanup()
         if !inSettings { columnBeforeSettings = preferredColumn }
         setDesktopPresentation(nil)
+        botInfoBotId = nil
         if compact {
             detailOpen = false; inSettings = true; settingsTab = nil
             preferredColumn = .sidebar
@@ -591,11 +604,11 @@ struct RootView: View {
                     : nil
                 let inspectorPresented = Binding<Bool>(
                     get: {
-                        guard !router.inSettings, let id = router.selected else { return false }
+                        guard !router.inSettings, router.botInfoBotId == nil, let id = router.selected else { return false }
                         return hub.bots.contains(where: { $0.id == id }) && router.detailOpen
                     },
                     set: { next in
-                        let hasBot = !router.inSettings && router.selected.map { id in
+                        let hasBot = !router.inSettings && router.botInfoBotId == nil && router.selected.map { id in
                             hub.bots.contains(where: { $0.id == id })
                         } == true
                         router.detailOpen = hasBot ? next : false
@@ -607,7 +620,7 @@ struct RootView: View {
                     }.frame(minHeight: 0).navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
                 } detail: {
                     let detailBody = Group {
-                        if router.inSettings && !compact { SettingsView(tab: router.settingsTab ?? .general) } else if let id = selectedBotId { ChatView(botId: id) } else {
+                        if router.inSettings && !compact { SettingsView(tab: router.settingsTab ?? .general) } else if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) { BotInfoSheet(botId: infoId) } else if let id = selectedBotId { ChatView(botId: id) } else {
                             let detailHint: String = {
                                 if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
                                 if hub.connState == .connecting {
@@ -621,7 +634,7 @@ struct RootView: View {
                         }
                     }.frame(minWidth: 0, minHeight: 0)
                     if compact { detailBody } else {
-                        NavigationStack { detailBody }.id(router.inSettings)
+                        NavigationStack { detailBody }.id("\(router.inSettings)-\(router.botInfoBotId ?? "")")
                     }
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {
@@ -964,8 +977,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
             router.detailOpen = true
         case .info:
             router.desktop = nil; router.detailOpen = false
-            router.openBot(botId)
-            router.sheet = .botInfo(botId)
+            router.openBotInfo(botId)
         case .files: router.openFiles(botId: botId, path: path)
         case .stage:
             if router.selected != botId { router.openBot(botId) }
@@ -996,7 +1008,6 @@ struct SheetHost: View {
     private var frameSize: (CGFloat, CGFloat) {
         switch route {
         case .createBot: return (520, 620)
-        case .botInfo: return (520, 640)
         case .connect: return (480, 540)
         }
     }
@@ -1005,7 +1016,6 @@ struct SheetHost: View {
             switch route {
             case let .connect(scan): ConnectView(startScan: scan)
             case .createBot: CreateBotView()
-            case let .botInfo(botId): BotInfoSheet(botId: botId)
             }
         }
         .hubSheetFrame(width: frameSize.0, height: frameSize.1)

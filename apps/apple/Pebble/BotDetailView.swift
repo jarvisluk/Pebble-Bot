@@ -21,7 +21,49 @@ struct BotDetailView: View {
             }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
-    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botContextSummaryCard; desktopPreviewCard; RoutinesSection(botId: botId, onSelectTask: { taskId, title in router.openTask(botId: botId, taskId: taskId, title: title) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: p.page).background(p.page.ignoresSafeArea()) }
+    @ViewBuilder private var botSummaryCard: some View {
+        if let b = currentBot {
+            let idx = hub.bots.firstIndex { $0.id == botId } ?? 0
+            let hId = (b.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let hTitle = harnessDisplayLabel(hId, from: hub)
+            let rawModel = (b.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let mTitle = rawModel.isEmpty ? "" : formatCompactModelSummary(rawModel, catalogModels: hub.models[hId] ?? [], displayNames: hub.modelNames[hId])
+            let sub = [hTitle, mTitle].filter { !$0.isEmpty }.joined(separator: " · ")
+            Button {
+                isPresented = false
+                router.openBotInfo(botId)
+            } label: {
+                HStack(spacing: 12) {
+                    BotAvatar(id: botId, size: 38, index: idx, avatar: b.avatar, color: b.color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(b.displayName)
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        Text(sub.isEmpty ? "@\(botId)" : sub)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Text(hub.t("botOpenFullInfo"))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(hub.t("botOpenFullInfo"))
+        }
+    }
+    private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botSummaryCard; botContextSummaryCard; desktopPreviewCard; RoutinesSection(botId: botId, onSelectTask: { taskId, title in router.openTask(botId: botId, taskId: taskId, title: title) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: p.page).background(p.page.ignoresSafeArea()) }
     var body: some View {
         Group {
             if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }

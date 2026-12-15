@@ -78,25 +78,17 @@ extension SettingsContextTab {
         let trimmedHarness = probeHarness.trimmingCharacters(in: .whitespacesAndNewlines); let trimmedModel = probeModel.trimmingCharacters(in: .whitespacesAndNewlines); let canStart = !trimmedHarness.isEmpty && !trimmedModel.isEmpty && busy != "cache:probe"
         VStack(alignment: .leading, spacing: 10) {
             Text(hub.t("cacheProbeManualTitle")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text)
-            HubMenuPicker(
-                title: hub.t("cacheProbeHarness"),
-                selection: Binding(
-                    get: { probeHarness },
-                    set: { next in
-                        guard next != probeHarness else { return }
-                        probeHarness = next
-                        probeModel = ""
-                        Task { _ = try? await hub.loadModels(next) }
-                    }
-                ),
-                options: probeHarnessOptions,
-                fallbackLabel: harnessLabelForSelection(probeHarness, from: hub),
-                disabled: probeHarnessOptions.isEmpty
-            )
-            HubFormField(label: hub.t("cacheProbeProvider")) { TextField(hub.t("cacheProbeProvider"), text: $probeProvider, prompt: Text(hub.t("cacheProbeProviderPh"))).monoInput().frame(minHeight: platformMinHitTarget).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
             HubFormField(label: hub.t("cacheProbeModel")) {
-                ModelFieldRow(title: hub.t("cacheProbeModel"), harness: probeHarness, text: $probeModel, placeholder: hub.t("cacheProbeModelPh"), allowDefault: false, onError: { error = $0 })
+                HarnessModelFieldRow(
+                    title: hub.t("cacheProbeModel"),
+                    harness: $probeHarness,
+                    model: $probeModel,
+                    placeholder: hub.t("cacheProbeModelPh"),
+                    allowDefault: false,
+                    onError: { error = $0 }
+                )
             }
+            HubFormField(label: hub.t("cacheProbeProvider")) { TextField(hub.t("cacheProbeProvider"), text: $probeProvider, prompt: Text(hub.t("cacheProbeProviderPh"))).monoInput().frame(minHeight: platformMinHitTarget).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
             HStack {
                 Spacer(minLength: 8)
                 Button { startCacheProbe(key: "cache:probe", harness: trimmedHarness, provider: probeProvider.trimmingCharacters(in: .whitespacesAndNewlines), model: trimmedModel) } label: {

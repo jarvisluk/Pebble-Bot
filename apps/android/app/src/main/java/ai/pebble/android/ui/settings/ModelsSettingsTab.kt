@@ -38,27 +38,20 @@ private data class BotModelDraft(val harness: String, val model: String)
     SectionHeader(store.t("globalDefaults"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
-            var defHarnessOpen by remember { mutableStateOf(false) }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
-                            .clickable(enabled = installedHarnesses.isNotEmpty()) { defHarnessOpen = true }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) { Unit; Text(store.t("defaultHarness"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(text = harnessLabelForSelection(defaultHarness, store), color = if (installedHarnesses.isEmpty()) p.mute else p.text2, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium); if (installedHarnesses.isNotEmpty()) { Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute) } }
-                    DropdownMenu(expanded = defHarnessOpen, onDismissRequest = { defHarnessOpen = false }, containerColor = p.card) {
-                        installedHarnesses.forEach { h -> DropdownMenuItem(text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) }, onClick = { if (h.id != defaultHarness) { defaultHarness = h.id; defaultHarnessTouched = true; if (defaultModel.isNotBlank()) { defaultModel = ""; defaultTouched = true }; onSaved(""); if (store.models[h.id].isNullOrEmpty() && store.isConnected) loadCands(h.id) }; defHarnessOpen = false })
-                        }
-                    }
-                }
-                if (installedHarnesses.isEmpty()) { Text(store.t("engineNoInstalled"), color = p.mute, fontSize = PebbleFont.caption) }
-            }
-            CardDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(store.t("defaultModel"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); ModelInputWithMenu(value = defaultModel, placeholder = store.t("globalDefaultPh"), harness = defaultHarness, candidates = store.models[defaultHarness].orEmpty(), loading = defaultHarness in loadingModelsFor, onLoadCandidates = { loadCands(defaultHarness) }, onRefreshCandidates = { loadCands(defaultHarness, force = true) }, onValueChange = { next -> if (next != defaultModel) { defaultModel = next; defaultTouched = true; onSaved("") } }, store = store, title = store.t("defaultModel"), defaultRowModel = "")
-            }
+            HarnessModelInputWithMenu(
+                harness = defaultHarness,
+                model = defaultModel,
+                placeholder = store.t("globalDefaultPh"),
+                store = store,
+                onSelect = { nextH, nextM ->
+                    if (nextH.isNotEmpty() && nextH != defaultHarness) { defaultHarness = nextH; defaultHarnessTouched = true }
+                    if (nextM != defaultModel) { defaultModel = nextM; defaultTouched = true }
+                    onSaved("")
+                },
+                label = store.t("defaultModel"),
+                title = store.t("defaultModel"),
+            )
+            if (installedHarnesses.isEmpty()) { Text(store.t("engineNoInstalled"), color = p.mute, fontSize = PebbleFont.caption) }
             CardDivider(); var defPermOpen by remember { mutableStateOf(false) }; val permChoices = CANONICAL_PERMISSION_MODES
             Box {
                 Row(
@@ -80,20 +73,27 @@ private data class BotModelDraft(val harness: String, val model: String)
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             if (store.bots.isEmpty()) { Text(store.t("noBotsInSettings"), color = p.mute, fontSize = PebbleFont.body) } else {
                 store.bots.forEachIndexed { idx, b -> if (idx > 0) CardDivider()
-                    val d = drafts[b.id] ?: BotModelDraft(b.harness.orEmpty(), origModel(b)); val per = store.settings?.defaultModels?.get(d.harness).orEmpty().trim(); val ph = per.ifEmpty { resolveDefaultModel(defaultModel.trim(), d.harness, defaultHarness) }; var botHarnessMenu by remember { mutableStateOf(false) }
+                    val d = drafts[b.id] ?: BotModelDraft(b.harness.orEmpty(), origModel(b))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                             BotAvatar(id = b.id, size = 28.dp, index = idx, avatar = b.avatar, color = b.color)
                             Column(modifier = Modifier.weight(1f)) { Unit; Text(b.displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Text("@${b.id}", color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont) }
-                            Box {
-                                TextButton(onClick = { botHarnessMenu = true }, enabled = installedHarnesses.isNotEmpty()) { Text(text = harnessLabelForSelection(d.harness, store), color = if (installedHarnesses.isEmpty()) p.mute else p.accent, fontSize = PebbleFont.secondary); if (installedHarnesses.isNotEmpty()) { Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp)) } }
-                                DropdownMenu(expanded = botHarnessMenu, onDismissRequest = { botHarnessMenu = false }, containerColor = p.card) {
-                                    installedHarnesses.forEach { h -> DropdownMenuItem(text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) }, onClick = { if (h.id != d.harness) { drafts[b.id] = BotModelDraft(harness = h.id, model = ""); touchedBots = touchedBots + b.id; onSaved(""); if (store.models[h.id].isNullOrEmpty() && store.isConnected) loadCands(h.id) }; botHarnessMenu = false })
-                                    }
-                                }
-                            }
                         }
-                        ModelInputWithMenu(value = d.model, placeholder = store.t("inheritDefaultPh"), harness = d.harness, candidates = store.models[d.harness].orEmpty(), loading = d.harness in loadingModelsFor, onLoadCandidates = { loadCands(d.harness) }, onRefreshCandidates = { loadCands(d.harness, force = true) }, onValueChange = { next -> if (next != d.model) { drafts[b.id] = d.copy(model = next); touchedBots = touchedBots + b.id; onSaved("") } }, store = store, title = store.t("statModel"), resolvedDefaultModel = ph)
+                        HarnessModelInputWithMenu(
+                            harness = d.harness,
+                            model = d.model,
+                            placeholder = store.t("inheritDefaultPh"),
+                            store = store,
+                            onSelect = { nextH, nextM ->
+                                val resolvedH = nextH.ifEmpty { d.harness }
+                                if (resolvedH != d.harness || nextM != d.model) {
+                                    drafts[b.id] = BotModelDraft(harness = resolvedH, model = nextM)
+                                    touchedBots = touchedBots + b.id
+                                    onSaved("")
+                                }
+                            },
+                            title = store.t("statModel"),
+                        )
                     }
                 }
             }

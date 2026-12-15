@@ -12,7 +12,31 @@ export const BackgroundModelCard: React.FC<BackgroundModelCardProps> = ({ settin
         {savedCfg?.legacyDreamModel && (<div className="set-card-desc">{t('bgModelLegacyHint')}</div>)}
 
         {draft.provider === 'harness' ? (
-          <div className="two"><div className="fld"><label htmlFor="sBgHarness">{t('bgModelHarness')}</label><select id="sBgHarness" value={draft.harness} disabled={installedHarnesses.length === 0} onChange={(e) => { const nextH = e.target.value; update({ harness: nextH, model: '' }); if (nextH) void onLoadModels(nextH); }}><option value="">{t('bgModelHarnessAuto')}</option>{draft.harness && !installedHarnesses.some((h) => h.id === draft.harness) && (<option value={draft.harness} disabled>{harnessSelectionLabel(draft.harness, settings, t('notInstalled'))}</option>)} {installedHarnesses.map((h) => (<option key={h.id} value={h.id}>{h.label}</option>))}</select></div><div className="fld"><label htmlFor="sBgModel">{t('bgModelModel')}</label><ModelPickerField id="sBgModel" title={t('bgModelModel')} value={draft.model} onChange={(nextVal) => update({ model: nextVal })} harness={effectiveHarness} harnesses={settings?.harnesses} models={models} modelNames={modelNames} lang={lang} placeholder={t('bgModelModelPh')} defaultRowModel="" onLoadModels={onLoadModels} /></div></div>
+          <div className="fld">
+            <label htmlFor="sBgModel">{t('bgModelModel')}</label>
+            <ModelPickerField
+              id="sBgModel"
+              title={t('bgModelModel')}
+              value={draft.model}
+              harness={draft.harness}
+              harnesses={installedHarnesses}
+              settings={settings}
+              defaultHarness={defaultHarness}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              placeholder={t('bgModelModelPh')}
+              defaultRowModel=""
+              allowFollowParent
+              followParentLabel={t('bgModelHarnessAuto')}
+              disabled={installedHarnesses.length === 0}
+              onChangeHarnessModel={(nextH, nextM) => {
+                update({ harness: nextH, model: nextM });
+                if (nextH) void onLoadModels(nextH);
+              }}
+              onLoadModels={onLoadModels}
+            />
+          </div>
         ) : (
           <div className="set-stack">
             <div className="two"><div className="fld"><label htmlFor="sBgBaseUrl">{t('bgModelBaseUrl')}</label><input id="sBgBaseUrl" className="mono" spellCheck={false} placeholder={t('bgModelBaseUrlPh')} value={draft.baseUrl} onChange={(e) => update({ baseUrl: e.target.value })} /></div><div className="fld"><label htmlFor="sBgOpenAIModel">{t('bgModelModel')}</label><input id="sBgOpenAIModel" className="mono" spellCheck={false} placeholder={t('bgModelOpenAIModelPh')} value={draft.model} onChange={(e) => update({ model: e.target.value })} /></div></div>

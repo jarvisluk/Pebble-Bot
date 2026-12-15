@@ -29,8 +29,36 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({ active, settings, selfHo
 
       <section className="set-card" id="localDeskBox">
         <div className="set-card-hd"><h2>{t('localDesktopTitle')}</h2><span id="localDeskEngine" className={`st-txt mono${localDeskSupported ? ' ok' : ''}`}>{localDeskEngine || t('checking')}</span></div>
-        <div className="fld"><label>{t('deskWorkerHarness')} <em>{t('rtOptional')}</em></label><select id="sDeskHarness" value={deskHarness} onChange={(e) => { const next = e.target.value; setDeskHarness(next); setDeskTouched(true); if (next) void onLoadModels(next); }}><option value="">{t('deskWorkerFollowBot')}</option>{deskHarness && !installed.some((h) => h.id === deskHarness) && (<option value={deskHarness} disabled>{harnessSelectionLabel(deskHarness, settings, t('notInstalled'))}</option>)} {installed.map((h) => (<option key={h.id} value={h.id}>{h.label}</option>))}</select></div>
-        <div className="fld"><label htmlFor="sDeskModel">{t('deskWorkerModel')} <em>{t('deskWorkerModelHint')}</em></label><ModelPickerField id="sDeskModel" title={t('deskWorkerModel')} value={deskModel} onChange={(nextVal) => { if (nextVal === deskModel) return; setDeskModel(nextVal); setDeskTouched(true); }} harness={deskHarness} harnesses={installed} defaultHarness={settings?.defaultHarness || installed[0]?.id || ''} models={models} modelNames={modelNames} lang={lang} placeholder={t('rtModelPh')} onLoadModels={onLoadModels} onFocus={() => { if (deskHarness) void onLoadModels(deskHarness); else onPreloadAllModels(settings?.harnesses); }} /></div>
+        <div className="fld">
+          <label htmlFor="sDeskModel">{t('deskWorkerModel')} <em>{t('deskWorkerModelHint')}</em></label>
+          <ModelPickerField
+            id="sDeskModel"
+            title={t('deskWorkerModel')}
+            value={deskModel}
+            harness={deskHarness}
+            harnesses={installed}
+            settings={settings}
+            defaultHarness={settings?.defaultHarness || installed[0]?.id || ''}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            placeholder={t('rtModelPh')}
+            allowFollowParent
+            followParentLabel={t('deskWorkerFollowBot')}
+            onChangeHarnessModel={(nextH, nextM) => {
+              if (nextH === deskHarness && nextM === deskModel) return;
+              setDeskHarness(nextH);
+              setDeskModel(nextM);
+              setDeskTouched(true);
+              if (nextH) void onLoadModels(nextH);
+            }}
+            onLoadModels={onLoadModels}
+            onFocus={() => {
+              if (deskHarness) void onLoadModels(deskHarness);
+              else onPreloadAllModels(settings?.harnesses);
+            }}
+          />
+        </div>
         <div className="desk-worker-foot"><button type="button" id="sDeskWorkerSave" className="btn go set-save" disabled={!isDirty || deskSaving} onClick={() => void saveWorker()}>{deskSaving ? t('saving') : t('save')}</button></div>
         {deskErr && <div className="msg-err">{deskErr}</div>}
       </section>

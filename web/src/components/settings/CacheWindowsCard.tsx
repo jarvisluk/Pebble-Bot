@@ -30,10 +30,33 @@ export const CacheWindowsCard: React.FC<CacheWindowsCardProps> = ({ active, sett
 
       <form className="cw-probe-form" onSubmit={handleFormSubmit}>
         <div className="cw-probe-hd">{t('cacheProbeFormTitle')}</div>
-        <div className="cw-probe-grid">
-          <div className="fld"><label htmlFor="cwProbeHarness">{t('cacheProbeHarness')}</label><select id="cwProbeHarness" value={probeHarness} disabled={installedHarnesses.length === 0} onChange={(e) => { const next = e.target.value; setProbeHarness(next); if (next) void onLoadModels(next); }}>{installedHarnesses.length === 0 ? (<option value="">{t('notInstalled')}</option>) : (installedHarnesses.map((h) => (<option key={h.id} value={h.id}>{h.label}</option>)))}</select></div>
+        <div className="cw-probe-grid cw-probe-grid-unified">
+          <div className="fld">
+            <label htmlFor="cwProbeModel">{t('cacheProbeModel')}</label>
+            <ModelPickerField
+              id="cwProbeModel"
+              title={t('cacheProbeModel')}
+              value={probeModel}
+              harness={probeHarness}
+              harnesses={installedHarnesses}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              placeholder={t('cacheProbeModelPh')}
+              allowDefault={false}
+              disabled={installedHarnesses.length === 0}
+              onChangeHarnessModel={(nextH, nextM) => {
+                if (nextH) {
+                  setProbeHarness(nextH);
+                  void onLoadModels(nextH);
+                }
+                setProbeModel(nextM);
+              }}
+              onLoadModels={onLoadModels}
+            />
+          </div>
           <div className="fld"><label htmlFor="cwProbeProvider">{t('cacheProbeProvider')}</label><input id="cwProbeProvider" className="mono" spellCheck={false} placeholder={t('cacheProbeProviderPh')} value={probeProvider} onChange={(e) => setProbeProvider(e.target.value)} /></div>
-          <div className="fld"><label htmlFor="cwProbeModel">{t('cacheProbeModel')}</label><ModelPickerField id="cwProbeModel" title={t('cacheProbeModel')} value={probeModel} onChange={setProbeModel} harness={probeHarness} harnesses={settings?.harnesses} models={models} modelNames={modelNames} lang={lang} placeholder={t('cacheProbeModelPh')} allowDefault={false} onLoadModels={onLoadModels} /></div>
           <button type="submit" id="cwProbeStart" className="btn go" disabled={!probeHarness || !probeModel.trim() || startingKey === '__form__'}>{startingKey === '__form__' ? t('cacheProbeStarting') : t('cacheProbeStartBtn')}</button>
         </div>
         <div className="hint">{t('cacheProbeProviderHint')}</div>

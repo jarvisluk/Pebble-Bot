@@ -46,42 +46,22 @@ struct SettingsModelsTab: View {
     private var defaultsSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 3) {
-                HubMenuPicker(
-                    title: hub.t("defaultHarness"),
-                    selection: Binding(
-                        get: { defaultHarness },
-                        set: { next in
-                            guard next != defaultHarness else { return }
-                            defaultHarness = next
+                HubFormField(label: hub.t("defaultModel")) {
+                    HarnessModelFieldRow(
+                        title: hub.t("defaultModel"),
+                        harness: $defaultHarness,
+                        model: $defaultModel,
+                        placeholder: hub.t("globalDefaultPh"),
+                        onChanged: { nextH, _ in
                             defaultHarnessTouched = true
-                            if !defaultModel.trimmingCharacters(in: .whitespaces).isEmpty { defaultModel = ""; defaultTouched = true }
-                            saved = ""
-                            Task { _ = try? await hub.loadModels(next) }
-                        }
-                    ),
-                    options: installedHarnesses.map { ($0.id, $0.title) },
-                    fallbackLabel: harnessLabelForSelection(defaultHarness, from: hub),
-                    disabled: installedHarnesses.isEmpty
-                )
-                if installedHarnesses.isEmpty { Text(hub.t("engineNoInstalled")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-            }
-            HubFormField(label: hub.t("defaultModel")) {
-                ModelFieldRow(
-                    title: hub.t("defaultModel"),
-                    harness: defaultHarness,
-                    text: Binding(
-                        get: { defaultModel },
-                        set: {
-                            guard $0 != defaultModel else { return }
-                            defaultModel = $0
                             defaultTouched = true
                             saved = ""
-                        }
-                    ),
-                    placeholder: hub.t("globalDefaultPh"),
-                    defaultRowModel: "",
-                    onError: { error = $0 }
-                )
+                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                        },
+                        onError: { error = $0 }
+                    )
+                }
+                if installedHarnesses.isEmpty { Text(hub.t("engineNoInstalled")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
             }
             HubMenuPicker(
                 title: hub.t("permDefaultMode"),
@@ -102,56 +82,45 @@ struct SettingsModelsTab: View {
         Section(hub.t("botModelsSection")) {
             if hub.bots.isEmpty { Text(hub.t("noBotsInSettings")).foregroundStyle(.secondary) } else {
                 ForEach(Array(hub.bots.enumerated()), id: \.element.id) { i, b in
-                    let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b)); let per = (hub.settings?.defaultModels?[d.harness] ?? "").trimmingCharacters(in: .whitespaces); let ph = per.isEmpty ? resolveDefaultModel(defaultModel.trimmingCharacters(in: .whitespaces), d.harness, defaultHarness: defaultHarness) : per
+                    let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b))
+                    let botAccent = p.bot(b.id, i, custom: b.color).accent
                     VStack(alignment: .leading, spacing: 8) {
-                        let identity = HStack(spacing: 10) {
-                            BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color); VStack(alignment: .leading, spacing: 0) { Text(b.displayName).font(AppFont.font(.body, weight: .semibold)).lineLimit(1); Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1) }
+                        HStack(spacing: 10) {
+                            BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(b.displayName).font(AppFont.font(.body, weight: .semibold)).lineLimit(1)
+                                Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        let botHarnessLbl = harnessLabelForSelection(d.harness, from: hub)
-                        let harnessControl: AnyView = {
-                            if installedHarnesses.isEmpty { return AnyView(Text(botHarnessLbl).foregroundStyle(p.mute)) }
-                            return AnyView(
-                                Menu {
-                                    ForEach(installedHarnesses) { h in
-                                        Button {
-                                            guard h.id != d.harness else { return }
-                                            selectionFeedbackSeq += 1
-                                            drafts[b.id] = BotDraft(harness: h.id, model: "")
-                                            touchedBots.insert(b.id)
-                                            saved = ""
-                                            Task { _ = try? await hub.loadModels(h.id) }
-                                        } label: {
-                                            if h.id == d.harness { Label(h.title, systemImage: "checkmark") } else { Text(h.title) }
-                                        }
-                                    }
-                                } label: { (Text(botHarnessLbl).foregroundStyle(p.text2) + Text(" ") + Text(Image(systemName: "chevron.up.chevron.down")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                                .hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(hub.t("statHarness")).help(hub.t("statHarness")).accessibilityValue(botHarnessLbl).fixedSize()
-                            )
-                        }()
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 10) { identity; Spacer(minLength: 8); harnessControl }
-                            VStack(alignment: .leading, spacing: 6) {
-                                identity
-                                harnessControl
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        ModelFieldRow(
+                        HarnessModelFieldRow(
                             title: hub.t("statModel"),
-                            harness: d.harness,
-                            text: Binding(
-                                get: { d.model },
-                                set: {
-                                    guard $0 != d.model else { return }
-                                    var n = d
-                                    n.model = $0
-                                    drafts[b.id] = n
+                            harness: Binding(
+                                get: { drafts[b.id]?.harness ?? d.harness },
+                                set: { next in
+                                    var cur = drafts[b.id] ?? d
+                                    cur.harness = next
+                                    drafts[b.id] = cur
+                                    touchedBots.insert(b.id)
+                                    saved = ""
+                                }
+                            ),
+                            model: Binding(
+                                get: { drafts[b.id]?.model ?? d.model },
+                                set: { next in
+                                    var cur = drafts[b.id] ?? d
+                                    cur.model = next
+                                    drafts[b.id] = cur
                                     touchedBots.insert(b.id)
                                     saved = ""
                                 }
                             ),
                             placeholder: hub.t("inheritDefaultPh"),
-                            resolvedDefaultModel: ph,
+                            accentColor: botAccent,
+                            onChanged: { nextH, _ in
+                                selectionFeedbackSeq += 1
+                                if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                            },
                             onError: { error = $0 }
                         )
                     }.padding(.vertical, 2)

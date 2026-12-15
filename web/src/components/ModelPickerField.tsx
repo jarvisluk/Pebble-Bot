@@ -1,91 +1,392 @@
-import React, { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'; import { createPortal } from 'react-dom'; import type { HarnessInfo, ResolvedLang } from '../types'; import { formatCompactModelSummary, formatModelDisplayName, getModelCatalogIndex, pickModelVariant, resolveCatalogForModel, splitCompactModelDisplay, splitModelRoutePrefix, type GroupedModel, type ModelCatalogRow } from '../lib/composerModel'; import { translate } from '../lib/i18n'; import { HarnessIcon } from './HarnessIcon'; export interface ModelPickerFieldProps { id?: string; title: string; value: string; onChange: (next: string) => void; harness?: string; harnesses?: HarnessInfo[]; defaultHarness?: string; models: Record<string, string[]>; modelNames?: Record<string, Record<string, string>>; lang: ResolvedLang; placeholder: string; resolvedDefaultModel?: string; defaultRowModel?: string; allowDefault?: boolean; dropUp?: boolean; loading?: boolean; onLoadModels?: (harness: string, force?: boolean) => Promise<unknown>; onFocus?: () => void; }
-const INITIAL_VISIBLE_ROWS = 60;
-const VISIBLE_ROWS_STEP = 60;
-const CheckmarkIcon = (<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.8" /></svg>);
-const renderCheckmark = (checked: boolean) => (<span className="cset-check" aria-hidden="true">{checked ? CheckmarkIcon : null}</span>);
-interface ModelOptionRowProps { harnessId: string; group: GroupedModel; displayName: string; routePrefix: string; selected: boolean; onPick: (harnessId: string, group: GroupedModel) => void; }
-export const ModelOptionRow = memo<ModelOptionRowProps>(({ harnessId, group, displayName, routePrefix, selected, onPick }) => (
-  <button type="button" role="option" aria-selected={selected} className={`cset-row${selected ? ' sel' : ''}`} title={group.id} onClick={() => onPick(harnessId, group)}>
-    {routePrefix ? (<span className="cset-row-stack"><span className="cset-row-name">{displayName}</span><span className="cset-row-route">{routePrefix}</span></span>) : (<span className="cset-row-name">{displayName}</span>)}
-    {renderCheckmark(selected)}
-  </button>
-));
-function orderedGlobalHarnesses(harnesses: readonly HarnessInfo[], defaultHarness: string, models: Readonly<Record<string, readonly string[]>>): HarnessInfo[] { const seen = new Set<string>(); const out: HarnessInfo[] = []; const anyInstalled = harnesses.some((h) => h.installed === true); const push = (h?: HarnessInfo) => { if (!h || !h.id || seen.has(h.id)) return; seen.add(h.id); out.push(h); }; const def = harnesses.find((h) => h.id === defaultHarness); if (def && (!anyInstalled || def.installed === true)) push(def); for (const h of harnesses) { if (!anyInstalled || h.installed === true) push(h); } for (const h of harnesses) { if (!anyInstalled || (h.installed === true && (models[h.id]?.length ?? 0) > 0)) push(h); } return out; } interface PopoverCoords { left: number; width: number; top?: number; bottom?: number; maxHeight: number; }
-export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({ id, title, value, onChange, harness = '', harnesses = [], defaultHarness = '', models, modelNames = {}, lang, placeholder, resolvedDefaultModel = '', defaultRowModel, allowDefault = true, dropUp = false, loading = false, onLoadModels, onFocus }) => {
-  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]); const thinkingSelectId = useId(); const triggerWrapRef = useRef<HTMLDivElement | null>(null); const popRef = useRef<HTMLDivElement | null>(null); const searchRef = useRef<HTMLInputElement | null>(null); const mountedRef = useRef(true); const [open, setOpen] = useState(false); const [coords, setCoords] = useState<PopoverCoords | null>(null); const [draftHarness, setDraftHarness] = useState(''); const [draftModel, setDraftModel] = useState(''); const [query, setQuery] = useState(''); const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() => new Set()); const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({}); const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS); useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []); const trimmedHarness = harness.trim(); const trimmedValue = value.trim(); const pickerHarnesses = useMemo<HarnessInfo[]>(() => { if (trimmedHarness) { const found = harnesses.find((h) => h.id === trimmedHarness); return [found || { id: trimmedHarness, label: trimmedHarness, installed: true }]; } return orderedGlobalHarnesses(harnesses, defaultHarness, models); }, [trimmedHarness, harnesses, defaultHarness, models]); const resolvedCatalog = useMemo(() => resolveCatalogForModel(trimmedValue, trimmedHarness, pickerHarnesses, models, modelNames), [trimmedValue, trimmedHarness, pickerHarnesses, models, modelNames]); const compactDisplay = useMemo(() => splitCompactModelDisplay(trimmedValue, resolvedCatalog.catalog, trimmedValue, resolvedCatalog.displayNames), [trimmedValue, resolvedCatalog]); const trimmedResolvedDefault = resolvedDefaultModel.trim();
-  const defaultPlaceholderText = useMemo(() => { if (!trimmedResolvedDefault) return placeholder; const defCat = trimmedHarness ? models[trimmedHarness] : resolvedCatalog.catalog; const defNames = trimmedHarness ? modelNames[trimmedHarness] : resolvedCatalog.displayNames; const summary = formatCompactModelSummary(trimmedResolvedDefault, defCat, defNames, t); return summary ? t('defaultModelPh', { model: summary }) : placeholder; }, [trimmedResolvedDefault, placeholder, trimmedHarness, models, modelNames, resolvedCatalog, t]); const sheetDefaultRaw = (defaultRowModel ?? resolvedDefaultModel).trim(); const triggerLoadModels = useCallback(async (harnessId: string, force = false) => { if (!harnessId || !onLoadModels) return; if (!force && models[harnessId] && models[harnessId].length > 0) return; setLoadingMap((prev) => ({ ...prev, [harnessId]: true })); try { await onLoadModels(harnessId, force); } finally { if (mountedRef.current) { setLoadingMap((prev) => ({ ...prev, [harnessId]: false })); } } }, [models, onLoadModels]); useEffect(() => { if (!onLoadModels) return; if (trimmedHarness) { if (!models[trimmedHarness] || models[trimmedHarness].length === 0) { void onLoadModels(trimmedHarness, false); } return; } const primaryId = defaultHarness || pickerHarnesses[0]?.id || ''; if (primaryId && (!models[primaryId] || models[primaryId].length === 0)) { void onLoadModels(primaryId, false); } if (trimmedValue) { for (const h of pickerHarnesses) { if (!models[h.id] || models[h.id].length === 0) { void onLoadModels(h.id, false); } } } }, [trimmedHarness, trimmedValue, defaultHarness, pickerHarnesses, models, onLoadModels]);
-  const updatePosition = useCallback(() => { const el = triggerWrapRef.current; if (!el) return; const rect = el.getBoundingClientRect(); const vw = window.innerWidth; const vh = window.innerHeight; const margin = 12; const width = Math.min(360, vw - margin * 2); let left = rect.left; if (left + width > vw - margin) { left = rect.right - width; } left = Math.max(margin, Math.min(left, vw - width - margin)); const spaceBelow = vh - rect.bottom - margin; const spaceAbove = rect.top - margin; const placeBelow = (!dropUp && spaceBelow >= 280) || (!dropUp && spaceBelow >= spaceAbove) || (dropUp && spaceAbove < 240 && spaceBelow > spaceAbove); if (placeBelow) { setCoords({ left, width, top: rect.bottom + 6, maxHeight: Math.max(220, Math.min(480, spaceBelow - 6)) }); } else { setCoords({ left, width, bottom: vh - rect.top + 6, maxHeight: Math.max(220, Math.min(480, spaceAbove - 6)) }); } }, [dropUp]);
-  const openPicker = useCallback(() => { const targetHarness = resolvedCatalog.matchedHarnessId || trimmedHarness || defaultHarness || pickerHarnesses[0]?.id || ''; setDraftHarness(targetHarness); setDraftModel(trimmedValue); setQuery(''); setVisibleLimit(INITIAL_VISIBLE_ROWS); setExpandedHarnesses(new Set(targetHarness ? [targetHarness] : [])); setOpen(true); onFocus?.(); if (targetHarness && (!models[targetHarness] || models[targetHarness].length === 0)) { void triggerLoadModels(targetHarness, false); } }, [resolvedCatalog.matchedHarnessId, trimmedHarness, defaultHarness, pickerHarnesses, trimmedValue, onFocus, models, triggerLoadModels]); useLayoutEffect(() => { if (!open) return; updatePosition(); const onResize = () => updatePosition(); const onScroll = (e: Event) => { if (e.target instanceof Node && popRef.current?.contains(e.target)) return; updatePosition(); }; window.addEventListener('resize', onResize); window.addEventListener('scroll', onScroll, true); return () => { window.removeEventListener('resize', onResize); window.removeEventListener('scroll', onScroll, true); }; }, [open, updatePosition]); useEffect(() => { if (!open) return; const onMouseDown = (e: MouseEvent) => { const target = e.target as Node | null; if (!target) return; if (popRef.current?.contains(target)) return; if (triggerWrapRef.current?.contains(target)) return; setOpen(false); }; const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); } }; document.addEventListener('mousedown', onMouseDown); document.addEventListener('keydown', onKeyDown, true); return () => { document.removeEventListener('mousedown', onMouseDown); document.removeEventListener('keydown', onKeyDown, true); }; }, [open]);
-  const toggleHarnessExpand = (harnessId: string) => { const willExpand = !expandedHarnesses.has(harnessId); setExpandedHarnesses((prev) => { const next = new Set(prev); if (next.has(harnessId)) next.delete(harnessId); else next.add(harnessId); return next; }); if (willExpand && (!models[harnessId] || models[harnessId].length === 0)) { void triggerLoadModels(harnessId, false); } }; const handleConfirm = () => { onChange(draftModel.trim()); setOpen(false); }; const primaryEntry = pickerHarnesses[0] || null; const otherEntries = pickerHarnesses.slice(1); const trimmedQuery = query.trim(); const lowerQuery = trimmedQuery.toLowerCase(); const activeThinkingMatch = useMemo(() => { const target = draftModel || (allowDefault ? sheetDefaultRaw : ''); if (!target) return null; const order = [...(draftHarness ? [draftHarness] : []), ...pickerHarnesses.map((h) => h.id).filter((hid) => hid !== draftHarness)]; for (const hid of order) { const match = getModelCatalogIndex(models[hid], modelNames[hid]).byModelId.get(target); if (match && match.group.hasVariants) return match; } return null; }, [draftModel, allowDefault, sheetDefaultRaw, draftHarness, pickerHarnesses, models, modelNames]); const thinkingGroup = activeThinkingMatch?.group || null; const activeThinkingVariant = activeThinkingMatch?.variant || null; const inAnyCatalog = useMemo(() => { if (!draftModel) return false; return pickerHarnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).byModelId.has(draftModel)); }, [draftModel, pickerHarnesses, models, modelNames]);
-  const matchesAnyExactCatalog = useMemo(() => { if (!trimmedQuery) return true; return pickerHarnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).exactLowerNames.has(lowerQuery)); }, [trimmedQuery, lowerQuery, pickerHarnesses, models, modelNames]);
-  const handlePickModel = useCallback((harnessId: string, group: GroupedModel) => { setDraftHarness(harnessId); setDraftModel(pickModelVariant(group, activeThinkingVariant?.level, trimmedQuery)); }, [activeThinkingVariant?.level, trimmedQuery]);
-  const handleBodyScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => { const el = e.currentTarget; if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) { setVisibleLimit((prev) => prev + VISIBLE_ROWS_STEP); } }, []);
-  const renderModelList = (h: HarnessInfo, isPrimary: boolean) => {
-    const rawCatalog = models[h.id] || []; const hNames = modelNames[h.id]; const index = getModelCatalogIndex(rawCatalog, hNames); const baseRows: ModelCatalogRow[] = isPrimary && draftModel && !inAnyCatalog ? [{ group: { id: draftModel, hasVariants: false, variants: [{ level: '', modelId: draftModel }], defaultModelId: draftModel }, displayName: formatModelDisplayName(draftModel, hNames), routePrefix: splitModelRoutePrefix(draftModel).prefix, searchHaystack: `${draftModel}\n${formatModelDisplayName(draftModel, hNames)}`.toLowerCase() }, ...index.rows] : index.rows; const filteredRows = !lowerQuery ? baseRows : baseRows.filter((r) => r.searchHaystack.includes(lowerQuery)); const resolvedDefDisplay = sheetDefaultRaw ? formatCompactModelSummary(sheetDefaultRaw, rawCatalog, hNames, t) : ''; const defaultLabel = t('defaultModelLabel'); const showDefaultRow = allowDefault && isPrimary && (!lowerQuery || defaultLabel.toLowerCase().includes(lowerQuery) || 'default'.includes(lowerQuery) || sheetDefaultRaw.toLowerCase().includes(lowerQuery) || resolvedDefDisplay.toLowerCase().includes(lowerQuery)); const isLoading = Boolean(loadingMap[h.id]) || (isPrimary && loading); const isDefaultSelected = draftModel === ''; const showCustomRow = isPrimary && Boolean(trimmedQuery) && !matchesAnyExactCatalog && draftModel !== trimmedQuery;
-    const selectedGroupId = (pickerHarnesses.length === 1 || draftHarness === h.id) && draftModel ? (index.groupIdByModelId.get(draftModel) ?? draftModel) : '';
-    let effectiveLimit = visibleLimit;
-    if (selectedGroupId && filteredRows.length > effectiveLimit) {
-      const selIdx = filteredRows.findIndex((r) => r.group.id === selectedGroupId);
-      if (selIdx >= effectiveLimit) effectiveLimit = selIdx + 20;
-    }
-    const visibleRows = filteredRows.length > effectiveLimit ? filteredRows.slice(0, effectiveLimit) : filteredRows;
-    return (
-      <div className="cset-list" role="listbox" aria-label={h.label || h.id}>
-        {showDefaultRow && (<button type="button" role="option" aria-selected={isDefaultSelected} className={`cset-row${isDefaultSelected ? ' sel' : ''}`} onClick={() => setDraftModel('')}><span className="cset-row-name">{defaultLabel}</span>{resolvedDefDisplay && (<span className="cset-row-sub" title={sheetDefaultRaw}>{resolvedDefDisplay}</span>)} {renderCheckmark(isDefaultSelected)}</button>)}
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
+import {
+  formatCompactModelSummary,
+  resolveCatalogForModel,
+  splitCompactModelDisplay,
+} from '../lib/composerModel';
+import { translate } from '../lib/i18n';
+import { HarnessIcon } from './HarnessIcon';
+import { UnifiedModelMenu } from './UnifiedModelMenu';
 
-        {visibleRows.map((row) => (<ModelOptionRow key={row.group.id} harnessId={h.id} group={row.group} displayName={row.displayName} routePrefix={row.routePrefix} selected={Boolean(selectedGroupId) && selectedGroupId === row.group.id} onPick={handlePickModel} />))}
+export interface ModelPickerFieldProps {
+  id?: string;
+  title: string;
+  value: string;
+  onChange?: (next: string) => void;
+  onChangeHarnessModel?: (harness: string, model: string) => void;
+  harness?: string;
+  harnesses?: HarnessInfo[];
+  settings?: SettingsData | null;
+  defaultHarness?: string;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
+  lang: ResolvedLang;
+  placeholder: string;
+  resolvedDefaultModel?: string;
+  defaultRowModel?: string;
+  allowDefault?: boolean;
+  allowFollowParent?: boolean;
+  followParentLabel?: string;
+  followParentSub?: string;
+  dropUp?: boolean;
+  loading?: boolean;
+  disabled?: boolean;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<unknown>;
+  onFocus?: () => void;
+}
 
-        {isLoading && filteredRows.length === 0 && (<div className="cset-hint">{t('ubLoadingModels')}</div>)}
-
-        {!isLoading && !showDefaultRow && filteredRows.length === 0 && !showCustomRow && (<div className="cset-hint">{trimmedQuery ? t('noMatchingModels') : t('ubNoModelsFound')}</div>)}
-
-        {showCustomRow && (<button type="button" role="option" aria-selected={draftModel === trimmedQuery} className={`cset-row cset-row-custom${draftModel === trimmedQuery ? ' sel' : ''}`} onClick={() => { setDraftHarness(h.id); setDraftModel(trimmedQuery); }}><span className="cset-row-name">{t('useCustomModel', { model: trimmedQuery })}</span>{renderCheckmark(draftModel === trimmedQuery)}</button>)}
-      </div>
-    );
+function orderedHarnesses(
+  harnesses: readonly HarnessInfo[],
+  selectedHarness: string,
+  defaultHarness: string,
+  models: Readonly<Record<string, readonly string[]>>
+): HarnessInfo[] {
+  const seen = new Set<string>();
+  const out: HarnessInfo[] = [];
+  const anyInstalled = harnesses.some((h) => h.installed === true);
+  const push = (h?: HarnessInfo) => {
+    if (!h || !h.id || seen.has(h.id)) return;
+    seen.add(h.id);
+    out.push(h);
   };
-  const popoverStyle: React.CSSProperties | undefined = coords ? { left: coords.left, width: coords.width, ...(coords.top !== undefined ? { top: coords.top } : {}), ...(coords.bottom !== undefined ? { bottom: coords.bottom } : {}) } : undefined;
+  if (selectedHarness) {
+    push(harnesses.find((h) => h.id === selectedHarness) || { id: selectedHarness, label: selectedHarness, installed: true });
+  }
+  const def = harnesses.find((h) => h.id === defaultHarness);
+  if (def && (!anyInstalled || def.installed === true)) push(def);
+  for (const h of harnesses) {
+    if (!anyInstalled || h.installed === true) push(h);
+  }
+  for (const h of harnesses) {
+    if (!anyInstalled || (h.installed === true && (models[h.id]?.length ?? 0) > 0)) push(h);
+  }
+  return out;
+}
+
+interface PopoverCoords {
+  left: number;
+  width: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+}
+
+export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
+  id,
+  title,
+  value,
+  onChange,
+  onChangeHarnessModel,
+  harness = '',
+  harnesses = [],
+  settings = null,
+  defaultHarness = '',
+  models,
+  modelNames = {},
+  lang,
+  placeholder,
+  resolvedDefaultModel = '',
+  defaultRowModel,
+  allowDefault = true,
+  allowFollowParent = false,
+  followParentLabel = '',
+  followParentSub = '',
+  dropUp = false,
+  loading = false,
+  disabled = false,
+  onLoadModels,
+  onFocus,
+}) => {
+  const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
+  const triggerWrapRef = useRef<HTMLDivElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<PopoverCoords | null>(null);
+
+  const isUnified = Boolean(onChangeHarnessModel);
+  const trimmedHarness = harness.trim();
+  const trimmedValue = value.trim();
+  const effectiveHarnessesList = harnesses.length > 0 ? harnesses : settings?.harnesses || [];
+
+  const pickerHarnesses = useMemo<HarnessInfo[]>(() => {
+    if (isUnified) {
+      return orderedHarnesses(effectiveHarnessesList, trimmedHarness, defaultHarness || settings?.defaultHarness || '', models);
+    }
+    if (trimmedHarness) {
+      const found = effectiveHarnessesList.find((h) => h.id === trimmedHarness);
+      return [found || { id: trimmedHarness, label: trimmedHarness, installed: true }];
+    }
+    return orderedHarnesses(effectiveHarnessesList, '', defaultHarness || settings?.defaultHarness || '', models);
+  }, [isUnified, effectiveHarnessesList, trimmedHarness, defaultHarness, settings?.defaultHarness, models]);
+
+  const resolvedCatalog = useMemo(
+    () => resolveCatalogForModel(trimmedValue, trimmedHarness, pickerHarnesses, models, modelNames),
+    [trimmedValue, trimmedHarness, pickerHarnesses, models, modelNames]
+  );
+
+  const compactDisplay = useMemo(
+    () => splitCompactModelDisplay(trimmedValue, resolvedCatalog.catalog, trimmedValue, resolvedCatalog.displayNames),
+    [trimmedValue, resolvedCatalog]
+  );
+
+  const trimmedResolvedDefault = resolvedDefaultModel.trim();
+  const defaultPlaceholderText = useMemo(() => {
+    if (!trimmedResolvedDefault) return placeholder;
+    const defCat = trimmedHarness ? models[trimmedHarness] : resolvedCatalog.catalog;
+    const defNames = trimmedHarness ? modelNames[trimmedHarness] : resolvedCatalog.displayNames;
+    const summary = formatCompactModelSummary(trimmedResolvedDefault, defCat, defNames, t);
+    return summary ? t('defaultModelPh', { model: summary }) : placeholder;
+  }, [trimmedResolvedDefault, placeholder, trimmedHarness, models, modelNames, resolvedCatalog, t]);
+
+  const selectedHarnessInfo = useMemo(
+    () => effectiveHarnessesList.find((h) => h.id === trimmedHarness),
+    [effectiveHarnessesList, trimmedHarness]
+  );
+  const harnessTitle = selectedHarnessInfo?.label || trimmedHarness;
+
+  useEffect(() => {
+    if (!onLoadModels) return;
+    if (trimmedHarness) {
+      if (!models[trimmedHarness] || models[trimmedHarness].length === 0) {
+        void onLoadModels(trimmedHarness, false);
+      }
+      return;
+    }
+    const primaryId = defaultHarness || settings?.defaultHarness || pickerHarnesses[0]?.id || '';
+    if (primaryId && (!models[primaryId] || models[primaryId].length === 0)) {
+      void onLoadModels(primaryId, false);
+    }
+  }, [trimmedHarness, defaultHarness, settings?.defaultHarness, pickerHarnesses, models, onLoadModels]);
+
+  const updatePosition = useCallback(() => {
+    const el = triggerWrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+    const width = Math.min(360, vw - margin * 2);
+    let left = rect.left;
+    if (left + width > vw - margin) {
+      left = rect.right - width;
+    }
+    left = Math.max(margin, Math.min(left, vw - width - margin));
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const placeBelow =
+      (!dropUp && spaceBelow >= 280) ||
+      (!dropUp && spaceBelow >= spaceAbove) ||
+      (dropUp && spaceAbove < 240 && spaceBelow > spaceAbove);
+    if (placeBelow) {
+      setCoords({ left, width, top: rect.bottom + 6, maxHeight: Math.max(220, Math.min(480, spaceBelow - 6)) });
+    } else {
+      setCoords({ left, width, bottom: vh - rect.top + 6, maxHeight: Math.max(220, Math.min(480, spaceAbove - 6)) });
+    }
+  }, [dropUp]);
+
+  const openPicker = useCallback(() => {
+    if (disabled) return;
+    setOpen(true);
+    onFocus?.();
+  }, [disabled, onFocus]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+    const onResize = () => updatePosition();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popRef.current?.contains(e.target)) return;
+      updatePosition();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, updatePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popRef.current?.contains(target)) return;
+      if (triggerWrapRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  const handleConfirm = (nextHarness: string, nextModel: string) => {
+    if (onChangeHarnessModel) {
+      onChangeHarnessModel(nextHarness, nextModel);
+    } else {
+      onChange?.(nextModel);
+    }
+    setOpen(false);
+  };
+
+  const canClear = isUnified
+    ? allowFollowParent
+      ? Boolean(trimmedHarness || trimmedValue)
+      : Boolean(trimmedValue)
+    : Boolean(trimmedValue);
+
+  const handleClear = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (onChangeHarnessModel) {
+      if (allowFollowParent) {
+        onChangeHarnessModel('', '');
+      } else {
+        onChangeHarnessModel(trimmedHarness, '');
+      }
+    } else {
+      onChange?.('');
+    }
+  };
+
+  const popoverStyle: React.CSSProperties | undefined = coords
+    ? {
+        left: coords.left,
+        width: coords.width,
+        ...(coords.top !== undefined ? { top: coords.top } : {}),
+        ...(coords.bottom !== undefined ? { bottom: coords.bottom } : {}),
+      }
+    : undefined;
+
+  const initialMenuHarness = isUnified
+    ? trimmedHarness
+    : resolvedCatalog.matchedHarnessId || trimmedHarness || defaultHarness || pickerHarnesses[0]?.id || '';
+
   return (
     <>
-      <div ref={triggerWrapRef} className={`mpick${open ? ' open' : ''}`}>
-        <button type="button" id={id} className="mpick-btn" aria-haspopup="dialog" aria-expanded={open} title={trimmedValue || defaultPlaceholderText} onClick={() => { if (open) setOpen(false); else openPicker(); }}>{trimmedValue ? (<><span className="mpick-label">{compactDisplay.label}</span>{compactDisplay.thinkingLevel && (<span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>)}</>) : (<span className="mpick-placeholder">{defaultPlaceholderText}</span>)}</button>
+      <div ref={triggerWrapRef} className={`mpick${open ? ' open' : ''}${disabled ? ' disabled' : ''}`}>
+        <button
+          type="button"
+          id={id}
+          className="mpick-btn"
+          disabled={disabled}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          title={isUnified && harnessTitle ? `${harnessTitle}${trimmedValue ? ` · ${trimmedValue}` : ''}` : trimmedValue || defaultPlaceholderText}
+          onClick={() => {
+            if (open) setOpen(false);
+            else openPicker();
+          }}
+        >
+          {isUnified ? (
+            trimmedHarness ? (
+              <>
+                <HarnessIcon id={trimmedHarness} />
+                <span className="mpick-harness">{harnessTitle}</span>
+                <span className="mpick-sep" aria-hidden="true">
+                  ·
+                </span>
+                {trimmedValue ? (
+                  <>
+                    <span className="mpick-label">{compactDisplay.label}</span>
+                    {compactDisplay.thinkingLevel && (
+                      <span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="mpick-placeholder">{defaultPlaceholderText}</span>
+                )}
+              </>
+            ) : (
+              <span className="mpick-placeholder">
+                {allowFollowParent && followParentLabel
+                  ? followParentSub
+                    ? `${followParentLabel} · ${followParentSub}`
+                    : followParentLabel
+                  : defaultPlaceholderText}
+              </span>
+            )
+          ) : trimmedValue ? (
+            <>
+              <span className="mpick-label">{compactDisplay.label}</span>
+              {compactDisplay.thinkingLevel && (
+                <span className="mpick-level">{t(`thinkingLevel_${compactDisplay.thinkingLevel}`)}</span>
+              )}
+            </>
+          ) : (
+            <span className="mpick-placeholder">{defaultPlaceholderText}</span>
+          )}
+        </button>
 
-        {trimmedValue && (<button type="button" className="mpick-clear" aria-label={t('clear')} title={t('clear')} onClick={(e) => { e.stopPropagation(); onChange(''); }}> × </button>)}
+        {canClear && !disabled && (
+          <button
+            type="button"
+            className="mpick-clear"
+            aria-label={t('clear')}
+            title={t('clear')}
+            onClick={handleClear}
+          >
+            ×
+          </button>
+        )}
 
-        <button type="button" className="mpick-toggle" aria-label={title} tabIndex={-1} onClick={() => { if (open) setOpen(false); else openPicker(); }}><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
+        <button
+          type="button"
+          className="mpick-toggle"
+          aria-label={title}
+          disabled={disabled}
+          tabIndex={-1}
+          onClick={() => {
+            if (open) setOpen(false);
+            else openPicker();
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
       </div>
 
-      {open && typeof document !== 'undefined' &&
+      {open &&
+        typeof document !== 'undefined' &&
         createPortal(
           <div className="cset-layer cset-layer-portal" style={popoverStyle} role="presentation">
             <div className="cset-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />
-            <div ref={popRef} className="cset-pop" style={coords ? { maxHeight: coords.maxHeight } : undefined} role="dialog" aria-label={title}>
-              <div className="cset-hd"><button type="button" className="cset-icon-btn" aria-label={t('cancel')} title={t('cancel')} onClick={() => setOpen(false)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg></button><h3 className="cset-title">{title}</h3><button type="button" data-testid="modelPicker.done" className="cset-confirm-btn" aria-label={t('done')} title={t('done')} onClick={handleConfirm}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5 13l4 4L19 7" /></svg></button></div>
-
-              <div className="cset-body" onScroll={handleBodyScroll}>
-                {thinkingGroup && activeThinkingVariant && (<div className="cset-opt-sec"><div className="cset-opt-row"><label htmlFor={thinkingSelectId} className="cset-opt-lbl">{t('thinkingLevel')}</label><select id={thinkingSelectId} className="cset-opt-sel" value={activeThinkingVariant.modelId} onChange={(e) => setDraftModel(e.target.value)}>{thinkingGroup.variants.map((v) => (<option key={v.modelId} value={v.modelId}>{v.level ? t(`thinkingLevel_${v.level}`) : t('defaultModelLabel')}</option>))}</select></div></div>)}
-
-                {primaryEntry ? (<div className="cset-group"><div className="cset-group-hd is-primary"><div className="cset-group-id"><HarnessIcon id={primaryEntry.id} /><span className="cset-group-name">{primaryEntry.label || primaryEntry.id}</span>{models[primaryEntry.id] !== undefined && (<span className="cset-group-count">{getModelCatalogIndex(models[primaryEntry.id], modelNames[primaryEntry.id]).rows.length}</span>)}</div>{onLoadModels && (<button type="button" className={`cset-refresh-btn${loadingMap[primaryEntry.id] ? ' spinning' : ''}`} aria-label={t('refresh')} title={t('refresh')} disabled={Boolean(loadingMap[primaryEntry.id])} onClick={() => void triggerLoadModels(primaryEntry.id, true)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button>)}</div>{renderModelList(primaryEntry, true)}</div>) : (<div className="cset-list">{allowDefault && (<button type="button" role="option" aria-selected={draftModel === ''} className={`cset-row${draftModel === '' ? ' sel' : ''}`} onClick={() => setDraftModel('')}><span className="cset-row-name">{t('defaultModelLabel')}</span>{renderCheckmark(draftModel === '')}</button>)} {draftModel && (<button type="button" role="option" aria-selected className="cset-row sel" onClick={() => setDraftModel(draftModel)}><span className="cset-row-name">{formatModelDisplayName(draftModel)}</span>{renderCheckmark(true)}</button>)} {trimmedQuery && trimmedQuery !== draftModel ? (<button type="button" role="option" aria-selected={false} className="cset-row cset-row-custom" onClick={() => setDraftModel(trimmedQuery)}><span className="cset-row-name">{t('useCustomModel', { model: trimmedQuery })}</span>{renderCheckmark(false)}</button>) : !draftModel ? (<div className="cset-hint">{t('ubNoModelsFound')}</div>) : null}</div>)}
-
-                {otherEntries.length > 0 && (
-                  <div className="cset-others">
-                    {otherEntries.map((h) => {
-                      const hIndex = getModelCatalogIndex(models[h.id], modelNames[h.id]); const hasSearchHit = Boolean(lowerQuery) && hIndex.rows.some((r) => r.searchHaystack.includes(lowerQuery)); const isExpanded = expandedHarnesses.has(h.id) || hasSearchHit; const knownCount = models[h.id] !== undefined ? hIndex.rows.length : undefined; const isSelectedHarness = Boolean(draftModel) && draftHarness === h.id;
-                      return (
-                        <div key={h.id} className="cset-group cset-group-other">
-                          <div className="cset-group-hd-wrap">
-                            <button type="button" className={`cset-group-toggle${isSelectedHarness ? ' is-active' : ''}`} aria-expanded={isExpanded} onClick={() => toggleHarnessExpand(h.id)}><HarnessIcon id={h.id} /><span className="cset-group-name">{h.label || h.id}</span>{knownCount !== undefined && (<span className="cset-group-count">{knownCount}</span>)}<svg className={`cset-chev${isExpanded ? ' open' : ''}`} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg></button>
-                            {isExpanded && onLoadModels && (<button type="button" className={`cset-refresh-btn${loadingMap[h.id] ? ' spinning' : ''}`} aria-label={t('refresh')} title={t('refresh')} disabled={Boolean(loadingMap[h.id])} onClick={(e) => { e.stopPropagation(); void triggerLoadModels(h.id, true); }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg></button>)}
-                          </div>
-                          {isExpanded && renderModelList(h, false)}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="cset-foot"><div className="cset-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg><input ref={searchRef} type="text" data-testid="modelPicker.search" value={query} placeholder={t('findModelPh')} aria-label={t('findModelPh')} spellCheck={false} autoComplete="off" onChange={(e) => setQuery(e.target.value)} />{query.length > 0 && (<button type="button" className="cset-search-clear" aria-label={t('memClearSearch')} onClick={() => { setQuery(''); searchRef.current?.focus(); }}> × </button>)}</div></div>
-            </div>
+            <UnifiedModelMenu
+              key={`${initialMenuHarness}-${trimmedValue}`}
+              title={title}
+              harnesses={pickerHarnesses}
+              selectedHarness={initialMenuHarness}
+              selectedModel={trimmedValue}
+              settings={settings}
+              models={models}
+              modelNames={modelNames}
+              lang={lang}
+              unifiedHarnessMode={isUnified}
+              allowFollowParent={allowFollowParent}
+              followParentLabel={followParentLabel}
+              followParentSub={followParentSub}
+              allowDefault={allowDefault}
+              defaultRowModel={defaultRowModel ?? resolvedDefaultModel}
+              loading={loading}
+              onConfirm={handleConfirm}
+              onClose={() => setOpen(false)}
+              onLoadModels={onLoadModels}
+              popRef={popRef}
+              popStyle={coords ? { maxHeight: coords.maxHeight } : undefined}
+              testIdPrefix="modelPicker"
+            />
           </div>,
           document.body
         )}

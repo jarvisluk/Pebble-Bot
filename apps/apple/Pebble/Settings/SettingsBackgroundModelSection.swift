@@ -7,9 +7,24 @@ extension SettingsModelsTab {
         return Section {
             if let legacy = savedCfg?.legacyDreamModel, !legacy.isEmpty { Text(hub.t("bgModelLegacyHint")).font(AppFont.font(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }; HubSegmentedPicker(selection: Binding(get: { bgProvider }, set: { next in guard next != bgProvider else { return }; bgProvider = next; bgTouched = true; bgTestOk = nil; bgTestMessage = ""; saved = "" }), options: [("harness", hub.t("bgModelProviderHarness")), ("openai", hub.t("bgModelProviderOpenAI"))])
             if bgProvider == "harness" {
-                let harnessOptions: [(String, String)] =
-                    [("", hub.t("bgModelHarnessAuto"))] + installedHarnesses.map { ($0.id, $0.title) }
-                HubMenuPicker(title: hub.t("bgModelHarness"), selection: Binding(get: { bgHarness }, set: { next in guard next != bgHarness else { return }; bgHarness = next; bgModel = ""; bgTouched = true; bgTestOk = nil; bgTestMessage = ""; saved = ""; if !next.isEmpty { Task { _ = try? await hub.loadModels(next) } } }), options: harnessOptions, fallbackLabel: bgHarness.isEmpty ? hub.t("bgModelHarnessAuto") : harnessLabelForSelection(bgHarness, from: hub), disabled: installedHarnesses.isEmpty); HubFormField(label: hub.t("bgModelModel")) { ModelFieldRow(title: hub.t("bgModelModel"), harness: effectiveHarness, text: Binding(get: { bgModel }, set: { guard $0 != bgModel else { return }; bgModel = $0; bgTouched = true; bgTestOk = nil; bgTestMessage = ""; saved = "" }), placeholder: hub.t("bgModelModelPh"), defaultRowModel: "", onError: { error = $0 }) }
+                HubFormField(label: hub.t("bgModelModel")) {
+                    HarnessModelFieldRow(
+                        title: hub.t("bgModelModel"),
+                        harness: $bgHarness,
+                        model: $bgModel,
+                        placeholder: hub.t("bgModelModelPh"),
+                        allowFollowParent: true,
+                        followParentLabel: hub.t("bgModelHarnessAuto"),
+                        onChanged: { nextH, _ in
+                            bgTouched = true
+                            bgTestOk = nil
+                            bgTestMessage = ""
+                            saved = ""
+                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                        },
+                        onError: { error = $0 }
+                    )
+                }
             } else {
                 HubFormField(label: hub.t("bgModelBaseUrl")) { TextField(hub.t("bgModelBaseUrl"), text: Binding(get: { bgBaseUrl }, set: { guard $0 != bgBaseUrl else { return }; bgBaseUrl = $0; bgTouched = true; bgTestOk = nil; bgTestMessage = ""; saved = "" }), prompt: Text(hub.t("bgModelBaseUrlPh"))).monoInput().urlKeyboard().frame(minHeight: platformMinHitTarget).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }; HubFormField(label: hub.t("bgModelModel")) { TextField(hub.t("bgModelModel"), text: Binding(get: { bgModel }, set: { guard $0 != bgModel else { return }; bgModel = $0; bgTouched = true; bgTestOk = nil; bgTestMessage = ""; saved = "" }), prompt: Text(hub.t("bgModelOpenAIModelPh"))).monoInput().frame(minHeight: platformMinHitTarget).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
                 HubFormField(label: hub.t("bgModelApiKey")) {

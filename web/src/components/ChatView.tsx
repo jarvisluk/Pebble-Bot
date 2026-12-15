@@ -64,6 +64,7 @@ interface ChatViewProps {
   onUpdateBotRuntime?: (botId: string, patch: BotRuntimePatch) => Promise<boolean>;
   detailOpen?: boolean;
   onOpenDetail: () => void;
+  onOpenBotInfo?: () => void;
   onInspectTask?: (taskId: string) => void;
   onInspectRipple?: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
@@ -134,6 +135,7 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   onUpdateBotRuntime,
   detailOpen = false,
   onOpenDetail,
+  onOpenBotInfo,
   onInspectTask,
   onInspectRipple,
   onCloseRipple,
@@ -176,7 +178,7 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   const queuedItems = activeBot?.queuedItems ?? EMPTY_QUEUED_ITEMS; const composerTopDock = useMemo(() => !inDesktopSidebar && activeBot && onInspectTask ? (<TaskStrip bots={bots} tasks={tasks} lang={lang} onInspectTask={onInspectTask} />) : null, [inDesktopSidebar, activeBot, onInspectTask, bots, tasks, lang]);
   return (
     <div id={inDesktopSidebar ? 'deskChatView' : 'chatView'} className={`main-pane${inDesktopSidebar ? ' desk-chat-pane' : ' view-pane'}`} hidden={inDesktopSidebar ? false : hidden} aria-hidden={inDesktopSidebar ? false : viewState !== 'active'} data-view-state={inDesktopSidebar ? 'active' : viewState} data-view-dir={inDesktopSidebar ? undefined : viewDir} data-view-anim={inDesktopSidebar ? '0' : viewAnim ? '1' : '0'} style={botAccentStyle}>
-      <ChatHeader inDesktopSidebar={inDesktopSidebar} bots={bots} activeBot={activeBot} takeovers={takeovers} activeDeskTarget={activeDeskTarget} deskOpen={deskOpen} hasUnreadLatestStage={hasUnreadLatestStage} subBotSummary={headerSubBotSummary} lang={lang} onOpenMenu={onOpenMenu} onToggleDesktop={onToggleDesktop} onOpenStage={onOpenStage} onOpenDesktopTarget={onOpenDesktopTarget} onSwitchBackLocal={onSwitchBackLocal} onResolveTakeover={onResolveTakeover} detailOpen={detailOpen} onOpenDetail={onOpenDetail} onSelectBot={onSelectBot} onCloseDesktopChat={onCloseDesktopChat} onBackFromDesktop={onBackFromDesktop} searchOpen={searchOpen} onToggleSearch={canSearch ? (searchOpen ? closeSearch : openSearch) : undefined} />
+      <ChatHeader inDesktopSidebar={inDesktopSidebar} bots={bots} activeBot={activeBot} takeovers={takeovers} activeDeskTarget={activeDeskTarget} deskOpen={deskOpen} hasUnreadLatestStage={hasUnreadLatestStage} subBotSummary={headerSubBotSummary} lang={lang} onOpenMenu={onOpenMenu} onToggleDesktop={onToggleDesktop} onOpenStage={onOpenStage} onOpenDesktopTarget={onOpenDesktopTarget} onSwitchBackLocal={onSwitchBackLocal} onResolveTakeover={onResolveTakeover} detailOpen={detailOpen} onOpenDetail={onOpenDetail} onOpenBotInfo={onOpenBotInfo} onSelectBot={onSelectBot} onCloseDesktopChat={onCloseDesktopChat} onBackFromDesktop={onBackFromDesktop} searchOpen={searchOpen} onToggleSearch={canSearch ? (searchOpen ? closeSearch : openSearch) : undefined} />
 
       {canSearch && searchOpen && activeBot && (<ChatSearchBar lang={lang} bots={bots} activeBot={activeBot} messages={messages} inputRef={searchInputRef} onQueryChange={setSearchQuery} onJump={jumpToMessage} onClose={closeSearch} />)}
 
