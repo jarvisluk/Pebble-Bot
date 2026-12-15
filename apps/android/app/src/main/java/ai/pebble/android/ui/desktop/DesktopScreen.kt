@@ -86,7 +86,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         if (activeKind != StageKind.DESKTOP && activeKind != StageKind.DESKTOP_GRID) { store.reportViewerFocus(clientId = viewerClientId, clear = true); return@LaunchedEffect }
         while (isActive) { if (activeKind == StageKind.DESKTOP_GRID) { store.reportViewerFocus(clientId = viewerClientId, botId = resolvedBotId, mode = "grid", targets = targets.map { it.id }) } else { val label = targets.firstOrNull { it.id == target }?.displayName ?: target; store.reportViewerFocus(clientId = viewerClientId, botId = resolvedBotId, mode = "single", target = target, name = label) }; delay(45_000L) }
     }
-    DisposableEffect(Unit) { onDispose { router.desktopStream.releaseLease(DesktopStreamOwner.STAGE, immediate = true); controlClient.dispose(); store.scope.launch { store.reportViewerFocus(clientId = viewerClientId, clear = true) } } }
+    DisposableEffect(Unit) { onDispose { router.desktopStream.releaseLease(DesktopStreamOwner.STAGE, immediate = false); store.scope.launch { kotlinx.coroutines.yield(); controlClient.dispose(); store.reportViewerFocus(clientId = viewerClientId, clear = true) } } }
     LaunchedEffect(target, streaming, activeKind, isStarted, retrySeq, useV2Control, controlClient.connected) {
         if (activeKind != StageKind.DESKTOP || !isStarted) return@LaunchedEffect; if (useV2Control && controlClient.connected) return@LaunchedEffect; delay(80L)
         while (isActive && streaming && activeKind == StageKind.DESKTOP && isStarted) {

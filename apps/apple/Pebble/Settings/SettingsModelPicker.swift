@@ -454,14 +454,14 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
             .accessibilityAddTraits(.isButton)
         }
         if isExpanded {
-            harnessModelRows(for: harness, index: index, isPrimary: false, insideDisclosure: true, hasNextOuterRow: !isLastSecondary, preferredLevel: preferredLevel, singleHarness: false, inAnyCatalog: true, matchesAnyExactCatalog: true)
+            harnessModelRows(for: harness, index: index, preFilteredRows: filtered, isPrimary: false, insideDisclosure: true, hasNextOuterRow: !isLastSecondary, preferredLevel: preferredLevel, singleHarness: false, inAnyCatalog: true, matchesAnyExactCatalog: true)
         }
     }
 
-    @ViewBuilder private func harnessModelRows(for harness: HarnessInfo, index: ModelCatalogIndex, isPrimary: Bool, insideDisclosure: Bool, hasNextOuterRow: Bool, preferredLevel: String?, singleHarness: Bool, inAnyCatalog: Bool, matchesAnyExactCatalog: Bool) -> some View {
+    @ViewBuilder private func harnessModelRows(for harness: HarnessInfo, index: ModelCatalogIndex, preFilteredRows: [ModelCatalogRow]? = nil, isPrimary: Bool, insideDisclosure: Bool, hasNextOuterRow: Bool, preferredLevel: String?, singleHarness: Bool, inAnyCatalog: Bool, matchesAnyExactCatalog: Bool) -> some View {
         let rows = index.rows
         let names = hub.modelNames[harness.id]
-        let filtered = filteredCatalogRows(from: rows)
+        let filtered = preFilteredRows ?? filteredCatalogRows(from: rows)
         let isLoading = loadingHarnesses.contains(harness.id)
         let perHarnessDef = unifiedHarnessMode
             ? resolveHarnessDefaultModel(harness.id, settings: hub.settings)
@@ -534,8 +534,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                 }.padding(.leading, insideDisclosure ? 36 : 16).padding(.trailing, 16).padding(.vertical, platformIsTouch ? 4 : 9)
             }
         } else {
-            ForEach(filtered.indices, id: \.self) { idx in
-                let row = filtered[idx]
+            ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, row in
                 let isSelected = (selectedGroupId == row.id)
                 ModelOptionRowView(
                     title: row.displayName,
