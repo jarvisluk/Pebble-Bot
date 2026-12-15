@@ -2,10 +2,49 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def parse_dotenv(path):
+    env = {}
+    if not path or not os.path.isfile(path):
+        return env
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                if k:
+                    env[k] = v
+    except Exception:
+        pass
+    return env
+
+
+def expand_env_value(val, env_map):
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    pattern = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+    def repl(match):
+        name = match.group(1) or match.group(2)
+        return env_map.get(name, os.environ.get(name, ""))
+
+    return pattern.sub(repl, s).strip()
 
 
 def normalize_base_url(health_url, cfg_addr):
@@ -40,11 +79,28 @@ def load_config_http(config_paths):
                 data = json.load(f)
         except Exception:
             continue
+        cfg_dir = os.path.dirname(os.path.abspath(path))
+        env_map = {}
+        for candidate in (os.path.join(os.path.dirname(cfg_dir), ".env"), os.path.join(cfg_dir, ".env")):
+            env_map.update(parse_dotenv(candidate))
         http_cfg = data.get("http") if isinstance(data, dict) else {}
         if not isinstance(http_cfg, dict):
             http_cfg = {}
-        token = str(http_cfg.get("apiToken") or "").strip()
-        addr = str(http_cfg.get("addr") or "").strip()
+        token = expand_env_value(http_cfg.get("apiToken"), env_map)
+        if not token:
+            token = (
+                env_map.get("PEBBLE_API_TOKEN")
+                or env_map.get("BOT_HUB_API_TOKEN")
+                or os.environ.get("PEBBLE_API_TOKEN")
+                or os.environ.get("BOT_HUB_API_TOKEN")
+                or ""
+            ).strip()
+        addr = expand_env_value(http_cfg.get("addr"), env_map)
+        if not addr:
+            host = expand_env_value(http_cfg.get("host"), env_map) or "127.0.0.1"
+            port = http_cfg.get("port")
+            if port:
+                addr = f"{host}:{int(port)}"
         return addr, token
     return "", ""
 

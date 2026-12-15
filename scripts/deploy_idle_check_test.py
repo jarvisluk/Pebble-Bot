@@ -166,6 +166,18 @@ class DeployIdleCheckTest(unittest.TestCase):
             self.assertEqual(mod.normalize_base_url("", addr), "http://127.0.0.1:4567")
             self.assertEqual(mod.normalize_base_url("http://127.0.0.1:3789/healthz", addr), "http://127.0.0.1:3789")
 
+            cfg_dir = os.path.join(tmp, "srv", "config")
+            os.makedirs(cfg_dir)
+            with open(os.path.join(tmp, "srv", ".env"), "w", encoding="utf-8") as f:
+                f.write('PEBBLE_API_TOKEN="from-dotenv-tok"\n')
+            srv_cfg = os.path.join(cfg_dir, "bots.json")
+            with open(srv_cfg, "w", encoding="utf-8") as f:
+                json.dump({"http": {"host": "127.0.0.1", "port": 3790, "apiToken": "${PEBBLE_API_TOKEN}"}}, f)
+            addr2, token2 = mod.load_config_http([srv_cfg])
+            self.assertEqual(addr2, "127.0.0.1:3790")
+            self.assertEqual(token2, "from-dotenv-tok")
+            self.assertEqual(mod.normalize_base_url("", addr2), "http://127.0.0.1:3790")
+
 
 if __name__ == "__main__":
     unittest.main()
