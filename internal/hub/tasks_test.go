@@ -320,7 +320,9 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		if len(mainPrompts) >= 2 {
-			woke = strings.Contains(mainPrompts[1], "result:wake-job") && strings.Contains(mainPrompts[1], "[Coordinator action:")
+			woke = strings.Contains(mainPrompts[1], "result:wake-job") &&
+				strings.Contains(mainPrompts[1], "[Coordinator action:") &&
+				strings.Contains(mainPrompts[1], "plain-language outcomes")
 			mu.Unlock()
 			if woke {
 				break

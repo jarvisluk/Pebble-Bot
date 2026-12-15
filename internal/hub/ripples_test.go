@@ -1351,8 +1351,8 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	mu.Lock()
 	gotCoordPrompt := coordPrompts[len(coordPrompts)-1]
 	mu.Unlock()
-	if !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") {
-		t.Fatalf("expected Coordinator Reminder to include --remove-worktree and --cleanup-worktrees, got:\n%s", gotCoordPrompt)
+	if !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") || !strings.Contains(gotCoordPrompt, "plain language") {
+		t.Fatalf("expected Coordinator Reminder to include --remove-worktree, --cleanup-worktrees, and plain language guidance, got:\n%s", gotCoordPrompt)
 	}
 
 	if res, err := h.LandRippleMember(ctx, r.ID, "landedw", false); err != nil || !res.Landed || res.RemovedWorktree {

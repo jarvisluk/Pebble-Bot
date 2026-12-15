@@ -1008,6 +1008,9 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	if !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "never forward a passive dead-end conclusion") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`") {
 		t.Fatalf("PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	}
+	if !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly") {
+		t.Fatalf("PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
+	}
 }
 
 func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {

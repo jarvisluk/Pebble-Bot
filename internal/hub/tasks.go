@@ -4615,7 +4615,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 				body = "(no output)"
 			}
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		case state.TaskStatusCancelled:
 			summary = fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
 			if reason := strings.TrimSpace(task.Error); reason != "" {
@@ -4630,7 +4630,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		}
 
 		if hop >= MaxBotHopDepth {
