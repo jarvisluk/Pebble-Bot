@@ -72,7 +72,7 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 	}
 	t.state, t.err, t.link, t.handle = "connecting", "", "", nil
 	srv := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
+		Handler: handler, ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, viaTailcatKey, true)
 		},

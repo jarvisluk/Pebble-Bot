@@ -8,11 +8,41 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 )
 
-const gzipMinBytes = 1024
+const (
+	gzipMinBytes             = 1024
+	maxCompressedRequestSize = 32 << 20
+)
+
+type gzipRequestBody struct {
+	gz   *gzip.Reader
+	orig io.ReadCloser
+}
+
+func (b *gzipRequestBody) Read(p []byte) (int, error) { return b.gz.Read(p) }
+func (b *gzipRequestBody) Close() error {
+	err1 := b.gz.Close()
+	err2 := b.orig.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func isAlreadyCompressedPath(relPath string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif",
+		".zip", ".gz", ".tgz", ".zst", ".bz2", ".xz", ".7z", ".rar",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
+		".pdf", ".woff", ".woff2":
+		return true
+	}
+	return false
+}
 
 var gzipWriterPool = sync.Pool{
 	New: func() any {
@@ -60,8 +90,11 @@ func shouldSkipGzipRequest(r *http.Request) bool {
 		return true
 	}
 	p := r.URL.Path
+	if p == "/api/sync/file" {
+		return isAlreadyCompressedPath(r.URL.Query().Get("path"))
+	}
 	switch {
-	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/sync/file", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
+	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
 		return true
 	}
 	return false
@@ -106,11 +139,11 @@ func addVaryAcceptEncoding(h http.Header) {
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	status                            int
-	wroteHeader, decided, compressing bool
-	buf                               []byte
-	inlineBuf                         [gzipMinBytes]byte
-	gz                                *gzip.Writer
+	status                                           int
+	wroteHeader, decided, compressing, forceCompress bool
+	buf                                              []byte
+	inlineBuf                                        [gzipMinBytes]byte
+	gz                                               *gzip.Writer
 }
 
 func (w *gzipResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -124,7 +157,7 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 		w.ResponseWriter.WriteHeader(code)
 		return
 	}
-	if ct := w.Header().Get("Content-Type"); ct != "" && !isCompressibleContentType(ct) {
+	if ct := w.Header().Get("Content-Type"); !w.forceCompress && ct != "" && !isCompressibleContentType(ct) {
 		w.decided = true
 		w.ResponseWriter.WriteHeader(code)
 	}
@@ -175,7 +208,7 @@ func (w *gzipResponseWriter) Write(p []byte) (int, error) {
 		ct = http.DetectContentType(sample)
 		w.Header().Set("Content-Type", ct)
 	}
-	if !isCompressibleContentType(ct) {
+	if !w.forceCompress && !isCompressibleContentType(ct) {
 		w.switchToRaw()
 		return w.ResponseWriter.Write(p)
 	}
@@ -216,10 +249,21 @@ func (w *gzipResponseWriter) close() {
 		zzIf(w.wroteHeader, func() { w.ResponseWriter.WriteHeader(w.status) })
 		zzIf(len(w.buf) > 0, func() { _, _ = w.ResponseWriter.Write(w.buf) })
 	}
-	w.ResponseWriter, w.buf, w.status, w.wroteHeader, w.decided, w.compressing = nil, nil, 0, false, false, false
+	w.ResponseWriter, w.buf, w.status, w.wroteHeader, w.decided, w.compressing, w.forceCompress = nil, nil, 0, false, false, false, false
 }
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+			orig := r.Body
+			gz, err := gzip.NewReader(io.LimitReader(orig, maxCompressedRequestSize))
+			if err != nil {
+				http.Error(w, `{"error":"invalid gzip request body"}`, http.StatusBadRequest)
+				return
+			}
+			r.Body = &gzipRequestBody{gz: gz, orig: orig}
+			r.Header.Del("Content-Encoding")
+			r.ContentLength = -1
+		}
 		if shouldSkipGzipRequest(r) {
 			next.ServeHTTP(w, r)
 			return
@@ -228,6 +272,7 @@ func withGzip(next http.Handler) http.Handler {
 		gw := gzipResponseWriterPool.Get().(*gzipResponseWriter)
 		gw.ResponseWriter = w
 		gw.buf = gw.inlineBuf[:0]
+		gw.forceCompress = r.URL.Path == "/api/sync/file" && !isAlreadyCompressedPath(r.URL.Query().Get("path"))
 		defer func() {
 			gw.close()
 			gzipResponseWriterPool.Put(gw)

@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -443,9 +442,11 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	}
 	cli := &http.Client{Timeout: 30 * time.Second}
 	var rawMeshLink string
-	if strings.HasPrefix(strings.ToLower(peerURL), "mesh://") {
-		rawMeshLink = peerURL
-		dcli, dbase, dtok, cleanup, err := s.dialPeerHTTP(r.Context(), config.SyncPeerConfig{ID: "mesh-peer", URL: peerURL, Token: peerToken}, 30*time.Second)
+	if lowerPeer := strings.ToLower(peerURL); strings.HasPrefix(lowerPeer, "mesh://") || strings.HasPrefix(lowerPeer, "tailcat://") || strings.HasPrefix(lowerPeer, "tailscale://") {
+		if strings.HasPrefix(lowerPeer, "mesh://") {
+			rawMeshLink = peerURL
+		}
+		dcli, dbase, dtok, cleanup, err := s.dialPeerHTTP(r.Context(), config.SyncPeerConfig{ID: "sync-peer", URL: peerURL, Token: peerToken}, 30*time.Second)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
@@ -455,49 +456,6 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		if peerURL = dbase; peerToken == "" {
 			peerToken = dtok
 		}
-	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailcat://") {
-		link, linkTok := tunnel.ExtractTokenFromLink(peerURL)
-		if peerToken == "" {
-			peerToken = linkTok
-		}
-		dial, closeClient, err := tunnel.Connect(r.Context(), link)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
-			return
-		}
-		defer func() { _ = closeClient() }()
-		cli = &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			},
-		}
-		peerURL = "http://tailcat.local"
-	} else if strings.HasPrefix(strings.ToLower(peerURL), "tailscale://") {
-		cleanLink, linkTok := tunnel.ExtractTokenFromLink(peerURL)
-		if peerToken == "" {
-			peerToken = linkTok
-		}
-		addr, err := tunnel.ParseTailscaleLink(cleanLink)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		tr := &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
-				s.tailscale.mu.Lock()
-				n := s.tailscale.node
-				s.tailscale.mu.Unlock()
-				if n != nil {
-					return n.Dial(dctx, addr)
-				}
-				var d net.Dialer
-				return d.DialContext(dctx, "tcp", addr)
-			},
-		}
-		defer tr.CloseIdleConnections()
-		cli = &http.Client{Timeout: 30 * time.Second, Transport: tr}
-		peerURL = "http://" + addr
 	}
 	if peerToken == "" {
 		cli.Transport = stripAuthTransport{base: cli.Transport}

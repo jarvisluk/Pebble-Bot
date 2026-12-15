@@ -1,0 +1,139 @@
+package channel
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-test-tok"
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "mock", Model: "m1"}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	m1, err := store.AppendMessage(state.ChatMessage{BotID: "alpha", Role: "user", From: "me", Text: "first"})
+	tbMust(t, err)
+	m2, err := store.AppendMessage(state.ChatMessage{BotID: "alpha", Role: "assistant", From: "alpha", Text: "second"})
+	tbMust(t, err)
+
+	doReq := func(target, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	recBoot := doReq("/api/bootstrap?activeBot=alpha&messagesLimit=200", "")
+	if recBoot.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d body=%s", recBoot.Code, recBoot.Body.String())
+	}
+	var boot struct {
+		Bots                      []map[string]any             `json:"bots"`
+		BotPreviewsIncluded       bool                         `json:"botPreviewsIncluded"`
+		TasksByBot                map[string][]json.RawMessage `json:"tasksByBot"`
+		RipplesByBot              map[string][]json.RawMessage `json:"ripplesByBot"`
+		Settings                  map[string]any               `json:"settings"`
+		ActiveBotID               string                       `json:"activeBotId"`
+		ActiveMessages            []state.ChatMessage          `json:"activeMessages"`
+		ActiveMessagesEtag        string                       `json:"activeMessagesEtag"`
+		ActiveMessagesNotModified bool                         `json:"activeMessagesNotModified"`
+		ActiveMessagesDelta       bool                         `json:"activeMessagesDelta"`
+	}
+	if err := json.Unmarshal(recBoot.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if len(boot.Bots) != 1 || !boot.BotPreviewsIncluded || boot.Settings == nil {
+		t.Fatalf("unexpected bootstrap payload: bots=%d previews=%v settings=%v", len(boot.Bots), boot.BotPreviewsIncluded, boot.Settings != nil)
+	}
+	if boot.ActiveBotID != "alpha" || len(boot.ActiveMessages) != 2 || boot.ActiveMessagesEtag == "" {
+		t.Fatalf("unexpected active messages: id=%q count=%d etag=%q", boot.ActiveBotID, len(boot.ActiveMessages), boot.ActiveMessagesEtag)
+	}
+
+	recBoot304 := doReq("/api/bootstrap?activeBot=alpha&messagesLimit=200&activeBotEtag="+url.QueryEscape(boot.ActiveMessagesEtag), "")
+	if recBoot304.Code != http.StatusOK {
+		t.Fatalf("bootstrap not-modified status = %d", recBoot304.Code)
+	}
+	var boot304 struct {
+		ActiveMessages            []state.ChatMessage `json:"activeMessages"`
+		ActiveMessagesNotModified bool                `json:"activeMessagesNotModified"`
+	}
+	_ = json.Unmarshal(recBoot304.Body.Bytes(), &boot304)
+	if !boot304.ActiveMessagesNotModified || len(boot304.ActiveMessages) != 0 {
+		t.Fatalf("expected activeMessagesNotModified=true and 0 msgs, got %+v", boot304)
+	}
+
+	m3, err := store.AppendMessage(state.ChatMessage{BotID: "alpha", Role: "user", From: "me", Text: "third"})
+	tbMust(t, err)
+
+	recDelta := doReq("/api/bots/alpha/messages?limit=200&afterId="+url.QueryEscape(m2.ID), "W/"+boot.ActiveMessagesEtag)
+	if recDelta.Code != http.StatusOK {
+		t.Fatalf("delta messages status = %d", recDelta.Code)
+	}
+	var deltaResp struct {
+		Delta    bool                `json:"delta"`
+		AfterID  string              `json:"afterId"`
+		Messages []state.ChatMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(recDelta.Body.Bytes(), &deltaResp); err != nil {
+		t.Fatalf("decode delta: %v", err)
+	}
+	if !deltaResp.Delta || deltaResp.AfterID != m2.ID || len(deltaResp.Messages) != 1 || deltaResp.Messages[0].ID != m3.ID {
+		t.Fatalf("expected delta with only m3, got %+v", deltaResp)
+	}
+	etagAfterM3 := recDelta.Header().Get("ETag")
+
+	if _, _, err := store.UpdateMessageTurnMeta(m1.ID, state.MessageTurnMeta{DurationMs: 123}); err != nil {
+		t.Fatalf("UpdateMessageTurnMeta: %v", err)
+	}
+	recRewrite := doReq("/api/bots/alpha/messages?limit=200&afterId="+url.QueryEscape(m3.ID), etagAfterM3)
+	if recRewrite.Code != http.StatusOK {
+		t.Fatalf("post-rewrite messages status = %d", recRewrite.Code)
+	}
+	var fullResp struct {
+		Delta    bool                `json:"delta"`
+		Messages []state.ChatMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(recRewrite.Body.Bytes(), &fullResp); err != nil {
+		t.Fatalf("decode post-rewrite: %v", err)
+	}
+	if fullResp.Delta || len(fullResp.Messages) != 3 {
+		t.Fatalf("expected full 3-message response after rewrite, got delta=%v count=%d", fullResp.Delta, len(fullResp.Messages))
+	}
+}

@@ -13,6 +13,50 @@ import (
 	"time"
 )
 
+func newH2CServerProtocols() *http.Protocols {
+	p := new(http.Protocols)
+	p.SetHTTP1(true)
+	p.SetUnencryptedHTTP2(true)
+	return p
+}
+func (s *HTTPServer) shouldAdvertiseDirectMeshUpgrade(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if viaTailcat(r) || viaTailscale(r) {
+		return true
+	}
+	if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok {
+		return pm.TransportClass == tunnel.ClassRelay || pm.ViaUnderlay
+	}
+	return false
+}
+func (s *HTTPServer) cachedDirectMeshLink() string {
+	if s == nil || s.hub == nil {
+		return ""
+	}
+	now := time.Now()
+	s.directMeshLinkMu.Lock()
+	if now.Before(s.directMeshLinkExp) {
+		val := s.directMeshLinkVal
+		s.directMeshLinkMu.Unlock()
+		return val
+	}
+	s.directMeshLinkMu.Unlock()
+	mn := s.hub.MeshNode()
+	var link string
+	if mn != nil {
+		if addrs := s.collectLocalAdvertisableMeshAddrs(); len(addrs) > 0 {
+			link = mesh.FormatPeerLinkWithOptions(mn.PeerID(), addrs[0], mesh.PeerLinkOptions{ExtraAddrs: addrs[1:]})
+		}
+	}
+	s.directMeshLinkMu.Lock()
+	s.directMeshLinkVal = link
+	s.directMeshLinkExp = now.Add(15 * time.Second)
+	s.directMeshLinkMu.Unlock()
+	return link
+}
+
 type meshHTTPServe struct {
 	mu     sync.Mutex
 	closed bool
@@ -67,7 +111,7 @@ func (s *HTTPServer) attachMeshHTTPServer(mn *mesh.Node) {
 		return
 	}
 	srv := &http.Server{
-		Handler: s.srv.Handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
+		Handler: s.srv.Handler, ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			var pid mesh.PeerID
 			if mp, ok := c.(interface{ PeerID() mesh.PeerID }); ok {
@@ -75,7 +119,7 @@ func (s *HTTPServer) attachMeshHTTPServer(mn *mesh.Node) {
 			}
 			var pub ed25519.PublicKey
 			zzIf(!pid.IsZero(), func() { pub = ed25519.PublicKey(pid[:]) })
-			return tunnel.WithPeerMeta(ctx, tunnel.PeerMeta{Scheme: "mesh", PeerID: pid, PublicKey: pub, TransportClass: tunnel.ClassifyMeshRemoteAddr(c.RemoteAddr())})
+			return tunnel.WithPeerMeta(ctx, tunnel.PeerMeta{Scheme: "mesh", PeerID: pid, PublicKey: pub, TransportClass: tunnel.ClassifyMeshRemoteAddr(c.RemoteAddr()), ViaUnderlay: tunnel.IsMeshUnderlayAddr(c.RemoteAddr())})
 		},
 	}
 	done := make(chan struct{})

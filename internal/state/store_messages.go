@@ -38,7 +38,28 @@ func (s *Store) botMsgCounter(botID string, create bool) *atomic.Uint64 {
 	s.msgVerMu.Unlock()
 	return c
 }
-func (s *Store) bumpBotMessageVersion(botID string) {
+func (s *Store) botMsgRewriteCounter(botID string, create bool) *atomic.Uint64 {
+	if s == nil {
+		return nil
+	}
+	s.msgVerMu.RLock()
+	c := s.msgRewriteVers[botID]
+	s.msgVerMu.RUnlock()
+	if c != nil || !create {
+		return c
+	}
+	s.msgVerMu.Lock()
+	if s.msgRewriteVers == nil {
+		s.msgRewriteVers = make(map[string]*atomic.Uint64)
+	}
+	if c = s.msgRewriteVers[botID]; c == nil {
+		c = &atomic.Uint64{}
+		s.msgRewriteVers[botID] = c
+	}
+	s.msgVerMu.Unlock()
+	return c
+}
+func (s *Store) bumpBotMessageAppendVersion(botID string) {
 	if s == nil {
 		return
 	}
@@ -48,15 +69,35 @@ func (s *Store) bumpBotMessageVersion(botID string) {
 	}
 	s.botMsgCounter(botID, true).Add(1)
 }
-func (s *Store) BotMessageVersion(botID string) (string, uint64) {
+func (s *Store) bumpBotMessageVersion(botID string) {
 	if s == nil {
-		return "", 0
+		return
 	}
-	var perBot uint64
-	if c := s.botMsgCounter(strings.TrimSpace(botID), false); c != nil {
+	if botID = strings.TrimSpace(botID); botID == "" {
+		s.msgGlobalVer.Add(1)
+		s.msgGlobalRewriteVer.Add(1)
+		return
+	}
+	s.botMsgCounter(botID, true).Add(1)
+	s.botMsgRewriteCounter(botID, true).Add(1)
+}
+func (s *Store) BotMessageVersion(botID string) (string, uint64) {
+	epoch, ver, _ := s.BotMessageVersions(botID)
+	return epoch, ver
+}
+func (s *Store) BotMessageVersions(botID string) (string, uint64, uint64) {
+	if s == nil {
+		return "", 0, 0
+	}
+	trimmed := strings.TrimSpace(botID)
+	var perBot, perBotRewrite uint64
+	if c := s.botMsgCounter(trimmed, false); c != nil {
 		perBot = c.Load()
 	}
-	return s.msgVerEpoch, perBot + s.msgGlobalVer.Load()
+	if rc := s.botMsgRewriteCounter(trimmed, false); rc != nil {
+		perBotRewrite = rc.Load()
+	}
+	return s.msgVerEpoch, perBot + s.msgGlobalVer.Load(), perBotRewrite + s.msgGlobalRewriteVer.Load()
 }
 func (s *Store) HasAnyConversation() bool {
 	if s == nil || s.reader() == nil {
@@ -172,7 +213,7 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		}
 	}
 	s.appendToHistoryIndex(rowID, msg)
-	s.bumpBotMessageVersion(msg.BotID)
+	s.bumpBotMessageAppendVersion(msg.BotID)
 	return msg, nil
 }
 func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error {

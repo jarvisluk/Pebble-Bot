@@ -111,17 +111,70 @@ func etagMatches(ifNoneMatch, etag string) bool {
 	return false
 }
 func formatMessagesETag(botID, epoch string, ver uint64, limit int) string {
-	var buf [128]byte
+	return formatMessagesETagWithRewrite(botID, epoch, ver, 0, limit)
+}
+func formatMessagesETagWithRewrite(botID, epoch string, ver, rewriteVer uint64, limit int) string {
+	var buf [160]byte
 	b := append(buf[:0], `"m-`...)
 	b = append(b, botID...)
 	b = append(b, '-')
 	b = append(b, epoch...)
 	b = append(b, '-')
 	b = strconv.AppendUint(b, ver, 10)
+	b = append(b, "-r"...)
+	b = strconv.AppendUint(b, rewriteVer, 10)
 	b = append(b, '-')
 	b = strconv.AppendInt(b, int64(limit), 10)
 	b = append(b, '"')
 	return string(b)
+}
+func parseMessagesETagRewrite(ifNoneMatch, botID string) (epoch string, rewriteVer uint64, ok bool) {
+	if ifNoneMatch == "" || botID == "" {
+		return "", 0, false
+	}
+	prefix := `"m-` + botID + `-`
+	for part := range strings.SplitSeq(ifNoneMatch, ",") {
+		cand := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if !strings.HasPrefix(cand, prefix) || !strings.HasSuffix(cand, `"`) {
+			continue
+		}
+		rest := cand[len(prefix) : len(cand)-1]
+		lastDash := strings.LastIndexByte(rest, '-')
+		if lastDash <= 0 {
+			continue
+		}
+		rest = rest[:lastDash]
+		rDash := strings.LastIndex(rest, "-r")
+		if rDash <= 0 {
+			continue
+		}
+		rv, err := strconv.ParseUint(rest[rDash+2:], 10, 64)
+		if err != nil {
+			continue
+		}
+		beforeR := rest[:rDash]
+		verDash := strings.LastIndexByte(beforeR, '-')
+		if verDash <= 0 {
+			continue
+		}
+		return beforeR[:verDash], rv, true
+	}
+	return "", 0, false
+}
+func sliceMessagesAfterID(msgs []state.ChatMessage, afterID string) ([]state.ChatMessage, bool) {
+	if afterID == "" {
+		return nil, false
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].ID == afterID {
+			tail := msgs[i+1:]
+			if tail == nil {
+				tail = []state.ChatMessage{}
+			}
+			return tail, true
+		}
+	}
+	return nil, false
 }
 func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -130,30 +183,47 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := 200
-	if strings.Contains(r.URL.RawQuery, "limit=") {
-		if q := r.URL.Query().Get("limit"); q != "" {
-			if n, err := strconv.Atoi(q); err == nil && n > 0 {
+	var afterID string
+	if rawQ := r.URL.RawQuery; rawQ != "" {
+		q := r.URL.Query()
+		if lv := q.Get("limit"); lv != "" {
+			if n, err := strconv.Atoi(lv); err == nil && n > 0 {
 				limit = n
 			}
 		}
+		afterID = strings.TrimSpace(q.Get("afterId"))
 	}
-	epoch, ver, err := s.hub.MessagesVersion(botID)
+	epoch, ver, rewriteVer, err := s.hub.MessagesVersions(botID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	etag, h := formatMessagesETag(botID, epoch, ver, limit), w.Header()
+	etag, h := formatMessagesETagWithRewrite(botID, epoch, ver, rewriteVer, limit), w.Header()
 	h.Set("ETag", etag)
 	h.Set("Cache-Control", "no-cache")
-	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, etag) {
+	inm := r.Header.Get("If-None-Match")
+	if inm != "" && etagMatches(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
+	}
+	if afterID != "" && inm != "" {
+		if prevEpoch, prevRewrite, ok := parseMessagesETagRewrite(inm, botID); ok && prevEpoch == epoch && prevRewrite == rewriteVer {
+			msgs, err := s.hub.Messages(botID, limit)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+				return
+			}
+			if tail, found := sliceMessagesAfterID(msgs, afterID); found {
+				writeJSON(w, http.StatusOK, map[string]any{"delta": true, "afterId": afterID, "messages": tail})
+				return
+			}
+		}
 	}
 	ckey := botMsgHTTPCacheKey{botID: botID, limit: limit}
 	s.botMsgHTTPMu.RLock()
 	ent, cached := s.botMsgHTTPCache[ckey]
 	s.botMsgHTTPMu.RUnlock()
-	if !cached || ent.epoch != epoch || ent.ver != ver {
+	if !cached || ent.epoch != epoch || ent.ver != ver || ent.rewriteVer != rewriteVer {
 		msgs, err := s.hub.Messages(botID, limit)
 		if err != nil {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
@@ -178,8 +248,8 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 			gzipWriterPool.Put(gzw)
 			gzBytes = gzBuf.Bytes()
 		}
-		ent = botMsgHTTPCacheEntry{epoch: epoch, ver: ver, raw: rawBytes, gz: gzBytes}
-		if _, curVer, vErr := s.hub.MessagesVersion(botID); vErr == nil && curVer == ver {
+		ent = botMsgHTTPCacheEntry{epoch: epoch, ver: ver, rewriteVer: rewriteVer, raw: rawBytes, gz: gzBytes}
+		if _, curVer, curRW, vErr := s.hub.MessagesVersions(botID); vErr == nil && curVer == ver && curRW == rewriteVer {
 			s.botMsgHTTPMu.Lock()
 			if s.botMsgHTTPCache == nil || len(s.botMsgHTTPCache) >= 64 {
 				s.botMsgHTTPCache = make(map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry, 16)

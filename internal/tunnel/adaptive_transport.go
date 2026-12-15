@@ -1,0 +1,395 @@
+package tunnel
+
+import (
+	"bot-hub/internal/mesh"
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	HeaderPebbleH2C        = "X-Pebble-H2C"
+	HeaderPebbleDirectMesh = "X-Pebble-Direct-Mesh"
+	HeaderPebbleAcceptGzip = "X-Pebble-Accept-Gzip"
+
+	defaultDirectUpgradeTimeout  = 2500 * time.Millisecond
+	defaultDirectUpgradeCooldown = 30 * time.Second
+	defaultDirectStreamDialCap   = 3 * time.Second
+)
+
+type DirectMeshConnectFunc func(ctx context.Context, directLink string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
+
+type AdaptiveTransportOptions struct {
+	MaxIdleConnsPerHost    int
+	IdleConnTimeout        time.Duration
+	AllowDirectMeshUpgrade bool
+	DirectUpgradeTimeout   time.Duration
+	DirectUpgradeCooldown  time.Duration
+	MeshNode               func() *mesh.Node
+	DirectMeshConnect      DirectMeshConnectFunc
+}
+
+type AdaptiveTransport struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	baseDial func(context.Context) (net.Conn, error)
+	h1Tr     *http.Transport
+	h2Tr     *http.Transport
+
+	allowDirect     bool
+	upgradeTimeout  time.Duration
+	upgradeCooldown time.Duration
+	directConnect   DirectMeshConnectFunc
+
+	h2cState atomic.Int32
+
+	mu            sync.Mutex
+	closed        bool
+	directDial    func(context.Context) (net.Conn, error)
+	directClose   func() error
+	directLink    string
+	probingLink   string
+	lastFailLink  string
+	lastFailUntil time.Time
+}
+
+const (
+	h2cStateUnknown int32 = iota
+	h2cStateEnabled
+	h2cStateDisabled
+)
+
+func NewAdaptiveTransport(baseDial func(context.Context) (net.Conn, error), opts AdaptiveTransportOptions) *AdaptiveTransport {
+	maxIdlePerHost := opts.MaxIdleConnsPerHost
+	if maxIdlePerHost <= 0 {
+		maxIdlePerHost = 16
+	}
+	idleTimeout := opts.IdleConnTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = 40 * time.Second
+	}
+	upgradeTimeout := opts.DirectUpgradeTimeout
+	if upgradeTimeout <= 0 {
+		upgradeTimeout = defaultDirectUpgradeTimeout
+	}
+	upgradeCooldown := opts.DirectUpgradeCooldown
+	if upgradeCooldown <= 0 {
+		upgradeCooldown = defaultDirectUpgradeCooldown
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &AdaptiveTransport{
+		ctx:             ctx,
+		cancel:          cancel,
+		baseDial:        baseDial,
+		allowDirect:     opts.AllowDirectMeshUpgrade,
+		upgradeTimeout:  upgradeTimeout,
+		upgradeCooldown: upgradeCooldown,
+		directConnect:   opts.DirectMeshConnect,
+	}
+	if t.directConnect == nil {
+		meshNodeFn := opts.MeshNode
+		t.directConnect = func(dctx context.Context, directLink string) (func(context.Context) (net.Conn, error), func() error, error) {
+			if meshNodeFn != nil {
+				if mn := meshNodeFn(); mn != nil {
+					mtr, err := NewMeshTransport(MeshTransportOptions{Node: mn, OwnsNode: false, StreamKind: mesh.StreamHTTP})
+					if err != nil {
+						return nil, nil, err
+					}
+					if _, err := mtr.Node().DialTarget(dctx, directLink); err != nil {
+						_ = mtr.Close()
+						return nil, nil, err
+					}
+					return mtr.DialFunc(directLink), mtr.Close, nil
+				}
+			}
+			return ConnectMesh(dctx, directLink, MeshTransportOptions{StreamKind: mesh.StreamHTTP, DirectDialTimeout: upgradeTimeout})
+		}
+	}
+	dialCtx := func(dctx context.Context, _, _ string) (net.Conn, error) {
+		return t.dial(dctx)
+	}
+	t.h1Tr = &http.Transport{
+		DialContext:           dialCtx,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   maxIdlePerHost,
+		IdleConnTimeout:       idleTimeout,
+		ReadBufferSize:        256 * 1024,
+		WriteBufferSize:       256 * 1024,
+		ResponseHeaderTimeout: 0,
+	}
+	h2Protos := new(http.Protocols)
+	h2Protos.SetUnencryptedHTTP2(true)
+	t.h2Tr = &http.Transport{
+		DialContext:           dialCtx,
+		Protocols:             h2Protos,
+		MaxConnsPerHost:       1,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   1,
+		IdleConnTimeout:       max(idleTimeout, 60*time.Second),
+		ReadBufferSize:        256 * 1024,
+		WriteBufferSize:       256 * 1024,
+		ResponseHeaderTimeout: 0,
+	}
+	return t
+}
+
+func (t *AdaptiveTransport) IsDirectUpgraded() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.directDial != nil
+}
+
+func (t *AdaptiveTransport) IsH2CEnabled() bool {
+	return t.h2cState.Load() == h2cStateEnabled
+}
+
+func isUpgradeHTTPRequest(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if strings.TrimSpace(req.Header.Get("Upgrade")) != "" {
+		return true
+	}
+	for _, v := range req.Header.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isIdempotentRetryable(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return false
+	}
+	return req.Body == nil || req.Body == http.NoBody
+}
+
+func sanitizeDirectMeshLink(raw string) string {
+	clean, _ := ExtractTokenFromLink(raw)
+	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
+	if clean == "" || !strings.HasPrefix(strings.ToLower(clean), "mesh://") {
+		return ""
+	}
+	parsed, err := ParseMeshLinkFull(clean)
+	if err != nil || parsed.Peer == nil || parsed.Peer.IsZero() {
+		return ""
+	}
+	addrs := parsed.AllAddrs()
+	if len(addrs) == 0 {
+		return ""
+	}
+	return FormatMeshLinkWithOptions(*parsed.Peer, addrs[0], mesh.PeerLinkOptions{ExtraAddrs: addrs[1:]})
+}
+
+func (t *AdaptiveTransport) dial(ctx context.Context) (net.Conn, error) {
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	directDial := t.directDial
+	directLink := t.directLink
+	t.mu.Unlock()
+	if directDial != nil {
+		dctx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			dctx, cancel = context.WithTimeout(ctx, defaultDirectStreamDialCap)
+		}
+		conn, err := directDial(dctx)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		t.demoteDirect(directLink)
+	}
+	return t.baseDial(ctx)
+}
+
+func (t *AdaptiveTransport) demoteDirect(failedLink string) {
+	t.mu.Lock()
+	var closeFn func() error
+	if t.directDial != nil && (failedLink == "" || t.directLink == failedLink) {
+		closeFn = t.directClose
+		t.directDial = nil
+		t.directClose = nil
+		t.directLink = ""
+		if failedLink != "" {
+			t.lastFailLink = failedLink
+			t.lastFailUntil = time.Now().Add(t.upgradeCooldown)
+		}
+	}
+	t.mu.Unlock()
+	if closeFn != nil {
+		go func() { _ = closeFn() }()
+	}
+}
+
+func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
+	if !t.allowDirect {
+		return
+	}
+	directLink := sanitizeDirectMeshLink(rawHeader)
+	if directLink == "" {
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	if t.closed || t.directLink == directLink || t.probingLink == directLink {
+		t.mu.Unlock()
+		return
+	}
+	if t.lastFailLink == directLink && now.Before(t.lastFailUntil) {
+		t.mu.Unlock()
+		return
+	}
+	t.probingLink = directLink
+	t.mu.Unlock()
+
+	go func() {
+		probeCtx, probeCancel := context.WithTimeout(t.ctx, t.upgradeTimeout)
+		defer probeCancel()
+		dialFn, closeFn, err := t.directConnect(probeCtx, directLink)
+		if err != nil {
+			t.mu.Lock()
+			if t.probingLink == directLink {
+				t.probingLink = ""
+			}
+			t.lastFailLink = directLink
+			t.lastFailUntil = time.Now().Add(t.upgradeCooldown)
+			t.mu.Unlock()
+			return
+		}
+		var oldClose func() error
+		t.mu.Lock()
+		if t.probingLink == directLink {
+			t.probingLink = ""
+		}
+		if t.closed {
+			t.mu.Unlock()
+			if closeFn != nil {
+				_ = closeFn()
+			}
+			return
+		}
+		oldClose = t.directClose
+		t.directDial = dialFn
+		t.directClose = closeFn
+		t.directLink = directLink
+		t.lastFailLink = ""
+		t.lastFailUntil = time.Time{}
+		t.mu.Unlock()
+		if oldClose != nil {
+			_ = oldClose()
+		}
+		t.h1Tr.CloseIdleConnections()
+		t.h2Tr.CloseIdleConnections()
+		log.Printf("[adaptive-transport] upgraded tunnel to direct mesh QUIC")
+	}()
+}
+
+func (t *AdaptiveTransport) observeResponse(resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	if strings.TrimSpace(resp.Header.Get(HeaderPebbleH2C)) == "1" {
+		t.h2cState.CompareAndSwap(h2cStateUnknown, h2cStateEnabled)
+	}
+	if t.allowDirect {
+		if link := strings.TrimSpace(resp.Header.Get(HeaderPebbleDirectMesh)); link != "" {
+			t.maybeUpgradeDirectMesh(link)
+		}
+	}
+}
+
+func (t *AdaptiveTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if isUpgradeHTTPRequest(req) {
+		return t.h1Tr.RoundTrip(req)
+	}
+	useH2C := t.h2cState.Load() == h2cStateEnabled
+	usedDirect := t.IsDirectUpgraded()
+	tr := t.h1Tr
+	if useH2C {
+		tr = t.h2Tr
+	}
+	resp, err := tr.RoundTrip(req)
+	if err == nil {
+		t.observeResponse(resp)
+		return resp, nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || req.Context().Err() != nil {
+		return nil, err
+	}
+	if usedDirect {
+		t.demoteDirect("")
+		t.h1Tr.CloseIdleConnections()
+		t.h2Tr.CloseIdleConnections()
+		if isIdempotentRetryable(req) {
+			retryTr := t.h1Tr
+			if t.h2cState.Load() == h2cStateEnabled {
+				retryTr = t.h2Tr
+			}
+			if r2, e2 := retryTr.RoundTrip(req); e2 == nil {
+				t.observeResponse(r2)
+				return r2, nil
+			} else if useH2C {
+				t.h2cState.Store(h2cStateDisabled)
+				if r3, e3 := t.h1Tr.RoundTrip(req); e3 == nil {
+					t.observeResponse(r3)
+					return r3, nil
+				}
+			}
+		}
+		return nil, err
+	}
+	if useH2C {
+		t.h2cState.Store(h2cStateDisabled)
+		if isIdempotentRetryable(req) {
+			if r2, e2 := t.h1Tr.RoundTrip(req); e2 == nil {
+				t.observeResponse(r2)
+				return r2, nil
+			}
+		}
+	}
+	return nil, err
+}
+
+func (t *AdaptiveTransport) CloseIdleConnections() {
+	t.h1Tr.CloseIdleConnections()
+	t.h2Tr.CloseIdleConnections()
+}
+
+func (t *AdaptiveTransport) Close() error {
+	t.cancel()
+	t.mu.Lock()
+	t.closed = true
+	closeFn := t.directClose
+	t.directDial = nil
+	t.directClose = nil
+	t.directLink = ""
+	t.mu.Unlock()
+	t.h1Tr.CloseIdleConnections()
+	t.h2Tr.CloseIdleConnections()
+	if closeFn != nil {
+		return closeFn()
+	}
+	return nil
+}

@@ -629,8 +629,8 @@ func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
 		n.relayInitMu.Unlock()
 	}
 	if parsed.Peer != nil && !parsed.Peer.IsZero() {
-		if parsed.Addr != "" {
-			n.AddPeerHint(*parsed.Peer, parsed.Addr)
+		if allAddrs := parsed.AllAddrs(); len(allAddrs) > 0 {
+			n.AddPeerHint(*parsed.Peer, allAddrs...)
 		}
 		if parsed.TailcatAddr != "" {
 			n.AddPeerUnderlay(*parsed.Peer, "tailcat", parsed.TailcatAddr)
@@ -903,7 +903,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			go func() {
 				defer directRem.Done()
 				if idx > 0 {
-					stagger := time.Duration(idx) * 120 * time.Millisecond
+					stagger := time.Duration(idx) * 50 * time.Millisecond
 					if n.directDialTimeout > 0 && stagger > n.directDialTimeout/2 {
 						stagger = n.directDialTimeout / 2
 					}

@@ -95,10 +95,14 @@ type peerTunnelPoolOptions struct {
 	meshNode                            func() *mesh.Node
 	now                                 func() time.Time
 }
+type peerHTTPTransport interface {
+	http.RoundTripper
+	CloseIdleConnections()
+}
 type peerTunnelEntry struct {
 	key, baseURL    string
 	meshPeerID      mesh.PeerID
-	transport       *http.Transport
+	transport       peerHTTPTransport
 	closeFn         func() error
 	active          int
 	lastUsed        time.Time
@@ -257,21 +261,46 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
-		return &peerTunnelEntry{key: key, baseURL: baseURL, meshPeerID: meshPeerID, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+		origClose := closeFn
+		combinedClose := func() error {
+			err1 := tr.Close()
+			var err2 error
+			if origClose != nil {
+				err2 = origClose()
+			}
+			if err1 != nil {
+				return err1
+			}
+			return err2
+		}
+		return &peerTunnelEntry{key: key, baseURL: baseURL, meshPeerID: meshPeerID, transport: tr, closeFn: combinedClose, lastUsed: p.now()}, nil
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
-		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+		origClose := closeFn
+		combinedClose := func() error {
+			err1 := tr.Close()
+			var err2 error
+			if origClose != nil {
+				err2 = origClose()
+			}
+			if err1 != nil {
+				return err1
+			}
+			return err2
+		}
+		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: combinedClose, lastUsed: p.now()}, nil
 	case "tailscale":
-		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		if p.tailscaleDial != nil {
 			targetAddr, dialFn := dialTarget, p.tailscaleDial
-			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) { return dialFn(dctx, targetAddr) }
+			tr := tunnel.NewAdaptiveTransport(func(dctx context.Context) (net.Conn, error) { return dialFn(dctx, targetAddr) }, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+			return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: tr.Close, lastUsed: p.now()}, nil
 		}
+		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	default:
 		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}

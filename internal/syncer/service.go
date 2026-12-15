@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,7 +59,8 @@ type Syncer struct {
 	mu sync.Mutex
 	peerPushMu,
 	peerPullMu map[string]*sync.Mutex
-	fileSyncMu       sync.Mutex
+	peerGzipOK map[string]bool
+	fileSyncMu sync.Mutex
 	glueSyncedOnce   bool
 	applyPortableFn  ApplyPortableFunc
 	exportPortableFn ExportPortableFunc
@@ -192,13 +195,13 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		fetchWG.Add(1)
 		go func() {
 			defer fetchWG.Done()
-			portableErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/portable", tok, nil, &bundle)
+			portableErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/portable", tok, nil, &bundle)
 		}()
 	}
 	fetchWG.Add(1)
 	go func() {
 		defer fetchWG.Done()
-		manifestErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+		manifestErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
 	}()
 	fetchWG.Wait()
 	if portableErr != nil {
@@ -398,7 +401,7 @@ func (s *Syncer) PushPortableToPeer(ctx context.Context, client *http.Client, pe
 	var applyResp struct {
 		Changed bool `json:"changed"`
 	}
-	if err := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp); err != nil {
+	if err := s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp); err != nil {
 		return false, fmt.Errorf("push portable config: %w", err)
 	}
 	return applyResp.Changed, nil
@@ -430,7 +433,7 @@ func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerB
 				var resp struct {
 					MessagesInserted int `json:"messagesInserted"`
 				}
-				if pErr := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/delta", tok, delta, &resp); pErr != nil {
+				if pErr := s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/delta", tok, delta, &resp); pErr != nil {
 					return msgSynced, pErr
 				}
 				msgSynced += resp.MessagesInserted
@@ -463,11 +466,11 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	prepWG.Add(3)
 	go func() {
 		defer prepWG.Done()
-		portableErr = doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
+		portableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
 	}()
 	go func() {
 		defer prepWG.Done()
-		manifestErr = doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+		manifestErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
 	}()
 	go func() {
 		defer prepWG.Done()
@@ -556,7 +559,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 							continue
 						}
 					}
-					conflict, err := pushPeerFile(ctx, cli, base, tok, hostID, lf, data)
+					conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
 					if err != nil {
 						results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
 						continue
@@ -643,7 +646,7 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			q.Set("excludeOrigin", hostID)
 		}
 		var delta state.SyncDelta
-		if err := doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/delta?"+q.Encode(), tok, nil, &delta); err != nil {
+		if err := s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/delta?"+q.Encode(), tok, nil, &delta); err != nil {
 			if errors.Is(err, errJSONResponseTooLarge) && batchLimit > 1 {
 				batchLimit = max(1, batchLimit/2)
 				continue
@@ -784,7 +787,7 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			RoutineRunsInserted int `json:"routineRunsInserted"`
 			SessionsSynced      int `json:"sessionsSynced"`
 		}
-		if err := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/delta", tok, delta, &resp); err != nil {
+		if err := s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/delta", tok, delta, &resp); err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
 		totalMsgs += resp.MessagesInserted
@@ -906,16 +909,84 @@ func (s *Syncer) recordErr(err error) {
 	}
 }
 
-const maxJSONResponseBytes = 32 * 1024 * 1024
+const (
+	maxJSONResponseBytes   = 32 * 1024 * 1024
+	syncerGzipMinBodyBytes = 2048
+)
 
 var errJSONResponseTooLarge = errors.New("json response exceeds max size")
 
+func (s *Syncer) peerSupportsGzip(base string) bool {
+	if s == nil || base == "" {
+		return false
+	}
+	s.mu.Lock()
+	ok := s.peerGzipOK[base]
+	s.mu.Unlock()
+	return ok
+}
+func (s *Syncer) recordPeerGzip(base string, resp *http.Response) {
+	if s == nil || base == "" || resp == nil {
+		return
+	}
+	if strings.TrimSpace(resp.Header.Get("X-Pebble-Accept-Gzip")) != "1" {
+		return
+	}
+	s.mu.Lock()
+	if s.peerGzipOK == nil {
+		s.peerGzipOK = make(map[string]bool)
+	}
+	s.peerGzipOK[base] = true
+	s.mu.Unlock()
+}
+func maybeGzipBytes(raw []byte) ([]byte, bool) {
+	if len(raw) < syncerGzipMinBodyBytes {
+		return raw, false
+	}
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return raw, false
+	}
+	if _, err := gz.Write(raw); err != nil {
+		return raw, false
+	}
+	if err := gz.Close(); err != nil {
+		return raw, false
+	}
+	if buf.Len() == 0 || buf.Len() >= len(raw) {
+		return raw, false
+	}
+	return buf.Bytes(), true
+}
+func isSyncerPrecompressedPath(relPath string) bool {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif",
+		".zip", ".gz", ".tgz", ".zst", ".bz2", ".xz", ".7z", ".rar",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
+		".pdf", ".woff", ".woff2":
+		return true
+	}
+	return false
+}
+func (s *Syncer) doPeerJSON(ctx context.Context, cli *http.Client, base, method, targetURL, token string, body any, out any) error {
+	return doJSONRequestWithOptions(ctx, cli, method, targetURL, token, body, out, s.peerSupportsGzip(base), func(resp *http.Response) {
+		s.recordPeerGzip(base, resp)
+	})
+}
 func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, token string, body any, out any) error {
+	return doJSONRequestWithOptions(ctx, cli, method, targetURL, token, body, out, false, nil)
+}
+func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, targetURL, token string, body any, out any, compressBody bool, onResp func(*http.Response)) error {
 	var bodyReader io.Reader
+	var gzipped bool
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return err
+		}
+		if compressBody {
+			raw, gzipped = maybeGzipBytes(raw)
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
@@ -925,6 +996,9 @@ func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, tok
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+		if gzipped {
+			req.Header.Set("Content-Encoding", "gzip")
+		}
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -934,6 +1008,9 @@ func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, tok
 		return err
 	}
 	defer resp.Body.Close()
+	if onResp != nil {
+		onResp(resp)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
 	if err != nil {
 		return err
@@ -977,6 +1054,9 @@ func fetchPeerFile(ctx context.Context, cli *http.Client, base, token, relPath s
 	return data, nil
 }
 func pushPeerFile(ctx context.Context, cli *http.Client, base, token, hostID string, entry FileEntry, data []byte) (string, error) {
+	return pushPeerFileWithGzip(ctx, cli, base, token, hostID, entry, data, false)
+}
+func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, hostID string, entry FileEntry, data []byte, allowGzip bool) (string, error) {
 	q := url.Values{}
 	q.Set("path", entry.Path)
 	q.Set("host", hostID)
@@ -991,11 +1071,19 @@ func pushPeerFile(ctx context.Context, cli *http.Client, base, token, hostID str
 		q.Set("vc", entry.VC.MarshalJSONString())
 	}
 	u := base + "/api/sync/file?" + q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(data))
+	payload := data
+	var gzipped bool
+	if allowGzip && !entry.Deleted && !isSyncerPrecompressedPath(entry.Path) {
+		payload, gzipped = maybeGzipBytes(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

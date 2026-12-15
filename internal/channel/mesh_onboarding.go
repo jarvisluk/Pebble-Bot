@@ -150,12 +150,18 @@ func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	portStr := strconv.Itoa(port)
 	var out []string
 	seen := make(map[string]struct{})
-	for _, ip := range mesh.CollectLANIPv4s() {
+	addIP := func(ip net.IP) {
 		a := net.JoinHostPort(ip.String(), portStr)
 		if _, ok := seen[a]; ok {
-			continue
+			return
 		}
 		seen[a], out = struct{}{}, append(out, a)
+	}
+	for _, ip := range mesh.CollectLANIPv4s() {
+		addIP(ip)
+	}
+	for _, ip := range mesh.CollectPublicIPv6s() {
+		addIP(ip)
 	}
 	if len(out) == 0 && s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil && mn.LocalAddr() != nil {
@@ -286,7 +292,7 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 				relay = cfg.Mesh.EffectiveRelayAddr()
 			}
 			if tcAddr, tcLink = s.effectiveTailcatMeshAddr(mn); len(addrs) > 0 {
-				meshLink = mesh.FormatPeerLinkWithOptions(mn.PeerID(), addrs[0], mesh.PeerLinkOptions{Relay: relay, TailcatAddr: tcAddr})
+				meshLink = mesh.FormatPeerLinkWithOptions(mn.PeerID(), addrs[0], mesh.PeerLinkOptions{Relay: relay, TailcatAddr: tcAddr, ExtraAddrs: addrs[1:]})
 				for _, extra := range addrs[1:] {
 					fallbackLinks = append(fallbackLinks, mesh.FormatPeerLinkWithOptions(mn.PeerID(), extra, mesh.PeerLinkOptions{Relay: relay, TailcatAddr: tcAddr}))
 				}

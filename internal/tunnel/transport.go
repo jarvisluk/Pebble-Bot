@@ -25,6 +25,7 @@ type PeerMeta struct {
 	PublicKey                   ed25519.PublicKey
 	TransportClass              TransportClass
 	Scheme                      string
+	ViaUnderlay                 bool
 }
 type peerMetaCtxKey struct{}
 
@@ -144,6 +145,23 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 		}
 	}
 	return tr.DialFunc(cleanLink), tr.Close, nil
+}
+func IsMeshUnderlayAddr(addr net.Addr) bool {
+	for addr != nil {
+		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
+			addr = mpa.Underlying
+			continue
+		}
+		break
+	}
+	switch a := addr.(type) {
+	case mesh.UnderlayAddr, mesh.RelayAddr, *mesh.RelayAddr:
+		return true
+	case *mesh.UnderlayAddr:
+		return a != nil
+	default:
+		return false
+	}
 }
 func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	for addr != nil {

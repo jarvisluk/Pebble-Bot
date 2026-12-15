@@ -80,9 +80,40 @@ func ParsePeerID(raw string) (PeerID, error) {
 type ParsedPeerTarget struct {
 	Peer                     *PeerID
 	Addr, Relay, TailcatAddr string
+	ExtraAddrs               []string
 }
+
+func (p ParsedPeerTarget) AllAddrs() []string {
+	total := len(p.ExtraAddrs)
+	if strings.TrimSpace(p.Addr) != "" {
+		total++
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]string, 0, total)
+	seen := make(map[string]struct{}, total)
+	add := func(raw string) {
+		a := strings.TrimSpace(raw)
+		if a == "" {
+			return
+		}
+		if _, ok := seen[a]; ok {
+			return
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	add(p.Addr)
+	for _, ea := range p.ExtraAddrs {
+		add(ea)
+	}
+	return out
+}
+
 type PeerLinkOptions struct {
 	Relay, TailcatAddr string
+	ExtraAddrs         []string
 }
 
 func FormatPeerLink(peer PeerID, addr string) string {
@@ -95,8 +126,29 @@ func FormatPeerLinkWithRelay(peer PeerID, addr, relay string) string {
 	return FormatPeerLinkWithOptions(peer, addr, PeerLinkOptions{Relay: relay})
 }
 func FormatPeerLinkWithOptions(peer PeerID, addr string, opts PeerLinkOptions) string {
-	base := FormatPeerLink(peer, addr)
+	primary := strings.TrimSpace(addr)
+	base := FormatPeerLink(peer, primary)
 	var params []string
+	if len(opts.ExtraAddrs) > 0 {
+		seen := make(map[string]struct{}, len(opts.ExtraAddrs)+1)
+		if primary != "" {
+			seen[primary] = struct{}{}
+		}
+		for _, raw := range opts.ExtraAddrs {
+			ea := strings.TrimSpace(raw)
+			if ea == "" {
+				continue
+			}
+			if _, _, err := net.SplitHostPort(ea); err != nil {
+				continue
+			}
+			if _, ok := seen[ea]; ok {
+				continue
+			}
+			seen[ea] = struct{}{}
+			params = append(params, "addr="+url.QueryEscape(ea))
+		}
+	}
 	if r := strings.TrimSpace(opts.Relay); r != "" {
 		params = append(params, "relay="+url.QueryEscape(r))
 	}
@@ -127,6 +179,36 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 		}
 		q := u.Query()
 		relay, tailcatAddr := strings.TrimSpace(q.Get("relay")), strings.TrimSpace(q.Get("tailcat"))
+		var extraAddrs []string
+		if rawExtras := q["addr"]; len(rawExtras) > 0 {
+			seenExtra := make(map[string]struct{}, len(rawExtras))
+			for _, ea := range rawExtras {
+				ea = strings.TrimSpace(ea)
+				if ea == "" {
+					continue
+				}
+				if _, _, herr := net.SplitHostPort(ea); herr != nil {
+					continue
+				}
+				if _, ok := seenExtra[ea]; ok {
+					continue
+				}
+				seenExtra[ea] = struct{}{}
+				extraAddrs = append(extraAddrs, ea)
+			}
+		}
+		filterExtras := func(primary string) []string {
+			if primary == "" || len(extraAddrs) == 0 {
+				return extraAddrs
+			}
+			out := make([]string, 0, len(extraAddrs))
+			for _, ea := range extraAddrs {
+				if ea != primary {
+					out = append(out, ea)
+				}
+			}
+			return out
+		}
 		if u.User != nil {
 			id, perr := ParsePeerID(u.User.Username())
 			if perr != nil {
@@ -134,22 +216,22 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 			}
 			host := strings.TrimSpace(u.Host)
 			if host == "" {
-				return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr}, nil
+				return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr, ExtraAddrs: extraAddrs}, nil
 			}
 			if _, _, herr := net.SplitHostPort(host); herr != nil {
 				return ParsedPeerTarget{}, fmt.Errorf("invalid mesh address %q: %w", host, herr)
 			}
-			return ParsedPeerTarget{Peer: &id, Addr: host, Relay: relay, TailcatAddr: tailcatAddr}, nil
+			return ParsedPeerTarget{Peer: &id, Addr: host, Relay: relay, TailcatAddr: tailcatAddr, ExtraAddrs: filterExtras(host)}, nil
 		}
 		host := strings.TrimSpace(u.Host)
 		zzSet(host == "", &host, strings.Trim(strings.TrimSpace(u.Path), "/"))
 		if id, perr := ParsePeerID(host); perr == nil {
-			return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr}, nil
+			return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr, ExtraAddrs: extraAddrs}, nil
 		}
 		if _, _, herr := net.SplitHostPort(host); herr != nil {
 			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link target %q", raw)
 		}
-		return ParsedPeerTarget{Addr: host, Relay: relay, TailcatAddr: tailcatAddr}, nil
+		return ParsedPeerTarget{Addr: host, Relay: relay, TailcatAddr: tailcatAddr, ExtraAddrs: filterExtras(host)}, nil
 	}
 	if at := strings.IndexByte(s, '@'); at >= 0 {
 		left, right := strings.TrimSpace(s[:at]), strings.TrimSpace(s[at+1:])

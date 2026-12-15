@@ -140,15 +140,18 @@ type HTTPServer struct {
 	healthHarnessesFn                                   func(context.Context) []hub.HarnessInfo
 	botMsgHTTPMu                                        sync.RWMutex
 	botMsgHTTPCache                                     map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
+	directMeshLinkMu                                    sync.Mutex
+	directMeshLinkVal                                   string
+	directMeshLinkExp                                   time.Time
 }
 type botMsgHTTPCacheKey struct {
 	botID string
 	limit int
 }
 type botMsgHTTPCacheEntry struct {
-	epoch   string
-	ver     uint64
-	raw, gz []byte
+	epoch           string
+	ver, rewriteVer uint64
+	raw, gz         []byte
 }
 type mediaTicket struct {
 	mediaID   string
@@ -283,6 +286,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/bots", s.handleStatus)
+	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
 	mux.HandleFunc("POST /api/bots", s.handleCreateBotWithMeta)
 	mux.HandleFunc("GET /api/bots/trash", s.handleListTrashedBots)
 	mux.HandleFunc("POST /api/bots/trash/{id}/restore", s.handleRestoreTrashedBotWithMeta)
@@ -577,7 +581,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.mountWebDAVIfEnabled(mux)
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
-	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
+	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
@@ -854,6 +858,8 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
 			w.Header().Set(protocol.HeaderVersion, protocol.AppVersion)
+			w.Header().Set("X-Pebble-H2C", "1")
+			w.Header().Set("X-Pebble-Accept-Gzip", "1")
 			if !publicAssetOrTicket {
 				if isNodeAgentRoute(r.Method, r.URL.Path) {
 					if !s.enforceNodeProtocol(w, r, 0) {
@@ -861,6 +867,11 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 					}
 				} else if !isNodeBundleRoute(r.Method, r.URL.Path) && !s.enforceClientProtocol(w, r) {
 					return
+				}
+				if tunneled && s.shouldAdvertiseDirectMeshUpgrade(r) {
+					if dlink := s.cachedDirectMeshLink(); dlink != "" {
+						w.Header().Set("X-Pebble-Direct-Mesh", dlink)
+					}
 				}
 			}
 		}

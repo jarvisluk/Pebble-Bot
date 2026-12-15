@@ -106,9 +106,14 @@ func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
 	}
 	return c, nil
 }
-func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *http.Transport) {
+func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *tunnel.AdaptiveTransport) {
 	var tokenMu sync.RWMutex
-	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024, ResponseHeaderTimeout: 0}
+	activeToken := strings.TrimSpace(expectedToken)
+	tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{
+		MaxIdleConnsPerHost:    16,
+		IdleConnTimeout:        40 * time.Second,
+		AllowDirectMeshUpgrade: true,
+	})
 	rp := &httputil.ReverseProxy{
 		Transport: tr, FlushInterval: -1, BufferPool: &proxyBufPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -292,7 +297,7 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 		tunnelMu.Unlock()
 		_ = ln.Close()
 		cancel()
-		tr.CloseIdleConnections()
+		_ = tr.Close()
 		_ = closeClient()
 		return "", "", context.Canceled
 	}
@@ -301,7 +306,7 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 	go func() {
 		defer close(done)
 		defer func() {
-			tr.CloseIdleConnections()
+			_ = tr.Close()
 			_ = closeClient()
 		}()
 		<-ctx.Done()

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const PQSignatureAlgorithm, pqcKeySeedDomain, pqcEKMLabel, pqcAttestDomain, pqcHybridSigDomain, pqcAuthMaxMessageBytes, pqcAuthTimeout = "ml-dsa-65", "pebble-mesh-mldsa65-seed-v1:", "EXPORTER-pebble-mesh-pqc-auth-v1", "pebble-mesh-pqc-attest-v1:", "pebble-mesh-hybrid-sig-v1:", 16 * 1024, 5 * time.Second
+const PQSignatureAlgorithm, pqcKeySeedDomain, pqcEKMLabel, pqcAttestDomain, pqcHybridSigDomain, pqcAuthMaxMessageBytes, pqcAuthTimeout = "ml-dsa-65", "pebble-mesh-mldsa65-seed-v1:", "EXPORTER-pebble-mesh-pqc-auth-v1", "pebble-mesh-pqc-attest-v1:", "pebble-mesh-hybrid-sig-v1:", 16 * 1024, 12 * time.Second
 
 var ErrPostQuantumKEXRequired, ErrPQCAuthFailed, ErrPQCKeyMismatch, PostQuantumCurvePreferences = errors.New("post-quantum TLS key exchange required"), errors.New("post-quantum peer attestation failed"), errors.New("post-quantum peer public key mismatch"), []tls.CurveID{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024, tls.SecP256r1MLKEM768}
 

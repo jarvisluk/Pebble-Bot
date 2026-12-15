@@ -197,10 +197,14 @@ func (p InvitePayload) PrimaryMeshLink() string {
 		return ""
 	}
 	addr := ""
+	var extra []string
 	if len(p.Addrs) > 0 {
 		addr = strings.TrimSpace(p.Addrs[0])
+		if len(p.Addrs) > 1 {
+			extra = p.Addrs[1:]
+		}
 	}
-	return FormatPeerLinkWithOptions(pid, addr, PeerLinkOptions{Relay: p.Relay, TailcatAddr: p.Tailcat})
+	return FormatPeerLinkWithOptions(pid, addr, PeerLinkOptions{Relay: p.Relay, TailcatAddr: p.Tailcat, ExtraAddrs: extra})
 }
 func (p InvitePayload) CandidateMeshLinks() []string {
 	pid, err := ParsePeerID(p.PeerID)
@@ -326,6 +330,80 @@ func CollectLANIPv4s() []net.IP {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+func IsPublicAdvertiseIPv6(ip net.IP) bool {
+	if ip == nil || ip.To4() != nil || len(ip) != net.IPv6len {
+		return false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		return false
+	}
+	if ip[0]&0xe0 != 0x20 {
+		return false
+	}
+	if ip[0] == 0x20 && ip[1] == 0x02 {
+		return false
+	}
+	if ip[0] == 0x20 && ip[1] == 0x01 && ((ip[2] == 0x00 && ip[3] == 0x00) || (ip[2] == 0x0d && ip[3] == 0xb8)) {
+		return false
+	}
+	return true
+}
+func CollectPublicIPv6s() []net.IP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var primary, secondary []net.IP
+	seen := make(map[string]struct{})
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isExcludedLANInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		hasLANv4 := false
+		var ifaceV6 []net.IP
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if IsLANAdvertiseIPv4(ip) {
+				hasLANv4 = true
+				continue
+			}
+			if !IsPublicAdvertiseIPv6(ip) {
+				continue
+			}
+			key := ip.String()
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cp := make(net.IP, net.IPv6len)
+			copy(cp, ip.To16())
+			ifaceV6 = append(ifaceV6, cp)
+		}
+		if len(ifaceV6) > 3 {
+			ifaceV6 = ifaceV6[:3]
+		}
+		if hasLANv4 {
+			primary = append(primary, ifaceV6...)
+		} else {
+			secondary = append(secondary, ifaceV6...)
+		}
+	}
+	out := append(primary, secondary...)
+	if len(out) > 3 {
+		out = out[:3]
+	}
 	return out
 }
 func IsPrivateOrLoopbackIP(ip net.IP) bool {

@@ -120,8 +120,8 @@ func collectConcretePeerAddrs(peerURL string, listenAddrs []string, meshLink str
 	}
 	candidates := make([]string, 0, len(listenAddrs)+1)
 	if strings.TrimSpace(meshLink) != "" {
-		if _, linkAddr, err := tunnel.ParseMeshLink(meshLink); err == nil && linkAddr != "" {
-			candidates = append(candidates, linkAddr)
+		if parsed, err := tunnel.ParseMeshLinkFull(strings.TrimSpace(meshLink)); err == nil {
+			candidates = append(candidates, parsed.AllAddrs()...)
 		}
 	}
 	candidates = append(candidates, listenAddrs...)
@@ -227,17 +227,21 @@ func mergeDiscoveredMeshPeerURL(rawURL string, pid mesh.PeerID, addrs []string, 
 		return ""
 	}
 	nextAddr := strings.TrimSpace(parsed.Addr)
+	var nextExtras []string
 	if len(addrs) > 0 && strings.TrimSpace(addrs[0]) != "" {
 		nextAddr = strings.TrimSpace(addrs[0])
+		nextExtras = addrs[1:]
+	} else {
+		nextExtras = parsed.ExtraAddrs
 	}
 	nextTailcat := strings.TrimSpace(parsed.TailcatAddr)
 	if strings.TrimSpace(discoveredTailcat) != "" {
 		nextTailcat = strings.TrimSpace(discoveredTailcat)
 	}
-	if nextAddr == strings.TrimSpace(parsed.Addr) && nextTailcat == strings.TrimSpace(parsed.TailcatAddr) {
+	rebuilt := tunnel.FormatMeshLinkWithOptions(pid, nextAddr, mesh.PeerLinkOptions{Relay: parsed.Relay, TailcatAddr: nextTailcat, ExtraAddrs: nextExtras})
+	if rebuilt == cleanURL {
 		return ""
 	}
-	rebuilt := tunnel.FormatMeshLinkWithOptions(pid, nextAddr, mesh.PeerLinkOptions{Relay: parsed.Relay, TailcatAddr: nextTailcat})
 	if tok != "" {
 		rebuilt += "#token=" + url.QueryEscape(tok)
 	}
@@ -252,8 +256,8 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
-					if parsed.Addr != "" {
-						mn.AddPeerHint(*parsed.Peer, parsed.Addr)
+					if allAddrs := parsed.AllAddrs(); len(allAddrs) > 0 {
+						mn.AddPeerHint(*parsed.Peer, allAddrs...)
 					}
 					if parsed.TailcatAddr != "" {
 						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)

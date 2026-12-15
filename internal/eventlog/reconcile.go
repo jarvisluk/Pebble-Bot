@@ -3,6 +3,7 @@ package eventlog
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -15,17 +16,28 @@ import (
 )
 
 const (
-	reconcileHelloMagic       = "PBLN"
-	reconcileProtoVersion     = byte(1)
-	reconcileHelloSize        = 4 + 1 + 3 + 32 + 8
-	reconcileMaxFrameBytes    = 16 << 20
-	reconcileMaxRounds        = 1024
-	reconcileMaxRangesPerMsg  = 4096
-	reconcileMaxIDListsPerMsg = 4096
-	DefaultRangeThreshold     = 64
-	DefaultSplitFactor        = 8
-	DefaultEventBatchSize     = 512
+	reconcileHelloMagic        = "PBLN"
+	reconcileProtoVersion      = byte(1)
+	reconcileFlagGzip          = byte(0x01)
+	reconcileCompressedMask    = uint32(1 << 31)
+	reconcileCompressMinBytes  = 256
+	reconcileHelloSize         = 4 + 1 + 3 + 32 + 8
+	reconcileMaxFrameBytes     = 16 << 20
+	reconcileMaxRounds         = 1024
+	reconcileMaxRangesPerMsg   = 4096
+	reconcileMaxIDListsPerMsg  = 4096
+	DefaultRangeThreshold      = 64
+	DefaultSplitFactor         = 8
+	DefaultEventBatchSize      = 512
+	DefaultCompressedBatchSize = 2048
 )
+
+var reconcileGzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
 
 var (
 	ErrInvalidReconcileFrame = errors.New("invalid reconcile protocol frame")
@@ -116,6 +128,9 @@ func watchContextDeadline(ctx context.Context, rw io.ReadWriteCloser) func() {
 	}
 }
 func writeFramedCBOR(w io.Writer, v any) error {
+	return writeFramedCBORWithCompress(w, v, false)
+}
+func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 	raw, err := cborEncMode.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("marshal reconcile frame: %w", err)
@@ -123,24 +138,65 @@ func writeFramedCBOR(w io.Writer, v any) error {
 	if len(raw) > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, len(raw), reconcileMaxFrameBytes)
 	}
-	buf := make([]byte, 4+len(raw))
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
-	copy(buf[4:], raw)
+	payload := raw
+	var flags uint32
+	if allowCompress && len(raw) >= reconcileCompressMinBytes {
+		var compressed bytes.Buffer
+		gz := reconcileGzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(&compressed)
+		_, werr := gz.Write(raw)
+		cerr := gz.Close()
+		gz.Reset(io.Discard)
+		reconcileGzipWriterPool.Put(gz)
+		if werr == nil && cerr == nil && compressed.Len() > 0 && compressed.Len() < len(raw) {
+			payload = compressed.Bytes()
+			flags = reconcileCompressedMask
+		}
+	}
+	buf := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(payload))|flags)
+	copy(buf[4:], payload)
 	_, err = w.Write(buf)
 	return err
 }
 func readFramedCBOR(r io.Reader, dst any) error {
+	return readFramedCBORWithCompress(r, dst, false)
+}
+func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return err
 	}
-	n := binary.BigEndian.Uint32(hdr[:])
+	rawLen := binary.BigEndian.Uint32(hdr[:])
+	compressed := (rawLen & reconcileCompressedMask) != 0
+	n := rawLen &^ reconcileCompressedMask
+	if compressed && !allowCompress {
+		return fmt.Errorf("%w: unexpected compressed frame", ErrInvalidReconcileFrame)
+	}
 	if n == 0 || n > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: invalid frame size %d", ErrInvalidReconcileFrame, n)
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return err
+	}
+	if compressed {
+		gz, err := gzip.NewReader(bytes.NewReader(buf))
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, err)
+		}
+		decompressed, rerr := io.ReadAll(io.LimitReader(gz, reconcileMaxFrameBytes+1))
+		cerr := gz.Close()
+		if rerr != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, rerr)
+		}
+		if cerr != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, cerr)
+		}
+		if len(decompressed) > reconcileMaxFrameBytes {
+			return fmt.Errorf("%w: decompressed frame exceeds limit %d", ErrInvalidReconcileFrame, reconcileMaxFrameBytes)
+		}
+		buf = decompressed
 	}
 	if err := cborDecMode.Unmarshal(buf, dst); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, err)
@@ -303,13 +359,14 @@ func splitRangeFingerprints(lower, upper []byte, ids [][32]byte, factor int) []R
 	}
 	return out
 }
-func (l *Log) reconcileHandshake(rw io.ReadWriteCloser, expectedRemote [32]byte) (initiator bool, remotePeer [32]byte, err error) {
+func (l *Log) reconcileHandshake(rw io.ReadWriteCloser, expectedRemote [32]byte) (initiator bool, remotePeer [32]byte, compress bool, err error) {
 	var localHello [reconcileHelloSize]byte
 	copy(localHello[0:4], reconcileHelloMagic)
 	localHello[4] = reconcileProtoVersion
+	localHello[5] = reconcileFlagGzip
 	copy(localHello[8:40], l.peerID[:])
 	if _, err := rand.Read(localHello[40:48]); err != nil {
-		return false, [32]byte{}, fmt.Errorf("generate reconcile nonce: %w", err)
+		return false, [32]byte{}, false, fmt.Errorf("generate reconcile nonce: %w", err)
 	}
 	writeErrCh := make(chan error, 1)
 	go func() {
@@ -322,23 +379,23 @@ func (l *Log) reconcileHandshake(rw io.ReadWriteCloser, expectedRemote [32]byte)
 			_ = d.SetDeadline(time.Now())
 		}
 		<-writeErrCh
-		return false, [32]byte{}, fmt.Errorf("read reconcile hello: %w", rerr)
+		return false, [32]byte{}, false, fmt.Errorf("read reconcile hello: %w", rerr)
 	}
 	if werr := <-writeErrCh; werr != nil {
-		return false, [32]byte{}, fmt.Errorf("write reconcile hello: %w", werr)
+		return false, [32]byte{}, false, fmt.Errorf("write reconcile hello: %w", werr)
 	}
 	if string(remoteHello[0:4]) != reconcileHelloMagic || remoteHello[4] != reconcileProtoVersion {
-		return false, [32]byte{}, fmt.Errorf("%w: invalid reconcile hello header", ErrInvalidReconcileFrame)
+		return false, [32]byte{}, false, fmt.Errorf("%w: invalid reconcile hello header", ErrInvalidReconcileFrame)
 	}
 	copy(remotePeer[:], remoteHello[8:40])
 	if expectedRemote != [32]byte{} && remotePeer != expectedRemote {
-		return false, [32]byte{}, fmt.Errorf("%w: got %x, expected %x", ErrPeerMismatch, remotePeer[:4], expectedRemote[:4])
+		return false, [32]byte{}, false, fmt.Errorf("%w: got %x, expected %x", ErrPeerMismatch, remotePeer[:4], expectedRemote[:4])
 	}
 	cmp := bytes.Compare(l.peerID[:], remotePeer[:])
 	if cmp == 0 {
 		cmp = bytes.Compare(localHello[40:48], remoteHello[40:48])
 	}
-	return cmp < 0, remotePeer, nil
+	return cmp < 0, remotePeer, (remoteHello[5] & reconcileFlagGzip) != 0, nil
 }
 
 type reconcileSession struct {
@@ -489,7 +546,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 	}
 	stopWatch := watchContextDeadline(ctx, rw)
 	defer stopWatch()
-	initiator, _, err := l.reconcileHandshake(rw, remotePeer)
+	initiator, _, compress, err := l.reconcileHandshake(rw, remotePeer)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ReconcileStats{}, ctx.Err()
@@ -497,7 +554,11 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 		return ReconcileStats{}, err
 	}
 	br := bufio.NewReaderSize(rw, 64*1024)
-	sess := &reconcileSession{log: l, threshold: DefaultRangeThreshold, splitFactor: DefaultSplitFactor, batchSize: DefaultEventBatchSize, queuedOrSent: make(map[[32]byte]struct{}), requestedWant: make(map[[32]byte]struct{})}
+	batchSize := DefaultEventBatchSize
+	if compress {
+		batchSize = DefaultCompressedBatchSize
+	}
+	sess := &reconcileSession{log: l, threshold: DefaultRangeThreshold, splitFactor: DefaultSplitFactor, batchSize: batchSize, queuedOrSent: make(map[[32]byte]struct{}), requestedWant: make(map[[32]byte]struct{})}
 	if initiator {
 		rootFP, err := l.ComputeRangeFingerprint(ctx, nil, nil)
 		if err != nil {
@@ -514,7 +575,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 			first.Ranges = []RangeFingerprint{{Count: rootFP.Count, Fingerprint16: rootFP.Fingerprint16}}
 		}
 		sess.stats.Rounds++
-		if err := writeFramedCBOR(rw, first); err != nil {
+		if err := writeFramedCBORWithCompress(rw, first, compress); err != nil {
 			if ctx.Err() != nil {
 				return sess.stats, ctx.Err()
 			}
@@ -529,7 +590,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 			return sess.stats, ErrReconcileMaxRounds
 		}
 		var in reconcileMsg
-		if err := readFramedCBOR(br, &in); err != nil {
+		if err := readFramedCBORWithCompress(br, &in, compress); err != nil {
 			if ctx.Err() != nil {
 				return sess.stats, ctx.Err()
 			}
@@ -543,7 +604,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 			return sess.stats, nil
 		}
 		sess.stats.Rounds++
-		if err := writeFramedCBOR(rw, out); err != nil {
+		if err := writeFramedCBORWithCompress(rw, out, compress); err != nil {
 			if ctx.Err() != nil {
 				return sess.stats, ctx.Err()
 			}

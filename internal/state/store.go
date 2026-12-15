@@ -135,6 +135,8 @@ type Store struct {
 	msgVerMu                                      sync.RWMutex
 	msgVers                                       map[string]*atomic.Uint64
 	msgGlobalVer                                  atomic.Uint64
+	msgRewriteVers                                map[string]*atomic.Uint64
+	msgGlobalRewriteVer                           atomic.Uint64
 	msgCacheMu                                    sync.RWMutex
 	msgListCache                                  map[msgListCacheKey]msgListCacheEntry
 	taskVer                                       atomic.Uint64
@@ -164,7 +166,7 @@ func NewStore(filePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64)}
+	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
 	if err := s.migrateLegacyIfNeeded(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)

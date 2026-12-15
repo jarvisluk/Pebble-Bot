@@ -510,6 +510,9 @@ func (h *Hub) MeshStatus() MeshStatus {
 				for _, lanIP := range mesh.CollectLANIPv4s() {
 					st.ListenAddrs = append(st.ListenAddrs, net.JoinHostPort(lanIP.String(), port))
 				}
+				for _, pubV6 := range mesh.CollectPublicIPv6s() {
+					st.ListenAddrs = append(st.ListenAddrs, net.JoinHostPort(pubV6.String(), port))
+				}
 			}
 		}
 		if len(st.ListenAddrs) == 0 {

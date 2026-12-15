@@ -385,15 +385,19 @@ func (h *Hub) bumpFallbackMessageVersion(botID string) {
 	c.Add(1)
 }
 func (h *Hub) MessagesVersion(botID string) (string, uint64, error) {
+	epoch, ver, _, err := h.MessagesVersions(botID)
+	return epoch, ver, err
+}
+func (h *Hub) MessagesVersions(botID string) (string, uint64, uint64, error) {
 	h.lanesMu.RLock()
 	_, ok := h.lanes[botID]
 	h.lanesMu.RUnlock()
 	if !ok {
-		return "", 0, fmt.Errorf("bot %q not found", botID)
+		return "", 0, 0, fmt.Errorf("bot %q not found", botID)
 	}
 	if h.store != nil {
-		epoch, ver := h.store.BotMessageVersion(botID)
-		return epoch, ver, nil
+		epoch, ver, rewriteVer := h.store.BotMessageVersions(botID)
+		return epoch, ver, rewriteVer, nil
 	}
 	var ver uint64
 	h.msgVerMu.RLock()
@@ -401,7 +405,7 @@ func (h *Hub) MessagesVersion(botID string) (string, uint64, error) {
 		ver = c.Load()
 	}
 	h.msgVerMu.RUnlock()
-	return h.msgVerEpoch, ver, nil
+	return h.msgVerEpoch, ver, ver, nil
 }
 func (h *Hub) Messages(botID string, limit int) ([]state.ChatMessage, error) {
 	h.lanesMu.RLock()

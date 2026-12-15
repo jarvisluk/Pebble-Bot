@@ -59,7 +59,7 @@ func (s *HTTPServer) startTailscale(handler http.Handler) {
 	}
 	node := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{StateDir: s.tailscaleStateDir(), Hostname: hostname, ControlURL: tc.ControlURL, AuthKey: tc.AuthKey})
 	srv := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
+		Handler: handler, ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, viaTailscaleKey, true)
 		},
