@@ -318,6 +318,9 @@ func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
 		}
 	}()
 	initRaw, err := c.request(initCtx, "initialize", acpInitializeParams())
+	if err != nil && isACPProtocolVersionMismatchError(err) && initCtx.Err() == nil {
+		initRaw, err = c.request(initCtx, "initialize", acpInitializeParamsV1())
+	}
 	cancelInit()
 	if err != nil {
 		p.kill()
@@ -838,9 +841,13 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}()
 
 	caps := h.MediaCapabilities()
+	isV2 := c.agentCaps.ProtocolVersion >= 2
 	promptParams := map[string]any{
 		"sessionId": sid,
 		"prompt":    acpPromptBlocksWithAgentCaps(opts, caps, c.agentCaps),
+	}
+	if isV2 {
+		promptParams["idempotencyKey"] = newUUID()
 	}
 	sendErrCh := make(chan error, 1)
 	go func() {
@@ -855,94 +862,109 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		steerCh = nil
 	}
 
-	var textTracker stepTextTracker
-	var usageTracker acpUsageTracker
+	acc := &acpTurnAccumulator{
+		opts: opts,
+		onModeChange: func(modeID string) {
+			s.mu.Lock()
+			s.appliedMode = modeID
+			s.bypassSession = isACPBypassMode(modeID)
+			s.mu.Unlock()
+		},
+		onConfigOptions: func(cfgOpts []acpConfigOptionEntry) {
+			s.mu.Lock()
+			for _, opt := range cfgOpts {
+				id := strings.TrimSpace(opt.ID)
+				cat := strings.ToLower(strings.TrimSpace(opt.Category))
+				val := strings.TrimSpace(opt.CurrentValue)
+				if (id == "mode" || cat == "mode") && val != "" {
+					s.appliedMode = val
+					s.bypassSession = isACPBypassMode(val)
+				}
+				if (id == "model" || cat == "model") && val != "" {
+					s.model = decodeDshModelValue(val)
+				}
+			}
+			s.mu.Unlock()
+		},
+	}
 	var combined acpPromptResult
 	cancelled := false
-	sawToolCall := false
-	seenToolIDs := make(map[string]bool)
-	applyUpdate := func(u acpSessionUpdate) {
-		switch u.SessionUpdate {
-		case "current_mode_update":
-			if modeID := strings.TrimSpace(u.CurrentModeID); modeID != "" {
-				s.mu.Lock()
-				s.appliedMode = modeID
-				s.bypassSession = isACPBypassMode(modeID)
-				s.mu.Unlock()
-			}
-		case "config_option_update":
-			if len(u.ConfigOptions) > 0 {
-				s.mu.Lock()
-				for _, opt := range u.ConfigOptions {
-					id := strings.TrimSpace(opt.ID)
-					cat := strings.ToLower(strings.TrimSpace(opt.Category))
-					val := strings.TrimSpace(opt.CurrentValue)
-					if (id == "mode" || cat == "mode") && val != "" {
-						s.appliedMode = val
-						s.bypassSession = isACPBypassMode(val)
-					}
-					if (id == "model" || cat == "model") && val != "" {
-						s.model = decodeDshModelValue(val)
-					}
-				}
-				s.mu.Unlock()
-			}
-		case "usage_update":
-			usageTracker.applyUsageUpdate(u)
-		case "agent_message_chunk":
-			if chunk := extractACPChunkText(u.Content); chunk != "" {
-				if textTracker.appendChunk(u.MessageID, chunk) && opts.OnTextBreak != nil {
-					opts.OnTextBreak()
-				}
-				if opts.OnText != nil {
-					opts.OnText(chunk)
+	var cancelDeadline <-chan time.Time
+
+	var (
+		settleTimer *time.Timer
+		settleCh    <-chan time.Time
+	)
+	stopSettle := func() {
+		if settleTimer != nil {
+			if !settleTimer.Stop() {
+				select {
+				case <-settleTimer.C:
+				default:
 				}
 			}
-		case "agent_thought_chunk":
-			if chunk := extractACPChunkText(u.Content); chunk != "" {
-				if textTracker.hasCurrentText() && (u.MessageID == "" || textTracker.curID == "" || u.MessageID != textTracker.curID) {
-					textTracker.markBoundary()
-				}
-				if opts.OnThought != nil {
-					opts.OnThought(chunk)
-				}
-			}
-		case "plan":
-			if opts.OnPlan != nil {
-				if progress, ok := buildACPPlanProgress(u.Entries); ok {
-					opts.OnPlan(progress)
-				}
-			}
-		case "tool_call", "tool_call_update":
-			sawToolCall = true
-			if u.SessionUpdate == "tool_call" || (isACPTerminalToolStatus(u.Status) && textTracker.hasCurrentText()) {
-				textTracker.markBoundary()
-			}
-			toolName := u.toolDisplayName()
-			if toolName == "" {
-				return
-			}
-			if u.ToolCallID != "" {
-				if seenToolIDs[u.ToolCallID] {
-					return
-				}
-				seenToolIDs[u.ToolCallID] = true
-			}
-			textTracker.markBoundary()
-			partial.Tools = append(partial.Tools, toolName)
-			if opts.OnToolUse != nil {
-				opts.OnToolUse(toolName)
-			}
+			settleTimer = nil
+			settleCh = nil
 		}
 	}
-	var cancelDeadline <-chan time.Time
-	for len(pendingIDs) > 0 {
+	defer stopSettle()
+	refreshSettle := func() {
+		canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled)
+		if cancelled || acpSilentSettleGrace <= 0 || !canSettle || !acc.isSettledSilentReply() {
+			stopSettle()
+			return
+		}
+		if settleTimer == nil {
+			settleTimer = time.NewTimer(acpSilentSettleGrace)
+			settleCh = settleTimer.C
+		} else {
+			if !settleTimer.Stop() {
+				select {
+				case <-settleTimer.C:
+				default:
+				}
+			}
+			settleTimer.Reset(acpSilentSettleGrace)
+			settleCh = settleTimer.C
+		}
+	}
+
+	turnDone := func() bool {
+		if len(pendingIDs) > 0 {
+			return false
+		}
+		if !isV2 {
+			return true
+		}
+		return acc.v2Settled || cancelled
+	}
+
+	for !turnDone() {
 		select {
 		case <-ctxDone(ctx, cancelled):
 			cancelled = true
+			stopSettle()
 			s.cancelAllPerms()
+			logACPPromptDiagnostic("dsh", "cancelled", bot.ID, sid, started, acc, c.proc.stderr.String(), "")
 			sendACPCancel(c.proc, sid)
 			cancelDeadline = time.After(h.effectiveCancelWait())
+		case <-settleCh:
+			settleTimer = nil
+			settleCh = nil
+			canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled)
+			if !cancelled && canSettle && acc.isSettledSilentReply() {
+				s.cancelAllPerms()
+				logACPPromptDiagnostic("dsh", "silent_settle", bot.ID, sid, started, acc, c.proc.stderr.String(), "")
+				sendACPCancel(c.proc, sid)
+				combined.StopReason = acpStopReasonSilentSettle
+				acc.v2Settled = true
+				for id := range pendingIDs {
+					c.cancelRequest(id)
+					delete(pendingIDs, id)
+				}
+				break
+			}
+			refreshSettle()
 		case <-cancelDeadline:
 			c.mu.Lock()
 			for id := range pendingIDs {
@@ -966,7 +988,8 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			if killProc {
 				c.proc.kill()
 			}
-			partial.Text = textTracker.finalText()
+			partial.Text = acc.text()
+			partial.Tools = acc.tools
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
 			if !ok {
@@ -994,13 +1017,20 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 						Attachments: req.Attachments,
 					}, caps, c.agentCaps),
 				}
+				if isV2 {
+					steerParams["idempotencyKey"] = newUUID()
+				}
 				sendErr = sendRPCRequest(c.proc, steerID, "session/prompt", steerParams)
 				if sendErr != nil {
 					c.cancelRequest(steerID)
 				} else {
 					pendingIDs[steerID] = true
 					latestID = steerID
-					textTracker.markBoundary()
+					acc.markBoundary()
+					if isV2 {
+						acc.v2Settled = false
+					}
+					stopSettle()
 				}
 			}
 			if req.ResultCh != nil {
@@ -1011,19 +1041,23 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 		case <-updates.notify:
 			for _, u := range updates.drain() {
-				applyUpdate(u)
+				acc.applyUpdate(u)
 			}
+			refreshSettle()
 		case sendErr := <-sendErrCh:
-			partial.Text = textTracker.finalText()
+			partial.Text = acc.text()
+			partial.Tools = acc.tools
 			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
 		case r := <-respCh:
 			for _, u := range updates.drain() {
-				applyUpdate(u)
+				acc.applyUpdate(u)
 			}
 			delete(pendingIDs, r.ID)
 			if r.Err != nil {
+				stopSettle()
 				if r.ID == latestID || len(pendingIDs) == 0 {
-					partial.Text = textTracker.finalText()
+					partial.Text = acc.text()
+					partial.Tools = acc.tools
 					return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.Err)
 				}
 				continue
@@ -1031,17 +1065,39 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			pr := parseACPPromptResult(r.Result)
 			combined.Usage = mergeACPUsage(combined.Usage, pr.Usage)
 			combined.Cost = mergeACPCost(combined.Cost, pr.Cost)
-			if r.ID == latestID || len(pendingIDs) == 0 {
-				combined.StopReason = pr.StopReason
+			if !isV2 {
+				stopSettle()
+				if r.ID == latestID || len(pendingIDs) == 0 {
+					combined.StopReason = pr.StopReason
+				}
+			} else {
+				refreshSettle()
 			}
 		}
 	}
 
+	partial.Tools = acc.tools
 	if cancelled || combined.StopReason == "cancelled" {
-		partial.Text = textTracker.finalText()
+		partial.Text = acc.text()
 		return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
-	text := textTracker.finalText()
+	if isV2 && acc.v2Err != nil {
+		partial.Text = acc.text()
+		return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, &acpRPCError{
+			prefix:  "dsh",
+			method:  "session/prompt",
+			code:    acc.v2Err.Code,
+			message: acc.v2Err.Message,
+		})
+	}
+	if isV2 && combined.StopReason == "" {
+		if acc.v2StopReason != "" {
+			combined.StopReason = acc.v2StopReason
+		} else {
+			combined.StopReason = "end_turn"
+		}
+	}
+	text := acc.text()
 	if combined.StopReason == "refusal" && text == "" {
 		return partial, fmt.Errorf("dsh refused the prompt for bot %q", bot.ID)
 	}
@@ -1057,7 +1113,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			partial.Model = mod
 		}
 	}
-	usage := usageTracker.toUsage(combined, sawToolCall)
+	usage := acc.usage.toUsage(combined, len(acc.tools) > 0)
 	return finish(partial, text, usage, started), nil
 }
 

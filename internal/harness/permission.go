@@ -185,6 +185,9 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 	}
 
 	if opts.OnPermission == nil {
+		if IsReadOnlyTool(req.Kind, req.ToolName) {
+			return PermissionResponse{Decision: "allow_once"}
+		}
 		return PermissionResponse{
 			Decision: "reject",
 			Reason:   "Unattended run with non-auto permission mode; action auto-rejected",
@@ -269,7 +272,36 @@ func ClassifyToolKind(toolName string) string {
 	}
 }
 
+func isReadOnlyMCPTool(toolName string) bool {
+	n := strings.ToLower(strings.TrimSpace(toolName))
+	if n == "" {
+		return false
+	}
+	// Strip common MCP server prefixes like "mcp__pebble__recall_memory" or "pebble.recall_memory".
+	base := n
+	if idx := strings.LastIndex(base, "__"); idx >= 0 {
+		base = base[idx+2:]
+	} else if idx := strings.LastIndex(base, "."); idx >= 0 {
+		base = base[idx+1:]
+	} else if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	switch base {
+	case "recall_memory", "read_memory", "recall_session", "search_history",
+		"list_attachments", "list_intranet_services",
+		"task_status", "task_read", "task_diff",
+		"ripple_read", "ripple_status",
+		"tool_search":
+		return true
+	default:
+		return false
+	}
+}
+
 func IsReadOnlyTool(kind, toolName string) bool {
+	if isReadOnlyMCPTool(toolName) {
+		return true
+	}
 	if kind == "" {
 		kind = ClassifyToolKind(toolName)
 	}
