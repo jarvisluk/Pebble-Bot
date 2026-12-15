@@ -18,9 +18,10 @@ type AgyHarness struct {
 	binary, stateDir string
 	pool             procPool[*agyProc]
 	acpPool          procPool[*agyACPProc]
-	modelsMu         sync.Mutex
-	models           []string
-	modelNames       map[string]string
+	modelsMu          sync.Mutex
+	models            []string
+	modelNames        map[string]string
+	optionDescriptors []ModelOptionDescriptor
 	acpProbeMu       sync.Mutex
 	acpSupported     map[string]bool
 	probeTimeout     time.Duration
@@ -107,6 +108,22 @@ func inferAgyProvider(model string) string {
 }
 func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
+}
+func (h *AgyHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	h.modelsMu.Lock()
+	defer h.modelsMu.Unlock()
+	if len(h.optionDescriptors) == 0 {
+		return nil
+	}
+	return append([]ModelOptionDescriptor(nil), h.optionDescriptors...)
+}
+func (h *AgyHarness) setOptionDescriptors(descs []ModelOptionDescriptor) {
+	if len(descs) == 0 {
+		return
+	}
+	h.modelsMu.Lock()
+	h.optionDescriptors = append([]ModelOptionDescriptor(nil), descs...)
+	h.modelsMu.Unlock()
 }
 func (h *AgyHarness) SupportsCompact() bool { return true }
 func (h *AgyHarness) SupportsSteer() bool   { return true }

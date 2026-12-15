@@ -60,6 +60,43 @@ func (h *CodexHarness) SupportsSteer() bool { return true }
 func (h *CodexHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryLocalPath, MaxInlineImageBytes: 8 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
+var codexAllowedEffort = map[string]bool{"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true}
+
+func resolveCodexModelOptions(bot config.BotConfig) (string, string, bool) {
+	raw := normalizeCodexModel(bot.Model)
+	baseModel, suffixEffort := splitModelEffortSuffix(raw, codexAllowedEffort)
+	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+	if effort == "" {
+		effort = suffixEffort
+	}
+	if !codexAllowedEffort[effort] {
+		effort = ""
+	}
+	return baseModel, effort, modelOptionBool(bot.ModelOptions, ModelOptionIDFastMode)
+}
+
+func (h *CodexHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	return []ModelOptionDescriptor{
+		{
+			ID:    ModelOptionIDEffort,
+			Kind:  ModelOptionKindSelect,
+			Label: "Thinking level",
+			Options: []OptionChoice{
+				{Value: "minimal", Label: "Minimal"},
+				{Value: "low", Label: "Low"},
+				{Value: "medium", Label: "Medium"},
+				{Value: "high", Label: "High"},
+				{Value: "xhigh", Label: "Extra High"},
+			},
+		},
+		{
+			ID:           ModelOptionIDFastMode,
+			Kind:         ModelOptionKindBoolean,
+			Label:        "Fast mode",
+			DefaultValue: "false",
+		},
+	}
+}
 func (h *CodexHarness) Models(context.Context) ([]string, error) {
 	return []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"}, nil
 }

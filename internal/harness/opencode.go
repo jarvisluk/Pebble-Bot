@@ -369,6 +369,22 @@ func (h *OpenCodeHarness) Label() string { return "OpenCode" }
 func (h *OpenCodeHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true}
 }
+func (h *OpenCodeHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	return []ModelOptionDescriptor{
+		{
+			ID:    ModelOptionIDEffort,
+			Kind:  ModelOptionKindSelect,
+			Label: "Thinking level",
+			Options: []OptionChoice{
+				{Value: "low", Label: "Low"},
+				{Value: "medium", Label: "Medium"},
+				{Value: "high", Label: "High"},
+				{Value: "xhigh", Label: "Extra High"},
+				{Value: "max", Label: "Max"},
+			},
+		},
+	}
+}
 func (h *OpenCodeHarness) SupportsCompact() bool { return true }
 func (h *OpenCodeHarness) SupportsSteer() bool   { return true }
 func (h *OpenCodeHarness) lookupModelContextWindow(provider, model, fallback string) int {

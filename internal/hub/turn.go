@@ -1428,7 +1428,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				hasPrebuiltMemSnapshot = true
 				estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
 				dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: "context_limit_fallback"}
-			} else if sc.IsAutoRotate() && sess.LastCacheTouchAt != "" {
+			} else if sc.IsAutoRotateForHarness(bot.Harness) && sess.LastCacheTouchAt != "" {
 				if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
 					idleSec := int(turnStart.Sub(lastTouch).Seconds())
 					var prof cachewindow.Profile

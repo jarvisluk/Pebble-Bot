@@ -23,9 +23,11 @@ type ACPOptions struct {
 	BuiltinCommands                               []SlashCommand
 }
 type ACPHarness struct {
-	opts     ACPOptions
-	pool     procPool[*acpProc]
-	commands acpCommandCache
+	opts              ACPOptions
+	pool              procPool[*acpProc]
+	commands          acpCommandCache
+	optionsMu         sync.Mutex
+	optionDescriptors []ModelOptionDescriptor
 }
 type acpProc struct {
 	*acpClient
@@ -61,6 +63,22 @@ func (h *ACPHarness) Label() string             { return h.opts.Label }
 func (h *ACPHarness) SupportsSteer() bool       { return true }
 func (h *ACPHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
+}
+func (h *ACPHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	h.optionsMu.Lock()
+	defer h.optionsMu.Unlock()
+	if len(h.optionDescriptors) == 0 {
+		return nil
+	}
+	return append([]ModelOptionDescriptor(nil), h.optionDescriptors...)
+}
+func (h *ACPHarness) setOptionDescriptors(descs []ModelOptionDescriptor) {
+	if len(descs) == 0 {
+		return
+	}
+	h.optionsMu.Lock()
+	h.optionDescriptors = append([]ModelOptionDescriptor(nil), descs...)
+	h.optionsMu.Unlock()
 }
 func (h *ACPHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
@@ -180,6 +198,8 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		ap.kill()
 		return nil, err
 	}
+	ap.onOptionDescriptors = h.setOptionDescriptors
+	h.setOptionDescriptors(ap.optionDescriptors)
 	ap.needsInstructions = !info.Resumed
 	return ap, nil
 }
@@ -349,6 +369,10 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	if err := p.setAgentBestEffort(ctx, bot.Agent); err != nil {
 		dropProc()
 		return nil, fmt.Errorf("%s set agent %q: %w", h.opts.Kind, strings.TrimSpace(bot.Agent), err)
+	}
+	if err := p.setModelOptionsBestEffort(ctx, bot.ModelOptions); err != nil {
+		dropProc()
+		return nil, fmt.Errorf("%s set model options: %w", h.opts.Kind, err)
 	}
 	promptOpts := opts
 	if p.needsInstructions {

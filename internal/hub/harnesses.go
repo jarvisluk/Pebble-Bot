@@ -33,6 +33,7 @@ type HarnessInfo struct {
 	Summary                string                          `json:"summary,omitempty"`
 	Permissions            harness.PermissionCapabilities  `json:"permissions"`
 	PermissionCapabilities *harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
+	ModelOptions           []harness.ModelOptionDescriptor `json:"modelOptions,omitempty"`
 	SupportsCompact        bool                            `json:"supportsCompact"`
 	SupportsSteer          bool                            `json:"supportsSteer"`
 	Install                harness.HarnessInstallInfo      `json:"install"`
@@ -108,7 +109,7 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 		kind := r.Kind()
 		meta, caps := harness.HarnessInstallMeta(kind), harness.CapabilitiesOf(r)
 		capsCopy := caps
-		out[i] = HarnessInfo{ID: kind, Label: r.Label(), DefaultModel: defaultModels[i], AuthStatus: "unknown", RequiresLogin: meta.RequiresLogin, CanAutoInstall: meta.CanAutoInstall, Category: meta.Category, Summary: meta.Summary, Permissions: caps, PermissionCapabilities: &capsCopy, SupportsCompact: harness.SupportsCompact(r), SupportsSteer: harness.SupportsSteer(r), Install: meta}
+		out[i] = HarnessInfo{ID: kind, Label: r.Label(), DefaultModel: defaultModels[i], AuthStatus: "unknown", RequiresLogin: meta.RequiresLogin, CanAutoInstall: meta.CanAutoInstall, Category: meta.Category, Summary: meta.Summary, Permissions: caps, PermissionCapabilities: &capsCopy, ModelOptions: harness.ModelOptionDescriptorsOf(r), SupportsCompact: harness.SupportsCompact(r), SupportsSteer: harness.SupportsSteer(r), Install: meta}
 		wg.Add(1)
 		go func(idx int, k string, requiresLogin bool) {
 			defer wg.Done()
