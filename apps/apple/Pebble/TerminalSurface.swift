@@ -27,16 +27,11 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     func reconnect() {
         guard let req = activeRequest else { return }; exitCode = nil; connect(request: req)
     }
-    func disconnect() {
-        generation += 1; receiveLoop?.cancel(); receiveLoop = nil; wsTask?.cancel(with: .goingAway, reason: nil); wsTask = nil; wsDelegate = nil; connected = false
-    }
+    func disconnect() { generation += 1; receiveLoop?.cancel(); receiveLoop = nil; wsTask?.cancel(with: .goingAway, reason: nil); wsTask = nil; wsDelegate = nil; connected = false }
     func sendInput(_ text: String) {
         guard !text.isEmpty else { return }; sendJSON(["type": "input", "data": text]); focus()
     }
-    func clear() {
-        sendJSON(["type": "clear"]); evalJS("window.__pebbleTerm && window.__pebbleTerm.clear();"); focus()
-    }
-    func focus() { evalJS("window.__pebbleTerm && window.__pebbleTerm.focus();") }
+    func clear() { sendJSON(["type": "clear"]); evalJS("window.__pebbleTerm && window.__pebbleTerm.clear();"); focus() }; func focus() { evalJS("window.__pebbleTerm && window.__pebbleTerm.focus();") }
     func blur() {
         evalJS("window.__pebbleTerm && window.__pebbleTerm.blur();")
         #if os(iOS) // nativecheck:allow
@@ -46,10 +41,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     func setActive(_ active: Bool) {
         desiredActive = active; evalJS("window.__pebbleTerm && window.__pebbleTerm.setActive(\(active ? "true" : "false"));")
         #if os(iOS) // nativecheck:allow
-        webView?.isUserInteractionEnabled = active
-        if !active {
-            webView?.endEditing(true); webView?.window?.endEditing(true); webView?.resignFirstResponder()
-        }
+        webView?.isUserInteractionEnabled = active; if !active { webView?.endEditing(true); webView?.window?.endEditing(true); webView?.resignFirstResponder() }
         #endif
     }
     func fit() { evalJS("window.__pebbleTerm && window.__pebbleTerm.fit();") }
@@ -67,12 +59,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                     let queued = self.pendingChunks; self.pendingChunks.removeAll(); for b64 in queued { self.writeBase64(b64) }
                 }
                 if self.connected { self.sendJSON(["type": "resize", "cols": self.lastCols, "rows": self.lastRows]) }
-            case "input": if let data, !data.isEmpty { self.sendJSON(["type": "input", "data": data]) }
-            case "resize":
-                if cols > 0 && rows > 0 {
-                    self.lastCols = cols; self.lastRows = rows; self.sendJSON(["type": "resize", "cols": cols, "rows": rows])
-                }
-            default: break
+            case "input": if let data, !data.isEmpty { self.sendJSON(["type": "input", "data": data]) }; case "resize": if cols > 0 && rows > 0 { self.lastCols = cols; self.lastRows = rows; self.sendJSON(["type": "resize", "cols": cols, "rows": rows]) }; default: break
             }
         }
     }
@@ -102,10 +89,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
             }
         }
     }
-    private func writeBase64(_ b64: String) {
-        let escaped = b64.replacingOccurrences(of: "'", with: ""); evalJS("window.__pebbleTerm && window.__pebbleTerm.writeBase64('\(escaped)');")
-    }
-    private func evalJS(_ script: String) { webView?.evaluateJavaScript(script, completionHandler: nil) }
+    private func writeBase64(_ b64: String) { let escaped = b64.replacingOccurrences(of: "'", with: ""); evalJS("window.__pebbleTerm && window.__pebbleTerm.writeBase64('\(escaped)');") }; private func evalJS(_ script: String) { webView?.evaluateJavaScript(script, completionHandler: nil) }
 }
 private final class TerminalScriptProxy: NSObject, WKScriptMessageHandler {
     weak var target: TerminalSurfaceController?

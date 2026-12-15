@@ -160,7 +160,9 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			ws.RootCommit = strings.TrimSpace(ws.RootCommit)
 			ws.CanonicalOrigin = strings.TrimSpace(ws.CanonicalOrigin)
 			ws.UpstreamURL = strings.TrimSpace(expandEnv(ws.UpstreamURL))
-			zzIf(ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~", func() { ws.Path = absFrom(projectRoot, ws.Path) })
+			if ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~" {
+				ws.Path = absFrom(projectRoot, ws.Path)
+			}
 			if err := ValidateNodeWorkspaceConfig(*ws); err != nil {
 				return nil, cfgPath, fmt.Errorf("node workspace %q: %w", ws.ID, err)
 			}
@@ -190,7 +192,9 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	}
 	cfg.Push.RelayURL = strings.TrimSpace(expandEnv(cfg.Push.RelayURL))
 	cfg.Push.APNs.KeyPath = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPath))
-	zzIf(cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath), func() { cfg.Push.APNs.KeyPath = absFrom(projectRoot, cfg.Push.APNs.KeyPath) })
+	if cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath) {
+		cfg.Push.APNs.KeyPath = absFrom(projectRoot, cfg.Push.APNs.KeyPath)
+	}
 	cfg.Push.APNs.KeyPEM = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPEM))
 	cfg.Push.APNs.KeyID = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyID))
 	cfg.Push.APNs.TeamID = strings.TrimSpace(expandEnv(cfg.Push.APNs.TeamID))
@@ -254,8 +258,12 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	cfg.StateFile = absFrom(projectRoot, cfg.StateFile)
 	cfg.MessagesDir = cmp.Or(cfg.MessagesDir, "./state/messages")
 	cfg.MessagesDir = absFrom(projectRoot, cfg.MessagesDir)
-	zzIf(cfg.HTTP.Host == "", func() { cfg.HTTP.Host = "127.0.0.1" })
-	zzIf(cfg.HTTP.Port == 0, func() { cfg.HTTP.Port = 3789 })
+	if cfg.HTTP.Host == "" {
+		cfg.HTTP.Host = "127.0.0.1"
+	}
+	if cfg.HTTP.Port == 0 {
+		cfg.HTTP.Port = 3789
+	}
 	seen := make(map[string]struct{}, len(cfg.Bots))
 	for i := range cfg.Bots {
 		b := &cfg.Bots[i]
@@ -319,6 +327,8 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	if len(cfg.Bots) == 0 {
 		return nil, cfgPath, errors.New("config has no bots")
 	}
+	cfg.PinnedBots = FilterPinnedBots(cfg.PinnedBots, cfg.Bots)
+	cfg.PinnedBotsUpdatedAt = strings.TrimSpace(cfg.PinnedBotsUpdatedAt)
 	return &cfg, cfgPath, nil
 }
 func absFrom(root, p string) string {
@@ -428,7 +438,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()
 	target := cfg.ConfigPath
-	zzIf(target == "" || strings.HasSuffix(target, "bots.example.json"), func() { target = filepath.Join(cfg.ProjectRoot, "config", "bots.json") })
+	zzSet(target == "" || strings.HasSuffix(target, "bots.example.json"), &target, filepath.Join(cfg.ProjectRoot, "config", "bots.json"))
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", err
 	}
@@ -448,8 +458,8 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 					b.Workspace = "./" + filepath.ToSlash(rel)
 				}
-				zzIf(b.ModelInherited, func() { b.Model = "" })
-				zzIf(b.TimeoutInherited, func() { b.TimeoutSec = 0 })
+				zzSet(b.ModelInherited, &b.Model, "")
+				zzSet(b.TimeoutInherited, &b.TimeoutSec, 0)
 				onDisk.Bots = append(onDisk.Bots, b)
 			}
 			return writeConfigLocked(cfg, target, onDisk)
@@ -462,8 +472,8 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 			bc.Workspace = "./" + filepath.ToSlash(rel)
 		}
-		zzIf(bc.ModelInherited, func() { bc.Model = "" })
-		zzIf(bc.TimeoutInherited, func() { bc.TimeoutSec = 0 })
+		zzSet(bc.ModelInherited, &bc.Model, "")
+		zzSet(bc.TimeoutInherited, &bc.TimeoutSec, 0)
 		toSave.Bots[i] = bc
 	}
 	if rel, err := filepath.Rel(cfg.ProjectRoot, cfg.SharedDir); err == nil && !strings.HasPrefix(rel, "..") {
@@ -492,7 +502,9 @@ func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 		return err
 	}
 	target := cfg.ConfigPath
-	zzIf(strings.HasSuffix(target, "bots.example.json"), func() { target = filepath.Join(cfg.ProjectRoot, "config", "bots.json") })
+	if strings.HasSuffix(target, "bots.example.json") {
+		target = filepath.Join(cfg.ProjectRoot, "config", "bots.json")
+	}
 	_, err = writeConfigLocked(cfg, target, onDisk)
 	return err
 }

@@ -16,7 +16,8 @@ func TestHarnessCacheEvaluationsAggregationAndHealth(t *testing.T) {
 	tbMust(t, err)
 	r85, r90 := 0.85, 0.90
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "first msg", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
-	claudeSess2 := tbVal(store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5"))(t)
+	claudeSess2, err := store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5")
+	tbMust(t, err)
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder2", SessionID: claudeSess2.ID, Turn: 1, Role: "assistant", From: "bot:coder2", Text: "second cold start", ContextTokens: 20000, DurationMs: 2000, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "agent_reply", From: "bot:coder", Text: "dup same turn", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "warm 1", ContextTokens: 20000, CacheReadTokens: 17000, CacheWriteTokens: 2000, CacheHitRate: &r85, CreatedAt: now})))
@@ -29,7 +30,9 @@ func TestHarnessCacheEvaluationsAggregationAndHealth(t *testing.T) {
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "lab", SessionID: codexSess.ID, Turn: 1, Role: "assistant", From: "bot:lab", Text: "very heavy cold start", ContextTokens: 52000, DurationMs: 6200, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "lab", SessionID: codexSess.ID, Turn: 2, Role: "assistant", From: "bot:lab", Text: "critical low hit", ContextTokens: 56000, CacheReadTokens: 11200, CacheWriteTokens: 44800, CacheHitRate: &r20, CreatedAt: now})))
 	summary := tbVal(store.GetContextStats("", 30, 20))(t, "GetContextStats: %v")
-	tbLazyF(t, len(summary.HarnessEvaluations) != 3, "expected 3 harness evaluations, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
+	if len(summary.HarnessEvaluations) != 3 {
+		t.Fatalf("expected 3 harness evaluations, got %+v", summary.HarnessEvaluations)
+	}
 	tbFailIf(t, summary.HarnessEvaluations[0].Harness != "codex" || summary.HarnessEvaluations[0].OverallHealth != "critical" || summary.HarnessEvaluations[0].StartupHealth != "critical" || summary.HarnessEvaluations[0].CacheHealth != "critical", "expected codex critical first, got %+v", summary.HarnessEvaluations[0])
 	oc := summary.HarnessEvaluations[1]
 	tbFailIf(t, oc.Harness != "opencode" || oc.OverallHealth != "warn" || oc.StartupHealth != "heavy" || oc.CacheHealth != "low", "expected opencode warn second, got %+v", oc)
@@ -64,7 +67,9 @@ func TestHarnessCacheEvalUsesFirstStepContextAndExcludesLegacyToolBloat(t *testi
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-bot-4", SessionID: s4.ID, Turn: 1, Role: "assistant", From: "bot:agy-bot-4", Text: "legacy single-step turn 1", ContextTokens: 19000, CreatedAt: now})))
 	summary, err := store.GetContextStats("", 30, 20)
 	tbFailIf(t, err != nil, "GetContextStats: %v", err)
-	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
 	ev := summary.HarnessEvaluations[0]
 	tbFailIf(t, ev.Harness != "agy" || ev.FirstTurnCount != 3 || ev.AvgFirstTurnTokens != 20000 || ev.P90FirstTurnTokens != 21500 || ev.StartupHealth != "good", "expected agy cold start from first-step/rotation/single-step samples (count=3 avg=20000 p90=21500 good), got %+v", ev)
 	exported, _, err := store.ExportMessagesSince(0, 20)
@@ -86,7 +91,9 @@ func TestHarnessCacheEvalSkipsInflatedAggregatedWarmHitFallback(t *testing.T) {
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-warm", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:agy-warm", Text: "aggregated multi-step miss with huge cumulative cache read", Tools: []string{"read_file", "grep"}, ContextTokens: 60000, CacheReadTokens: 240000, CacheHitRate: nil, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-warm", SessionID: sess.ID, Turn: 4, Role: "assistant", From: "bot:agy-warm", Text: "legacy single-step without cache_hit_rate column", ContextTokens: 20000, CacheReadTokens: 16000, CacheHitRate: nil, CreatedAt: now})))
 	summary := tbVal(store.GetContextStats("agy-warm", 30, 20))(t, "GetContextStats: %v")
-	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
 	ev := summary.HarnessEvaluations[0]
 	tbFailIf(t, ev.WarmTurnCount != 2, "expected WarmTurnCount=2 (excluding tool-aggregated nil hit rate turn), got %+v", ev)
 	tbFailIf(t, ev.AvgCacheHitRate != 0.65, "expected AvgCacheHitRate=0.65 (mean of 0.50 and 0.80), got %v", ev.AvgCacheHitRate)
@@ -110,7 +117,39 @@ func TestHarnessCacheEvalIgnoresNonModelZeroCacheHitRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := tbVal(store.GetContextStats("agy-guard", 30, 20))(t, "GetContextStats: %v")
-	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
 	ev := summary.HarnessEvaluations[0]
 	tbFailIf(t, ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.90, "expected non-model 0.0 row ignored (WarmTurnCount=1, AvgCacheHitRate=0.90), got %+v", ev)
+}
+func TestHarnessCacheEvalIgnoresUnmeasuredZeroTelemetryModelRows(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	tbFailIf(t, err != nil, "NewStore: %v", err)
+	defer store.Close()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sess, err := store.EnsureActiveSession("agy-legacy-sync", "agy", "gemini-4-neon-high")
+	tbMust(t, err)
+	r96 := 0.96
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-legacy-sync", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:agy-legacy-sync", Text: "warm hit", ContextTokens: 50000, FirstStepContextTokens: 50000, CacheReadTokens: 48000, CacheHitRate: &r96, CreatedAt: now})))
+	if _, err := store.DB().Exec(
+		`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, created_at)
+		VALUES
+			('m_legacy_asst_t3', ?, 'agy-legacy-sync', 3, 'assistant', 'synced without telemetry', 29436, 2187, 0, 0, 0, 0, 0.0, ?),
+			('m_legacy_reply_t4', ?, 'agy-legacy-sync', 4, 'agent_reply', 'synced reply', 0, 0, 0, 0, 0, 0, 0.0, ?)
+	`,
+		sess.ID, now, sess.ID, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	r0 := 0.0
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-legacy-sync", SessionID: sess.ID, Turn: 5, Role: "assistant", From: "bot:agy-legacy-sync", Text: "real cold miss", InputTokens: 40000, ContextTokens: 40000, FirstStepContextTokens: 40000, CacheHitRate: &r0, CreatedAt: now})))
+	summary := tbVal(store.GetContextStats("agy-legacy-sync", 30, 20))(t, "GetContextStats: %v")
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	tbFailIf(t, ev.WarmTurnCount != 2 || ev.AvgCacheHitRate != 0.48, "expected WarmTurnCount=2 and AvgCacheHitRate=0.48 (ignoring legacy unmeasured 0.0 rows), got %+v", ev)
 }

@@ -6,12 +6,7 @@ export const StepPermissions: React.FC<StepPermissionsProps> = ({ t, permissions
     return (
       <div key={perm.id} className={`unbox-perm-detail-row${granted ? ' ok' : ''}`}>
         <div className="unbox-perm-info"><div className="desk-perm-head"><span className="unbox-item-name">{permName} {capPurpose && <span className="unbox-perm-cap-purpose"> · {capPurpose}</span>}</span><span className={`st-ind${granted ? ' ok' : isGuidedTarget ? ' warn' : ' mute'}`}><span className="st-dot" aria-hidden="true" />{granted ? t('ubPermEnabled') : isGuidedTarget ? t('ubPermAutoDetecting') : t('ubPermNotEnabled')}</span></div>{!granted && <div className="unbox-perm-desc">{permDesc}</div>} {canReset && <div className="unbox-perm-reset-hint">{t('deskPermResetHint')}</div>}</div>
-        {!granted && (
-          <div className="desk-perm-acts">
-            {perm.canPrompt && !preferDirectSettings ? (<><button type="button" className="mp go" disabled={isBusy} onClick={() => void onRequestItem(perm, false)}>{t('ubPermEnableBtn')}</button>{perm.canOpenSettings && isRemote && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, true)}>{t('deskPermOpenSettings')}</button>)}</>) : (<>{perm.canOpenSettings && (<button type="button" className="mp go" disabled={isBusy} onClick={() => void onRequestItem(perm, true)}>{t('deskPermOpenSettings')}</button>)} {perm.canPrompt && isRemote && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, false)}>{t('deskPermRequest')}</button>)}</>)}
-            {canReset && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, false, true)}>{t('deskPermResetRetry')}</button>)}
-          </div>
-        )}
+        {!granted && (<div className="desk-perm-acts">{perm.canPrompt && !preferDirectSettings ? (<><button type="button" className="mp go" disabled={isBusy} onClick={() => void onRequestItem(perm, false)}>{t('ubPermEnableBtn')}</button>{perm.canOpenSettings && isRemote && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, true)}>{t('deskPermOpenSettings')}</button>)}</>) : (<>{perm.canOpenSettings && (<button type="button" className="mp go" disabled={isBusy} onClick={() => void onRequestItem(perm, true)}>{t('deskPermOpenSettings')}</button>)} {perm.canPrompt && isRemote && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, false)}>{t('deskPermRequest')}</button>)}</>)} {canReset && (<button type="button" className="mp" disabled={isBusy} onClick={() => void onRequestItem(perm, false, true)}>{t('deskPermResetRetry')}</button>)}</div>)}
       </div>
     );
   };
@@ -23,10 +18,7 @@ export const StepPermissions: React.FC<StepPermissionsProps> = ({ t, permissions
 
       {remoteItems.length > 0 && (
         <section className="unbox-perm-card">
-          <div className="row-between row-wrap">
-            <div className="row-inline row-wrap"><strong>{t('ubPermRemoteTitle')}</strong><span className={`st-ind${allRemoteGranted ? ' ok' : ' mute'}`}><span className="st-dot" aria-hidden="true" />{allRemoteGranted ? t('ubPermRemoteAllReady') : t('ubPermRemoteProgress', { granted: remoteGranted, total: remoteItems.length })}</span></div>
-            <div className="row-inline-sm">{!guidedItem && !allRemoteGranted && hasPendingRemote && (<button type="button" id="ubPermRequestAll" className="mp go" disabled={busy || Boolean(busyPermId)} onClick={() => void onStartGuided()}>{t('ubPermRemoteEnableBtn')}</button>)}<button type="button" id="ubPermRefresh" className="mp" disabled={loading || busy} onClick={() => void onRefresh(false)}>{loading ? t('loading') : t('refresh')}</button></div>
-          </div>
+          <div className="row-between row-wrap"><div className="row-inline row-wrap"><strong>{t('ubPermRemoteTitle')}</strong><span className={`st-ind${allRemoteGranted ? ' ok' : ' mute'}`}><span className="st-dot" aria-hidden="true" />{allRemoteGranted ? t('ubPermRemoteAllReady') : t('ubPermRemoteProgress', { granted: remoteGranted, total: remoteItems.length })}</span></div><div className="row-inline-sm">{!guidedItem && !allRemoteGranted && hasPendingRemote && (<button type="button" id="ubPermRequestAll" className="mp go" disabled={busy || Boolean(busyPermId)} onClick={() => void onStartGuided()}>{t('ubPermRemoteEnableBtn')}</button>)}<button type="button" id="ubPermRefresh" className="mp" disabled={loading || busy} onClick={() => void onRefresh(false)}>{loading ? t('loading') : t('refresh')}</button></div></div>
 
           <p className="unbox-perm-desc">{t('ubPermRemoteDesc')}</p>
 

@@ -167,7 +167,7 @@ data class PebblePalette(
     val stageDangerInk: Color,
     val dustMoteText: Color,
     val dustMoteSurface: Color,
-) { fun bot(id: String, index: Int, custom: String? = null): BotAccent {
+) { fun bot(id: String, index: Int, custom: String? = null): BotAccent { Unit;
         val hex = botColorHex(id, index, custom)
         return BotAccent(
             accent = colorFromHex(hex),

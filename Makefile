@@ -167,22 +167,6 @@ app-wails: desktop
 	cp bin/bot-hub-desktop "$(APP)/Contents/MacOS/"
 	ln -sf ../../MacOS/bot-hub-desktop "$(RES_BIN)/pebble"
 	ln -sf pebble "$(RES_BIN)/bot-hub"
-	@set -e; \
-	for tool in agent-desktop agent-browser; do \
-		src=$$(command -v "$$tool" 2>/dev/null || true); \
-		if [ -z "$$src" ]; then \
-			for cand in "/opt/homebrew/bin/$$tool" "/usr/local/bin/$$tool" "$$HOME/.nvm/versions/node"/*/bin/"$$tool"; do \
-				if [ -x "$$cand" ]; then src="$$cand"; break; fi; \
-			done; \
-		fi; \
-		if [ -z "$$src" ]; then \
-			echo "ERROR: $$tool not found in PATH; install it before building $(APP)" >&2; \
-			exit 1; \
-		fi; \
-		real=$$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$$src"); \
-		cp "$$real" "$(RES_BIN)/$$tool"; \
-		chmod +x "$(RES_BIN)/$$tool"; \
-	done
 	@arch=$$(uname -m); if [ "$$arch" = "x86_64" ]; then arch="x64"; fi; \
 	bh=""; \
 	for cand in "$$BOT_HOST_BIN" "$$(command -v bot-host 2>/dev/null || true)" \
@@ -231,10 +215,18 @@ status:
 	go run ./cmd/pebble status
 
 vet:
-	go vet $(GO_TAG_FLAGS) ./...
+	@tags="$(GO_TAGS)"; \
+	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
+		tags="$${tags:+$${tags},}purego"; \
+	fi; \
+	go vet $${tags:+-tags="$$tags"} ./...
 
 test:
-	go test $(GO_TAG_FLAGS) ./...
+	@tags="$(GO_TAGS)"; \
+	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
+		tags="$${tags:+$${tags},}purego"; \
+	fi; \
+	go test $${tags:+-tags="$$tags"} ./...
 
 test-fast:
 	go test $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub

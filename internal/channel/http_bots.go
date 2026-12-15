@@ -102,8 +102,7 @@ func etagMatches(ifNoneMatch, etag string) bool {
 	}
 	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
 	for part := range strings.SplitSeq(ifNoneMatch, ",") {
-		cand := strings.TrimSpace(part)
-		if cand == "*" || strings.TrimPrefix(cand, "W/") == target {
+		if cand := strings.TrimSpace(part); cand == "*" || strings.TrimPrefix(cand, "W/") == target {
 			return true
 		}
 	}

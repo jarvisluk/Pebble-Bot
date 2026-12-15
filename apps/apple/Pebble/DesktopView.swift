@@ -2,7 +2,7 @@ import SwiftUI
 struct DesktopView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; private static let chatSidebarAnimation = Animation.spring(response: 0.28, dampingFraction: 0.88); var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true; @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isWide: Bool { !compact }; private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }; private var hasBotSwitcher: Bool { !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId }) }; private var resolvedBotId: String { if standalone { return "" }; if !chatBotId.isEmpty, hub.bots.contains(where: { $0.id == chatBotId }) { return chatBotId }; if let sel = router.selected, hub.bots.contains(where: { $0.id == sel }) { return sel }; return hub.bots.first?.id ?? "" }; private var stageState: BotStageState { let cur = router.botStages[resolvedBotId] ?? BotStageState(); return StageStateOps.ensureNonEmpty(cur, newTabTitle: hub.t("stageNewTab")) }; private var activeTab: StageTab { stageState.activeTab ?? StageStateOps.newTab(title: hub.t("stageNewTab")) }; private var hasDesktopTab: Bool { stageState.tabs.contains(where: { $0.kind == .desktop }) }; private var isDesktopFullscreen: Bool { if standalone { return !standaloneGridMode }; return activeTab.kind == .desktop && fsState.mode != .none }
     private func closeView() { hubDismissKeyboard(); applyFullscreen(.reset, animated: false); hub.desktopStream.stopNow(); if let onClose { onClose() } else { dismiss() } }; private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, size: stageSafeSize) }
@@ -18,7 +18,7 @@ struct DesktopView: View {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
             : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
-        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 64; let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24; return max(160, baseWidth - leadingReserve - trailingReserve)
+        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 16; let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24; return max(160, baseWidth - leadingReserve - trailingReserve)
     }
     private func closeStage() { hubDismissKeyboard(); applyFullscreen(.reset, animated: false); hub.desktopStream.stopNow(); if let onClose { onClose() } else { dismiss() } }; private func switchBot(_ nextId: String) { guard !nextId.isEmpty, nextId != resolvedBotId else { return }; chatBotId = nextId; router.desktop?.botId = nextId; router.openBot(nextId) }
     var body: some View {
@@ -26,7 +26,10 @@ struct DesktopView: View {
         ZStack {
             GeometryReader { safeGeo in
                 Color.clear
-                    .onAppear { stageSafeSize = safeGeo.size; stageSafeInsets = safeGeo.safeAreaInsets }.onChange(of: safeGeo.size) { _, next in stageSafeSize = next }.onChange(of: safeGeo.safeAreaInsets) { _, next in stageSafeInsets = next }
+                    .onAppear {
+                        stageSafeSize = safeGeo.size
+                        stageSafeInsets = safeGeo.safeAreaInsets
+                    }.onChange(of: safeGeo.size) { _, next in stageSafeSize = next }.onChange(of: safeGeo.safeAreaInsets) { _, next in stageSafeInsets = next }
             }.ignoresSafeArea(.keyboard).allowsHitTesting(false)
             Group {
                 if standalone {
@@ -42,7 +45,7 @@ struct DesktopView: View {
                     }.hubStageFullscreenEdges(desktopFullscreen)
                 } else if isWide {
                     NavigationSplitView(columnVisibility: $columnVisibility) {
-                        sidebarChatView(closable: false).frame(maxWidth: .infinity, maxHeight: .infinity).safeAreaInset(edge: .top, spacing: 0) { Rectangle().fill(p.s2).frame(height: 1) }.navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.card, visible: true).hubRemoveSidebarToggle()
+                        sidebarChatView(closable: false).frame(maxWidth: .infinity, maxHeight: .infinity).safeAreaInset(edge: .top, spacing: 0) { Rectangle().fill(p.s2).frame(height: 1) }.navigationSplitViewColumnWidth(min: 320, ideal: 350, max: 440).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.card, visible: true).hubRemoveSidebarToggle()
                             .toolbar { sidebarStageToolbar }
                     } detail: {
                         NavigationStack {
@@ -76,21 +79,57 @@ struct DesktopView: View {
                 }
             }
         }
-        .sheet(isPresented: $showChatSheet) { sidebarChatView(closable: true).hubCompactMediumDetents(compact).hubSheetFrame(width: 520, height: 680) }
-        .onChange(of: compact) { _, nowCompact in if !nowCompact { showChatSheet = false } }.tint(p.accent)
+        .sheet(isPresented: $showChatSheet) {
+            sidebarChatView(closable: true).hubCompactMediumDetents(compact)
+                .hubSheetFrame(width: 520, height: 680)
+        }.onChange(of: compact) { _, nowCompact in
+            if !nowCompact { showChatSheet = false }
+        }.tint(p.accent)
         .task { _ = try? await hub.refreshDesktopTargets() }
-        .onAppear { guard !standalone else { return }; router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab")); if let t = activeTab.target, !t.isEmpty { target = t }; router.clearUnreadLatestStage(botId: resolvedBotId); if isCompactLandscape && activeTab.kind == .desktop { applyFullscreen(.landscapeChanged(true), animated: false) } }.onChange(of: isCompactLandscape) { _, landscape in guard !standalone else { return }; applyFullscreen(.landscapeChanged(landscape && activeTab.kind == .desktop)) }.onChange(of: isDesktopFullscreen) { _, fs in if fs && showChatSheet { showChatSheet = false } }.onChange(of: router.desktop?.botId) { _, nextId in guard !standalone else { return }; if let nextId, !nextId.isEmpty, nextId != chatBotId { chatBotId = nextId } }.onChange(of: router.desktop?.target) { _, nextTarget in let cleaned = (nextTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !cleaned.isEmpty else { return }; if standalone { if target != cleaned { target = cleaned }; if router.desktop?.gridMode == false && standaloneGridMode { standaloneGridMode = false } } else if activeTab.kind == .desktop, target != cleaned { target = cleaned } }.onChange(of: activeTab.id) { _, _ in hubDismissKeyboard(); guard !standalone else { return }; if activeTab.kind != .desktop { if draftFocused { draftFocused = false }; if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset) } } else { if let t = activeTab.target, !t.isEmpty, target != t { target = t }; if isCompactLandscape { applyFullscreen(.landscapeChanged(true)) } } }.onChange(of: resolvedBotId) { _, nextBotId in hubDismissKeyboard(); guard !standalone else { return }; router.ensureStageTab(botId: nextBotId, newTabTitle: hub.t("stageNewTab")); if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t { target = t }; router.clearUnreadLatestStage(botId: nextBotId) }
+        .onAppear {
+            guard !standalone else { return }
+            router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab"))
+            if let t = activeTab.target, !t.isEmpty { target = t }
+            router.clearUnreadLatestStage(botId: resolvedBotId)
+            if isCompactLandscape && activeTab.kind == .desktop { applyFullscreen(.landscapeChanged(true), animated: false) }
+        }.onChange(of: isCompactLandscape) { _, landscape in
+            guard !standalone else { return }
+            applyFullscreen(.landscapeChanged(landscape && activeTab.kind == .desktop))
+        }.onChange(of: isDesktopFullscreen) { _, fs in
+            if fs && showChatSheet { showChatSheet = false }
+        }.onChange(of: router.desktop?.botId) { _, nextId in
+            guard !standalone else { return }
+            if let nextId, !nextId.isEmpty, nextId != chatBotId { chatBotId = nextId }
+        }.onChange(of: router.desktop?.target) { _, nextTarget in
+            let cleaned = (nextTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !cleaned.isEmpty else { return }
+            if standalone { if target != cleaned { target = cleaned }; if router.desktop?.gridMode == false && standaloneGridMode { standaloneGridMode = false } } else if activeTab.kind == .desktop, target != cleaned { target = cleaned }
+        }.onChange(of: activeTab.id) { _, _ in
+            hubDismissKeyboard()
+            guard !standalone else { return }
+            if activeTab.kind != .desktop { if draftFocused { draftFocused = false }; if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset) } } else { if let t = activeTab.target, !t.isEmpty, target != t { target = t }; if isCompactLandscape { applyFullscreen(.landscapeChanged(true)) } }
+        }.onChange(of: resolvedBotId) { _, nextBotId in
+            hubDismissKeyboard()
+            guard !standalone else { return }
+            router.ensureStageTab(botId: nextBotId, newTabTitle: hub.t("stageNewTab"))
+            if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t { target = t }
+            router.clearUnreadLatestStage(botId: nextBotId)
+        }
         .task(id: resolvedBotId) {
             guard !standalone, !resolvedBotId.isEmpty else { return }
             if let taskList = try? await hub.fetchBotTasks(resolvedBotId) { router.syncStageMetadata(botId: resolvedBotId, tasks: taskList, ripples: hub.ripples[resolvedBotId] ?? []) }
             if let rippleList = try? await hub.fetchBotRipples(resolvedBotId) { router.syncStageMetadata(botId: resolvedBotId, tasks: hub.tasks[resolvedBotId] ?? [], ripples: rippleList) }
-        }.onChange(of: hub.supports("stage.files")) { _, canFiles in if !canFiles { router.stripFileTabs(newTabTitle: hub.t("stageNewTab")) } }
+        }.onChange(of: hub.supports("stage.files")) { _, canFiles in
+            if !canFiles { router.stripFileTabs(newTabTitle: hub.t("stageNewTab")) }
+        }
         .task(id: "\(hub.isConnected)-\(standalone)-\(standaloneGridMode)-\(activeTab.kind.rawValue)-\(target)-\(resolvedBotId)") {
             guard hub.isConnected else { return }; let isGrid = standalone ? standaloneGridMode : activeTab.kind == .desktopGrid; let isSingle = standalone ? !standaloneGridMode : activeTab.kind == .desktop
             guard isGrid || isSingle else { await hub.reportViewerFocus(clientId: viewerClientId, clear: true); return }
             while !Task.isCancelled { if isGrid { await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "grid", targets: hub.desktopTargets.map(\.id)) } else { let label = hub.desktopTargets.first(where: { $0.id == target })?.name ?? target; await hub.reportViewerFocus(clientId: viewerClientId, botId: standalone ? "" : resolvedBotId, mode: "single", target: target, name: label) }; try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
-        .onDisappear { applyFullscreen(.reset, animated: false); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
+        .onDisappear {
+            applyFullscreen(.reset, animated: false)
+            let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) }
+        }
     }
     @ViewBuilder private var stageBody: some View {
         if standalone {
@@ -141,7 +180,29 @@ struct DesktopView: View {
         ZStack {
             if hasDesktopTab { StageDesktopCanvas(isActive: activeTab.kind == .desktop, resolvedBotId: resolvedBotId, inWideStage: isWide, captureShortcuts: $captureShortcuts, isSelfControl: isSelfControlTarget, otherTargets: otherNonSelfTargets, onSelectTarget: { nextTarget in target = nextTarget }, target: $target, streaming: $streaming, showText: $showText, draft: $draft, pointerMode: $pointerMode, streamMode: $streamMode, sessionState: $sessionState, fallbackImage: $fallbackImage, frameFps: $frameFps, error: $error, streamCtrl: streamCtrl, draftFocused: $draftFocused, fullscreenMode: fsState.mode, fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(), onTogglePageFullscreen: { applyFullscreen(.togglePage) }, onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }, allTargets: targets).opacity(activeTab.kind == .desktop ? 1 : 0).allowsHitTesting(activeTab.kind == .desktop) }
             ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
-                if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty { StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id).opacity(activeTab.id == termTab.id ? 1 : 0).allowsHitTesting(activeTab.id == termTab.id).accessibilityHidden(activeTab.id != termTab.id) }
+                if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
+                    StageTerminalView(
+                        terminalId: termId,
+                        isActive: activeTab.id == termTab.id,
+                        switchingTarget: switchingTerminalTabId == termTab.id,
+                        onSelectTarget: { nextTarget in
+                            guard switchingTerminalTabId == nil else { return }
+                            switchingTerminalTabId = termTab.id
+                            let taskId = hub.terminalsById[termId]?.taskId
+                            Task { defer { if switchingTerminalTabId == termTab.id { switchingTerminalTabId = nil } }; do { let term = try await hub.createTerminalSession(botId: resolvedBotId, taskId: taskId, target: nextTarget); let nextTab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab")); router.replaceStageTab(botId: resolvedBotId, oldTabId: termTab.id, with: nextTab); hub.deleteTerminalSession(termId: termId) } catch { hub.showToast(errText(error, hub.t("terminalCreateFailed"))) } }
+                        }
+                    ).opacity(activeTab.id == termTab.id ? 1 : 0).allowsHitTesting(activeTab.id == termTab.id).accessibilityHidden(activeTab.id != termTab.id)
+                }
+            }
+            ForEach(stageState.tabs.filter { $0.kind == .browser }) { browserTab in
+                StageBrowserView(
+                    tab: browserTab,
+                    isActive: activeTab.id == browserTab.id,
+                    onSwitchService: { nextTarget, nextPort, devName, svcTitle, nextPath in
+                        let nextTab = StageStateOps.browserTab(target: nextTarget, port: nextPort, deviceName: devName, title: svcTitle, path: nextPath, botId: resolvedBotId, defaultTitle: hub.t("stageBrowserTab"))
+                        router.openStage(botId: resolvedBotId, tab: nextTab, replaceNew: false)
+                    }
+                ).opacity(activeTab.id == browserTab.id ? 1 : 0).allowsHitTesting(activeTab.id == browserTab.id).accessibilityHidden(activeTab.id != browserTab.id)
             }
             if activeTab.kind == .desktopGrid {
                 StageDesktopGridView(
@@ -179,6 +240,10 @@ struct DesktopView: View {
                         let tab = StageStateOps.desktopTab(target: dest, title: label ?? hub.t("stageDesktopTab"))
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
                     },
+                    onOpenBrowser: { nextTarget, nextPort, devName, svcTitle, nextPath in
+                        let tab = StageStateOps.browserTab(target: nextTarget, port: nextPort, deviceName: devName, title: svcTitle, path: nextPath, botId: resolvedBotId, defaultTitle: hub.t("stageBrowserTab"))
+                        router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
+                    },
                     onOpenTask: { task in router.openTask(botId: resolvedBotId, task: task, replaceNew: true) },
                     onOpenRipple: { ripple in router.openRipple(botId: resolvedBotId, ripple: ripple, replaceNew: true) }
                 )
@@ -211,7 +276,7 @@ struct DesktopView: View {
                         router.closeStageTab(botId: resolvedBotId, tabId: closingId, newTabTitle: hub.t("stageNewTab"))
                     }
                 ).id("file:\(resolvedBotId):\(activeTab.id)")
-            } else if activeTab.kind == .task { let tid = activeTab.taskId ?? (activeTab.id.hasPrefix("task:") ? String(activeTab.id.dropFirst(5)) : activeTab.id); StageTaskView(botId: resolvedBotId, taskId: tid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("task:\(resolvedBotId):\(tid)") } else if activeTab.kind == .ripple { let rid = activeTab.rippleId ?? (activeTab.id.hasPrefix("ripple:") ? String(activeTab.id.dropFirst(7)) : activeTab.id); StageRippleView(botId: resolvedBotId, rippleId: rid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("ripple:\(resolvedBotId):\(rid)") } else if activeTab.kind != .desktop && activeTab.kind != .terminal { ContentUnavailableView(activeTab.title, systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind), description: Text(hub.t("stagePlaceholderDesc", ["kind": activeTab.rawKind]))).frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page) }
+            } else if activeTab.kind == .task { let tid = activeTab.taskId ?? (activeTab.id.hasPrefix("task:") ? String(activeTab.id.dropFirst(5)) : activeTab.id); StageTaskView(botId: resolvedBotId, taskId: tid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("task:\(resolvedBotId):\(tid)") } else if activeTab.kind == .ripple { let rid = activeTab.rippleId ?? (activeTab.id.hasPrefix("ripple:") ? String(activeTab.id.dropFirst(7)) : activeTab.id); StageRippleView(botId: resolvedBotId, rippleId: rid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("ripple:\(resolvedBotId):\(rid)") } else if activeTab.kind != .desktop && activeTab.kind != .terminal && activeTab.kind != .browser { ContentUnavailableView(activeTab.title, systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind), description: Text(hub.t("stagePlaceholderDesc", ["kind": activeTab.rawKind]))).frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page) }
         }
         }
     }
@@ -219,12 +284,9 @@ struct DesktopView: View {
     @ToolbarContentBuilder
     private var standaloneStageToolbar: some ToolbarContent { ToolbarItem(placement: .hubLeading) { Button { closeView() } label: { Label(hub.t("closeDesktop"), systemImage: isWide ? "chevron.backward" : "xmark").labelStyle(.iconOnly) }.help(hub.t("closeDesktop")).accessibilityLabel(hub.t("closeDesktop")).accessibilityIdentifier("standalone.desktop.close") } }
     @ToolbarContentBuilder
-    private var sidebarStageToolbar: some ToolbarContent { ToolbarItem(placement: .hubSidebarLeading) { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")) }; if hasBotSwitcher { ToolbarItem(placement: .hubSidebarTrailing) { StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) } } } }
+    private var sidebarStageToolbar: some ToolbarContent { if !isSidebarCollapsed { ToolbarItemGroup(placement: .hubSidebarLeading) { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")); if hasBotSwitcher { StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) } }; Button { setChatSidebar(false) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } } }
     @ToolbarContentBuilder
-    private var detailStageToolbar: some ToolbarContent {
-        if isSidebarCollapsed { if hasBotSwitcher { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")) } second: { StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) } } third: { Button { setChatSidebar(true) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } } else { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")) } second: { Button { setChatSidebar(true) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } } } else { ToolbarItem(placement: .hubLeading) { Button { setChatSidebar(false) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } }
-        HubLeadingToolbarSpacer(); ToolbarItem(placement: .hubStageTabs) { stageTabBarView(inToolbar: true) }.hubSharedBackgroundHidden(); if activeTab.kind == .files { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } }
-    }
+    private var detailStageToolbar: some ToolbarContent { if isSidebarCollapsed { if hasBotSwitcher { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")) } second: { StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) } } third: { Button { setChatSidebar(true) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } } else { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat")) } second: { Button { setChatSidebar(true) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar")) } }; HubLeadingToolbarSpacer() }; ToolbarItem(placement: .hubStageTabs) { stageTabBarView(inToolbar: true) }.hubSharedBackgroundHidden(); if activeTab.kind == .files { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } } }
     @ToolbarContentBuilder
     private var compactStageToolbar: some ToolbarContent { if hasBotSwitcher { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close")) } second: { Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar")) } third: { StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) } } } else { HubSplitLeadingToolbar { Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close")) } second: { Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar")) } }; if activeTab.kind == .files { ToolbarItemGroup(placement: .hubTrailing) { stageTrailingActions } } }
     @ViewBuilder private var stageTrailingActions: some View {

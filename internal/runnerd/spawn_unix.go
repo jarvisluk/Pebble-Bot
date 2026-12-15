@@ -31,20 +31,32 @@ func isProcessAlive(pid int) bool {
 func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 	logPath := filepath.Join(stateDir, "runner-daemon.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	zzIf(err != nil, func() { logFile = nil })
+	zzSet(err != nil, &logFile, nil)
 	args := []string{"runner-daemon", "--state-dir", stateDir}
-	zzIf(strings.TrimSpace(configPath) != "", func() { args = append(args, "--config", configPath) })
+	if strings.TrimSpace(configPath) != "" {
+		args = append(args, "--config", configPath)
+	}
+	workDir := resolveDaemonWorkDir(stateDir, configPath)
 	startCmd := func(name string, cmdArgs []string) error {
 		cmd := exec.Command(name, cmdArgs...)
+		if workDir != "" {
+			cmd.Dir = workDir
+		}
 		cmd.SysProcAttr, cmd.Stdin = &syscall.SysProcAttr{Setsid: true}, nil
-		zzIf(logFile != nil, func() { cmd.Stdout, cmd.Stderr = logFile, logFile })
+		if logFile != nil {
+			cmd.Stdout, cmd.Stderr = logFile, logFile
+		}
 		if err := cmd.Start(); err != nil {
 			return err
 		}
 		go func() { _ = cmd.Wait() }()
 		return nil
 	}
-	defer func() { zzIf(logFile != nil, func() { _ = logFile.Close() }) }()
+	defer func() {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
+	}()
 	if runtime.GOOS == "linux" && (os.Getenv("INVOCATION_ID") != "" || os.Getenv("XDG_RUNTIME_DIR") != "") {
 		if sdRun, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
 			sum := sha256.Sum256([]byte(stateDir))

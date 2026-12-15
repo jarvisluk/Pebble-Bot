@@ -50,6 +50,7 @@ type managedRun struct {
 	status                                            string
 	finished                                          bool
 	finishedAt                                        string
+	doneCh                                            chan struct{}
 	baseSeq, lastSeq                                  int64
 	events                                            []Frame
 	notify                                            chan struct{}
@@ -349,7 +350,10 @@ func (s *Server) pruneExpiredRuns() {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ttl := zzPick(s.drainingForUpgrade, upgradeDrainGraceTTL, completedRunRetentionTTL)
+	ttl := completedRunRetentionTTL
+	if s.drainingForUpgrade {
+		ttl = upgradeDrainGraceTTL
+	}
 	for id, r := range s.runs {
 		r.mu.Lock()
 		fin, finAt := r.finished, r.finishedAt
@@ -511,7 +515,7 @@ func (s *Server) getOrStartRun(req StartRunRequest) (*managedRun, error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	run := &managedRun{runID: runID, ownerKind: req.OwnerKind, ownerID: req.OwnerID, harnessKind: harnessKind, startedAt: time.Now().UTC().Format(time.RFC3339Nano), status: RunStatusRunning, notify: make(chan struct{}, 1)}
+	run := &managedRun{runID: runID, ownerKind: req.OwnerKind, ownerID: req.OwnerID, harnessKind: harnessKind, startedAt: time.Now().UTC().Format(time.RFC3339Nano), status: RunStatusRunning, doneCh: make(chan struct{}), notify: make(chan struct{}, 1)}
 	if req.Options.AllowSteer {
 		run.steerCh = make(chan harness.SteerRequest, 8)
 	}
@@ -640,6 +644,9 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	run.mu.Lock()
 	run.finished = true
 	run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if run.doneCh != nil {
+		close(run.doneCh)
+	}
 	if err != nil {
 		run.status = RunStatusError
 		canceled, reason := errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled), run.cancelReason
@@ -811,7 +818,7 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 		return ErrRunNotFound
 	}
 	run.mu.Lock()
-	finished, ch := run.finished, run.steerCh
+	finished, ch, doneCh := run.finished, run.steerCh, run.doneCh
 	run.mu.Unlock()
 	if finished {
 		return harness.ErrSteerTurnInactive
@@ -823,12 +830,26 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 	req := harness.SteerRequest{Prompt: prompt, Attachments: attachments, ResultCh: resCh}
 	select {
 	case ch <- req:
+	case <-doneCh:
+		return harness.ErrSteerTurnInactive
 	case <-time.After(2 * time.Second):
 		return harness.ErrSteerTurnInactive
 	}
 	select {
 	case err := <-resCh:
 		return err
+	default:
+	}
+	select {
+	case err := <-resCh:
+		return err
+	case <-doneCh:
+		select {
+		case err := <-resCh:
+			return err
+		default:
+			return harness.ErrSteerTurnInactive
+		}
 	case <-time.After(runnerSteerDeliverTimeout):
 		return errors.New("timed out waiting for steer delivery")
 	}

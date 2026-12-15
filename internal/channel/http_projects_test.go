@@ -75,8 +75,12 @@ func doProjectReq(t *testing.T, ts *httptest.Server, method, path, token string,
 	}
 	req, err := http.NewRequest(method, ts.URL+path, rdr)
 	tbMust(t, err)
-	tbIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
-	tbIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	tbFailIf(t, err != nil, "%s %s failed: %v", method, path, err)
 	raw, _ := io.ReadAll(resp.Body)
@@ -89,7 +93,9 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	tbFailIf(t, metaResp.StatusCode != http.StatusOK, "GET /api/meta = %d: %s", metaResp.StatusCode, string(metaBody))
 	var meta protocol.ServerInfo
 	tbMust(t, json.Unmarshal(metaBody, &meta))
-	tbLazyF(t, !slices.Contains(meta.Capabilities, protocol.CapProjects), "expected server capability %q in %v", func() []any { return []any{protocol.CapProjects, meta.Capabilities} })
+	if !slices.Contains(meta.Capabilities, protocol.CapProjects) {
+		t.Fatalf("expected server capability %q in %v", protocol.CapProjects, meta.Capabilities)
+	}
 	upstreamBare := filepath.Join(tmp, "upstream.git")
 	_ = os.MkdirAll(upstreamBare, 0o755)
 	mustChannelGit(t, upstreamBare, nil, "init", "--bare", "-b", "main")
@@ -132,7 +138,7 @@ func TestHTTPProjectsLifecycleSmartHTTPAndAuthMatrix(t *testing.T) {
 	for !sawSynced {
 		select {
 		case evt := <-subCh:
-			tbIf(evt.Type == "project_synced", func() { sawSynced = true })
+			zzSet(evt.Type == "project_synced", &sawSynced, true)
 		case <-sseDeadline:
 			t.Fatal("timed out waiting for SSE project_synced after Smart HTTP push")
 		}
@@ -260,7 +266,9 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 	cfgPath := h.Config().ConfigPath
 	if err := config.UpdateRaw(h.Config(), func(rawCfg *config.HubConfig) error {
 		for i := range rawCfg.Projects {
-			tbIf(rawCfg.Projects[i].ID == "patchproj", func() { rawCfg.Projects[i].Upstream.URL = "${PREEXISTING_UPSTREAM_VAR}" })
+			if rawCfg.Projects[i].ID == "patchproj" {
+				rawCfg.Projects[i].Upstream.URL = "${PREEXISTING_UPSTREAM_VAR}"
+			}
 		}
 		return nil
 	}); err != nil {
@@ -271,9 +279,8 @@ func TestHTTPProjectsReviewRegressions(t *testing.T) {
 	var cleared hub.ProjectView
 	_ = json.Unmarshal(raw, &cleared)
 	tbFailIf(t, cleared.Config.Upstream != nil, "expected upstream cleared in memory, got %+v", cleared.Config.Upstream)
-	if diskBytes := tbVal(os.ReadFile(cfgPath))(t); strings.Contains(string(diskBytes), "PREEXISTING_UPSTREAM_VAR") {
-		t.Fatalf("expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
-	}
+	diskBytes := tbVal(os.ReadFile(cfgPath))(t)
+	tbFailIf(t, strings.Contains(string(diskBytes), "PREEXISTING_UPSTREAM_VAR"), "expected ${PREEXISTING_UPSTREAM_VAR} cleared on disk too, still found in bots.json:\n%s", string(diskBytes))
 }
 func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
 	h, _, ts, tmp := newProjectTestHTTPServer(t)
@@ -306,12 +313,16 @@ func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
 		label, tok string
 	}{{"qa-bot", qaBotTok}, {"qa-subbot", qaSubTok}} {
 		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
-		tbLazyF(t, resp.StatusCode != http.StatusOK, "%s GET /api/projects = %d: %s", func() []any { return []any{tc.label, resp.StatusCode, string(raw)} })
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
 		var listDoc struct {
 			Projects []hub.ProjectView `json:"projects"`
 		}
 		tbMust(t, json.Unmarshal(raw, &listDoc))
-		tbLazyF(t, len(listDoc.Projects) != 1 || listDoc.Projects[0].Config.ID != "alpha", "%s expected filtered list [alpha], got %+v", func() []any { return []any{tc.label, listDoc.Projects} })
+		if len(listDoc.Projects) != 1 || listDoc.Projects[0].Config.ID != "alpha" {
+			t.Fatalf("%s expected filtered list [alpha], got %+v", tc.label, listDoc.Projects)
+		}
 		for _, okReq := range []struct {
 			method, path string
 			body         any
@@ -331,12 +342,16 @@ func TestHTTPProjectsAllowedProjectsEnforcement(t *testing.T) {
 		label, tok string
 	}{{"admin", "master-secret"}, {"unrestricted-bot", unrestrictedTok}} {
 		resp, raw := doProjectReq(t, ts, http.MethodGet, "/api/projects", tc.tok, nil)
-		tbLazyF(t, resp.StatusCode != http.StatusOK, "%s GET /api/projects = %d: %s", func() []any { return []any{tc.label, resp.StatusCode, string(raw)} })
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET /api/projects = %d: %s", tc.label, resp.StatusCode, string(raw))
+		}
 		var listDoc struct {
 			Projects []hub.ProjectView `json:"projects"`
 		}
 		tbMust(t, json.Unmarshal(raw, &listDoc))
-		tbLazyF(t, len(listDoc.Projects) != 2, "%s expected 2 projects, got %d", func() []any { return []any{tc.label, len(listDoc.Projects)} })
+		if len(listDoc.Projects) != 2 {
+			t.Fatalf("%s expected 2 projects, got %d", tc.label, len(listDoc.Projects))
+		}
 		if r, b := doProjectReq(t, ts, http.MethodGet, "/api/projects/beta", tc.tok, nil); r.StatusCode != http.StatusOK {
 			t.Fatalf("%s GET /api/projects/beta = %d: %s", tc.label, r.StatusCode, string(b))
 		}
@@ -397,11 +412,17 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 		body  map[string]any
 	}{{"same-path-new-id", map[string]any{"id": "alpha-dup-1", "initialMount": map[string]any{"path": repoAlpha}}}, {"subdir", map[string]any{"id": "alpha-dup-2", "initialMount": map[string]any{"path": repoAlphaSub}}}, {"symlink", map[string]any{"id": "alpha-dup-3", "initialMount": map[string]any{"path": repoAlphaSymlink}}}, {"linked-worktree", map[string]any{"id": "alpha-dup-4", "initialMount": map[string]any{"path": repoAlphaWorktree}}}} {
 		r, b := doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, tc.body)
-		tbLazyF(t, r.StatusCode != http.StatusOK, "%s: expected 200 deduplicated, got %d (%s)", func() []any { return []any{tc.label, r.StatusCode, string(b)} })
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("%s: expected 200 deduplicated, got %d (%s)", tc.label, r.StatusCode, string(b))
+		}
 		var v hub.ProjectView
 		tbMust(t, json.Unmarshal(b, &v))
-		tbLazyF(t, v.Config.ID != "repo-alpha" || !v.Deduplicated || v.DedupReason != "already_mounted", "%s: expected dedup to repo-alpha/already_mounted, got id=%q dedup=%v reason=%q", func() []any { return []any{tc.label, v.Config.ID, v.Deduplicated, v.DedupReason} })
-		tbLazyF(t, len(v.Mounts) != 1, "%s: expected 1 deduplicated mount, got %d (%+v)", func() []any { return []any{tc.label, len(v.Mounts), v.Mounts} })
+		if v.Config.ID != "repo-alpha" || !v.Deduplicated || v.DedupReason != "already_mounted" {
+			t.Fatalf("%s: expected dedup to repo-alpha/already_mounted, got id=%q dedup=%v reason=%q", tc.label, v.Config.ID, v.Deduplicated, v.DedupReason)
+		}
+		if len(v.Mounts) != 1 {
+			t.Fatalf("%s: expected 1 deduplicated mount, got %d (%+v)", tc.label, len(v.Mounts), v.Mounts)
+		}
 	}
 	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects", coordTok, map[string]any{"id": "alpha-on-node-b", "initialMount": map[string]any{"nodeId": "node-b", "path": repoAlphaNodeB}})
 	tbFailIf(t, resp.StatusCode != http.StatusOK, "cross-node dedup register = %d: %s", resp.StatusCode, string(raw))
@@ -410,9 +431,11 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 	tbFailIf(t, crossView.Config.ID != "repo-alpha" || !crossView.Deduplicated || crossView.DedupReason != "matched_root_commit", "expected cross-node dedup to repo-alpha/matched_root_commit, got id=%q dedup=%v reason=%q", crossView.Config.ID, crossView.Deduplicated, crossView.DedupReason)
 	foundPreWS := false
 	for _, m := range crossView.Mounts {
-		tbIf(m.NodeID == "node-b" && m.WorkspaceID == "pre-ws-alpha", func() { foundPreWS = true })
+		zzSet(m.NodeID == "node-b" && m.WorkspaceID == "pre-ws-alpha", &foundPreWS, true)
 	}
-	tbLazyF(t, !foundPreWS, "expected remote mount to reuse pre-existing workspace ID pre-ws-alpha, got mounts=%+v", func() []any { return []any{crossView.Mounts} })
+	if !foundPreWS {
+		t.Fatalf("expected remote mount to reuse pre-existing workspace ID pre-ws-alpha, got mounts=%+v", crossView.Mounts)
+	}
 	resp, raw = doProjectReq(t, ts, http.MethodPost, "/api/projects/repo-alpha/attach", coordTok, map[string]any{"nodeId": "node-b", "path": repoAlphaNodeB})
 	tbFailIf(t, resp.StatusCode != http.StatusOK, "idempotent remote attach = %d: %s", resp.StatusCode, string(raw))
 	var reattachView hub.ProjectView
@@ -450,4 +473,15 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 	subBotTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "coder", TaskID: "tsk_sub_1"})
 	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/coder/project-focus", subBotTok, map[string]any{"target": "repo-alpha", "scope": "session"})
 	tbFailIf(t, r.StatusCode != http.StatusForbidden, "expected 403 for sub-bot mutating project-focus, got %d (%s)", r.StatusCode, string(b))
+}
+func TestNeedsLocalGitProxyCoversMeshAndTailcat(t *testing.T) {
+	cases := []struct {
+		peerURL, base string
+		want          bool
+	}{{"mesh://abc@192.168.1.2:55989?tailcat=xyz", "http://mesh.local", true}, {"https://peer.example.com", "http://mesh.local", true}, {"tailcat://connect/abc?port=3789", "http://tailcat.local", true}, {"https://peer.example.com", "http://tailcat.local", true}, {"http://192.168.1.2:3789", "http://192.168.1.2:3789", false}}
+	for _, tc := range cases {
+		if got := needsLocalGitProxy(tc.peerURL, tc.base); got != tc.want {
+			t.Fatalf("needsLocalGitProxy(%q, %q) = %v, want %v", tc.peerURL, tc.base, got, tc.want)
+		}
+	}
 }

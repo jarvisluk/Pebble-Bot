@@ -57,10 +57,11 @@ type watchProbeResult struct {
 	StartErr       string
 }
 type watchOutcome struct {
-	skip                    bool
-	skippedRun              *state.RoutineRun
-	probeHash, promptSuffix string
-	pendingState            *state.RoutineWatchState
+	skip                                bool
+	skippedRun                          *state.RoutineRun
+	fatalErr                            error
+	probeHash, probeError, promptSuffix string
+	pendingState                        *state.RoutineWatchState
 }
 
 var defaultWatchFailBackoffs = []time.Duration{0, 15 * time.Minute, 30 * time.Minute, 1 * time.Hour, 2 * time.Hour}
@@ -75,7 +76,10 @@ func (s *Scheduler) effectiveWatchFailBackoffs() []time.Duration {
 	s.probeMu.Lock()
 	b := s.watchFailBackoffs
 	s.probeMu.Unlock()
-	return zzPick(len(b) > 0, b, defaultWatchFailBackoffs)
+	if len(b) > 0 {
+		return b
+	}
+	return defaultWatchFailBackoffs
 }
 func (s *Scheduler) checkWatchFailureBackoff(botID, rid, probeHash string) (bool, watchFailBackoff) {
 	if probeHash == "" {
@@ -103,12 +107,14 @@ func (s *Scheduler) recordWatchFailure(botID, rid, probeHash string) {
 	}
 	key, now, backoffs := jobKey(botID, rid), s.currentTime(), s.effectiveWatchFailBackoffs()
 	s.mu.Lock()
-	zzIf(s.watchFailState == nil, func() { s.watchFailState = make(map[string]watchFailBackoff) })
+	if s.watchFailState == nil {
+		s.watchFailState = make(map[string]watchFailBackoff)
+	}
 	st := s.watchFailState[key]
-	zzIf(st.probeHash != probeHash, func() { st = watchFailBackoff{probeHash: probeHash} })
+	zzSet(st.probeHash != probeHash, &st, watchFailBackoff{probeHash: probeHash})
 	st.failCount++
 	idx := st.failCount - 1
-	zzIf(idx >= len(backoffs), func() { idx = len(backoffs) - 1 })
+	zzSet(idx >= len(backoffs), &idx, len(backoffs)-1)
 	st.nextRetryAt = now.Add(backoffs[idx])
 	s.watchFailState[key] = st
 	s.mu.Unlock()
@@ -155,7 +161,9 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 		merged[k] = v
 	}
 	merged["PEBBLE_BOT_ID"] = bot.ID
-	zzIf(strings.TrimSpace(hubURL) != "", func() { merged["PEBBLE_URL"] = strings.TrimSpace(hubURL) })
+	if strings.TrimSpace(hubURL) != "" {
+		merged["PEBBLE_URL"] = strings.TrimSpace(hubURL)
+	}
 	if strings.TrimSpace(scopedToken) != "" {
 		merged["PEBBLE_API_TOKEN"] = strings.TrimSpace(scopedToken)
 	} else {
@@ -174,14 +182,49 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 }
 func formatWatchErrorOutput(res watchProbeResult, timeoutSec int) string {
 	var parts []string
-	zzIf(res.TimedOut, func() { parts = append(parts, fmt.Sprintf("watch command timed out after %ds", timeoutSec)) })
-	zzIf(res.Stderr != "", func() { parts = append(parts, res.Stderr) })
-	zzIf(res.Stdout != "", func() { parts = append(parts, res.Stdout) })
-	zzIf(len(parts) == 0 && res.StartErr != "", func() { parts = append(parts, res.StartErr) })
+	if res.TimedOut {
+		parts = append(parts, fmt.Sprintf("watch command timed out after %ds", timeoutSec))
+	}
+	if res.Stderr != "" {
+		parts = append(parts, res.Stderr)
+	}
+	if res.Stdout != "" {
+		parts = append(parts, res.Stdout)
+	}
+	if len(parts) == 0 && res.StartErr != "" {
+		parts = append(parts, res.StartErr)
+	}
 	return strings.Join(parts, "\n")
 }
+func isWatchProbeExecFailure(res watchProbeResult) bool {
+	if res.ExitCode == 0 {
+		return false
+	}
+	if res.StartErr != "" || res.ExitCode == 127 || res.ExitCode == 126 {
+		return true
+	}
+	if res.Stdout != "" || res.Stderr == "" {
+		return false
+	}
+	lower := strings.ToLower(res.Stderr)
+	for _, pat := range []string{"no such file or directory", "can't open file", "cannot open file", "cannot open input file", "could not open input file", "cannot find module", "err_module_not_found", "module not found", "command not found", ": not found", "permission denied", "cannot execute", "is not recognized as an internal or external command", "cannot find the path specified", "syntax error", "syntaxerror", "indentationerror", "taberror", "modulenotfounderror", "importerror", "referenceerror", "err_require_esm", "cannot find package", "unexpected end of file", "bad substitution", "unterminated quoted string", "unexpected token", "loaderror", "cannot load such file"} {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	return false
+}
+func formatWatchProbeErrorMessage(exitCode int, combined string) string {
+	detail := strings.TrimSpace(truncateWatchOutput(strings.TrimSpace(combined), 500))
+	if detail == "" {
+		return fmt.Sprintf("watch probe failed (exit %d)", exitCode)
+	}
+	return fmt.Sprintf("watch probe failed (exit %d): %s", exitCode, detail)
+}
 func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, scopedToken, command string, timeout time.Duration) (watchProbeResult, error) {
-	zzIf(ctx == nil, func() { ctx = context.Background() })
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := newWatchShellCmd(probeCtx, command)
@@ -207,7 +250,7 @@ func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToke
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		res.ExitCode = exitErr.ExitCode()
-		zzIf(res.ExitCode == 0, func() { res.ExitCode = 1 })
+		zzSet(res.ExitCode == 0, &res.ExitCode, 1)
 		return res, nil
 	}
 	res.ExitCode, res.StartErr = 1, err.Error()
@@ -270,7 +313,9 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 				log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
 			}
 			var skippedRun *state.RoutineRun
-			zzIf(trigger == "manual", func() { skippedRun = recordSkipRun() })
+			if trigger == "manual" {
+				skippedRun = recordSkipRun()
+			}
 			log.Printf("[scheduler] watch skip %s/%s (unchanged output, trigger=%s)", bot.ID, rid, trigger)
 			return watchOutcome{skip: true, skippedRun: skippedRun}, nil
 		}
@@ -285,16 +330,47 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		return watchOutcome{probeHash: hash, promptSuffix: "\n\n[Watch Probe Output]\n" + truncateWatchOutput(probe.Stdout, maxWatchPromptBytes), pendingState: &state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: hash, LastExitCode: 0, LastCheckedAt: checkedAt}}, nil
 	}
 	combined := formatWatchErrorOutput(probe, timeoutSec)
-	hash := sha256Hex(fmt.Sprintf("exit=%d\n%s", probe.ExitCode, combined))
+	hash, probeErrMsg := sha256Hex(fmt.Sprintf("exit=%d\n%s", probe.ExitCode, combined)), formatWatchProbeErrorMessage(probe.ExitCode, combined)
+	if isWatchProbeExecFailure(probe) {
+		s.clearWatchFailureBackoff(bot.ID, rid)
+		if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: hash, LastExitCode: probe.ExitCode, LastCheckedAt: checkedAt, LastTriggeredAt: prev.LastTriggeredAt}); upErr != nil {
+			log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
+		}
+		sameErr := hasPrev && prev.LastExitCode == probe.ExitCode && prev.LastHash == hash
+		latest, hasLatest := s.hub.LatestRoutineRun(bot.ID, rid)
+		if alreadyRecorded := sameErr && hasLatest && latest.Status == "error" && latest.Error == probeErrMsg; trigger != "manual" && alreadyRecorded {
+			s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+			log.Printf("[scheduler] watch exec error unchanged %s/%s (exit=%d, trigger=%s)", bot.ID, rid, probe.ExitCode, trigger)
+			return watchOutcome{skip: true}, nil
+		}
+		harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
+		recRun := state.RoutineRun{BotID: bot.ID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: sched.EffectiveMainDelivery(), Harness: harnessUsed, Model: modelUsed, Error: probeErrMsg, DurationMs: probeDurMs, StartedAt: startedAt, FinishedAt: checkedAt}
+		if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
+			recRun = saved
+		}
+		s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+		s.hub.BroadcastRoutineRun(recRun)
+		log.Printf("[scheduler] watch exec error %s/%s (exit=%d, trigger=%s): %s", bot.ID, rid, probe.ExitCode, trigger, probeErrMsg)
+		return watchOutcome{skip: true, skippedRun: &recRun, fatalErr: errors.New(probeErrMsg)}, nil
+	}
 	if hasPrev && prev.LastExitCode == probe.ExitCode && prev.LastHash == hash {
 		s.clearWatchFailureBackoff(bot.ID, rid)
 		if upErr := s.hub.UpsertRoutineWatchState(state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: prev.LastHash, LastExitCode: prev.LastExitCode, LastCheckedAt: checkedAt, LastTriggeredAt: prev.LastTriggeredAt}); upErr != nil {
 			log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
 		}
-		var skippedRun *state.RoutineRun
-		zzIf(trigger == "manual", func() { skippedRun = recordSkipRun() })
+		if trigger == "manual" {
+			harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
+			recRun := state.RoutineRun{BotID: bot.ID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: sched.EffectiveMainDelivery(), Harness: harnessUsed, Model: modelUsed, Error: probeErrMsg, DurationMs: probeDurMs, StartedAt: startedAt, FinishedAt: checkedAt}
+			if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
+				recRun = saved
+			}
+			s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+			s.hub.BroadcastRoutineRun(recRun)
+			log.Printf("[scheduler] watch manual error %s/%s (unchanged error exit=%d): %s", bot.ID, rid, probe.ExitCode, probeErrMsg)
+			return watchOutcome{skip: true, skippedRun: &recRun, fatalErr: errors.New(probeErrMsg)}, nil
+		}
 		log.Printf("[scheduler] watch skip %s/%s (unchanged error exit=%d, trigger=%s)", bot.ID, rid, probe.ExitCode, trigger)
-		return watchOutcome{skip: true, skippedRun: skippedRun}, nil
+		return watchOutcome{skip: true}, nil
 	}
 	if trigger == "schedule" {
 		if inBackoff, bState := s.checkWatchFailureBackoff(bot.ID, rid, hash); inBackoff {
@@ -306,7 +382,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 	_ = s.hub.UpsertRoutineWatchState(state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: prev.LastHash, LastExitCode: prev.LastExitCode, LastCheckedAt: checkedAt, LastTriggeredAt: prev.LastTriggeredAt})
 	display := combined
 	display = cmp.Or(display, "(no output)")
-	return watchOutcome{probeHash: hash, promptSuffix: fmt.Sprintf("\n\n[Watch Probe Error (exit=%d)]\n%s", probe.ExitCode, truncateWatchOutput(display, maxWatchPromptBytes)), pendingState: &state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: hash, LastExitCode: probe.ExitCode, LastCheckedAt: checkedAt}}, nil
+	return watchOutcome{probeHash: hash, probeError: probeErrMsg, promptSuffix: fmt.Sprintf("\n\n[Watch Probe Error (exit=%d)]\n%s", probe.ExitCode, truncateWatchOutput(display, maxWatchPromptBytes)), pendingState: &state.RoutineWatchState{BotID: bot.ID, RoutineID: rid, LastHash: hash, LastExitCode: probe.ExitCode, LastCheckedAt: checkedAt}}, nil
 }
 func (s *Scheduler) commitWatchState(pending *state.RoutineWatchState) {
 	if pending == nil {

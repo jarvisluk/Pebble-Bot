@@ -41,12 +41,7 @@ func TestMeshTransportListenDialAndServeForward(t *testing.T) {
 	cliTransport, err := NewMeshTransport(MeshTransportOptions{ListenAddr: "127.0.0.1:0"})
 	tbFailIf(t, err != nil, "NewMeshTransport client: %v", err)
 	defer func() { _ = cliTransport.Close() }()
-	httpClient := &http.Client{
-		Timeout: 5 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return cliTransport.Dial(dctx, link) },
-		},
-	}
+	httpClient := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return cliTransport.Dial(dctx, link) }}}
 	resp, err := httpClient.Get("http://mesh.local/health?n=direct")
 	tbFailIf(t, err != nil, "HTTP GET over MeshTransport: %v", err)
 	body, _ := io.ReadAll(resp.Body)
@@ -71,12 +66,7 @@ func TestMeshTransportListenDialAndServeForward(t *testing.T) {
 	revokedTransport, err := NewMeshTransport(MeshTransportOptions{Identity: revokedID, ListenAddr: "127.0.0.1:0"})
 	tbFailIf(t, err != nil, "NewMeshTransport revoked: %v", err)
 	defer func() { _ = revokedTransport.Close() }()
-	revokedHTTP := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return revokedTransport.Dial(dctx, link) },
-		},
-	}
+	revokedHTTP := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return revokedTransport.Dial(dctx, link) }}}
 	if resp, err := revokedHTTP.Get("http://mesh.local/health?n=revoked"); err == nil {
 		_ = resp.Body.Close()
 		t.Fatalf("expected revoked peer HTTP request over MeshTransport to fail, got status %d", resp.StatusCode)

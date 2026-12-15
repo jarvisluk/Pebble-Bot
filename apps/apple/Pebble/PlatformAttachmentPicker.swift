@@ -4,10 +4,7 @@ import PhotosUI; import UIKit
 #elseif canImport(AppKit)
 import AppKit
 #endif
-struct HubPickedPhotoPlaceholder: Sendable { let localId: String; let filename: String }; struct HubPickedPhoto: Sendable { let data: Data; let filename: String; let mimeType: String }
-enum HubPasteboardImageInput: @unchecked Sendable {
-    case rawData(Data, String); case image(PlatformImage)
-}
+struct HubPickedPhotoPlaceholder: Sendable { let localId: String; let filename: String }; struct HubPickedPhoto: Sendable { let data: Data; let filename: String; let mimeType: String }; enum HubPasteboardImageInput: @unchecked Sendable { case rawData(Data, String); case image(PlatformImage) }
 @MainActor struct HubPickerAnchor {
     #if canImport(UIKit)
     weak var view: UIView?
@@ -33,8 +30,7 @@ func hubPNGData(from image: PlatformImage) -> Data? {
 }
 func hubNormalizePasteboardImage(_ input: HubPasteboardImageInput, filenameBase: String) -> (data: Data, filename: String, mimeType: String, preview: PlatformImage?)? {
     switch input {
-    case let .rawData(raw, extHint):
-        let fallbackName = extHint.isEmpty ? "\(filenameBase).png" : "\(filenameBase).\(extHint)"; let fallbackMime = UTType(filenameExtension: extHint)?.preferredMIMEType ?? "image/png"; let norm = hubNormalizeWebImageData(raw, filename: fallbackName, mimeType: fallbackMime); let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160); return (norm.data, norm.filename, norm.mimeType, preview)
+    case let .rawData(raw, extHint): let fallbackName = extHint.isEmpty ? "\(filenameBase).png" : "\(filenameBase).\(extHint)"; let fallbackMime = UTType(filenameExtension: extHint)?.preferredMIMEType ?? "image/png"; let norm = hubNormalizeWebImageData(raw, filename: fallbackName, mimeType: fallbackMime); let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160); return (norm.data, norm.filename, norm.mimeType, preview)
     case let .image(img):
         #if canImport(UIKit)
         if let cg = img.cgImage, !hubImageHasAlpha(cg), let jpg = img.jpegData(compressionQuality: 0.86) { let preview = hubDecodePreviewImageSync(from: jpg, maxPixelSize: 160); return (jpg, "\(filenameBase).jpg", "image/jpeg", preview) }; if let png = img.pngData() { let preview = hubDecodePreviewImageSync(from: png, maxPixelSize: 160); return (png, "\(filenameBase).png", "image/png", preview) }; return nil
@@ -62,13 +58,7 @@ private var hubPickerCoordinatorAssocKey: UInt8 = 0
     private func attemptPresent(token: UUID, sourceView: UIView?, picker: UIViewController, waitAttempt: Int, onError: @escaping @MainActor (String) -> Void) {
         guard pendingToken == token else { return }; guard let top = topPresenter(from: sourceView) else { pendingToken = nil; onError(L.t("uploadFailed")); return }; if top is PHPickerViewController || top is UIDocumentPickerViewController { pendingToken = nil; return }; let child = top.presentedViewController; let coordinator = child?.transitionCoordinator ?? top.transitionCoordinator; let decision = HubPickerPresentationGate.decide(hasPresentedChild: child != nil, childIsBeingDismissed: child?.isBeingDismissed == true, hasTransitionCoordinator: coordinator != nil, presenterIsBeingDismissed: top.isBeingDismissed, attempt: waitAttempt)
         switch decision {
-        case .presentNow:
-            pendingToken = nil; activePicker = picker; isPresentationInFlight = true; top.present(picker, animated: true) { [weak self, weak picker] in guard let self else { return }; if let picker, self.activePicker === picker { self.isPresentationInFlight = false } else if self.activePicker == nil { self.isPresentationInFlight = false } }; DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(4)) { [weak self, weak picker] in guard let self, let picker, self.activePicker === picker, self.isPresentationInFlight else { return }; if picker.presentingViewController == nil && picker.viewIfLoaded?.window == nil { self.activePicker = nil }; self.isPresentationInFlight = false }
-        case .waitForCoordinator:
-            if let coordinator { coordinator.animate(alongsideTransition: nil) { [weak self] _ in DispatchQueue.main.async { self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } } } else { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } }
-        case .retryAfterDelay: DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) }
-        case .fail:
-            pendingToken = nil; onError(L.t("uploadFailed"))
+        case .presentNow: pendingToken = nil; activePicker = picker; isPresentationInFlight = true; top.present(picker, animated: true) { [weak self, weak picker] in guard let self else { return }; if let picker, self.activePicker === picker { self.isPresentationInFlight = false } else if self.activePicker == nil { self.isPresentationInFlight = false } }; DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(4)) { [weak self, weak picker] in guard let self, let picker, self.activePicker === picker, self.isPresentationInFlight else { return }; if picker.presentingViewController == nil && picker.viewIfLoaded?.window == nil { self.activePicker = nil }; self.isPresentationInFlight = false }; case .waitForCoordinator: if let coordinator { coordinator.animate(alongsideTransition: nil) { [weak self] _ in DispatchQueue.main.async { self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } } } else { DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) } }; case .retryAfterDelay: DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35)) { [weak self] in self?.attemptPresent(token: token, sourceView: sourceView, picker: picker, waitAttempt: waitAttempt + 1, onError: onError) }; case .fail: pendingToken = nil; onError(L.t("uploadFailed"))
         }
     }
 }

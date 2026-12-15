@@ -1,9 +1,10 @@
 import SwiftUI
 struct PeerDetailSheet: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p
-    let peer: MeshPeerItem; let autoIndex: Int; let autoTotal: Int; let selfVersion: String; let selfCanUpdate: Bool; let minPeerVersion: String?
-    let minNodeVersion: String?; let busy: Bool; let onClose: () -> Void; let onMoveAutoPeer: (String, Int) -> Void
-    let onChangeScheduleMode: (String, String) -> Void; let onOpenDesktopTarget: (String) -> Void; let onManageHarnesses: ((String) -> Void)?
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; let peer: MeshPeerItem; let autoIndex: Int; let autoTotal: Int; let selfVersion: String; let selfCanUpdate: Bool
+    let minPeerVersion: String?
+    let minNodeVersion: String?
+    let busy: Bool; let onClose: () -> Void; let onMoveAutoPeer: (String, Int) -> Void; let onChangeScheduleMode: (String, String) -> Void; let onOpenDesktopTarget: (String) -> Void
+    let onManageHarnesses: ((String) -> Void)?
     let onPullUpdate: (MeshPeerItem) -> Void; let onRemovePeer: (MeshPeerItem) -> Void
     private var compatText: String {
         if peer.compatStatus == "incompatible" {
@@ -45,18 +46,21 @@ struct PeerDetailSheet: View {
                         }.pickerStyle(.segmented).disabled(busy)
                         if peer.scheduleMode == "auto" && autoTotal > 1 {
                             HStack(spacing: 10) {
-                                Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }
-                                .buttonStyle(.bordered).controlSize(platformControlSize).disabled(busy || autoIndex <= 0)
-                                Button { onMoveAutoPeer(peer.id, 1) } label: { Label(hub.t("meshMoveDown"), systemImage: "arrow.down") }
-                                .buttonStyle(.bordered).controlSize(platformControlSize).disabled(busy || autoIndex < 0 || autoIndex >= autoTotal - 1)
+                                Button { onMoveAutoPeer(peer.id, -1) } label: { Label(hub.t("meshMoveUp"), systemImage: "arrow.up") }.buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(busy || autoIndex <= 0)
+                                Button { onMoveAutoPeer(peer.id, 1) } label: { Label(hub.t("meshMoveDown"), systemImage: "arrow.down") }.buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(busy || autoIndex < 0 || autoIndex >= autoTotal - 1)
                             }
                         } else if peer.scheduleMode == "on_demand" { Text(hub.t("meshOnDemandHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                     }
                 } header: { Text(hub.t("meshScheduleSection")) }
                 Section {
-                    let allowView = peer.allowPeerView ?? true; let allowCtrl = peer.allowPeerControl ?? allowView
+                    let allowView = peer.allowPeerView ?? true; let allowCtrl = peer.allowPeerControl ?? allowView; let allowIntranet = peer.allowPeerIntranet ?? true
                     LabeledContent(hub.t("desktopAllowPeerView")) { Tag(text: allowView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowView ? p.sage : p.s1, fg: allowView ? p.sageInk : p.mute) }
                     LabeledContent(hub.t("desktopAllowPeerControl")) { Tag(text: allowCtrl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowCtrl ? p.sage : p.s1, fg: allowCtrl ? p.sageInk : p.mute) }
+                    LabeledContent(hub.t("intranetAllowPeerAccessShort")) { Tag(text: allowIntranet ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), bg: allowIntranet ? p.sage : p.s1, fg: allowIntranet ? p.sageInk : p.mute) }
                 } header: { Text(hub.t("desktopSharingTitle")) }
                 let harnesses = peer.harnesses ?? []; let embedModels = peer.embeddingModels ?? []; let workspaces = peer.workspaces ?? []; let bots = peer.activeBots ?? []
                 if !harnesses.isEmpty || !embedModels.isEmpty || !workspaces.isEmpty || !bots.isEmpty {

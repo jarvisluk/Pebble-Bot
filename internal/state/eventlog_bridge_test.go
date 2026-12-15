@@ -35,7 +35,9 @@ func TestStoreOpenEventLogKeyPersistenceAndPermissions(t *testing.T) {
 	if peer2 := b2.Log().PeerID(); peer2 != peer1 {
 		t.Fatalf("peer identity did not persist across reopen: got %x want %x", peer2[:4], peer1[:4])
 	}
-	tbLazyF(t, b2.Log().DBPath() != filepath.Join(dir, eventLogDBFilename), "unexpected eventlog db path: %q", func() []any { return []any{b2.Log().DBPath()} })
+	if b2.Log().DBPath() != filepath.Join(dir, eventLogDBFilename) {
+		t.Fatalf("unexpected eventlog db path: %q", b2.Log().DBPath())
+	}
 }
 func TestEventLogBridgeSyncMessagesAndTaskEventsWithOriginHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -56,7 +58,9 @@ func TestEventLogBridgeSyncMessagesAndTaskEventsWithOriginHost(t *testing.T) {
 	tOld := time.Now().UTC().Add(-5 * time.Second).Format(FixedWidthUTCFormat)
 	msgA, evMsgA, err := bridgeA.AppendAndRecordMessage(ctx, ChatMessage{ID: "msg_alpha_001", BotID: "assistant", Role: "user", Text: "hello from alpha", CreatedAt: tOld})
 	tbFailIf(t, err != nil, "AppendAndRecordMessage A: %v", err)
-	tbLazyF(t, msgA.OriginHost != "host-alpha" || evMsgA.Kind != EventKindMsgAppended, "unexpected msgA/event: msg=%+v evKind=%s", func() []any { return []any{msgA, evMsgA.Kind} })
+	if msgA.OriginHost != "host-alpha" || evMsgA.Kind != EventKindMsgAppended {
+		t.Fatalf("unexpected msgA/event: msg=%+v evKind=%s", msgA, evMsgA.Kind)
+	}
 	_, evTaskA, err := bridgeA.AppendAndRecordTaskEvent(ctx, "tsk_sync_1", "assistant", TaskEventStatus, map[string]any{"status": TaskStatusRunning, "step": 1})
 	tbFailIf(t, err != nil, "AppendAndRecordTaskEvent A: %v", err)
 	tbFailIf(t, evTaskA.Kind != EventKindTaskEvent, "unexpected task event kind: %s", evTaskA.Kind)
@@ -91,7 +95,9 @@ func TestEventLogBridgeSyncMessagesAndTaskEventsWithOriginHost(t *testing.T) {
 	replayTaskRes, err := bridgeB.ReplayTaskEvents(ctx, "tsk_sync_1", eventlog.HLC{}, 0)
 	tbFailIf(t, err != nil, "ReplayTaskEvents B: %v", err)
 	tbFailIf(t, replayTaskRes.EventsRead != 1 || replayTaskRes.Imported != 1, "unexpected ReplayTaskEvents result: %+v", replayTaskRes)
-	tbLazyF(t, len(replayTaskRes.Events) != 1 || replayTaskRes.Events[0].OriginHost != "host-alpha", "expected OriginHost=host-alpha on replayed task event, got %+v", func() []any { return []any{replayTaskRes.Events} })
+	if len(replayTaskRes.Events) != 1 || replayTaskRes.Events[0].OriginHost != "host-alpha" {
+		t.Fatalf("expected OriginHost=host-alpha on replayed task event, got %+v", replayTaskRes.Events)
+	}
 	replayTaskRes2, err := bridgeB.ReplayTaskEvents(ctx, "tsk_sync_1", eventlog.HLC{}, 0)
 	tbFailIf(t, err != nil || replayTaskRes2.Imported != 0, "second ReplayTaskEvents should import 0, got %+v err=%v", replayTaskRes2, err)
 	taskEvsB, err := storeB.ListBotTaskEvents("tsk_sync_1", 0, 10)
@@ -178,7 +184,9 @@ func TestEventLogBridgeRecordAndReplayMediaBlobs(t *testing.T) {
 		errCh <- rerr
 	}()
 	for i := 0; i < 2; i++ {
-		tbMustf(t, <-errCh, "reconcile: %v")
+		if rerr := <-errCh; rerr != nil {
+			t.Fatalf("reconcile: %v", rerr)
+		}
 	}
 	evilPayload, _ := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: "../hub.db", Data: []byte(`{"mediaId":"../hub.db","blobHash":"` + hex.EncodeToString(make([]byte, 32)) + `"}`)})
 	tbMustf(t, tbDrop1(logB.AppendLocal(ctx, MediaStreamID("../hub.db"), EventKindMediaBlob, evilPayload)), "append evil event: %v")
@@ -197,7 +205,9 @@ func TestEventLogBridgeRecordAndReplayMediaBlobs(t *testing.T) {
 	})
 	tbFailIf(t, err != nil, "ReplayMediaBlobs: %v", err)
 	tbFailIf(t, resFail.Materialized != 1 || resFail.Fetched != 1 || resFail.Skipped != 1 || resFail.Failed != 1, "unexpected ReplayMediaBlobs fail result: %+v", resFail)
-	tbLazyF(t, resFail.LastHLC.Compare(evilPayloadHLC(t, ctx, logB, ev1)) < 0, "expected LastHLC to advance past first good/evil events before failed fetch, got %+v", func() []any { return []any{resFail.LastHLC} })
+	if resFail.LastHLC.Compare(evilPayloadHLC(t, ctx, logB, ev1)) < 0 {
+		t.Fatalf("expected LastHLC to advance past first good/evil events before failed fetch, got %+v", resFail.LastHLC)
+	}
 	tbFailIf(t, resFail.LastHLC.Compare(missEventHLC(t, ctx, logB)) >= 0, "expected LastHLC not to advance past failed blob event")
 	gotBytes, err := os.ReadFile(filepath.Join(mediaDirB, "med_100_aabbcc.png"))
 	tbFailIf(t, err != nil || !bytes.Equal(gotBytes, pngBytes), "unexpected materialized media bytes: len=%d err=%v", len(gotBytes), err)
@@ -273,7 +283,9 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 	tbFailIf(t, len(msgsB) != 2, "expected 2 messages on B, got %d", len(msgsB))
 	userMsg := msgsB[0]
 	tbFailIf(t, userMsg.ID != "msg_cache_user_1", "unexpected first message: %+v", userMsg)
-	tbLazyF(t, userMsg.CacheHitRate != nil, "expected user message CacheHitRate to be nil (unmeasurable), got %v", func() []any { return []any{*userMsg.CacheHitRate} })
+	if userMsg.CacheHitRate != nil {
+		t.Fatalf("expected user message CacheHitRate to be nil (unmeasurable), got %v", *userMsg.CacheHitRate)
+	}
 	asstMsg := msgsB[1]
 	tbFailIf(t, asstMsg.ID != "msg_cache_asst_1", "unexpected second message: %+v", asstMsg)
 	tbFailIf(t, asstMsg.CacheReadTokens != 187758 || asstMsg.CacheWriteTokens != 1200 || asstMsg.ContextTokens != 68141 || asstMsg.FirstStepContextTokens != 63825, "cache token telemetry lost across sync: %+v", asstMsg)
@@ -281,7 +293,8 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 	tbFailIf(t, asstMsg.Rotation == nil || asstMsg.Rotation.Reason != "idle_ttl" || asstMsg.Rotation.IdleSec != 900, "expected Rotation preserved across sync, got %+v", asstMsg.Rotation)
 	n, err := storeB.ImportMessages([]SyncMessageRow{{MsgUID: "msg_legacy_user_zero", SessionID: "ses_cache_1", BotID: "assistant", Turn: 3, Role: "user", Text: "legacy row", CreatedAt: t2}})
 	tbFailIf(t, err != nil || n != 1, "ImportMessages legacy row: n=%d err=%v", n, err)
-	msgsB2 := tbVal(storeB.ListMessages("assistant", 10))(t, "ListMessages B2: %v")
+	msgsB2, err := storeB.ListMessages("assistant", 10)
+	tbFailIf(t, err != nil, "ListMessages B2: %v", err)
 	var foundLegacy *ChatMessage
 	for i := range msgsB2 {
 		if msgsB2[i].ID == "msg_legacy_user_zero" {
@@ -290,7 +303,23 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 		}
 	}
 	tbFailNowIf(t, foundLegacy == nil, "legacy user message not found")
-	tbLazyF(t, foundLegacy.CacheHitRate != nil, "expected legacy user message CacheHitRate to normalize to nil, got %v", func() []any { return []any{*foundLegacy.CacheHitRate} })
+	if foundLegacy.CacheHitRate != nil {
+		t.Fatalf("expected legacy user message CacheHitRate to normalize to nil, got %v", *foundLegacy.CacheHitRate)
+	}
+	nAsst, err := storeB.ImportMessages([]SyncMessageRow{{MsgUID: "msg_legacy_asst_zero", SessionID: "ses_cache_1", BotID: "assistant", Turn: 4, Role: "assistant", Text: "legacy assistant row", InputTokens: 29436, OutputTokens: 2187, CreatedAt: t2}})
+	tbFailIf(t, err != nil || nAsst != 1, "ImportMessages legacy assistant row: n=%d err=%v", nAsst, err)
+	msgsB3 := tbVal(storeB.ListMessages("assistant", 10))(t, "ListMessages B3: %v")
+	var foundLegacyAsst *ChatMessage
+	for i := range msgsB3 {
+		if msgsB3[i].ID == "msg_legacy_asst_zero" {
+			foundLegacyAsst = &msgsB3[i]
+			break
+		}
+	}
+	tbFailNowIf(t, foundLegacyAsst == nil, "legacy assistant message not found")
+	if foundLegacyAsst.CacheHitRate != nil {
+		t.Fatalf("expected legacy assistant message without context/cache telemetry to normalize CacheHitRate to nil, got %v", *foundLegacyAsst.CacheHitRate)
+	}
 }
 func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -345,5 +374,7 @@ func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 	got := msgsB[0]
 	tbFailIf(t, got.CacheReadTokens != 95000 || got.ContextTokens != 99200 || got.FirstStepContextTokens != 96000 || got.DurationMs != 3450, "upgraded telemetry missing on B: %+v", got)
 	tbFailIf(t, got.CacheHitRate == nil || math.Abs(*got.CacheHitRate-hitRate) > 1e-6, "expected upgraded CacheHitRate=%.4f on B, got %v", hitRate, got.CacheHitRate)
-	tbLazyF(t, len(got.Tools) != 2, "expected upgraded Tools on B, got %+v", func() []any { return []any{got.Tools} })
+	if len(got.Tools) != 2 {
+		t.Fatalf("expected upgraded Tools on B, got %+v", got.Tools)
+	}
 }

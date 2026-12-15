@@ -30,8 +30,8 @@ func PlatformInstructionsText() string {
 			"  - **Cards (`send_card`)**: Execute allowed actions directly; for admin-only settings or real user choices/confirmations, immediately send `send_card(kind=\"settings\"|\"choice\"|\"confirm\")` (never tell users to open Settings manually).", "  - **Secrets & Login**: Need credentials/login/OTP/token/SSH key/`sudo` (or user offers them)? **Call `request_secret` immediately** (never ask in chat first; `0600` file, `revoke` after use) and finish it yourself; `website_login` includes autofill + Remote Desktop (`takeover_requested`). Reserve `request_takeover` for QR/CAPTCHA/Passkey/payment.",
 			"- **Memory & Safety**: Read `_shared/USER.md` + Frozen Memory Snapshot; `pebble memory` (`recall_memory`/`read_memory`/`save_memory`) is single source of truth (**External Memory Boundary**, external memory read-only, `privateSessions=true` stays in Pebble). Save standing rules/preferences with `save_memory`. Never leak secrets or `.pebble/context.json`. Shortcuts: `/project`, `/mode`, `/ripple`, `/ask`, `/status`, `/bots`, `/reset`.", "- **Discovery (Progressive Disclosure)**:",
 			"  - **Core MCP (`pebble`, schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret` (`ripple_post`/`ripple_read` in Ripples; `computer_use` allows `node_exec`, `node_file`, `request_takeover`, `request_secret` `delivery=\"file\"`).",
-			"  - **CLI (`pebble --help`)**: Auto-discovers via `PEBBLE_*`/`.pebble/context.json`: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble settings`, `pebble session`, `pebble cache` (no unasked `cache probe`), `pebble routine`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble desktop`, `pebble health`, `pebble update` (admin), `pebble mesh`, `pebble ssh`.",
-			"  - **Desktop & Browser**: Delegate GUI/browser loops to `desktop_task(mode=\"desktop\"|\"browser\")` (`async=true` defaults to `delivery=\"wake\"`); direct `agent-desktop`/`agent-browser` only for trivial one-shot checks.", "  - **Skills (on demand)**: `.agents/skills/pebble-setup/SKILL.md` (config, projects, routines, ops) and `.agents/skills/pebble-ripple/SKILL.md` (Ripple).", "",
+			"  - **CLI (`pebble --help`)**: Auto-discovers via `PEBBLE_*`/`.pebble/context.json`: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache` (no unasked `cache probe`), `pebble routine`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update` (admin), `pebble mesh`, `pebble ssh`.",
+			"  - **Desktop & Browser**: Delegate GUI/browser loops to `desktop_task(mode=\"desktop\"|\"browser\")` (`async=true` defaults to `delivery=\"wake\"`); direct `pebble gui`/`pebble browser` only for trivial one-shot checks.", "  - **Skills (on demand)**: `.agents/skills/pebble-setup/SKILL.md` (config, projects, routines, ops) and `.agents/skills/pebble-ripple/SKILL.md` (Ripple).", "",
 		},
 		"\n",
 	)
@@ -60,7 +60,9 @@ func EnsurePlatformInstructions(sharedDir string) (string, error) {
 	legacyTarget := filepath.Join(sharedDir, LegacyPlatformInstructionsFilename)
 	if raw, err := os.ReadFile(legacyTarget); err == nil {
 		trimmed := strings.TrimSpace(string(raw))
-		zzIf(strings.HasPrefix(trimmed, "<!-- Managed by bot-hub;") || strings.HasPrefix(trimmed, "# Bot Hub Platform Guide"), func() { _ = os.Remove(legacyTarget) })
+		if strings.HasPrefix(trimmed, "<!-- Managed by bot-hub;") || strings.HasPrefix(trimmed, "# Bot Hub Platform Guide") {
+			_ = os.Remove(legacyTarget)
+		}
 	}
 	return target, nil
 }
@@ -106,7 +108,9 @@ func EnsureWorkspaceWithToken(bot *BotConfig, cfg *HubConfig, customInstructions
 }
 func MCPCommand(cfg *HubConfig, botID string) []string {
 	cmd := []string{ResolvePebbleBinary(cfg.ProjectRoot), "mcp", "--hub-url", cfg.HTTP.BaseURL(), "--bot-id", botID}
-	zzIf(cfg.ConfigPath != "", func() { cmd = append(cmd, "--config", cfg.ConfigPath) })
+	if cfg.ConfigPath != "" {
+		cmd = append(cmd, "--config", cfg.ConfigPath)
+	}
 	return cmd
 }
 func HasDesktopModel(configPath string) bool {
@@ -123,7 +127,9 @@ func HasDesktopModel(configPath string) bool {
 	if json.Unmarshal(raw, &doc) != nil {
 		return false
 	}
-	zzIf(ContainsEnvRef(doc.DesktopModel), func() { loadDotEnv(filepath.Dir(filepath.Dir(configPath))) })
+	if ContainsEnvRef(doc.DesktopModel) {
+		loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+	}
 	return strings.TrimSpace(expandEnv(doc.DesktopModel)) != ""
 }
 func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string) error {
@@ -135,11 +141,11 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		_ = json.Unmarshal(raw, &doc)
 	}
 	mcpMap, _ := doc["mcp"].(map[string]any)
-	zzIf(mcpMap == nil, func() { mcpMap = map[string]any{} })
+	zzSet(mcpMap == nil, &mcpMap, map[string]any{})
 	delete(mcpMap, LegacyMCPServerName)
 	delete(mcpMap, MCPServerName)
 	servers, _ := mcpMap["servers"].(map[string]any)
-	zzIf(servers == nil, func() { servers = map[string]any{} })
+	zzSet(servers == nil, &servers, map[string]any{})
 	delete(servers, LegacyMCPServerName)
 	server := map[string]any{"type": "local", "command": MCPCommand(cfg, bot.ID)}
 	if tok := strings.TrimSpace(scopedToken); strings.HasPrefix(tok, ScopedTokenPrefix) {
@@ -164,7 +170,9 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 			seenInstr[s], nextInstr = true, append(nextInstr, s)
 		}
 	}
-	zzIf(!seenInstr[platInstr], func() { nextInstr = append(nextInstr, platInstr) })
+	if !seenInstr[platInstr] {
+		nextInstr = append(nextInstr, platInstr)
+	}
 	doc["instructions"] = nextInstr
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

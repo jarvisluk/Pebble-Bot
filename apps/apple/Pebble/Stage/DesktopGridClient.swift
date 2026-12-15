@@ -21,12 +21,7 @@ final class DesktopGridClient {
         disconnect(); guard !targets.isEmpty else { return }; activeRequest = request; wantedTargets = targets; wantedMaxDim = maxDim; wantedMaxFps = maxFps; subscribedTargets = targets; targetsBox.set(targets); isPaused = false; reconnectAttempt = 0; for t in targets { states[t] = "connecting" }; connectionState = "connecting"; openSocket(request: request, targets: targets, maxDim: maxDim, maxFps: maxFps)
     }
     func setPaused(_ paused: Bool) {
-        guard isPaused != paused else { return }; isPaused = paused
-        if paused {
-            reconnectTask?.cancel(); reconnectTask = nil; sendJSON(["type": "pause"])
-        } else if task != nil {
-            lastAliveAt = Date(); sendJSON(["type": "resume"])
-        } else if let req = activeRequest, !wantedTargets.isEmpty { reconnectAttempt = 0; openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps) }
+        guard isPaused != paused else { return }; isPaused = paused; if paused { reconnectTask?.cancel(); reconnectTask = nil; sendJSON(["type": "pause"]) } else if task != nil { lastAliveAt = Date(); sendJSON(["type": "resume"]) } else if let req = activeRequest, !wantedTargets.isEmpty { reconnectAttempt = 0; openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps) }
     }
     func disconnect() { connGen += 1; reconnectAttempt = 0; wsOpen = false; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; activeRequest = nil; wantedTargets = []; subscribedTargets = []; targetsBox.set([]); images.removeAll(); states.removeAll(); connectionState = "disconnected" }
     private func openSocket(request: URLRequest, targets: [String], maxDim: Int, maxFps: Double) {
@@ -108,11 +103,7 @@ final class DesktopGridClient {
     private func handleText(_ text: String) {
         guard let data = text.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = json["type"] as? String
         else { return }
-        if type == "subscribed", let list = json["targets"] as? [String] {
-            subscribedTargets = list; targetsBox.set(list)
-        } else if type == "target_state",
-                  let target = json["target"] as? String,
-                  let st = json["state"] as? String
+        if type == "subscribed", let list = json["targets"] as? [String] { subscribedTargets = list; targetsBox.set(list) } else if type == "target_state", let target = json["target"] as? String, let st = json["state"] as? String
         { states[target] = st } else if type == "error",
                   let code = json["code"] as? String,
                   code == "screen_recording_denied"

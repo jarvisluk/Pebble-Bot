@@ -1,13 +1,7 @@
 package runnerd
 
-func zzIf(c bool, fn func()) {
+func zzSet[T any](c bool, dst *T, v T) {
 	if c {
-		fn()
+		*dst = v
 	}
-}
-func zzPick[T any](c bool, a, b T) T {
-	if c {
-		return a
-	}
-	return b
 }

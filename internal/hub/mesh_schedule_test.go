@@ -47,13 +47,10 @@ func TestMeshDeviceScheduleStrictManualOrder(t *testing.T) {
 }
 func TestMeshDeviceScheduleModeToggleAndEventLogLWW(t *testing.T) {
 	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, nil)
-	idA, err := mesh.GenerateIdentity()
-	tbFailIf(t, err != nil, "GenerateIdentity A: %v", err)
-	evLog, err := h.OpenEventLog(":memory:", idA.PrivateKey)
-	tbFailIf(t, err != nil, "OpenEventLog: %v", err)
+	idA := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity A: %v")
+	evLog := tbVal(h.OpenEventLog(":memory:", idA.PrivateKey))(t, "OpenEventLog: %v")
 	defer evLog.Close()
-	sched1, err := h.SetPeerScheduleMode("peer-x", protocol.PeerPriorityOnDemand, []string{"local", "peer-x", "peer-y"})
-	tbFailIf(t, err != nil, "SetPeerScheduleMode on_demand: %v", err)
+	sched1 := tbVal(h.SetPeerScheduleMode("peer-x", protocol.PeerPriorityOnDemand, []string{"local", "peer-x", "peer-y"}))(t, "SetPeerScheduleMode on_demand: %v")
 	tbLazyF(t, !slices.Equal(sched1.OnDemandDevices, []string{"peer-x"}), "expected onDemand [peer-x], got %v", func() []any { return []any{sched1.OnDemandDevices} })
 	tbLazyF(t, slices.Contains(sched1.DeviceOrder, "peer-x"), "expected peer-x removed from deviceOrder, got %v", func() []any { return []any{sched1.DeviceOrder} })
 	idB := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity B: %v")

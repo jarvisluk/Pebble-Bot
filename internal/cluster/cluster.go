@@ -185,32 +185,48 @@ func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 }
 
 type PeerObservation struct {
-	HostID              string    `json:"hostId"`
-	Priority            int       `json:"priority"`
-	Online              bool      `json:"online"`
-	RoleState           RoleState `json:"roleState,omitempty"`
-	ActiveHostID        string    `json:"activeHostId,omitempty"`
-	ActiveHostOnline    bool      `json:"activeHostOnline,omitempty"`
-	Version             string    `json:"version,omitempty"`
-	Commit              string    `json:"commit,omitempty"`
-	OS                  string    `json:"os,omitempty"`
-	Arch                string    `json:"arch,omitempty"`
-	InstallKind         string    `json:"installKind,omitempty"`
-	MinPeerVersion      string    `json:"minPeerVersion,omitempty"`
-	UpdateState         string    `json:"updateState,omitempty"`
-	SelfBundleSupported bool      `json:"selfBundleSupported,omitempty"`
-	CompatStatus        string    `json:"compatStatus,omitempty"`
-	CompatReason        string    `json:"compatReason,omitempty"`
-	RequiredVersion     string    `json:"requiredVersion,omitempty"`
-	Incompatible        bool      `json:"incompatible,omitempty"`
-	AllowPeerView       *bool     `json:"allowPeerView,omitempty"`
-	AllowPeerControl    *bool     `json:"allowPeerControl,omitempty"`
-	PriorityTier        string    `json:"priorityTier,omitempty"`
-	PriorityWeight      int       `json:"priorityWeight,omitempty"`
-	OnBattery           bool      `json:"onBattery,omitempty"`
-	ActiveTaskCount     int       `json:"activeTaskCount,omitempty"`
-	Harnesses           []string  `json:"harnesses,omitempty"`
-	LastSeenAt          time.Time `json:"lastSeenAt"`
+	HostID              string          `json:"hostId"`
+	Priority            int             `json:"priority"`
+	Online              bool            `json:"online"`
+	RoleState           RoleState       `json:"roleState,omitempty"`
+	ActiveHostID        string          `json:"activeHostId,omitempty"`
+	ActiveHostOnline    bool            `json:"activeHostOnline,omitempty"`
+	Version             string          `json:"version,omitempty"`
+	Commit              string          `json:"commit,omitempty"`
+	OS                  string          `json:"os,omitempty"`
+	Arch                string          `json:"arch,omitempty"`
+	InstallKind         string          `json:"installKind,omitempty"`
+	MinPeerVersion      string          `json:"minPeerVersion,omitempty"`
+	UpdateState         string          `json:"updateState,omitempty"`
+	SelfBundleSupported bool            `json:"selfBundleSupported,omitempty"`
+	CompatStatus        string          `json:"compatStatus,omitempty"`
+	CompatReason        string          `json:"compatReason,omitempty"`
+	RequiredVersion     string          `json:"requiredVersion,omitempty"`
+	Incompatible        bool            `json:"incompatible,omitempty"`
+	AllowPeerView       *bool           `json:"allowPeerView,omitempty"`
+	AllowPeerControl    *bool           `json:"allowPeerControl,omitempty"`
+	AllowPeerIntranet   *bool           `json:"allowPeerIntranet,omitempty"`
+	PriorityTier        string          `json:"priorityTier,omitempty"`
+	PriorityWeight      int             `json:"priorityWeight,omitempty"`
+	OnBattery           bool            `json:"onBattery,omitempty"`
+	ActiveTaskCount     int             `json:"activeTaskCount,omitempty"`
+	Harnesses           []string        `json:"harnesses,omitempty"`
+	Workspaces          []PeerWorkspace `json:"workspaces,omitempty"`
+	LastSeenAt          time.Time       `json:"lastSeenAt"`
+}
+type PeerWorkspace struct {
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	Path            string `json:"path"`
+	ProjectID       string `json:"projectId,omitempty"`
+	DefaultBranch   string `json:"defaultBranch,omitempty"`
+	CurrentBranch   string `json:"currentBranch,omitempty"`
+	Dirty           bool   `json:"dirty,omitempty"`
+	SyncEnabled     *bool  `json:"syncEnabled,omitempty"`
+	AutoFastForward string `json:"autoFastForward,omitempty"`
+	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
+	LastSyncAt      string `json:"lastSyncAt,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
 }
 type OwnershipDecision struct {
 	State                RoleState
@@ -288,7 +304,10 @@ type FleetRuntime struct {
 }
 
 func NewFleetRuntime(selfHostID string, hasPeers bool) *FleetRuntime {
-	st := zzPick(hasPeers, RoleActive, RoleStandalone)
+	st := RoleStandalone
+	if hasPeers {
+		st = RoleActive
+	}
 	return &FleetRuntime{roleState: st, activeHostID: selfHostID}
 }
 func (f *FleetRuntime) Snapshot() (RoleState, string, string, string) {

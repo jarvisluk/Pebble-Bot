@@ -60,9 +60,7 @@ final class LANDiscoveryBrowser {
     private func rebuildGroups() {
         var buckets: [String: [LANDiscoveredPeer]] = [:]; for peer in discoveredByPeer.values { let gid = (peer.meshId?.isEmpty == false ? peer.meshId! : "peer:\(peer.peerId)"); buckets[gid, default: []].append(peer) }
         let rank: (String?) -> Int = { tier in
-            switch (tier ?? "").lowercased() {
-            case "primary": return 0; case "standard": return 1; case "on_demand": return 2; default: return 3
-            }
+            switch (tier ?? "").lowercased() { case "primary": return 0; case "standard": return 1; case "on_demand": return 2; default: return 3 }
         }
         var out: [LANMeshGroup] = []
         for (mid, list) in buckets {

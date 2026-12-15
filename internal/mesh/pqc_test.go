@@ -21,11 +21,9 @@ import (
 func TestPostQuantumKEXNegotiatedAndDowngradeRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	srv, err := NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"})
-	tbFailIf(t, err != nil, "NewNode server: %v", err)
+	srv := tbVal(NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"}))(t, "NewNode server: %v")
 	defer func() { _ = srv.Close() }()
-	cli, err := NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"})
-	tbFailIf(t, err != nil, "NewNode client: %v", err)
+	cli := tbVal(NewNode(NodeConfig{ListenAddr: "127.0.0.1:0"}))(t, "NewNode client: %v")
 	defer func() { _ = cli.Close() }()
 	srvPID := srv.PeerID()
 	gotPeer := tbVal(cli.DialAddr(ctx, srv.LocalAddr().String(), &srvPID))(t, "DialAddr: %v")
@@ -77,10 +75,8 @@ func TestHybridSignatureAndIdentityV1Migration(t *testing.T) {
 	if err := VerifyHybrid(id.PeerID, id.PQPublicKey, "test.domain", msg, tamperedPQ); !errors.Is(err, ErrPQCAuthFailed) {
 		t.Fatalf("tampered ML-DSA-65 err = %v, want ErrPQCAuthFailed", err)
 	}
-	_, edPriv, err := ed25519.GenerateKey(nil)
-	tbMust(t, err)
-	detID, err := IdentityFromPrivateKey(edPriv)
-	tbFailIf(t, err != nil, "IdentityFromPrivateKey: %v", err)
+	_, edPriv := tbVal2(ed25519.GenerateKey(nil))(t)
+	detID := tbVal(IdentityFromPrivateKey(edPriv))(t, "IdentityFromPrivateKey: %v")
 	stateDir, v1Doc := t.TempDir(), map[string]any{"version": 1, "peerId": detID.PeerID.String(), "seed": base64.StdEncoding.EncodeToString(edPriv.Seed())}
 	rawV1, idPath := tbVal(json.MarshalIndent(v1Doc, "", "  "))(t), IdentityPath(stateDir)
 	tbMust(t, os.WriteFile(idPath, rawV1, 0o600))
@@ -118,8 +114,7 @@ func TestPQCKeyPinMismatchAndUnauthenticatedStreamBypassRejected(t *testing.T) {
 	if _, err := nodeA.DialPeer(ctx, idB.PeerID); !errors.Is(err, ErrPQCKeyMismatch) {
 		t.Fatalf("dial forged PQC key err = %v, want ErrPQCKeyMismatch", err)
 	}
-	nodeB2, err := NewNode(NodeConfig{Identity: forgedID, ListenAddr: "127.0.0.1:0", DialTimeout: 3 * time.Second})
-	tbMust(t, err)
+	nodeB2 := tbVal(NewNode(NodeConfig{Identity: forgedID, ListenAddr: "127.0.0.1:0", DialTimeout: 3 * time.Second}))(t)
 	defer func() { _ = nodeB2.Close() }()
 	_, _ = nodeB2.DialAddr(ctx, nodeA.LocalAddr().String(), &idA.PeerID)
 	for _, p := range nodeA.ConnectedPeers() {

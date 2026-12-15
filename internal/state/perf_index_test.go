@@ -13,7 +13,8 @@ func TestListMessagesUsesIndexNoTempBTree(t *testing.T) {
 	tbMust(t, err)
 	defer st.Close()
 	for i := 0; i < 200; i++ {
-		role := zzPick(i%2 == 1, "assistant", "user")
+		role := "user"
+		zzSet(i%2 == 1, &role, "assistant")
 		tbMust(t, tbDrop1(st.AppendMessage(ChatMessage{BotID: "alpha", SessionID: "sess_1", Turn: i/2 + 1, Role: role, From: "web", Text: fmt.Sprintf("message body %d", i)})))
 	}
 	checkPlan := func(name, query string, args ...any) string {
@@ -99,6 +100,36 @@ func TestRepairNonModelZeroCacheHitRateMigration(t *testing.T) {
 	tbFailIf(t, userRate != -1, "expected corrupted user cache_hit_rate repaired to -1, got %v", userRate)
 	tbFailIf(t, asstRate != 0, "expected real assistant 0.0 cache_hit_rate preserved, got %v", asstRate)
 }
+func TestRepairUnmeasuredZeroCacheHitRateMigration(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	tbMust(t, err)
+	now := "2026-12-14T00:00:00.000000000Z"
+	if _, err := st.DB().Exec(
+		`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, input_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, created_at)
+		VALUES
+			('m_legacy_asst_zero', 's1', 'alpha', 2, 'assistant', 'legacy sync', 29436, 0, 0, 0, 0, 0, ?),
+			('m_legacy_reply_zero', 's1', 'alpha', 2, 'agent_reply', 'legacy reply', 0, 0, 0, 0, 0, 0, ?),
+			('m_real_asst_zero', 's1', 'alpha', 3, 'assistant', 'real cold miss', 41942, 0, 0, 41942, 41942, 0, ?)
+	`,
+		now, now, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	tbMust(t, tbDrop1(st.DB().Exec(`DELETE FROM meta WHERE key = ?`, metaKeyMigrationRepairUnmeasuredCacheHitRate)))
+	_ = st.Close()
+	st2 := tbVal(NewStore(dbPath))(t)
+	defer st2.Close()
+	var legacyAsst, legacyReply, realAsst float64
+	tbMust(t, st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_legacy_asst_zero'`).Scan(&legacyAsst))
+	tbMust(t, st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_legacy_reply_zero'`).Scan(&legacyReply))
+	tbMust(t, st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_real_asst_zero'`).Scan(&realAsst))
+	tbFailIf(t, legacyAsst != -1, "expected legacy synced assistant 0.0 without context/cache telemetry repaired to -1, got %v", legacyAsst)
+	tbFailIf(t, legacyReply != -1, "expected legacy synced agent_reply 0.0 without telemetry repaired to -1, got %v", legacyReply)
+	tbFailIf(t, realAsst != 0, "expected real assistant 0.0 miss with context_tokens>0 preserved, got %v", realAsst)
+}
 func TestBatchTaskPlacementAndDeliveries(t *testing.T) {
 	t.Parallel()
 	st := tbVal(NewStore(filepath.Join(t.TempDir(), "hub.db")))(t)
@@ -115,7 +146,9 @@ func TestBatchTaskPlacementAndDeliveries(t *testing.T) {
 	}
 	tbMust(t, tbDrop1(st.EnqueueAgentDelivery(AgentDelivery{TargetKind: DeliveryTargetTask, TargetID: "t2", Source: "web", Status: DeliveryStatusAcked, PayloadJSON: `{"text":"done"}`})))
 	delivMap := tbVal(st.ListPendingDeliveriesBatch(DeliveryTargetTask, []string{"t1", "t2", "t3"}, 2))(t)
-	tbLazyF(t, len(delivMap["t1"]) != 2, "expected perTargetLimit=2 for t1, got %d", func() []any { return []any{len(delivMap["t1"])} })
+	if len(delivMap["t1"]) != 2 {
+		t.Fatalf("expected perTargetLimit=2 for t1, got %d", len(delivMap["t1"]))
+	}
 	tbFailIf(t, len(delivMap["t2"]) != 0 || len(delivMap["t3"]) != 0, "expected 0 pending for t2/t3, got %+v", delivMap)
 }
 func TestHasAnyConversationFastQuery(t *testing.T) {
@@ -135,7 +168,8 @@ func BenchmarkListMessagesIndexed(b *testing.B) {
 	tbMust(b, err)
 	defer st.Close()
 	for i := 0; i < 5000; i++ {
-		role := zzPick(i%2 == 1, "assistant", "user")
+		role := "user"
+		zzSet(i%2 == 1, &role, "assistant")
 		tbMust(b, tbDrop1(st.AppendMessage(ChatMessage{BotID: "bench_bot", SessionID: "sess_bench", Turn: i/2 + 1, Role: role, From: "web", Text: fmt.Sprintf("benchmark chat message payload #%d with realistic length content", i)})))
 	}
 	b.ResetTimer()

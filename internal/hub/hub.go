@@ -19,6 +19,7 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
 	"bot-hub/internal/update"
+	"bot-hub/internal/vault"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -221,8 +222,11 @@ type Hub struct {
 	desktop                                                      *desktop.Coordinator
 	terminalsOnce                                                sync.Once
 	terminals                                                    *terminal.Manager
+	remoteTerminalMu                                             sync.RWMutex
+	remoteTerminalHook                                           func(ctx context.Context, botID string, req CreateTerminalRequest) (*terminal.OpenResult, error)
 	projectsMu                                                   sync.Mutex
 	projectMounts                                                map[string]*projectMountRuntime
+	meshPeerWorkspaces                                           map[string]meshPeerWorkspaceState
 	projectUpstreamLastFetch                                     map[string]time.Time
 	projectStandbyLastSync                                       time.Time
 	projectSyncWake                                              chan struct{}
@@ -309,6 +313,10 @@ type Hub struct {
 	secretNodes                                                  map[string]string
 	secretStoreMu                                                sync.Mutex
 	secretStore                                                  *secretstore.Store
+	vaultMu                                                      sync.Mutex
+	vaultSvc                                                     *vault.Service
+	vaultAutoCache                                               map[string]time.Time
+	vaultSSHSocks                                                map[string]*vault.SSHAgentServer
 	cardsMu                                                      sync.Mutex
 	resolvingCards                                               map[string]bool
 	cardHooksMu                                                  sync.RWMutex
@@ -452,12 +460,10 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.broadcast(Event{Type: "nodes_changed", Payload: map[string]any{"nodes": h.nodes.List()}})
 	})
 	h.nodes.SetLifecycleHooks(node.NodeLifecycleHooks{OnNodeReconnected: h.handleRemoteNodeReconnected, OnNodeOffline: h.handleRemoteNodeOffline, OnProjectSyncPushed: h.handleProjectSyncPushed})
-	h.desktop = desktop.NewCoordinator(func(st desktop.ScreenState) { h.broadcast(Event{Type: "desktop", Payload: st}) },
-		func(items []desktop.TakeoverRequest) {
-			h.broadcast(Event{Type: "takeover", Payload: map[string]any{"items": items}})
-			h.notifyDrainState()
-		},
-	)
+	h.desktop = desktop.NewCoordinator(func(st desktop.ScreenState) { h.broadcast(Event{Type: "desktop", Payload: st}) }, func(items []desktop.TakeoverRequest) {
+		h.broadcast(Event{Type: "takeover", Payload: map[string]any{"items": items}})
+		h.notifyDrainState()
+	})
 	h.localDeskPool.SetHasTakeover(func(target string) bool {
 		t := desktop.NormalizeTarget(target)
 		for _, item := range h.desktop.ListTakeovers() {
@@ -659,6 +665,7 @@ func (h *Hub) Close() {
 	if secStore != nil {
 		secStore.Close()
 	}
+	h.closeVault()
 	h.closeMesh()
 	h.closeExecPlane()
 	h.closeDurable()

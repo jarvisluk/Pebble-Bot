@@ -1,7 +1,9 @@
 package web
 
 import (
+	"errors"
 	"io/fs"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,7 +14,12 @@ var indexAssetRefRE, scriptTagRE, scriptSrcAttrRE = regexp.MustCompile(`\b(?:src
 func TestDistFSContainsIndexAndReferencedAssets(t *testing.T) {
 	dist := DistFS()
 	indexBytes, err := fs.ReadFile(dist, "index.html")
-	tbFailIf(t, err != nil, "read index.html from DistFS: %v", err)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && os.Getenv("PEBBLE_REQUIRE_WEB_DIST") != "1" {
+			t.Skip("internal/web/dist/index.html not built; run 'make web' or set PEBBLE_REQUIRE_WEB_DIST=1")
+		}
+		t.Fatalf("read index.html from DistFS: %v", err)
+	}
 	tbFailNowIf(t, len(indexBytes) == 0, "index.html in DistFS is empty")
 	indexHTML := string(indexBytes)
 	scriptMatches := scriptTagRE.FindAllStringSubmatch(indexHTML, -1)

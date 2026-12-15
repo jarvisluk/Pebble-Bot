@@ -5,7 +5,6 @@ package desktop
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -37,7 +36,7 @@ func detectLinuxNativeDisplay() (bool, string) {
 	if wd := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")); wd != "" {
 		if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
 			sock := wd
-			zzIf(!filepath.IsAbs(sock), func() { sock = filepath.Join(runtimeDir, wd) })
+			zzSet(!filepath.IsAbs(sock), &sock, filepath.Join(runtimeDir, wd))
 			if _, err := os.Stat(sock); err == nil {
 				return true, "wayland"
 			}
@@ -218,10 +217,14 @@ wait $XVFB_PID`,
 	go func(c *exec.Cmd, d, xauth string) {
 		_ = c.Wait()
 		b.mu.Lock()
-		zzIf(b.cmd == c, func() { b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", "" })
+		if b.cmd == c {
+			b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", ""
+		}
 		b.mu.Unlock()
 		releaseDisplay(d)
-		zzIf(xauth != "", func() { _ = os.Remove(xauth) })
+		if xauth != "" {
+			_ = os.Remove(xauth)
+		}
 	}(cmd, disp, xauthPath)
 	return nil
 }
@@ -249,13 +252,17 @@ func (b *linuxVirtualBackend) Stop() error {
 	b.mu.Unlock()
 	if pgid <= 0 {
 		releaseDisplay(disp)
-		zzIf(xauth != "", func() { _ = os.Remove(xauth) })
+		if xauth != "" {
+			_ = os.Remove(xauth)
+		}
 		return nil
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() {
-		zzIf(cmd != nil, func() { _, _ = cmd.Process.Wait() })
+		if cmd != nil {
+			_, _ = cmd.Process.Wait()
+		}
 		close(done)
 	}()
 	select {
@@ -264,10 +271,14 @@ func (b *linuxVirtualBackend) Stop() error {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 	b.mu.Lock()
-	zzIf(b.cmd == cmd, func() { b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", "" })
+	if b.cmd == cmd {
+		b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", ""
+	}
 	b.mu.Unlock()
 	releaseDisplay(disp)
-	zzIf(xauth != "", func() { _ = os.Remove(xauth) })
+	if xauth != "" {
+		_ = os.Remove(xauth)
+	}
 	return nil
 }
 func (b *linuxVirtualBackend) Env() []string {
@@ -275,25 +286,19 @@ func (b *linuxVirtualBackend) Env() []string {
 	disp, xauth, dbus := b.display, b.xauthPath, b.dbus
 	b.mu.Unlock()
 	var env []string
-	zzIf(disp != "", func() { env = append(env, "DISPLAY="+disp) })
-	zzIf(xauth != "", func() { env = append(env, "XAUTHORITY="+xauth) })
-	zzIf(dbus != "", func() { env = append(env, "DBUS_SESSION_BUS_ADDRESS="+dbus) })
+	if disp != "" {
+		env = append(env, "DISPLAY="+disp)
+	}
+	if xauth != "" {
+		env = append(env, "XAUTHORITY="+xauth)
+	}
+	if dbus != "" {
+		env = append(env, "DBUS_SESSION_BUS_ADDRESS="+dbus)
+	}
 	return env
 }
 func (b *linuxVirtualBackend) HasWindows(ctx context.Context) (bool, error) {
-	bin, err := exec.LookPath("agent-desktop")
-	if err != nil {
-		return false, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, bin, "list-windows")
-	cmd.Env = mergeEnv(os.Environ(), b.Env())
-	out, err := cmd.Output()
-	if err != nil {
-		return false, err
-	}
-	wins, err := parseAgentDesktopWindows(out)
+	wins, err := listLinuxFallbackWindows(ctx, b.Env())
 	if err != nil {
 		return false, err
 	}
@@ -330,7 +335,9 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	err, outStr := cmd.Run(), strings.TrimSpace(buf.String())
 	if err != nil {
 		errMsg := outStr
-		zzIf(errMsg == "", func() { errMsg = err.Error() })
+		if errMsg == "" {
+			errMsg = err.Error()
+		}
 		if os.Geteuid() != 0 {
 			errMsg = fmt.Sprintf("automatic installation requires root or passwordless sudo (%s); run manually in terminal: %s", errMsg, manualCmd)
 		}
@@ -338,29 +345,6 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	}
 	rem := detectMissingVirtualDeps()
 	return &SetupResult{OK: len(rem) == 0, Installed: true, MissingDeps: rem, InstallCommand: manualCmd, Output: outStr}, nil
-}
-func parseAgentDesktopWindows(raw []byte) ([]WindowInfo, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, nil
-	}
-	var direct []WindowInfo
-	if err := json.Unmarshal(trimmed, &direct); err == nil {
-		return direct, nil
-	}
-	var env struct {
-		Data struct {
-			Windows []WindowInfo `json:"windows"`
-		} `json:"data"`
-		Windows []WindowInfo `json:"windows"`
-	}
-	if err := json.Unmarshal(trimmed, &env); err == nil {
-		if len(env.Data.Windows) > 0 {
-			return env.Data.Windows, nil
-		}
-		return env.Windows, nil
-	}
-	return nil, errors.New("failed to parse agent-desktop window list")
 }
 
 var linuxWakeMu sync.Mutex
@@ -376,7 +360,9 @@ func wakeLinuxNativeDisplay() {
 	}
 	linuxWakeMu.Lock()
 	shouldRun := linuxLastWake.IsZero() || time.Since(linuxLastWake) > 5*time.Second
-	zzIf(shouldRun, func() { linuxLastWake = time.Now() })
+	if shouldRun {
+		linuxLastWake = time.Now()
+	}
 	linuxWakeMu.Unlock()
 	if !shouldRun {
 		return

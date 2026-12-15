@@ -155,13 +155,17 @@ extension HubStore {
     func replyQuestion(id: String, answers: [String: Any], cancelled: Bool) async throws {
         let r: QuestionsResp = try await callAPI("/api/questions/\(enc(id))/reply", method: "POST", body: ["answers": answers, "cancelled": cancelled]); questions = r.items ?? []
     }
-    func respondSecret(id: String, action: String, value: String? = nil, values: [String: String]? = nil, provider: String? = nil, itemId: String? = nil) async throws {
-        var body: [String: Any] = ["action": action]; if let value { body["value"] = value }; if let values { body["values"] = values }; if let provider, !provider.isEmpty { body["provider"] = provider }; if let itemId, !itemId.isEmpty { body["itemId"] = itemId }; let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body); secrets = r.items ?? []
+    func respondSecret(id: String, action: String, value: String? = nil, values: [String: String]? = nil, provider: String? = nil, itemId: String? = nil, saveToVault: Bool? = nil) async throws {
+        var body: [String: Any] = ["action": action]; if let value { body["value"] = value }; if let values { body["values"] = values }; if let provider, !provider.isEmpty { body["provider"] = provider }; if let itemId, !itemId.isEmpty { body["itemId"] = itemId }; if let saveToVault { body["saveToVault"] = saveToVault }; let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body); secrets = r.items ?? []
     }
     func replyApproval(id: String, decision: String, optionId: String? = nil, reason: String? = nil) async throws {
         var body: [String: Any] = ["decision": decision]; if let optionId, !optionId.isEmpty { body["optionId"] = optionId }; if let reason, !reason.isEmpty { body["reason"] = reason }; let r: ApprovalsResp = try await callAPI("/api/approvals/\(enc(id))/reply", method: "POST", body: body); approvals = r.items ?? []; LiveActivityManager.shared.handleApprovals(approvals, bots: bots)
     }
-    private struct CardRespondResp: Decodable { var message: ChatMessage?; var resultSummary: String?; var wokeBot: Bool? }
+    private struct CardRespondResp: Decodable {
+        var message: ChatMessage?
+        var resultSummary: String?
+        var wokeBot: Bool?
+    }
     func respondCard(cardID: String, actionID: String, selectedOption: String? = nil, values: [String: JSONValue]? = nil) async throws {
         var body: [String: Any] = ["actionId": actionID]; if let selectedOption, !selectedOption.isEmpty { body["selectedOption"] = selectedOption }; if let values, !values.isEmpty { body["values"] = values.mapValues(\.anyValue) }; let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body); if let updated = r.message, let bid = updated.botId, !bid.isEmpty { updateIncoming(bid, updated) }; try? await refreshBots(); _ = try? await loadSettings()
     }

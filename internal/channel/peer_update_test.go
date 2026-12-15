@@ -56,10 +56,7 @@ func TestClusterPeerAutoUpdateAndRollingGuard(t *testing.T) {
 	))
 	restartCh := make(chan update.RestartRequest, 1)
 	srvB.peerAutoUpdateIdleOverride = 20 * time.Millisecond
-	srvB.SetUpdater(update.NewManager(update.Options{
-		StateDir: filepath.Join(dirB, "state"), CurrentVersion: "0.1.0", InstallTargetPath: binB, RestartGrace: time.Millisecond,
-		OnRestart: func(req update.RestartRequest) { restartCh <- req },
-	}))
+	srvB.SetUpdater(update.NewManager(update.Options{StateDir: filepath.Join(dirB, "state"), CurrentVersion: "0.1.0", InstallTargetPath: binB, RestartGrace: time.Millisecond, OnRestart: func(req update.RestartRequest) { restartCh <- req }}))
 	srvB.maybeAutoFollowPeerUpdate(context.Background(), []config.SyncPeerConfig{{ID: "host-a", Label: "Host A", URL: tsA.URL, Token: "tok-a", Priority: 10}}, map[string]cluster.PeerObservation{"host-a": {HostID: "host-a", Online: true, Version: "0.2.0", OS: runtime.GOOS, Arch: runtime.GOARCH, InstallKind: update.InstallKindBinary, SelfBundleSupported: true, UpdateState: update.StateRestarting}})
 	if st := srvB.updateManager().Status(); update.IsApplyingState(st.State) {
 		t.Fatalf("expected rolling guard to defer update while peer is restarting, got state=%q", st.State)

@@ -301,8 +301,7 @@ func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHa
 	if !found {
 		return PlacementDecision{}, diags, buildNoEligibleBrainError(wantHarness, "", diags)
 	}
-	mode := zzPick(best.peer.IsLocal, ModeLocalSamePeer, ModeRemoteSamePeer)
-	reason := fmt.Sprintf("priority-weighted placement selected %s (%s, score=%d, active=%d, rtt=%dms) with ready harness %q", best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs, best.selectedHarness)
+	mode, reason := zzPick(best.peer.IsLocal, ModeLocalSamePeer, ModeRemoteSamePeer), fmt.Sprintf("priority-weighted placement selected %s (%s, score=%d, active=%d, rtt=%dms) with ready harness %q", best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs, best.selectedHarness)
 	zzIf(usedOnDemand, func() { reason += " [on_demand fallback: no higher-tier brain peer eligible]" })
 	zzIf(best.harnessFallback, func() { reason += fmt.Sprintf(" [harness fallback: %q -> %q]", wantHarness, best.selectedHarness) })
 	return PlacementDecision{Mode: mode, BrainPeerID: best.peer.PeerID, BrainPeerName: best.peer.DisplayName(), BrainIsLocal: best.peer.IsLocal, HandsPeerID: best.peer.PeerID, HandsPeerName: best.peer.DisplayName(), HandsIsLocal: best.peer.IsLocal, SelectedHarness: best.selectedHarness, HarnessFallback: best.harnessFallback, EffectiveScore: best.score, Reason: reason}, diags, nil

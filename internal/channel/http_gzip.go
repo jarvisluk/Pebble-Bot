@@ -20,9 +20,7 @@ var gzipWriterPool = sync.Pool{
 		return w
 	},
 }
-var gzipResponseWriterPool = sync.Pool{
-	New: func() any { return &gzipResponseWriter{} },
-}
+var gzipResponseWriterPool = sync.Pool{New: func() any { return &gzipResponseWriter{} }}
 
 func acceptsGzip(header string) bool {
 	if header == "" {

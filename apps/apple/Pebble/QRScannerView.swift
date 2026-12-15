@@ -65,9 +65,7 @@ struct QRScannerBox: View {
     private var viewfinderOverlay: some View {
         Canvas { ctx, size in
             let topPad: CGFloat = 16; let gapAboveBar: CGFloat = 10; let effectiveBottomBar = max(bottomBarHeight, 88); let availHeight = max(size.height - effectiveBottomBar - topPad - gapAboveBar, 64); let availWidth = max(size.width - 32, 64); let frameSide = min(max(min(availWidth * 0.80, availHeight * 0.88), 120), 280); let left = max(16, (size.width - frameSide) / 2); let top = max(topPad, topPad + (availHeight - frameSide) / 2); let rect = CGRect(x: left, y: top, width: frameSide, height: frameSide); let cutout = Path(roundedRect: rect, cornerRadius: 16, style: .continuous); var overlay = Path(CGRect(origin: .zero, size: size)); overlay.addPath(cutout); ctx.fill(overlay, with: .color(Color.black.opacity(0.45)), style: FillStyle(eoFill: true)); ctx.stroke(cutout, with: .color(Color.white.opacity(0.85)), lineWidth: 2)
-            if let pt = focusPoint {
-                let ring = Path(ellipseIn: CGRect(x: pt.x - 22, y: pt.y - 22, width: 44, height: 44)); ctx.stroke(ring, with: .color(Color.white.opacity(0.9)), lineWidth: 2)
-            }
+            if let pt = focusPoint { let ring = Path(ellipseIn: CGRect(x: pt.x - 22, y: pt.y - 22, width: 44, height: 44)); ctx.stroke(ring, with: .color(Color.white.opacity(0.9)), lineWidth: 2) }
         }.allowsHitTesting(false)
     }
     private var bottomBar: some View {
@@ -212,18 +210,13 @@ private struct QRCameraPreview: UIViewRepresentable {
         return v
     }
     func updateUIView(_ uiView: PreviewView, context: Context) {
-        let coordinator = context.coordinator; coordinator.onHasTorch = onHasTorch; coordinator.onFocusPoint = onFocusPoint; coordinator.onCode = onCode; coordinator.onMessage = onMessage
-        if coordinator.lastAppliedTorch != torchOn {
-            coordinator.lastAppliedTorch = torchOn; coordinator.setTorch(torchOn)
-        }
+        let coordinator = context.coordinator; coordinator.onHasTorch = onHasTorch; coordinator.onFocusPoint = onFocusPoint; coordinator.onCode = onCode; coordinator.onMessage = onMessage; if coordinator.lastAppliedTorch != torchOn { coordinator.lastAppliedTorch = torchOn; coordinator.setTorch(torchOn) }
     }
     static func dismantleUIView(_ uiView: PreviewView, coordinator: Coordinator) {
         coordinator.disposed = true; coordinator.rotationObs?.invalidate(); coordinator.rotationObs = nil; coordinator.rotationCoordinator = nil; let session = coordinator.session; let device = coordinator.device
         coordinator.sessionQueue.async {
             if let device, device.hasTorch, device.torchMode != .off {
-                if (try? device.lockForConfiguration()) != nil {
-                    device.torchMode = .off; device.unlockForConfiguration()
-                }
+                if (try? device.lockForConfiguration()) != nil { device.torchMode = .off; device.unlockForConfiguration() }
             }
             if session.isRunning { session.stopRunning() }
         }
@@ -272,18 +265,13 @@ private struct QRCameraPreview: UIViewRepresentable {
                 locked = true; lastAppliedTorch = false; let session = self.session; let device = self.device
                 sessionQueue.async {
                     if let device, device.hasTorch, device.torchMode != .off {
-                        if (try? device.lockForConfiguration()) != nil {
-                            device.torchMode = .off; device.unlockForConfiguration()
-                        }
+                        if (try? device.lockForConfiguration()) != nil { device.torchMode = .off; device.unlockForConfiguration() }
                     }
                     if session.isRunning { session.stopRunning() }
                 }
                 onCode(raw)
             } else {
-                let now = Date()
-                if now.timeIntervalSince(lastInvalidMessageAt) >= 1.0 {
-                    lastInvalidMessageAt = now; onMessage(L.t("invalidQr"))
-                }
+                let now = Date(); if now.timeIntervalSince(lastInvalidMessageAt) >= 1.0 { lastInvalidMessageAt = now; onMessage(L.t("invalidQr")) }
             }
         }
     }

@@ -212,10 +212,7 @@ func TestRunBotTaskFencedWriteRejectsStaleCompletionFailureAndBumpsFollowUp(t *t
 		h, store := newTaskTestHub(t, th, nil)
 		subID, subCh := h.Subscribe()
 		defer h.Unsubscribe(subID)
-		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-			BotID: "ops", Prompt: "slow turn 1", Delivery: state.TaskDeliverySilent,
-			OnFinished: func(_ state.BotTask) { onFinishedCalled.Store(true) },
-		})
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "slow turn 1", Delivery: state.TaskDeliverySilent, OnFinished: func(_ state.BotTask) { onFinishedCalled.Store(true) }})
 		tbMust(t, err)
 		<-turnEntered
 		h.tasksMu.Lock()

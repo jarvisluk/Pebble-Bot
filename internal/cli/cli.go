@@ -96,8 +96,18 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		defer stop()
 		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
 	}
+	if sub == "browser" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runBrowserMain(ctx, args[1:], stdout, stderr)
+	}
+	if sub == "gui" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runGUIMain(ctx, args[1:], stdout, stderr)
+	}
 	switch sub {
-	case "bot", "stage", "terminal", "card", "secret", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 	default:
@@ -113,7 +123,10 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		autoDesktop = fs.Bool("auto-desktop", false, "auto install headless Linux virtual desktop dependencies if missing")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
-		return zzPick(errors.Is(err, flag.ErrHelp), 0, 2)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	rest := fs.Args()
 	if cwd == "" {
@@ -163,7 +176,7 @@ func usageText() string {
   pebble serve  [-config path] [-auto-desktop]                   Start Web UI, HTTP API, and scheduler
   pebble chat   [-config path] [bot]                             Interactive terminal chat with a bot
   pebble status [-config path]                                   Show configured bots and persisted sessions
-  pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full] Run stdio MCP server exposing core runtime primitives
+  pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full|vault] [--vault] Run stdio MCP server exposing runtime or vault primitives
   pebble connect [-listen addr] [-node] <tailcat-link>           Reach a remote Pebble hub over Tailcat (optionally register as a node)
   pebble mesh     <id|listen|ping|relay> [flags]                 Inspect mesh peer identity, run a listener/relay, or ping a peer
   pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
@@ -172,6 +185,7 @@ func usageText() string {
   pebble terminal <list|read> [flags]                            Inspect read-only Stage terminal sessions and output
   pebble card     <send> [flags]                                 Post a persistent interactive confirmation card in chat
   pebble secret   <request|revoke|exec> [flags]                  Request private credentials, revoke temp files, or exec with redacted output
+  pebble vault    <status|list|add|delete|reveal|checkout|exec|ssh|sudo|import|export|install-agent> [flags] Post-quantum synced credential vault & zero-plaintext agent injection
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
@@ -182,7 +196,9 @@ func usageText() string {
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
   pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff|context> [flags] Manage and inspect cross-node synced Git projects & context
-  pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
+  pebble browser  <open|snapshot|click|fill|type|press|scroll|get|eval|screenshot|wait|tab|close|sessions> [flags] Native pure-Go CDP browser automation
+  pebble gui      <apps|windows|launch|close-app|snapshot|click|dblclick|set-value|type|press|scroll|screenshot> [flags] Native OS accessibility & GUI automation
+  pebble desktop  <task|takeover|setup|power|targets|focus|window> [flags] Delegate desktop GUI tasks, borrow virtual display windows, setup, or power
   pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
   pebble update   [check|apply|cancel|status|auto|peer|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
@@ -193,7 +209,10 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	jsonFlag := fs.Bool("json", false, "output version info as JSON")
 	if err := fs.Parse(args); err != nil {
-		return zzPick(errors.Is(err, flag.ErrHelp), 0, 2)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	if err := writeVersion(stdout, *jsonFlag); err != nil {
 		fmt.Fprintf(stderr, "version error: %v\n", err)
@@ -241,6 +260,7 @@ func runHostDaemon(args []string) {
 	} else if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
+	_ = os.Chdir(dir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := desktophost.RunDaemon(ctx, desktophost.DaemonOptions{Dir: dir, ServeLocal: Serve, ServeLocalWithRestart: ServeWithRestart}); err != nil {
@@ -394,16 +414,23 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 	if errOut != nil {
 		fs.SetOutput(errOut)
 	}
-	hubURL, botID, cfgPath, token, toolset := fs.String("hub-url", "", "running Pebble HTTP base URL (defaults to env, .pebble/context.json, or http://127.0.0.1:3789)"), fs.String("bot-id", "", "caller bot ID"), fs.String("config", "", "path to bots.json config file"), fs.String("token", "", "pebble API token"), fs.String("toolset", "", "MCP toolset preset: core (default) or full")
+	hubURL, botID, cfgPath, token, toolset, vaultOnly := fs.String("hub-url", "", "running Pebble HTTP base URL (defaults to env, .pebble/context.json, or http://127.0.0.1:3789)"), fs.String("bot-id", "", "caller bot ID"), fs.String("config", "", "path to bots.json config file"), fs.String("token", "", "pebble API token"), fs.String("toolset", "", "MCP toolset preset: core (default), full, or vault"), fs.Bool("vault", false, "run vault-only MCP server for external host agents")
 	if err := fs.Parse(args); err != nil {
 		return mcp.ServerOptions{}, err
 	}
-	return mcp.ServerOptions{HubURL: *hubURL, SelfBotID: *botID, ConfigPath: *cfgPath, Token: *token, Cwd: cwd, Toolset: *toolset}, nil
+	ts := *toolset
+	if *vaultOnly {
+		ts = mcp.ToolsetVault
+	}
+	return mcp.ServerOptions{HubURL: *hubURL, SelfBotID: *botID, ConfigPath: *cfgPath, Token: *token, Cwd: cwd, Toolset: ts}, nil
 }
 func runMCPWithContext(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
 	opts, err := parseMCPServerOptions(args, cwd, stderr)
 	if err != nil {
-		return zzPick(errors.Is(err, flag.ErrHelp), 0, 2)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	srv := mcp.NewServerWithOptions(opts)
 	if err := srv.ServeStdio(ctx, stdin, stdout); err != nil {
@@ -423,7 +450,94 @@ func runMCP(args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer
 func load(root, cfgFlag string) (*hub.Hub, string, error) {
 	return loadWithRunner(root, cfgFlag, false)
 }
+func isFilesystemRoot(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return filepath.Dir(clean) == clean
+}
+func resolveAbsFrom(cwd, p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	zzSet(!filepath.IsAbs(p) && strings.TrimSpace(cwd) != "", &p, filepath.Join(cwd, p))
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
+}
+func inferConfigProjectRoot(cwd, stateDir, cfgFlag string) string {
+	if cfgAbs := resolveAbsFrom(cwd, cfgFlag); cfgAbs != "" {
+		cfgDir := filepath.Dir(cfgAbs)
+		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+			if parent := filepath.Dir(cfgDir); !isFilesystemRoot(parent) {
+				return parent
+			}
+		}
+	}
+	if stateAbs := resolveAbsFrom(cwd, stateDir); stateAbs != "" {
+		if strings.EqualFold(filepath.Base(stateAbs), "state") {
+			if parent := filepath.Dir(stateAbs); !isFilesystemRoot(parent) {
+				return parent
+			}
+		}
+	}
+	if cfgAbs := resolveAbsFrom(cwd, cfgFlag); cfgAbs != "" {
+		if cfgDir := filepath.Dir(cfgAbs); !isFilesystemRoot(cfgDir) {
+			return cfgDir
+		}
+	}
+	if c := strings.TrimSpace(cwd); c != "" && !isFilesystemRoot(c) {
+		return filepath.Clean(c)
+	}
+	if dir, err := desktophost.DataDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Clean(dir)
+	}
+	return strings.TrimSpace(cwd)
+}
+func resolveRunnerDaemonConfig(cwd, stateDirFlag, cfgFlag string) (string, *config.HubConfig) {
+	stateDir, cfgPath := resolveAbsFrom(cwd, stateDirFlag), resolveAbsFrom(cwd, cfgFlag)
+	projectRoot := inferConfigProjectRoot(cwd, stateDir, cfgPath)
+	var cfg *config.HubConfig
+	if cfgPath != "" {
+		if loaded, _, err := config.Load(projectRoot, cfgPath); err == nil {
+			cfg = loaded
+		}
+	}
+	if cfg == nil && projectRoot != "" && !isFilesystemRoot(projectRoot) {
+		if loaded, _, err := config.Load(projectRoot, ""); err == nil {
+			cfg = loaded
+		}
+	}
+	if cfg == nil {
+		cfg = &config.HubConfig{}
+		if projectRoot != "" && !isFilesystemRoot(projectRoot) {
+			cfg.ProjectRoot = projectRoot
+		}
+	}
+	if stateDir == "" {
+		if sd := config.StateDir(cfg, ""); sd != "" && !isFilesystemRoot(sd) {
+			stateDir = sd
+		} else if dir, err := desktophost.DataDir(); err == nil && dir != "" {
+			stateDir = filepath.Join(dir, "state")
+		}
+	}
+	if stateDir != "" {
+		zzSet(strings.TrimSpace(cfg.StateFile) == "" || filepath.Clean(filepath.Dir(cfg.StateFile)) != filepath.Clean(stateDir), &cfg.StateFile, filepath.Join(stateDir, "sessions.json"))
+	}
+	return stateDir, cfg
+}
 func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
+	if strings.TrimSpace(cfgFlag) != "" {
+		cfgAbs := resolveAbsFrom(root, cfgFlag)
+		if strings.EqualFold(filepath.Base(filepath.Dir(cfgAbs)), "config") || isFilesystemRoot(root) {
+			root = inferConfigProjectRoot(root, "", cfgAbs)
+		}
+		cfgFlag = cfgAbs
+	}
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
 			if path, created, cerr := config.EnsureStarterConfig(root, harness.PreferredInstalledHarness()); cerr == nil && created {
@@ -459,30 +573,13 @@ func runRunnerDaemon(args []string, cwd string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	stateDirFlag, cfgFlag := fs.String("state-dir", "", "state directory for runner daemon socket and metadata"), fs.String("config", "", "path to bots.json config file")
 	if err := fs.Parse(args); err != nil {
-		return zzPick(errors.Is(err, flag.ErrHelp), 0, 2)
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
 	desktophost.ShellEnv()
-	stateDir := strings.TrimSpace(*stateDirFlag)
-	var cfg *config.HubConfig
-	if strings.TrimSpace(*cfgFlag) != "" {
-		if loaded, _, err := config.Load(cwd, *cfgFlag); err == nil {
-			cfg = loaded
-		}
-	}
-	if cfg == nil {
-		if loaded, _, err := config.Load(cwd, ""); err == nil {
-			cfg = loaded
-		} else {
-			cfg = &config.HubConfig{ProjectRoot: cwd}
-		}
-	}
-	if stateDir == "" {
-		if sd := config.StateDir(cfg, ""); sd != "" {
-			stateDir = sd
-		} else if dir, err := desktophost.DataDir(); err == nil && dir != "" {
-			stateDir = filepath.Join(dir, "state")
-		}
-	}
+	stateDir, cfg := resolveRunnerDaemonConfig(cwd, *stateDirFlag, *cfgFlag)
 	if stateDir == "" {
 		fmt.Fprintln(stderr, "runner-daemon: --state-dir is required")
 		return 1
@@ -735,10 +832,7 @@ func runChat(h *hub.Hub, botID string) {
 		if line == "/exit" || line == "/quit" {
 			return
 		}
-		res, err := h.HandleInput(ctx, bot.ID, line, hub.SendOptions{
-			Source:    "cli",
-			OnToolUse: func(tool string) { fmt.Fprintf(os.Stderr, "  [tool] %s\n", tool) },
-		})
+		res, err := h.HandleInput(ctx, bot.ID, line, hub.SendOptions{Source: "cli", OnToolUse: func(tool string) { fmt.Fprintf(os.Stderr, "  [tool] %s\n", tool) }})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n\n", err)
 			continue

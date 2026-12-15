@@ -68,7 +68,13 @@ struct StageTaskView: View {
     private var canRollback: Bool {
         guard let t = task, !t.isActive else { return false }; let hasCp = !(diff?.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(t.checkpointRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasWt = t.isolation == "worktree" && !(t.worktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasCp || hasWt
     }
-    private var worktreeRefreshKey: String { let base = task?.baseRef ?? ""; let cp = task?.checkpointRef ?? ""; let wt = task?.worktreePath ?? ""; return "\(base)|\(cp)|\(wt)" }; private struct StepEntry: Identifiable { let id: String; let toolName: String?; let text: String; let createdAt: String? }
+    private var worktreeRefreshKey: String { let base = task?.baseRef ?? ""; let cp = task?.checkpointRef ?? ""; let wt = task?.worktreePath ?? ""; return "\(base)|\(cp)|\(wt)" }
+    private struct StepEntry: Identifiable {
+        let id: String
+        let toolName: String?
+        let text: String
+        let createdAt: String?
+    }
     private enum StreamItem: Identifiable {
         case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String); case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?); case steps(id: String, tools: [String], entries: [StepEntry], createdAt: String?); case error(id: String, text: String, createdAt: String?)
         var id: String {
@@ -160,32 +166,42 @@ struct StageTaskView: View {
                         Button(hub.t("subBotOpenRipple")) {
                             feedbackCount += 1
                             router.openRipple(botId: botId, rippleId: rid)
-                        }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        }.buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     }
                     if hasWorktreeInfo {
-                        Button(diffCount > 0 ? hub.t("subBotChangesCount", ["n": diffCount]) : hub.t("subBotChangesBtn")) { feedbackCount += 1; inspectorOpen = true }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        Button(diffCount > 0 ? hub.t("subBotChangesCount", ["n": diffCount]) : hub.t("subBotChangesBtn")) {
+                            feedbackCount += 1
+                            inspectorOpen = true
+                        }.buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     }
                     if canLand {
-                        Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; mainWorktreeConfirm = .land }
-                        .buttonStyle(.borderedProminent).tint(subPal.accent).foregroundStyle(subPal.text).controlSize(platformControlSize).lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false).disabled(landing)
+                        Button(hub.t("taskLandBtn")) {
+                            feedbackCount += 1; landRemoveWorktree = true
+                            mainWorktreeConfirm = .land
+                        }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
+                        .controlSize(platformControlSize)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false).disabled(landing)
                     }
                     if t.isActive && t.status != "waiting" {
                         Button(hub.t("taskCancelBtn"), role: .destructive) {
                             feedbackCount += 1
                             cancelCurrentTask()
-                        }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).lineLimit(1).fixedSize(horizontal: true, vertical: false).disabled(cancelling)
+                        }.buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false).disabled(cancelling)
                     }
                 }
             }
             let detailsBtn = Button {
                 feedbackCount += 1
                 inspectorOpen = true
-            } label: { Image(systemName: "info.circle") }
-            .buttonStyle(.bordered).controlSize(platformControlSize).fixedSize().accessibilityLabel(hub.t("subBotDetailsBtn")).help(hub.t("subBotDetailsBtn"))
+            } label: { Image(systemName: "info.circle") }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .fixedSize().accessibilityLabel(hub.t("subBotDetailsBtn")).help(hub.t("subBotDetailsBtn"))
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     identityView
@@ -215,7 +231,9 @@ struct StageTaskView: View {
                         if hasHiddenEarlier {
                             HStack {
                                 Spacer(minLength: 0)
-                                ProgressView().controlSize(platformInlineProgressControlSize).padding(.vertical, 6)
+                                ProgressView()
+                                    .controlSize(platformInlineProgressControlSize)
+                                    .padding(.vertical, 6)
                                 Spacer(minLength: 0)
                             }
                             .onAppear {
@@ -302,7 +320,7 @@ struct StageTaskView: View {
                             case let .assistant(aid, text, media, createdAt):
                                 VStack(alignment: .leading, spacing: 8) {
                                     if !text.isEmpty {
-                                        MarkdownText(text: text).frame(maxWidth: .infinity, alignment: .leading).environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)") { code in
+                                        MarkdownText(text: text).environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId)).frame(maxWidth: .infinity, alignment: .leading).environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)") { code in
                                                 Task {
                                                     do {
                                                         let term = try await hub.runScriptInTerminal(botId: botId, command: code, taskId: taskId)
@@ -348,8 +366,11 @@ struct StageTaskView: View {
                         if let t, t.status == "paused_quota" {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text((t.error ?? "").isEmpty ? hub.t("subBotQuotaPausedHint") : t.error!).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk)
-                                Button(hub.t("subBotSwitchModelBtn")) { feedbackCount += 1; openSettingsTrigger += 1 }
-                                .buttonStyle(.borderedProminent).tint(subPal.accent).foregroundStyle(subPal.text).controlSize(platformControlSize)
+                                Button(hub.t("subBotSwitchModelBtn")) {
+                                    feedbackCount += 1
+                                    openSettingsTrigger += 1
+                                }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(activeForeground: subPal.text)
+                                .controlSize(platformControlSize)
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         } else if let t, let e = t.error, !e.isEmpty,
                                   !items.contains(where: { if case let .error(_, txt, _) = $0 { return txt == e } else { return false } }) { StatusText(text: e) }
@@ -529,7 +550,10 @@ struct StageTaskView: View {
             }
         }
         .sheet(isPresented: $inspectorOpen) {
-            if let t = task { inspectorSheet(t).hubSheetFrame(width: 560, height: 560) }
+            if let t = task {
+                inspectorSheet(t)
+                    .hubSheetFrame(width: 560, height: 560)
+            }
         }
         .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
         .task(id: "\(botId)|\(taskId)") {
@@ -559,16 +583,17 @@ struct StageTaskView: View {
             Text(reasonText.isEmpty ? hub.t("taskWaitingTakeoverTitle") : reasonText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             FlowLayout(spacing: 8) {
                 Button(hub.t("taskOpenTakeover")) {
-                    feedbackCount += 1; let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task); router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab")))
-                }
-                .buttonStyle(.bordered).controlSize(platformControlSize)
+                    feedbackCount += 1; let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
+                    router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab")))
+                }.buttonStyle(.bordered)
+                .controlSize(platformControlSize)
                 Button(hub.t("resumeAI")) {
                     guard !resolvingTakeover else { return }; feedbackCount += 1; resolvingTakeover = true
                     Task {
                         defer { resolvingTakeover = false }; try? await hub.resolveTakeover(to.id)
                     }
-                }
-                .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: resolvingTakeover).controlSize(platformControlSize)
+                }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: resolvingTakeover)
+                .controlSize(platformControlSize)
                 .disabled(resolvingTakeover)
             }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous) .strokeBorder(p.s2, lineWidth: 0.5))
@@ -655,17 +680,26 @@ struct StageTaskView: View {
                             }
                             FlowLayout(spacing: 8) {
                                 Button(hub.t("taskDiffRefresh")) {
-                                    feedbackCount += 1; Task { await loadDiff(clearFeedback: true) }
-                                }
-                                .buttonStyle(.bordered).controlSize(platformControlSize).disabled(diffLoading)
+                                    feedbackCount += 1
+                                    Task { await loadDiff(clearFeedback: true) }
+                                }.buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(diffLoading)
                                 if canLand {
-                                    Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; inspectorWorktreeConfirm = .land }
-                                    .buttonStyle(.borderedProminent).tint(subPal.accent).foregroundStyle(subPal.text).controlSize(platformControlSize)
+                                    Button(hub.t("taskLandBtn")) {
+                                        feedbackCount += 1; landRemoveWorktree = true
+                                        inspectorWorktreeConfirm = .land
+                                    }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
+                                    .controlSize(platformControlSize)
                                     .disabled(landing)
                                 }
                                 if canRollback {
-                                    Button(hub.t("taskRollbackBtn"), role: .destructive) { feedbackCount += 1; rollbackRemoveWorktree = false; inspectorWorktreeConfirm = .rollback }
-                                    .buttonStyle(.bordered).controlSize(platformControlSize).disabled(rollingBack)
+                                    Button(hub.t("taskRollbackBtn"), role: .destructive) {
+                                        feedbackCount += 1; rollbackRemoveWorktree = false
+                                        inspectorWorktreeConfirm = .rollback
+                                    }.buttonStyle(.bordered)
+                                    .controlSize(platformControlSize)
+                                    .disabled(rollingBack)
                                 }
                             }
                         }
@@ -809,16 +843,20 @@ struct StageTaskView: View {
     }
 }
 private struct SubBotLiveStatusView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var taskId: String; var avatarSeed: String; var parentColorHex: String?; var scrollCtl: HubChatScrollController
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var taskId: String; var avatarSeed: String
+    var parentColorHex: String?
+    var scrollCtl: HubChatScrollController
     var body: some View {
         let ch = hub.taskLiveChannel(taskId); let liveTool = ch.activeTool; let liveStream = ch.streamText
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
-                ProgressView().controlSize(platformInlineProgressControlSize).fixedSize()
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+                    .fixedSize()
                 Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.busyInk).lineLimit(1)
             }
-            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { MarkdownText(text: liveStream, isStreaming: true).frame(maxWidth: .infinity, alignment: .leading) }
+            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { MarkdownText(text: liveStream, isStreaming: true).environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId)).frame(maxWidth: .infinity, alignment: .leading) }
         }.frame(maxWidth: .infinity, alignment: .leading).onChange(of: liveStream) { _, _ in
             if ChatSearchLogic.shouldAutoFollow(isPinned: scrollCtl.isPinnedToBottom, isJumpingToLatest: scrollCtl.isJumpingToLatest, isUserScrolling: scrollCtl.isUserScrolling, force: false) { scrollCtl.scrollToEdge(.bottom, animated: false) }
         }

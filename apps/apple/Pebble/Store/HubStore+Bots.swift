@@ -70,8 +70,7 @@ extension HubStore {
         }
         let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }; guard messageLoadSeq[botId] == seq, connSeq == connSeqAtStart, activeCacheScope == scopeAtStart, !Task.isCancelled else { return }
         switch res {
-        case .notModified:
-            hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }; if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
+        case .notModified: hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }; if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag):
             let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: list, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {

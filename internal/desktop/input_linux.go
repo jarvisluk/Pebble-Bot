@@ -21,13 +21,25 @@ import (
 func resolveLinuxX11Env(extraEnv []string) (display, xauthPath string, effectiveExtra []string) {
 	effectiveExtra = append([]string(nil), extraEnv...)
 	display = strings.TrimSpace(envValue(extraEnv, "DISPLAY"))
-	zzIf(display == "", func() { display = strings.TrimSpace(os.Getenv("DISPLAY")) })
-	zzIf(display == "", func() { display = detectLinuxX11Display() })
-	zzIf(envValue(effectiveExtra, "DISPLAY") == "" && display != "", func() { effectiveExtra = append(effectiveExtra, "DISPLAY="+display) })
+	if display == "" {
+		display = strings.TrimSpace(os.Getenv("DISPLAY"))
+	}
+	if display == "" {
+		display = detectLinuxX11Display()
+	}
+	if envValue(effectiveExtra, "DISPLAY") == "" && display != "" {
+		effectiveExtra = append(effectiveExtra, "DISPLAY="+display)
+	}
 	xauthPath = strings.TrimSpace(envValue(extraEnv, "XAUTHORITY"))
-	zzIf(xauthPath == "", func() { xauthPath = strings.TrimSpace(os.Getenv("XAUTHORITY")) })
-	zzIf(xauthPath == "" && envValue(extraEnv, "DISPLAY") == "", func() { xauthPath = detectLinuxXAuthority() })
-	zzIf(envValue(effectiveExtra, "XAUTHORITY") == "" && xauthPath != "", func() { effectiveExtra = append(effectiveExtra, "XAUTHORITY="+xauthPath) })
+	if xauthPath == "" {
+		xauthPath = strings.TrimSpace(os.Getenv("XAUTHORITY"))
+	}
+	if xauthPath == "" && envValue(extraEnv, "DISPLAY") == "" {
+		xauthPath = detectLinuxXAuthority()
+	}
+	if envValue(effectiveExtra, "XAUTHORITY") == "" && xauthPath != "" {
+		effectiveExtra = append(effectiveExtra, "XAUTHORITY="+xauthPath)
+	}
 	return display, xauthPath, effectiveExtra
 }
 func detectLinuxX11Display() string {
@@ -73,7 +85,7 @@ func detectLinuxXAuthority() string {
 		}
 	}
 	uid, runtimeDir := os.Getuid(), strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
-	zzIf(runtimeDir == "", func() { runtimeDir = fmt.Sprintf("/run/user/%d", uid) })
+	zzSet(runtimeDir == "", &runtimeDir, fmt.Sprintf("/run/user/%d", uid))
 	candidates := []string{filepath.Join(runtimeDir, "gdm", "Xauthority"), filepath.Join(runtimeDir, "Xauthority")}
 	for _, p := range candidates {
 		if readable(p) {
@@ -157,9 +169,13 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 func (p *linuxX11Pool) evict(display, xauthPath string, sess *x11Session) {
 	key := display + "\x00" + xauthPath
 	p.mu.Lock()
-	zzIf(p.sessions[key] == sess, func() { delete(p.sessions, key) })
+	if p.sessions[key] == sess {
+		delete(p.sessions, key)
+	}
 	p.mu.Unlock()
-	zzIf(sess != nil, func() { _ = sess.Close() })
+	if sess != nil {
+		_ = sess.Close()
+	}
 }
 func x11DisplayDimensions(ctx context.Context, extraEnv []string) (int, int, bool) {
 	display, xauthPath, _ := resolveLinuxX11Env(extraEnv)
@@ -202,12 +218,17 @@ func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev Unifie
 	if err == nil {
 		return nil
 	}
-	if sess == nil || strings.Contains(err.Error(), "unsupported ") {
+	if sess == nil {
+		return err
+	}
+	if strings.Contains(err.Error(), "unsupported ") {
 		return err
 	}
 	globalLinuxX11Pool.evict(display, xauthPath, sess)
 	sess2, err2 := tryOnce()
-	zzIf(err2 != nil && sess2 != nil, func() { globalLinuxX11Pool.evict(display, xauthPath, sess2) })
+	if err2 != nil && sess2 != nil {
+		globalLinuxX11Pool.evict(display, xauthPath, sess2)
+	}
 	return err2
 }
 func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) error {
@@ -231,7 +252,9 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			zzIf(msg == "", func() { msg = err.Error() })
+			if msg == "" {
+				msg = err.Error()
+			}
 			return fmt.Errorf("%s failed: %s", bin, msg)
 		}
 		return nil
@@ -247,10 +270,7 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 	if err := runStdin(true, "xclip", "-selection", "clipboard", "-in"); err == nil {
 		return nil
 	}
-	if _, err := runAgentDesktop(ctx, extraEnv, "clipboard-set", "--", text); err == nil {
-		return nil
-	}
-	return errors.New("no clipboard tool available (install xclip or xsel)")
+	return errors.New("no clipboard tool available (install xclip, xsel, or wl-copy)")
 }
 func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	bin, err := exec.LookPath("xdotool")
@@ -266,13 +286,17 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		cmd.Env = env
 		if out, err := cmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			zzIf(msg == "", func() { msg = err.Error() })
+			if msg == "" {
+				msg = err.Error()
+			}
 			return errors.New(msg)
 		}
 		return nil
 	}
 	kind, x, y, hasXY := strings.ToLower(strings.TrimSpace(ev.Kind)), 0, 0, ev.X != nil && ev.Y != nil
-	zzIf(hasXY, func() { x, y = int(math.Round(*ev.X)), int(math.Round(*ev.Y)) })
+	if hasXY {
+		x, y = int(math.Round(*ev.X)), int(math.Round(*ev.Y))
+	}
 	btnStr := func(b string) (string, error) {
 		switch strings.ToLower(strings.TrimSpace(b)) {
 		case "", "left":
@@ -315,7 +339,7 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return err
 		}
 		repeat := ev.ClickCount
-		zzIf(repeat <= 0, func() { repeat = 1 })
+		zzSet(repeat <= 0, &repeat, 1)
 		if hasXY {
 			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "--repeat", strconv.Itoa(repeat), btn)
 		}
@@ -332,18 +356,24 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		return run("click", "3")
 	case "wheel", "scroll":
 		dy := ev.DY
-		zzIf(dy == 0 && ev.DeltaY != 0, func() { dy = -ev.DeltaY * 40 })
+		zzSet(dy == 0 && ev.DeltaY != 0, &dy, -ev.DeltaY*40)
 		dx := ev.DX
-		zzIf(dx == 0 && ev.DeltaX != 0, func() { dx = -ev.DeltaX * 40 })
+		zzSet(dx == 0 && ev.DeltaX != 0, &dx, -ev.DeltaX*40)
 		var args []string
-		zzIf(hasXY, func() { args = append(args, "mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y)) })
+		if hasXY {
+			args = append(args, "mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y))
+		}
 		if dy != 0 {
-			btn, steps := zzPick(dy < 0, "4", "5"), int(math.Round(math.Abs(dy)/40))
+			btn := "5"
+			zzSet(dy < 0, &btn, "4")
+			steps := int(math.Round(math.Abs(dy) / 40))
 			steps = max(steps, 1)
 			args = append(args, "click", "--repeat", strconv.Itoa(steps), btn)
 		}
 		if dx != 0 {
-			btn, steps := zzPick(dx < 0, "6", "7"), int(math.Round(math.Abs(dx)/40))
+			btn := "7"
+			zzSet(dx < 0, &btn, "6")
+			steps := int(math.Round(math.Abs(dx) / 40))
 			steps = max(steps, 1)
 			args = append(args, "click", "--repeat", strconv.Itoa(steps), btn)
 		}
@@ -374,6 +404,28 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 	default:
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}
+}
+func buildLinuxKeyCombo(ev UnifiedInput) string {
+	_, mainKey, mods := parseKeyCombo(ev.Key)
+	zzSet(mainKey == "", &mainKey, strings.TrimSpace(ev.Code))
+	ctrl, alt, shift, meta := mods.Ctrl || ev.Ctrl, mods.Alt || ev.Alt, mods.Shift || ev.Shift, mods.Meta || ev.Meta
+	var parts []string
+	if ctrl {
+		parts = append(parts, "ctrl")
+	}
+	if alt {
+		parts = append(parts, "alt")
+	}
+	if shift {
+		parts = append(parts, "shift")
+	}
+	if meta {
+		parts = append(parts, "super")
+	}
+	if mainKey != "" {
+		parts = append(parts, mainKey)
+	}
+	return strings.Join(parts, "+")
 }
 func buildXdotoolKeyCombo(ev UnifiedInput) string {
 	combo := buildLinuxKeyCombo(ev)

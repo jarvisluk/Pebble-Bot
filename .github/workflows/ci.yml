@@ -5,52 +5,134 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
-  verify:
+  verify-web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check version consistency
         run: python3 scripts/version.py check
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - name: Build Web UI and run unit tests
+        run: cd web && npm ci && npm run build && npm test
+
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
-      - name: Build Web UI
-        run: cd web && npm ci && npm run build
-
-      - name: Run Web unit tests
-        run: cd web && npm test
-
-      - name: Build and test Go
-        run: |
-          make build
-          make vet
-          make test-fast
-
-      - name: Run Go race detector on core packages
+      - name: Verify embedded Web UI assets in Go
+        env:
+          PEBBLE_REQUIRE_WEB_DIST: "1"
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -count=1 -tags="$GO_TAGS" \
-            ./internal/hub/... ./internal/channel/... ./internal/harness/... \
-            ./internal/memory/... ./internal/state/... ./internal/syncer/... \
-            ./internal/desktop/... ./internal/desktophost/... ./internal/push/... \
-            ./internal/config/... ./internal/update/... ./cmd/libbothub/...
+          go test -count=1 -tags="$GO_TAGS" ./internal/web
+          go test -count=1 -tags="$GO_TAGS" -run TestWebDistFSDefaultAndOverride ./internal/channel
 
-      - name: Verify Wails desktop shell
+  verify-go-channel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run channel package tests with race detector
+        run: |
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          go test -race -count=1 -tags="$GO_TAGS" ./internal/channel/...
+
+  verify-go-hub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run hub package tests with race detector
+        run: |
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          go test -race -count=1 -tags="$GO_TAGS" ./internal/hub/...
+
+  verify-go-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build, vet, and test core Go packages
+        run: |
+          set -euo pipefail
+          make build
+          make vet
+          export PEBBLE_TEST_BIN="$PWD/bin/pebble"
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          RACE_PKGS=(
+            ./internal/harness/...
+            ./internal/memory/...
+            ./internal/state/...
+            ./internal/syncer/...
+            ./internal/desktop/...
+            ./internal/desktophost/...
+            ./internal/push/...
+            ./internal/config/...
+            ./internal/update/...
+            ./internal/scheduler/...
+            ./internal/tunnel/...
+            ./internal/mcp/...
+            ./internal/cli/...
+            ./internal/runnerd/...
+            ./cmd/libbothub/...
+          )
+          go test -race -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
+          # Test remaining non-race packages once without re-running already-tested packages
+          ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
+          COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... "${RACE_PKGS[@]}")
+          REMAINING_PKGS=$(comm -23 <(printf '%s\n' "$ALL_PKGS" | sort -u) <(printf '%s\n' "$COVERED_PKGS" | sort -u))
+          if [ -n "$REMAINING_PKGS" ]; then
+            echo "$REMAINING_PKGS" | xargs go test -count=1 -tags="$GO_TAGS"
+          fi
+
+      - name: Run release and regression script unit tests
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
+
+  verify-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Verify Wails desktop shell (Linux purego)
         run: make verify-wails
 
       - name: Cross-compile and vet Windows & Linux ARM64 targets
@@ -68,25 +150,20 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-linux-arm64" ./cmd/pebble
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS,purego" -o "$TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
 
-      - name: Run release and regression script unit tests
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
-
   verify-wails:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -99,10 +176,10 @@ jobs:
   verify-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -114,10 +191,12 @@ jobs:
           $tmp = Join-Path $env:RUNNER_TEMP "pebble-win-ci"
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
           $env:CGO_ENABLED = "0"
-          go build -trimpath "-tags=$tags" -o (Join-Path $tmp "pebble.exe") ./cmd/pebble
+          $pebbleExe = Join-Path $tmp "pebble.exe"
+          go build -trimpath "-tags=$tags" -o $pebbleExe ./cmd/pebble
           go build -trimpath "-tags=$tags" -o (Join-Path $tmp "bot-hub-desktop.exe") ./cmd/bot-hub-desktop
-          & (Join-Path $tmp "pebble.exe") version --json
+          & $pebbleExe version --json
           & (Join-Path $tmp "bot-hub-desktop.exe") version --json
+          $env:PEBBLE_TEST_BIN = $pebbleExe
           go test -count=1 "-tags=$tags" `
             ./internal/harness -run 'TestKillProcessGroupKillsDescendantsCrossPlatform|TestTerminateProcessGroupCrossPlatform|TestBinaryCandidateNamesAndExtraDirLookup|TestProcPool'
           go test -count=1 "-tags=$tags" `

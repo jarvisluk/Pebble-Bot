@@ -35,11 +35,7 @@ final class DesktopControlClient {
     @discardableResult func sendInput(_ rawEvent: [String: Any]) -> Bool {
         guard connected, task != nil, inputEnabled, !selfControl else { return false }; let event = Self.normalizeV2Event(rawEvent); let kind = (event["kind"] as? String) ?? ""
         if kind == "move" {
-            let now = Date()
-            if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil {
-                lastMoveSentAt = now; sendControlJSON(["type": "input", "id": 0, "event": event])
-            } else { pendingMoveEvent = event; scheduleMoveFlush() }
-            return true
+            let now = Date(); if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil { lastMoveSentAt = now; sendControlJSON(["type": "input", "id": 0, "event": event]) } else { pendingMoveEvent = event; scheduleMoveFlush() }; return true
         }
         if event["nx"] != nil || event["ny"] != nil || event["x"] != nil || event["y"] != nil { pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "input", "id": id, "event": event]); return true
     }
@@ -119,9 +115,7 @@ final class DesktopControlClient {
     private func handleText(_ text: String, gen: Int) {
         guard gen == generation, let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = obj["type"] as? String else { return }; if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
         switch type {
-        case "hello":
-            ClientDiagnosticsLogger.shared.log("info", category: "desktop", "control ws hello", fields: ["target": activeTarget, "targetState": (obj["targetState"] as? String) ?? "", "platform": (obj["platform"] as? String) ?? ""]); if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty { canonicalTarget = ct }; if let plat = obj["platform"] as? String { platform = plat }; if let ts = obj["targetState"] as? String, !ts.isEmpty { applyTargetState(state: ts, code: "", error: "") }; if let metricsObj = obj["displayMetrics"] as? [String: Any] { applyDisplayMetrics(metricsObj) }; if let enabled = obj["inputEnabled"] as? Bool { inputEnabled = enabled }; if let sc = obj["selfControl"] as? Bool { selfControl = sc }; if let permsObj = obj["permissions"] as? [String: Any] { applyPermissions(permsObj) }; if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj) { screenState = decoded }
-        case "display_metrics": applyDisplayMetrics(obj); case "permissions": applyPermissions(obj)
+        case "hello": ClientDiagnosticsLogger.shared.log("info", category: "desktop", "control ws hello", fields: ["target": activeTarget, "targetState": (obj["targetState"] as? String) ?? "", "platform": (obj["platform"] as? String) ?? ""]); if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty { canonicalTarget = ct }; if let plat = obj["platform"] as? String { platform = plat }; if let ts = obj["targetState"] as? String, !ts.isEmpty { applyTargetState(state: ts, code: "", error: "") }; if let metricsObj = obj["displayMetrics"] as? [String: Any] { applyDisplayMetrics(metricsObj) }; if let enabled = obj["inputEnabled"] as? Bool { inputEnabled = enabled }; if let sc = obj["selfControl"] as? Bool { selfControl = sc }; if let permsObj = obj["permissions"] as? [String: Any] { applyPermissions(permsObj) }; if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj) { screenState = decoded }; case "display_metrics": applyDisplayMetrics(obj); case "permissions": applyPermissions(obj)
         case "input_ack":
             let ok = (obj["ok"] as? Bool) ?? true
             if ok {
@@ -130,16 +124,8 @@ final class DesktopControlClient {
                 let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "accessibility_denied" && !accessibilityDenied { accessibilityDenied = true }; if code == "input_disabled" && inputEnabled { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
             }
         case "clipboard_data":
-            let ok = (obj["ok"] as? Bool) ?? true
-            if !ok {
-                let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; recordInputError(code: code, message: msg, ownerName: owner)
-            } else if let text = obj["text"] as? String { lastClipboardText = text; lastClipboardSeq += 1 }
-        case "target_state":
-            let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let err = (obj["error"] as? String) ?? ""; applyTargetState(state: state, code: code, error: err)
-        case "screen_state": if let decoded: ScreenState = decodeAny(obj) { screenState = decoded }
-        case "error":
-            let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
-        case "pong": lastAliveAt = Date(); default: break
+            let ok = (obj["ok"] as? Bool) ?? true; if !ok { let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; recordInputError(code: code, message: msg, ownerName: owner) } else if let text = obj["text"] as? String { lastClipboardText = text; lastClipboardSeq += 1 }
+        case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let err = (obj["error"] as? String) ?? ""; applyTargetState(state: state, code: code, error: err); case "screen_state": if let decoded: ScreenState = decodeAny(obj) { screenState = decoded }; case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner); case "pong": lastAliveAt = Date(); default: break
         }
     }
     private func applyDisplayMetrics(_ obj: [String: Any]) {
@@ -154,9 +140,7 @@ final class DesktopControlClient {
     private static func normalizeV2Event(_ raw: [String: Any]) -> [String: Any] {
         var ev = raw
         if let kind = ev["kind"] as? String {
-            switch kind {
-            case "scroll": ev["kind"] = "wheel"; case "type": ev["kind"] = "text"; default: break
-            }
+            switch kind { case "scroll": ev["kind"] = "wheel"; case "type": ev["kind"] = "text"; default: break }
         }
         if ev["dx"] == nil, let dx = ev["deltaX"] { ev["dx"] = dx }; ev.removeValue(forKey: "deltaX"); if ev["dy"] == nil, let dy = ev["deltaY"] { ev["dy"] = dy }; ev.removeValue(forKey: "deltaY"); return ev
     }

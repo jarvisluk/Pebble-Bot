@@ -83,7 +83,7 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	tbFailNowIf(t, !cfg.Bots[0].PrivateSessions, "expected PrivateSessions=true")
 	pebbleMD, err := os.ReadFile(filepath.Join(cfg.SharedDir, PlatformInstructionsFilename))
 	tbFailIf(t, err != nil, "expected _shared/PEBBLE.md: %v", err)
-	if !strings.Contains(string(pebbleMD), "recall_session") || !strings.Contains(string(pebbleMD), "search_history(") || !strings.Contains(string(pebbleMD), "recall_memory") || !strings.Contains(string(pebbleMD), "read_memory") || !strings.Contains(string(pebbleMD), "save_memory") || !strings.Contains(string(pebbleMD), "open_stage") || !strings.Contains(string(pebbleMD), "pebble memory") || !strings.Contains(string(pebbleMD), "External Memory Boundary") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || !strings.Contains(string(pebbleMD), "agent-desktop") || !strings.Contains(string(pebbleMD), "agent-browser") ||
+	if !strings.Contains(string(pebbleMD), "recall_session") || !strings.Contains(string(pebbleMD), "search_history(") || !strings.Contains(string(pebbleMD), "recall_memory") || !strings.Contains(string(pebbleMD), "read_memory") || !strings.Contains(string(pebbleMD), "save_memory") || !strings.Contains(string(pebbleMD), "open_stage") || !strings.Contains(string(pebbleMD), "pebble memory") || !strings.Contains(string(pebbleMD), "External Memory Boundary") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || !strings.Contains(string(pebbleMD), "pebble gui") || !strings.Contains(string(pebbleMD), "pebble browser") ||
 		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "Call `request_secret` immediately") || !strings.Contains(string(pebbleMD), "pebble bot") ||
 		!strings.Contains(string(pebbleMD), "pebble stage") || !strings.Contains(string(pebbleMD), "pebble task") ||
 		!strings.Contains(string(pebbleMD), "pebble cache") || !strings.Contains(string(pebbleMD), ".pebble/context.json") ||
@@ -94,7 +94,9 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	ctxPath := filepath.Join(cfg.Bots[0].Workspace, WorkspaceContextDir, WorkspaceContextFile)
 	ctxInfo, err := os.Stat(ctxPath)
 	tbFailIf(t, err != nil, "expected .pebble/context.json: %v", err)
-	tbLazyF(t, runtime.GOOS != "windows" && ctxInfo.Mode().Perm() != 0o600, "expected 0600 permissions on .pebble/context.json, got %o", func() []any { return []any{ctxInfo.Mode().Perm()} })
+	if runtime.GOOS != "windows" && ctxInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on .pebble/context.json, got %o", ctxInfo.Mode().Perm())
+	}
 	wsCtx, ok := ReadWorkspaceContext(cfg.Bots[0].Workspace)
 	tbFailIf(t, !ok || wsCtx.Version != WorkspaceContextVersion || wsCtx.BotID != "ops" || wsCtx.HubURL != "http://127.0.0.1:3789", "unexpected workspace context: ok=%v ctx=%+v", ok, wsCtx)
 	for _, dir := range []string{filepath.Join(cfg.SharedDir, "memory", "items"), filepath.Join(cfg.Bots[0].Workspace, "memory", "items"), filepath.Join(cfg.Bots[0].Workspace, "memory", "daily"), filepath.Join(cfg.Bots[0].Workspace, "memory", "dreams")} {
@@ -115,7 +117,9 @@ func TestEnsureStarterConfig(t *testing.T) {
 	tbFailNowIf(t, !created, "expected created=true on first call")
 	cfg, loadedPath := tbVal2(Load(root, ""))(t)
 	tbFailIf(t, loadedPath != path, "loadedPath = %q, want %q", loadedPath, path)
-	tbLazyF(t, len(cfg.Bots) != 1 || cfg.Bots[0].ID != "assistant" || cfg.Bots[0].Harness != "claude", "unexpected starter bots: %+v", func() []any { return []any{cfg.Bots} })
+	if len(cfg.Bots) != 1 || cfg.Bots[0].ID != "assistant" || cfg.Bots[0].Harness != "claude" {
+		t.Fatalf("unexpected starter bots: %+v", cfg.Bots)
+	}
 	path2, created2 := tbVal2(EnsureStarterConfig(root, "pi"))(t)
 	tbFailIf(t, created2 || path2 != path, "second call = (%q, %v), want (%q, false)", path2, created2, path)
 }
@@ -132,7 +136,9 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 	tbFailIf(t, bot.Schedules[0].Model != "${TEST_ROUTINE_MODEL}", "NormalizeSchedules must not expand Model, got %q", bot.Schedules[0].Model)
 	tbFailIf(t, bot.Schedules[0].WebhookSecret != "${TEST_API_SECRET}" || bot.Schedules[0].WebhookURL != "https://example.com/${TEST_API_SECRET}", "NormalizeSchedules must not expand WebhookSecret/WebhookURL, got %q / %q", bot.Schedules[0].WebhookSecret, bot.Schedules[0].WebhookURL)
 	tbFailIf(t, bot.Schedules[0].MainDelivery != RoutineDeliveryReceipt, "expected default MainDelivery receipt, got %q", bot.Schedules[0].MainDelivery)
-	tbLazyF(t, bot.Schedules[1].ID != "routine" || bot.Schedules[2].ID != "routine-2", "expected deduplicated fallback IDs routine and routine-2, got %q and %q", func() []any { return []any{bot.Schedules[1].ID, bot.Schedules[2].ID} })
+	if bot.Schedules[1].ID != "routine" || bot.Schedules[2].ID != "routine-2" {
+		t.Fatalf("expected deduplicated fallback IDs routine and routine-2, got %q and %q", bot.Schedules[1].ID, bot.Schedules[2].ID)
+	}
 	for i, s := range bot.Schedules {
 		tbMustf(t, s.Validate(), "schedule %d unexpectedly invalid: %v", i)
 	}
@@ -178,9 +184,8 @@ func TestDesktopWorkerConfigAndHasDesktopModel(t *testing.T) {
 	t.Setenv("TEST_DESK_MODEL", "anthropic/claude-haiku-4-5")
 	cfgPath := filepath.Join(cfgDir, "bots.json")
 	tbMust(t, os.WriteFile(cfgPath, []byte(`{"desktopHarness":"opencode","desktopModel":"${TEST_DESK_MODEL}","bots":[{"id":"a"}]}`), 0o600))
-	if cfg, _ := tbVal2(Load(root, cfgPath))(t); cfg.DesktopHarness != "opencode" || cfg.DesktopModel != "anthropic/claude-haiku-4-5" {
-		t.Fatalf("unexpected desktop worker config: harness=%q model=%q", cfg.DesktopHarness, cfg.DesktopModel)
-	}
+	cfg, _ := tbVal2(Load(root, cfgPath))(t)
+	tbFailIf(t, cfg.DesktopHarness != "opencode" || cfg.DesktopModel != "anthropic/claude-haiku-4-5", "unexpected desktop worker config: harness=%q model=%q", cfg.DesktopHarness, cfg.DesktopModel)
 	tbFailNowIf(t, !HasDesktopModel(cfgPath), "expected HasDesktopModel=true")
 	emptyPath := filepath.Join(cfgDir, "empty.json")
 	tbMust(t, os.WriteFile(emptyPath, []byte(`{"bots":[{"id":"a"}]}`), 0o600))
@@ -188,9 +193,15 @@ func TestDesktopWorkerConfigAndHasDesktopModel(t *testing.T) {
 }
 func TestDesktopConfigDefaults(t *testing.T) {
 	var d DesktopConfig
-	tbLazyF(t, d.EffectiveMode() != "auto", "expected default mode auto, got %q", func() []any { return []any{d.EffectiveMode()} })
-	tbLazyF(t, d.EffectiveResolution() != "1440x900", "expected default resolution 1440x900, got %q", func() []any { return []any{d.EffectiveResolution()} })
-	tbLazyF(t, d.EffectiveIdleFreezeMinutes() != 5 || d.EffectiveIdleStopMinutes() != 30, "unexpected default idle timers: freeze=%d stop=%d", func() []any { return []any{d.EffectiveIdleFreezeMinutes(), d.EffectiveIdleStopMinutes()} })
+	if d.EffectiveMode() != "auto" {
+		t.Fatalf("expected default mode auto, got %q", d.EffectiveMode())
+	}
+	if d.EffectiveResolution() != "1440x900" {
+		t.Fatalf("expected default resolution 1440x900, got %q", d.EffectiveResolution())
+	}
+	if d.EffectiveIdleFreezeMinutes() != 5 || d.EffectiveIdleStopMinutes() != 30 {
+		t.Fatalf("unexpected default idle timers: freeze=%d stop=%d", d.EffectiveIdleFreezeMinutes(), d.EffectiveIdleStopMinutes())
+	}
 	tbFailNowIf(t, !d.ShouldStopOnlyWhenNoWindows(), "expected ShouldStopOnlyWhenNoWindows=true by default")
 	disabled := false
 	d = DesktopConfig{Mode: "virtual", Resolution: "1920x1080", IdleFreezeMinutes: -1, IdleStopMinutes: 10, StopOnlyWhenNoWindows: &disabled}
@@ -239,7 +250,9 @@ func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 	}{{"", ""}, {" LOCAL ", "local"}, {"virtual:bot1", "virtual:bot1"}, {"local:virtual:bot_2", "virtual:bot_2"}, {"macbook-1", "macbook-1"}, {"linux-node.local:virtual:slot_a", "linux-node.local:virtual:slot_a"}}
 	for _, tc := range validTargets {
 		got, err := NormalizeDesktopTarget(tc.in)
-		tbLazyF(t, err != nil, "NormalizeDesktopTarget(%q) unexpected error: %v", func() []any { return []any{tc.in, err} })
+		if err != nil {
+			t.Fatalf("NormalizeDesktopTarget(%q) unexpected error: %v", tc.in, err)
+		}
 		tbFailIf(t, got != tc.want, "NormalizeDesktopTarget(%q) = %q, want %q", tc.in, got, tc.want)
 	}
 	for _, bad := range []string{"virtual:", "virtual:bad slot", "local:virtual:bad/slot", "node:other", "node:virtual:"} {
@@ -251,7 +264,9 @@ func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 		in, want string
 	}{{"", ""}, {"AUTO", ""}, {" isolated ", "isolated"}, {"Attach", "attach"}} {
 		got, err := NormalizeBrowserMode(tc.in)
-		tbLazyF(t, err != nil, "NormalizeBrowserMode(%q) unexpected error: %v", func() []any { return []any{tc.in, err} })
+		if err != nil {
+			t.Fatalf("NormalizeBrowserMode(%q) unexpected error: %v", tc.in, err)
+		}
 		tbFailIf(t, got != tc.want, "NormalizeBrowserMode(%q) = %q, want %q", tc.in, got, tc.want)
 	}
 	tbFailNowIf(t, tbDrop1(NormalizeBrowserMode("invalid")) == nil, "expected invalid browserMode to fail")
@@ -296,9 +311,15 @@ func TestPermissionModeValidationAndCompatibility(t *testing.T) {
 	tbMust(t, os.WriteFile(cfgPathPerm, []byte(rawPerm), 0o600))
 	cfgPerm, _ := tbVal2(Load(rootPerm, cfgPathPerm))(t)
 	tbFailIf(t, cfgPerm.DefaultPermissionMode != PermissionModeAsk, "legacy defaultPermissionMode=edit should normalize to ask, got %q", cfgPerm.DefaultPermissionMode)
-	tbLazyF(t, cfgPerm.Bots[0].EffectivePermissionMode() != PermissionModeAsk, "bot a should inherit normalized defaultPermissionMode=ask, got %q", func() []any { return []any{cfgPerm.Bots[0].EffectivePermissionMode()} })
-	tbLazyF(t, cfgPerm.Bots[1].EffectivePermissionMode() != PermissionModeAsk, "bot b with legacy autoApprove=false should resolve to ask, got %q", func() []any { return []any{cfgPerm.Bots[1].EffectivePermissionMode()} })
-	tbLazyF(t, cfgPerm.Bots[2].EffectivePermissionMode() != PermissionModePlan || cfgPerm.Bots[2].Schedules[0].PermissionMode != PermissionModeAuto, "bot c config mismatch: %+v", func() []any { return []any{cfgPerm.Bots[2]} })
+	if cfgPerm.Bots[0].EffectivePermissionMode() != PermissionModeAsk {
+		t.Fatalf("bot a should inherit normalized defaultPermissionMode=ask, got %q", cfgPerm.Bots[0].EffectivePermissionMode())
+	}
+	if cfgPerm.Bots[1].EffectivePermissionMode() != PermissionModeAsk {
+		t.Fatalf("bot b with legacy autoApprove=false should resolve to ask, got %q", cfgPerm.Bots[1].EffectivePermissionMode())
+	}
+	if cfgPerm.Bots[2].EffectivePermissionMode() != PermissionModePlan || cfgPerm.Bots[2].Schedules[0].PermissionMode != PermissionModeAuto {
+		t.Fatalf("bot c config mismatch: %+v", cfgPerm.Bots[2])
+	}
 }
 func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 	root := t.TempDir()
@@ -311,8 +332,12 @@ func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 	for _, b := range cfg.Bots {
 		sharedSkill := filepath.Join(b.Workspace, ".agents", "skills", PebbleSetupSkillName, "SKILL.md")
 		data, err := os.ReadFile(sharedSkill)
-		tbLazyF(t, err != nil, "missing shared skill for bot %s: %v", func() []any { return []any{b.ID, err} })
-		tbLazyF(t, string(data) != PebbleSetupSkillText(), "skill mismatch for bot %s", func() []any { return []any{b.ID} })
+		if err != nil {
+			t.Fatalf("missing shared skill for bot %s: %v", b.ID, err)
+		}
+		if string(data) != PebbleSetupSkillText() {
+			t.Fatalf("skill mismatch for bot %s", b.ID)
+		}
 	}
 	tbMustf(t, tbDrop1(os.Stat(filepath.Join(cfg.Bots[1].Workspace, ".claude", "skills", PebbleSetupSkillName, "SKILL.md"))), "expected .claude skill for claude bot: %v")
 	if _, err := os.Stat(filepath.Join(cfg.Bots[0].Workspace, ".claude", "skills", PebbleSetupSkillName, "SKILL.md")); !os.IsNotExist(err) {
@@ -429,7 +454,9 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 	}`
 	tbMust(t, os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(raw), 0o600))
 	cfg, _ := tbVal2(Load(root, ""))(t, "Load failed: %v")
-	tbLazyF(t, len(cfg.HTTP.DeviceTokens) != 1 || cfg.HTTP.DeviceTokens[0].Token != "expanded-dev-tok", "unexpected deviceTokens: %+v", func() []any { return []any{cfg.HTTP.DeviceTokens} })
+	if len(cfg.HTTP.DeviceTokens) != 1 || cfg.HTTP.DeviceTokens[0].Token != "expanded-dev-tok" {
+		t.Fatalf("unexpected deviceTokens: %+v", cfg.HTTP.DeviceTokens)
+	}
 	tbFailIf(t, cfg.Node == nil || cfg.Node.MaxPermissionMode != PermissionModeAsk, "unexpected node config (expected legacy EDIT -> ask): %+v", cfg.Node)
 	if wantPath := filepath.Join(root, "repos", "app"); len(cfg.Node.Workspaces) != 1 || cfg.Node.Workspaces[0].Path != wantPath {
 		t.Fatalf("unexpected node workspaces: %+v (want path %q)", cfg.Node.Workspaces, wantPath)
@@ -443,7 +470,9 @@ func TestNodePriorityTierAndWeightConfigLoad(t *testing.T) {
 	cfgDir := filepath.Join(root, "config")
 	tbMust(t, os.MkdirAll(cfgDir, 0o755))
 	var nilNode *NodeConfig
-	tbLazyF(t, nilNode.EffectivePriorityTier() != PeerPriorityStandard || nilNode.EffectivePriorityWeight() != 60, "unexpected nil NodeConfig priority defaults: tier=%q weight=%d", func() []any { return []any{nilNode.EffectivePriorityTier(), nilNode.EffectivePriorityWeight()} })
+	if nilNode.EffectivePriorityTier() != PeerPriorityStandard || nilNode.EffectivePriorityWeight() != 60 {
+		t.Fatalf("unexpected nil NodeConfig priority defaults: tier=%q weight=%d", nilNode.EffectivePriorityTier(), nilNode.EffectivePriorityWeight())
+	}
 	raw := `{
 		"node": {
 			"enabled": true,
@@ -468,7 +497,9 @@ func TestNodePriorityTierAndWeightConfigLoad(t *testing.T) {
 	tbMust(t, os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(clientOnlyRaw), 0o600))
 	cfg, _, err = Load(root, "")
 	tbFailIf(t, err != nil, "Load client_only failed: %v", err)
-	tbLazyF(t, cfg.Node.EffectivePriorityTier() != PeerPriorityClientOnly || cfg.Node.EffectivePriorityWeight() != 0, "client_only must always yield weight 0, got tier=%q weight=%d", func() []any { return []any{cfg.Node.EffectivePriorityTier(), cfg.Node.EffectivePriorityWeight()} })
+	if cfg.Node.EffectivePriorityTier() != PeerPriorityClientOnly || cfg.Node.EffectivePriorityWeight() != 0 {
+		t.Fatalf("client_only must always yield weight 0, got tier=%q weight=%d", cfg.Node.EffectivePriorityTier(), cfg.Node.EffectivePriorityWeight())
+	}
 	for _, bad := range []string{`{"node": {"priorityTier": "supercomputer"}, "bots": [{"id": "a"}]}`, `{"node": {"priorityWeight": -5}, "bots": [{"id": "a"}]}`, `{"node": {"priorityWeight": 5000}, "bots": [{"id": "a"}]}`} {
 		tbMust(t, os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(bad), 0o600))
 		if _, _, err := Load(root, ""); err == nil {
@@ -483,9 +514,8 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	cfg, bot := &HubConfig{ProjectRoot: root, SharedDir: filepath.Join(root, "workspaces", "_shared"), HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789}}, &BotConfig{ID: "designer", Name: "UI Designer", Description: "Visual design and UX reviews.", Workspace: ws}
 	tbMustf(t, EnsureWorkspaceWithToken(bot, cfg, "", ""), "EnsureWorkspaceWithToken failed: %v")
 	agentsRaw := tbVal(os.ReadFile(filepath.Join(ws, "AGENTS.md")))(t, "read AGENTS.md: %v")
-	if agentsStr := string(agentsRaw); !strings.Contains(agentsStr, "not a capability refusal wall") || !strings.Contains(agentsStr, "cross-domain requests") {
-		t.Fatalf("default AGENTS.md missing anti-self-limitation rule:\n%s", agentsStr)
-	}
+	agentsStr := string(agentsRaw)
+	tbFailIf(t, !strings.Contains(agentsStr, "not a capability refusal wall") || !strings.Contains(agentsStr, "cross-domain requests"), "default AGENTS.md missing anti-self-limitation rule:\n%s", agentsStr)
 	plat := PlatformInstructionsText()
 	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "never forward a passive dead-end conclusion") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 }
@@ -506,7 +536,9 @@ func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
 		} `json:"bots"`
 	}
 	tbMustf(t, json.Unmarshal(raw, &saved), "unmarshal saved bots.json: %v")
-	tbLazyF(t, len(saved.Bots) != 2, "saved bots len = %d, want 2", func() []any { return []any{len(saved.Bots)} })
+	if len(saved.Bots) != 2 {
+		t.Fatalf("saved bots len = %d, want 2", len(saved.Bots))
+	}
 	tbFailIf(t, saved.Bots[0].TimeoutSec != 0, "inherited timeout must not be persisted to bots.json, got %d", saved.Bots[0].TimeoutSec)
 	tbFailIf(t, saved.Bots[1].TimeoutSec != 600, "explicit timeout must be persisted to bots.json, got %d", saved.Bots[1].TimeoutSec)
 }

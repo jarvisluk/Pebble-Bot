@@ -93,6 +93,8 @@ type PortableBundle struct {
 	SourceHost          string                   `json:"sourceHost,omitempty"`
 	PrimaryBotID        string                   `json:"primaryBotId,omitempty"`
 	PrimaryBotUpdatedAt string                   `json:"primaryBotUpdatedAt,omitempty"`
+	PinnedBots          []string                 `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt string                   `json:"pinnedBotsUpdatedAt,omitempty"`
 	Memory              *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel     *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	MeshSchedule        *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
@@ -189,12 +191,14 @@ func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 }
 func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableExportOptions) PortableBundle {
 	now := opts.Now
-	zzIf(now.IsZero(), func() { now = time.Now() })
+	if now.IsZero() {
+		now = time.Now()
+	}
 	nowStr, host := now.UTC().Format(time.RFC3339), strings.TrimSpace(sourceHost)
 	if cfg == nil {
 		return PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, Bots: []PortableBotConfig{}}
 	}
-	out, activeBots := PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, PrimaryBotID: strings.TrimSpace(cfg.PrimaryBotID), PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt), Memory: exportPortableMemory(cfg.Memory), BackgroundModel: exportPortableBackgroundModel(cfg.BackgroundModel), MeshSchedule: exportPortableMeshSchedule(cfg.Mesh), Projects: exportPortableProjects(cfg.Projects), Bots: make([]PortableBotConfig, 0, len(cfg.Bots))}, make(map[string]bool, len(cfg.Bots))
+	out, activeBots := PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, PrimaryBotID: strings.TrimSpace(cfg.PrimaryBotID), PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt), PinnedBots: SanitizePinnedBots(cfg.PinnedBots), PinnedBotsUpdatedAt: strings.TrimSpace(cfg.PinnedBotsUpdatedAt), Memory: exportPortableMemory(cfg.Memory), BackgroundModel: exportPortableBackgroundModel(cfg.BackgroundModel), MeshSchedule: exportPortableMeshSchedule(cfg.Mesh), Projects: exportPortableProjects(cfg.Projects), Bots: make([]PortableBotConfig, 0, len(cfg.Bots))}, make(map[string]bool, len(cfg.Bots))
 	for _, b := range cfg.Bots {
 		activeBots[b.ID] = true
 		scheds := SanitizePortableSchedules(b.Schedules)
@@ -206,11 +210,15 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		updatedAt, updatedBy, delSchedSet := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host), make(map[string]bool)
 		for _, sid := range meta.DeletedSchedules {
 			sid = strings.TrimSpace(sid)
-			zzIf(sid != "" && !activeScheds[sid], func() { delSchedSet[sid] = true })
+			if sid != "" && !activeScheds[sid] {
+				delSchedSet[sid] = true
+			}
 		}
 		for sid := range meta.DeletedScheduleAt {
 			sid = strings.TrimSpace(sid)
-			zzIf(sid != "" && !activeScheds[sid], func() { delSchedSet[sid] = true })
+			if sid != "" && !activeScheds[sid] {
+				delSchedSet[sid] = true
+			}
 		}
 		var delScheds []string
 		if len(delSchedSet) > 0 {
@@ -287,6 +295,70 @@ func sanitizeScheduleDeviceIDs(in []string) []string {
 	}
 	return out
 }
+func SanitizePinnedBots(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id], out = true, append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+func FilterPinnedBots(in []string, activeBots []BotConfig) []string {
+	sanitized := SanitizePinnedBots(in)
+	if len(sanitized) == 0 {
+		return nil
+	}
+	active := make(map[string]bool, len(activeBots))
+	for _, b := range activeBots {
+		if id := strings.TrimSpace(b.ID); id != "" {
+			active[id] = true
+		}
+	}
+	out := make([]string, 0, len(sanitized))
+	for _, id := range sanitized {
+		if active[id] {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+func applyPortablePinnedBots(localIDs []string, localUpdatedAt string, remoteIDs []string, remoteUpdatedAt string, activeBots []BotConfig) ([]string, string, bool) {
+	curIDs, inIDs, curAt, remAt := FilterPinnedBots(localIDs, activeBots), FilterPinnedBots(remoteIDs, activeBots), strings.TrimSpace(localUpdatedAt), strings.TrimSpace(remoteUpdatedAt)
+	prunedLocal := !stringSlicesEqual(localIDs, curIDs)
+	if remAt == "" && len(inIDs) == 0 {
+		if prunedLocal {
+			return curIDs, curAt, true
+		}
+		return localIDs, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			if prunedLocal {
+				return curIDs, curAt, true
+			}
+			return localIDs, curAt, false
+		}
+	} else if len(curIDs) > 0 && remAt == "" {
+		if prunedLocal {
+			return curIDs, curAt, true
+		}
+		return localIDs, curAt, false
+	}
+	changed := !stringSlicesEqual(localIDs, inIDs) || curAt != remAt
+	return inIDs, remAt, changed
+}
 func stringSlicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -359,7 +431,7 @@ func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule) (*Mes
 		return dst, false
 	}
 	next := CloneMeshConfig(dst)
-	zzIf(next == nil, func() { next = &MeshConfig{} })
+	zzSet(next == nil, &next, &MeshConfig{})
 	changed := !stringSlicesEqual(curOrder, inOrder) || !stringSlicesEqual(curOnDemand, inOnDemand) || curUpdated != inUpdated
 	next.DeviceOrder, next.OnDemandDevices, next.DeviceOrderUpdatedAt = inOrder, inOnDemand, inUpdated
 	return next, changed
@@ -401,10 +473,16 @@ func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundM
 		return dst, false
 	}
 	var existingKey, existingBase, existingModel string
-	zzIf(dst != nil, func() { existingKey, existingBase, existingModel = dst.APIKey, dst.BaseURL, dst.Model })
+	if dst != nil {
+		existingKey, existingBase, existingModel = dst.APIKey, dst.BaseURL, dst.Model
+	}
 	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: existingKey}
-	zzIf(ContainsEnvRef(existingBase), func() { next.BaseURL = existingBase })
-	zzIf(ContainsEnvRef(existingModel), func() { next.Model = existingModel })
+	if ContainsEnvRef(existingBase) {
+		next.BaseURL = existingBase
+	}
+	if ContainsEnvRef(existingModel) {
+		next.Model = existingModel
+	}
 	if dst != nil && *dst == *next {
 		return dst, false
 	}
@@ -445,7 +523,9 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 	if c, err := NormalizeMemoryCoexistence(src.Coexistence); err == nil && src.Coexistence != "" {
 		next.Coexistence = c
 	}
-	zzIf(src.SnapshotMaxChars > 0, func() { next.SnapshotMaxChars = src.SnapshotMaxChars })
+	if src.SnapshotMaxChars > 0 {
+		next.SnapshotMaxChars = src.SnapshotMaxChars
+	}
 	if src.DisableClaudeAutoMemory != nil {
 		v := *src.DisableClaudeAutoMemory
 		next.DisableClaudeAutoMemory = &v
@@ -456,7 +536,9 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 			v := *src.Dream.Enabled
 			d.Enabled = &v
 		}
-		zzIf(next.Dream != nil && ContainsEnvRef(next.Dream.Model), func() { d.Model = next.Dream.Model })
+		if next.Dream != nil && ContainsEnvRef(next.Dream.Model) {
+			d.Model = next.Dream.Model
+		}
 		next.Dream = &d
 	}
 	if src.Embedding != nil {
@@ -468,9 +550,9 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 		srcUpdatedAt := strings.TrimSpace(src.Embedding.UpdatedAt)
 		if !(existingUpdatedAt != "" && (srcUpdatedAt == "" || isLocalNewerThanRemote(existingUpdatedAt, srcUpdatedAt))) {
 			baseURL := strings.TrimSpace(src.Embedding.BaseURL)
-			zzIf(ContainsEnvRef(existingBase), func() { baseURL = existingBase })
+			zzSet(ContainsEnvRef(existingBase), &baseURL, existingBase)
 			model := strings.TrimSpace(src.Embedding.Model)
-			zzIf(ContainsEnvRef(existingModel), func() { model = existingModel })
+			zzSet(ContainsEnvRef(existingModel), &model, existingModel)
 			updatedAt := srcUpdatedAt
 			updatedAt = cmp.Or(updatedAt, existingUpdatedAt)
 			next.Embedding = &MemoryEmbedConfig{Enabled: src.Embedding.Enabled, Provider: strings.TrimSpace(src.Embedding.Provider), LocalModel: strings.TrimSpace(src.Embedding.LocalModel), IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: baseURL, APIKey: existingKey, Model: model, UpdatedAt: updatedAt}
@@ -525,7 +607,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		}
 		name := cmp.Or(strings.TrimSpace(pb.Name), id)
 		projTarget, ptErr := NormalizeProjectTarget(pb.ProjectTarget)
-		zzIf(ptErr != nil, func() { projTarget = "" })
+		zzSet(ptErr != nil, &projTarget, "")
 		remoteAllowed := SanitizePortableAllowedProjects(pb.AllowedProjects)
 		if idx, exists := byID[id]; exists {
 			if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
@@ -537,13 +619,13 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			nextTag, _ := NormalizeBotTag(pb.Tag)
 			nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed
 			if mergeMode {
-				zzIf(strings.TrimSpace(cur.Name) != "", func() { nextName = cur.Name })
-				zzIf(strings.TrimSpace(cur.Tag) != "", func() { nextTag = cur.Tag })
-				zzIf(strings.TrimSpace(cur.Description) != "", func() { nextDesc = cur.Description })
-				zzIf(strings.TrimSpace(cur.Avatar) != "", func() { nextAvatar = cur.Avatar })
-				zzIf(strings.TrimSpace(cur.Color) != "", func() { nextColor = cur.Color })
+				zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
+				zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
+				zzSet(strings.TrimSpace(cur.Description) != "", &nextDesc, cur.Description)
+				zzSet(strings.TrimSpace(cur.Avatar) != "", &nextAvatar, cur.Avatar)
+				zzSet(strings.TrimSpace(cur.Color) != "", &nextColor, cur.Color)
 				nextPrivate, nextWorkspaceSandbox = cur.PrivateSessions || pb.PrivateSessions, cur.WorkspaceSandbox || pb.WorkspaceSandbox
-				zzIf(strings.TrimSpace(cur.ProjectTarget) != "", func() { nextProjTarget = cur.ProjectTarget })
+				zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
 				nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
 			}
 			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
@@ -563,7 +645,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			continue
 		}
 		scheds, ws := mergeSchedulesWithTombstones(nil, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), "./workspaces/"+id
-		zzIf(cfg.ProjectRoot != "", func() { ws = filepath.Join(cfg.ProjectRoot, "workspaces", id) })
+		zzSet(cfg.ProjectRoot != "", &ws, filepath.Join(cfg.ProjectRoot, "workspaces", id))
 		defModel := cfg.DefaultModelFor(defHarness)
 		nbTag, _ := NormalizeBotTag(pb.Tag)
 		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), Schedules: scheds}
@@ -592,15 +674,33 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
 		res.ProjectCollisions = collisions
-		zzIf(projChanged, func() { cfg.Projects, res.Changed = nextProjs, true })
+		if projChanged {
+			cfg.Projects, res.Changed = nextProjs, true
+		}
 	}
 	nextPrimary, primaryChanged := applyPortablePrimaryBot(cfg.PrimaryBotID, opts.LocalPrimaryBotUpdatedAt, bundle.PrimaryBotID, bundle.PrimaryBotUpdatedAt, cfg.Bots)
-	zzIf(primaryChanged, func() { cfg.PrimaryBotID, res.Changed = nextPrimary, true })
+	if primaryChanged {
+		cfg.PrimaryBotID, res.Changed = nextPrimary, true
+	}
+	nextPinned, nextPinnedAt, pinnedChanged := applyPortablePinnedBots(cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, bundle.PinnedBots, bundle.PinnedBotsUpdatedAt, cfg.Bots)
+	if pinnedChanged {
+		cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, res.Changed = nextPinned, nextPinnedAt, true
+	}
 	if !res.Changed || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return res, nil
 	}
 	err := UpdateRaw(cfg, func(raw *HubConfig) error {
-		zzIf(primaryChanged, func() { raw.PrimaryBotID = nextPrimary })
+		if primaryChanged {
+			raw.PrimaryBotID = nextPrimary
+		}
+		if pinnedChanged {
+			if len(nextPinned) > 0 {
+				raw.PinnedBots = append([]string(nil), nextPinned...)
+			} else {
+				raw.PinnedBots = nil
+			}
+			raw.PinnedBotsUpdatedAt = nextPinnedAt
+		}
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem
@@ -679,14 +779,18 @@ func mergeSchedulesWithTombstones(local, remote []ScheduleConfig, deletedIDs []s
 			}
 			delAt := localMeta.DeletedScheduleAt[id]
 			delAt = cmp.Or(delAt, localMeta.UpdatedAt)
-			zzIf(!isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt), func() { localBlocked[id] = true })
+			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
+				localBlocked[id] = true
+			}
 		}
 		for id, delAt := range localMeta.DeletedScheduleAt {
 			id = strings.TrimSpace(id)
 			if id == "" {
 				continue
 			}
-			zzIf(!isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt), func() { localBlocked[id] = true })
+			if !isRemoteStrictlyNewer(delAt, remoteBotUpdatedAt) {
+				localBlocked[id] = true
+			}
 		}
 	}
 	var out []ScheduleConfig
@@ -705,8 +809,12 @@ func mergeSchedulesWithTombstones(local, remote []ScheduleConfig, deletedIDs []s
 		}
 		if idx, exists := idxByID[id]; exists {
 			s.WebhookSecret = out[idx].WebhookSecret
-			zzIf(strings.TrimSpace(s.WebhookURL) == "" || ContainsEnvRef(out[idx].WebhookURL), func() { s.WebhookURL = out[idx].WebhookURL })
-			zzIf(ContainsEnvRef(out[idx].Model), func() { s.Model = out[idx].Model })
+			if strings.TrimSpace(s.WebhookURL) == "" || ContainsEnvRef(out[idx].WebhookURL) {
+				s.WebhookURL = out[idx].WebhookURL
+			}
+			if ContainsEnvRef(out[idx].Model) {
+				s.Model = out[idx].Model
+			}
 			out[idx] = s
 		} else {
 			s.WebhookSecret, s.WebhookURL, idxByID[id] = "", "", len(out)
@@ -720,7 +828,10 @@ func sanitizePortableProjectURL(raw string) string {
 	if s == "" || ContainsEnvRef(s) {
 		return s
 	}
-	if strings.HasPrefix(strings.ToLower(s), "file://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") || len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+	if strings.HasPrefix(strings.ToLower(s), "file://") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") {
+		return ""
+	}
+	if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
 		return ""
 	}
 	return project.SanitizeURL(s)
@@ -733,10 +844,12 @@ func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig 
 	for _, p := range in {
 		cp := CloneProjectConfig(p)
 		cp.Relay.URL = sanitizePortableProjectURL(cp.Relay.URL)
-		zzIf(cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "", func() { cp.Relay.Mode = project.RelayModeHubMirror })
+		if cp.Relay.EffectiveMode() == project.RelayModeExternal && cp.Relay.URL == "" {
+			cp.Relay.Mode = project.RelayModeHubMirror
+		}
 		if cp.Upstream != nil {
 			cp.Upstream.URL = sanitizePortableProjectURL(cp.Upstream.URL)
-			zzIf(cp.Upstream.URL == "" && cp.Upstream.CredEnvVar == "", func() { cp.Upstream = nil })
+			zzSet(cp.Upstream.URL == "" && cp.Upstream.CredEnvVar == "", &cp.Upstream, nil)
 		}
 		out = append(out, cp)
 	}
@@ -772,11 +885,15 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, rem
 				continue
 			}
 			localUpdatedAt := cur.UpdatedAt
-			zzIf(strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil, func() { localUpdatedAt = localMeta[cand.ID].UpdatedAt })
+			if strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil {
+				localUpdatedAt = localMeta[cand.ID].UpdatedAt
+			}
 			if isLocalNewerThanRemote(localUpdatedAt, cand.UpdatedAt) {
 				continue
 			}
-			zzIf(ContainsEnvRef(cur.Relay.URL), func() { cand.Relay.URL = cur.Relay.URL })
+			if ContainsEnvRef(cur.Relay.URL) {
+				cand.Relay.URL = cur.Relay.URL
+			}
 			if cur.Upstream != nil && ContainsEnvRef(cur.Upstream.URL) {
 				if cand.Upstream == nil {
 					u := *cur.Upstream
@@ -810,7 +927,9 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, rem
 			continue
 		}
 		localUpdatedAt := out[idx].UpdatedAt
-		zzIf(strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil, func() { localUpdatedAt = localMeta[pid].UpdatedAt })
+		if strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil {
+			localUpdatedAt = localMeta[pid].UpdatedAt
+		}
 		if isLocalNewerThanRemote(localUpdatedAt, dp.DeletedAt) {
 			continue
 		}

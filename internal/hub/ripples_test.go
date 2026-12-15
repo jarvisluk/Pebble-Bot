@@ -545,8 +545,7 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	h.registry.Register(backup)
 	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Cursor Durability", Goal: "No swallowed mentions"})
 	tbMust(t, err)
-	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "verifier", Role: state.TaskRoleVerifier, Brief: "Verify work"})
-	tbMust(t, err)
+	members := tbVal(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "verifier", Role: state.TaskRoleVerifier, Brief: "Verify work"}))(t)
 	verifierID := members[0].ID
 	waitCondition(t, 4*time.Second, "verifier initial completed", func() bool {
 		tk, gerr := h.GetTask(verifierID)
@@ -557,8 +556,7 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
-	p1, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier please inspect patch one"})
-	tbMust(t, err)
+	p1 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier please inspect patch one"}))(t)
 	waitCondition(t, 4*time.Second, "verifier paused_quota", func() bool {
 		tk, gerr := h.GetTask(verifierID)
 		return gerr == nil && tk.Status == state.TaskStatusPausedQuota
@@ -571,8 +569,7 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	}
 	pendAfterFail, _ := store.ListPendingDeliveries(state.DeliveryTargetTask, verifierID, 20)
 	tbFailIf(t, len(pendAfterFail) != 1 || pendAfterFail[0].BoardSeq != p1.Seq, "expected unconsumed ripple delivery preserved in pending, got %+v", pendAfterFail)
-	p2, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier also inspect patch two"})
-	tbMust(t, err)
+	p2 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier also inspect patch two"}))(t)
 	tbMustf(t, tbDrop1(h.SwitchRippleMemberModel(ctx, r.ID, "verifier", RippleModelSwitchRequest{Harness: "rcursorbackup", Model: "backup-1"})), "SwitchRippleMemberModel: %v")
 	waitCondition(t, 4*time.Second, "verifier completed after backup consumption", func() bool {
 		tk, gerr := h.GetTask(verifierID)
@@ -592,8 +589,7 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	blockTurn = true
 	promptsBeforeStorm := len(verifierPrompts)
 	mu.Unlock()
-	pBlock, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier start blocking turn"})
-	tbMust(t, err)
+	pBlock := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier start blocking turn"}))(t)
 	<-turnEntered
 	pStorm1 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier storm item one"}))(t)
 	tbMust(t, tbDrop1(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "intermediate context note", SuppressWake: true})))

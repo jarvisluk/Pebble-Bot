@@ -277,8 +277,7 @@ func (c *QoSController) OnCongestionSignal() QoSAction {
 	return c.applyBackoffLocked(now, false)
 }
 func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction {
-	minGap := zzPick(severe, qosSevereBackoffMinGap, qosBackoffMinGap)
-	if !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < minGap {
+	if minGap := zzPick(severe, qosSevereBackoffMinGap, qosBackoffMinGap); !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < minGap {
 		return QoSAction{}
 	}
 	c.lastBackoffAt, c.healthySince, c.consecutiveSlow = now, now, 0

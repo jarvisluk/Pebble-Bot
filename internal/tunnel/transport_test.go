@@ -76,11 +76,7 @@ func TestConnectMeshHTTPStreamRoundTrip(t *testing.T) {
 	defer httpSrv.Close()
 	dial, closeFn := tbVal2(ConnectMesh(ctx, srvTr.Link()+"#token=secret", MeshTransportOptions{ListenAddr: "127.0.0.1:0"}))(t, "ConnectMesh: %v")
 	defer func() { _ = closeFn() }()
-	cli := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-		},
-	}
+	cli := &http.Client{Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}}
 	defer cli.CloseIdleConnections()
 	resp := tbVal(cli.Get("http://mesh.local/check"))(t, "GET: %v")
 	defer resp.Body.Close()
@@ -107,8 +103,7 @@ func TestConnectMeshHybridDeadLANFallsBackToWSSRelay(t *testing.T) {
 		t.Fatalf("NewMeshTransport server: %v", err)
 	}
 	defer func() { _ = srvTr.Close() }()
-	ln, err := srvTr.Listen()
-	tbFailIf(t, err != nil, "Listen: %v", err)
+	ln := tbVal(srvTr.Listen())(t, "Listen: %v")
 	defer func() { _ = ln.Close() }()
 	httpSrv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,11 +132,7 @@ func TestConnectMeshHybridDeadLANFallsBackToWSSRelay(t *testing.T) {
 	defer func() { _ = cliNode.Close() }()
 	dial, closeFn := tbVal2(ConnectMesh(ctx, hybridLink, MeshTransportOptions{Node: cliNode, OwnsNode: false}))(t, "ConnectMesh hybrid fallback: %v")
 	defer func() { _ = closeFn() }()
-	cli := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-		},
-	}
+	cli := &http.Client{Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}}
 	defer cli.CloseIdleConnections()
 	resp := tbVal(cli.Get("http://mesh.local/check"))(t, "GET over WSS fallback: %v")
 	defer resp.Body.Close()

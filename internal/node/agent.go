@@ -100,7 +100,7 @@ func DefaultIdentity() (id, name string) {
 		}
 	}
 	id = strings.Trim(b.String(), "-._")
-	zzIf(id == "", func() { id = runtime.GOOS + "-node" })
+	zzSet(id == "", &id, runtime.GOOS+"-node")
 	name = cmp.Or(name, id)
 	return id, name
 }
@@ -171,17 +171,19 @@ type Agent struct {
 func NewAgent(opts AgentOptions) *Agent {
 	defID, defName := DefaultIdentity()
 	id := strings.TrimSpace(opts.NodeID)
-	zzIf(!IsValidNodeID(id), func() { id = defID })
+	zzSet(!IsValidNodeID(id), &id, defID)
 	name := cmp.Or(strings.TrimSpace(opts.Name), defName)
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 	client := opts.HTTPClient
-	zzIf(client == nil, func() { client = &http.Client{Timeout: 40 * time.Second} })
+	zzSet(client == nil, &client, &http.Client{Timeout: 40 * time.Second})
 	perms, prioTier := ValidPerms(opts.Permissions), protocol.EffectivePriorityTier(opts.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, opts.PriorityWeight)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
 	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
-	zzIf(opts.Enabled, func() { a.Configure(true, name, perms) })
+	if opts.Enabled {
+		a.Configure(true, name, perms)
+	}
 	return a
 }
 func (a *Agent) notifyState() {
@@ -279,10 +281,16 @@ func (a *Agent) Configure(enabled bool, name string, perms []string) {
 	if n := strings.TrimSpace(name); n != "" {
 		a.name = n
 	}
-	zzIf(perms != nil, func() { a.perms = ValidPerms(perms) })
-	zzIf(prevCancel != nil, func() { prevCancel() })
+	if perms != nil {
+		a.perms = ValidPerms(perms)
+	}
+	if prevCancel != nil {
+		prevCancel()
+	}
 	a.mu.Unlock()
-	zzIf(prevDone != nil, func() { <-prevDone })
+	if prevDone != nil {
+		<-prevDone
+	}
 	if !enabled {
 		a.cancelAllTasks("node agent disabled")
 		a.closeActiveWS("node disabled")
@@ -301,7 +309,9 @@ func (a *Agent) Configure(enabled bool, name string, perms []string) {
 		cancel()
 		return
 	}
-	zzIf(a.taskBaseCtx == nil || a.taskBaseCtx.Err() != nil, func() { a.taskBaseCtx, a.taskBaseCancel = context.WithCancel(context.Background()) })
+	if a.taskBaseCtx == nil || a.taskBaseCtx.Err() != nil {
+		a.taskBaseCtx, a.taskBaseCancel = context.WithCancel(context.Background())
+	}
 	a.status, a.connected, a.errMsg, a.loopCancel, a.loopDone = "connecting", false, "", cancel, done
 	a.mu.Unlock()
 	a.notifyState()
@@ -322,28 +332,44 @@ func (a *Agent) Close() {
 	a.harnessRegistry, a.ownsRegistry = nil, false
 	a.mu.Unlock()
 	a.cancelAllTasks("node agent closed")
-	zzIf(taskCancel != nil, func() { taskCancel() })
+	if taskCancel != nil {
+		taskCancel()
+	}
 	a.closeActiveWS("node closing")
-	zzIf(cancel != nil, func() { cancel() })
-	zzIf(done != nil, func() { <-done })
-	zzIf(wasEnabled, func() { a.sendDisconnect() })
-	zzIf(ownsReg && reg != nil, func() { reg.Close() })
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	if wasEnabled {
+		a.sendDisconnect()
+	}
+	if ownsReg && reg != nil {
+		reg.Close()
+	}
 	a.secretsMu.Lock()
 	sec := a.secrets
 	a.secrets = nil
 	a.secretsMu.Unlock()
-	zzIf(sec != nil, func() { sec.Close() })
+	if sec != nil {
+		sec.Close()
+	}
 	a.closeDesktopInputWorkers()
 	a.deskMu.Lock()
 	d := a.desk
 	a.desk = nil
 	a.deskMu.Unlock()
-	zzIf(d != nil, func() { d.Close() })
+	if d != nil {
+		d.Close()
+	}
 }
 func (a *Agent) desktopPool() *desktop.EnginePool {
 	a.deskMu.Lock()
 	defer a.deskMu.Unlock()
-	zzIf(a.desk == nil, func() { a.desk = desktop.NewEnginePool(desktop.VirtualConfig{}) })
+	if a.desk == nil {
+		a.desk = desktop.NewEnginePool(desktop.VirtualConfig{})
+	}
 	return a.desk
 }
 func (a *Agent) desktopEngine() *desktop.Engine { return a.desktopPool().Default() }
@@ -352,7 +378,9 @@ func (a *Agent) setState(status string, connected bool, errMsg string) {
 	changed := a.status != status || a.connected != connected || a.errMsg != errMsg
 	a.status, a.connected, a.errMsg = status, connected, errMsg
 	a.mu.Unlock()
-	zzIf(changed, func() { a.notifyState() })
+	if changed {
+		a.notifyState()
+	}
 }
 func (a *Agent) snapshot() (name string, perms []string, token string) {
 	a.mu.Lock()
@@ -374,7 +402,9 @@ func (a *Agent) closeActiveWS(reason string) {
 	wsc := a.wsActive
 	a.wsActive = nil
 	a.wsMu.Unlock()
-	zzIf(wsc != nil, func() { wsc.closeNormal(reason) })
+	if wsc != nil {
+		wsc.closeNormal(reason)
+	}
 }
 func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 	defer close(done)
@@ -424,7 +454,9 @@ func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 		case <-ctx.Done():
 			return
 		}
-		zzIf(err != nil && backoff < 8*time.Second, func() { backoff *= 2 })
+		if err != nil && backoff < 8*time.Second {
+			backoff *= 2
+		}
 	}
 }
 func (a *Agent) runPollLoop(ctx context.Context) {
@@ -458,7 +490,9 @@ func (a *Agent) runPollLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			zzIf(backoff < 8*time.Second, func() { backoff *= 2 })
+			if backoff < 8*time.Second {
+				backoff *= 2
+			}
 			continue
 		}
 		backoff = 2 * time.Second
@@ -493,7 +527,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	}
 	_, _, token := a.snapshot()
 	hdr := http.Header{}
-	zzIf(token != "", func() { hdr.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		hdr.Set("Authorization", "Bearer "+token)
+	}
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
 	rawConn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{HTTPClient: a.client, HTTPHeader: hdr})
 	dialCancel()
@@ -501,7 +537,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		code := 0
 		if resp != nil {
 			code = resp.StatusCode
-			zzIf(resp.Body != nil, func() { _ = resp.Body.Close() })
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 		}
 		if code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented {
 			return true, code, err
@@ -540,10 +578,12 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	a.mu.Lock()
 	dirty := a.helloDirty
 	a.mu.Unlock()
-	zzIf(dirty, func() { a.pushLiveHello() })
+	if dirty {
+		a.pushLiveHello()
+	}
 	defer func() {
 		a.wsMu.Lock()
-		zzIf(a.wsActive == wsc, func() { a.wsActive = nil })
+		zzSet(a.wsActive == wsc, &a.wsActive, nil)
 		a.wsMu.Unlock()
 	}()
 	a.setTransport("ws")
@@ -595,16 +635,24 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		case FrameAgentCancel:
 			var req AgentCancelRequest
-			zzIf(json.Unmarshal(frame.Payload, &req) == nil, func() { a.handleAgentCancel(req) })
+			if json.Unmarshal(frame.Payload, &req) == nil {
+				a.handleAgentCancel(req)
+			}
 		case FrameAgentApprovalResp:
 			var resp AgentApprovalResponse
-			zzIf(json.Unmarshal(frame.Payload, &resp) == nil, func() { a.deliverApprovalResponse(resp) })
+			if json.Unmarshal(frame.Payload, &resp) == nil {
+				a.deliverApprovalResponse(resp)
+			}
 		case FrameAgentQuestionResp:
 			var resp AgentQuestionResponse
-			zzIf(json.Unmarshal(frame.Payload, &resp) == nil, func() { a.deliverQuestionResponse(resp) })
+			if json.Unmarshal(frame.Payload, &resp) == nil {
+				a.deliverQuestionResponse(resp)
+			}
 		case FrameProjectSyncNotify:
 			var notify ProjectSyncNotifyPayload
-			zzIf(json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "", func() { a.handleProjectSyncNotify(notify) })
+			if json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "" {
+				a.handleProjectSyncNotify(notify)
+			}
 		case FrameUpdateAvailable:
 			var offer NodeUpdateOffer
 			if json.Unmarshal(frame.Payload, &offer) == nil && strings.TrimSpace(offer.Version) != "" {
@@ -617,7 +665,9 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		case FrameDesktopInput:
 			var req DesktopFastInputFrame
-			zzIf(json.Unmarshal(frame.Payload, &req) == nil, func() { a.handleFastDesktopInput(connCtx, req) })
+			if json.Unmarshal(frame.Payload, &req) == nil {
+				a.handleFastDesktopInput(connCtx, req)
+			}
 		}
 	}
 }
@@ -626,7 +676,9 @@ func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) 
 		return
 	}
 	lvl := diaglog.NormalizeLevel(level)
-	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields) })
+	if lvl == "warn" || lvl == "error" {
+		log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields)
+	}
 	a.wsMu.Lock()
 	wsc := a.wsActive
 	a.wsMu.Unlock()
@@ -643,8 +695,8 @@ func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) 
 }
 func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command) {
 	timeout := time.Duration(cmd.TimeoutSec) * time.Second
-	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
-	zzIf(timeout > 5*time.Minute, func() { timeout = 5 * time.Minute })
+	zzSet(timeout <= 0, &timeout, 60*time.Second)
+	zzSet(timeout > 5*time.Minute, &timeout, 5*time.Minute)
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	res := a.execute(ctx, cmd)
@@ -655,14 +707,22 @@ func (a *Agent) capabilities() []string {
 	caps := []string{protocol.CapNodeExecEnv, protocol.CapNodeExecPlane, protocol.CapNodeBrowserProfile, protocol.CapNodeDesktopPermissions, protocol.CapNodeDesktopPower}
 	if !a.disableWS {
 		caps = append(caps, protocol.CapNodeWS)
-		zzIf(a.hasPerm(PermDesktop), func() { caps = append(caps, protocol.CapNodeDesktopV2Video) })
+		if a.hasPerm(PermDesktop) {
+			caps = append(caps, protocol.CapNodeDesktopV2Video)
+		}
 	}
 	if a.hasPerm(PermAgent) {
 		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees)
 	}
-	zzIf(a.hasPerm(PermFiles), func() { caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync) })
-	zzIf(runtime.GOOS == "linux" && a.desktopPool().VirtualSupported(), func() { caps = append(caps, protocol.CapNodeVirtualSlots) })
-	zzIf(a.autoUpdate && a.nodeInstallTarget().Supported, func() { caps = append(caps, protocol.CapNodeSelfUpdate) })
+	if a.hasPerm(PermFiles) {
+		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
+	}
+	if a.desktopPool().VirtualSupported() {
+		caps = append(caps, protocol.CapNodeVirtualSlots)
+	}
+	if a.autoUpdate && a.nodeInstallTarget().Supported {
+		caps = append(caps, protocol.CapNodeSelfUpdate)
+	}
 	if models, _ := a.snapshotEmbedding(); len(models) > 0 {
 		caps = append(caps, protocol.CapNodeEmbedding)
 	}
@@ -698,7 +758,8 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	a.mu.Lock()
 	updSt, meshPeerID, meshListenAddrs := a.updateState, a.meshPeerID, append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
-	target, ver := a.nodeInstallTarget(), cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion)
+	target, ver := a.nodeInstallTarget(), strings.TrimSpace(a.versionOverride)
+	ver = cmp.Or(ver, protocol.AppVersion)
 	embedModels, embedWarm := a.snapshotEmbedding()
 	payload, _ := json.Marshal(PollRequest{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(a.activeTaskIDs()), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: a.snapshotWorkspaces(), MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -708,7 +769,9 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -749,15 +812,17 @@ func (a *Agent) sendDisconnect() {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if resp, err := a.client.Do(req); err == nil {
 		resp.Body.Close()
 	}
 }
 func (a *Agent) runCommand(parentCtx context.Context, cmd Command) {
 	timeout := time.Duration(cmd.TimeoutSec) * time.Second
-	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
-	zzIf(timeout > 5*time.Minute, func() { timeout = 5 * time.Minute })
+	zzSet(timeout <= 0, &timeout, 60*time.Second)
+	zzSet(timeout > 5*time.Minute, &timeout, 5*time.Minute)
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	res := a.execute(ctx, cmd)
@@ -771,7 +836,9 @@ func (a *Agent) runCommand(parentCtx context.Context, cmd Command) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	if resp, err := a.client.Do(req); err == nil {
 		resp.Body.Close()
 	}

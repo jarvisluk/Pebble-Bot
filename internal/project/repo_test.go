@@ -322,8 +322,7 @@ func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
 	featC1 := writeAndCommit(t, nodeA, "feat.txt", "v1\n", "feat v1")
 	testRunGit(t, nodeA, "checkout", "main")
 	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: nodeA, NodeID: "node-a", RemoteURL: bare})))
-	resB1, err := FetchNodeRefs(ctx, FetchOptions{Dir: nodeB, SelfNodeID: "node-b", RemoteURL: bare, AutoFastForward: AutoFFCleanCurrent})
-	tbFailIf(t, err != nil, "nodeB initial fetch failed: %v", err)
+	resB1 := tbVal(FetchNodeRefs(ctx, FetchOptions{Dir: nodeB, SelfNodeID: "node-b", RemoteURL: bare, AutoFastForward: AutoFFCleanCurrent}))(t, "nodeB initial fetch failed: %v")
 	tbLazyF(t, len(resB1.FastForwarded) != 1 || resB1.FastForwarded[0].Branch != "feat/auto-sync" || resB1.FastForwarded[0].FromSHA != "" || resB1.FastForwarded[0].ToSHA != featC1, "expected nodeB to auto-create feat/auto-sync@%s, got %+v", func() []any { return []any{featC1, resB1.FastForwarded} })
 	if got := testRunGit(t, nodeB, "rev-parse", "refs/heads/feat/auto-sync"); got != featC1 {
 		t.Fatalf("nodeB feat/auto-sync = %s, want %s", got, featC1)

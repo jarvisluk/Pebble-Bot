@@ -156,11 +156,9 @@ func TestChatCardDismissAndFailedRetryAndModels(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "bad"})) == nil, "expected error for invalid model option")
 	persistedFail, found, err := h.store.GetMessageByUID(failRetryMsg.ID)
 	tbLazyF(t, err != nil || !found || persistedFail.Card.Status != state.ChatCardStatusFailed || persistedFail.Card.ErrorText == "", "expected failed persisted card with errorText, got found=%v card=%+v err=%v", func() []any { return []any{found, persistedFail.Card, err} })
-	retryRes, err := h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "good"})
-	tbFailIf(t, err != nil, "expected retry to succeed, got %v", err)
+	retryRes := tbVal(h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "good"}))(t, "expected retry to succeed, got %v")
 	tbFailIf(t, retryRes.Message.Card.Status != state.ChatCardStatusConfirmed || retryRes.Message.Card.ErrorText != "", "expected confirmed after retry without errorText, got %+v", retryRes.Message.Card)
-	botModelCard, err := h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Title: "Switch Slate model", Actions: []state.ChatCardAction{{ID: "apply", Label: "Switch", Style: "primary", Kind: "update_bot_model", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, WakeOnResolve: boolPtr(false)})
-	tbMust(t, err)
+	botModelCard := tbVal(h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Title: "Switch Slate model", Actions: []state.ChatCardAction{{ID: "apply", Label: "Switch", Style: "primary", Kind: "update_bot_model", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, WakeOnResolve: boolPtr(false)}))(t)
 	bmRes := tbVal(h.RespondChatCard(context.Background(), botModelCard.Card.ID, ChatCardRespondRequest{ActionID: "apply"}))(t, "update_bot_model failed: %v")
 	tbFailIf(t, bmRes.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed, got %+v", bmRes.Message.Card)
 	if bCfg, ok := h.GetBot("slate"); !ok || bCfg.Model != "gemini-flash" {

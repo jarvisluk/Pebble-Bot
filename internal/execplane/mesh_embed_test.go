@@ -21,8 +21,7 @@ func TestSelectEmbeddingPeersPriorityAndTieBreakers(t *testing.T) {
 	tbFailIf(t, !reflect.DeepEqual(gotIDs, wantIDs), "SelectEmbeddingPeers order = %v, want %v", gotIDs, wantIDs)
 }
 func TestMeshEmbedStreamRoundTripAndAuth(t *testing.T) {
-	idA, err := mesh.GenerateIdentity()
-	tbFailIf(t, err != nil, "GenerateIdentity A: %v", err)
+	idA := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity A: %v")
 	idB, nodeA := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity B: %v"), tbVal(mesh.NewNode(mesh.NodeConfig{Identity: idA, ListenAddr: "127.0.0.1:0"}))(t, "NewNode A: %v")
 	defer nodeA.Close()
 	nodeB := tbVal(mesh.NewNode(mesh.NodeConfig{Identity: idB, ListenAddr: "127.0.0.1:0"}))(t, "NewNode B: %v")

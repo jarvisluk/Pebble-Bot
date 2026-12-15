@@ -37,7 +37,9 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 	tbMust(t, err)
 	remoteCfg := &HubConfig{Bots: []BotConfig{{ID: "assistant", Name: "Mac mini Assistant", Description: "Synced description", Avatar: "pebble-2", Color: "#7fa14a", Harness: "opencode", Model: "anthropic/claude-sonnet-4-5", Schedules: []ScheduleConfig{{ID: "daily", Name: "Daily", DailyAt: "09:00", Timezone: "Asia/Shanghai", WatchCommand: "df -h", WatchTimeoutSec: 20, Harness: "codex", Model: "gpt-5", Prompt: "Hi"}, {ID: "once-reminder", Name: "Once", RunAt: "2026-12-13T02:30:00+08:00", Timezone: "Asia/Shanghai", Prompt: "Remind"}}}, {ID: "researcher", Name: "Researcher", Description: "New synced bot", Harness: "dsh", Model: "deepseek-chat"}}}
 	bundle := ExportPortable(remoteCfg, "mac-mini")
-	tbLazyF(t, len(bundle.Bots) != 2, "expected 2 portable bots, got %d", func() []any { return []any{len(bundle.Bots)} })
+	if len(bundle.Bots) != 2 {
+		t.Fatalf("expected 2 portable bots, got %d", len(bundle.Bots))
+	}
 	changed, added, updated, err := ApplyPortable(localCfg, bundle)
 	tbMust(t, err)
 	tbFailIf(t, !changed || len(added) != 1 || added[0] != "researcher" || len(updated) != 1 || updated[0] != "assistant", "unexpected apply result: changed=%v added=%v updated=%v", changed, added, updated)
@@ -81,7 +83,9 @@ func TestExportAndApplyPortableStripsAndPreservesWebhookSecret(t *testing.T) {
 	tbMust(t, err)
 	tbFailIf(t, localCfg.Bots[0].Schedules[0].WebhookSecret != "super-secret-value", "expected Load to expand local webhookSecret, got %q", localCfg.Bots[0].Schedules[0].WebhookSecret)
 	exported := ExportPortable(localCfg, "host-a")
-	tbLazyF(t, len(exported.Bots) != 1 || len(exported.Bots[0].Schedules) != 1, "unexpected exported bots: %+v", func() []any { return []any{exported.Bots} })
+	if len(exported.Bots) != 1 || len(exported.Bots[0].Schedules) != 1 {
+		t.Fatalf("unexpected exported bots: %+v", exported.Bots)
+	}
 	tbGotEq(t, exported.Bots[0].Schedules[0].WebhookSecret, "", "ExportPortable leaked WebhookSecret: %q")
 	remoteBundle := PortableBundle{Version: 1, Bots: []PortableBotConfig{{ID: "assistant", Name: "Updated Assistant", Schedules: []ScheduleConfig{{ID: "hook-job", Name: "Hook Job", WebhookTrigger: true, WebhookSecret: "remote-overwrite-attempt", Prompt: "new prompt"}, {ID: "new-job", Name: "New Job", WebhookTrigger: true, WebhookSecret: "remote-injected-secret", Prompt: "hello"}}}}}
 	if _, _, _, err := ApplyPortable(localCfg, remoteBundle); err != nil {
@@ -101,7 +105,9 @@ func TestExportPortablePopulatesMetadataAndTombstones(t *testing.T) {
 		t.Fatalf("expected UpdatedAt and UpdatedBy populated on ExportPortable, got %+v", plain.Bots)
 	}
 	withMeta := ExportPortableWithOptions(cfg, "host-a", PortableExportOptions{Now: fixedNow, BotMeta: map[string]PortableBotMeta{"assistant": {UpdatedAt: "2026-12-12T09:30:00Z", UpdatedBy: "host-a", DeletedSchedules: []string{"removed-job", "keep-job"}}, "retired": {UpdatedAt: "2026-12-12T09:45:00Z", UpdatedBy: "host-a", Deleted: true}}})
-	tbLazyF(t, len(withMeta.Bots) != 2, "expected 1 active bot + 1 tombstone, got %+v", func() []any { return []any{withMeta.Bots} })
+	if len(withMeta.Bots) != 2 {
+		t.Fatalf("expected 1 active bot + 1 tombstone, got %+v", withMeta.Bots)
+	}
 	tbFailIf(t, withMeta.Bots[0].UpdatedAt != "2026-12-12T09:30:00Z" || len(withMeta.Bots[0].DeletedSchedules) != 1 || withMeta.Bots[0].DeletedSchedules[0] != "removed-job", "unexpected active bot metadata/deletedSchedules: %+v", withMeta.Bots[0])
 	tbFailIf(t, !withMeta.Bots[1].Deleted || withMeta.Bots[1].ID != "retired" || withMeta.Bots[1].UpdatedAt != "2026-12-12T09:45:00Z", "unexpected bot tombstone: %+v", withMeta.Bots[1])
 }
@@ -129,11 +135,15 @@ func TestApplyPortableRespectsUpdatedAtAndTombstones(t *testing.T) {
 	res, err := ApplyPortableWithOptions(localCfg, staleRemote, PortableApplyOptions{LocalBotMeta: map[string]PortableBotMeta{"assistant": {UpdatedAt: "2026-12-12T09:00:00Z", UpdatedBy: "host-a"}, "deleted-bot": {UpdatedAt: "2026-12-12T09:00:00Z", UpdatedBy: "host-a", Deleted: true}}})
 	tbMust(t, err)
 	tbFailIf(t, res.Changed || len(res.SkippedBots) != 2, "expected stale overwrite and zombie resurrection skipped, got %+v", res)
-	tbLazyF(t, len(localCfg.Bots) != 1 || localCfg.Bots[0].Name != "Newer Local Name", "local bot was corrupted by stale remote: %+v", func() []any { return []any{localCfg.Bots} })
+	if len(localCfg.Bots) != 1 || localCfg.Bots[0].Name != "Newer Local Name" {
+		t.Fatalf("local bot was corrupted by stale remote: %+v", localCfg.Bots)
+	}
 	schedResurrection := PortableBundle{Version: 1, Bots: []PortableBotConfig{{ID: "assistant", Name: "Updated Name", UpdatedAt: "2026-12-12T09:30:00Z", Schedules: []ScheduleConfig{{ID: "s-keep", Name: "Keep", EveryMinutes: 10, Prompt: "updated"}, {ID: "s-deleted", Name: "Zombie Schedule", EveryMinutes: 5, Prompt: "zombie"}}}}}
 	res2, err := ApplyPortableWithOptions(localCfg, schedResurrection, PortableApplyOptions{LocalBotMeta: map[string]PortableBotMeta{"assistant": {UpdatedAt: "2026-12-12T09:00:00Z", DeletedScheduleAt: map[string]string{"s-deleted": "2026-12-12T10:00:00Z"}}}})
 	tbFailIf(t, err != nil || !res2.Changed, "expected non-tombstoned updates applied, got res=%+v err=%v", res2, err)
-	tbLazyF(t, len(localCfg.Bots[0].Schedules) != 1 || localCfg.Bots[0].Schedules[0].ID != "s-keep", "tombstoned schedule resurrected: %+v", func() []any { return []any{localCfg.Bots[0].Schedules} })
+	if len(localCfg.Bots[0].Schedules) != 1 || localCfg.Bots[0].Schedules[0].ID != "s-keep" {
+		t.Fatalf("tombstoned schedule resurrected: %+v", localCfg.Bots[0].Schedules)
+	}
 }
 func TestApplyPortableRefusesDifferentRootCommitProjectMerge(t *testing.T) {
 	t.Parallel()
@@ -199,9 +209,15 @@ func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
 	}
 	remoteCfg := &HubConfig{Bots: []BotConfig{{ID: "assistant", Name: "Assistant", AllowedProjects: []string{" proj-remote ", "proj-shared", "proj-remote", "../invalid"}}, {ID: "merged-bot", Name: "Merged Bot Remote", AllowedProjects: []string{"proj-b", "proj-a"}}, {ID: "scoped-new", Name: "Scoped New", AllowedProjects: []string{"proj-only"}}}}
 	bundle := ExportPortable(remoteCfg, "mac-mini")
-	tbLazyF(t, len(bundle.Bots) != 3, "expected 3 exported bots, got %d", func() []any { return []any{len(bundle.Bots)} })
-	tbLazyF(t, !slices.Equal(bundle.Bots[0].AllowedProjects, []string{"proj-remote", "proj-shared"}), "unexpected exported AllowedProjects for assistant: %v", func() []any { return []any{bundle.Bots[0].AllowedProjects} })
-	tbLazyF(t, !slices.Equal(bundle.Bots[2].AllowedProjects, []string{"proj-only"}), "unexpected exported AllowedProjects for scoped-new: %v", func() []any { return []any{bundle.Bots[2].AllowedProjects} })
+	if len(bundle.Bots) != 3 {
+		t.Fatalf("expected 3 exported bots, got %d", len(bundle.Bots))
+	}
+	if !slices.Equal(bundle.Bots[0].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("unexpected exported AllowedProjects for assistant: %v", bundle.Bots[0].AllowedProjects)
+	}
+	if !slices.Equal(bundle.Bots[2].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("unexpected exported AllowedProjects for scoped-new: %v", bundle.Bots[2].AllowedProjects)
+	}
 	bundleJSON, err := json.Marshal(bundle)
 	tbMust(t, err)
 	tbFailIf(t, !strings.Contains(string(bundleJSON), `"allowedProjects":["proj-remote","proj-shared"]`), "expected allowedProjects in exported portable JSON:\n%s", string(bundleJSON))
@@ -212,9 +228,15 @@ func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
 	for _, b := range localCfg.Bots {
 		botsByID[b.ID] = b
 	}
-	tbLazyF(t, !slices.Equal(botsByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}), "assistant AllowedProjects = %v, want [proj-remote proj-shared]", func() []any { return []any{botsByID["assistant"].AllowedProjects} })
-	tbLazyF(t, !slices.Equal(botsByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}), "merged-bot AllowedProjects = %v, want [proj-a proj-b]", func() []any { return []any{botsByID["merged-bot"].AllowedProjects} })
-	tbLazyF(t, !slices.Equal(botsByID["scoped-new"].AllowedProjects, []string{"proj-only"}), "scoped-new AllowedProjects = %v, want [proj-only]", func() []any { return []any{botsByID["scoped-new"].AllowedProjects} })
+	if !slices.Equal(botsByID["assistant"].AllowedProjects, []string{"proj-remote", "proj-shared"}) {
+		t.Fatalf("assistant AllowedProjects = %v, want [proj-remote proj-shared]", botsByID["assistant"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["merged-bot"].AllowedProjects, []string{"proj-a", "proj-b"}) {
+		t.Fatalf("merged-bot AllowedProjects = %v, want [proj-a proj-b]", botsByID["merged-bot"].AllowedProjects)
+	}
+	if !slices.Equal(botsByID["scoped-new"].AllowedProjects, []string{"proj-only"}) {
+		t.Fatalf("scoped-new AllowedProjects = %v, want [proj-only]", botsByID["scoped-new"].AllowedProjects)
+	}
 	diskBytes, err := os.ReadFile(cfgPath)
 	tbMust(t, err)
 	tbFailIf(t, !strings.Contains(string(diskBytes), "${MY_SECRET}"), "expected ${MY_SECRET} placeholder preserved on disk:\n%s", string(diskBytes))
@@ -228,10 +250,11 @@ func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
 		t.Fatalf("reloaded AllowedProjects mismatch: assistant=%v merged=%v new=%v", reloadedByID["assistant"].AllowedProjects, reloadedByID["merged-bot"].AllowedProjects, reloadedByID["scoped-new"].AllowedProjects)
 	}
 	clearBundle := PortableBundle{Version: 1, Bots: []PortableBotConfig{{ID: "assistant", Name: "Assistant", UpdatedAt: "2026-12-13T00:00:00Z"}}}
-	if changed, _, updated, err := ApplyPortable(localCfg, clearBundle); err != nil || !changed || !slices.Equal(updated, []string{"assistant"}) {
-		t.Fatalf("expected clearing AllowedProjects to update assistant, got changed=%v updated=%v err=%v", changed, updated, err)
+	changed, _, updated, err := ApplyPortable(localCfg, clearBundle)
+	tbFailIf(t, err != nil || !changed || !slices.Equal(updated, []string{"assistant"}), "expected clearing AllowedProjects to update assistant, got changed=%v updated=%v err=%v", changed, updated, err)
+	if len(localCfg.Bots[0].AllowedProjects) != 0 {
+		t.Fatalf("expected assistant AllowedProjects cleared in memory, got %v", localCfg.Bots[0].AllowedProjects)
 	}
-	tbLazyF(t, len(localCfg.Bots[0].AllowedProjects) != 0, "expected assistant AllowedProjects cleared in memory, got %v", func() []any { return []any{localCfg.Bots[0].AllowedProjects} })
 	if reloadedAfterClear, _ := tbVal2(Load(tmp, cfgPath))(t, "reload config after clearing AllowedProjects: %v"); len(reloadedAfterClear.Bots[0].AllowedProjects) != 0 {
 		t.Fatalf("expected assistant AllowedProjects cleared on disk, got %v", reloadedAfterClear.Bots[0].AllowedProjects)
 	}
@@ -240,7 +263,9 @@ func TestApplyPortableProjectTombstonesNoResurrection(t *testing.T) {
 	t.Parallel()
 	t1, t2, t3 := "2026-06-01T00:00:00Z", "2026-06-01T01:00:00Z", "2026-06-01T02:00:00Z"
 	bundle := ExportPortableWithOptions(&HubConfig{Projects: []project.ProjectConfig{{ID: "keep-proj", Name: "Keep", UpdatedAt: t1}}}, "host-a", PortableExportOptions{ProjectMeta: map[string]PortableProjectMeta{"gone-proj": {UpdatedAt: t2, UpdatedBy: "host-a", Deleted: true}}})
-	tbLazyF(t, len(bundle.DeletedProjects) != 1 || bundle.DeletedProjects[0].ID != "gone-proj", "expected DeletedProjects to include gone-proj, got %+v", func() []any { return []any{bundle.DeletedProjects} })
+	if len(bundle.DeletedProjects) != 1 || bundle.DeletedProjects[0].ID != "gone-proj" {
+		t.Fatalf("expected DeletedProjects to include gone-proj, got %+v", bundle.DeletedProjects)
+	}
 	localCfg := &HubConfig{Projects: []project.ProjectConfig{{ID: "gone-proj", Name: "Gone", UpdatedAt: t1}}}
 	res := tbVal(ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{}))(t, "ApplyPortableWithOptions failed: %v")
 	tbFailIf(t, !res.Changed, "expected changed=true when remote tombstone deletes local project")
@@ -258,7 +283,37 @@ func TestApplyPortableProjectTombstonesNoResurrection(t *testing.T) {
 	tbFailIf(t, !res3.Changed, "expected strictly newer recreated project to restore")
 	found := false
 	for _, p := range localCfg.Projects {
-		tbIf(p.ID == "gone-proj" && p.Name == "Gone Recreated", func() { found = true })
+		zzSet(p.ID == "gone-proj" && p.Name == "Gone Recreated", &found, true)
 	}
-	tbLazyF(t, !found, "expected recreated gone-proj in localCfg.Projects, got %+v", func() []any { return []any{localCfg.Projects} })
+	if !found {
+		t.Fatalf("expected recreated gone-proj in localCfg.Projects, got %+v", localCfg.Projects)
+	}
+}
+func TestExportAndApplyPortableSyncsPinnedBots(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"a","name":"A","workspace":"./a"},{"id":"b","name":"B","workspace":"./b"}]}`), 0o600))
+	localCfg := &HubConfig{ConfigPath: cfgPath, Bots: []BotConfig{{ID: "a", Name: "A", Workspace: filepath.Join(dir, "a")}, {ID: "b", Name: "B", Workspace: filepath.Join(dir, "b")}}, PinnedBots: []string{"a"}, PinnedBotsUpdatedAt: "2026-12-15T01:00:00.000000000Z"}
+	staleBundle := ExportPortable(&HubConfig{Bots: localCfg.Bots, PinnedBots: []string{"b"}, PinnedBotsUpdatedAt: "2026-12-15T00:30:00.000000000Z"}, "peer-old")
+	resStale := tbVal(ApplyPortableWithOptions(localCfg, staleBundle, PortableApplyOptions{}))(t, "ApplyPortableWithOptions stale: %v")
+	tbFailIf(t, resStale.Changed, "expected stale pinnedBots not to overwrite local")
+	if len(localCfg.PinnedBots) != 1 || localCfg.PinnedBots[0] != "a" {
+		t.Fatalf("local PinnedBots mutated by stale bundle: %+v", localCfg.PinnedBots)
+	}
+	newerBundle := ExportPortable(&HubConfig{Bots: localCfg.Bots, PinnedBots: []string{"b", "missing", "a", "b"}, PinnedBotsUpdatedAt: "2026-12-15T02:00:00.000000000Z"}, "peer-new")
+	resNewer := tbVal(ApplyPortableWithOptions(localCfg, newerBundle, PortableApplyOptions{}))(t, "ApplyPortableWithOptions newer: %v")
+	tbFailIf(t, !resNewer.Changed, "expected newer pinnedBots to apply")
+	if len(localCfg.PinnedBots) != 2 || localCfg.PinnedBots[0] != "b" || localCfg.PinnedBots[1] != "a" {
+		t.Fatalf("unexpected merged PinnedBots: %+v", localCfg.PinnedBots)
+	}
+	clearBundle := ExportPortable(&HubConfig{Bots: localCfg.Bots, PinnedBots: nil, PinnedBotsUpdatedAt: "2026-12-15T03:00:00.000000000Z"}, "peer-clear")
+	resClear := tbVal(ApplyPortableWithOptions(localCfg, clearBundle, PortableApplyOptions{}))(t, "ApplyPortableWithOptions clear: %v")
+	tbFailIf(t, !resClear.Changed, "expected newer empty pinnedBots to clear local pins")
+	if len(localCfg.PinnedBots) != 0 {
+		t.Fatalf("expected PinnedBots cleared, got %+v", localCfg.PinnedBots)
+	}
+	if reloaded, _ := tbVal2(Load(dir, cfgPath))(t, "Load after ApplyPortableWithOptions: %v"); len(reloaded.PinnedBots) != 0 || reloaded.PinnedBotsUpdatedAt != "2026-12-15T03:00:00.000000000Z" {
+		t.Fatalf("persisted pinnedBots mismatch: %+v updatedAt=%q", reloaded.PinnedBots, reloaded.PinnedBotsUpdatedAt)
+	}
 }

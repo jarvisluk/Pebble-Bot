@@ -5,9 +5,8 @@ func zzIf(c bool, fn func()) {
 		fn()
 	}
 }
-func zzPick[T any](c bool, a, b T) T {
+func zzSet[T any](c bool, dst *T, v T) {
 	if c {
-		return a
+		*dst = v
 	}
-	return b
 }

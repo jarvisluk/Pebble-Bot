@@ -9,8 +9,7 @@ struct PebbleSurfaceTokens {
     let dark: Bool; var text: Color { PebbleBrand.color(dark ? "#f3f1ee" : "#171717") }; var text2: Color { PebbleBrand.color(dark ? "#ccc7c1" : "#52525b") }; var mute: Color { PebbleBrand.color(dark ? "#948e88" : "#8e8e98") }; var card: Color { PebbleBrand.color(dark ? "#171717" : "#ffffff") }; var s1: Color { PebbleBrand.color(dark ? "#232323" : "#ededef") }; var s2: Color { PebbleBrand.color(dark ? "#303030" : "#e2e2e7") }; var busy: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#f59e0b") }; var busyInk: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#92400e") }; var danger: Color { PebbleBrand.color(dark ? "#ff453a" : "#dc2626") }; var pink: Color { PebbleBrand.color(dark ? "#2c1616" : "#feecec") }; var pinkInk: Color { PebbleBrand.color(dark ? "#ff6961" : "#dc2626") }; var sage: Color { PebbleBrand.color(dark ? "#14261c" : "#e6f6ec") }; var sageInk: Color { PebbleBrand.color(dark ? "#30d158" : "#16a34a") }; var busySoft: Color { PebbleBrand.color(dark ? "#2b2113" : "#fef3dc") }; var eye: Color { PebbleBrand.color(PebbleBrand.eyeHex) }
 }
 private struct PebbleMulberry32 {
-    private var a: UInt32; init(seed: UInt32) { self.a = seed }
-    mutating func next() -> Double { a = a &+ 0x6d2b79f5; var t = a; t = (t ^ (t >> 15)) &* (t | 1); t ^= t &+ ((t ^ (t >> 7)) &* (t | 61)); let out = t ^ (t >> 14); return Double(out) / 4294967296.0 }
+    private var a: UInt32; init(seed: UInt32) { self.a = seed }; mutating func next() -> Double { a = a &+ 0x6d2b79f5; var t = a; t = (t ^ (t >> 15)) &* (t | 1); t ^= t &+ ((t ^ (t >> 7)) &* (t | 61)); let out = t ^ (t >> 14); return Double(out) / 4294967296.0 }
 }
 private struct PebbleVertSpec { let s: Double; let d: Double }
 private struct PebbleShapeSpec {

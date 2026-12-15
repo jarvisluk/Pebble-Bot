@@ -1,6 +1,8 @@
 import SwiftUI
 struct MarkdownText: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; var text: String; var color: Color?; var isStreaming: Bool = false
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; var text: String
+    var color: Color?
+    var isStreaming: Bool = false
     enum TableAlign: Hashable {
         case left, center, right; var swiftUI: TextAlignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }; var frameAlign: Alignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }
     }
@@ -14,6 +16,10 @@ struct MarkdownText: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { idx, b in block(b, useInlineCache: !isStreaming || idx < lastIdx) }
         }.textSelection(.enabled).environment(\.openURL, OpenURLAction { url in
             if let href = WorkspaceLinkResolver.extractInternalFileHref(url) { markdownFileLinkHandler?(href); return .handled }
+            if let loopback = parseLoopbackHttpLink(url.absoluteString), let handler = markdownLoopbackLinkHandler {
+                handler(loopback, markdownMessageContext)
+                return .handled
+            }
             return .systemAction
         })
     }

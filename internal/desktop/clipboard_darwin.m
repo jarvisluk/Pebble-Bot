@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "clipboard_darwin.h"
-
 int64_t bh_clipboard_change_count(void) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -15,7 +14,6 @@ int64_t bh_clipboard_change_count(void) {
         return (int64_t)[pb changeCount];
     }
 }
-
 int bh_clipboard_get_text(size_t max_bytes, char **out_buf, size_t *out_len) {
     if (!out_buf || !out_len) {
         return -1;
@@ -50,7 +48,6 @@ int bh_clipboard_get_text(size_t max_bytes, char **out_buf, size_t *out_len) {
         return 0;
     }
 }
-
 int bh_clipboard_set_text(const char *data, size_t len) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];

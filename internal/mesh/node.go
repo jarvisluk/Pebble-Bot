@@ -17,7 +17,7 @@ import (
 
 type StreamKind byte
 
-const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A
+const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding, StreamPortProxy StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B
 const streamHeaderReadTimeout = 5 * time.Second
 const errCodeNodeClosing, errCodePQCAuthFailed, errCodePeerRevoked quic.ApplicationErrorCode = 0x00, 0x401, 0x403
 const errCodeUnsupportedKind, errCodeInvalidHeader quic.StreamErrorCode = 0x404, 0x400
@@ -47,11 +47,13 @@ func (k StreamKind) String() string {
 		return "pqc_auth"
 	case StreamEmbedding:
 		return "embedding"
+	case StreamPortProxy:
+		return "port_proxy"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
 }
-func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamEmbedding }
+func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamPortProxy }
 
 type StreamHandler func(ctx context.Context, peer PeerID, stream io.ReadWriteCloser)
 type DatagramHandler func(peer PeerID, hdr DatagramHeader, payload []byte)
@@ -177,11 +179,11 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	}
 	qcfg.EnableDatagrams = true
 	alpn := cfg.ALPN
-	zzIf(len(alpn) == 0, func() { alpn = []string{ALPNProtocol} })
+	zzSet(len(alpn) == 0, &alpn, []string{ALPNProtocol})
 	dialTimeout := cfg.DialTimeout
-	zzIf(dialTimeout <= 0, func() { dialTimeout = 10 * time.Second })
+	zzSet(dialTimeout <= 0, &dialTimeout, 10*time.Second)
 	directTimeout := cfg.DirectDialTimeout
-	zzIf(directTimeout <= 0, func() { directTimeout = 3 * time.Second })
+	zzSet(directTimeout <= 0, &directTimeout, 3*time.Second)
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{id: id, magic: magic, quicCfg: qcfg, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), underlayDialers: make(map[string]UnderlayDialer), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
 	n.handlers[StreamControlRPC] = defaultControlPingHandler
@@ -194,7 +196,9 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	listenQCfg := qcfg.Clone()
 	listenQCfg.GetConfigForClient = func(info *quic.ClientInfo) (*quic.Config, error) {
 		var raddr net.Addr
-		zzIf(info != nil, func() { raddr = info.RemoteAddr })
+		if info != nil {
+			raddr = info.RemoteAddr
+		}
 		return n.quicConfigForAddr(raddr), nil
 	}
 	tr := &quic.Transport{Conn: magic}
@@ -294,7 +298,10 @@ func (n *Node) quicConfigForAddr(addr net.Addr) *quic.Config {
 	return n.quicCfg
 }
 func (n *Node) isPeerRevoked(peer PeerID) bool {
-	return zzPick(n.manifest != nil && n.manifest.IsRevoked(peer) || n.isRevokedHook != nil && n.isRevokedHook(peer), true, false)
+	if n.manifest != nil && n.manifest.IsRevoked(peer) {
+		return true
+	}
+	return n.isRevokedHook != nil && n.isRevokedHook(peer)
 }
 func (n *Node) HandleStream(kind StreamKind, fn StreamHandler) {
 	n.mu.Lock()
@@ -354,7 +361,9 @@ func (n *Node) ConnectedPeers() []PeerID {
 	defer n.mu.RUnlock()
 	out := make([]PeerID, 0, len(n.conns))
 	for p, c := range n.conns {
-		zzIf(c != nil && c.Context().Err() == nil, func() { out = append(out, p) })
+		if c != nil && c.Context().Err() == nil {
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -363,7 +372,9 @@ func (n *Node) DisconnectPeer(peer PeerID) {
 	conn := n.conns[peer]
 	delete(n.conns, peer)
 	n.mu.Unlock()
-	zzIf(conn != nil, func() { _ = conn.CloseWithError(errCodeNodeClosing, "peer disconnected") })
+	if conn != nil {
+		_ = conn.CloseWithError(errCodeNodeClosing, "peer disconnected")
+	}
 }
 func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
 	parsed, err := ParsePeerTargetFull(target)
@@ -388,8 +399,12 @@ func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
 		n.relayInitMu.Unlock()
 	}
 	if parsed.Peer != nil && !parsed.Peer.IsZero() {
-		zzIf(parsed.Addr != "", func() { n.AddPeer(*parsed.Peer, parsed.Addr) })
-		zzIf(parsed.TailcatAddr != "", func() { n.AddPeerUnderlay(*parsed.Peer, "tailcat", parsed.TailcatAddr) })
+		if parsed.Addr != "" {
+			n.AddPeer(*parsed.Peer, parsed.Addr)
+		}
+		if parsed.TailcatAddr != "" {
+			n.AddPeerUnderlay(*parsed.Peer, "tailcat", parsed.TailcatAddr)
+		}
 		if _, err := n.DialPeer(ctx, *parsed.Peer); err != nil {
 			return ZeroPeerID, err
 		}
@@ -594,7 +609,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		dialTimeout := n.dialTimeout
-		zzIf(len(underlays) > 0 && dialTimeout < 20*time.Second, func() { dialTimeout = 20 * time.Second })
+		zzSet(len(underlays) > 0 && dialTimeout < 20*time.Second, &dialTimeout, 20*time.Second)
 		dctx, cancel = context.WithTimeout(ctx, dialTimeout)
 		defer cancel()
 	}
@@ -607,9 +622,13 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		}
 		attemptCtx := dctx
 		var attemptCancel context.CancelFunc
-		zzIf(hasFallback, func() { attemptCtx, attemptCancel = context.WithTimeout(dctx, n.directDialTimeout) })
+		if hasFallback {
+			attemptCtx, attemptCancel = context.WithTimeout(dctx, n.directDialTimeout)
+		}
 		_, conn, derr := n.dialAndAttest(attemptCtx, udpAddr, clientTLS, &peer)
-		zzIf(attemptCancel != nil, func() { attemptCancel() })
+		if attemptCancel != nil {
+			attemptCancel()
+		}
 		if derr == nil {
 			n.registerConn(peer, conn)
 			return conn, nil
@@ -684,7 +703,9 @@ func (n *Node) registerConn(peer PeerID, conn *quic.Conn) {
 }
 func (n *Node) evictConn(peer PeerID, conn *quic.Conn) {
 	n.mu.Lock()
-	zzIf(n.conns[peer] == conn, func() { delete(n.conns, peer) })
+	if n.conns[peer] == conn {
+		delete(n.conns, peer)
+	}
 	delete(n.allConns, conn)
 	n.mu.Unlock()
 }
@@ -929,7 +950,9 @@ func (n *Node) SendDatagram(ctx context.Context, peer PeerID, raw []byte) error 
 }
 func (n *Node) SendVideoNALU(ctx context.Context, peer PeerID, displaySlot uint16, frameID uint32, keyframe bool, nalu []byte) error {
 	var flags uint8
-	zzIf(keyframe, func() { flags |= DatagramFlagKeyframe })
+	if keyframe {
+		flags |= DatagramFlagKeyframe
+	}
 	return n.sendFragmentedDatagram(ctx, peer, DatagramVideoNALU, frameID, flags, displaySlot, nalu)
 }
 func (n *Node) SendInputEvent(ctx context.Context, peer PeerID, displaySlot uint16, seq uint32, payload []byte) error {
@@ -998,7 +1021,10 @@ func defaultControlPingHandler(_ context.Context, _ PeerID, stream io.ReadWriteC
 	r := bufio.NewReader(stream)
 	for {
 		line, err := r.ReadString('\n')
-		if err != nil || line != pingRequestLine {
+		if err != nil {
+			return
+		}
+		if line != pingRequestLine {
 			return
 		}
 		if _, err := io.WriteString(stream, pingResponseLine); err != nil {

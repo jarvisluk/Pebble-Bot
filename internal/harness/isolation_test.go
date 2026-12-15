@@ -17,9 +17,11 @@ func TestResolveHarnessStateRoot(t *testing.T) {
 	if got, want := resolveHarnessStateRoot(&config.HubConfig{ProjectRoot: "/tmp/hub2"}), filepath.Join("/tmp/hub2", "state", "harnesses"); got != want {
 		t.Fatalf("ProjectRoot resolved %q, want %q", got, want)
 	}
-	for _, cfg := range []*config.HubConfig{nil, {}} {
+	for _, cfg := range []*config.HubConfig{nil, {}, {ProjectRoot: string(filepath.Separator)}, {StateFile: filepath.Join(string(filepath.Separator), "sessions.json")}} {
 		got := resolveHarnessStateRoot(cfg)
 		tbFailIf(t, !strings.HasSuffix(got, filepath.Join("pebble", "harnesses")), "fallback root %q should end with pebble/harnesses", got)
+		gotOC := resolveOpenCodeDBPath(cfg)
+		tbFailIf(t, !strings.HasSuffix(gotOC, filepath.Join("pebble", "opencode.db")), "fallback opencode db %q should end with pebble/opencode.db", gotOC)
 	}
 }
 func TestFilterCodexConfigTOML(t *testing.T) {
@@ -132,18 +134,24 @@ done
 	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
 	tbFailIf(t, len(lines) != 4, "expected 4 launches, got %d:\n%s", len(lines), rawLog)
-	tbLazyF(t, !strings.Contains(lines[0], "GDIR="+stateDir+"|") || !strings.Contains(lines[0], "--app-data-dir pebble-acp") || !strings.Contains(lines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(lines[0], "host-mcp") || strings.Contains(lines[0], "heavy"), "unexpected normal agy launch:\n%s", func() []any { return []any{lines[0]} })
+	if !strings.Contains(lines[0], "GDIR="+stateDir+"|") || !strings.Contains(lines[0], "--app-data-dir pebble-acp") || !strings.Contains(lines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(lines[0], "host-mcp") || strings.Contains(lines[0], "heavy") {
+		t.Fatalf("unexpected normal agy launch:\n%s", lines[0])
+	}
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		tbIf(strings.HasPrefix(part, "GDIR="), func() { strictDir = strings.TrimPrefix(part, "GDIR=") })
+		zzSet(strings.HasPrefix(part, "GDIR="), &strictDir, strings.TrimPrefix(part, "GDIR="))
 	}
-	tbLazyF(t, strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[1], "host-mcp"), "unexpected strict agy launch:\n%s", func() []any { return []any{lines[1]} })
+	if strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[1], "host-mcp") {
+		t.Fatalf("unexpected strict agy launch:\n%s", lines[1])
+	}
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict temp agy dir %q cleaned up, stat err=%v", strictDir, err)
 	}
 	wantProbeDir := filepath.Join(probeWS, ".pebble-probe-agy")
 	for i := 2; i <= 3; i++ {
-		tbLazyF(t, !strings.Contains(lines[i], "GDIR="+wantProbeDir+"|") || !strings.Contains(lines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[i], "host-mcp"), "unexpected probe turn %d agy launch:\n%s", func() []any { return []any{i - 1, lines[i]} })
+		if !strings.Contains(lines[i], "GDIR="+wantProbeDir+"|") || !strings.Contains(lines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[i], "host-mcp") {
+			t.Fatalf("unexpected probe turn %d agy launch:\n%s", i-1, lines[i])
+		}
 	}
 }
 func TestCodexIsolationPersistentStrictProbeMCPAndResumeError(t *testing.T) {
@@ -221,9 +229,11 @@ done
 	}
 	var strictHome string
 	for _, part := range strings.Split(lines[1], "|") {
-		tbIf(strings.HasPrefix(part, "HOME="), func() { strictHome = strings.TrimPrefix(part, "HOME=") })
+		zzSet(strings.HasPrefix(part, "HOME="), &strictHome, strings.TrimPrefix(part, "HOME="))
 	}
-	tbLazyF(t, strictHome == "" || strictHome == stateDir || !strings.Contains(lines[1], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[1], "[model_providers.custom]") || strings.Contains(lines[1], "user_tool"), "unexpected strict codex launch:\n%s", func() []any { return []any{lines[1]} })
+	if strictHome == "" || strictHome == stateDir || !strings.Contains(lines[1], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[1], "[model_providers.custom]") || strings.Contains(lines[1], "user_tool") {
+		t.Fatalf("unexpected strict codex launch:\n%s", lines[1])
+	}
 	if _, err := os.Stat(strictHome); !os.IsNotExist(err) {
 		t.Fatalf("expected strict codex temp dir %q cleaned up, stat err=%v", strictHome, err)
 	}
@@ -257,9 +267,15 @@ done
 	for i, ln := range lines {
 		tbFailIf(t, !strings.Contains(ln, `--settings {"disableAllHooks":true}`), "run %d missing --settings disableAllHooks:\n%s", i+1, ln)
 	}
-	tbLazyF(t, strings.Contains(lines[0], "--strict-mcp-config"), "normal run must keep host MCPs unless strict:\n%s", func() []any { return []any{lines[0]} })
-	tbLazyF(t, !strings.Contains(lines[1], "--strict-mcp-config"), "computer_use run must enforce --strict-mcp-config:\n%s", func() []any { return []any{lines[1]} })
-	tbLazyF(t, !strings.Contains(lines[2], "--strict-mcp-config") || !strings.Contains(lines[2], "--disable-slash-commands"), "TextOnly run missing strict flags:\n%s", func() []any { return []any{lines[2]} })
+	if strings.Contains(lines[0], "--strict-mcp-config") {
+		t.Fatalf("normal run must keep host MCPs unless strict:\n%s", lines[0])
+	}
+	if !strings.Contains(lines[1], "--strict-mcp-config") {
+		t.Fatalf("computer_use run must enforce --strict-mcp-config:\n%s", lines[1])
+	}
+	if !strings.Contains(lines[2], "--strict-mcp-config") || !strings.Contains(lines[2], "--disable-slash-commands") {
+		t.Fatalf("TextOnly run missing strict flags:\n%s", lines[2])
+	}
 }
 func TestQoderConfigDirIsolation(t *testing.T) {
 	acquireShellSlot(t)
@@ -321,12 +337,16 @@ done
 	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) != 2, "expected 2 qoder launches, got %d:\n%s", len(lines), raw)
-	tbLazyF(t, !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=yes|PLUGINS=no|") || !strings.Contains(lines[0], "magpie") || strings.Contains(lines[0], "hooks"), "unexpected normal qoder launch:\n%s", func() []any { return []any{lines[0]} })
+	if !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=yes|PLUGINS=no|") || !strings.Contains(lines[0], "magpie") || strings.Contains(lines[0], "hooks") {
+		t.Fatalf("unexpected normal qoder launch:\n%s", lines[0])
+	}
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		tbIf(strings.HasPrefix(part, "CDIR="), func() { strictDir = strings.TrimPrefix(part, "CDIR=") })
+		zzSet(strings.HasPrefix(part, "CDIR="), &strictDir, strings.TrimPrefix(part, "CDIR="))
 	}
-	tbLazyF(t, strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "AUTH=yes|MODELS=yes|AGENTS=no|PLUGINS=no|") || strings.Contains(lines[1], "magpie"), "unexpected strict qoder launch:\n%s", func() []any { return []any{lines[1]} })
+	if strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "AUTH=yes|MODELS=yes|AGENTS=no|PLUGINS=no|") || strings.Contains(lines[1], "magpie") {
+		t.Fatalf("unexpected strict qoder launch:\n%s", lines[1])
+	}
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict qoder dir %q cleaned up, stat err=%v", strictDir, err)
 	}
@@ -388,14 +408,18 @@ done
 	}
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		tbIf(strings.HasPrefix(part, "ADIR="), func() { strictDir = strings.TrimPrefix(part, "ADIR=") })
+		zzSet(strings.HasPrefix(part, "ADIR="), &strictDir, strings.TrimPrefix(part, "ADIR="))
 	}
-	tbLazyF(t, strictDir == "" || !strings.Contains(lines[1], "AUTH=yes|EXT=no|AGENTS=no|") || strings.Contains(lines[1], "host-pi"), "unexpected strict pi launch:\n%s", func() []any { return []any{lines[1]} })
+	if strictDir == "" || !strings.Contains(lines[1], "AUTH=yes|EXT=no|AGENTS=no|") || strings.Contains(lines[1], "host-pi") {
+		t.Fatalf("unexpected strict pi launch:\n%s", lines[1])
+	}
 	var mcpDoc struct {
 		MCPServers map[string]any `json:"mcpServers"`
 	}
 	for _, part := range strings.Split(lines[1], "|") {
-		tbIf(strings.HasPrefix(part, "MCP="), func() { _ = json.Unmarshal([]byte(strings.TrimPrefix(part, "MCP=")), &mcpDoc) })
+		if strings.HasPrefix(part, "MCP=") {
+			_ = json.Unmarshal([]byte(strings.TrimPrefix(part, "MCP=")), &mcpDoc)
+		}
 	}
 	tbFailIf(t, mcpDoc.MCPServers["pebble"] == nil || mcpDoc.MCPServers["host-pi"] != nil, "strict pi mcp.json should contain only pebble, got %+v", mcpDoc.MCPServers)
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {

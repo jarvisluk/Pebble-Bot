@@ -10,8 +10,10 @@ import "C"
 
 import "context"
 
-func mainDisplayMetrics(_ context.Context) (nativeW, nativeH int, bounds displayBounds, ok bool) {
-	did := C.CGMainDisplayID()
+func displayMetricsForID(did C.CGDirectDisplayID) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+	if did == 0 {
+		return 0, 0, displayBounds{}, false
+	}
 	r := C.CGDisplayBounds(did)
 	pw := int(C.CGDisplayPixelsWide(did))
 	ph := int(C.CGDisplayPixelsHigh(did))
@@ -26,7 +28,16 @@ func mainDisplayMetrics(_ context.Context) (nativeW, nativeH int, bounds display
 	}, true
 }
 
-func mainDisplayMetricsWithEnv(ctx context.Context, _ []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+func mainDisplayMetrics(_ context.Context) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+	return displayMetricsForID(C.CGMainDisplayID())
+}
+
+func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
+	if did := virtualDisplayIDFromEnv(extraEnv); did != 0 {
+		if pw, ph, b, found := displayMetricsForID(C.CGDirectDisplayID(did)); found {
+			return pw, ph, b, true
+		}
+	}
 	return mainDisplayMetrics(ctx)
 }
 

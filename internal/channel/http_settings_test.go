@@ -12,8 +12,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type noopHarness struct{ kind string }
@@ -42,7 +44,9 @@ func TestSettingsPreserveDefaultsAndDeleteBotRoute(t *testing.T) {
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusOK, "PUT /api/settings failed: %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: %d %s", rec.Code, rec.Body.String())
+	}
 	var got struct {
 		DefaultHarness string            `json:"defaultHarness"`
 		DefaultModel   string            `json:"defaultModel"`
@@ -56,12 +60,16 @@ func TestSettingsPreserveDefaultsAndDeleteBotRoute(t *testing.T) {
 	delB.Host = "127.0.0.1:3789"
 	recB := httptest.NewRecorder()
 	mux.ServeHTTP(recB, delB)
-	tbLazyF(t, recB.Code != http.StatusOK, "DELETE /api/bots/b failed: %d %s", func() []any { return []any{recB.Code, recB.Body.String()} })
+	if recB.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/bots/b failed: %d %s", recB.Code, recB.Body.String())
+	}
 	delA := httptest.NewRequest(http.MethodDelete, "/api/bots/a", nil)
 	delA.Host = "127.0.0.1:3789"
 	recA := httptest.NewRecorder()
 	mux.ServeHTTP(recA, delA)
-	tbLazyF(t, recA.Code != http.StatusBadRequest, "expected 400 deleting last bot, got %d %s", func() []any { return []any{recA.Code, recA.Body.String()} })
+	if recA.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting last bot, got %d %s", recA.Code, recA.Body.String())
+	}
 	delMissing := httptest.NewRequest(http.MethodDelete, "/api/bots/missing", nil)
 	delMissing.Host = "127.0.0.1:3789"
 	recM := httptest.NewRecorder()
@@ -83,7 +91,9 @@ func TestOnboardingSettingsRoute(t *testing.T) {
 	getReq.Host = "127.0.0.1:3789"
 	getRec := httptest.NewRecorder()
 	mux.ServeHTTP(getRec, getReq)
-	tbLazyF(t, getRec.Code != http.StatusOK, "GET /api/settings failed: %d %s", func() []any { return []any{getRec.Code, getRec.Body.String()} })
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings failed: %d %s", getRec.Code, getRec.Body.String())
+	}
 	var res struct {
 		Harnesses []struct {
 			ID        string                     `json:"id"`
@@ -99,12 +109,16 @@ func TestOnboardingSettingsRoute(t *testing.T) {
 	tbMust(t, json.Unmarshal(getRec.Body.Bytes(), &res))
 	tbFailIf(t, !res.Onboarding.NeedsSetup || res.Onboarding.Completed, "expected needsSetup=true, completed=false; got %+v", res.Onboarding)
 	tbFailNowIf(t, res.Onboarding.Installed == nil, "expected non-nil installedHarnesses slice")
-	tbLazyF(t, len(res.Harnesses) != 1 || res.Harnesses[0].Install.Command == "", "expected harness install metadata, got %+v", func() []any { return []any{res.Harnesses} })
+	if len(res.Harnesses) != 1 || res.Harnesses[0].Install.Command == "" {
+		t.Fatalf("expected harness install metadata, got %+v", res.Harnesses)
+	}
 	putReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"onboardingCompleted":true}`))
 	putReq.Host = "127.0.0.1:3789"
 	putRec := httptest.NewRecorder()
 	mux.ServeHTTP(putRec, putReq)
-	tbLazyF(t, putRec.Code != http.StatusOK, "PUT /api/settings failed: %d %s", func() []any { return []any{putRec.Code, putRec.Body.String()} })
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings failed: %d %s", putRec.Code, putRec.Body.String())
+	}
 	tbMust(t, json.Unmarshal(putRec.Body.Bytes(), &res))
 	tbFailIf(t, !res.Onboarding.Completed || res.Onboarding.NeedsSetup, "expected completed=true, needsSetup=false after PUT; got %+v", res.Onboarding)
 }
@@ -128,7 +142,9 @@ func TestSetupInstallAndLoginRoutes(t *testing.T) {
 	getInst.Host = "127.0.0.1:3789"
 	getInstRec := httptest.NewRecorder()
 	mux.ServeHTTP(getInstRec, getInst)
-	tbLazyF(t, getInstRec.Code != http.StatusOK, "GET install status failed: %d %s", func() []any { return []any{getInstRec.Code, getInstRec.Body.String()} })
+	if getInstRec.Code != http.StatusOK {
+		t.Fatalf("GET install status failed: %d %s", getInstRec.Code, getInstRec.Body.String())
+	}
 	badLogin := httptest.NewRequest(http.MethodPost, "/api/harnesses/opencode/login", nil)
 	badLogin.Host = "127.0.0.1:3789"
 	badLoginRec := httptest.NewRecorder()
@@ -174,7 +190,9 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 	doReq := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Host = "127.0.0.1:3789"
-		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		rec := httptest.NewRecorder()
 		s.srv.Handler.ServeHTTP(rec, req)
 		return rec
@@ -202,7 +220,9 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 	}
 	tbGotEq(t, h.SharedUserMD(), "", "expected sharedUserMd untouched on validation failure, got %q")
 	dryRec := doReq(http.MethodPatch, "/api/settings?validate=1&dryRun=1", `{"defaultModelsPatch":{"opencode":"m1"}}`)
-	tbLazyF(t, dryRec.Code != http.StatusOK, "dryRun PATCH /api/settings failed: %d %s", func() []any { return []any{dryRec.Code, dryRec.Body.String()} })
+	if dryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun PATCH /api/settings failed: %d %s", dryRec.Code, dryRec.Body.String())
+	}
 	var dryOut struct {
 		DryRun       bool     `json:"dryRun"`
 		Valid        bool     `json:"valid"`
@@ -235,7 +255,9 @@ func TestSettingsPatchDryRunValidationAndBotRoutes(t *testing.T) {
 		t.Fatalf("expected 200 for valid model on bot update, got %d %s", rec.Code, rec.Body.String())
 	}
 	botDryRec := doReq(http.MethodPatch, "/api/bots/b?dryRun=1", `{"harness":"claude","model":""}`)
-	tbLazyF(t, botDryRec.Code != http.StatusOK, "dryRun PATCH /api/bots/b failed: %d %s", func() []any { return []any{botDryRec.Code, botDryRec.Body.String()} })
+	if botDryRec.Code != http.StatusOK {
+		t.Fatalf("dryRun PATCH /api/bots/b failed: %d %s", botDryRec.Code, botDryRec.Body.String())
+	}
 	var botDry hub.BotUpdatePreview
 	tbMust(t, json.Unmarshal(botDryRec.Body.Bytes(), &botDry))
 	tbFailIf(t, !botDry.DryRun || !botDry.Valid || !botDry.HarnessChanged || botDry.SessionWillArchive, "unexpected bot dryRun output: %+v", botDry)
@@ -285,10 +307,105 @@ func TestSettingsDefaultHarnessFallbackToInstalled(t *testing.T) {
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
 	s.srv.Handler.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusOK, "GET /api/settings failed: %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings failed: %d %s", rec.Code, rec.Body.String())
+	}
 	var got struct {
 		DefaultHarness string `json:"defaultHarness"`
 	}
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	tbFailIf(t, got.DefaultHarness != "claude", "expected defaultHarness fallback to installed claude, got %q", got.DefaultHarness)
+}
+func TestSettingsPinnedBotsSyncAndDeleteCleanup(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "bots.json")
+	rawJSON := `{
+  "primaryBotId": "a",
+  "bots": [
+    {"id": "a", "name": "A", "workspace": "./workspaces/a", "harness": "opencode"},
+    {"id": "b", "name": "B", "workspace": "./workspaces/b", "harness": "opencode"}
+  ]
+}`
+	tbMust(t, os.WriteFile(cfgPath, []byte(rawJSON), 0o600))
+	cfg, _ := tbVal2(config.Load(tmp, cfgPath))(t, "config.Load: %v")
+	store, _ := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	msgStore, _ := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	initRec := doJSON(http.MethodGet, "/api/settings", "")
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initial GET /api/settings = %d %s", initRec.Code, initRec.Body.String())
+	}
+	var initGot struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	tbMust(t, json.Unmarshal(initRec.Body.Bytes(), &initGot))
+	tbFailIf(t, len(initGot.PinnedBots) != 0 || initGot.PinnedBotsUpdatedAt != "", "expected empty initial pinnedBots, got %+v", initGot)
+	patchRec := doJSON(http.MethodPatch, "/api/settings", `{"pinnedBots":["b","missing","a","b"]}`)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/settings = %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	tbMust(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
+	tbFailIf(t, !slices.Equal(patched.PinnedBots, []string{"b", "a"}) || patched.PinnedBotsUpdatedAt == "", "unexpected patched pinnedBots: %+v", patched)
+	waitSettingsChanged := func() {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Type == "settings_changed" {
+					return
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for settings_changed event")
+			}
+		}
+	}
+	waitSettingsChanged()
+	if delRec := doJSON(http.MethodDelete, "/api/bots/b", ""); delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/bots/b = %d %s", delRec.Code, delRec.Body.String())
+	}
+	waitSettingsChanged()
+	afterDel := doJSON(http.MethodGet, "/api/settings", "")
+	var afterDelGot struct {
+		PinnedBots []string `json:"pinnedBots"`
+	}
+	tbMust(t, json.Unmarshal(afterDel.Body.Bytes(), &afterDelGot))
+	if !slices.Equal(afterDelGot.PinnedBots, []string{"a"}) {
+		t.Fatalf("expected deleted bot b pruned from pinnedBots, got %+v", afterDelGot.PinnedBots)
+	}
+	clearRec := doJSON(http.MethodPatch, "/api/settings", `{"pinnedBots":[]}`)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear PATCH /api/settings = %d %s", clearRec.Code, clearRec.Body.String())
+	}
+	var cleared struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	tbMust(t, json.Unmarshal(clearRec.Body.Bytes(), &cleared))
+	tbFailIf(t, len(cleared.PinnedBots) != 0 || cleared.PinnedBotsUpdatedAt == "", "expected cleared pinnedBots with timestamp preserved, got %+v", cleared)
+	waitSettingsChanged()
+	if reloaded, _ := tbVal2(config.Load(tmp, cfgPath))(t, "config.Load reload: %v"); len(reloaded.PinnedBots) != 0 || reloaded.PinnedBotsUpdatedAt != cleared.PinnedBotsUpdatedAt {
+		t.Fatalf("reloaded config mismatch: %+v updatedAt=%q", reloaded.PinnedBots, reloaded.PinnedBotsUpdatedAt)
+	}
 }

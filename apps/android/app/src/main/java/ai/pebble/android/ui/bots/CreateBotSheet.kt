@@ -29,8 +29,7 @@ fun CreateBotSheet(store: PebbleStore, inSheet: Boolean = false, onClose: () -> 
                 actions = { TextButton(onClick = { create() }, enabled = !submitting) { LoadingContent(loading = submitting, color = p.accent) { Text(store.t("create"), color = p.accent, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold) } } },
             )
         },
-    ) { innerPadding ->
-        Box(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding(), contentAlignment = Alignment.TopCenter) { Unit;
+    ) { innerPadding -> Box(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding(), contentAlignment = Alignment.TopCenter) { Unit;
             Column(modifier = Modifier .widthIn(max = 580.dp) .fillMaxWidth() .verticalScroll(rememberScrollState()) .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
                 Box(modifier = Modifier .fillMaxWidth() .padding(vertical = 8.dp), contentAlignment = Alignment.Center) { BotAvatar(id = previewId, size = 68.dp, avatar = avatar, color = color, interactive = true) }
                 SectionCard {

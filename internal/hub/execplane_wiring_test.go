@@ -155,11 +155,7 @@ func TestHubExecPlaneSplitGitSyncAndAutoPriorityFailover(t *testing.T) {
 	})
 	h.SetLocalBatteryHook(func() bool { return false })
 	srv := startTestNodeWSServer(t, h, nil)
-	laptopNoCodex := node.NewAgent(node.AgentOptions{
-		NodeID: "laptop-no-codex", Name: "Laptop", PriorityTier: protocol.PeerPriorityStandard, OnBatteryFunc: func() bool { return true }, BaseURL: srv.URL, Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}, Workspaces: []node.NodeWorkspace{{ID: "ws-laptop-app", Name: "sync-app", Path: remoteRepo, IsGit: true, ProjectID: "sync-app"}},
-		ProbeHarnesses: func(context.Context, *harness.Registry) []node.NodeHarnessInfo { return nil },
-		Enabled:        true,
-	})
+	laptopNoCodex := node.NewAgent(node.AgentOptions{NodeID: "laptop-no-codex", Name: "Laptop", PriorityTier: protocol.PeerPriorityStandard, OnBatteryFunc: func() bool { return true }, BaseURL: srv.URL, Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}, Workspaces: []node.NodeWorkspace{{ID: "ws-laptop-app", Name: "sync-app", Path: remoteRepo, IsGit: true, ProjectID: "sync-app"}}, ProbeHarnesses: func(context.Context, *harness.Registry) []node.NodeHarnessInfo { return nil }, Enabled: true})
 	defer laptopNoCodex.Close()
 	stdReg := harness.NewRegistry()
 	stdReg.Register(&taskTestHarness{

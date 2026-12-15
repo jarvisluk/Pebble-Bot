@@ -111,7 +111,10 @@ func (s *Scheduler) effectiveWebhookBackoffs() []time.Duration {
 	s.probeMu.Lock()
 	b := s.webhookBackoffs
 	s.probeMu.Unlock()
-	return zzPick(b != nil, b, defaultWebhookRetryBackoff)
+	if b != nil {
+		return b
+	}
+	return defaultWebhookRetryBackoff
 }
 func jobKey(botID, routineID string) string { return botID + "/" + routineID }
 func (s *Scheduler) Start(ctx context.Context) {
@@ -585,6 +588,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	if watchErr != nil {
 		return nil, watchErr
 	}
+	if watchOut.fatalErr != nil {
+		return watchOut.skippedRun, watchOut.fatalErr
+	}
 	if watchOut.skip {
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
@@ -649,8 +655,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	finHarness, finModel := firstNonEmptyString(finishedTask.Harness, runHarness), strings.TrimSpace(finishedTask.Model)
 	zzSet(finModel == "" && strings.TrimSpace(finishedTask.Harness) == "", &finModel, runModel)
-	finished := s.currentTime()
-	runStartedAt, runFinishedAt, durMs := started.UTC().Format(state.FixedWidthUTCFormat), finished.UTC().Format(state.FixedWidthUTCFormat), finishedTask.DurationMs
+	finished, runStartedAt := s.currentTime(), started.UTC().Format(state.FixedWidthUTCFormat)
+	runFinishedAt, durMs := finished.UTC().Format(state.FixedWidthUTCFormat), finishedTask.DurationMs
 	if durMs <= 0 {
 		durMs = finished.Sub(started).Milliseconds()
 	}
@@ -675,6 +681,23 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, errors.New(errText)
 	}
 	if isSilentOutput(finishedTask.Output) {
+		if watchOut.pendingState != nil && watchOut.pendingState.LastExitCode != 0 {
+			errText := watchOut.probeError
+			if errText == "" {
+				errText = fmt.Sprintf("watch probe failed (exit %d)", watchOut.pendingState.LastExitCode)
+			}
+			run.Status, run.Error = "error", errText
+			if effectiveSlotKind == "once" {
+				run.SlotKey = ""
+			}
+			saved, recErr := s.hub.RecordRoutineRun(run)
+			zzSet(recErr == nil, &run, saved)
+			s.commitWatchState(watchOut.pendingState)
+			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			s.hub.BroadcastRoutineRun(run)
+			log.Printf("[scheduler] watch probe error not suppressed by silent reply %s/%s in %dms: %s", botID, rid, run.DurationMs, errText)
+			return &run, errors.New(errText)
+		}
 		run.Status = "silent"
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
@@ -708,16 +731,22 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
 	}
 	s.commitWatchState(watchOut.pendingState)
-	s.clearRoutineFailureState(botID, rid)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
 		s.disableOneShotRoutine(botID, rid, sched)
 	}
 	s.hub.BroadcastRoutineRun(run)
 	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
+	webhookFailed := false
 	if strings.TrimSpace(sched.WebhookURL) != "" {
 		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
+			webhookFailed = true
 			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
+			s.clearWatchFailureBackoff(botID, rid)
+			s.notifyRoutineFailure(botID, rid, sched.Name, fmt.Sprintf("webhook delivery failed: %v", werr), trigger)
 		}
+	}
+	if !webhookFailed {
+		s.clearRoutineFailureState(botID, rid)
 	}
 	return &run, nil
 }

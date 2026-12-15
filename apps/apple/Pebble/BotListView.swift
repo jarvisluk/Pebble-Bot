@@ -7,9 +7,13 @@ struct BotListView: View {
     @State private var renameGroupId: String?
     @State private var groupNameDraft = ""; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; private var sortMode: BotSortMode { BotSortMode(rawValue: sortModeRaw) ?? .recent }; private var resolved: ResolvedBotList { hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query) }; private var allBotIds: [String] { hub.bots.map(\.id) }
     private func go(_ route: SheetRoute) {
-        if hub.isConnected { router.sheet = route } else if !hub.managedMode { router.sheet = .connect(scan: false) }
+        if hub.isConnected {
+            router.sheet = route
+        } else if !hub.managedMode {
+            router.sheet = .connect(scan: false)
+        }
     }
-    private var showConnectionBanner: Bool { hub.connState == .connecting || hub.connState == .error }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1 }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
+    private var showConnectionBanner: Bool { hub.connState == .connecting || hub.connState == .error }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = layout.pinnedIds; var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard layout.pinnedIds != nextPinned else { return }; var next = layout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next } } else { layout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
     private func toggleUnread(_ id: String) { hub.toggleUnread(id); hapticSelectionSeq += 1 }; private func promptCreateGroup(forBotId: String? = nil) { createGroupForBotId = forBotId; groupNameDraft = ""; showCreateGroupAlert = true }; private func commitCreateGroup() { let name = groupNameDraft; let initialBot = createGroupForBotId; createGroupForBotId = nil; groupNameDraft = ""; mutateLayout { state in state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil }; if sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func promptRenameGroup(_ group: BotGroup) { renameGroupId = group.id; groupNameDraft = group.name }; private func commitRenameGroup() { guard let gid = renameGroupId else { return }; let name = groupNameDraft; renameGroupId = nil; groupNameDraft = ""; mutateLayout { $0.renameGroup(id: gid, name: name) } }
     private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
     var body: some View {
@@ -30,11 +34,13 @@ struct BotListView: View {
                 .toolbar { sidebarToolbar }
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
+        .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
         .alert(hub.t("botGroupNew"), isPresented: $showCreateGroupAlert) {
             TextField(hub.t("botGroupNamePh"), text: $groupNameDraft)
             Button(hub.t("cancel"), role: .cancel) { createGroupForBotId = nil; groupNameDraft = "" }
             Button(hub.t("create")) { commitCreateGroup() }
-        }.alert(hub.t("botGroupRename"), isPresented: Binding(get: { renameGroupId != nil }, set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } })) { TextField(hub.t("botGroupNamePh"), text: $groupNameDraft); Button(hub.t("cancel"), role: .cancel) { renameGroupId = nil; groupNameDraft = "" }; Button(hub.t("save")) { commitRenameGroup() } }
+        }
+        .alert(hub.t("botGroupRename"), isPresented: Binding(get: { renameGroupId != nil }, set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } })) { TextField(hub.t("botGroupNamePh"), text: $groupNameDraft); Button(hub.t("cancel"), role: .cancel) { renameGroupId = nil; groupNameDraft = "" }; Button(hub.t("save")) { commitRenameGroup() } }
     }
     @ToolbarContentBuilder
     private var sidebarToolbar: some ToolbarContent { ToolbarItem(placement: .hubSidebarTrailing) { Button { go(.createBot) } label: { Label(hub.t("newBot"), systemImage: "plus") }.disabled(hub.managedMode && !hub.isConnected).accessibilityLabel(hub.t("newBot")).help(hub.t("newBot")).accessibilityIdentifier("sidebar.toolbar.newbot") } }
@@ -82,7 +88,7 @@ struct BotListView: View {
             if res.showPinnedDivider { BotListPinnedDivider().listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
             if sortMode == .recent { ForEach(res.recentUnpinned) { item in compactBotRow(item, pinned: false, draggablePayload: nil, dropTarget: nil) } } else {
                 ForEach(res.manualItems) { entry in
-                    switch entry { case .bot(let item): compactBotRow(item, pinned: false, draggablePayload: .bot(item.id), dropTarget: .bot(item.id)); case .group(let group, let members): compactGroupHeader(group, members: members); if !group.collapsed { if members.isEmpty { BotGroupEmptyDropRow(hint: hub.t("botGroupEmptyHint"), isDropTarget: dragCoordinator.dropTargetGroupId == group.id).onDrop(of: [UTType.text], delegate: BotListDropDelegate( target: .emptyGroup(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout )).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) } else { ForEach(members) { member in compactBotRow(member, pinned: false, draggablePayload: .bot(member.id), dropTarget: .bot(member.id)) } } } }
+                    switch entry { case .bot(let item): compactBotRow(item, pinned: false, draggablePayload: .bot(item.id), dropTarget: .bot(item.id)); case .group(let group, let members): compactGroupHeader(group, members: members); if !group.collapsed { if members.isEmpty { BotGroupEmptyDropRow(hint: hub.t("botGroupEmptyHint"), isDropTarget: dragCoordinator.dropTargetGroupId == group.id).onDrop(of: [UTType.text], delegate: BotListDropDelegate(target: .emptyGroup(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) } else { ForEach(members) { member in compactBotRow(member, pinned: false, draggablePayload: .bot(member.id), dropTarget: .bot(member.id)) } } } }
                 }
             }
         }
@@ -226,7 +232,7 @@ struct BotListView: View {
                     case .group(let group, let members):
                         groupHeaderView(group, members: members).padding(.top, 4)
                         if !group.collapsed {
-                            if members.isEmpty { BotGroupEmptyDropRow(hint: hub.t("botGroupEmptyHint"), isDropTarget: dragCoordinator.dropTargetGroupId == group.id).onDrop(of: [UTType.text], delegate: BotListDropDelegate( target: .emptyGroup(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout )) } else {
+                            if members.isEmpty { BotGroupEmptyDropRow(hint: hub.t("botGroupEmptyHint"), isDropTarget: dragCoordinator.dropTargetGroupId == group.id).onDrop(of: [UTType.text], delegate: BotListDropDelegate(target: .emptyGroup(group.id), coordinator: dragCoordinator, allBotIds: { allBotIds }, onMutate: mutateLayout)) } else {
                                 ForEach(members) { member in
                                     let active = !compact && router.selected == member.id
                                     draggableRow(botRowItem(idx: member.rawIndex, bot: member.bot, pinned: false, active: active), payload: .bot(member.id), dropTarget: .bot(member.id))
@@ -264,7 +270,10 @@ struct BotListView: View {
     @ViewBuilder private var connectionBanner: some View {
         let isErr = hub.connState == .error
         let msg = HStack(alignment: .center, spacing: 8) {
-            if !isErr { ProgressView().controlSize(platformInlineProgressControlSize) }
+            if !isErr {
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+            }
             Text(isErr ? (hub.connError.isEmpty ? hub.t("connFailed") : hub.connError) : connectingBannerText).font(AppFont.font(.secondary, weight: isErr ? .medium : .regular)).foregroundStyle(isErr ? p.pinkInk : p.text2).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
         }
         ViewThatFits(in: .horizontal) {
@@ -282,20 +291,22 @@ struct BotListView: View {
         if isErr {
             Button(hub.t("retry")) {
                 Task { await hub.reconnect() }
-            }
-            .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize)
+            }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
+            .controlSize(platformControlSize)
         }
         Button(hub.managedMode ? hub.t("macSwitchMode") : hub.t("switchHost")) {
-            if hub.managedMode { Task { await hub.onManagedSwitchMode?() } } else { router.sheet = .connect(scan: false) }
-        }
-        .buttonStyle(.bordered).controlSize(platformControlSize)
+            if hub.managedMode { Task { await hub.onManagedSwitchMode?() } } else {
+                router.sheet = .connect(scan: false)
+            }
+        }.buttonStyle(.bordered)
+        .controlSize(platformControlSize)
     }
     private var compatBanner: some View {
         HStack(alignment: .center, spacing: 8) {
             Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint")).font(AppFont.font(.secondary)).foregroundStyle(hub.isClientUpgradeRequired ? p.pinkInk : p.text2).frame(maxWidth: .infinity, alignment: .leading)
             if !hub.isClientUpgradeRequired {
-                Button(hub.t("dismiss")) { hub.dismissCompatBanner() }
-                .buttonStyle(.bordered).controlSize(platformControlSize)
+                Button(hub.t("dismiss")) { hub.dismissCompatBanner() }.buttonStyle(.bordered)
+                .controlSize(platformControlSize)
             }
         }.padding(.vertical, 2)
     }
@@ -305,25 +316,25 @@ struct BotListView: View {
     }
     @ViewBuilder private func updateBannerButtons(_ latest: UpdateReleaseInfo?) -> some View {
         if let rawURL = latest?.url, let u = validatedExternalWebURL(rawURL) {
-            Button(hub.t("updateBannerView")) { openExternalURL(u) }
-            .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize)
+            Button(hub.t("updateBannerView")) { openExternalURL(u) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
+            .controlSize(platformControlSize)
         }
-        Button(hub.t("dismiss")) { hub.dismissUpdateBanner() }
-        .buttonStyle(.bordered).controlSize(platformControlSize)
+        Button(hub.t("dismiss")) { hub.dismissUpdateBanner() }.buttonStyle(.bordered)
+        .controlSize(platformControlSize)
     }
     private var routineErrorBanner: some View {
         HStack(alignment: .center, spacing: 8) {
             Text(hub.t("rtBannerErrors", ["n": hub.totalRoutineErrors])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk).frame(maxWidth: .infinity, alignment: .leading)
-            Button(hub.t("updateBannerView")) { router.openSettingsTab(.routines, compact: compact) }
-            .buttonStyle(.bordered).controlSize(platformControlSize)
+            Button(hub.t("updateBannerView")) { router.openSettingsTab(.routines, compact: compact) }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
         }.padding(.vertical, 2).accessibilityIdentifier("botlist.routine_errors_banner")
     }
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
         let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"; let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: "hand.raised.fill").font(AppFont.font(.secondary)).foregroundStyle(p.busyInk).accessibilityHidden(true); HStack(spacing: 4) { Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).fixedSize(horizontal: true, vertical: false); if !reason.isEmpty { Text("·").font(AppFont.font(.secondary)).foregroundStyle(p.mute).accessibilityHidden(true); Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail) } }.frame(maxWidth: .infinity, alignment: .leading)
-            Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }
-                .buttonStyle(.bordered).controlSize(platformControlSize)
+            Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }.buttonStyle(.bordered)
+                .controlSize(platformControlSize)
         }.padding(.vertical, 2)
     }
 }
@@ -357,6 +368,8 @@ struct BotRow: View {
                     if unread > 0 { Circle().fill(p.danger).frame(width: 8, height: 8).padding(.trailing, 2).accessibilityLabel(hub.t("unreadMessages")) }
                 }
             }
-        }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).hubHoverEffect().onChange(of: selected) { _, isSelected in if isSelected { selectBounce += 1 } }
+        }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).hubHoverEffect().onChange(of: selected) { _, isSelected in
+            if isSelected { selectBounce += 1 }
+        }
     }
 }

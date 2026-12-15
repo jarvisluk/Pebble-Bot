@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/intranet"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -108,6 +109,11 @@ type HTTPServer struct {
 	peerMeshEndpoints          map[string]peerMeshEndpoint
 	lastMeshSync               *MeshSyncSnapshot
 	meshOnboard                meshOnboardingState
+	intranetOnce               sync.Once
+	intranetScanner            *intranet.Scanner
+	intranetSessions           *intranet.SessionManager
+	intranetForwards           *intranet.ForwardManager
+	intranetMesh               *intranet.MeshServer
 	startedAt                  time.Time
 	healthNowFn                func() time.Time
 	healthHarnessesFn          func(context.Context) []hub.HarnessInfo
@@ -246,6 +252,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			_, err := s.nodes().SetPriority(nodeID, tier, weight)
 			return err
 		})
+		h.SetRemoteTerminalHook(s.openPeerTerminal)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleIndex)
@@ -283,6 +290,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/bots/{id}/terminals", s.handleListBotTerminals)
 	mux.HandleFunc("POST /api/bots/{id}/terminals", s.handleCreateBotTerminal)
 	mux.HandleFunc("POST /api/bots/{id}/terminals/run", s.handleRunBotTerminal)
+	mux.HandleFunc("GET /api/terminals/targets", s.handleTerminalTargets)
 	mux.HandleFunc("POST /api/terminals/{termId}/exec", s.handleTerminalExec)
 	mux.HandleFunc("POST /api/terminals/{termId}/handback", s.handleTerminalHandback)
 	mux.HandleFunc("GET /api/terminals/{termId}/output", s.handleTerminalOutput)
@@ -337,6 +345,19 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/bots/{id}/secrets", s.handleBotSecretRequest)
 	mux.HandleFunc("POST /api/secrets/{id}/respond", s.handleSecretRespond)
 	mux.HandleFunc("DELETE /api/secrets/{id}", s.handleSecretRevoke)
+	mux.HandleFunc("GET /api/vault/status", s.handleVaultStatus)
+	mux.HandleFunc("POST /api/vault/config", s.handleVaultConfig)
+	mux.HandleFunc("POST /api/vault/install-agent", s.handleVaultInstallAgent)
+	mux.HandleFunc("GET /api/vault/items", s.handleVaultListItems)
+	mux.HandleFunc("POST /api/vault/items", s.handleVaultCreateItem)
+	mux.HandleFunc("PATCH /api/vault/items/{id}", s.handleVaultUpdateItem)
+	mux.HandleFunc("DELETE /api/vault/items/{id}", s.handleVaultDeleteItem)
+	mux.HandleFunc("POST /api/vault/items/{id}/reveal", s.handleVaultRevealItem)
+	mux.HandleFunc("POST /api/vault/checkout", s.handleVaultCheckout)
+	mux.HandleFunc("POST /api/vault/import", s.handleVaultImport)
+	mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
+	mux.HandleFunc("GET /api/sync/vault", s.handleSyncVaultGet)
+	mux.HandleFunc("POST /api/sync/vault", s.handleSyncVaultPost)
 	mux.HandleFunc("POST /api/bots/{id}/cards", s.handleBotCardCreate)
 	mux.HandleFunc("POST /api/cards/{id}/respond", s.handleCardRespond)
 	mux.HandleFunc("GET /api/routines", s.handleListAllRoutines)
@@ -412,6 +433,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/desktop/permissions", s.handleDesktopPermissions)
 	mux.HandleFunc("POST /api/desktop/permissions/request", s.handleDesktopPermissionRequest)
 	mux.HandleFunc("GET /api/desktop/windows", s.handleDesktopWindows)
+	mux.HandleFunc("POST /api/desktop/window/borrow", s.handleDesktopWindowBorrow)
+	mux.HandleFunc("POST /api/desktop/window/return", s.handleDesktopWindowReturn)
+	mux.HandleFunc("GET /api/desktop/window/borrowed", s.handleDesktopWindowBorrowed)
 	mux.HandleFunc("POST /api/desktop/focus", s.handleDesktopFocus)
 	mux.HandleFunc("GET /api/desktop/frame", s.handleDesktopFrame)
 	mux.HandleFunc("POST /api/desktop/input", s.handleDesktopInput)
@@ -487,6 +511,16 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/project-context", s.handleProjectContext)
 	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
+	mux.HandleFunc("GET /api/intranet/services", s.handleIntranetServices)
+	mux.HandleFunc("POST /api/intranet/sessions", s.handleCreateIntranetSession)
+	mux.HandleFunc("GET /api/intranet/connect", s.handleIntranetConnectWS)
+	mux.HandleFunc("GET /api/intranet/forwards", s.handleListIntranetForwards)
+	mux.HandleFunc("POST /api/intranet/forwards", s.handleUpsertIntranetForward)
+	mux.HandleFunc("PATCH /api/intranet/forwards/{id}", s.handleUpsertIntranetForward)
+	mux.HandleFunc("DELETE /api/intranet/forwards/{id}", s.handleDeleteIntranetForward)
+	mux.HandleFunc("POST /api/intranet/hidden-ports", s.handleSetIntranetHiddenPort)
+	mux.HandleFunc("GET /api/peer/intranet/services", s.handlePeerIntranetServices)
+	mux.HandleFunc("GET /api/peer/intranet/connect", s.handlePeerIntranetConnectWS)
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
 	mux.HandleFunc("GET /api/cluster/manifest", s.handleClusterManifest)
 	mux.HandleFunc("POST /api/cluster/join/preview", s.handleClusterJoinPreview)
@@ -512,19 +546,18 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.mountWebDAVIfEnabled(mux)
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
-	s.srv = &http.Server{
-		Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
-	}
+	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
+		h.OnMeshReady(s.attachIntranetMeshServer)
 		h.OnMeshReady(s.attachMeshHTTPServer)
 		h.OnMeshReady(s.attachTailcatMeshUnderlay)
 		h.OnMeshReady(s.attachLANDiscoveryAdvertiser)
 	}
+	s.initIntranet()
 	return s
 }
 func (s *HTTPServer) Start() error {
@@ -658,6 +691,7 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
+	s.closeIntranet()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
 	var wg sync.WaitGroup
@@ -1125,9 +1159,7 @@ func queryBool(r *http.Request, name string) bool {
 
 const maxPooledJSONBufCap = 256 << 10
 
-var jsonBufPool = sync.Pool{
-	New: func() any { return bytes.NewBuffer(make([]byte, 0, 2048)) },
-}
+var jsonBufPool = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 2048)) }}
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	buf := jsonBufPool.Get().(*bytes.Buffer)

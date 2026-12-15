@@ -44,7 +44,7 @@ func effectiveTurnTimeoutSec(timeoutSec int, opts RunOptions) int {
 		return 0
 	}
 	needsInteractiveFloor := opts.OnQuestion != nil || (opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto)
-	zzIf(needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec, func() { timeoutSec = approvalTurnMinTimeoutSec })
+	zzSet(needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec, &timeoutSec, approvalTurnMinTimeoutSec)
 	return timeoutSec
 }
 func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
@@ -71,22 +71,30 @@ func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, 
 	touch, origText := func() { TouchTurnTimeout(turnCtx) }, opts.OnText
 	opts.OnText = func(chunk string) {
 		touch()
-		zzIf(origText != nil, func() { origText(chunk) })
+		if origText != nil {
+			origText(chunk)
+		}
 	}
 	origThought := opts.OnThought
 	opts.OnThought = func(chunk string) {
 		touch()
-		zzIf(origThought != nil, func() { origThought(chunk) })
+		if origThought != nil {
+			origThought(chunk)
+		}
 	}
 	origTool := opts.OnToolUse
 	opts.OnToolUse = func(toolName string) {
 		touch()
-		zzIf(origTool != nil, func() { origTool(toolName) })
+		if origTool != nil {
+			origTool(toolName)
+		}
 	}
 	origPlan := opts.OnPlan
 	opts.OnPlan = func(plan PlanProgress) {
 		touch()
-		zzIf(origPlan != nil, func() { origPlan(plan) })
+		if origPlan != nil {
+			origPlan(plan)
+		}
 	}
 	return turnCtx, opts, cancel
 }
@@ -134,7 +142,9 @@ func poolEnvDigest(opts RunOptions) string {
 }
 func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req PermissionRequest) PermissionResponse {
 	mode := EffectivePermissionMode(opts)
-	zzIf(req.Kind == "", func() { req.Kind = ClassifyToolKind(req.ToolName) })
+	if req.Kind == "" {
+		req.Kind = ClassifyToolKind(req.ToolName)
+	}
 	switch mode {
 	case config.PermissionModeAuto:
 		return PermissionResponse{Decision: "allow_once"}
@@ -147,6 +157,9 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 		}
 	}
 	if opts.OnPermission == nil {
+		if IsReadOnlyTool(req.Kind, req.ToolName) {
+			return PermissionResponse{Decision: "allow_once"}
+		}
 		return PermissionResponse{Decision: "reject", Reason: "Unattended run with non-auto permission mode; action auto-rejected"}
 	}
 	if req.Title == "" || req.Summary == "" {
@@ -155,7 +168,9 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 		req.Summary = cmp.Or(req.Summary, s)
 	}
 	req.RawInput = SanitizePermissionInput(req.RawInput)
-	zzIf(len(req.Options) == 0, func() { req.Options = StandardPermissionOptions(true) })
+	if len(req.Options) == 0 {
+		req.Options = StandardPermissionOptions(true)
+	}
 	resp, err := opts.OnPermission(ctx, req)
 	if err != nil || ctx.Err() != nil {
 		return PermissionResponse{Decision: "cancelled", Reason: "approval interrupted"}
@@ -204,8 +219,33 @@ func ClassifyToolKind(toolName string) string {
 		return "other"
 	}
 }
+func isReadOnlyMCPTool(toolName string) bool {
+	n := strings.ToLower(strings.TrimSpace(toolName))
+	if n == "" {
+		return false
+	}
+	base := n
+	if idx := strings.LastIndex(base, "__"); idx >= 0 {
+		base = base[idx+2:]
+	} else if idx := strings.LastIndex(base, "."); idx >= 0 {
+		base = base[idx+1:]
+	} else if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	switch base {
+	case "recall_memory", "read_memory", "recall_session", "search_history", "list_attachments", "list_intranet_services", "task_status", "task_read", "task_diff", "ripple_read", "ripple_status", "tool_search":
+		return true
+	default:
+		return false
+	}
+}
 func IsReadOnlyTool(kind, toolName string) bool {
-	zzIf(kind == "", func() { kind = ClassifyToolKind(toolName) })
+	if isReadOnlyMCPTool(toolName) {
+		return true
+	}
+	if kind == "" {
+		kind = ClassifyToolKind(toolName)
+	}
 	return kind == "read"
 }
 func extractInputPaths(input map[string]any) []string {

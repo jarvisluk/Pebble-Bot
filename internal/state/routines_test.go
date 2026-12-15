@@ -95,12 +95,14 @@ func BenchmarkCountRoutineErrorsBatchedVsLoop(b *testing.B) {
 		rid := "routine_" + string(rune('a'+i%26)) + "_" + time.Duration(i).String()
 		routineIDs[i] = rid
 		for j := 0; j < 5; j++ {
-			status := zzPick(i%5 == 0 && j == 4, "error", "ok")
+			status := "ok"
+			zzSet(i%5 == 0 && j == 4, &status, "error")
 			_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: rid, Status: status, StartedAt: time.Date(2026, 12, 12, 0, j, 0, 0, time.UTC).Format(time.RFC3339)})
 		}
 		if i%2 == 0 {
 			watchIDs = append(watchIDs, rid)
-			exitCode := zzPick(i%6 == 0, 1, 0)
+			exitCode := 0
+			zzSet(i%6 == 0, &exitCode, 1)
 			_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: rid, LastExitCode: exitCode})
 		}
 	}
@@ -117,7 +119,9 @@ func BenchmarkCountRoutineErrorsBatchedVsLoop(b *testing.B) {
 						failed = true
 					}
 				}
-				tbIf(failed, func() { count++ })
+				if failed {
+					count++
+				}
 			}
 			tbFailNowIf(b, count == 0, "expected errors")
 		}
@@ -146,4 +150,20 @@ func BenchmarkMarkMessagesBotReadBatch50(b *testing.B) {
 		updated, err := st.MarkMessagesBotRead(ids, "2026-12-13T00:00:00Z")
 		tbFailIf(b, err != nil || len(updated) != batchSize, "MarkMessagesBotRead: len=%d err=%v", len(updated), err)
 	}
+}
+func TestGetRoutineRun(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	tbMust(t, err)
+	defer st.Close()
+	if _, ok, err := st.GetRoutineRun("tsk_missing"); err != nil || ok {
+		t.Fatalf("expected missing routine run, got ok=%v err=%v", ok, err)
+	}
+	want := RoutineRun{ID: "tsk_1797275423724_1_42dc8734", BotID: "ops", RoutineID: "mail-watch", RoutineName: "Mail Watch", Trigger: "schedule", Status: "error", Delivery: "notify", Harness: "gemini", Model: "gemini-2.5-pro", Error: "FAILED_PRECONDITION", DurationMs: 1234, StartedAt: "2026-12-14T03:10:00Z", FinishedAt: "2026-12-14T03:10:01Z"}
+	tbMustf(t, tbDrop1(st.RecordRoutineRun(want)), "RecordRoutineRun: %v")
+	got, ok, err := st.GetRoutineRun(want.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetRoutineRun(%q): ok=%v err=%v", want.ID, ok, err)
+	}
+	tbFailIf(t, got.ID != want.ID || got.BotID != want.BotID || got.RoutineID != want.RoutineID || got.Error != want.Error, "GetRoutineRun mismatch: got=%+v want=%+v", got, want)
 }

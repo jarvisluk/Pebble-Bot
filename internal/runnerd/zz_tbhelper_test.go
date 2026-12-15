@@ -2,6 +2,12 @@ package runnerd
 
 import "testing"
 
+func tbMust(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 func tbMustf(t testing.TB, err error, format string, args ...any) {
 	t.Helper()
 	if err != nil {
@@ -20,17 +26,6 @@ func tbFailNowIf(t testing.TB, cond bool, args ...any) {
 		t.Fatal(args...)
 	}
 }
-func tbLazyF(t testing.TB, cond bool, format string, argsFn func() []any) {
-	t.Helper()
-	if cond {
-		t.Fatalf(format, argsFn()...)
-	}
-}
-func tbIf(cond bool, fn func()) {
-	if cond {
-		fn()
-	}
-}
 func tbVal[T any](v T, err error) func(testing.TB, ...string) T {
 	return func(t testing.TB, msg ...string) T {
 		t.Helper()
@@ -41,5 +36,11 @@ func tbVal[T any](v T, err error) func(testing.TB, ...string) T {
 			t.Fatal(err)
 		}
 		return v
+	}
+}
+func tbGotEq[T comparable](t testing.TB, got, want T, format string) {
+	t.Helper()
+	if got != want {
+		t.Fatalf(format, got)
 	}
 }

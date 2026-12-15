@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -404,10 +405,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			opts.LocalPrimaryBotUpdatedAt = strings.TrimSpace(localState.PrimaryBotUpdatedAt)
 		}
 	}
-	prevPrimary, prevBots, prevMem, prevMesh, prevProjects := h.cfg.PrimaryBotID, cloneBotsSlice(h.cfg.Bots), cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh), config.CloneProjects(h.cfg.Projects)
+	prevPrimary, prevPinned, prevPinnedAt, prevBots, prevMem, prevMesh, prevProjects := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneBotsSlice(h.cfg.Bots), cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh), config.CloneProjects(h.cfg.Projects)
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
-		h.cfg.PrimaryBotID, h.cfg.Bots, h.cfg.Memory, h.cfg.Mesh, h.cfg.Projects = prevPrimary, prevBots, prevMem, prevMesh, prevProjects
+		h.cfg.PrimaryBotID, h.cfg.PinnedBots, h.cfg.PinnedBotsUpdatedAt, h.cfg.Bots, h.cfg.Memory, h.cfg.Mesh, h.cfg.Projects = prevPrimary, prevPinned, prevPinnedAt, prevBots, prevMem, prevMesh, prevProjects
 		h.lanesMu.Unlock()
 		return config.PortableApplyResult{}, nil, err
 	}
@@ -452,7 +453,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 	}
 	h.order = nextOrder
-	memChanged := !reflect.DeepEqual(prevMem, h.cfg.Memory)
+	pinnedChanged, memChanged := !slices.Equal(prevPinned, h.cfg.PinnedBots) || prevPinnedAt != h.cfg.PinnedBotsUpdatedAt, !reflect.DeepEqual(prevMem, h.cfg.Memory)
 	var nextMemEngineCfg *config.MemoryConfig
 	if memChanged {
 		nextMemEngineCfg = cloneMemoryConfig(h.cfg.Memory)
@@ -620,6 +621,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	if res.Changed {
+		settingsChanged := false
 		if memChanged {
 			if h.memory != nil {
 				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", h.BackgroundModelEffectiveLabel()))
@@ -628,6 +630,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			if nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
 				h.recordMeshEmbeddingPolicyToEventLog(nextMemEngineCfg.Embedding)
 			}
+			settingsChanged = true
+		}
+		zzSet(pinnedChanged || h.cfg.PrimaryBotID != prevPrimary, &settingsChanged, true)
+		if settingsChanged {
 			h.broadcast(Event{Type: "settings_changed"})
 		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {
@@ -705,7 +711,8 @@ func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	apply := func(sc *config.SyncConfig) {
 		replaced := false
 		for i := range sc.Peers {
-			if curID, curURL := strings.TrimSpace(sc.Peers[i].ID), strings.TrimRight(strings.TrimSpace(sc.Peers[i].URL), "/"); (curID != "" && curID == peer.ID) || (curURL != "" && strings.EqualFold(curURL, peer.URL)) {
+			curID := strings.TrimSpace(sc.Peers[i].ID)
+			if curURL := strings.TrimRight(strings.TrimSpace(sc.Peers[i].URL), "/"); (curID != "" && curID == peer.ID) || (curURL != "" && strings.EqualFold(curURL, peer.URL)) {
 				if peer.Token == "" {
 					peer.Token = sc.Peers[i].Token
 				}

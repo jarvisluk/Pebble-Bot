@@ -358,8 +358,7 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		}
 	}
 	host := New(dir, Hooks{
-		ServeLocal: serveLocal, OnUpdateRestart: triggerUpdateRestart,
-		OnChange: func(snap Snapshot) { zzIf(cs != nil, func() { cs.broadcast("status", snap) }) },
+		ServeLocal: serveLocal, OnUpdateRestart: triggerUpdateRestart, OnChange: func(snap Snapshot) { zzIf(cs != nil, func() { cs.broadcast("status", snap) }) },
 		OnOpenURL: func(raw string) {
 			zzIf(cs != nil, func() { cs.broadcast("open_url", map[string]string{"url": raw}) })
 		},

@@ -6,17 +6,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestRunnerDaemonSubprocessSpawnAndUpgradeDrain(t *testing.T) {
-	tbIf(testing.Short(), func() { t.Skip("skipping subprocess build test in short mode") })
-	tmp := t.TempDir()
-	binPath := filepath.Join(tmp, "pebble-test")
-	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/pebble")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build pebble binary: %v\n%s", err, string(out))
+	if testing.Short() {
+		t.Skip("skipping subprocess build test in short mode")
+	}
+	tmp, binPath := t.TempDir(), strings.TrimSpace(os.Getenv("PEBBLE_TEST_BIN"))
+	if binPath != "" {
+		if info, err := os.Stat(binPath); err != nil || info.IsDir() {
+			binPath = ""
+		}
+	}
+	if binPath == "" {
+		binName := "pebble-test"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		binPath = filepath.Join(tmp, binName)
+		buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/pebble")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("build pebble binary: %v\n%s", err, string(out))
+		}
 	}
 	stateDir := filepath.Join(tmp, "state")
 	client1 := runnerd.NewClient(runnerd.ClientOptions{StateDir: stateDir, BinaryPath: binPath, Version: "0.0.0-dev", AutoSpawn: true})
@@ -29,7 +44,9 @@ func TestRunnerDaemonSubprocessSpawnAndUpgradeDrain(t *testing.T) {
 			_ = p.Kill()
 		}
 	})
-	tbLazyF(t, meta1.PID <= 0 || meta1.PID == os.Getpid(), "expected separate daemon PID, got %d (self=%d)", func() []any { return []any{meta1.PID, os.Getpid()} })
+	if meta1.PID <= 0 || meta1.PID == os.Getpid() {
+		t.Fatalf("expected separate daemon PID, got %d (self=%d)", meta1.PID, os.Getpid())
+	}
 	runs, err := client1.ListRuns(ctx)
 	tbFailIf(t, err != nil || len(runs) != 0, "ListRuns on fresh daemon: runs=%+v err=%v", runs, err)
 	client2 := runnerd.NewClient(runnerd.ClientOptions{StateDir: stateDir, BinaryPath: binPath, Version: "9.9.9-upgrade", Commit: "newcommit", AutoSpawn: true})

@@ -20,6 +20,5 @@ import androidx.compose.material3.TextButton; import androidx.compose.runtime.Co
         }
     }
     if (store.trashedBots.isNotEmpty()) { SectionFooter(store.t("botTrashSubtitle")) }
-    pendingPurge?.let { target -> AlertDialog(onDismissRequest = { pendingPurge = null }, title = { Text(store.t("botTrashPurgeTitle", mapOf("name" to target.name))) }, text = { Text(store.t("botTrashPurgeDesc")) }, confirmButton = { TextButton(onClick = { pendingPurge = null; trashBusyId = target.id; scope.launch { runCatching { store.purgeTrashedBot(target.id) }; trashBusyId = null } }) { Text(store.t("botTrashPurge"), color = p.danger) } }, dismissButton = { TextButton(onClick = { pendingPurge = null }) { Text(store.t("cancel")) } })
-    }
+    pendingPurge?.let { target -> AlertDialog(onDismissRequest = { pendingPurge = null }, title = { Text(store.t("botTrashPurgeTitle", mapOf("name" to target.name))) }, text = { Text(store.t("botTrashPurgeDesc")) }, confirmButton = { TextButton(onClick = { pendingPurge = null; trashBusyId = target.id; scope.launch { runCatching { store.purgeTrashedBot(target.id) }; trashBusyId = null } }) { Text(store.t("botTrashPurge"), color = p.danger) } }, dismissButton = { TextButton(onClick = { pendingPurge = null }) { Text(store.t("cancel")) } }) }
 }

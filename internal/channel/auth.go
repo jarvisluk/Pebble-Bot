@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
+	"bot-hub/internal/vault"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,6 +22,7 @@ const (
 	principalAdmin principalKind = iota
 	principalDevice
 	principalScoped
+	principalExternalAgent
 )
 
 type authPrincipal struct {
@@ -84,6 +86,17 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
 			return authPrincipal{}, http.StatusUnauthorized, false
 		}
+		if strings.HasPrefix(got, vault.ExternalAgentTokenPrefix) {
+			if s.hub != nil {
+				if svc, vErr := s.hub.EnsureVault(); vErr == nil && svc.VerifyExternalAgentToken(got) {
+					if !externalAgentTokenAllowsRequest(r.Method, r.URL.Path) {
+						return authPrincipal{}, http.StatusForbidden, false
+					}
+					return authPrincipal{Kind: principalExternalAgent, Role: "external_agent"}, 0, true
+				}
+			}
+			return authPrincipal{}, http.StatusUnauthorized, false
+		}
 		var gotHashHex string
 		for _, dt := range deviceTokens {
 			if dt.Revoked {
@@ -97,7 +110,7 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 					sum := sha256.Sum256([]byte(got))
 					gotHashHex = hex.EncodeToString(sum[:])
 				}
-				zzIf(subtle.ConstantTimeCompare([]byte(gotHashHex), []byte(hashSpec)) == 1, func() { matched = true })
+				zzSet(subtle.ConstantTimeCompare([]byte(gotHashHex), []byte(hashSpec)) == 1, &matched, true)
 			}
 			if matched {
 				if !deviceTokenAllowsRequest(dt.Scopes, r.Method, r.URL.Path) {
@@ -137,7 +150,9 @@ func (s *HTTPServer) nodeAuthForRequest(r *http.Request) node.NodeAuth {
 	forbidden := make(map[string]bool, len(s.cfg.DeviceTokens)*2)
 	for _, dt := range s.cfg.DeviceTokens {
 		id := strings.TrimSpace(dt.ID)
-		zzIf(id != "" && id != p.TokenID, func() { forbidden[id] = true })
+		if id != "" && id != p.TokenID {
+			forbidden[id] = true
+		}
 		if nid := strings.TrimSpace(dt.NodeID); nid != "" && id != p.TokenID && nid != p.NodeID {
 			forbidden[nid] = true
 		}
@@ -192,7 +207,7 @@ func cleanAPIPath(reqPath string) string {
 		return "/"
 	}
 	cleaned := path.Clean(reqPath)
-	zzIf(!strings.HasPrefix(cleaned, "/"), func() { cleaned = "/" + cleaned })
+	zzSet(!strings.HasPrefix(cleaned, "/"), &cleaned, "/"+cleaned)
 	return cleaned
 }
 func isSingleSegment(s string) bool {
@@ -307,7 +322,7 @@ func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 }
 func isMCPRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
-	if p == "/api/bots" {
+	if p == "/api/bots" || p == "/api/intranet/services" {
 		return method == http.MethodGet
 	}
 	if botID, rest, ok := splitBotRoute(p); ok {
@@ -443,6 +458,23 @@ func isMCPRoute(method, reqPath string) bool {
 		seg := strings.TrimPrefix(p, "/api/secrets/")
 		return method == http.MethodDelete && isSingleSegment(seg)
 	}
+	if p == "/api/vault/items" && method == http.MethodGet {
+		return true
+	}
+	return p == "/api/vault/checkout" && method == http.MethodPost
+}
+func externalAgentTokenAllowsRequest(method, reqPath string) bool {
+	cp := cleanAPIPath(reqPath)
+	switch cp {
+	case "/api/vault/items", "/api/health", "/api/status":
+		return method == http.MethodGet
+	case "/api/vault/checkout":
+		return method == http.MethodPost
+	}
+	if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {
+		seg := strings.TrimPrefix(cp, "/api/secrets/")
+		return isSingleSegment(seg)
+	}
 	return false
 }
 func isNodeBundleRoute(method, reqPath string) bool {
@@ -479,7 +511,10 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 	}
 	if strings.HasPrefix(cp, "/api/ripples/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/ripples/"), "/")
-		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch || len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "members" && method == http.MethodPost {
+		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
+			return true
+		}
+		if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "members" && method == http.MethodPost {
 			return true
 		}
 		if len(parts) == 4 && isSingleSegment(parts[0]) && parts[1] == "members" && isSingleSegment(parts[2]) && method == http.MethodPost {
@@ -501,10 +536,13 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 			}
 		}
 	}
-	return zzPick(cp == "/api/worktrees" || cp == "/api/worktrees/prune" || strings.HasPrefix(cp, "/api/worktrees/"), true, false)
+	return cp == "/api/worktrees" || cp == "/api/worktrees/prune" || strings.HasPrefix(cp, "/api/worktrees/")
 }
 func isPrimaryBotManageRoute(method, cp string) bool {
-	if cp == "/api/bots" && method == http.MethodPost || cp == "/api/bots/trash" && method == http.MethodGet {
+	if cp == "/api/bots" && method == http.MethodPost {
+		return true
+	}
+	if cp == "/api/bots/trash" && method == http.MethodGet {
 		return true
 	}
 	if strings.HasPrefix(cp, "/api/bots/trash/") {
@@ -514,7 +552,10 @@ func isPrimaryBotManageRoute(method, cp string) bool {
 		return false
 	}
 	if botID, rest, ok := splitBotRoute(cp); ok && !strings.EqualFold(botID, "trash") {
-		if len(rest) == 0 && (method == http.MethodPatch || method == http.MethodDelete) || len(rest) == 1 && rest[0] == "validate" && method == http.MethodPost {
+		if len(rest) == 0 && (method == http.MethodPatch || method == http.MethodDelete) {
+			return true
+		}
+		if len(rest) == 1 && rest[0] == "validate" && method == http.MethodPost {
 			return true
 		}
 	}
@@ -525,7 +566,13 @@ func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	if !ok || len(rest) < 1 || rest[0] != "routines" {
 		return "", false
 	}
-	if len(rest) == 1 && method == http.MethodPost || len(rest) == 2 && isSingleSegment(rest[1]) && (method == http.MethodPatch || method == http.MethodDelete) || len(rest) == 3 && isSingleSegment(rest[1]) && rest[2] == "run" && method == http.MethodPost {
+	if len(rest) == 1 && method == http.MethodPost {
+		return botID, true
+	}
+	if len(rest) == 2 && isSingleSegment(rest[1]) && (method == http.MethodPatch || method == http.MethodDelete) {
+		return botID, true
+	}
+	if len(rest) == 3 && isSingleSegment(rest[1]) && rest[2] == "run" && method == http.MethodPost {
 		return botID, true
 	}
 	return "", false
@@ -534,6 +581,18 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 	if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
+			return true
+		}
+		if cp == "/api/vault/items" && method == http.MethodGet {
+			return true
+		}
+		if cp == "/api/vault/checkout" && method == http.MethodPost {
+			return true
+		}
+		if (cp == "/api/desktop/window/borrow" || cp == "/api/desktop/window/return") && method == http.MethodPost {
+			return true
+		}
+		if cp == "/api/desktop/window/borrowed" && method == http.MethodGet {
 			return true
 		}
 		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "secrets" && method == http.MethodPost {
@@ -560,7 +619,10 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		return true
 	}
 	if p.TaskID == "" {
-		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) || isCoordinatorProjectRegisterRoute(method, cp) {
+		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
+			return true
+		}
+		if isCoordinatorProjectRegisterRoute(method, cp) {
 			return true
 		}
 		if strings.HasPrefix(cp, "/api/bots/") && (method == http.MethodGet || method == http.MethodPost) {
@@ -568,7 +630,13 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 				return true
 			}
 		}
-		if cp == "/api/worktrees" && method == http.MethodGet || cp == "/api/worktrees/prune" && method == http.MethodPost || strings.HasPrefix(cp, "/api/worktrees/") && len(strings.TrimPrefix(cp, "/api/worktrees/")) > 0 && method == http.MethodDelete {
+		if cp == "/api/worktrees" && method == http.MethodGet {
+			return true
+		}
+		if cp == "/api/worktrees/prune" && method == http.MethodPost {
+			return true
+		}
+		if strings.HasPrefix(cp, "/api/worktrees/") && len(strings.TrimPrefix(cp, "/api/worktrees/")) > 0 && method == http.MethodDelete {
 			return true
 		}
 	}
@@ -579,7 +647,10 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	if strings.HasPrefix(cp, "/api/tasks/") {
 		parts := strings.Split(strings.TrimPrefix(cp, "/api/tasks/"), "/")
-		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch || len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost && (parts[1] == "rollback" || parts[1] == "land") {
+		if len(parts) == 1 && isSingleSegment(parts[0]) && method == http.MethodPatch {
+			return true
+		}
+		if len(parts) == 2 && isSingleSegment(parts[0]) && method == http.MethodPost && (parts[1] == "rollback" || parts[1] == "land") {
 			return true
 		}
 	}
@@ -603,13 +674,16 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 			return p.CanApprove && p.TaskID == ""
 		}
 	}
-	if cp == "/api/nodes" && method == http.MethodGet || isNodeCallRoute(method, cp) {
+	if cp == "/api/nodes" && method == http.MethodGet {
+		return true
+	}
+	if isNodeCallRoute(method, cp) {
 		return true
 	}
 	switch cp {
-	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/questions", "/api/secrets", "/api/models", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/status", "/api/health", "/api/mesh/status":
+	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows", "/api/desktop/window/borrowed", "/api/terminals/targets", "/api/questions", "/api/secrets", "/api/models", "/api/cache-windows", "/api/context-stats", "/api/meta", "/api/status", "/api/health", "/api/mesh/status":
 		return method == http.MethodGet
-	case "/api/desktop/task", "/api/desktop/takeover/request":
+	case "/api/desktop/task", "/api/desktop/takeover/request", "/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost
 	}
 	return false

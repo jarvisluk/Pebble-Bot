@@ -384,12 +384,7 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 	var events []string
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{ID: "c-stream", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "go",
-		OnText:    func(chunk string) { events = append(events, "text:"+chunk) },
-		OnToolUse: func(tool string) { events = append(events, "tool:"+tool) },
-	})
-	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "c-stream", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "go", OnText: func(chunk string) { events = append(events, "text:"+chunk) }, OnToolUse: func(tool string) { events = append(events, "tool:"+tool) }}))(t, "RunTurn failed: %v")
 	tbFailIf(t, res.Text != "Done!" || res.Model != "claude-sonnet-4-5", "unexpected TurnResult: %+v", res)
 	want := "text:Check |text:file.|tool:Read|tool:Edit|text:Done!"
 	if got := strings.Join(events, "|"); got != want {

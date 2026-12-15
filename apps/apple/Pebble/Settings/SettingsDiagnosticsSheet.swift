@@ -39,10 +39,7 @@ struct SettingsDiagnosticsSheet: View {
     }
     private func logRow(_ entry: DiagLogEntry) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(formatTimestamp(entry.ts)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute); Tag(text: sourceLabel(entry), bg: p.s2, fg: p.text2); Tag(text: entry.level.uppercased(), bg: levelBg(entry.level), fg: levelFg(entry.level)); Text(entry.category).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1)
-            }
-            Text(entry.message).font(AppFont.font(.secondary)).foregroundStyle(p.text).textSelection(.enabled)
+            HStack(spacing: 6) { Text(formatTimestamp(entry.ts)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute); Tag(text: sourceLabel(entry), bg: p.s2, fg: p.text2); Tag(text: entry.level.uppercased(), bg: levelBg(entry.level), fg: levelFg(entry.level)); Text(entry.category).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1) }; Text(entry.message).font(AppFont.font(.secondary)).foregroundStyle(p.text).textSelection(.enabled)
             if let fields = entry.fields, !fields.isEmpty { let summary = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")" }.joined(separator: "  "); Text(summary).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).textSelection(.enabled) }
         }.padding(.vertical, 2)
     }

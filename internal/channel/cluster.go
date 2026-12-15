@@ -30,33 +30,35 @@ import (
 )
 
 type clusterHostView struct {
-	HostID              string            `json:"hostId"`
-	Name                string            `json:"name"`
-	OS                  string            `json:"os,omitempty"`
-	Arch                string            `json:"arch,omitempty"`
-	Version             string            `json:"version,omitempty"`
-	Commit              string            `json:"commit,omitempty"`
-	InstallKind         string            `json:"installKind,omitempty"`
-	MinPeerVersion      string            `json:"minPeerVersion,omitempty"`
-	UpdateState         string            `json:"updateState,omitempty"`
-	SelfBundleSupported bool              `json:"selfBundleSupported,omitempty"`
-	CompatStatus        string            `json:"compatStatus,omitempty"`
-	CompatReason        string            `json:"compatReason,omitempty"`
-	RequiredVersion     string            `json:"requiredVersion,omitempty"`
-	Priority            int               `json:"priority"`
-	Rank                int               `json:"rank"`
-	IsSelf              bool              `json:"isSelf"`
-	RoleState           cluster.RoleState `json:"roleState"`
-	Online              bool              `json:"online"`
-	LastSyncAt          string            `json:"lastSyncAt,omitempty"`
-	AllowPeerView       bool              `json:"allowPeerView"`
-	AllowPeerControl    bool              `json:"allowPeerControl"`
-	PriorityTier        string            `json:"priorityTier,omitempty"`
-	PriorityWeight      int               `json:"priorityWeight,omitempty"`
-	OnBattery           bool              `json:"onBattery,omitempty"`
-	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
-	Harnesses           []string          `json:"harnesses,omitempty"`
-	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
+	HostID              string                  `json:"hostId"`
+	Name                string                  `json:"name"`
+	OS                  string                  `json:"os,omitempty"`
+	Arch                string                  `json:"arch,omitempty"`
+	Version             string                  `json:"version,omitempty"`
+	Commit              string                  `json:"commit,omitempty"`
+	InstallKind         string                  `json:"installKind,omitempty"`
+	MinPeerVersion      string                  `json:"minPeerVersion,omitempty"`
+	UpdateState         string                  `json:"updateState,omitempty"`
+	SelfBundleSupported bool                    `json:"selfBundleSupported,omitempty"`
+	CompatStatus        string                  `json:"compatStatus,omitempty"`
+	CompatReason        string                  `json:"compatReason,omitempty"`
+	RequiredVersion     string                  `json:"requiredVersion,omitempty"`
+	Priority            int                     `json:"priority"`
+	Rank                int                     `json:"rank"`
+	IsSelf              bool                    `json:"isSelf"`
+	RoleState           cluster.RoleState       `json:"roleState"`
+	Online              bool                    `json:"online"`
+	LastSyncAt          string                  `json:"lastSyncAt,omitempty"`
+	AllowPeerView       bool                    `json:"allowPeerView"`
+	AllowPeerControl    bool                    `json:"allowPeerControl"`
+	AllowPeerIntranet   bool                    `json:"allowPeerIntranet"`
+	PriorityTier        string                  `json:"priorityTier,omitempty"`
+	PriorityWeight      int                     `json:"priorityWeight,omitempty"`
+	OnBattery           bool                    `json:"onBattery,omitempty"`
+	ActiveTaskCount     int                     `json:"activeTaskCount,omitempty"`
+	Harnesses           []string                `json:"harnesses,omitempty"`
+	Workspaces          []cluster.PeerWorkspace `json:"workspaces,omitempty"`
+	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 type clusterBotBadge struct {
 	ID     string `json:"id"`
@@ -109,7 +111,9 @@ func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 	if ctx == nil {
 		return
 	}
-	zzIf(len(s.configuredPeerHosts()) > 0, func() { s.evaluateFleetOwnership(ctx) })
+	if len(s.configuredPeerHosts()) > 0 {
+		s.evaluateFleetOwnership(ctx)
+	}
 	ticker := time.NewTicker(fleetHeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -132,12 +136,13 @@ type peerProbeResult struct {
 	meshPeerID                                                          string
 	meshListenAddrs                                                     []string
 	meshRelayAddr, meshLink                                             string
-	allowPeerView, allowPeerControl                                     *bool
+	allowPeerView, allowPeerControl, allowPeerIntranet                  *bool
 	priorityTier                                                        string
 	priorityWeight                                                      int
 	onBattery                                                           bool
 	activeTaskCount                                                     int
 	harnesses                                                           []string
+	workspaces                                                          []cluster.PeerWorkspace
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -152,7 +157,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 	if err != nil {
 		return peerProbeResult{}
 	}
-	zzIf(tok != "", func() { req.Header.Set("Authorization", "Bearer "+tok) })
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return peerProbeResult{}
@@ -172,35 +179,38 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 		Version        string            `json:"version"`
 		MinPeerVersion string            `json:"minPeerVersion"`
 		Hosts          []struct {
-			HostID              string   `json:"hostId"`
-			OS                  string   `json:"os"`
-			Arch                string   `json:"arch"`
-			Version             string   `json:"version"`
-			Commit              string   `json:"commit"`
-			InstallKind         string   `json:"installKind"`
-			MinPeerVersion      string   `json:"minPeerVersion"`
-			UpdateState         string   `json:"updateState"`
-			SelfBundleSupported bool     `json:"selfBundleSupported"`
-			IsSelf              bool     `json:"isSelf"`
-			Online              bool     `json:"online"`
-			AllowPeerView       *bool    `json:"allowPeerView"`
-			AllowPeerControl    *bool    `json:"allowPeerControl"`
-			PriorityTier        string   `json:"priorityTier"`
-			PriorityWeight      int      `json:"priorityWeight"`
-			OnBattery           bool     `json:"onBattery"`
-			ActiveTaskCount     int      `json:"activeTaskCount"`
-			Harnesses           []string `json:"harnesses"`
+			HostID              string                  `json:"hostId"`
+			OS                  string                  `json:"os"`
+			Arch                string                  `json:"arch"`
+			Version             string                  `json:"version"`
+			Commit              string                  `json:"commit"`
+			InstallKind         string                  `json:"installKind"`
+			MinPeerVersion      string                  `json:"minPeerVersion"`
+			UpdateState         string                  `json:"updateState"`
+			SelfBundleSupported bool                    `json:"selfBundleSupported"`
+			IsSelf              bool                    `json:"isSelf"`
+			Online              bool                    `json:"online"`
+			AllowPeerView       *bool                   `json:"allowPeerView"`
+			AllowPeerControl    *bool                   `json:"allowPeerControl"`
+			AllowPeerIntranet   *bool                   `json:"allowPeerIntranet"`
+			PriorityTier        string                  `json:"priorityTier"`
+			PriorityWeight      int                     `json:"priorityWeight"`
+			OnBattery           bool                    `json:"onBattery"`
+			ActiveTaskCount     int                     `json:"activeTaskCount"`
+			Harnesses           []string                `json:"harnesses"`
+			Workspaces          []cluster.PeerWorkspace `json:"workspaces"`
 		} `json:"hosts"`
 		Peers []struct {
-			ID               string   `json:"id"`
-			IsSelf           bool     `json:"isSelf"`
-			AllowPeerView    *bool    `json:"allowPeerView"`
-			AllowPeerControl *bool    `json:"allowPeerControl"`
-			PriorityTier     string   `json:"priorityTier"`
-			PriorityWeight   int      `json:"priorityWeight"`
-			OnBattery        bool     `json:"onBattery"`
-			ActiveTaskCount  int      `json:"activeTaskCount"`
-			Harnesses        []string `json:"harnesses"`
+			ID                string   `json:"id"`
+			IsSelf            bool     `json:"isSelf"`
+			AllowPeerView     *bool    `json:"allowPeerView"`
+			AllowPeerControl  *bool    `json:"allowPeerControl"`
+			AllowPeerIntranet *bool    `json:"allowPeerIntranet"`
+			PriorityTier      string   `json:"priorityTier"`
+			PriorityWeight    int      `json:"priorityWeight"`
+			OnBattery         bool     `json:"onBattery"`
+			ActiveTaskCount   int      `json:"activeTaskCount"`
+			Harnesses         []string `json:"harnesses"`
 		} `json:"peers"`
 		Mesh struct {
 			Enabled     bool     `json:"enabled"`
@@ -215,19 +225,39 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 	}
 	activeID, role := strings.TrimSpace(payload.ActiveHostID), cluster.RoleState(strings.TrimSpace(string(payload.RoleState)))
 	res := peerProbeResult{online: true, roleState: role, activeHostID: activeID, version: strings.TrimSpace(payload.Version), minPeerVersion: strings.TrimSpace(payload.MinPeerVersion)}
-	zzIf(res.version == "", func() { res.version = strings.TrimSpace(resp.Header.Get(protocol.HeaderVersion)) })
+	if res.version == "" {
+		res.version = strings.TrimSpace(resp.Header.Get(protocol.HeaderVersion))
+	}
 	for _, h := range payload.Hosts {
 		hid := strings.TrimSpace(h.HostID)
-		zzIf(activeID != "" && hid == activeID && h.Online, func() { res.activeHostOnline = true })
+		if activeID != "" && hid == activeID && h.Online {
+			res.activeHostOnline = true
+		}
 		if h.IsSelf || (payload.SelfHostID != "" && hid == strings.TrimSpace(payload.SelfHostID)) || hid == p.ID {
-			zzIf(h.Version != "", func() { res.version = strings.TrimSpace(h.Version) })
-			zzIf(h.Commit != "", func() { res.commit = strings.TrimSpace(h.Commit) })
-			zzIf(h.OS != "", func() { res.os = strings.TrimSpace(h.OS) })
-			zzIf(h.Arch != "", func() { res.arch = strings.TrimSpace(h.Arch) })
-			zzIf(h.InstallKind != "", func() { res.installKind = strings.TrimSpace(h.InstallKind) })
-			zzIf(h.MinPeerVersion != "", func() { res.minPeerVersion = strings.TrimSpace(h.MinPeerVersion) })
-			zzIf(h.UpdateState != "", func() { res.updateState = strings.TrimSpace(h.UpdateState) })
-			zzIf(h.SelfBundleSupported, func() { res.selfBundleSupported = true })
+			if h.Version != "" {
+				res.version = strings.TrimSpace(h.Version)
+			}
+			if h.Commit != "" {
+				res.commit = strings.TrimSpace(h.Commit)
+			}
+			if h.OS != "" {
+				res.os = strings.TrimSpace(h.OS)
+			}
+			if h.Arch != "" {
+				res.arch = strings.TrimSpace(h.Arch)
+			}
+			if h.InstallKind != "" {
+				res.installKind = strings.TrimSpace(h.InstallKind)
+			}
+			if h.MinPeerVersion != "" {
+				res.minPeerVersion = strings.TrimSpace(h.MinPeerVersion)
+			}
+			if h.UpdateState != "" {
+				res.updateState = strings.TrimSpace(h.UpdateState)
+			}
+			if h.SelfBundleSupported {
+				res.selfBundleSupported = true
+			}
 			if h.AllowPeerView != nil {
 				v := *h.AllowPeerView
 				res.allowPeerView = &v
@@ -236,10 +266,23 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 				c := *h.AllowPeerControl
 				res.allowPeerControl = &c
 			}
-			zzIf(h.PriorityTier != "", func() { res.priorityTier = strings.TrimSpace(h.PriorityTier) })
-			zzIf(h.PriorityWeight > 0, func() { res.priorityWeight = h.PriorityWeight })
+			if h.AllowPeerIntranet != nil {
+				in := *h.AllowPeerIntranet
+				res.allowPeerIntranet = &in
+			}
+			if h.PriorityTier != "" {
+				res.priorityTier = strings.TrimSpace(h.PriorityTier)
+			}
+			if h.PriorityWeight > 0 {
+				res.priorityWeight = h.PriorityWeight
+			}
 			res.onBattery, res.activeTaskCount = h.OnBattery, h.ActiveTaskCount
-			zzIf(len(h.Harnesses) > 0, func() { res.harnesses = append([]string(nil), h.Harnesses...) })
+			if len(h.Harnesses) > 0 {
+				res.harnesses = append([]string(nil), h.Harnesses...)
+			}
+			if len(h.Workspaces) > 0 {
+				res.workspaces = append([]cluster.PeerWorkspace(nil), h.Workspaces...)
+			}
 		}
 	}
 	for _, peer := range payload.Peers {
@@ -254,13 +297,27 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			c := *peer.AllowPeerControl
 			res.allowPeerControl = &c
 		}
-		zzIf(res.priorityTier == "" && peer.PriorityTier != "", func() { res.priorityTier = strings.TrimSpace(peer.PriorityTier) })
-		zzIf(res.priorityWeight == 0 && peer.PriorityWeight > 0, func() { res.priorityWeight = peer.PriorityWeight })
-		zzIf(len(res.harnesses) == 0 && len(peer.Harnesses) > 0, func() { res.harnesses = append([]string(nil), peer.Harnesses...) })
-		zzIf(!res.onBattery, func() { res.onBattery = peer.OnBattery })
-		zzIf(res.activeTaskCount == 0, func() { res.activeTaskCount = peer.ActiveTaskCount })
+		if res.allowPeerIntranet == nil && peer.AllowPeerIntranet != nil {
+			in := *peer.AllowPeerIntranet
+			res.allowPeerIntranet = &in
+		}
+		if res.priorityTier == "" && peer.PriorityTier != "" {
+			res.priorityTier = strings.TrimSpace(peer.PriorityTier)
+		}
+		if res.priorityWeight == 0 && peer.PriorityWeight > 0 {
+			res.priorityWeight = peer.PriorityWeight
+		}
+		if len(res.harnesses) == 0 && len(peer.Harnesses) > 0 {
+			res.harnesses = append([]string(nil), peer.Harnesses...)
+		}
+		if !res.onBattery {
+			res.onBattery = peer.OnBattery
+		}
+		if res.activeTaskCount == 0 {
+			res.activeTaskCount = peer.ActiveTaskCount
+		}
 	}
-	zzIf(!res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive, func() { res.activeHostOnline = true })
+	zzSet(!res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive, &res.activeHostOnline, true)
 	if payload.Mesh.Enabled && strings.TrimSpace(payload.Mesh.PeerID) != "" {
 		res.meshPeerID, res.meshListenAddrs, res.meshRelayAddr, res.meshLink = strings.TrimSpace(payload.Mesh.PeerID), append([]string(nil), payload.Mesh.ListenAddrs...), strings.TrimSpace(payload.Mesh.RelayAddr), strings.TrimSpace(payload.Mesh.Link)
 		s.recordDiscoveredPeerMesh(p, res.meshPeerID, res.meshListenAddrs, res.meshLink)
@@ -284,7 +341,9 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 		return
 	}
 	selfPriority := 10
-	zzIf(s.hub != nil, func() { selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot() })
+	if s.hub != nil {
+		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+	}
 	selfVersion, now := s.updateManager().CurrentVersion(), time.Now()
 	s.fleetObsMu.Lock()
 	prevObs := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
@@ -298,16 +357,21 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			return
 		}
 		pr := s.probePeerClusterStatus(ctx, p)
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...)}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
 			obs.CompatStatus, obs.CompatReason, obs.RequiredVersion, obs.Incompatible = compat.Status, compat.Reason, compat.RequiredVersion, compat.Status == protocol.CompatIncompatible
 		} else if prev, ok := prevObs[p.ID]; ok {
-			obs.LastSeenAt, obs.Version, obs.Commit, obs.OS, obs.Arch, obs.InstallKind, obs.MinPeerVersion, obs.CompatStatus = prev.LastSeenAt, prev.Version, prev.Commit, prev.OS, prev.Arch, prev.InstallKind, prev.MinPeerVersion, prev.CompatStatus
-			obs.CompatReason, obs.RequiredVersion, obs.Incompatible, obs.AllowPeerView, obs.AllowPeerControl, obs.PriorityTier, obs.PriorityWeight, obs.Harnesses = prev.CompatReason, prev.RequiredVersion, prev.Incompatible, prev.AllowPeerView, prev.AllowPeerControl, prev.PriorityTier, prev.PriorityWeight, append([]string(nil), prev.Harnesses...)
+			obs.LastSeenAt, obs.Version, obs.Commit, obs.OS, obs.Arch, obs.InstallKind, obs.MinPeerVersion, obs.CompatStatus, obs.CompatReason, obs.RequiredVersion, obs.Incompatible, obs.AllowPeerView = prev.LastSeenAt, prev.Version, prev.Commit, prev.OS, prev.Arch, prev.InstallKind, prev.MinPeerVersion, prev.CompatStatus, prev.CompatReason, prev.RequiredVersion, prev.Incompatible, prev.AllowPeerView
+			obs.AllowPeerControl, obs.AllowPeerIntranet, obs.PriorityTier, obs.PriorityWeight, obs.Harnesses, obs.Workspaces = prev.AllowPeerControl, prev.AllowPeerIntranet, prev.PriorityTier, prev.PriorityWeight, append([]string(nil), prev.Harnesses...), append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
 		}
 		nextObs[p.ID], obsSlice = obs, append(obsSlice, obs)
+		if s.hub != nil {
+			peerName := strings.TrimSpace(p.Label)
+			zzSet(peerName == "", &peerName, p.ID)
+			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
+		}
 	}
 	s.fleetObsMu.Lock()
 	s.fleetPeerObs = nextObs
@@ -352,13 +416,15 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(ctx context.Context, peers []conf
 		}
 		bestV, _ := update.ParseVersion(bestObs.Version)
 		cmp := update.Compare(candV, bestV)
-		zzIf(cmp > 0 || (cmp == 0 && nativeMatch && !bestNative), func() { bestPeer, bestObs, bestNative = p, obs, nativeMatch })
+		if cmp > 0 || (cmp == 0 && nativeMatch && !bestNative) {
+			bestPeer, bestObs, bestNative = p, obs, nativeMatch
+		}
 	}
 	if !foundBest {
 		return
 	}
 	idleSec, idleWait := update.DefaultPeerIdleSeconds, s.peerAutoUpdateIdleOverride
-	zzIf(idleWait > 0, func() { idleSec = 0 })
+	zzSet(idleWait > 0, &idleSec, 0)
 	_, _ = s.startApplyFromPeerHost(ctx, bestPeer, bestObs.Version, idleSec, idleWait, 0, false, true)
 }
 func canPeerServeNative(obs cluster.PeerObservation, wantOS, wantArch, wantKind string) bool {
@@ -370,12 +436,14 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 	selfHostID := s.selfHostID()
 	hostDisplay, _ := os.Hostname()
 	hostDisplay = strings.TrimSpace(hostDisplay)
-	zzIf(hostDisplay == "", func() { hostDisplay = selfHostID })
+	zzSet(hostDisplay == "", &hostDisplay, selfHostID)
 	rt := s.fleetRuntime()
 	roleState, activeHostID, lastMergeSummary, lastMergedAt := rt.Snapshot()
-	zzIf(activeHostID == "", func() { activeHostID = selfHostID })
+	zzSet(activeHostID == "", &activeHostID, selfHostID)
 	selfPriority := 10
-	zzIf(s.hub != nil, func() { selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot() })
+	if s.hub != nil {
+		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+	}
 	botsByDevice := make(map[string][]clusterBotBadge)
 	if s.hub != nil {
 		if bots, err := s.hub.Status(""); err == nil {
@@ -384,18 +452,22 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 					continue
 				}
 				target := strings.TrimSpace(b.DesktopTarget)
-				zzIf(target == "" || target == "local", func() { target = selfHostID })
+				zzSet(target == "" || target == "local", &target, selfHostID)
 				botsByDevice[target] = append(botsByDevice[target], clusterBotBadge{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Color: b.Color})
 			}
 		}
 	}
 	syncSt := syncer.SyncStatus{}
-	zzIf(s.hub != nil && s.hub.Config() != nil, func() { syncSt = s.syncService().Status() })
+	if s.hub != nil && s.hub.Config() != nil {
+		syncSt = s.syncService().Status()
+	}
 	lastSyncAt := ""
-	zzIf(syncSt.LastSync != nil, func() { lastSyncAt = syncSt.LastSync.CompletedAt })
+	if syncSt.LastSync != nil {
+		lastSyncAt = syncSt.LastSync.CompletedAt
+	}
 	updStatus := s.updateManager().Status()
 	selfVersion := updStatus.CurrentVersion
-	zzIf(selfVersion == "", func() { selfVersion = protocol.AppVersion })
+	zzSet(selfVersion == "", &selfVersion, protocol.AppVersion)
 	var selfNodeSettings struct {
 		PriorityTier   string
 		PriorityWeight int
@@ -405,7 +477,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		selfNodeSettings.PriorityTier, selfNodeSettings.PriorityWeight = ns.PriorityTier, ns.PriorityWeight
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(r.Context())
-	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: selfVersion, Commit: protocol.BuildCommit, InstallKind: updStatus.InstallKind, MinPeerVersion: protocol.MinPeerVersion, UpdateState: updStatus.State, SelfBundleSupported: updStatus.SelfUpdateSupported, CompatStatus: protocol.CompatCompatible, Priority: selfPriority, IsSelf: true, RoleState: roleState, Online: true, LastSyncAt: lastSyncAt, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), PriorityTier: selfNodeSettings.PriorityTier, PriorityWeight: selfNodeSettings.PriorityWeight, OnBattery: localCap.OnBattery, ActiveTaskCount: localCap.ActiveTasks, Harnesses: localCap.ReadyHarnesses(), ActiveBots: botsByDevice[selfHostID]}}
+	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: selfVersion, Commit: protocol.BuildCommit, InstallKind: updStatus.InstallKind, MinPeerVersion: protocol.MinPeerVersion, UpdateState: updStatus.State, SelfBundleSupported: updStatus.SelfUpdateSupported, CompatStatus: protocol.CompatCompatible, Priority: selfPriority, IsSelf: true, RoleState: roleState, Online: true, LastSyncAt: lastSyncAt, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), AllowPeerIntranet: s.peerIntranetAllowed(), PriorityTier: selfNodeSettings.PriorityTier, PriorityWeight: selfNodeSettings.PriorityWeight, OnBattery: localCap.OnBattery, ActiveTaskCount: localCap.ActiveTasks, Harnesses: localCap.ReadyHarnesses(), Workspaces: s.hub.SnapshotLocalProjectWorkspaces(r.Context()), ActiveBots: botsByDevice[selfHostID]}}
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
 	for k, v := range s.fleetPeerObs {
@@ -419,14 +491,24 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		}
 		peerIDs[p.ID] = true
 		label := strings.TrimSpace(p.Label)
-		zzIf(label == "", func() { label = p.ID })
+		zzSet(label == "", &label, p.ID)
 		pState := cluster.RoleStandby
-		zzIf(activeHostID == p.ID, func() { pState = cluster.RoleActive })
+		if activeHostID == p.ID {
+			pState = cluster.RoleActive
+		}
 		obs, peerAllowView := peerObsSnap[p.ID], true
-		zzIf(obs.AllowPeerView != nil, func() { peerAllowView = *obs.AllowPeerView })
+		if obs.AllowPeerView != nil {
+			peerAllowView = *obs.AllowPeerView
+		}
 		peerAllowControl := peerAllowView
-		zzIf(obs.AllowPeerControl != nil, func() { peerAllowControl = *obs.AllowPeerControl })
-		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: label, OS: obs.OS, Arch: obs.Arch, Version: obs.Version, Commit: obs.Commit, InstallKind: obs.InstallKind, MinPeerVersion: obs.MinPeerVersion, UpdateState: obs.UpdateState, SelfBundleSupported: obs.SelfBundleSupported, CompatStatus: obs.CompatStatus, CompatReason: obs.CompatReason, RequiredVersion: obs.RequiredVersion, Priority: p.Priority, IsSelf: false, RoleState: pState, Online: obs.Online, LastSyncAt: lastSyncAt, AllowPeerView: peerAllowView, AllowPeerControl: peerAllowControl, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, OnBattery: obs.OnBattery, ActiveTaskCount: obs.ActiveTaskCount, Harnesses: append([]string(nil), obs.Harnesses...), ActiveBots: botsByDevice["host:"+p.ID]})
+		if obs.AllowPeerControl != nil {
+			peerAllowControl = *obs.AllowPeerControl
+		}
+		peerAllowIntranet := true
+		if obs.AllowPeerIntranet != nil {
+			peerAllowIntranet = *obs.AllowPeerIntranet
+		}
+		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: label, OS: obs.OS, Arch: obs.Arch, Version: obs.Version, Commit: obs.Commit, InstallKind: obs.InstallKind, MinPeerVersion: obs.MinPeerVersion, UpdateState: obs.UpdateState, SelfBundleSupported: obs.SelfBundleSupported, CompatStatus: obs.CompatStatus, CompatReason: obs.CompatReason, RequiredVersion: obs.RequiredVersion, Priority: p.Priority, IsSelf: false, RoleState: pState, Online: obs.Online, LastSyncAt: lastSyncAt, AllowPeerView: peerAllowView, AllowPeerControl: peerAllowControl, AllowPeerIntranet: peerAllowIntranet, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, OnBattery: obs.OnBattery, ActiveTaskCount: obs.ActiveTaskCount, Harnesses: append([]string(nil), obs.Harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), ActiveBots: botsByDevice["host:"+p.ID]})
 	}
 	sort.Slice(hosts, func(i, j int) bool {
 		if hosts[i].Priority != hosts[j].Priority {
@@ -466,14 +548,16 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	var conflicts []state.SyncConflict
-	zzIf(s.hub != nil && s.hub.Store() != nil, func() { conflicts, _ = s.hub.Store().ListSyncConflicts(false) })
-	zzIf(conflicts == nil, func() { conflicts = []state.SyncConflict{} })
+	if s.hub != nil && s.hub.Store() != nil {
+		conflicts, _ = s.hub.Store().ListSyncConflicts(false)
+	}
+	zzSet(conflicts == nil, &conflicts, []state.SyncConflict{})
 	meshPeers, schedSnap := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, botsByDevice)
 	s.annotateMeshPeersClientDevice(r, meshPeers)
 	deviceOrder := schedSnap.DeviceOrder
-	zzIf(deviceOrder == nil, func() { deviceOrder = []string{} })
+	zzSet(deviceOrder == nil, &deviceOrder, []string{})
 	onDemandDevices := schedSnap.OnDemandDevices
-	zzIf(onDemandDevices == nil, func() { onDemandDevices = []string{} })
+	zzSet(onDemandDevices == nil, &onDemandDevices, []string{})
 	writeJSON(w, http.StatusOK, map[string]any{"selfHostId": selfHostID, "activeHostId": activeHostID, "roleState": roleState, "version": selfVersion, "minPeerVersion": protocol.MinPeerVersion, "minNodeVersion": protocol.MinNodeVersion, "minClientVersion": protocol.MinClientVersion, "offline": roleState == cluster.RoleOfflineLocal, "hosts": hosts, "nodes": nodesOut, "peers": meshPeers, "deviceOrder": deviceOrder, "onDemandDevices": onDemandDevices, "deviceOrderUpdatedAt": schedSnap.UpdatedAt, "mobileClients": mobiles, "conflicts": conflicts, "lastSync": syncSt.LastSync, "lastMergeSummary": lastMergeSummary, "lastMergedAt": lastMergedAt, "mesh": s.meshStatus()})
 }
 func (s *HTTPServer) handleClusterHostsReorder(w http.ResponseWriter, r *http.Request) {
@@ -593,7 +677,9 @@ func sanitizePeerPublicURL(raw string) string {
 					removed = true
 				}
 			}
-			zzIf(removed, func() { u.RawQuery = q.Encode() })
+			if removed {
+				u.RawQuery = q.Encode()
+			}
 		}
 		clean = u.String()
 	} else if idx := strings.IndexByte(clean, '#'); idx >= 0 {
@@ -604,7 +690,7 @@ func sanitizePeerPublicURL(raw string) string {
 func splitPeerURLAndToken(rawURL, explicitToken string) (cleanURL, token string) {
 	clean, linkTok := tunnel.ExtractTokenFromLink(rawURL)
 	token = strings.TrimSpace(explicitToken)
-	zzIf(token == "", func() { token = strings.TrimSpace(linkTok) })
+	zzSet(token == "", &token, strings.TrimSpace(linkTok))
 	if token == "" {
 		if u, err := url.Parse(strings.TrimSpace(clean)); err == nil && u.Scheme != "" && u.RawQuery != "" {
 			q := u.Query()
@@ -659,9 +745,11 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 	selfHostID := s.selfHostID()
 	hostDisplay, _ := os.Hostname()
 	hostDisplay = strings.TrimSpace(hostDisplay)
-	zzIf(hostDisplay == "", func() { hostDisplay = selfHostID })
+	zzSet(hostDisplay == "", &hostDisplay, selfHostID)
 	selfPriority := 10
-	zzIf(s.hub != nil, func() { selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot() })
+	if s.hub != nil {
+		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+	}
 	var cur cluster.ClusterManifest
 	hasCur := false
 	if s.manifestState != nil {
@@ -686,16 +774,24 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 		}
 		seen[pid] = true
 		label := strings.TrimSpace(p.Label)
-		zzIf(label == "", func() { label = pid })
+		zzSet(label == "", &label, pid)
 		entry := cluster.ManifestHost{HostID: pid, Name: label, Priority: p.Priority, URL: sanitizePeerPublicURL(p.URL)}
 		if prev, ok := prevHostsByID[pid]; ok {
 			entry.OS, entry.Arch, entry.PubKey, entry.Addresses = prev.OS, prev.Arch, prev.PubKey, append([]string(nil), prev.Addresses...)
 		}
 		if extraHost != nil && strings.TrimSpace(extraHost.HostID) == pid {
-			zzIf(extraHost.Name != "", func() { entry.Name = extraHost.Name })
-			zzIf(extraHost.OS != "", func() { entry.OS = extraHost.OS })
-			zzIf(extraHost.Arch != "", func() { entry.Arch = extraHost.Arch })
-			zzIf(extraHost.PubKey != "", func() { entry.PubKey = extraHost.PubKey })
+			if extraHost.Name != "" {
+				entry.Name = extraHost.Name
+			}
+			if extraHost.OS != "" {
+				entry.OS = extraHost.OS
+			}
+			if extraHost.Arch != "" {
+				entry.Arch = extraHost.Arch
+			}
+			if extraHost.PubKey != "" {
+				entry.PubKey = extraHost.PubKey
+			}
 			if cleanExtraURL := sanitizePeerPublicURL(extraHost.URL); cleanExtraURL != "" {
 				entry.URL = cleanExtraURL
 			}
@@ -708,8 +804,8 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 			seen[ehID] = true
 			cp := *extraHost
 			cp.URL = sanitizePeerPublicURL(cp.URL)
-			zzIf(cp.Priority <= 0, func() { cp.Priority = 20 })
-			zzIf(cp.Name == "", func() { cp.Name = ehID })
+			zzSet(cp.Priority <= 0, &cp.Priority, 20)
+			zzSet(cp.Name == "", &cp.Name, ehID)
 			nextHosts = append(nextHosts, cp)
 		}
 	}
@@ -722,7 +818,9 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 	revokedSet := make(map[string]bool, len(cur.RevokedHostIDs)+1)
 	for _, rid := range cur.RevokedHostIDs {
 		rid = strings.TrimSpace(rid)
-		zzIf(rid != "" && !seen[rid], func() { revokedSet[rid] = true })
+		if rid != "" && !seen[rid] {
+			revokedSet[rid] = true
+		}
 	}
 	if rid := strings.TrimSpace(revokedHostID); rid != "" && rid != selfHostID {
 		revokedSet[rid] = true
@@ -730,7 +828,9 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 			if rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(prevHost.PubKey)); err == nil && len(rawKey) == 32 {
 				var pid mesh.PeerID
 				copy(pid[:], rawKey)
-				zzIf(!pid.IsZero() && s.hub != nil, func() { s.hub.RevokeMeshPeer(pid) })
+				if !pid.IsZero() && s.hub != nil {
+					s.hub.RevokeMeshPeer(pid)
+				}
 			}
 		}
 	}
@@ -794,7 +894,9 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 			} else if rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rid)); err == nil && len(rawKey) == 32 {
 				var pid mesh.PeerID
 				copy(pid[:], rawKey)
-				zzIf(!pid.IsZero(), func() { s.hub.RevokeMeshPeer(pid) })
+				if !pid.IsZero() {
+					s.hub.RevokeMeshPeer(pid)
+				}
 			}
 		}
 	}
@@ -810,7 +912,7 @@ func (s *HTTPServer) isMeshPeerRevoked(peer mesh.PeerID) bool {
 		m, hasManifest = *s.manifestState, true
 	} else if s.hub != nil && s.hub.Store() != nil {
 		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
-			zzIf(json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "", func() { hasManifest = true })
+			zzSet(json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "", &hasManifest, true)
 		}
 	}
 	s.clusterMu.Unlock()
@@ -854,7 +956,9 @@ func doPeerJSONGet(ctx context.Context, cli *http.Client, targetURL, token strin
 	if err != nil {
 		return 0, err
 	}
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return 0, err
@@ -970,7 +1074,7 @@ func (s *HTTPServer) handleClusterJoinPreview(w http.ResponseWriter, r *http.Req
 	cleanup()
 	localCfg := s.hub.ConfigSnapshotForJoin()
 	plan, remoteHostID := syncer.BuildJoinMergePlan(localCfg, bundle, s.selfHostID()), derivePeerHostID(body.PeerID, bundle.SourceHost, cleanPeerURL, remoteManifest)
-	zzIf(plan.RemoteHostID == "", func() { plan.RemoteHostID = remoteHostID })
+	zzSet(plan.RemoteHostID == "", &plan.RemoteHostID, remoteHostID)
 	var remoteVer, remoteMinPeer string
 	if remoteMeta != nil {
 		remoteVer, remoteMinPeer = strings.TrimSpace(remoteMeta.Version), strings.TrimSpace(remoteMeta.MinPeerVersion)
@@ -1040,7 +1144,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		}
 		choice := body.BotResolutions[item.BotID]
 		strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
-		zzIf(strategy == "", func() { strategy = item.DefaultStrategy })
+		zzSet(strategy == "", &strategy, item.DefaultStrategy)
 		switch strategy {
 		case syncer.BotStrategyKeepRemote:
 			applyOpts.ForceRemoteBots[item.BotID] = true
@@ -1050,7 +1154,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 			applyOpts.SkipBots[item.BotID] = true
 		case syncer.BotStrategyRenameLocal:
 			newID := strings.TrimSpace(choice.NewID)
-			zzIf(newID == "", func() { newID = item.SuggestedRenameID })
+			zzSet(newID == "", &newID, item.SuggestedRenameID)
 			if newID == "" || newID == item.BotID || !isValidJoinBotID(newID) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for bot %q", newID, item.BotID)})
 				return
@@ -1070,13 +1174,13 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		case syncer.ProjectPlanIDCollisionDiffRepo:
 			choice := body.ProjectResolutions[item.ProjectID]
 			strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
-			zzIf(strategy == "", func() { strategy = item.DefaultStrategy })
+			zzSet(strategy == "", &strategy, item.DefaultStrategy)
 			switch strategy {
 			case syncer.ProjectStrategyKeepLocal, syncer.ProjectStrategySkip:
 				applyOpts.SkipProjects[item.RemoteProjectID] = true
 			case syncer.ProjectStrategyRenameLocal:
 				newID := strings.TrimSpace(choice.NewID)
-				zzIf(newID == "", func() { newID = item.SuggestedRenameID })
+				zzSet(newID == "", &newID, item.SuggestedRenameID)
 				if err := project.ValidateProjectID(newID); err != nil || newID == item.LocalProjectID {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for project %q", newID, item.LocalProjectID)})
 					return
@@ -1084,7 +1188,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 				projRenames = append(projRenames, renameOp{oldID: item.LocalProjectID, newID: newID})
 			case syncer.ProjectStrategyRenameRemote:
 				newID := strings.TrimSpace(choice.NewID)
-				zzIf(newID == "", func() { newID = item.SuggestedRenameID })
+				zzSet(newID == "", &newID, item.SuggestedRenameID)
 				if err := project.ValidateProjectID(newID); err != nil || newID == item.RemoteProjectID {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid newId %q for remote project %q", newID, item.RemoteProjectID)})
 					return
@@ -1096,9 +1200,11 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 			}
 		case syncer.ProjectPlanSameRepoDiffID:
 			choice, ok := body.ProjectResolutions[item.RemoteProjectID]
-			zzIf(!ok, func() { choice = body.ProjectResolutions[item.LocalProjectID] })
+			if !ok {
+				choice = body.ProjectResolutions[item.LocalProjectID]
+			}
 			strategy := strings.ToLower(strings.TrimSpace(choice.Strategy))
-			zzIf(strategy == "", func() { strategy = item.DefaultStrategy })
+			zzSet(strategy == "", &strategy, item.DefaultStrategy)
 			switch strategy {
 			case syncer.ProjectStrategyUnifyRemote:
 				projRenames = append(projRenames, renameOp{oldID: item.LocalProjectID, newID: item.RemoteProjectID})
@@ -1268,6 +1374,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				totalConflicts += len(sum.Conflicts)
 			}
 		}
+		zzSet(s.syncPeerVault(pctx, cli, base, tok, direction), &peerOK, true)
 		cleanup()
 		cancel()
 		if peerOK {
@@ -1297,7 +1404,7 @@ func (s *HTTPServer) handleSyncNow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	direction := strings.ToLower(strings.TrimSpace(body.Direction))
-	zzIf(direction == "", func() { direction = "pull" })
+	zzSet(direction == "", &direction, "pull")
 	switch direction {
 	case "pull", "push", "both":
 	default:

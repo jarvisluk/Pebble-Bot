@@ -44,9 +44,7 @@ func TestDatagramFragmentAndOutOfOrderReassembly(t *testing.T) {
 		tbFailIf(t, len(pkt) > MaxDatagramSize, "fragment %d len = %d > MaxDatagramSize %d", i, len(pkt), MaxDatagramSize)
 	}
 	var pliCalls int
-	r := NewDatagramReassembler(ReassemblerConfig{
-		OnPLI: func(_ uint16, _ uint32, _ string) { pliCalls++ },
-	})
+	r := NewDatagramReassembler(ReassemblerConfig{OnPLI: func(_ uint16, _ uint32, _ string) { pliCalls++ }})
 	var completed *ReassembledFrame
 	for i := len(pkts) - 1; i >= 0; i-- {
 		frame, err := r.Push(pkts[i])

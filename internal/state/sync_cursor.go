@@ -102,7 +102,9 @@ func (s *Store) SetMeta(key, value string) error {
 		s.hostIDMu.Lock()
 		defer s.hostIDMu.Unlock()
 		err := s.setMetaLocked(key, value)
-		zzIf(err == nil, func() { s.hostID = strings.TrimSpace(value) })
+		if err == nil {
+			s.hostID = strings.TrimSpace(value)
+		}
 		return err
 	}
 	return s.setMetaLocked(key, value)
@@ -123,7 +125,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
 	}
-	zzIf(limit <= 0 || limit > 1000, func() { limit = 500 })
+	zzSet(limit <= 0 || limit > 1000, &limit, 500)
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	if excludeOrigin == "" {
 		rows, err := s.reader().Query(
@@ -151,7 +153,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 				return nil, afterRowID, err
 			}
 			r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-			zzIf(r.RowID > next, func() { next = r.RowID })
+			zzSet(r.RowID > next, &next, r.RowID)
 			out = append(out, r)
 		}
 		return out, next, rows.Err()
@@ -193,13 +195,13 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			return nil, afterRowID, err
 		}
 		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-		zzIf(r.RowID > next, func() { next = r.RowID })
+		zzSet(r.RowID > next, &next, r.RowID)
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, afterRowID, err
 	}
-	zzIf(len(out) < limit && maxID > next, func() { next = maxID })
+	zzSet(len(out) < limit && maxID > next, &next, maxID)
 	return out, next, nil
 }
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
@@ -231,7 +233,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			first_step_context_tokens = CASE WHEN messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0 THEN excluded.first_step_context_tokens ELSE messages.first_step_context_tokens END,
 			cache_hit_rate            = CASE
 				WHEN messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0 THEN excluded.cache_hit_rate
-				WHEN messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
+				WHEN messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
 				ELSE messages.cache_hit_rate
 			END,
 			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END
@@ -247,7 +249,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			(messages.context_tokens = 0 AND excluded.context_tokens > 0) OR
 			(messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0) OR
 			(messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0) OR
-			(messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
+			(messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
 			(messages.rotation_json = '' AND excluded.rotation_json != '')
 	`)
 	if err != nil {
@@ -265,7 +267,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		toolsJSON := r.ToolsJSON
 		toolsJSON = cmp.Or(toolsJSON, "[]")
 		cacheHitRate := r.CacheHitRate
-		zzIf(cacheHitRate == 0 && r.InputTokens == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.Role != "assistant" && r.Role != "internal" && r.Role != "bot_out", func() { cacheHitRate = -1 })
+		zzSet(cacheHitRate == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.FirstStepContextTokens == 0, &cacheHitRate, -1)
 		res, err := stmt.Exec(uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt))
 		if err != nil {
 			return 0, err
@@ -287,7 +289,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	if s == nil || s.reader() == nil {
 		return nil, afterCursor, nil
 	}
-	zzIf(limit <= 0 || limit > 1000, func() { limit = 500 })
+	zzSet(limit <= 0 || limit > 1000, &limit, 500)
 	afterTS, afterID, hasID := ParseRoutineRunCursor(afterCursor)
 	var legacyMarker int
 	if hasLegacyRows := s.reader().QueryRow(`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != ? LIMIT 1`, len(FixedWidthUTCFormat)).Scan(&legacyMarker) == nil; hasLegacyRows {
@@ -324,7 +326,9 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 			}
 			return all[i].ID < all[j].ID
 		})
-		zzIf(len(all) > limit, func() { all = all[:limit] })
+		if len(all) > limit {
+			all = all[:limit]
+		}
 		next := afterCursor
 		if len(all) > 0 {
 			last := all[len(all)-1]
@@ -455,7 +459,7 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, nil
 	}
-	zzIf(limit <= 0 || limit > 50, func() { limit = 8 })
+	zzSet(limit <= 0 || limit > 50, &limit, 8)
 	rows, err := s.reader().Query(
 		`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,

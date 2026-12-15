@@ -5,6 +5,8 @@ import (
 	"bot-hub/internal/harness"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,8 +48,12 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 	mh := &mockHarness{
 		kind: "fake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			tbIf(opts.OnText != nil, func() { opts.OnText("part1-") })
-			tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("read_file") })
+			if opts.OnText != nil {
+				opts.OnText("part1-")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("read_file")
+			}
 			close(step1Sent)
 			select {
 			case <-allowStep2:
@@ -55,15 +61,20 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 				canceledCount.Add(1)
 				return nil, ctx.Err()
 			}
-			tbIf(opts.OnThought != nil, func() { opts.OnThought("thinking") })
-			tbIf(opts.OnText != nil, func() { opts.OnText("part2") })
+			if opts.OnThought != nil {
+				opts.OnThought("thinking")
+			}
+			if opts.OnText != nil {
+				opts.OnText("part2")
+			}
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-123", Text: "part1-part2"}, nil
 		},
 	}
 	srv, stop := startTestServer(t, stateDir, "0.2.52", "aaa111", mh)
 	defer stop()
 	meta := srv.Meta()
-	c1, detach1 := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta}), make(chan struct{})
+	c1, detach1, part1Received := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta}), make(chan struct{}), make(chan struct{})
+	var part1Once sync.Once
 	var seenMu sync.Mutex
 	var seenText strings.Builder
 	var lastSeq int64
@@ -72,19 +83,27 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 		_, err := c1.StartRun(context.Background(), detach1, StartRunRequest{RunID: "run-1", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "hello"}}, RunCallbacks{
 			OnSeq: func(seq int64) {
 				seenMu.Lock()
-				tbIf(seq > lastSeq, func() { lastSeq = seq })
+				zzSet(seq > lastSeq, &lastSeq, seq)
 				seenMu.Unlock()
 			},
 			OnText: func(chunk string) {
 				seenMu.Lock()
 				seenText.WriteString(chunk)
+				got := seenText.String()
 				seenMu.Unlock()
+				if strings.Contains(got, "part1-") {
+					part1Once.Do(func() { close(part1Received) })
+				}
 			},
 		})
 		startErrCh <- err
 	}()
 	<-step1Sent
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-part1Received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for client 1 to receive part1-")
+	}
 	close(detach1)
 	select {
 	case err := <-startErrCh:
@@ -103,13 +122,11 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 	seenMu.Unlock()
 	var replayedText strings.Builder
 	var replayedThought string
-	res, err := c2.AttachRun(context.Background(), nil, "run-1", resumeFrom, RunCallbacks{
-		OnText:    func(chunk string) { replayedText.WriteString(chunk) },
-		OnThought: func(chunk string) { replayedThought += chunk },
-	})
-	tbFailIf(t, err != nil, "AttachRun: %v", err)
+	res := tbVal(c2.AttachRun(context.Background(), nil, "run-1", resumeFrom, RunCallbacks{OnText: func(chunk string) { replayedText.WriteString(chunk) }, OnThought: func(chunk string) { replayedThought += chunk }}))(t, "AttachRun: %v")
 	tbFailIf(t, res == nil || res.Text != "part1-part2" || res.SessionID != "rt-123", "unexpected TurnResult: %+v", res)
-	tbLazyF(t, replayedText.String() != "part2" || replayedThought != "thinking", "unexpected replay: text=%q thought=%q", func() []any { return []any{replayedText.String(), replayedThought} })
+	if replayedText.String() != "part2" || replayedThought != "thinking" {
+		t.Fatalf("unexpected replay: text=%q thought=%q", replayedText.String(), replayedThought)
+	}
 	tbMustf(t, c2.AckRun(context.Background(), "run-1"), "AckRun: %v")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -138,7 +155,9 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 			select {
 			case sr := <-opts.SteerCh:
 				steeredPrompt.Store(sr.Prompt)
-				tbIf(sr.ResultCh != nil, func() { sr.ResultCh <- nil })
+				if sr.ResultCh != nil {
+					sr.ResultCh <- nil
+				}
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -168,7 +187,7 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 	if err := <-errCh; !errors.Is(err, ErrRunDetached) {
 		t.Fatalf("expected ErrRunDetached, got %v", err)
 	}
-	steerCh := make(chan harness.SteerRequest, 1)
+	steerCh, questionAnswered := make(chan harness.SteerRequest, 1), make(chan struct{})
 	var gotQTitle string
 	resCh, attachErrCh := make(chan *harness.TurnResult, 1), make(chan error, 1)
 	go func() {
@@ -176,13 +195,18 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 			SteerCh: steerCh,
 			OnQuestion: func(_ context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
 				gotQTitle = req.Title
+				close(questionAnswered)
 				return harness.QuestionResponse{Answers: map[string]any{"ok": "yes"}}, nil
 			},
 		})
 		resCh <- res
 		attachErrCh <- err
 	}()
-	time.Sleep(80 * time.Millisecond)
+	select {
+	case <-questionAnswered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reattached client to answer question")
+	}
 	sRes := make(chan error, 1)
 	steerCh <- harness.SteerRequest{Prompt: "use fast path", ResultCh: sRes}
 	tbMustf(t, <-sRes, "SteerRun failed: %v")
@@ -267,12 +291,36 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 			gotText.WriteString(chunk)
 		},
 		OnThought: func(chunk string) { gotThought.WriteString(chunk) },
-		OnToolUse: func(toolName string) { tbIf(toolName == "read", func() { toolCalls++ }) },
+		OnToolUse: func(toolName string) {
+			if toolName == "read" {
+				toolCalls++
+			}
+		},
 	})
 	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "StartRun burst failed: res=%+v err=%v", res, err)
 	if want := strings.Repeat("ab", tokenCount) + "end"; gotText.String() != want {
 		t.Fatalf("streamed text length=%d, want %d", gotText.Len(), len(want))
 	}
-	tbLazyF(t, gotThought.String() != "t1t2" || toolCalls != 1, "unexpected thought=%q toolCalls=%d", func() []any { return []any{gotThought.String(), toolCalls} })
+	if gotThought.String() != "t1t2" || toolCalls != 1 {
+		t.Fatalf("unexpected thought=%q toolCalls=%d", gotThought.String(), toolCalls)
+	}
 	tbFailIf(t, textCalls >= tokenCount/4, "expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
+}
+func TestResolveDaemonWorkDir(t *testing.T) {
+	root := t.TempDir()
+	stateDir, cfgPath := filepath.Join(root, "state"), filepath.Join(root, "config", "bots.json")
+	tbMust(t, os.MkdirAll(stateDir, 0o700))
+	tbMust(t, os.MkdirAll(filepath.Dir(cfgPath), 0o700))
+	if got := resolveDaemonWorkDir(stateDir, cfgPath); got != root {
+		t.Fatalf("resolveDaemonWorkDir(%q, %q) = %q, want %q", stateDir, cfgPath, got, root)
+	}
+	if got := resolveDaemonWorkDir(stateDir, ""); got != root {
+		t.Fatalf("resolveDaemonWorkDir(%q, \"\") = %q, want %q", stateDir, got, root)
+	}
+	custom := filepath.Join(root, "custom")
+	tbMust(t, os.MkdirAll(custom, 0o700))
+	if got := resolveDaemonWorkDir(custom, ""); got != custom {
+		t.Fatalf("resolveDaemonWorkDir(%q, \"\") = %q, want %q", custom, got, custom)
+	}
+	tbGotEq(t, resolveDaemonWorkDir(string(filepath.Separator), ""), "", "resolveDaemonWorkDir(root) = %q, want empty")
 }

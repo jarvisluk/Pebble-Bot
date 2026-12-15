@@ -308,6 +308,72 @@ func (e *Engine) Env() []string {
 	}
 	return nil
 }
+func (e *Engine) VirtualDisplayID() uint32 {
+	if e == nil || e.vm == nil {
+		return 0
+	}
+	if wb, ok := e.vm.backend.(windowBorrower); ok {
+		return wb.DisplayID()
+	}
+	return 0
+}
+func (e *Engine) BorrowWindow(ctx context.Context, app, windowID string) (*BorrowedWindow, error) {
+	if e == nil || e.vm == nil {
+		return nil, errors.New("desktop engine unavailable")
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil, ErrWindowBorrowUnsupported
+	}
+	if err := e.prepareActive(ctx); err != nil {
+		return nil, err
+	}
+	return wb.BorrowWindow(ctx, app, parseWindowIDUint32(windowID))
+}
+func (e *Engine) ReturnWindow(ctx context.Context, id string) error {
+	if e == nil || e.vm == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return ErrWindowBorrowUnsupported
+	}
+	if err := wb.ReturnWindow(ctx, id); err != nil {
+		return err
+	}
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return nil
+}
+func (e *Engine) ReturnAllWindows(ctx context.Context) error {
+	if e == nil || e.vm == nil {
+		return nil
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil
+	}
+	err := wb.ReturnAllWindows(ctx)
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return err
+}
+func (e *Engine) BorrowedWindows() []BorrowedWindow {
+	if e == nil || e.vm == nil {
+		return nil
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil
+	}
+	return wb.BorrowedWindows()
+}
+func (e *Engine) tryCloseIfStopped() bool {
+	if e == nil || e.vm == nil {
+		return false
+	}
+	return e.vm.tryCloseIfStopped()
+}
 func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) {
 	if e == nil || e.vm == nil {
 		return nil, errors.New("desktop engine unavailable")
@@ -392,15 +458,12 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		e.statusMu.Unlock()
 	}
 	b, hasFFmpeg := fallbackBounds(ctx), cachedHasFFmpeg()
-	linuxSupported := runtime.GOOS == "linux" && (hostAvail || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg)))
+	linuxSupported := runtime.GOOS == "linux" && (hostAvail || (vst.UsingNative && hasFFmpeg) || (vst.Virtual && vst.VirtualReady && hasFFmpeg))
 	st := &HostStatus{Platform: runtime.GOOS, Supported: runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported, Backend: "fallback", LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, Virtual: vst.Virtual, PowerState: string(vst.PowerState), KeepAwake: vst.KeepAwake, Installable: vst.Installable, MissingDeps: vst.MissingDeps, InstallCommand: vst.InstallCommand, DisplayServer: vst.DisplayServer}
 	if nativeCaptureAvailable() {
 		st.Backend = "native (ScreenCaptureKit)"
 	} else if hasFFmpeg {
 		st.Backend = "native (ffmpeg)"
-	}
-	if runtime.GOOS == "linux" && hasAgentDesktop() && !hostAvail {
-		st.Backend = "agent-desktop"
 	}
 	if e.host.Available() {
 		type hostStatusPayload struct {
@@ -552,7 +615,10 @@ func (e *Engine) StreamInputEnabled() bool {
 	return !e.streamInputDisabled.Load()
 }
 func (e *Engine) FocusedElementEditable(ctx context.Context) (bool, bool) {
-	if e == nil || e.vm != nil && e.vm.Status().Virtual {
+	if e == nil {
+		return false, false
+	}
+	if e.vm != nil && e.vm.Status().Virtual {
 		return false, false
 	}
 	return focusedElementEditableNative(ctx)

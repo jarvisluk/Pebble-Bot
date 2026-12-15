@@ -2,26 +2,19 @@ import Foundation; enum BotSortMode: String, CaseIterable { case recent; case ma
 enum BotManualEntry: Codable, Equatable, Hashable {
     case bot(String); case group(String); private enum CodingKeys: String, CodingKey { case type; case id }
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self); let type = try c.decode(String.self, forKey: .type); let id = try c.decode(String.self, forKey: .id)
-        switch type {
-        case "group": self = .group(id); default: self = .bot(id)
-        }
+        let c = try decoder.container(keyedBy: CodingKeys.self); let type = try c.decode(String.self, forKey: .type); let id = try c.decode(String.self, forKey: .id); switch type { case "group": self = .group(id); default: self = .bot(id) }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .bot(let id):
-            try c.encode("bot", forKey: .type); try c.encode(id, forKey: .id)
-        case .group(let id): try c.encode("group", forKey: .type); try c.encode(id, forKey: .id)
+        case .bot(let id): try c.encode("bot", forKey: .type); try c.encode(id, forKey: .id); case .group(let id): try c.encode("group", forKey: .type); try c.encode(id, forKey: .id)
         }
     }
 }
 enum BotDragPayload: Equatable {
     case pinned(String); case bot(String); case group(String); private static let pinnedPrefix = "pebble-pinned:"; private static let botPrefix = "pebble-bot:"; private static let groupPrefix = "pebble-group:"
     var encoded: String {
-        switch self {
-        case .pinned(let id): return Self.pinnedPrefix + id; case .bot(let id): return Self.botPrefix + id; case .group(let id): return Self.groupPrefix + id
-        }
+        switch self { case .pinned(let id): return Self.pinnedPrefix + id; case .bot(let id): return Self.botPrefix + id; case .group(let id): return Self.groupPrefix + id }
     }
     static func decode(_ raw: String) -> BotDragPayload? {
         if raw.hasPrefix(pinnedPrefix) { let id = String(raw.dropFirst(pinnedPrefix.count)); return id.isEmpty ? nil : .pinned(id) }; if raw.hasPrefix(botPrefix) { let id = String(raw.dropFirst(botPrefix.count)); return id.isEmpty ? nil : .bot(id) }; if raw.hasPrefix(groupPrefix) { let id = String(raw.dropFirst(groupPrefix.count)); return id.isEmpty ? nil : .group(id) }; return nil
@@ -33,9 +26,7 @@ struct ResolvedBotItem: Identifiable, Equatable {
 enum ResolvedManualItem: Identifiable, Equatable {
     case bot(ResolvedBotItem); case group(BotGroup, [ResolvedBotItem])
     var id: String {
-        switch self {
-        case .bot(let item): return "bot:\(item.id)"; case .group(let g, _): return "group:\(g.id)"
-        }
+        switch self { case .bot(let item): return "bot:\(item.id)"; case .group(let g, _): return "group:\(g.id)" }
     }
 }
 struct ResolvedBotList: Equatable {
@@ -156,9 +147,7 @@ struct BotListLayoutState: Equatable {
             let sorted = matched.sorted { a, b in
                 let ap = pinnedRank[a.id]; let bp = pinnedRank[b.id]; if let ap, let bp { return ap < bp }; if ap != nil { return true }; if bp != nil { return false }
                 switch sortMode {
-                case .recent:
-                    let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex
-                case .manual: let ma = flatOrder[a.id]; let mb = flatOrder[b.id]; if let ma, let mb { return ma < mb }; if ma != nil { return true }; if mb != nil { return false }; return a.rawIndex < b.rawIndex
+                case .recent: let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex; case .manual: let ma = flatOrder[a.id]; let mb = flatOrder[b.id]; if let ma, let mb { return ma < mb }; if ma != nil { return true }; if mb != nil { return false }; return a.rawIndex < b.rawIndex
                 }
             }
             return ResolvedBotList(searchResults: sorted, isSearching: true)
@@ -181,8 +170,7 @@ struct BotListLayoutState: Equatable {
                     guard !pinnedSet.contains(bid), emittedBots.insert(bid).inserted else { return nil }; return byId[bid]
                 }
                 manualItems.append(.group(g, members))
-            case .bot(let bid):
-                guard !pinnedSet.contains(bid), !groupedBotSet.contains(bid), let item = byId[bid], emittedBots.insert(bid).inserted else { continue }; manualItems.append(.bot(item))
+            case .bot(let bid): guard !pinnedSet.contains(bid), !groupedBotSet.contains(bid), let item = byId[bid], emittedBots.insert(bid).inserted else { continue }; manualItems.append(.bot(item))
             }
         }
         for g in groups where emittedGroups.insert(g.id).inserted {

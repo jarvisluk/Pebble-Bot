@@ -379,9 +379,7 @@ struct ChatView: View {
                 }
                 ForEach(afterRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds).id(row.id) }
                 ForEach(standaloneLiveTasks) { tk in
-                    HStack {
-                        SubBotTimelineCard(botId: botId, task: tk, inSidebar: inDesktopSidebar); Spacer(minLength: 0)
-                    }
+                    HStack { SubBotTimelineCard(botId: botId, task: tk, inSidebar: inDesktopSidebar); Spacer(minLength: 0) }
                 }
                 botPendingCardsView(pal: pal); QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, errText: $sendErr); if !sendErr.isEmpty { StatusText(text: sendErr) }
                 if showSyncIndicator {
@@ -462,18 +460,10 @@ struct ChatView: View {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
                 } else if !scrollCtl.didInitialScroll && !list.isEmpty { performInitialBottomScroll() } else if !list.isEmpty {
-                    let oldLastId = oldKey.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
-                    if userMsg {
-                        scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; setAwayFromBottom(false); scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
-                    }
-                    requestScrollToBottom(animated: userMsg, force: userMsg, settleAfterAnimation: userMsg)
+                    let oldLastId = oldKey.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"; if userMsg { scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; setAwayFromBottom(false); scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6) }; requestScrollToBottom(animated: userMsg, force: userMsg, settleAfterAnimation: userMsg)
                 }
             }.onChange(of: messageSyncSeq) { _, nextSeq in
-                guard nextSeq > 0, !list.isEmpty else { return }
-                if let req = router.pendingChatScroll, req.botId == botId {
-                    scrollCtl.didInitialScroll = true; applyPendingChatScroll(); return
-                }
-                guard ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: scrollCtl.hasUserScrolledAway, hasTopScrollRequest: hasTopPendingScroll, isSearchingJump: searchJump != nil) else { return }
+                guard nextSeq > 0, !list.isEmpty else { return }; if let req = router.pendingChatScroll, req.botId == botId { scrollCtl.didInitialScroll = true; applyPendingChatScroll(); return }; guard ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: scrollCtl.hasUserScrolledAway, hasTopScrollRequest: hasTopPendingScroll, isSearchingJump: searchJump != nil) else { return }
                 snapToLatestAfterSync()
             }.onChange(of: list.last?.body) { _, _ in requestScrollToBottom(animated: false, force: false) }
     }
@@ -569,9 +559,7 @@ struct ChatView: View {
             }
         }
     }
-    private func resetDepartingInterim() {
-        scrollCtl.departingFallbackTask?.cancel(); scrollCtl.departingFallbackTask = nil; liveInterimBox.value = nil; departingInterim = nil; heldFinalMsgId = nil
-    }
+    private func resetDepartingInterim() { scrollCtl.departingFallbackTask?.cancel(); scrollCtl.departingFallbackTask = nil; liveInterimBox.value = nil; departingInterim = nil; heldFinalMsgId = nil }
     private func handleLiveTurnChange(oldLive: LiveTurn?, nextLive: LiveTurn?) {
         if let nextLive {
             scrollCtl.departingFallbackTask?.cancel(); scrollCtl.departingFallbackTask = nil; if departingInterim != nil { departingInterim = nil }; if heldFinalMsgId != nil { heldFinalMsgId = nil }; let prevCache = liveInterimBox.value; let sameTurn = prevCache?.turnId == nextLive.turnId; let prevCount = sameTurn ? (prevCache?.prevCount ?? list.count) : list.count
@@ -636,9 +624,7 @@ struct ChatView: View {
         } else { scrollCtl.suppressAwayUntil = .distantPast }
         if req.position == "top" { visibleRowLimit = max(visibleRowLimit, timelineEntries.count) }; let edge: Edge = req.position == "top" ? .top : .bottom; emitScrollEdge(edge, animated: false, force: true)
     }
-    private func resetHistoryWindow() {
-        expandResetTask?.cancel(); expandResetTask = nil; isExpandingHistory = false; prependAnchor = nil; visibleRowLimit = ChatTimelineWindow.initialLimit
-    }
+    private func resetHistoryWindow() { expandResetTask?.cancel(); expandResetTask = nil; isExpandingHistory = false; prependAnchor = nil; visibleRowLimit = ChatTimelineWindow.initialLimit }
     private func expandEarlierRows(totalCount: Int, contentHeight: Double, normalizedY: Double) {
         let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleRowLimit, totalCount: totalCount); guard nextLimit > visibleRowLimit else { return }; isExpandingHistory = true; prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: contentHeight, prevNormalizedY: normalizedY); visibleRowLimit = nextLimit; expandResetTask?.cancel(); let targetBot = botId
         expandResetTask = Task { @MainActor in
@@ -671,10 +657,7 @@ struct ChatView: View {
     private func toggleSearch() {
         if searchPresented { closeSearch() } else { openSearch() }
     }
-    private func closeSearch() {
-        hubDismissKeyboard(); resetSearch()
-    }
-    private var searchActive: Bool { !inDesktopSidebar && searchPresented && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty }; private var searchLoadedIds: Set<String> { ChatSearchLogic.loadedIds(list) }
+    private func closeSearch() { hubDismissKeyboard(); resetSearch() }; private var searchActive: Bool { !inDesktopSidebar && searchPresented && !ChatSearchLogic.normalizedQuery(searchQuery).isEmpty }; private var searchLoadedIds: Set<String> { ChatSearchLogic.loadedIds(list) }
     private func searchSenderName(_ hit: ChatHistoryHit) -> String {
         switch ChatSearchLogic.sender(role: hit.role, from: hit.from, to: hit.to) {
         case .you: return hub.t("chatSearchYou"); case .bot: return name; case let .peer(peerId): return hub.bots.first { $0.id == peerId }?.displayName ?? peerId

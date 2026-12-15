@@ -79,8 +79,8 @@ private struct MacWindowRootView: View {
             } else if showMacPermsUnbox {
                 UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
             } else { RootView() }
-        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light)
-        .hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().deepLinkConfirmationAlerts(active: router.sheet == nil)
+        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar()
+        .deepLinkConfirmationAlerts(active: router.sheet == nil)
         .onAppear {
             appDelegate.onReopenWindow = { openWindow(id: "main") }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
             router.onMacConfirmedConnect = { link, token in
@@ -136,7 +136,9 @@ private struct MacWindowRootView: View {
         }.onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
             if !showSetup && !showMacUnbox && !showMacPermsUnbox { router.openSettings(compact: false) }
         }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected { router.sheet = .createBot }
+            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected {
+                router.sheet = .createBot
+            }
         }
     }
 }
@@ -159,7 +161,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     }
     var tabs: [SettingsTab] {
         switch self {
-        case .app: return [.general]; case .agent: return [.models, .context, .memory]; case .workspace: return [.projects, .routines, .desktop, .remote]
+        case .app: return [.general]; case .agent: return [.models, .context, .memory]; case .workspace: return [.projects, .vault, .routines, .desktop, .remote]
         }
     }
 }
@@ -169,21 +171,24 @@ enum ContextSubTab: String, CaseIterable, Identifiable, Hashable {
 enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
     case content; case engine; var id: String { rawValue }
 }
+enum VaultSubTab: String, CaseIterable, Identifiable, Hashable {
+    case credentials; case bridge; var id: String { rawValue }
+}
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
-    case general; case models; case context; case memory; case routines; case desktop; case remote; case projects; var id: String { rawValue }
+    case general; case models; case context; case memory; case routines; case desktop; case remote; case projects; case vault; var id: String { rawValue }
     var group: SettingsGroup {
         switch self {
-        case .general: return .app; case .models, .context, .memory: return .agent; case .projects, .routines, .desktop, .remote: return .workspace
+        case .general: return .app; case .models, .context, .memory: return .agent; case .projects, .vault, .routines, .desktop, .remote: return .workspace
         }
     }
     var titleKey: String {
         switch self {
-        case .general: return "tabGeneral"; case .models: return "tabModels"; case .context: return "tabContext"; case .memory: return "tabMemory"; case .routines: return "tabRoutines"; case .desktop: return "tabDesktop"; case .remote: return "tabRemote"; case .projects: return "tabProjects"
+        case .general: return "tabGeneral"; case .models: return "tabModels"; case .context: return "tabContext"; case .memory: return "tabMemory"; case .routines: return "tabRoutines"; case .desktop: return "tabDesktop"; case .remote: return "tabRemote"; case .projects: return "tabProjects"; case .vault: return "tabVault"
         }
     }
     var icon: String {
         switch self {
-        case .general: return "gearshape"; case .models: return "cpu"; case .context: return "square.stack.3d.up"; case .memory: return "brain"; case .routines: return "clock.arrow.2.circlepath"; case .desktop: return "display"; case .remote: return "network"; case .projects: return "arrow.triangle.branch"
+        case .general: return "gearshape"; case .models: return "cpu"; case .context: return "square.stack.3d.up"; case .memory: return "brain"; case .routines: return "clock.arrow.2.circlepath"; case .desktop: return "display"; case .remote: return "network"; case .projects: return "arrow.triangle.branch"; case .vault: return "key.horizontal"
         }
     }
 }
@@ -191,8 +196,12 @@ struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var targe
 struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
 @MainActor @Observable
 final class Router {
-    var selected: String?; var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar; var sheet: SheetRoute?
-    var detailOpen = false; var desktop: DesktopPresentation?; var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil; var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil; @ObservationIgnored private var chatScrollSeq = 0; @ObservationIgnored var lastRegressionCmdSeq = 0; var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil; @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil; @ObservationIgnored var deepLinkRouteSeq = 0; @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil; @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil; @ObservationIgnored private var columnBeforeSettings: NavigationSplitViewColumn = .sidebar; @ObservationIgnored private var compactPopCleanupTask: Task<Void, Never>? = nil
+    var selected: String?
+    var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar
+    var sheet: SheetRoute?
+    var detailOpen = false
+    var desktop: DesktopPresentation?
+    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var vaultSubTab: VaultSubTab = .credentials; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil; var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil; @ObservationIgnored private var chatScrollSeq = 0; @ObservationIgnored var lastRegressionCmdSeq = 0; var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil; @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil; @ObservationIgnored var deepLinkRouteSeq = 0; @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil; @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil; @ObservationIgnored private var columnBeforeSettings: NavigationSplitViewColumn = .sidebar; @ObservationIgnored private var compactPopCleanupTask: Task<Void, Never>? = nil
     func setDesktopPresentation(_ next: DesktopPresentation?) {
         var transaction = Transaction(); transaction.disablesAnimations = true; withTransaction(transaction) { desktop = next }
     }
@@ -203,8 +212,8 @@ final class Router {
         cancelCompactPopCleanup()
         compactPopCleanupTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(240)); guard let self, !Task.isCancelled else { return }
-            guard self.preferredColumn == .sidebar, !self.inSettings,
-                  self.desktop == nil, self.sheet == nil,
+            guard self.preferredColumn == .sidebar, !self.inSettings, self.desktop == nil,
+                  self.sheet == nil,
                   self.selected != nil else { return }
             self.detailOpen = false; self.selected = nil
         }
@@ -327,6 +336,9 @@ final class Router {
         } else {
             if desktop?.botId != presBotId { desktop?.botId = presBotId }; if tab.kind == .desktop, desktop?.target != target { desktop?.target = target }
         }
+    }
+    func replaceStageTab(botId: String?, oldTabId: String, with tab: StageTab) {
+        let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines); var cur = botStages[bid] ?? BotStageState(); cur = StageStateOps.replaceTab(cur, oldTabId: oldTabId, with: tab); botStages[bid] = cur
     }
     func openStage(botId: String?, ref: StageRef) {
         let tab = StageStateOps.tab(from: ref, botId: botId, filesTitle: L.t("stageFilesTab"), desktopTitle: L.t("stageDesktopTab"), newTabTitle: L.t("stageNewTab")); openStage(botId: botId, tab: tab, replaceNew: false)
@@ -478,7 +490,7 @@ struct RootView: View {
                         }
                     }.frame(minWidth: 0, minHeight: 0)
                     if compact { detailBody } else {
-                        NavigationStack { detailBody }
+                        NavigationStack { detailBody }.id(router.inSettings)
                     }
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {
@@ -492,14 +504,15 @@ struct RootView: View {
                     if id == nil && router.detailOpen { router.detailOpen = false }
                 }.macRestoreWindowToolbar()
             }
-        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
-        .environment(\.colorScheme, resolvedScheme).sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
+        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.colorScheme, resolvedScheme)
+        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
         }.lanJoinApprovalAlert()
         #if os(iOS)
-        .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil).fullScreenCover(item: $r.desktop) { pres in
+        .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
+        .fullScreenCover(item: $r.desktop) { pres in
             DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
         }
         #endif
@@ -559,7 +572,9 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in hub.setAppActive(true) }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hub.setAppActive(false) }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in router.openSettings(compact: compact) }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if hub.isConnected { router.sheet = .createBot }
+            if hub.isConnected {
+                router.sheet = .createBot
+            }
         }.onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
             if !showGate && hub.isConnected { router.openQuickDesktop(hub: hub) }
         }.onChange(of: hub.bots.map(\.id)) { _, _ in
@@ -777,7 +792,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         }
     case let .settings(tab, sub):
         router.sheet = nil
-        router.desktop = nil; router.detailOpen = false; router.clearSettingsDirty(); let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }; if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }; if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }
+        router.desktop = nil; router.detailOpen = false; router.clearSettingsDirty(); let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }; if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }; if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }; if mappedTab == .vault, let sub, let parsed = VaultSubTab(rawValue: sub) { router.vaultSubTab = parsed }
         if compact {
             let wasInSettings = router.inSettings; router.openSettings(compact: true)
             if let mappedTab {
@@ -813,6 +828,7 @@ struct SheetHost: View {
             case let .botInfo(botId): BotInfoSheet(botId: botId)
             }
         }
-        .hubSheetFrame(width: frameSize.0, height: frameSize.1).background(p.page.ignoresSafeArea())
+        .hubSheetFrame(width: frameSize.0, height: frameSize.1)
+        .background(p.page.ignoresSafeArea())
     }
 }

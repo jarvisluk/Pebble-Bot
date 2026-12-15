@@ -220,10 +220,7 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.8.0", "name": "Private v0.8.0", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.8.0"})
 	}))
 	defer apiSrv.Close()
-	c := &Checker{
-		ManifestURL: manifestSrv.URL + "/update.json", WebBase: webSrv.URL, APIBase: apiSrv.URL, CurrentVersion: "0.1.0",
-		ghTokenFn: func(context.Context) string { return "gh-test-token" },
-	}
+	c := &Checker{ManifestURL: manifestSrv.URL + "/update.json", WebBase: webSrv.URL, APIBase: apiSrv.URL, CurrentVersion: "0.1.0", ghTokenFn: func(context.Context) string { return "gh-test-token" }}
 	info, etag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
 	tbFailIf(t, err != nil || info == nil || info.Version != "0.6.0" || etag != `atom:W/"atom-6"`, "expected web fallback v0.6.0, got info=%+v etag=%q err=%v", info, etag, err)
 	tbLazyF(t, apiHits.Load() != 0, "expected 0 API hits when web succeeded, got %d", func() []any { return []any{apiHits.Load()} })

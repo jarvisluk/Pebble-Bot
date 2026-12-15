@@ -45,7 +45,9 @@ func TestMeshInviteCreateQRAndSingleUseJoin(t *testing.T) {
 	doReq := func(method, path, auth, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
-		tbIf(auth != "", func() { req.Header.Set("Authorization", "Bearer "+auth) })
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec
@@ -53,7 +55,9 @@ func TestMeshInviteCreateQRAndSingleUseJoin(t *testing.T) {
 	unauth := doReq(http.MethodPost, "/api/mesh/invites", "", `{}`)
 	tbFailIf(t, unauth.Code != http.StatusUnauthorized, "expected 401 without auth, got %d", unauth.Code)
 	created := doReq(http.MethodPost, "/api/mesh/invites", "secret-admin-tok", `{"maxUses":1,"ttlSeconds":300}`)
-	tbLazyF(t, created.Code != http.StatusOK, "create invite failed: %d %s", func() []any { return []any{created.Code, created.Body.String()} })
+	if created.Code != http.StatusOK {
+		t.Fatalf("create invite failed: %d %s", created.Code, created.Body.String())
+	}
 	var inv struct {
 		ID    string `json:"id"`
 		URI   string `json:"uri"`
@@ -69,7 +73,9 @@ func TestMeshInviteCreateQRAndSingleUseJoin(t *testing.T) {
 	joinerID := tbVal(mesh.GenerateIdentity())(t, "gen joiner: %v")
 	joinPayload, _ := json.Marshal(map[string]any{"enrollToken": parsed.EnrollToken, "peerId": joinerID.PeerID.String(), "name": "New MacBook", "os": "darwin", "role": "peer"})
 	joinRec := doReq(http.MethodPost, "/api/mesh/join", "", string(joinPayload))
-	tbLazyF(t, joinRec.Code != http.StatusOK, "expected 200 on first invite use, got %d %s", func() []any { return []any{joinRec.Code, joinRec.Body.String()} })
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on first invite use, got %d %s", joinRec.Code, joinRec.Body.String())
+	}
 	var joinResp struct {
 		OK        bool              `json:"ok"`
 		Bootstrap meshJoinBootstrap `json:"bootstrap"`
@@ -91,12 +97,16 @@ func TestLANJoinRequestZeroTrustSASApproveAndReplayGuard(t *testing.T) {
 	wanReq.Host, wanReq.RemoteAddr = "127.0.0.1:3789", "8.8.8.8:44321"
 	wanRec := httptest.NewRecorder()
 	handler.ServeHTTP(wanRec, wanReq)
-	tbLazyF(t, wanRec.Code != http.StatusForbidden, "expected 403 for public WAN IP, got %d %s", func() []any { return []any{wanRec.Code, wanRec.Body.String()} })
+	if wanRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for public WAN IP, got %d %s", wanRec.Code, wanRec.Body.String())
+	}
 	lanReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests", bytes.NewReader(reqBody))
 	lanReq.Host, lanReq.RemoteAddr = "127.0.0.1:3789", "192.168.1.42:51234"
 	lanRec := httptest.NewRecorder()
 	handler.ServeHTTP(lanRec, lanReq)
-	tbLazyF(t, lanRec.Code != http.StatusAccepted, "expected 202 for LAN join request, got %d %s", func() []any { return []any{lanRec.Code, lanRec.Body.String()} })
+	if lanRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for LAN join request, got %d %s", lanRec.Code, lanRec.Body.String())
+	}
 	var created struct {
 		ID            string `json:"id"`
 		Status        string `json:"status"`
@@ -122,13 +132,17 @@ func TestLANJoinRequestZeroTrustSASApproveAndReplayGuard(t *testing.T) {
 	approveReq.Header.Set("Authorization", "Bearer lan-secret-tok")
 	approveRec := httptest.NewRecorder()
 	handler.ServeHTTP(approveRec, approveReq)
-	tbLazyF(t, approveRec.Code != http.StatusOK, "approve failed: %d %s", func() []any { return []any{approveRec.Code, approveRec.Body.String()} })
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("approve failed: %d %s", approveRec.Code, approveRec.Body.String())
+	}
 	poll1 := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+created.ID, nil)
 	poll1.Host = "127.0.0.1:3789"
 	poll1.Header.Set("X-Pebble-Join-Nonce", "nonce-abcdef123456")
 	poll1Rec := httptest.NewRecorder()
 	handler.ServeHTTP(poll1Rec, poll1)
-	tbLazyF(t, poll1Rec.Code != http.StatusOK, "poll1 failed: %d %s", func() []any { return []any{poll1Rec.Code, poll1Rec.Body.String()} })
+	if poll1Rec.Code != http.StatusOK {
+		t.Fatalf("poll1 failed: %d %s", poll1Rec.Code, poll1Rec.Body.String())
+	}
 	var p1 struct {
 		Status    string             `json:"status"`
 		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
@@ -157,7 +171,9 @@ func TestOnboardingTwoLayerStateAndNodeNameUpdate(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer tok")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusOK, "GET settings failed: %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET settings failed: %d %s", rec.Code, rec.Body.String())
+	}
 	var payload struct {
 		Onboarding struct {
 			Completed           bool   `json:"completed"`
@@ -175,8 +191,12 @@ func TestOnboardingTwoLayerStateAndNodeNameUpdate(t *testing.T) {
 	put.Header.Set("Authorization", "Bearer tok")
 	putRec := httptest.NewRecorder()
 	handler.ServeHTTP(putRec, put)
-	tbLazyF(t, putRec.Code != http.StatusOK, "PUT settings failed: %d %s", func() []any { return []any{putRec.Code, putRec.Body.String()} })
-	tbLazyF(t, !h.LocalSetupCompleted() || h.NodeSettings().Name != "Studio Mac" || h.NodeSettings().PriorityTier != "primary", "expected updated local setup & node name, got local=%v node=%+v", func() []any { return []any{h.LocalSetupCompleted(), h.NodeSettings()} })
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT settings failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+	if !h.LocalSetupCompleted() || h.NodeSettings().Name != "Studio Mac" || h.NodeSettings().PriorityTier != "primary" {
+		t.Fatalf("expected updated local setup & node name, got local=%v node=%+v", h.LocalSetupCompleted(), h.NodeSettings())
+	}
 }
 func TestLANPeersEndpointUsesBrowseAndGroups(t *testing.T) {
 	srv, _ := newMeshOnboardingTestServer(t, "tok")
@@ -188,7 +208,9 @@ func TestLANPeersEndpointUsesBrowseAndGroups(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer tok")
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusOK, "lan-peers failed: %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("lan-peers failed: %d %s", rec.Code, rec.Body.String())
+	}
 	var resp struct {
 		Peers  []mesh.LANDiscoveredPeer `json:"peers"`
 		Groups []mesh.LANMeshGroup      `json:"groups"`
@@ -205,13 +227,17 @@ func TestMeshJoinAcceptsAdminBearerTokenForLegacyMigration(t *testing.T) {
 	badReq.Header.Set("Authorization", "Bearer wrong-tok")
 	badRec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(badRec, badReq)
-	tbLazyF(t, badRec.Code != http.StatusUnauthorized, "expected 401 with wrong bearer token, got %d %s", func() []any { return []any{badRec.Code, badRec.Body.String()} })
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong bearer token, got %d %s", badRec.Code, badRec.Body.String())
+	}
 	okReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", strings.NewReader(payload))
 	okReq.Host = "127.0.0.1:3789"
 	okReq.Header.Set("Authorization", "Bearer secret-admin-tok")
 	okRec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(okRec, okReq)
-	tbLazyF(t, okRec.Code != http.StatusOK, "expected 200 with valid admin bearer token, got %d %s", func() []any { return []any{okRec.Code, okRec.Body.String()} })
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid admin bearer token, got %d %s", okRec.Code, okRec.Body.String())
+	}
 	var resp struct {
 		OK        bool              `json:"ok"`
 		Bootstrap meshJoinBootstrap `json:"bootstrap"`
@@ -230,10 +256,55 @@ func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer secret-admin-tok")
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusOK, "create invite status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create invite status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	var inv meshInviteRecord
 	tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &inv), "decode invite: %v")
 	parsed, err := mesh.ParseInviteURI(inv.URI)
-	tbLazyF(t, err != nil, "ParseInviteURI(%q): %v", func() []any { return []any{inv.URI, err} })
-	tbLazyF(t, parsed.Tailcat != wantTC, "expected invite URI to include tc=%s, got %q (uri=%q)", func() []any { return []any{wantTC, parsed.Tailcat, inv.URI} })
+	if err != nil {
+		t.Fatalf("ParseInviteURI(%q): %v", inv.URI, err)
+	}
+	if parsed.Tailcat != wantTC {
+		t.Fatalf("expected invite URI to include tc=%s, got %q (uri=%q)", wantTC, parsed.Tailcat, inv.URI)
+	}
+	hasTailcat := false
+	for _, ch := range inv.Channels {
+		zzSet(ch == "tailcat", &hasTailcat, true)
+	}
+	if !hasTailcat {
+		t.Fatalf("expected invite channels to include tailcat, got %v", inv.Channels)
+	}
+	subID, evCh := srv.hub.Subscribe()
+	defer srv.hub.Unsubscribe(subID)
+	joinBody := `{"enrollToken":"` + parsed.EnrollToken + `","name":"iPhone 16 Pro","os":"ios","role":"client_only"}`
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", strings.NewReader(joinBody))
+	joinReq.Host = "127.0.0.1:3789"
+	joinRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("join via invite status=%d body=%s", joinRec.Code, joinRec.Body.String())
+	}
+	gotInviteUsed, deadline := false, time.After(500*time.Millisecond)
+	for !gotInviteUsed {
+		select {
+		case ev := <-evCh:
+			zzSet(ev.Type == "mesh_invite_used", &gotInviteUsed, true)
+		case <-deadline:
+			t.Fatalf("expected mesh_invite_used SSE event after join")
+		}
+	}
+	listReq := httptest.NewRequest(http.MethodGet, "/api/mesh/invites", nil)
+	listReq.Host = "127.0.0.1:3789"
+	listReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	listRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(listRec, listReq)
+	tbFailIf(t, listRec.Code != http.StatusOK, "list invites status=%d", listRec.Code)
+	var listResp struct {
+		Invites []meshInviteRecord `json:"invites"`
+	}
+	tbMustf(t, json.Unmarshal(listRec.Body.Bytes(), &listResp), "decode list invites: %v")
+	if len(listResp.Invites) != 1 || listResp.Invites[0].UsedCount != 1 || listResp.Invites[0].MaxUses != 2 {
+		t.Fatalf("unexpected listed invites after join: %+v", listResp.Invites)
+	}
 }

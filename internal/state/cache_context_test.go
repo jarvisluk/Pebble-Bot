@@ -147,16 +147,12 @@ func TestRecentContextMessages(t *testing.T) {
 }
 func TestSearchHistoryFTSLikeAndFilters(t *testing.T) {
 	t.Parallel()
-	store, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
-	tbMust(t, err)
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "hub.db")))(t)
 	defer store.Close()
-	s1, err := store.EnsureActiveSession("dev", "pi", "openrouter/claude")
-	tbMust(t, err)
+	s1 := tbVal(store.EnsureActiveSession("dev", "pi", "openrouter/claude"))(t)
 	tbMust(t, tbDrop1(store.RecordTurnDetail(s1.ID, TurnRecordUpdate{RuntimeSessionID: "rt-old", IncrementTurn: true})))
-	_, _, err = store.ArchiveActive("dev", "reset", "", "")
-	tbMust(t, err)
-	s2, err := store.EnsureActiveSession("dev", "pi", "openrouter/claude")
-	tbMust(t, err)
+	tbMust(t, tbDrop2(store.ArchiveActive("dev", "reset", "", "")))
+	s2 := tbVal(store.EnsureActiveSession("dev", "pi", "openrouter/claude"))(t)
 	msgs := []ChatMessage{{BotID: "dev", SessionID: s1.ID, Turn: 1, Role: "user", From: "user", Text: "Decided to deploy kubernetes cluster with nginx ingress controller on port 8443", CreatedAt: "2026-10-01T10:00:00Z"}, {BotID: "dev", SessionID: s1.ID, Turn: 1, Role: "internal", From: "bot:dev", Text: "internal scratchpad mentioning kubernetes secret token", CreatedAt: "2026-10-01T10:00:05Z"}, {BotID: "dev", SessionID: s1.ID, Turn: 2, Role: "assistant", From: "bot:dev", Text: "Updated k8 config and verified kubernetes rollout succeeded cleanly", Tools: []string{"shell"}, CreatedAt: "2026-10-02T12:00:00Z"}, {BotID: "dev", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:dev", Text: "Current kubernetes status is green across all worker nodes", CreatedAt: "2026-10-05T15:00:00Z"}, {BotID: "private-bot", SessionID: "ses_priv", Turn: 1, Role: "user", From: "user", Text: "Private kubernetes credentials should stay excluded", CreatedAt: "2026-10-06T09:00:00Z"}}
 	for _, m := range msgs {
 		tbMust(t, tbDrop1(store.AppendMessage(m)))

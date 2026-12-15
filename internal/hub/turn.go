@@ -1583,8 +1583,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					h.liveAppendThought(lane, chunk)
 				}
 			},
-			OnPlan:     func(plan harness.PlanProgress) { h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current) },
-			OnQuestion: onQuestion, OnPermission: onPermission,
+			OnPlan: func(plan harness.PlanProgress) { h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current) }, OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
 					h.markLaneSteeredRead(lane)

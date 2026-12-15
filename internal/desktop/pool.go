@@ -35,7 +35,9 @@ type EnginePool struct {
 func NewEnginePool(cfg VirtualConfig) *EnginePool { return NewEnginePoolWithFactory(cfg, nil) }
 func NewEnginePoolWithFactory(cfg VirtualConfig, factory func() virtualBackend) *EnginePool {
 	var defBackend virtualBackend
-	zzIf(factory != nil, func() { defBackend = factory() })
+	if factory != nil {
+		defBackend = factory()
+	}
 	return &EnginePool{cfg: cfg, newBackend: factory, defaultEng: NewEngineWithBackend(cfg, defBackend), slots: make(map[string]*Engine)}
 }
 func (p *EnginePool) Default() *Engine {
@@ -89,7 +91,7 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		return nil, fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", s)
 	}
 	if !p.VirtualSupported() {
-		return nil, errors.New("this host does not support dedicated virtual screens (Linux only)")
+		return nil, errors.New("this host does not support dedicated virtual screens")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -100,22 +102,46 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		return eng, nil
 	}
 	limit := p.maxSlots
-	zzIf(limit <= 0, func() { limit = DefaultMaxVirtualSlots })
+	zzSet(limit <= 0, &limit, DefaultMaxVirtualSlots)
 	if len(p.slots) >= limit {
 		return nil, fmt.Errorf("%w (%d)", ErrMaxVirtualSlots, limit)
 	}
 	slotCfg := p.cfg
 	slotCfg.Mode = "virtual"
 	var backend virtualBackend
-	zzIf(p.newBackend != nil, func() { backend = p.newBackend() })
+	if p.newBackend != nil {
+		backend = p.newBackend()
+	}
 	eng := NewEngineWithBackend(slotCfg, backend)
+	if eng.vm != nil {
+		slotName := s
+		eng.vm.SetOnAutoStop(func() { p.pruneStoppedSlot(slotName, eng) })
+	}
 	if fn := p.hasTakeover; fn != nil {
 		target := "virtual:" + s
 		eng.SetHasTakeover(func() bool { return fn(target) })
 	}
-	zzIf(p.slots == nil, func() { p.slots = make(map[string]*Engine) })
+	if p.slots == nil {
+		p.slots = make(map[string]*Engine)
+	}
 	p.slots[s] = eng
 	return eng, nil
+}
+func (p *EnginePool) pruneStoppedSlot(slot string, target *Engine) {
+	if p == nil || target == nil || strings.TrimSpace(slot) == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.slots[slot] != target {
+		p.mu.Unlock()
+		return
+	}
+	if !target.tryCloseIfStopped() {
+		p.mu.Unlock()
+		return
+	}
+	delete(p.slots, slot)
+	p.mu.Unlock()
 }
 func (p *EnginePool) PeekSlot(slot string) *Engine {
 	if p == nil {
@@ -180,7 +206,9 @@ func (p *EnginePool) RemoveSlot(slot string) {
 	eng := p.slots[s]
 	delete(p.slots, s)
 	p.mu.Unlock()
-	zzIf(eng != nil, func() { eng.Close() })
+	if eng != nil {
+		eng.Close()
+	}
 }
 func (p *EnginePool) Close() {
 	if p == nil {
@@ -195,7 +223,11 @@ func (p *EnginePool) Close() {
 	}
 	p.mu.Unlock()
 	for _, eng := range slots {
-		zzIf(eng != nil, func() { eng.Close() })
+		if eng != nil {
+			eng.Close()
+		}
 	}
-	zzIf(p.defaultEng != nil, func() { p.defaultEng.Close() })
+	if p.defaultEng != nil {
+		p.defaultEng.Close()
+	}
 }

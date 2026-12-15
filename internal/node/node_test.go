@@ -354,10 +354,7 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 	reg := NewRegistry(nil)
 	reg.SetDisconnectGracePeriod(300 * time.Millisecond)
 	reconnCh, offlineCh := make(chan []string, 4), make(chan []string, 4)
-	reg.SetLifecycleHooks(NodeLifecycleHooks{
-		OnNodeReconnected: func(_ string, _ NodeInfo, activeTaskIDs []string) { reconnCh <- activeTaskIDs },
-		OnNodeOffline:     func(_ string, activeTaskIDs []string) { offlineCh <- activeTaskIDs },
-	})
+	reg.SetLifecycleHooks(NodeLifecycleHooks{OnNodeReconnected: func(_ string, _ NodeInfo, activeTaskIDs []string) { reconnCh <- activeTaskIDs }, OnNodeOffline: func(_ string, activeTaskIDs []string) { offlineCh <- activeTaskIDs }})
 	var connMu sync.Mutex
 	var lastWS *websocket.Conn
 	mux := http.NewServeMux()

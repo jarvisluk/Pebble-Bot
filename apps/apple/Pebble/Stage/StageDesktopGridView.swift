@@ -1,6 +1,12 @@
 import SwiftUI
 struct StageDesktopGridView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0; private struct GridScreenItem: Identifiable, Hashable { var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool; var powerState: String?; var owner: String? }; private var hasSelfScreens: Bool { screens.contains(where: \.selfControl) }; private var hasNonSelfScreens: Bool { screens.contains(where: { !$0.selfControl }) }; private var filteringSelf: Bool { hideSelfScreens && hasSelfScreens && hasNonSelfScreens }; private var visibleScreens: [GridScreenItem] { let base = filteringSelf ? screens.filter { !$0.selfControl } : screens; if !compact && splitMode { return Array(base.prefix(2)) }; return base }; private var columns: [GridItem] { if compact { return [GridItem(.flexible(), spacing: 10)] }; return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
+    private struct GridScreenItem: Identifiable, Hashable {
+        var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool
+        var powerState: String?
+        var owner: String?
+    }
+    private var hasSelfScreens: Bool { screens.contains(where: \.selfControl) }; private var hasNonSelfScreens: Bool { screens.contains(where: { !$0.selfControl }) }; private var filteringSelf: Bool { hideSelfScreens && hasSelfScreens && hasNonSelfScreens }; private var visibleScreens: [GridScreenItem] { let base = filteringSelf ? screens.filter { !$0.selfControl } : screens; if !compact && splitMode { return Array(base.prefix(2)) }; return base }; private var columns: [GridItem] { if compact { return [GridItem(.flexible(), spacing: 10)] }; return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
     var body: some View {
         let pageBg = inWideStage ? p.card : p.page; let showSelfToggle = hasSelfScreens && hasNonSelfScreens; let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
         let baseGrid = Group {
@@ -30,9 +36,17 @@ struct StageDesktopGridView: View {
             } else { baseGrid }
         }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
         .task(id: "\(isActive)-\(windowVisible)") {
-            guard isActive, windowVisible else { client.disconnect(); return }; await refreshDirectory()
+            guard isActive, windowVisible else { client.disconnect(); return }
+            await refreshDirectory()
             reconnectStream()
-        }.onChange(of: splitMode) { _, _ in guard isActive, windowVisible else { return }; reconnectStream() }.onChange(of: hideSelfScreens) { _, _ in guard isActive, windowVisible else { return }; reconnectStream() }.onDisappear { client.disconnect() }
+        }.onChange(of: splitMode) { _, _ in
+            guard isActive, windowVisible else { return }
+            reconnectStream()
+        }.onChange(of: hideSelfScreens) { _, _ in
+            guard isActive, windowVisible else { return }
+            reconnectStream()
+        }
+        .onDisappear { client.disconnect() }
     }
     @ViewBuilder private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
         if showSelfToggle {
@@ -40,8 +54,8 @@ struct StageDesktopGridView: View {
             Button(filteringSelf ? hub.t("stageGridShowSelf") : hub.t("stageGridHideSelf")) {
                 selectionFeedback += 1
                 hideSelfScreens.toggle()
-            }
-            .buttonStyle(.bordered).controlSize(platformControlSize)
+            }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
         }
         if showLayoutPicker { HubSegmentedPicker(selection: $splitMode, options: [(value: false, label: hub.t("stageGridLayout")), (value: true, label: hub.t("stageSplitLayout"))]).frame(minWidth: 140, idealWidth: 190, maxWidth: 240) }
     }
@@ -61,7 +75,9 @@ struct StageDesktopGridView: View {
                     if let img = client.images[sc.id] { Image(platform: img).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity) }
                     if !isAsleep && (isOffline || isPermDenied) { Text(isPermDenied ? hub.t("stageScreenPermDenied") : hub.t("stageScreenOffline")).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).multilineTextAlignment(.center).padding(12).frame(maxWidth: .infinity, maxHeight: .infinity) } else if !isAsleep && client.images[sc.id] == nil {
                         VStack(spacing: 6) {
-                            ProgressView().controlSize(platformProgressControlSize).tint(p.stageText)
+                            ProgressView()
+                                .controlSize(platformProgressControlSize)
+                                .tint(p.stageText)
                             Text(hub.t("deskStateConnecting")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute)
                         }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -86,8 +102,9 @@ struct StageDesktopGridView: View {
                         Task { await wakeScreen(sc.id) }
                     } label: {
                         HubLoadingLabel(loading: waking.contains(sc.id)) { Text(hub.t("stageScreenWake")).lineLimit(1) }
-                    }
-                    .buttonStyle(.borderedProminent).tint(p.stageText).foregroundStyle(p.stage).controlSize(platformControlSize).disabled(waking.contains(sc.id))
+                    }.buttonStyle(.borderedProminent).tint(p.stageText).hubProminentForeground(disabled: waking.contains(sc.id), activeForeground: p.stage)
+                    .controlSize(platformControlSize)
+                    .disabled(waking.contains(sc.id))
                 }.padding(12)
             }
         }

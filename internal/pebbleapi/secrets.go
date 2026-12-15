@@ -34,6 +34,8 @@ type SecretRequest struct {
 	Values          map[string]string  `json:"values,omitempty"`
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
+	VaultItemID     string             `json:"vaultItemId,omitempty"`
+	ForcePrompt     bool               `json:"forcePrompt,omitempty"`
 }
 
 func (c *Client) RequestSecret(ctx context.Context, req SecretRequest) ([]byte, error) {

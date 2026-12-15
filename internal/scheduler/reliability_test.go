@@ -58,7 +58,9 @@ func (f *controllableRoutineHarness) RunTurn(ctx context.Context, opts harness.R
 		return nil, failMain
 	}
 	sid := "eph"
-	tbIf(!opts.Ephemeral, func() { sid, reply = "main_1", "main-ack:"+opts.Prompt })
+	if !opts.Ephemeral {
+		sid, reply = "main_1", "main-ack:"+opts.Prompt
+	}
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: sid, Text: reply, DurationMs: 10, Usage: harness.Usage{CostUSD: 0.001, InputTokens: 50, OutputTokens: 10}}, nil
 }
 func (f *controllableRoutineHarness) callCount() int {
@@ -91,7 +93,9 @@ func newControllableTestHub(t *testing.T, fh *controllableRoutineHarness, env ma
 	return h, store, cfgPath
 }
 func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *testing.T) {
-	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
 	t.Parallel()
 	fh := &controllableRoutineHarness{reply: "handled alert"}
 	h, store, _ := newControllableTestHub(t, fh, map[string]string{"MY_BOT_FLAG": "green"}, "master-secret-xyz", false)
@@ -104,7 +108,9 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	tbMust(t, os.WriteFile(probeFile, []byte("   \n"), 0o644))
 	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(0), "interval")
 	tbFailIf(t, err != nil || run != nil, "expected zero-token skip on empty stdout, got run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 0, "expected 0 LLM calls on empty watch stdout, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls on empty watch stdout, got %d", fh.callCount())
+	}
 	wsState, ok := store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, !ok || wsState.LastHash != sha256Hex("") || wsState.LastExitCode != 0 || wsState.LastCheckedAt == "" || wsState.LastTriggeredAt != "", "unexpected watch state after empty skip: ok=%v state=%+v", ok, wsState)
 	if runs, _ := store.ListRoutineRuns("ops", "disk-watch", 10); len(runs) != 0 {
@@ -116,8 +122,12 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	fh.mu.Unlock()
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(5), "interval")
 	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected error run on transient LLM failure, got run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 1, "expected 1 LLM call, got %d", func() []any { return []any{fh.callCount()} })
-	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 95%"), "expected watch probe output in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
+	if fh.callCount() != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
+	}
+	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 95%") {
+		t.Fatalf("expected watch probe output in prompt, got:\n%s", fh.lastCall().Prompt)
+	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, wsState.LastHash != sha256Hex(""), "transient LLM failure must preserve previous hash, got %q", wsState.LastHash)
 	fh.mu.Lock()
@@ -125,45 +135,74 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 	fh.mu.Unlock()
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(10), "interval")
 	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected retry run to succeed, got run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 2, "expected 2 LLM calls after recovery retry, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 2 {
+		t.Fatalf("expected 2 LLM calls after recovery retry, got %d", fh.callCount())
+	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, wsState.LastHash != sha256Hex("ALERT: /var 95%") || wsState.LastExitCode != 0 || wsState.LastTriggeredAt == "", "expected committed watch hash after successful LLM run, got %+v", wsState)
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(15), "interval")
 	tbFailIf(t, err != nil || run != nil, "expected zero-token skip on unchanged output, got run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 2, "expected LLM call count unchanged (2), got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 2 {
+		t.Fatalf("expected LLM call count unchanged (2), got %d", fh.callCount())
+	}
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
 	tbFailIf(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual", "manual RunNow on unchanged output should skip LLM silently, got run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 2, "expected manual RunNow on unchanged watch output to make 0 LLM calls (stay 2), got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 2 {
+		t.Fatalf("expected manual RunNow on unchanged watch output to make 0 LLM calls (stay 2), got %d", fh.callCount())
+	}
 	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 98%"), 0o644))
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
 	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "manual RunNow on changed output failed: run=%+v err=%v", run, err)
-	tbLazyF(t, fh.callCount() != 3, "expected manual RunNow on changed watch output to wake LLM (3 calls), got %d", func() []any { return []any{fh.callCount()} })
-	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 98%"), "expected manual RunNow prompt to include changed probe output, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
+	if fh.callCount() != 3 {
+		t.Fatalf("expected manual RunNow on changed watch output to wake LLM (3 calls), got %d", fh.callCount())
+	}
+	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 98%") {
+		t.Fatalf("expected manual RunNow prompt to include changed probe output, got:\n%s", fh.lastCall().Prompt)
+	}
 	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(20), "interval")
-	tbLazyF(t, err != nil || run != nil || fh.callCount() != 3, "expected zero-token skip on cleared output, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	if err != nil || run != nil || fh.callCount() != 3 {
+		t.Fatalf("expected zero-token skip on cleared output, run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
 	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(25), "interval")
-	tbLazyF(t, err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4, "expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4 {
+		t.Fatalf("expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
 	tbMust(t, os.WriteFile(modeFile, []byte("err"), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(30), "interval")
-	tbLazyF(t, err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5, "expected non-zero watch error to wake LLM, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
-	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=2)]\ndisk fail stderr\nALERT: /var 95%"), "expected Watch Probe Error in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
+	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5 {
+		t.Fatalf("expected non-zero watch error to wake LLM, run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
+	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=2)]\ndisk fail stderr\nALERT: /var 95%") {
+		t.Fatalf("expected Watch Probe Error in prompt, got:\n%s", fh.lastCall().Prompt)
+	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, wsState.LastExitCode != 2, "expected LastExitCode=2, got %+v", wsState)
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(35), "interval")
-	tbLazyF(t, err != nil || run != nil || fh.callCount() != 5, "expected unchanged watch error to skip, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	if err != nil || run != nil || fh.callCount() != 5 {
+		t.Fatalf("expected unchanged watch error to skip, run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	tbLazyF(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5, "expected manual RunNow on unchanged watch error to skip LLM silently (calls=5), run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	if err == nil || run == nil || run.Status != "error" || run.Trigger != "manual" || fh.callCount() != 5 {
+		t.Fatalf("expected manual RunNow on unchanged watch error to report error without calling LLM (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed (exit 2)") {
+		t.Fatalf("expected manual watch error detail, got %q", run.Error)
+	}
 	tbMust(t, os.WriteFile(modeFile, []byte("ok"), 0o644))
 	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	tbLazyF(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5, "expected manual RunNow with empty probe to skip LLM silently (calls=5), run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
+		t.Fatalf("expected manual RunNow with empty probe to skip LLM silently (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
 	tbFailIf(t, wsState.LastExitCode != 0 || wsState.LastHash != sha256Hex(""), "expected manual RunNow empty probe to reset watch state to clean exit=0, got %+v", wsState)
 }
 func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
-	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
 	t.Setenv("PEBBLE_API_TOKEN", "leaked-host-master-token")
 	t.Setenv("BOT_HUB_API_TOKEN", "leaked-legacy-token")
 	t.Setenv("PEBBLE_WEBHOOK_SECRET", "leaked-webhook-secret")
@@ -185,7 +224,9 @@ func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
 	toSched, start := tbVal(h.CreateRoutine("ops", config.ScheduleConfig{ID: "timeout-watch", Name: "Timeout Watch", EveryMinutes: 5, WatchCommand: "sleep 10", WatchTimeoutSec: 1, Prompt: "check timeout"}))(t), time.Now()
 	tbMustf(t, tbDrop1(s.RunNow(context.Background(), "ops", toSched.ID)), "RunNow timeout-watch failed: %v")
 	tbDurLe(t, time.Since(start), 5*time.Second, "watch timeout took too long: %v")
-	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=124)]") || !strings.Contains(fh.lastCall().Prompt, "timed out after 1s"), "expected timeout error in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
+	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=124)]") || !strings.Contains(fh.lastCall().Prompt, "timed out after 1s") {
+		t.Fatalf("expected timeout error in prompt, got:\n%s", fh.lastCall().Prompt)
+	}
 	big := strings.Repeat("a", maxWatchPromptBytes+4096)
 	if trunc := truncateWatchOutput(big, maxWatchPromptBytes); len(trunc) > maxWatchPromptBytes+32 || !strings.HasSuffix(trunc, "... (truncated)") {
 		t.Fatalf("unexpected truncation result: len=%d suffix=%q", len(trunc), trunc[len(trunc)-20:])
@@ -215,15 +256,21 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 	}
 	list, _ := h.ListRoutines("ops")
 	tbFailIf(t, len(list) != 1 || list[0].IsEnabled(), "expected one-shot routine auto-disabled after ok run, got %+v", list)
-	tbLazyF(t, fh.callCount() != 1, "expected exactly 1 LLM call for one-shot routine, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 1 {
+		t.Fatalf("expected exactly 1 LLM call for one-shot routine, got %d", fh.callCount())
+	}
 	diskRaw := tbVal(os.ReadFile(cfgPath))(t)
 	tbFailIf(t, !strings.Contains(string(diskRaw), `"enabled": false`), "expected enabled:false persisted to bots.json:\n%s", diskRaw)
 	en := true
 	tbMust(t, tbDrop1(h.UpdateRoutine("ops", "once-catchup", hub.RoutinePatch{Enabled: &en})))
 	time.Sleep(50 * time.Millisecond)
-	tbLazyF(t, fh.callCount() != 1, "completed one-shot routine must not re-fire after restart, got %d calls", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 1 {
+		t.Fatalf("completed one-shot routine must not re-fire after restart, got %d calls", fh.callCount())
+	}
 	list, _ = h.ListRoutines("ops")
-	tbLazyF(t, list[0].IsEnabled(), "expected already-completed one-shot routine re-disabled on Sync, got %+v", func() []any { return []any{list[0]} })
+	if list[0].IsEnabled() {
+		t.Fatalf("expected already-completed one-shot routine re-disabled on Sync, got %+v", list[0])
+	}
 	fh.mu.Lock()
 	fh.reply = "NO_REPLY"
 	fh.mu.Unlock()
@@ -233,7 +280,7 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		list, _ := h.ListRoutines("ops")
 		var disabled bool
 		for _, r := range list {
-			tbIf(r.ID == "once-silent" && !r.IsEnabled(), func() { disabled = true })
+			zzSet(r.ID == "once-silent" && !r.IsEnabled(), &disabled, true)
 		}
 		if disabled {
 			break
@@ -405,7 +452,9 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	tbFailIf(t, len(defaultWebhookRetryBackoff) != 2 || defaultWebhookRetryBackoff[0] != time.Second || defaultWebhookRetryBackoff[1] != 3*time.Second, "unexpected default webhook retry backoff: %v", defaultWebhookRetryBackoff)
 }
 func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
-	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
 	t.Parallel()
 	fh := &controllableRoutineHarness{reply: "handled", failEphemeral: errors.New("acp initialize timeout")}
 	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
@@ -432,14 +481,18 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 		msgs := tbVal(h.Messages("ops", 50))(t)
 		var out []state.ChatMessage
 		for _, m := range msgs {
-			tbIf(m.Role == "system" && m.From == "error", func() { out = append(out, m) })
+			if m.Role == "system" && m.From == "error" {
+				out = append(out, m)
+			}
 		}
 		return out
 	}
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #1 error run, got run=%+v err=%v", run, err)
 	}
-	tbLazyF(t, fh.callCount() != 1, "expected 1 LLM call, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
+	}
 	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "DNS Watch" failed:`) || !strings.Contains(errs[0].Text, "acp initialize timeout") {
 		t.Fatalf("expected 1 routine error card in chat, got %+v", errs)
 	}
@@ -450,7 +503,9 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t5, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #2 error run, got run=%+v err=%v", run, err)
 	}
-	tbLazyF(t, fh.callCount() != 2, "expected 2 LLM calls after confirmation retry, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 2 {
+		t.Fatalf("expected 2 LLM calls after confirmation retry, got %d", fh.callCount())
+	}
 	if errs := countErrorCards(); len(errs) != 1 {
 		t.Fatalf("identical consecutive error must be deduplicated in chat, got %d cards", len(errs))
 	}
@@ -458,11 +513,15 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval"); err != nil || run != nil {
 		t.Fatalf("expected backoff skip at +10m, got run=%+v err=%v", run, err)
 	}
-	tbLazyF(t, fh.callCount() != 2, "expected 0 extra LLM calls during backoff, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 2 {
+		t.Fatalf("expected 0 extra LLM calls during backoff, got %d", fh.callCount())
+	}
 	if run, err := s.RunNow(context.Background(), "ops", "dns-watch"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected manual RunNow to execute and fail, got run=%+v err=%v", run, err)
 	}
-	tbLazyF(t, fh.callCount() != 3, "expected manual RunNow to bypass backoff (3 calls), got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 3 {
+		t.Fatalf("expected manual RunNow to bypass backoff (3 calls), got %d", fh.callCount())
+	}
 	if errs := countErrorCards(); len(errs) != 2 {
 		t.Fatalf("manual failure should post a fresh error card, got %d", len(errs))
 	}
@@ -476,7 +535,9 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if wantTS := t15.UTC().Format(state.FixedWidthUTCFormat); run.StartedAt != wantTS {
 		t.Fatalf("expected error run StartedAt=%q (scheduler clock), got %q", wantTS, run.StartedAt)
 	}
-	tbLazyF(t, fh.callCount() != 4, "expected 4 LLM calls on new probe hash, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 4 {
+		t.Fatalf("expected 4 LLM calls on new probe hash, got %d", fh.callCount())
+	}
 	if errs := countErrorCards(); len(errs) != 3 || !strings.Contains(errs[2].Text, "acp auth rejected") {
 		t.Fatalf("expected new error message card in chat, got %+v", errs)
 	}
@@ -485,7 +546,9 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval"); err != nil || run == nil || run.Status != "silent" {
 		t.Fatalf("expected watch recovery silent run, got run=%+v err=%v", run, err)
 	}
-	tbLazyF(t, fh.callCount() != 4, "expected 0 extra LLM calls on recovery, got %d", func() []any { return []any{fh.callCount()} })
+	if fh.callCount() != 4 {
+		t.Fatalf("expected 0 extra LLM calls on recovery, got %d", fh.callCount())
+	}
 	lastRun, ok := store.LatestRoutineRun("ops", "dns-watch")
 	tbFailIf(t, !ok || lastRun.Status != "silent", "expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
 	if wantTS := t20.UTC().Format(state.FixedWidthUTCFormat); lastRun.StartedAt != wantTS {
@@ -494,4 +557,170 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
 		t.Fatalf("expected RoutineErrorCount=0 after watch recovery, got %+v err=%v", sts, err)
 	}
+}
+func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+	fh := &controllableRoutineHarness{reply: "NO_REPLY"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s, now := New(h), time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	advance := func(d time.Duration) time.Time {
+		now = now.Add(d)
+		return now
+	}
+	ws := h.Config().Bots[0].Workspace
+	scriptPath := filepath.Join(ws, "scripts", "check_mail.sh")
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "mail-watch", Name: "Mail Watch", EveryMinutes: 10, WatchCommand: scriptPath, WatchTimeoutSec: 10, Prompt: "Notify on urgent emails, otherwise reply NO_REPLY.", MainDelivery: config.RoutineDeliveryReceipt})
+	tbMust(t, err)
+	countErrorCards := func() []state.ChatMessage {
+		msgs, _ := store.ListMessages("ops", 50)
+		var out []state.ChatMessage
+		for _, m := range msgs {
+			if m.Role == "system" && m.From == "error" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected error run on missing watch script, got run=%+v err=%v", run, err)
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls when watch script is missing, got %d", fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed") {
+		t.Fatalf("expected watch probe failure detail in run.Error, got %q", run.Error)
+	}
+	wsState, ok := store.GetRoutineWatchState("ops", "mail-watch")
+	tbFailIf(t, !ok || wsState.LastExitCode == 0, "expected non-zero watch LastExitCode, got ok=%v state=%+v", ok, wsState)
+	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "Mail Watch" failed:`) {
+		t.Fatalf("expected 1 chat error card for missing watch script, got %+v", errs)
+	}
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1, got %+v err=%v", sts, err)
+	}
+	t10 := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval")
+	tbFailIf(t, err != nil || run != nil, "expected unchanged missing-script error to deduplicate on schedule tick, got run=%+v err=%v", run, err)
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls on repeated missing script, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 1 {
+		t.Fatalf("expected deduplicated chat error card count=1, got %d", len(errs))
+	}
+	run, err = s.RunNow(context.Background(), "ops", "mail-watch")
+	tbFailIf(t, err == nil || run == nil || run.Status != "error" || run.Trigger != "manual", "expected manual RunNow on missing script to fail with error, got run=%+v err=%v", run, err)
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls on manual RunNow with missing script, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 2 {
+		t.Fatalf("expected manual RunNow failure to post fresh error card (count=2), got %d", len(errs))
+	}
+	tbMust(t, os.MkdirAll(filepath.Dir(scriptPath), 0o755))
+	tbMust(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t20 := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval")
+	tbFailIf(t, err != nil || run == nil || run.Status != "silent", "expected silent recovery run after script restored, got run=%+v err=%v", run, err)
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
+		t.Fatalf("expected RoutineErrorCount=0 after recovery, got %+v err=%v", sts, err)
+	}
+	interpSched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "py-mail-watch", Name: "Python Mail Watch", EveryMinutes: 10, WatchCommand: `echo "python3: can't open file '/tmp/missing_mail.py': [Errno 2] No such file or directory" >&2; exit 2`, WatchTimeoutSec: 10, Prompt: "Check mail.", MainDelivery: config.RoutineDeliveryReceipt})
+	tbMust(t, err)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval")
+	if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
+		t.Fatalf("expected interpreter missing-script error to fail fast with 0 LLM calls, got run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
+	if !strings.Contains(run.Error, "No such file or directory") {
+		t.Fatalf("expected stderr detail in run.Error, got %q", run.Error)
+	}
+}
+func TestWatchNonZeroExitNotSwallowedBySilentLLMReply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+	fh := &controllableRoutineHarness{reply: "NO_REPLY"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "api-watch", Name: "API Watch", EveryMinutes: 10, WatchCommand: `echo "upstream returned 500" >&2; exit 2`, WatchTimeoutSec: 10, Prompt: "Only reply if urgent, otherwise NO_REPLY.", MainDelivery: config.RoutineDeliveryReceipt})
+	tbMust(t, err)
+	t0 := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval")
+	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected non-zero watch error not to be swallowed as silent, got run=%+v err=%v", run, err)
+	if fh.callCount() != 1 {
+		t.Fatalf("expected 1 LLM call for non-exec watch error, got %d", fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed (exit 2)") {
+		t.Fatalf("expected watch probe error message, got %q", run.Error)
+	}
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, `Routine "API Watch" failed:`) {
+			errCards++
+		}
+	}
+	tbFailIf(t, errCards != 1, "expected 1 chat error card when LLM replied NO_REPLY to failing watch probe, got %d", errCards)
+}
+func TestWatchSyntaxAndImportErrorsFailFast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+	cases := []struct {
+		id, stderr string
+	}{{id: "py-syntax", stderr: `SyntaxError: invalid syntax`}, {id: "py-import", stderr: `ModuleNotFoundError: No module named 'httpx'`}, {id: "sh-syntax", stderr: `sh: 1: Syntax error: unexpected end of file`}}
+	fh := &controllableRoutineHarness{reply: "looks fine"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s, t0 := New(h), time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for i, tc := range cases {
+		sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: tc.id, Name: "Watch " + tc.id, EveryMinutes: 10, WatchCommand: fmt.Sprintf(`printf '%%s\n' %q >&2; exit 1`, tc.stderr), WatchTimeoutSec: 10, Prompt: "Handle watch output.", MainDelivery: config.RoutineDeliveryReceipt})
+		tbMust(t, err)
+		run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(time.Duration(i)*time.Minute), "interval")
+		if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
+			t.Fatalf("%s: expected fail-fast error with 0 LLM calls, got run=%+v err=%v calls=%d", tc.id, run, err, fh.callCount())
+		}
+		if !strings.Contains(run.Error, tc.stderr) {
+			t.Fatalf("%s: expected stderr in run.Error, got %q", tc.id, run.Error)
+		}
+	}
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" {
+			errCards++
+		}
+	}
+	tbFailIf(t, errCards != len(cases), "expected %d chat error cards, got %d", len(cases), errCards)
+}
+func TestOutboundWebhookFailureNotifiesChatAndDeduplicates(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("downstream down"))
+	}))
+	defer srv.Close()
+	fh := &controllableRoutineHarness{reply: "daily report ready"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+	s.webhookBackoffs = []time.Duration{time.Millisecond}
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "webhook-report", Name: "Webhook Report", EveryMinutes: 10, Prompt: "Generate report.", MainDelivery: config.RoutineDeliveryReceipt, WebhookURL: srv.URL})
+	tbMust(t, err)
+	t0 := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval"); err != nil || run == nil || run.Status != "ok" {
+		t.Fatalf("expected routine run itself to succeed even when webhook fails, got run=%+v err=%v", run, err)
+	}
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(10*time.Minute), "interval"); err != nil || run == nil || run.Status != "ok" {
+		t.Fatalf("expected second run to succeed, got run=%+v err=%v", run, err)
+	}
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, "webhook delivery failed:") {
+			errCards++
+		}
+	}
+	tbFailIf(t, errCards != 1, "expected 1 deduplicated chat error card for repeated webhook failure, got %d", errCards)
 }

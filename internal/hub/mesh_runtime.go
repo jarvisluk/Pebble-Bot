@@ -48,7 +48,9 @@ func (h *Hub) meshStateDir() string {
 		return ""
 	}
 	dbPath := ""
-	zzIf(h.store != nil, func() { dbPath = h.store.DBPath() })
+	if h.store != nil {
+		dbPath = h.store.DBPath()
+	}
 	h.lanesMu.RLock()
 	cfg := h.cfg
 	h.lanesMu.RUnlock()
@@ -95,11 +97,15 @@ func (h *Hub) RegisterDeviceMeshPeer(deviceID string, peer mesh.PeerID, addrs ..
 	h.meshMu.Lock()
 	mn := h.meshNode
 	if id != "" {
-		zzIf(h.meshDevicePeers == nil, func() { h.meshDevicePeers = make(map[string]mesh.PeerID) })
+		if h.meshDevicePeers == nil {
+			h.meshDevicePeers = make(map[string]mesh.PeerID)
+		}
 		h.meshDevicePeers[id] = peer
 	}
 	h.meshMu.Unlock()
-	zzIf(mn != nil && len(addrs) > 0 && peer != mn.PeerID(), func() { mn.AddPeer(peer, addrs...) })
+	if mn != nil && len(addrs) > 0 && peer != mn.PeerID() {
+		mn.AddPeer(peer, addrs...)
+	}
 }
 func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 	if h == nil {
@@ -109,9 +115,20 @@ func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 	if id == "" || strings.EqualFold(id, "local") {
 		return mesh.ZeroPeerID, false
 	}
+	if strings.HasPrefix(strings.ToLower(id), "host:") {
+		id = strings.TrimSpace(id[len("host:"):])
+	} else if strings.HasPrefix(strings.ToLower(id), "node:") {
+		id = strings.TrimSpace(id[len("node:"):])
+	}
+	if id == "" || strings.EqualFold(id, "local") {
+		return mesh.ZeroPeerID, false
+	}
 	mn := h.MeshNode()
 	notSelf := func(p mesh.PeerID) bool {
-		return zzPick(p.IsZero() || mn != nil && p == mn.PeerID(), false, true)
+		if p.IsZero() {
+			return false
+		}
+		return !(mn != nil && p == mn.PeerID())
 	}
 	if parsed, err := mesh.ParsePeerID(id); err == nil && notSelf(parsed) {
 		return parsed, true
@@ -125,7 +142,9 @@ func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 	if h.nodes != nil {
 		if info, ok := h.nodes.Get(id); ok && strings.TrimSpace(info.MeshPeerID) != "" {
 			if parsed, err := mesh.ParsePeerID(info.MeshPeerID); err == nil && notSelf(parsed) {
-				zzIf(mn != nil && len(info.MeshListenAddrs) > 0, func() { mn.AddPeer(parsed, info.MeshListenAddrs...) })
+				if mn != nil && len(info.MeshListenAddrs) > 0 {
+					mn.AddPeer(parsed, info.MeshListenAddrs...)
+				}
 				return parsed, true
 			}
 		}
@@ -145,7 +164,9 @@ func (h *Hub) MeshManifest() *mesh.ClusterManifest {
 	}
 	h.meshMu.Lock()
 	defer h.meshMu.Unlock()
-	zzIf(h.meshManifest == nil, func() { h.meshManifest = mesh.NewClusterManifest() })
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
 	return h.meshManifest
 }
 func (h *Hub) RevokeMeshPeer(peer mesh.PeerID) {
@@ -153,11 +174,15 @@ func (h *Hub) RevokeMeshPeer(peer mesh.PeerID) {
 		return
 	}
 	h.meshMu.Lock()
-	zzIf(h.meshManifest == nil, func() { h.meshManifest = mesh.NewClusterManifest() })
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
 	h.meshManifest.Revoke(peer)
 	mn := h.meshNode
 	h.meshMu.Unlock()
-	zzIf(mn != nil, func() { mn.DisconnectPeer(peer) })
+	if mn != nil {
+		mn.DisconnectPeer(peer)
+	}
 }
 func (h *Hub) SetMeshRevocationChecker(fn func(mesh.PeerID) bool) {
 	if h == nil {
@@ -216,7 +241,10 @@ func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	h.meshMu.Lock()
 	manifest, hook := h.meshManifest, h.meshRevokedFn
 	h.meshMu.Unlock()
-	if manifest != nil && manifest.IsRevoked(peer) || hook != nil && hook(peer) {
+	if manifest != nil && manifest.IsRevoked(peer) {
+		return true
+	}
+	if hook != nil && hook(peer) {
 		return true
 	}
 	if h.store != nil {
@@ -238,7 +266,9 @@ func (h *Hub) StartMesh() error {
 	}
 	h.lanesMu.RLock()
 	var meshCfg *config.MeshConfig
-	zzIf(h.cfg != nil, func() { meshCfg = h.cfg.Mesh })
+	if h.cfg != nil {
+		meshCfg = h.cfg.Mesh
+	}
 	h.lanesMu.RUnlock()
 	if !meshCfg.IsEnabled() {
 		return nil
@@ -254,7 +284,9 @@ func (h *Hub) StartMesh() error {
 		h.meshMu.Unlock()
 		return nil
 	}
-	zzIf(h.meshManifest == nil, func() { h.meshManifest = mesh.NewClusterManifest() })
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
 	manifest := h.meshManifest
 	h.meshMu.Unlock()
 	stateDir := h.meshStateDir()
@@ -272,7 +304,7 @@ func (h *Hub) StartMesh() error {
 	evLog, openedEvLog := h.EventLog(), false
 	if evLog == nil {
 		evPath := ":memory:"
-		zzIf(stateDir != "", func() { evPath = filepath.Join(stateDir, "eventlog.db") })
+		zzSet(stateDir != "", &evPath, filepath.Join(stateDir, "eventlog.db"))
 		evLog, err = h.OpenEventLog(evPath, id.PrivateKey)
 		if err != nil {
 			h.setMeshStartError(err)
@@ -284,7 +316,9 @@ func (h *Hub) StartMesh() error {
 	relayAddr := meshCfg.EffectiveRelayAddr()
 	if relayAddr != "" {
 		relayToken := meshCfg.EffectiveRelayToken()
-		zzIf(relayToken == "", func() { relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN")) })
+		if relayToken == "" {
+			relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN"))
+		}
 		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		rc, rerr := mesh.DialRelay(rctx, id.PeerID, relayAddr, relayToken)
 		rcancel()
@@ -297,19 +331,25 @@ func (h *Hub) StartMesh() error {
 	listenAddr := meshCfg.EffectiveListenAddr()
 	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked})
 	if err != nil {
-		zzIf(relay != nil, func() { _ = relay.Close() })
+		if relay != nil {
+			_ = relay.Close()
+		}
 		h.setMeshStartError(err)
 		return fmt.Errorf("start mesh node: %w", err)
 	}
 	ms, err := eventlog.NewMeshSync(
 		mn, evLog, eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
 		eventlog.WithEventSyncHook(func(_ mesh.PeerID, stats eventlog.ReconcileStats) {
-			zzIf(stats.Received > 0, func() { h.ReconcileMeshEmbeddingPolicy() })
+			if stats.Received > 0 {
+				h.ReconcileMeshEmbeddingPolicy()
+			}
 		}),
 	)
 	if err != nil {
 		_ = mn.Close()
-		zzIf(relay != nil, func() { _ = relay.Close() })
+		if relay != nil {
+			_ = relay.Close()
+		}
 		h.setMeshStartError(err)
 		return fmt.Errorf("mount mesh eventlog sync: %w", err)
 	}
@@ -317,7 +357,9 @@ func (h *Hub) StartMesh() error {
 	if err != nil {
 		ms.Close()
 		_ = mn.Close()
-		zzIf(relay != nil, func() { _ = relay.Close() })
+		if relay != nil {
+			_ = relay.Close()
+		}
 		h.setMeshStartError(err)
 		return fmt.Errorf("init embedded mesh ssh: %w", err)
 	}
@@ -337,8 +379,12 @@ func (h *Hub) StartMesh() error {
 		sshSrv.Close()
 		ms.Close()
 		_ = mn.Close()
-		zzIf(relay != nil, func() { _ = relay.Close() })
-		zzIf(wasClosed && openedEvLog && evLog != nil, func() { _ = evLog.Close() })
+		if relay != nil {
+			_ = relay.Close()
+		}
+		if wasClosed && openedEvLog && evLog != nil {
+			_ = evLog.Close()
+		}
 		if wasClosed {
 			return ErrHubClosed
 		}
@@ -381,7 +427,9 @@ func (h *Hub) MeshStatus() MeshStatus {
 	}
 	h.lanesMu.RLock()
 	var relayAddr string
-	zzIf(h.cfg != nil && h.cfg.Mesh != nil, func() { relayAddr = h.cfg.Mesh.EffectiveRelayAddr() })
+	if h.cfg != nil && h.cfg.Mesh != nil {
+		relayAddr = h.cfg.Mesh.EffectiveRelayAddr()
+	}
 	h.lanesMu.RUnlock()
 	st.RelayAddr = relayAddr
 	h.meshMu.Lock()
@@ -429,12 +477,24 @@ func (h *Hub) closeMesh() {
 	ms, sshSrv, turnSrv, embedSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshNode, h.meshRelay
 	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
-	zzIf(embedSrv != nil, func() { embedSrv.Close() })
-	zzIf(turnSrv != nil, func() { turnSrv.Close() })
-	zzIf(ms != nil, func() { ms.Close() })
-	zzIf(sshSrv != nil, func() { _ = sshSrv.Close() })
-	zzIf(mn != nil, func() { _ = mn.Close() })
-	zzIf(relay != nil, func() { _ = relay.Close() })
+	if embedSrv != nil {
+		embedSrv.Close()
+	}
+	if turnSrv != nil {
+		turnSrv.Close()
+	}
+	if ms != nil {
+		ms.Close()
+	}
+	if sshSrv != nil {
+		_ = sshSrv.Close()
+	}
+	if mn != nil {
+		_ = mn.Close()
+	}
+	if relay != nil {
+		_ = relay.Close()
+	}
 }
 func expandMeshWorkspacePath(raw string) string {
 	p := strings.TrimSpace(raw)
@@ -572,7 +632,9 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 	}
 	var maxPerm string
 	h.lanesMu.RLock()
-	zzIf(h.cfg != nil && h.cfg.Node != nil, func() { maxPerm = strings.TrimSpace(h.cfg.Node.MaxPermissionMode) })
+	if h.cfg != nil && h.cfg.Node != nil {
+		maxPerm = strings.TrimSpace(h.cfg.Node.MaxPermissionMode)
+	}
 	h.lanesMu.RUnlock()
 	var allowedWorkdir string
 	if req != nil {

@@ -3,13 +3,16 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 )
 
 const localSetupCompletedMetaKey = "local_setup_completed"
@@ -24,9 +27,13 @@ type NodeSettingsSnapshot struct {
 func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	h.lanesMu.RLock()
 	var nc *config.NodeConfig
-	zzIf(h.cfg != nil, func() { nc = h.cfg.Node })
+	if h.cfg != nil {
+		nc = h.cfg.Node
+	}
 	snap := NodeSettingsSnapshot{PriorityTier: nc.EffectivePriorityTier(), PriorityWeight: nc.EffectivePriorityWeight()}
-	zzIf(nc != nil, func() { snap.ID, snap.Name = strings.TrimSpace(nc.ID), strings.TrimSpace(nc.Name) })
+	if nc != nil {
+		snap.ID, snap.Name = strings.TrimSpace(nc.ID), strings.TrimSpace(nc.Name)
+	}
 	h.lanesMu.RUnlock()
 	if snap.Name == "" {
 		if snap.ID != "" {
@@ -58,23 +65,29 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	nextTier, nextWeight := h.cfg.Node.EffectivePriorityTier(), 0
-	zzIf(h.cfg.Node != nil, func() { nextWeight = h.cfg.Node.PriorityWeight })
+	if h.cfg.Node != nil {
+		nextWeight = h.cfg.Node.PriorityWeight
+	}
 	if tier != nil {
 		nextTier = normTier
-		zzIf(weight == nil, func() { nextWeight = 0 })
+		zzSet(weight == nil, &nextWeight, 0)
 	}
-	zzIf(weight != nil, func() { nextWeight = *weight })
-	zzIf(nextTier == protocol.PeerPriorityClientOnly, func() { nextWeight = 0 })
+	if weight != nil {
+		nextWeight = *weight
+	}
+	zzSet(nextTier == protocol.PeerPriorityClientOnly, &nextWeight, 0)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
+			zzSet(raw.Node == nil, &raw.Node, &config.NodeConfig{})
 			raw.Node.PriorityTier, raw.Node.PriorityWeight = nextTier, nextWeight
 			return nil
 		}); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	zzIf(h.cfg.Node == nil, func() { h.cfg.Node = &config.NodeConfig{} })
+	if h.cfg.Node == nil {
+		h.cfg.Node = &config.NodeConfig{}
+	}
 	h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextTier, nextWeight
 	return nil
 }
@@ -87,14 +100,16 @@ func (h *Hub) SetNodeName(name string) error {
 	defer h.lanesMu.Unlock()
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
+			zzSet(raw.Node == nil, &raw.Node, &config.NodeConfig{})
 			raw.Node.Name = clean
 			return nil
 		}); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	zzIf(h.cfg.Node == nil, func() { h.cfg.Node = &config.NodeConfig{} })
+	if h.cfg.Node == nil {
+		h.cfg.Node = &config.NodeConfig{}
+	}
 	h.cfg.Node.Name = clean
 	return nil
 }
@@ -138,8 +153,10 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
 		prevHarness, prevModel := b.Harness, b.Model
-		zzIf(b.HarnessInherited, func() { b.Harness = effHarness })
-		zzIf(b.ModelInherited, func() { b.Model = h.cfg.DefaultModelFor(b.Harness) })
+		zzSet(b.HarnessInherited, &b.Harness, effHarness)
+		if b.ModelInherited {
+			b.Model = h.cfg.DefaultModelFor(b.Harness)
+		}
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness, lane.bot.Model = b.Harness, b.Model
 			if b.Harness != prevHarness || b.Model != prevModel {
@@ -150,10 +167,14 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	}
 	h.lanesMu.Unlock()
 	for _, snap := range changedSnaps {
-		zzIf(h.store != nil, func() { _ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID) })
+		if h.store != nil {
+			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
+		}
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
-		zzIf(err != nil, func() { st = h.buildBotStatus(snap) })
+		if err != nil {
+			st = h.buildBotStatus(snap)
+		}
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil
@@ -234,7 +255,9 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			zzIf(!(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)), func() { raw.DefaultModel = defaultModel })
+			if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
+				raw.DefaultModel = defaultModel
+			}
 			if len(clean) == 0 {
 				raw.DefaultModels = nil
 			} else {
@@ -273,10 +296,14 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	}
 	h.lanesMu.Unlock()
 	for _, snap := range changedSnaps {
-		zzIf(h.store != nil, func() { _ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID) })
+		if h.store != nil {
+			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
+		}
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
-		zzIf(err != nil, func() { st = h.buildBotStatus(snap) })
+		if err != nil {
+			st = h.buildBotStatus(snap)
+		}
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil
@@ -298,7 +325,9 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 		}
 	}
 	h.cfg.OnboardingCompleted = done
-	zzIf(done && h.store != nil, func() { _ = h.store.SetMeta(localSetupCompletedMetaKey, "1") })
+	if done && h.store != nil {
+		_ = h.store.SetMeta(localSetupCompletedMetaKey, "1")
+	}
 	return nil
 }
 func (h *Hub) LocalSetupCompleted() bool {
@@ -319,7 +348,8 @@ func (h *Hub) SetLocalSetupCompleted(done bool) error {
 	if h == nil {
 		return errors.New("hub unavailable")
 	}
-	val := zzPick(done, "1", "0")
+	val := "0"
+	zzSet(done, &val, "1")
 	if h.store != nil {
 		if err := h.store.SetMeta(localSetupCompletedMetaKey, val); err != nil {
 			return err
@@ -330,14 +360,17 @@ func (h *Hub) SetLocalSetupCompleted(done bool) error {
 	}
 	return nil
 }
-func (h *Hub) RecommendedPriorityTier(hasOtherPrimary, onBattery bool) string {
+func (h *Hub) RecommendedPriorityTier(hasOtherPrimary bool, onBattery bool) string {
 	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
 		if hasOtherPrimary {
 			return protocol.PeerPriorityOnDemand
 		}
 		return protocol.PeerPriorityPrimary
 	}
-	if hasOtherPrimary || onBattery {
+	if hasOtherPrimary {
+		return protocol.PeerPriorityStandard
+	}
+	if onBattery {
 		return protocol.PeerPriorityStandard
 	}
 	return protocol.PeerPriorityPrimary
@@ -383,7 +416,9 @@ func (h *Hub) SetSharedUserMD(content string) error {
 		return err
 	}
 	trimmed := strings.TrimRight(content, " \t\r\n")
-	zzIf(trimmed != "", func() { trimmed += "\n" })
+	if trimmed != "" {
+		trimmed += "\n"
+	}
 	return writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644)
 }
 func (h *Hub) DesktopWorkerSnapshot() (string, string) {
@@ -424,7 +459,9 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	sc := h.cfg.SessionContext
 	h.lanesMu.RUnlock()
 	autoRotate, recent, showStats, autoCompact, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), sc.IsAutoCompact(), 0
-	zzIf(sc != nil && sc.HasExplicitContextWindow(), func() { explicitWindow = sc.ContextWindowTokens })
+	if sc != nil && sc.HasExplicitContextWindow() {
+		explicitWindow = sc.ContextWindowTokens
+	}
 	return &config.SessionContextConfig{AutoRotate: &autoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompact: &autoCompact, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct(), AutoCompactHarnesses: sc.EffectiveAutoCompactHarnesses()}
 }
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
@@ -491,12 +528,14 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 	if allowPeerView != nil && !*allowPeerView {
 		nextView, nextControl = false, false
 	} else {
-		zzIf(allowPeerView != nil, func() { nextView = *allowPeerView })
+		if allowPeerView != nil {
+			nextView = *allowPeerView
+		}
 		if allowPeerControl != nil {
 			nextControl = *allowPeerControl
-			zzIf(nextControl, func() { nextView = true })
+			zzSet(nextControl, &nextView, true)
 		}
-		zzIf(!nextView, func() { nextControl = false })
+		zzSet(!nextView, &nextControl, false)
 	}
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
@@ -513,4 +552,64 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 	h.lanesMu.Unlock()
 	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": h.HostID(), "allowPeerView": nextView, "allowPeerControl": nextControl})
 	return DesktopSharingSettings{AllowPeerView: nextView, AllowPeerControl: nextControl}, nil
+}
+func (h *Hub) filterPinnedBotsLocked(botIDs []string) []string {
+	sanitized := config.SanitizePinnedBots(botIDs)
+	out := make([]string, 0, len(sanitized))
+	for _, id := range sanitized {
+		if _, ok := h.lanes[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+func (h *Hub) PinnedBotsSnapshot() ([]string, string) {
+	if h == nil || h.cfg == nil {
+		return []string{}, ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.filterPinnedBotsLocked(h.cfg.PinnedBots), strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt)
+}
+func (h *Hub) SetPinnedBots(botIDs []string) ([]string, string, error) {
+	if h == nil || h.cfg == nil {
+		return nil, "", errors.New("hub unavailable")
+	}
+	h.lanesMu.Lock()
+	if h.isClosed() {
+		h.lanesMu.Unlock()
+		return nil, "", ErrHubClosed
+	}
+	cur, curAt, next := h.filterPinnedBotsLocked(h.cfg.PinnedBots), strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt), h.filterPinnedBotsLocked(botIDs)
+	if slices.Equal(cur, next) && curAt != "" {
+		h.lanesMu.Unlock()
+		return cur, curAt, nil
+	}
+	now := time.Now().UTC()
+	if prevTime, ok := parseMeshScheduleTime(curAt); ok && !now.After(prevTime) {
+		now = prevTime.Add(time.Nanosecond)
+	}
+	updatedAt := now.Format(state.FixedWidthUTCFormat)
+	var persisted []string
+	if len(next) > 0 {
+		persisted = append([]string(nil), next...)
+	}
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			if len(persisted) > 0 {
+				raw.PinnedBots = append([]string(nil), persisted...)
+			} else {
+				raw.PinnedBots = nil
+			}
+			raw.PinnedBotsUpdatedAt = updatedAt
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
+			return nil, "", fmt.Errorf("save config: %w", err)
+		}
+	}
+	h.cfg.PinnedBots, h.cfg.PinnedBotsUpdatedAt = persisted, updatedAt
+	h.lanesMu.Unlock()
+	h.broadcast(Event{Type: "settings_changed"})
+	return next, updatedAt, nil
 }

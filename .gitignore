@@ -4,6 +4,8 @@ config/bots.json
 .env
 .DS_Store
 *.log
+worktrees/
+.claude/worktrees/
 workspaces/
 apps/apple/.build/
 apps/apple/.swiftpm/
@@ -22,6 +24,8 @@ build/apple-ios-dev/
 *.tsbuildinfo
 web/node_modules/
 /dist/
+internal/web/dist/*
+!internal/web/dist/.gitkeep
 build/release/
 
 build/apple-macos/

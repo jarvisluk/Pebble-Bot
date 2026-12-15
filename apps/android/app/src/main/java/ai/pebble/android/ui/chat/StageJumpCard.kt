@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
     val p = LocalPalette.current; val kind = ref.resolvedKind
     val titleText = ref.title?.trim().orEmpty().ifEmpty {
         when (kind) {
-            StageKind.FILES -> store.t("stageFilesTab"); StageKind.DESKTOP -> store.t("stageDesktopTab"); StageKind.DESKTOP_GRID -> store.t("stageAllScreens"); StageKind.TASK -> store.t("stageTaskTab"); StageKind.RIPPLE -> store.t("stageRippleTab")
-            StageKind.TERMINAL -> store.t("stageTerminalTab")
+            StageKind.FILES -> store.t("stageFilesTab"); StageKind.DESKTOP -> store.t("stageDesktopTab"); StageKind.DESKTOP_GRID -> store.t("stageAllScreens"); StageKind.TASK -> store.t("stageTaskTab"); StageKind.RIPPLE -> store.t("stageRippleTab"); StageKind.TERMINAL -> store.t("stageTerminalTab")
+            StageKind.BROWSER -> store.t("stageBrowserTab")
             else -> StageStateOps.basename(ref.path).ifEmpty { ref.kind }
         }
     }
@@ -21,8 +21,7 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
     ) { Unit;
         Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Box(modifier = Modifier .size(scaledIconDp(32.dp, maxScale = 1.375f)) .clip(RoundedCornerShape(10.dp)) .background(if (inSidebar) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(StageStateOps.iconFor(kind)), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(16.dp))) }
-            Column(modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(1.dp)) { Text(text = titleText, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = subtitleText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
-            Spacer(Modifier.weight(1f))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = subtitleText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) { Text(text = store.t("stageOpenAction"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold); Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(14.dp))) }
         }
     }

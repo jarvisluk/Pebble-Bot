@@ -458,8 +458,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	defer chunkBatcher.Flush()
 	req := TurnRequest{
 		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: start.ConfigWorkspace, Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: start.WorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
-		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: start.MCPHubURL, ExtraEnv: cloneStringMap(start.ExtraEnv), TimeoutSec: start.TimeoutSec,
-		OnText: func(chunk string) { chunkBatcher.Append(chunk) },
+		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: start.MCPHubURL, ExtraEnv: cloneStringMap(start.ExtraEnv), TimeoutSec: start.TimeoutSec, OnText: func(chunk string) { chunkBatcher.Append(chunk) },
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return

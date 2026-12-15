@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -35,7 +36,11 @@ type acpProc struct {
 
 func (p *acpProc) kill() {
 	p.acpClient.kill()
-	p.cleanOnce.Do(func() { zzIf(p.tempDir != "", func() { _ = os.RemoveAll(p.tempDir) }) })
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 func NewCodeBuddyHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{"codebuddy"}, Args: []string{"--acp"}, EnvPrefix: "CODEBUDDY", ConfigDir: ".codebuddy", DefaultModels: []string{"deepseek-v3", "deepseek-r1", "hunyuan-turbos"}})
@@ -81,7 +86,9 @@ func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 func (h *ACPHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
 	if dir := strings.TrimSpace(h.opts.ConfigDir); dir != "" {
-		zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, dir, "agents"))...) })
+		if bot.Workspace != "" {
+			local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, dir, "agents"))...)
+		}
 		if home, err := os.UserHomeDir(); err == nil {
 			local = append(local, scanAgentsDir(filepath.Join(home, dir, "agents"))...)
 		}
@@ -123,7 +130,13 @@ func (h *ACPHarness) resolveBinary() (string, error) {
 func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), error) {
 	bot, wantAuto, envDigest := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto, poolEnvDigest(opts)
 	return h.pool.acquire(bot.ID, func(p *acpProc) bool {
-		return zzPick(p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID || p.envDigest != envDigest || p.bypassSession != wantAuto || !wantAuto && isACPBypassMode(p.appliedMode), false, true)
+		if p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID || p.envDigest != envDigest {
+			return false
+		}
+		if p.bypassSession != wantAuto {
+			return false
+		}
+		return !(!wantAuto && isACPBypassMode(p.appliedMode))
 	},
 		func() (*acpProc, error) { return h.startProc(ctx, opts) },
 	)
@@ -141,10 +154,14 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		if err != nil {
 			return nil, err
 		}
-		zzIf(iso.dir != "", func() { args = append([]string{flag, iso.dir}, args...) })
+		if iso.dir != "" {
+			args = append([]string{flag, iso.dir}, args...)
+		}
 	}
 	cmd := exec.Command(bin, args...)
-	zzIf(bot.Workspace != "", func() { cmd.Dir = bot.Workspace })
+	if bot.Workspace != "" {
+		cmd.Dir = bot.Workspace
+	}
 	cmd.Env = procEnv(cmd, opts)
 	lp, err := startLineProc(cmd)
 	if err != nil {
@@ -153,7 +170,9 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	}
 	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), tempDir: iso.tempDir}
 	ap.envDigest = poolEnvDigest(opts)
-	zzIf(EffectivePermissionMode(opts) == config.PermissionModeAuto, func() { ap.bypassSession = true })
+	if EffectivePermissionMode(opts) == config.PermissionModeAuto {
+		ap.bypassSession = true
+	}
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
 		return nil, err
@@ -168,7 +187,10 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 }
 func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error {
 	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || strings.EqualFold(modelID, "default") || !p.advertisesModels && p.modelConfigID == "" {
+	if modelID == "" || strings.EqualFold(modelID, "default") {
+		return nil
+	}
+	if !p.advertisesModels && p.modelConfigID == "" {
 		return nil
 	}
 	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
@@ -262,7 +284,9 @@ func resolveACPInstructions(opts RunOptions) string {
 		return ""
 	}
 	inst := strings.TrimSpace(opts.SystemPromptAppend)
-	zzIf(inst == "" && !opts.isComputerUseRole(), func() { inst = readPlatformInstructions(opts.PlatformInstructionsPath) })
+	if inst == "" && !opts.isComputerUseRole() {
+		inst = readPlatformInstructions(opts.PlatformInstructionsPath)
+	}
 	return inst
 }
 func (h *ACPHarness) dropProc(botID string, p *acpProc) { h.pool.drop(botID, p) }
@@ -334,22 +358,26 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		}
 		p.needsInstructions = false
 	}
-	acc := &acpTurnAccumulator{
-		opts:         opts,
-		onCommands:   func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) },
-		onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo,
-	}
-	steerCh := opts.SteerCh
-	zzIf(opts.isTextOnly() || IsCompactCommand(opts.Prompt), func() { steerCh = nil })
+	acc, steerCh := &acpTurnAccumulator{opts: opts, onCommands: func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) }, onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo}, opts.SteerCh
+	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	caps := h.MediaCapabilities()
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(promptOpts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		if ctx.Err() != nil {
+			reason := "interrupted"
+			zzSet(errors.Is(ctx.Err(), context.DeadlineExceeded), &reason, "timeout")
+			logACPPromptDiagnostic(p.logPrefix, reason, bot.ID, p.sessionID, started, acc, p.stderrDetail(), "")
+		}
 		dropProc()
 		if ctx.Err() != nil {
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}
 		return partial, fmt.Errorf("%s failed for bot %q: %w", h.opts.Kind, bot.ID, err)
+	}
+	if promptOut.StopReason == acpStopReasonSilentSettle {
+		logACPPromptDiagnostic(p.logPrefix, acpStopReasonSilentSettle, bot.ID, p.sessionID, started, acc, p.stderrDetail(), "")
+		dropProc()
 	}
 	text := acc.text()
 	if promptOut.StopReason == "cancelled" {
@@ -359,7 +387,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		return acc.partialResult(bot.ID, p.sessionID), fmt.Errorf("%s refused the prompt for bot %q", h.opts.Kind, bot.ID)
 	}
 	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
-	zzIf(resolvedModel == "", func() { resolvedModel = strings.TrimSpace(bot.Model) })
+	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	prov, mod := splitProviderModel(resolvedModel)
 	res := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: mod}, text, usage, started)
 	res.Tools = acc.tools

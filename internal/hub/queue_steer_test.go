@@ -354,15 +354,13 @@ func TestDesktopTaskRunningSteerQueueAndRejectFinished(t *testing.T) {
 	release, started := make(chan struct{}), make(chan string, 8)
 	th := &steerTestHarness{kind: "desksteer", supportsSteer: true, startedCh: started, releaseCh: release}
 	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Kind: state.TaskKindDesktop, Title: "Gemini: Connect MCP", Prompt: "Connect Gemini Workspace MCP in desktop app", Harness: th.Kind(), PermissionMode: config.PermissionModeAuto, MCPRole: "computer_use", Delivery: state.TaskDeliverySilent})
-	tbMust(t, err)
+	tk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Kind: state.TaskKindDesktop, Title: "Gemini: Connect MCP", Prompt: "Connect Gemini Workspace MCP in desktop app", Harness: th.Kind(), PermissionMode: config.PermissionModeAuto, MCPRole: "computer_use", Delivery: state.TaskDeliverySilent}))(t)
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for desktop task turn start")
 	}
-	runningSnap, err := h.GetTask(tk.ID)
-	tbMust(t, err)
+	runningSnap := tbVal(h.GetTask(tk.ID))(t)
 	tbFailIf(t, !runningSnap.SupportsSteer, "expected running desktop task SupportsSteer=true, got %+v", runningSnap)
 	_, steerRec := tbVal2(h.SendToTaskWithReceipt(context.Background(), tk.ID, "look at the top right button", TaskSendOptions{Mode: DeliveryModeSteer}))(t, "desktop task steer failed: %v")
 	tbFailIf(t, steerRec.AppliedMode != AppliedDeliverySteered, "desktop task steer appliedMode=%q, want %q", steerRec.AppliedMode, AppliedDeliverySteered)

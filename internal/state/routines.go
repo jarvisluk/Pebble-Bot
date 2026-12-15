@@ -2,6 +2,8 @@ package state
 
 import (
 	"cmp"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -77,6 +79,20 @@ func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRu
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" || s == nil || s.reader() == nil {
+		return RoutineRun{}, false, nil
+	}
+	r, err := scanRoutineRunRow(s.reader().QueryRow(`SELECT `+routineRunSelectCols+` FROM routine_runs WHERE id = ?`, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return RoutineRun{}, false, nil
+		}
+		return RoutineRun{}, false, err
+	}
+	return r, true, nil
 }
 func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 	row := s.reader().QueryRow(

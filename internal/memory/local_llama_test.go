@@ -212,8 +212,7 @@ func TestLocalLlamaDownloadVerifiesSHA256AndRejectsMismatch(t *testing.T) {
 	defer mgr.Close()
 	payload := []byte("valid-gguf-payload")
 	sum := sha256.Sum256(payload)
-	validSHA := hex.EncodeToString(sum[:])
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(payload) }))
+	validSHA, srv := hex.EncodeToString(sum[:]), httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(payload) }))
 	defer srv.Close()
 	badDest := filepath.Join(root, "bad.part")
 	if err := mgr.downloadFile(context.Background(), srv.URL+"/file", badDest, int64(len(payload)), "0000000000000000000000000000000000000000000000000000000000000000"); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {

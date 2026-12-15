@@ -23,7 +23,7 @@ func registerConnFlags(fs *flag.FlagSet, o *connOpts) {
 	fs.StringVar(&o.token, "token", "", "pebble API token")
 }
 func APICommandGroups() []string {
-	return []string{"bot", "stage", "terminal", "card", "secret", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health"}
+	return []string{"bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health"}
 }
 func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -43,6 +43,8 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = runCardCmd(ctx, rest, cwd, stdout, stderr)
 	case "secret":
 		err = runSecretCmd(ctx, rest, cwd, stdout, stderr)
+	case "vault":
+		err = runVaultCmd(ctx, rest, cwd, stdout, stderr)
 	case "settings":
 		err = runSettingsCmd(ctx, rest, cwd, stdout, stderr)
 	case "session":
@@ -71,7 +73,9 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = fmt.Errorf("unknown command %q", sub)
 	}
 	if err != nil {
-		zzIf(!errors.Is(err, flag.ErrHelp), func() { fmt.Fprintf(stderr, "error: %v\n", err) })
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+		}
 		return 1
 	}
 	return 0
@@ -98,7 +102,7 @@ func readTextInput(inline, filePath, cwd string, inlineSet, fileSet bool, flagBa
 		if p == "" {
 			return "", false, fmt.Errorf("--%s-file cannot be empty", flagBase)
 		}
-		zzIf(!filepath.IsAbs(p) && cwd != "", func() { p = filepath.Join(cwd, p) })
+		zzSet(!filepath.IsAbs(p) && cwd != "", &p, filepath.Join(cwd, p))
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return "", false, fmt.Errorf("read %s file: %w", flagBase, err)

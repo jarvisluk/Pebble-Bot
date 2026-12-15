@@ -195,9 +195,7 @@ func TestNodeProjectSyncExternalRelayEmitsPushedFrame(t *testing.T) {
 	repoA := filepath.Join(tmp, "ext-a")
 	initTestRepo(t, repoA, "a.txt", "hello external\n")
 	pushedCh, reg := make(chan ProjectSyncPushedPayload, 4), NewRegistry(nil)
-	reg.SetLifecycleHooks(NodeLifecycleHooks{
-		OnProjectSyncPushed: func(nodeID string, payload ProjectSyncPushedPayload) { pushedCh <- payload },
-	})
+	reg.SetLifecycleHooks(NodeLifecycleHooks{OnProjectSyncPushed: func(nodeID string, payload ProjectSyncPushedPayload) { pushedCh <- payload }})
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})

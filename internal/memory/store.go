@@ -55,9 +55,7 @@ func buildStoreEmbedClient(mgr *LocalLlamaManager, router MeshEmbedRouter, sem E
 	if normalizeEmbedProvider(sem.Provider) == EmbedProviderLocal {
 		if router != nil {
 			modelID := cmp.Or(strings.TrimSpace(sem.LocalModel), DefaultLocalEmbedModelID)
-			return NewRoutedEmbeddingClient(sem, func() bool { return router.Ready(modelID) },
-				router.Embed,
-			)
+			return NewRoutedEmbeddingClient(sem, func() bool { return router.Ready(modelID) }, router.Embed)
 		}
 		if mgr == nil {
 			return nil

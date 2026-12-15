@@ -362,11 +362,7 @@ func TestMissingRuntimeSessionPrecheckSkipsWastedResume(t *testing.T) {
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_2", Text: "Recovered on first call"}, nil
 		},
 	}
-	codexH := &checkableHandoffFakeHarness{
-		handoffFakeHarness: base,
-		hasRuntimeSession:  func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() },
-	}
-	claudeH := &handoffFakeHarness{kind: "claude"}
+	codexH, claudeH := &checkableHandoffFakeHarness{handoffFakeHarness: base, hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() }}, &handoffFakeHarness{kind: "claude"}
 	h, _ := newCrossHarnessTestHub(t, base, claudeH)
 	h.registry.Register(codexH)
 	tbMust(t, tbDrop1(h.Send(context.Background(), "dev", "First turn", SendOptions{Source: "web"})))
@@ -400,11 +396,7 @@ func TestMissingRuntimeSessionPrecheckWorksAcrossModelSwitch(t *testing.T) {
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_fresh", Model: opts.Bot.Model, Text: "Recovered after model switch"}, nil
 		},
 	}
-	codexH := &checkableHandoffFakeHarness{
-		handoffFakeHarness: base,
-		hasRuntimeSession:  func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() },
-	}
-	claudeH := &handoffFakeHarness{kind: "claude"}
+	codexH, claudeH := &checkableHandoffFakeHarness{handoffFakeHarness: base, hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() }}, &handoffFakeHarness{kind: "claude"}
 	h, _ := newCrossHarnessTestHub(t, base, claudeH)
 	h.registry.Register(codexH)
 	tbMust(t, tbDrop1(h.Send(context.Background(), "dev", "Start task", SendOptions{Source: "web"})))
@@ -442,10 +434,7 @@ func TestTaskMissingRuntimeSessionPrecheckAndFallback(t *testing.T) {
 				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_task_2", Text: "task step 2 output"}, nil
 			},
 		}
-		alphaH := &checkableHandoffFakeHarness{
-			handoffFakeHarness: base,
-			hasRuntimeSession:  func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() },
-		}
+		alphaH := &checkableHandoffFakeHarness{handoffFakeHarness: base, hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool { return hasRuntime.Load() }}
 		h, store := newTaskTestHub(t, alphaH, nil)
 		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "Precheck Worker", Prompt: "run step 1", Harness: "alpha", Delivery: state.TaskDeliverySilent})
 		tbMust(t, err)
@@ -492,10 +481,7 @@ func TestTaskMissingRuntimeSessionPrecheckAndFallback(t *testing.T) {
 	})
 	t.Run("remote brain skips local precheck", func(t *testing.T) {
 		base := &handoffFakeHarness{kind: "alpha"}
-		alphaH := &checkableHandoffFakeHarness{
-			handoffFakeHarness: base,
-			hasRuntimeSession:  func(_ config.BotConfig, sessionID string) bool { return false },
-		}
+		alphaH := &checkableHandoffFakeHarness{handoffFakeHarness: base, hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool { return false }}
 		h, store := newTaskTestHub(t, alphaH, nil)
 		bot, ok := h.GetBot("ops")
 		tbFailNowIf(t, !ok, "missing ops bot")

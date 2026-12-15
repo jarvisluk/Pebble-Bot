@@ -153,15 +153,19 @@ func (h *Hub) clearBotDirectUserTurn(botID string) {
 	h.lanesMu.RLock()
 	lane := h.lanes[id]
 	h.lanesMu.RUnlock()
-	zzIf(lane != nil, func() { lane.directUserTurn.Store(false) })
+	if lane != nil {
+		lane.directUserTurn.Store(false)
+	}
 }
 func summarizeTrashedBot(rec state.TrashedBotRecord, now time.Time) (TrashedBotSummary, config.BotConfig, error) {
 	var b config.BotConfig
 	if err := json.Unmarshal([]byte(rec.BotJSON), &b); err != nil {
 		return TrashedBotSummary{}, config.BotConfig{}, err
 	}
-	zzIf(strings.TrimSpace(b.ID) == "", func() { b.ID = rec.ID })
-	zzIf(strings.TrimSpace(b.Name) == "", func() { b.Name = b.ID })
+	if strings.TrimSpace(b.ID) == "" {
+		b.ID = rec.ID
+	}
+	zzSet(strings.TrimSpace(b.Name) == "", &b.Name, b.ID)
 	var remSec int64
 	if exp, err := time.Parse(time.RFC3339Nano, rec.ExpiresAt); err == nil {
 		if d := exp.Sub(now); d > 0 {
@@ -185,7 +189,22 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		h.lanesMu.Unlock()
 		return ErrCannotDeletePrimaryBot
 	}
-	rawBotSnapshot := lane.bot
+	rawBotSnapshot, pinnedChanged, nextPinned := lane.bot, false, make([]string, 0, len(h.cfg.PinnedBots))
+	for _, pid := range h.cfg.PinnedBots {
+		if pid == botID {
+			pinnedChanged = true
+			continue
+		}
+		nextPinned = append(nextPinned, pid)
+	}
+	nextPinnedAt := strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt)
+	if pinnedChanged {
+		now := time.Now().UTC()
+		if prevTime, ok := parseMeshScheduleTime(nextPinnedAt); ok && !now.After(prevTime) {
+			now = prevTime.Add(time.Nanosecond)
+		}
+		nextPinnedAt = now.Format(state.FixedWidthUTCFormat)
+	}
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
@@ -200,6 +219,14 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
 			}
 			raw.Bots = filtered
+			if pinnedChanged {
+				if len(nextPinned) > 0 {
+					raw.PinnedBots = append([]string(nil), nextPinned...)
+				} else {
+					raw.PinnedBots = nil
+				}
+				raw.PinnedBotsUpdatedAt = nextPinnedAt
+			}
 			return nil
 		})
 		if err != nil {
@@ -207,16 +234,28 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
+	if pinnedChanged {
+		if len(nextPinned) > 0 {
+			h.cfg.PinnedBots = nextPinned
+		} else {
+			h.cfg.PinnedBots = nil
+		}
+		h.cfg.PinnedBotsUpdatedAt = nextPinnedAt
+	}
 	deletedWorkspace := strings.TrimSpace(lane.bot.Workspace)
 	delete(h.lanes, botID)
 	nextOrder := make([]string, 0, len(h.order)-1)
 	for _, id := range h.order {
-		zzIf(id != botID, func() { nextOrder = append(nextOrder, id) })
+		if id != botID {
+			nextOrder = append(nextOrder, id)
+		}
 	}
 	h.order = nextOrder
 	nextBots := make([]config.BotConfig, 0, len(h.cfg.Bots))
 	for _, b := range h.cfg.Bots {
-		zzIf(b.ID != botID, func() { nextBots = append(nextBots, b) })
+		if b.ID != botID {
+			nextBots = append(nextBots, b)
+		}
 	}
 	h.cfg.Bots = nextBots
 	lane.beginStop(errTurnUserStopped)
@@ -224,13 +263,17 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	h.cancelIsolatedByBot(botID)
 	h.cancelTasksByBot(botID)
 	h.cleanupBotRipplesAndWorktrees(botID, deletedWorkspace)
-	zzIf(h.desktop != nil, func() { h.desktop.CancelTakeoversByBot(botID) })
+	if h.desktop != nil {
+		h.desktop.CancelTakeoversByBot(botID)
+	}
 	h.CancelApprovalsByBot(botID)
 	h.CancelQuestionsByBot(botID)
 	h.CancelSecretsByBot(botID)
 	h.clearSessionAllow(botID)
 	h.RevokeBotToken(botID)
-	zzIf(h.localDeskPool != nil, func() { h.localDeskPool.RemoveSlot(botID) })
+	if h.localDeskPool != nil {
+		h.localDeskPool.RemoveSlot(botID)
+	}
 	go closeBotBrowserSession(botID)
 	lane.waitStopped()
 	var instrBackup string
@@ -251,11 +294,16 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	h.InvalidateBotCommandsCache(botID)
 	h.stageMu.Lock()
 	delete(h.latestStages, botID)
-	zzIf(h.stageGen == nil, func() { h.stageGen = make(map[string]uint64) })
+	if h.stageGen == nil {
+		h.stageGen = make(map[string]uint64)
+	}
 	h.stageGen[botID]++
 	h.stageMu.Unlock()
 	h.broadcast(Event{Type: "bot_deleted", BotID: botID, Payload: map[string]any{"id": botID, "trashed": true}})
 	h.broadcast(Event{Type: "bot_trash_updated", BotID: botID, Payload: map[string]any{"id": botID, "action": "trashed"}})
+	if pinnedChanged {
+		h.broadcast(Event{Type: "settings_changed"})
+	}
 	h.notifySchedulesChanged()
 	return nil
 }
@@ -314,8 +362,10 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		return nil, fmt.Errorf("decode trashed bot %q: %w", id, err)
 	}
 	rawBot.ID = id
-	zzIf(strings.TrimSpace(rawBot.Name) == "", func() { rawBot.Name = id })
-	zzIf(strings.TrimSpace(rawBot.Harness) == "", func() { rawBot.Harness = h.DefaultHarness() })
+	zzSet(strings.TrimSpace(rawBot.Name) == "", &rawBot.Name, id)
+	if strings.TrimSpace(rawBot.Harness) == "" {
+		rawBot.Harness = h.DefaultHarness()
+	}
 	runner, err := h.registry.Get(rawBot.Harness)
 	if err != nil {
 		rawBot.Harness = h.DefaultHarness()
@@ -335,8 +385,12 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	}
 	runtimeBot := cloneBotsSlice([]config.BotConfig{rawBot})[0]
 	config.NormalizeAndExpandBot(&runtimeBot, h.cfg)
-	zzIf(!harness.CapabilitiesOf(runner).SupportsMode(runtimeBot.EffectivePermissionMode()), func() { runtimeBot.PermissionMode = config.PermissionModeAuto })
-	zzIf(runtimeBot.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox, func() { runtimeBot.WorkspaceSandbox, rawBot.WorkspaceSandbox = false, false })
+	if !harness.CapabilitiesOf(runner).SupportsMode(runtimeBot.EffectivePermissionMode()) {
+		runtimeBot.PermissionMode = config.PermissionModeAuto
+	}
+	if runtimeBot.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox {
+		runtimeBot.WorkspaceSandbox, rawBot.WorkspaceSandbox = false, false
+	}
 	scopedTok := h.GetOrIssueBotToken(runtimeBot.ID)
 	if err := config.EnsureWorkspaceWithToken(&runtimeBot, h.cfg, rec.Instructions, scopedTok); err != nil {
 		h.RevokeBotToken(runtimeBot.ID)
@@ -379,7 +433,7 @@ func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {
 	if root == "" || ws == "" {
 		return "", false
 	}
-	zzIf(!filepath.IsAbs(ws), func() { ws = filepath.Join(root, ws) })
+	zzSet(!filepath.IsAbs(ws), &ws, filepath.Join(root, ws))
 	wsAbs, err := filepath.Abs(ws)
 	if err != nil {
 		return "", false
@@ -454,7 +508,9 @@ func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {
 	if h == nil || h.store == nil {
 		return 0
 	}
-	zzIf(now.IsZero(), func() { now = time.Now().UTC() })
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	expired, err := h.store.ListExpiredTrashedBots(now)
 	if err != nil || len(expired) == 0 {
 		return 0

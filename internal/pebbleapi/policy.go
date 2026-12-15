@@ -12,8 +12,8 @@ type Capability string
 
 const CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate Capability = "bot.read", "bot.mutate", "bot.message", "bot.send", "settings.read", "settings.mutate", "session.read", "session.mutate", "cache.read", "cache.mutate", "routine.read", "routine.mutate"
 const CapTaskRead, CapTaskMutate, CapTaskApprove, CapRippleRead, CapRippleMutate, CapWorktreeRead, CapWorktreeMutate, CapMemoryRead, CapMemoryMutate, CapNodeList, CapNodeExec, CapNodeFile Capability = "task.read", "task.mutate", "task.approve", "ripple.read", "ripple.mutate", "worktree.read", "worktree.mutate", "memory.read", "memory.mutate", "node.list", "node.exec", "node.file"
-const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopTakeover, CapDesktopAdmin, CapStageOpen, CapCardSend, CapSecretRequest Capability = "project.read", "project.focus", "project.sync", "project.register", "project.admin", "desktop.read", "desktop.task", "desktop.takeover", "desktop.admin", "stage.open", "card.send", "secret.request"
-const CapUpdate Capability = "update"
+const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopTakeover, CapDesktopAdmin, CapIntranetRead, CapStageOpen, CapCardSend Capability = "project.read", "project.focus", "project.sync", "project.register", "project.admin", "desktop.read", "desktop.task", "desktop.takeover", "desktop.admin", "intranet.read", "stage.open", "card.send"
+const CapSecretRequest, CapUpdate Capability = "secret.request", "update"
 
 func ComputerUseCapabilities() []Capability {
 	return []Capability{CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest}
@@ -50,7 +50,7 @@ func (p Policy) CanApproveTasks() bool {
 func (p Policy) AllowsCapability(cap Capability) bool { return p.Check(cap, string(cap)) == nil }
 func (p Policy) Check(cap Capability, actionLabel string) error {
 	label := strings.TrimSpace(actionLabel)
-	zzIf(label == "", func() { label = string(cap) })
+	zzSet(label == "", &label, string(cap))
 	if p.IsComputerUse() {
 		switch cap {
 		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest:

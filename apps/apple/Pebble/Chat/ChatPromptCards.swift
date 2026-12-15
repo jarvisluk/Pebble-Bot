@@ -79,7 +79,7 @@ struct QuestionCardView: View {
     }
     @ViewBuilder private var questionActionButtons: some View {
         Button(hub.t("questionCancel")) { submit(cancelled: true) }.buttonStyle(.bordered).disabled(submitting)
-        Button(hub.t("questionSubmit")) { submit(cancelled: false) }.buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text).disabled(submitting || !canSubmit)
+        Button(hub.t("questionSubmit")) { submit(cancelled: false) }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: submitting || !canSubmit, activeForeground: pal.text).disabled(submitting || !canSubmit)
     }
     private func boolButton(_ key: String, value: Bool, label: String) -> some View { let active = bools[key] == value; return Button { bools[key] = value } label: { HStack(spacing: 6) { Image(systemName: active ? "checkmark.circle.fill" : "circle").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(active ? pal.accent : p.mute).accessibilityHidden(true); Text(label).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text) }.frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0).padding(.vertical, 8).background(active ? pal.soft : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(active ? pal.accent : Color.clear, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(PressStyle()).accessibilityAddTraits(active ? .isSelected : []).disabled(submitting) }
     private var canSubmit: Bool { question.fields.allSatisfy { f in guard f.required == true else { return true }; if f.type == "multiselect" { let c = (customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return !(multis[f.key] ?? []).isEmpty || (f.custom == true && !c.isEmpty) }; if f.type == "boolean" { return bools[f.key] != nil }; if !(f.options ?? []).isEmpty, customActive[f.key] == true { return !(customText[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }; return !(singles[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }; private func seedDefaults() { var s: [String: String] = [:]; var m: [String: [String]] = [:]; var b: [String: Bool] = [:]; for f in question.fields { if f.type == "multiselect" { m[f.key] = f.default?.stringArrayValue ?? [] } else if f.type == "boolean" { if let bv = f.default?.boolValue { b[f.key] = bv } } else if let sv = f.default?.stringValue { s[f.key] = sv } }; singles = s; multis = m; bools = b; customText = [:]; customActive = [:]; submitting = false }
@@ -116,7 +116,10 @@ struct ApprovalCardView: View {
                 }
                 FlowLayout(spacing: 8) { actionButtons }
             }
-        }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).onChange(of: approval.id) { _, _ in reason = ""; showRaw = false; submitting = false; err = "" }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
+        }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).onChange(of: approval.id) { _, _ in
+            reason = ""; showRaw = false; submitting = false
+            err = ""
+        }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
     }
     @ViewBuilder private var actionButtons: some View {
         Button(hub.t("approvalReject")) {
@@ -124,7 +127,7 @@ struct ApprovalCardView: View {
             submit("reject", optionId: rejectOpt?.id, denyReason: trimmed.isEmpty ? nil : trimmed)
         }.buttonStyle(.bordered).disabled(submitting)
         if let alwaysOpt = allowAlwaysOpt { Button(hub.t("approvalAllowAlways")) { submit("allow_always", optionId: alwaysOpt.id, denyReason: nil) }.buttonStyle(.bordered).disabled(submitting) }
-        Button(hub.t("approvalAllowOnce")) { submit("allow_once", optionId: allowOnceOpt?.id, denyReason: nil) }.buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text).disabled(submitting)
+        Button(hub.t("approvalAllowOnce")) { submit("allow_once", optionId: allowOnceOpt?.id, denyReason: nil) }.buttonStyle(.borderedProminent).tint(pal.accent).hubProminentForeground(disabled: submitting, activeForeground: pal.text).disabled(submitting)
     }
     private func submit(_ decision: String, optionId: String?, denyReason: String?) { guard !submitting else { return }; submitFeedbackSeq += 1; submitting = true; err = ""; Task { do { try await hub.replyApproval(id: approval.id, decision: decision, optionId: optionId, reason: denyReason) } catch { err = errText(error, hub.t("updateFailed")) }; submitting = false } }
 }

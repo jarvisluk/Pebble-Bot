@@ -44,23 +44,18 @@ func TestCrossHostImportedMessagesChronologicalOrdering(t *testing.T) {
 	tbMust(t, hostB.DB().QueryRow(`SELECT id FROM messages WHERE msg_uid = 'm_t5_local'`).Scan(&idT5))
 	tbMust(t, hostB.DB().QueryRow(`SELECT id FROM messages WHERE msg_uid = 'm_t1_remote'`).Scan(&idT1))
 	tbFailIf(t, idT1 <= idT5, "expected imported older message to have larger local id (idT1=%d, idT5=%d)", idT1, idT5)
-	listedAll, err := hostB.ListMessages("dev", 20)
-	tbMust(t, err)
-	wantAll := "m_t1_remote,m_t2_remote,m_t3_local,m_t4_remote,m_t5_local"
+	listedAll, wantAll := tbVal(hostB.ListMessages("dev", 20))(t), "m_t1_remote,m_t2_remote,m_t3_local,m_t4_remote,m_t5_local"
 	if got := msgIDsOf(listedAll); got != wantAll {
 		t.Fatalf("ListMessages(20) = %s, want %s", got, wantAll)
 	}
 	for _, m := range listedAll {
 		tbLazyF(t, len(m.CreatedAt) != len(FixedWidthUTCFormat), "expected fixed-width UTC CreatedAt on %s, got %q", func() []any { return []any{m.ID, m.CreatedAt} })
 	}
-	listedTail, err := hostB.ListMessages("dev", 2)
-	tbMust(t, err)
+	listedTail := tbVal(hostB.ListMessages("dev", 2))(t)
 	tbGotEq(t, msgIDsOf(listedTail), "m_t4_remote,m_t5_local", "ListMessages(2) = %s, want m_t4_remote,m_t5_local")
-	ctxTail, err := hostB.RecentContextMessages("dev", 2)
-	tbMust(t, err)
+	ctxTail := tbVal(hostB.RecentContextMessages("dev", 2))(t)
 	tbGotEq(t, msgIDsOf(ctxTail), "m_t4_remote,m_t5_local", "RecentContextMessages(2) = %s, want m_t4_remote,m_t5_local")
-	beforeT5, err := hostB.RecentContextMessagesBefore("dev", 10, "m_t5_local")
-	tbMust(t, err)
+	beforeT5 := tbVal(hostB.RecentContextMessagesBefore("dev", 10, "m_t5_local"))(t)
 	tbGotEq(t, msgIDsOf(beforeT5), "m_t1_remote,m_t2_remote,m_t3_local,m_t4_remote", "RecentContextMessagesBefore(m_t5_local) = %s, want m_t1_remote,m_t2_remote,m_t3_local,m_t4_remote")
 	beforeT4Limited := tbVal(hostB.RecentContextMessagesBefore("dev", 2, "m_t4_remote"))(t)
 	tbGotEq(t, msgIDsOf(beforeT4Limited), "m_t2_remote,m_t3_local", "RecentContextMessagesBefore(2, m_t4_remote) = %s, want m_t2_remote,m_t3_local")

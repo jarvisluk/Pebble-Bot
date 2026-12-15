@@ -4,18 +4,15 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include "input_darwin.h"
-
 int bh_input_accessibility_trusted(void) {
     return AXIsProcessTrusted() ? 1 : 0;
 }
-
 static int bh_ax_cfstring_equals(CFTypeRef ref, CFStringRef target) {
     if (!ref || !target || CFGetTypeID(ref) != CFStringGetTypeID()) {
         return 0;
     }
     return CFStringCompare((CFStringRef)ref, target, 0) == kCFCompareEqualTo ? 1 : 0;
 }
-
 int bh_input_focused_editable(void) {
     if (!AXIsProcessTrusted()) {
         return -1;
@@ -25,7 +22,6 @@ int bh_input_focused_editable(void) {
         return -1;
     }
     AXUIElementSetMessagingTimeout(systemWide, 0.12f);
-
     CFTypeRef focusedRef = NULL;
     AXError err = AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute, &focusedRef);
     CFRelease(systemWide);
@@ -37,12 +33,9 @@ int bh_input_focused_editable(void) {
         CFRelease(focusedRef);
         return 0;
     }
-
     AXUIElementRef focused = (AXUIElementRef)focusedRef;
     AXUIElementSetMessagingTimeout(focused, 0.12f);
-
     int editable = 0;
-
     CFTypeRef roleRef = NULL;
     if (AXUIElementCopyAttributeValue(focused, kAXRoleAttribute, &roleRef) == kAXErrorSuccess && roleRef) {
         if (bh_ax_cfstring_equals(roleRef, kAXTextFieldRole) ||
@@ -53,7 +46,6 @@ int bh_input_focused_editable(void) {
             editable = 1;
         }
     }
-
     if (!editable) {
         CFTypeRef subroleRef = NULL;
         if (AXUIElementCopyAttributeValue(focused, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess && subroleRef) {
@@ -64,7 +56,6 @@ int bh_input_focused_editable(void) {
             CFRelease(subroleRef);
         }
     }
-
     if (!editable) {
         CFTypeRef ancestorRef = NULL;
         if (AXUIElementCopyAttributeValue(focused, CFSTR("AXEditableAncestor"), &ancestorRef) == kAXErrorSuccess && ancestorRef) {
@@ -72,7 +63,6 @@ int bh_input_focused_editable(void) {
             CFRelease(ancestorRef);
         }
     }
-
     if (!editable) {
         Boolean rangeSettable = false;
         Boolean valSettable = false;
@@ -83,12 +73,10 @@ int bh_input_focused_editable(void) {
             editable = 1;
         }
     }
-
     if (roleRef) CFRelease(roleRef);
     CFRelease(focusedRef);
     return editable;
 }
-
 int bh_input_mouse(int action, double x, double y, int button, int clickCount, uint64_t flags) {
     CGMouseButton cgBtn = kCGMouseButtonLeft;
     if (button == BH_BTN_RIGHT) {
@@ -96,7 +84,6 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     } else if (button == BH_BTN_MIDDLE) {
         cgBtn = kCGMouseButtonCenter;
     }
-
     CGEventType evType = kCGEventMouseMoved;
     switch (action) {
     case BH_MOUSE_MOVE:
@@ -132,7 +119,6 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     default:
         return -1;
     }
-
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     CGEventRef ev = CGEventCreateMouseEvent(src, evType, CGPointMake(x, y), cgBtn);
     if (!ev) {
@@ -150,7 +136,6 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     if (src) CFRelease(src);
     return 0;
 }
-
 int bh_input_scroll(int32_t dx, int32_t dy, uint64_t flags) {
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     CGEventRef ev = CGEventCreateScrollWheelEvent2(src, kCGScrollEventUnitPixel, 2, dy, dx, 0);
@@ -166,7 +151,6 @@ int bh_input_scroll(int32_t dx, int32_t dy, uint64_t flags) {
     if (src) CFRelease(src);
     return 0;
 }
-
 int bh_input_key(uint16_t keyCode, int keyDown, uint64_t flags) {
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     CGEventRef ev = CGEventCreateKeyboardEvent(src, (CGKeyCode)keyCode, keyDown != 0);
@@ -180,7 +164,6 @@ int bh_input_key(uint16_t keyCode, int keyDown, uint64_t flags) {
     if (src) CFRelease(src);
     return 0;
 }
-
 int bh_input_flags_changed(uint16_t keyCode, uint64_t flags) {
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     CGEventRef ev = CGEventCreateKeyboardEvent(src, (CGKeyCode)keyCode, true);
@@ -195,7 +178,6 @@ int bh_input_flags_changed(uint16_t keyCode, uint64_t flags) {
     if (src) CFRelease(src);
     return 0;
 }
-
 int bh_input_unicode(const uint16_t *units, int count) {
     if (!units || count <= 0) {
         return 0;

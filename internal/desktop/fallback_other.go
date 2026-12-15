@@ -10,7 +10,6 @@ import (
 )
 
 func resolveStreamEnvForOS(extraEnv []string) []string { return extraEnv }
-func hasAgentDesktop() bool                            { return false }
 func captureLinuxFallbackFrame(context.Context, []string, string, int, int) (*FrameResult, error) {
 	return nil, fmt.Errorf("desktop capture fallback unsupported on %s without bot-host", runtime.GOOS)
 }

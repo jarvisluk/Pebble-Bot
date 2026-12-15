@@ -86,6 +86,7 @@ type virtualManager struct {
 	leases               int
 	keepAwake            bool
 	hasTakeover          func() bool
+	onAutoStop           func()
 	now                  func() time.Time
 	stopCh               chan struct{}
 	closeOnce            sync.Once
@@ -116,6 +117,20 @@ func (m *virtualManager) SetHasTakeover(fn func() bool) {
 	m.mu.Lock()
 	m.hasTakeover = fn
 	m.mu.Unlock()
+}
+func (m *virtualManager) SetOnAutoStop(fn func()) {
+	m.mu.Lock()
+	m.onAutoStop = fn
+	m.mu.Unlock()
+}
+func (m *virtualManager) isEphemeral() bool {
+	if m == nil || m.backend == nil {
+		return false
+	}
+	if ep, ok := m.backend.(ephemeralVirtualBackend); ok {
+		return ep.Ephemeral()
+	}
+	return false
 }
 func (m *virtualManager) isVirtualModeLocked(probe ProbeInfo) bool {
 	if !probe.VirtualSupported {
@@ -172,9 +187,71 @@ func (m *virtualManager) AcquireLease() func() {
 				m.leases--
 			}
 			m.lastActive = m.now()
+			shouldRelease := m.leases == 0
 			m.mu.Unlock()
+			if shouldRelease {
+				m.ReleaseIfIdle(context.Background())
+			}
 		})
 	}
+}
+func (m *virtualManager) hasActiveWindows(ctx context.Context) bool {
+	if wb, ok := m.backend.(windowBorrower); ok {
+		return len(wb.BorrowedWindows()) > 0
+	}
+	hasWin, err := m.backend.HasWindows(ctx)
+	if err != nil {
+		return !m.isEphemeral()
+	}
+	return hasWin
+}
+func (m *virtualManager) ReleaseIfIdle(ctx context.Context) bool {
+	if m == nil {
+		return false
+	}
+	probe := m.backend.Probe()
+	m.mu.Lock()
+	if !m.isVirtualModeLocked(probe) || m.state == PowerStopped || m.leases > 0 || m.keepAwake {
+		m.mu.Unlock()
+		return false
+	}
+	takeoverFn := m.hasTakeover
+	m.mu.Unlock()
+	if takeoverFn != nil && takeoverFn() {
+		return false
+	}
+	if m.hasActiveWindows(ctx) {
+		return false
+	}
+	m.mu.Lock()
+	if m.state == PowerStopped || m.leases > 0 || m.keepAwake {
+		m.mu.Unlock()
+		return false
+	}
+	if m.state == PowerFrozen {
+		_ = m.backend.Resume()
+	}
+	_ = m.backend.Stop()
+	m.state, m.frozenAt = PowerStopped, time.Time{}
+	onAutoStop := m.onAutoStop
+	m.mu.Unlock()
+	if onAutoStop != nil {
+		onAutoStop()
+	}
+	return true
+}
+func (m *virtualManager) tryCloseIfStopped() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	if m.state != PowerStopped || m.leases > 0 || m.keepAwake {
+		m.mu.Unlock()
+		return false
+	}
+	m.closeOnce.Do(func() { close(m.stopCh) })
+	m.mu.Unlock()
+	return true
 }
 func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 	probe := m.backend.Probe()
@@ -214,70 +291,98 @@ func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 func (m *virtualManager) Power(ctx context.Context, action string) error {
 	act, probe := strings.ToLower(strings.TrimSpace(action)), m.backend.Probe()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.isVirtualModeLocked(probe) {
+		m.mu.Unlock()
 		return errors.New("virtual desktop power control is not available in native desktop mode")
 	}
 	switch act {
 	case "wake", "start", "resume":
 		if !probe.VirtualReady {
+			m.mu.Unlock()
 			return errors.New("virtual desktop is missing dependencies; install them first")
 		}
 		switch m.state {
 		case PowerRunning:
 			m.lastActive = m.now()
+			m.mu.Unlock()
 			return nil
 		case PowerFrozen:
 			if err := m.backend.Resume(); err != nil {
+				m.mu.Unlock()
 				return err
 			}
 			m.state = PowerRunning
 			m.lastActive = m.now()
 			m.frozenAt = time.Time{}
+			m.mu.Unlock()
 			return nil
 		default:
 			if err := m.backend.Start(ctx, m.cfg.Resolution); err != nil {
+				m.mu.Unlock()
 				return err
 			}
 			m.state = PowerRunning
 			m.lastActive = m.now()
 			m.frozenAt = time.Time{}
+			m.mu.Unlock()
 			return nil
 		}
 	case "freeze":
 		if m.state == PowerStopped {
+			m.mu.Unlock()
 			return errors.New("virtual desktop is already stopped")
 		}
 		if m.state == PowerFrozen {
+			m.mu.Unlock()
 			return nil
 		}
 		if err := m.backend.Freeze(); err != nil {
+			m.mu.Unlock()
 			return err
 		}
 		m.state = PowerFrozen
 		m.frozenAt = m.now()
+		m.mu.Unlock()
 		return nil
 	case "stop":
 		if m.state == PowerStopped {
+			onAutoStop := m.onAutoStop
+			m.mu.Unlock()
+			if onAutoStop != nil {
+				onAutoStop()
+			}
 			return nil
 		}
 		if m.state == PowerFrozen {
 			_ = m.backend.Resume()
 		}
 		if err := m.backend.Stop(); err != nil {
+			m.mu.Unlock()
 			return err
 		}
 		m.state, m.frozenAt = PowerStopped, time.Time{}
+		onAutoStop := m.onAutoStop
+		m.mu.Unlock()
+		if onAutoStop != nil {
+			onAutoStop()
+		}
 		return nil
 	case "keep_awake":
 		m.keepAwake = true
 		m.lastActive = m.now()
+		m.mu.Unlock()
 		return nil
 	case "allow_sleep":
 		m.keepAwake = false
 		m.lastActive = m.now()
+		shouldRelease := m.isEphemeral() && m.leases == 0
+		m.mu.Unlock()
+		if shouldRelease {
+			m.ReleaseIfIdle(ctx)
+		}
 		return nil
 	default:
+		m.mu.Unlock()
 		return errors.New("unsupported power action (supported: wake / freeze / stop / keep_awake / allow_sleep)")
 	}
 }
@@ -304,6 +409,19 @@ func (m *virtualManager) CheckIdle(ctx context.Context) {
 		return
 	}
 	state, lastActive, frozenAt, idleFreeze, idleStop, stopOnlyNoWin := m.state, m.lastActive, m.frozenAt, m.cfg.IdleFreeze, m.cfg.IdleStop, m.cfg.StopOnlyWhenNoWindows
+	if ephemeral := m.isEphemeral(); ephemeral {
+		timeout := idleStop
+		if idleFreeze > 0 && (timeout == 0 || idleFreeze < timeout) {
+			timeout = idleFreeze
+		}
+		if timeout > 0 && !lastActive.IsZero() && now.Sub(lastActive) >= timeout {
+			m.mu.Unlock()
+			m.ReleaseIfIdle(ctx)
+			return
+		}
+		m.mu.Unlock()
+		return
+	}
 	if state == PowerRunning {
 		if idleFreeze > 0 && !lastActive.IsZero() && now.Sub(lastActive) >= idleFreeze {
 			if err := m.backend.Freeze(); err == nil {
@@ -339,27 +457,33 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 		m.mu.Unlock()
 		hasWin, err := m.backend.HasWindows(ctx)
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		if m.leases > 0 || m.keepAwake {
 			if wasFrozen && m.state == PowerFrozen {
 				m.state, m.frozenAt = PowerRunning, time.Time{}
 				m.lastActive = m.now()
 			}
+			m.mu.Unlock()
 			return
 		}
 		if err != nil || hasWin {
 			if wasFrozen {
 				_ = m.backend.Freeze()
 			}
+			m.mu.Unlock()
 			return
 		}
 		_ = m.backend.Stop()
 		m.state, m.frozenAt = PowerStopped, time.Time{}
+		onAutoStop := m.onAutoStop
+		m.mu.Unlock()
+		if onAutoStop != nil {
+			onAutoStop()
+		}
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.leases > 0 || m.keepAwake || m.state == PowerStopped {
+		m.mu.Unlock()
 		return
 	}
 	if m.state == PowerFrozen {
@@ -367,6 +491,11 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 	}
 	_ = m.backend.Stop()
 	m.state, m.frozenAt = PowerStopped, time.Time{}
+	onAutoStop := m.onAutoStop
+	m.mu.Unlock()
+	if onAutoStop != nil {
+		onAutoStop()
+	}
 }
 func (m *virtualManager) Setup(ctx context.Context) (*SetupResult, error) {
 	probe := m.backend.Probe()

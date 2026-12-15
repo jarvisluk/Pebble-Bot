@@ -60,7 +60,9 @@ func newHubExecPlaneState() *hubExecPlaneState {
 func (h *Hub) execPlaneState() *hubExecPlaneState {
 	h.execPlaneMu.Lock()
 	defer h.execPlaneMu.Unlock()
-	zzIf(h.execPlane == nil, func() { h.execPlane = newHubExecPlaneState() })
+	if h.execPlane == nil {
+		h.execPlane = newHubExecPlaneState()
+	}
 	return h.execPlane
 }
 func (h *Hub) closeExecPlane() {
@@ -109,10 +111,7 @@ func (h *Hub) ExecPlane() *execplane.Registry {
 		}
 	}
 	h.lanesMu.RUnlock()
-	localExec := execplane.NewLocalExecutor(execplane.LocalExecutorConfig{
-		PeerID: "local", Name: localName, Harnesses: h.registry,
-		InspectFn: func(ctx context.Context) execplane.PeerCapability { return h.inspectLocalPeerCapability(ctx) },
-	})
+	localExec := execplane.NewLocalExecutor(execplane.LocalExecutorConfig{PeerID: "local", Name: localName, Harnesses: h.registry, InspectFn: func(ctx context.Context) execplane.PeerCapability { return h.inspectLocalPeerCapability(ctx) }})
 	reg := execplane.NewRegistry(localExec, execplane.NewRouter())
 	reg.SetDynamicRemoteProvider(func(_ context.Context) []execplane.Executor {
 		if h.nodes == nil {
@@ -132,7 +131,9 @@ func (h *Hub) remoteExecutorFor(nodeID string) *execplane.RemoteNodeExecutor {
 	id, st := strings.TrimSpace(nodeID), h.execPlaneState()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	zzIf(st.remoteBridge == nil && h.nodes != nil, func() { st.remoteBridge = node.NewRegistryBridge(h.nodes) })
+	if st.remoteBridge == nil && h.nodes != nil {
+		st.remoteBridge = node.NewRegistryBridge(h.nodes)
+	}
 	if ex, ok := st.remoteExecs[id]; ok {
 		return ex
 	}
@@ -150,7 +151,9 @@ func (h *Hub) evictRemoteExecutorTask(nodeID, taskID string) {
 		}
 		prefix := trimmed + ":"
 		for k, mx := range st.meshRemoteExecs {
-			zzIf(strings.HasPrefix(k, prefix), func() { mx.EvictTask(taskID) })
+			if strings.HasPrefix(k, prefix) {
+				mx.EvictTask(taskID)
+			}
 		}
 	} else {
 		for _, ex := range st.remoteExecs {
@@ -178,7 +181,9 @@ const localHarnessProbeTTL = 30 * time.Second
 func localHarnessRegistryKey(all []harness.Harness) string {
 	kinds := make([]string, 0, len(all))
 	for _, r := range all {
-		zzIf(r != nil, func() { kinds = append(kinds, r.Kind()) })
+		if r != nil {
+			kinds = append(kinds, r.Kind())
+		}
 	}
 	slices.Sort(kinds)
 	return strings.Join(kinds, "\x00")
@@ -207,7 +212,9 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 	}
 	st.mu.Unlock()
 	probeCtx := ctx
-	zzIf(probeCtx == nil, func() { probeCtx = context.Background() })
+	if probeCtx == nil {
+		probeCtx = context.Background()
+	}
 	probeCtx, cancel := context.WithTimeout(probeCtx, 3*time.Second)
 	defer cancel()
 	out := make([]execplane.HarnessCap, len(all))
@@ -227,7 +234,7 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 			meta := harness.HarnessInstallMeta(runner.Kind())
 			authStatus, authDetail := detectHarnessAuthFunc(probeCtx, runner.Kind())
 			if strings.TrimSpace(authStatus) == "" || (authStatus == "unknown" && !meta.RequiresLogin) {
-				zzIf(!meta.RequiresLogin, func() { authStatus = "ready" })
+				zzSet(!meta.RequiresLogin, &authStatus, "ready")
 			}
 			out[idx] = execplane.HarnessCap{Kind: runner.Kind(), Label: runner.Label(), Installed: true, AuthStatus: authStatus, AuthDetail: authDetail}
 		}(i, r)
@@ -280,7 +287,9 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	activeLocal := 0
 	h.tasksMu.Lock()
 	for _, run := range h.taskRuns {
-		zzIf(run != nil && !isRemoteAgentTask(run.kind, run.deviceID), func() { activeLocal++ })
+		if run != nil && !isRemoteAgentTask(run.kind, run.deviceID) {
+			activeLocal++
+		}
 	}
 	h.tasksMu.Unlock()
 	localWS := h.snapshotLocalWorkspaces()
@@ -289,10 +298,14 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 		workspaces = append(workspaces, execplane.WorkspaceCap{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: ws.ProjectID, IsGit: ws.IsGit, SyncEnabled: ws.IsSyncEnabled()})
 	}
 	var harnesses []execplane.HarnessCap
-	zzIf(!isClientOnly, func() { harnesses = h.probeLocalPeerHarnesses(ctx) })
+	if !isClientOnly {
+		harnesses = h.probeLocalPeerHarnesses(ctx)
+	}
 	var embedModels []string
 	var embedWarm bool
-	zzIf(!isClientOnly && h.memory != nil, func() { embedModels, embedWarm = h.memory.LocalEmbedCapabilities() })
+	if !isClientOnly && h.memory != nil {
+		embedModels, embedWarm = h.memory.LocalEmbedCapabilities()
+	}
 	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm}
 }
 func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) []execplane.PeerCapability {
@@ -300,7 +313,9 @@ func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) 
 	if h.nodes != nil {
 		for _, info := range h.nodes.List() {
 			cap := info.ToPeerCapability()
-			zzIf(cap.Online && cap.HasAgent && len(info.Harnesses) == 0 && !info.HarnessesProbed && want != "", func() { cap.Harnesses = []execplane.HarnessCap{{Kind: want, Installed: true, AuthStatus: "ready"}} })
+			if cap.Online && cap.HasAgent && len(info.Harnesses) == 0 && !info.HarnessesProbed && want != "" {
+				cap.Harnesses = []execplane.HarnessCap{{Kind: want, Installed: true, AuthStatus: "ready"}}
+			}
 			peers = append(peers, cap)
 			if id := strings.TrimSpace(cap.PeerID); id != "" {
 				seen[strings.ToLower(id)] = true
@@ -370,7 +385,10 @@ func (h *Hub) resolvePlacementTargetDevice(kind, rawDeviceID string) string {
 			return spec.NodeID
 		}
 	}
-	return zzPick(dev == "" || h.isLocalNodeTarget(dev), "local", dev)
+	if dev == "" || h.isLocalNodeTarget(dev) {
+		return "local"
+	}
+	return dev
 }
 func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 	pid := strings.TrimSpace(projectID)
@@ -385,19 +403,16 @@ func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 		}
 		return false
 	}
-	if h.nodes == nil {
-		return false
-	}
-	info, ok := h.nodes.Get(peerID)
-	if !ok {
-		return false
-	}
-	for _, ws := range info.Workspaces {
-		if strings.TrimSpace(ws.ProjectID) == pid {
-			return true
+	if h.nodes != nil {
+		if info, ok := h.nodes.Get(peerID); ok {
+			for _, ws := range info.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) == pid {
+					return true
+				}
+			}
 		}
 	}
-	return false
+	return h.meshPeerHasProjectMount(peerID, pid)
 }
 func putTaskPlacementCacheLocked(st *hubExecPlaneState, taskID string, entry cachedTaskPlacement) {
 	st.taskPlacementGen++
@@ -466,10 +481,18 @@ func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
 	rec := entry.rec
 	d := rec.Decision
 	payload := map[string]any{"mode": string(d.Mode), "brainPeerId": d.BrainPeerID, "brainPeerName": d.BrainPeerName, "brainIsLocal": d.BrainIsLocal, "handsPeerId": d.HandsPeerID, "handsPeerName": d.HandsPeerName, "handsIsLocal": d.HandsIsLocal, "selectedHarness": d.SelectedHarness, "harnessFallback": d.HarnessFallback, "effectiveScore": d.EffectiveScore, "reason": d.Reason}
-	zzIf(rec.ProjectID != "", func() { payload["projectId"] = rec.ProjectID })
-	zzIf(rec.TargetDeviceID != "", func() { payload["targetDeviceId"] = rec.TargetDeviceID })
-	zzIf(rec.TargetWorkspaceID != "", func() { payload["targetWorkspaceId"] = rec.TargetWorkspaceID })
-	zzIf(rec.TargetWorkdir != "", func() { payload["targetWorkdir"] = rec.TargetWorkdir })
+	if rec.ProjectID != "" {
+		payload["projectId"] = rec.ProjectID
+	}
+	if rec.TargetDeviceID != "" {
+		payload["targetDeviceId"] = rec.TargetDeviceID
+	}
+	if rec.TargetWorkspaceID != "" {
+		payload["targetWorkspaceId"] = rec.TargetWorkspaceID
+	}
+	if rec.TargetWorkdir != "" {
+		payload["targetWorkdir"] = rec.TargetWorkdir
+	}
 	_, _ = h.store.AppendBotTaskEvent(tid, botID, TaskEventPlacement, payload)
 }
 func parseTaskPlacementEvent(ev state.BotTaskEvent) (taskPlacementRecord, bool) {
@@ -595,7 +618,9 @@ func (h *Hub) resolvePlacementPeerDisplayName(peerID, recordedName string, isLoc
 	if isLocal || id == "" || strings.EqualFold(id, "local") {
 		h.lanesMu.RLock()
 		var nodeName, nodeID string
-		zzIf(h.cfg != nil && h.cfg.Node != nil, func() { nodeName, nodeID = strings.TrimSpace(h.cfg.Node.Name), strings.TrimSpace(h.cfg.Node.ID) })
+		if h.cfg != nil && h.cfg.Node != nil {
+			nodeName, nodeID = strings.TrimSpace(h.cfg.Node.Name), strings.TrimSpace(h.cfg.Node.ID)
+		}
 		h.lanesMu.RUnlock()
 		if nodeName != "" {
 			return nodeName
@@ -618,7 +643,10 @@ func (h *Hub) resolvePlacementPeerDisplayName(peerID, recordedName string, isLoc
 			}
 		}
 	}
-	return zzPick(recName != "", recName, id)
+	if recName != "" {
+		return recName
+	}
+	return id
 }
 func sanitizeTaskPlacementReason(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -635,9 +663,11 @@ func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
 	}
 	d := rec.Decision
 	agentID, targetID := strings.TrimSpace(d.BrainPeerID), strings.TrimSpace(rec.TargetDeviceID)
-	zzIf(targetID == "", func() { targetID = strings.TrimSpace(d.HandsPeerID) })
+	zzSet(targetID == "", &targetID, strings.TrimSpace(d.HandsPeerID))
 	agentIsLocal, targetIsLocal := d.BrainIsLocal || agentID == "" || strings.EqualFold(agentID, "local"), d.HandsIsLocal || targetID == "" || strings.EqualFold(targetID, "local")
-	zzIf(targetID != "" && !strings.EqualFold(targetID, "local") && strings.TrimSpace(rec.TargetDeviceID) != "", func() { targetIsLocal = h.isLocalNodeTarget(targetID) })
+	if targetID != "" && !strings.EqualFold(targetID, "local") && strings.TrimSpace(rec.TargetDeviceID) != "" {
+		targetIsLocal = h.isLocalNodeTarget(targetID)
+	}
 	return &state.TaskPlacementView{Mode: string(d.Mode), AgentHostID: agentID, AgentHostName: h.resolvePlacementPeerDisplayName(agentID, d.BrainPeerName, agentIsLocal), TargetDeviceID: targetID, TargetDeviceName: h.resolvePlacementPeerDisplayName(targetID, d.HandsPeerName, targetIsLocal), Reason: sanitizeTaskPlacementReason(d.Reason)}
 }
 func (h *Hub) HydrateTaskPlacement(t *state.BotTask) {
@@ -652,14 +682,18 @@ func (h *Hub) HydrateTasksPlacement(tasks []state.BotTask) {
 	}
 	ids := make([]string, 0, len(tasks))
 	for i := range tasks {
-		zzIf(tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "", func() { ids = append(ids, tasks[i].ID) })
+		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
+			ids = append(ids, tasks[i].ID)
+		}
 	}
 	if len(ids) == 0 {
 		return
 	}
 	h.preloadTaskPlacements(ids)
 	for i := range tasks {
-		zzIf(tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "", func() { tasks[i].Placement = h.BuildTaskPlacementView(tasks[i].ID) })
+		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
+			tasks[i].Placement = h.BuildTaskPlacementView(tasks[i].ID)
+		}
 	}
 }
 func buildSplitPlacementInstructions(rec taskPlacementRecord) string {
@@ -695,12 +729,22 @@ func applySplitPlacementEnv(env map[string]string, rec taskPlacementRecord) {
 		return
 	}
 	env["PEBBLE_PLACEMENT_MODE"] = string(d.Mode)
-	zzIf(d.BrainPeerID != "", func() { env["PEBBLE_BRAIN_PEER_ID"] = d.BrainPeerID })
-	zzIf(d.HandsPeerID != "", func() { env["PEBBLE_HANDS_PEER_ID"] = d.HandsPeerID })
+	if d.BrainPeerID != "" {
+		env["PEBBLE_BRAIN_PEER_ID"] = d.BrainPeerID
+	}
+	if d.HandsPeerID != "" {
+		env["PEBBLE_HANDS_PEER_ID"] = d.HandsPeerID
+	}
 	if d.IsSplit() {
 		targetID := cmp.Or(strings.TrimSpace(rec.TargetDeviceID), d.HandsPeerID)
-		zzIf(targetID != "", func() { env["PEBBLE_TARGET_DEVICE_ID"] = targetID })
-		zzIf(rec.TargetWorkspaceID != "", func() { env["PEBBLE_TARGET_WORKSPACE_ID"] = rec.TargetWorkspaceID })
-		zzIf(rec.TargetWorkdir != "", func() { env["PEBBLE_TARGET_WORKDIR"] = rec.TargetWorkdir })
+		if targetID != "" {
+			env["PEBBLE_TARGET_DEVICE_ID"] = targetID
+		}
+		if rec.TargetWorkspaceID != "" {
+			env["PEBBLE_TARGET_WORKSPACE_ID"] = rec.TargetWorkspaceID
+		}
+		if rec.TargetWorkdir != "" {
+			env["PEBBLE_TARGET_WORKDIR"] = rec.TargetWorkdir
+		}
 	}
 }

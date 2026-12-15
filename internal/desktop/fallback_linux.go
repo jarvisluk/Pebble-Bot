@@ -20,67 +20,64 @@ import (
 	"time"
 )
 
-func hasAgentDesktop() bool {
-	_, err := exec.LookPath("agent-desktop")
-	return err == nil
-}
-func runAgentDesktop(ctx context.Context, extraEnv []string, args ...string) ([]byte, error) {
-	bin, err := exec.LookPath("agent-desktop")
-	if err != nil {
-		return nil, errors.New("agent-desktop CLI is not installed; install or configure bot-host first")
-	}
-	_, _, effExtra := resolveLinuxX11Env(extraEnv)
-	cmd := exec.CommandContext(ctx, bin, args...)
-	if len(effExtra) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), effExtra)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
-		return out, errors.New(msg)
-	}
-	return out, nil
-}
 func resolveStreamEnvForOS(extraEnv []string) []string {
 	_, _, eff := resolveLinuxX11Env(extraEnv)
 	return eff
 }
+func captureLinuxPNGBytes(ctx context.Context, extraEnv []string, wid uint32) ([]byte, error) {
+	display, _, effExtra := resolveLinuxX11Env(extraEnv)
+	env := mergeEnv(os.Environ(), effExtra)
+	if imp, err := exec.LookPath("import"); err == nil {
+		target := "root"
+		if wid > 0 {
+			target = fmt.Sprintf("0x%x", wid)
+		}
+		cmd := exec.CommandContext(ctx, imp, "-window", target, "png:-")
+		cmd.Env = env
+		if raw, err := cmd.Output(); err == nil && len(raw) > 0 {
+			return raw, nil
+		}
+	}
+	if wid == 0 {
+		if ffmpegPath, err := exec.LookPath("ffmpeg"); err == nil {
+			srcW, srcH, _, hasDim := mainDisplayMetricsWithEnv(ctx, effExtra)
+			args := []string{"-loglevel", "error", "-nostdin", "-f", "x11grab"}
+			if hasDim && srcW > 0 && srcH > 0 {
+				args = append(args, "-video_size", fmt.Sprintf("%dx%d", evenDim(srcW), evenDim(srcH)))
+			}
+			args = append(args, "-i", display, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1")
+			cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+			cmd.Env = env
+			if raw, err := cmd.Output(); err == nil && len(raw) > 0 {
+				return raw, nil
+			}
+		}
+	}
+	if scrot, err := exec.LookPath("scrot"); err == nil {
+		tmpDir, err := os.MkdirTemp("", "pebble-linux-shot-*")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmpDir)
+		outPath := filepath.Join(tmpDir, "shot.png")
+		cmd := exec.CommandContext(ctx, scrot, outPath)
+		cmd.Env = env
+		if err := cmd.Run(); err == nil {
+			return os.ReadFile(outPath)
+		}
+	}
+	return nil, errors.New("linux screenshot failed: install ffmpeg, imagemagick (import), or scrot")
+}
 func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID string, maxDim, quality int) (*FrameResult, error) {
-	if maxDim <= 0 {
-		maxDim = 1440
-	}
-	if quality <= 0 || quality > 100 {
-		quality = 75
-	}
-	if wid := strings.TrimSpace(windowID); wid == "" {
+	zzSet(maxDim <= 0, &maxDim, 1440)
+	zzSet(quality <= 0 || quality > 100, &quality, 75)
+	wid := parseWindowIDUint32(windowID)
+	if wid == 0 {
 		if fr, err := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); err == nil {
 			return fr, nil
 		}
 	}
-	tmpDir, err := os.MkdirTemp("", "bothub-linux-frame-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmpDir)
-	pngPath, args := filepath.Join(tmpDir, "frame.png"), []string{"screenshot"}
-	if wid := strings.TrimSpace(windowID); wid != "" {
-		args = append(args, "--window-id="+wid)
-	} else {
-		args = append(args, "--screen", "0")
-	}
-	args = append(args, "--", pngPath)
-	if _, err := runAgentDesktop(ctx, extraEnv, args...); err != nil {
-		if strings.TrimSpace(windowID) == "" {
-			if fr, ferr := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); ferr == nil {
-				return fr, nil
-			}
-		}
-		return nil, fmt.Errorf("agent-desktop screenshot failed: %w", err)
-	}
-	raw, err := os.ReadFile(pngPath)
+	raw, err := captureLinuxPNGBytes(ctx, extraEnv, wid)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +92,7 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 	if err := jpeg.Encode(&jpegBuf, scaled, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
-	return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(jpegBuf.Bytes()), ImageWidth: sb.Dx(), ImageHeight: sb.Dy(), LogicalX: 0, LogicalY: 0, LogicalWidth: float64(origW), LogicalHeight: float64(origH), Backend: "agent-desktop", Timestamp: time.Now().UnixMilli()}, nil
+	return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(jpegBuf.Bytes()), ImageWidth: sb.Dx(), ImageHeight: sb.Dy(), LogicalX: 0, LogicalY: 0, LogicalWidth: float64(origW), LogicalHeight: float64(origH), Backend: "native/x11", Timestamp: time.Now().UnixMilli()}, nil
 }
 func ffmpegMJPEGQScale(quality int) int {
 	quality = max(quality, 1)
@@ -134,9 +131,7 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 	cmd.Env = mergeEnv(os.Environ(), effExtra)
 	raw, err := cmd.Output()
 	if err != nil || len(raw) == 0 {
-		if err == nil {
-			err = errors.New("ffmpeg x11grab returned empty frame")
-		}
+		zzSet(err == nil, &err, errors.New("ffmpeg x11grab returned empty frame"))
 		return nil, err
 	}
 	cfg, cerr := jpeg.DecodeConfig(bytes.NewReader(raw))
@@ -199,27 +194,99 @@ func scaleImageToMaxDim(src image.Image, maxDim int) image.Image {
 	}
 	return dst
 }
-func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowInfo, error) {
-	out, err := runAgentDesktop(ctx, extraEnv, "list-windows")
-	if err != nil {
-		return nil, err
+func linuxProcName(pid int) string {
+	if pid <= 0 {
+		return ""
 	}
-	return parseAgentDesktopWindows(out)
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowInfo, error) {
+	_, _, effExtra := resolveLinuxX11Env(extraEnv)
+	env := mergeEnv(os.Environ(), effExtra)
+	if wmctrl, err := exec.LookPath("wmctrl"); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(cctx, wmctrl, "-l", "-G", "-p")
+		cmd.Env = env
+		if out, err := cmd.Output(); err == nil {
+			var wins []WindowInfo
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) < 8 {
+					continue
+				}
+				widVal, _ := strconv.ParseUint(strings.TrimPrefix(fields[0], "0x"), 16, 32)
+				pid, _ := strconv.Atoi(fields[2])
+				x, _ := strconv.ParseFloat(fields[3], 64)
+				y, _ := strconv.ParseFloat(fields[4], 64)
+				w, _ := strconv.ParseFloat(fields[5], 64)
+				h, _ := strconv.ParseFloat(fields[6], 64)
+				title, app := strings.Join(fields[8:], " "), linuxProcName(pid)
+				if app == "" {
+					app = fields[7]
+				}
+				wins = append(wins, WindowInfo{ID: fmt.Sprintf("w-%d", widVal), App: app, Title: title, X: x, Y: y, Width: w, Height: h})
+			}
+			return wins, nil
+		}
+	}
+	if xdotool, err := exec.LookPath("xdotool"); err == nil {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(cctx, xdotool, "search", "--onlyvisible", "--name", ".")
+		cmd.Env = env
+		if out, err := cmd.Output(); err == nil {
+			var wins []WindowInfo
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				widVal, err := strconv.ParseUint(line, 10, 32)
+				if err != nil {
+					continue
+				}
+				nameCmd := exec.CommandContext(cctx, xdotool, "getwindowname", line)
+				nameCmd.Env = env
+				titleRaw, _ := nameCmd.Output()
+				wins = append(wins, WindowInfo{ID: fmt.Sprintf("w-%d", widVal), Title: strings.TrimSpace(string(titleRaw))})
+			}
+			return wins, nil
+		}
+	}
+	return nil, nil
 }
 func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windowID string) error {
-	wid := strings.TrimSpace(windowID)
+	wid := parseWindowIDUint32(windowID)
 	app = strings.TrimSpace(app)
-	if wid == "" && app == "" {
+	if wid == 0 && app == "" {
 		return nil
 	}
-	args := []string{"focus-window"}
-	if wid != "" {
-		args = append(args, "--window-id="+wid)
-	} else {
-		args = append(args, "--app="+app)
+	_, _, effExtra := resolveLinuxX11Env(extraEnv)
+	env := mergeEnv(os.Environ(), effExtra)
+	if wmctrl, err := exec.LookPath("wmctrl"); err == nil {
+		var args []string
+		if wid > 0 {
+			args = []string{"-i", "-a", fmt.Sprintf("0x%x", wid)}
+		} else {
+			args = []string{"-a", app}
+		}
+		cmd := exec.CommandContext(ctx, wmctrl, args...)
+		cmd.Env = env
+		if err := cmd.Run(); err == nil {
+			return nil
+		}
 	}
-	_, err := runAgentDesktop(ctx, extraEnv, args...)
-	return err
+	if xdotool, err := exec.LookPath("xdotool"); err == nil && wid > 0 {
+		cmd := exec.CommandContext(ctx, xdotool, "windowactivate", strconv.FormatUint(uint64(wid), 10))
+		cmd.Env = env
+		return cmd.Run()
+	}
+	return nil
 }
 func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	x11Err := injectLinuxNativeX11Input(ctx, extraEnv, ev)
@@ -229,125 +296,5 @@ func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev Unified
 	if err := injectLinuxXdotoolInput(ctx, extraEnv, ev); err == nil {
 		return nil
 	}
-	if hasAgentDesktop() {
-		return injectLinuxAgentDesktopInput(ctx, extraEnv, ev)
-	}
 	return fmt.Errorf("linux input injection failed (X11/XTest: %v)", x11Err)
-}
-func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
-	kind, x, y := strings.ToLower(strings.TrimSpace(ev.Kind)), 0, 0
-	if ev.X != nil {
-		x = int(math.Round(*ev.X))
-	}
-	if ev.Y != nil {
-		y = int(math.Round(*ev.Y))
-	}
-	xyArg := fmt.Sprintf("--xy=%d,%d", x, y)
-	switch kind {
-	case "move":
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-move", xyArg)
-		return err
-	case "click", "down":
-		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		switch btn {
-		case "", "left":
-			btn = "left"
-		case "right", "middle":
-		default:
-			return fmt.Errorf("unsupported mouse button %q", ev.Button)
-		}
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-click", xyArg, "--button="+btn, "--count", "1")
-		return err
-	case "double_click":
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-click", xyArg, "--button=left", "--count", "2")
-		return err
-	case "right_click":
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-click", xyArg, "--button=right", "--count", "1")
-		return err
-	case "up":
-		return nil
-	case "wheel", "scroll":
-		dx := ev.DX
-		if dx == 0 && ev.DeltaX != 0 {
-			dx = -ev.DeltaX * 24
-		}
-		dy := ev.DY
-		if dy == 0 {
-			dy = ev.DeltaY
-		}
-		dxLines, dyLines := int(math.Round(dx/40)), int(math.Round(-dy/40))
-		if dxLines == 0 && dyLines == 0 {
-			if dy > 0 {
-				dyLines = -3
-			} else if dy < 0 {
-				dyLines = 3
-			}
-		}
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-wheel", "--x="+strconv.Itoa(x), "--y="+strconv.Itoa(y), "--dx="+strconv.Itoa(dxLines), "--dy="+strconv.Itoa(dyLines))
-		return err
-	case "type", "text":
-		txt := ev.Text
-		if txt == "" {
-			return nil
-		}
-		if _, err := runAgentDesktop(ctx, extraEnv, "clipboard-set", "--", txt); err != nil {
-			return err
-		}
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "press", "--", "ctrl+v")
-		return err
-	case "key", "keydown":
-		combo := buildLinuxKeyCombo(ev)
-		if combo == "" {
-			return nil
-		}
-		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "press", "--", combo)
-		return err
-	case "keyup":
-		return nil
-	default:
-		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
-	}
-}
-func buildLinuxKeyCombo(ev UnifiedInput) string {
-	var parts []string
-	if ev.Ctrl {
-		parts = append(parts, "ctrl")
-	}
-	if ev.Alt {
-		parts = append(parts, "alt")
-	}
-	if ev.Shift {
-		parts = append(parts, "shift")
-	}
-	if ev.Meta {
-		parts = append(parts, "super")
-	}
-	key := strings.TrimSpace(ev.Key)
-	if key == "" {
-		key = strings.TrimSpace(ev.Code)
-	}
-	if key == "" {
-		return ""
-	}
-	if strings.Contains(key, "+") {
-		return strings.ToLower(key)
-	}
-	switch strings.ToLower(key) {
-	case "enter":
-		key = "return"
-	case " ":
-		key = "space"
-	case "arrowup":
-		key = "up"
-	case "arrowdown":
-		key = "down"
-	case "arrowleft":
-		key = "left"
-	case "arrowright":
-		key = "right"
-	}
-	if len(parts) > 0 {
-		return strings.Join(append(parts, strings.ToLower(key)), "+")
-	}
-	return strings.ToLower(key)
 }

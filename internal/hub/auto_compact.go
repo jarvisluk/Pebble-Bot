@@ -101,8 +101,7 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 	now := h.now()
 	lane.compactMu.Lock()
 	if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == bot.Harness {
-		minTurns := zzPick(lane.compactFailures > 0 || lane.compactLowGain, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns)
-		if turnNum-lane.lastCompactTurn < minTurns {
+		if minTurns := zzPick(lane.compactFailures > 0 || lane.compactLowGain, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); turnNum-lane.lastCompactTurn < minTurns {
 			lane.compactMu.Unlock()
 			return false
 		}

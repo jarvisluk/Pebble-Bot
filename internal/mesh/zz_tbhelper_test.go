@@ -56,6 +56,18 @@ func tbVal[T any](v T, err error) func(testing.TB, ...string) T {
 		return v
 	}
 }
+func tbVal2[A, B any](a A, b B, err error) func(testing.TB, ...string) (A, B) {
+	return func(t testing.TB, msg ...string) (A, B) {
+		t.Helper()
+		if err != nil {
+			if len(msg) > 0 {
+				t.Fatalf(msg[0], err)
+			}
+			t.Fatal(err)
+		}
+		return a, b
+	}
+}
 func tbGotEq[T comparable](t testing.TB, got, want T, format string) {
 	t.Helper()
 	if got != want {

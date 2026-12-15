@@ -788,9 +788,19 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			break
 		}
 	}
-	waitErr := cmd.Wait()
+	var waitErr error
+	var reapedNow bool
+	if ctx.Err() != nil {
+		waitErr, reapedNow = waitCmdBounded(cmd, lineProcKillWait)
+	} else {
+		waitErr, reapedNow = waitCmdBounded(cmd, lineProcPostEOFWait)
+		if !reapedNow {
+			_ = killProcessGroup(cmd)
+			waitErr, reapedNow = waitCmdBounded(cmd, lineProcKillWait)
+		}
+	}
 	killMu.Lock()
-	reaped = true
+	reaped = reapedNow
 	killMu.Unlock()
 	close(doneWatch)
 	if ctx.Err() != nil {

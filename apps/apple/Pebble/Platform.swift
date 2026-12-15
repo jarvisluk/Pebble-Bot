@@ -1,4 +1,5 @@
-import ImageIO; import LocalAuthentication; import Observation; import SwiftUI; import UniformTypeIdentifiers; import VideoToolbox
+import ImageIO; import LocalAuthentication; import Observation; import SwiftUI; import UniformTypeIdentifiers
+import VideoToolbox
 #if canImport(UIKit)
 import UIKit; typealias PlatformImage = UIImage
 typealias PlatformColor = UIColor
@@ -26,7 +27,9 @@ extension Image {
     #endif
 }
 enum AppFont {
-    enum Role { case caption; case secondary; case body; case cardTitle; case title; case hero }
+    enum Role {
+        case caption; case secondary; case body; case cardTitle; case title; case hero
+    }
     #if os(macOS)
     static let caption: CGFloat = 11; static let secondary: CGFloat = 12; static let body: CGFloat = 13; static let cardTitle: CGFloat = 13; static let title: CGFloat = 15
     static let hero: CGFloat = 17
@@ -269,6 +272,20 @@ var platformMinHitTarget: CGFloat {
     return 44
     #endif
 }
+var platformStageToolbarTabHeight: CGFloat {
+    #if os(macOS)
+    return 34
+    #else
+    return 44
+    #endif
+}
+var platformStageToolbarCloseWidth: CGFloat {
+    #if os(macOS)
+    return 26
+    #else
+    return 44
+    #endif
+}
 var platformSearchBarHeight: CGFloat {
     #if os(macOS)
     return 32
@@ -451,7 +468,7 @@ private struct MacTopScrollFadeModifier: ViewModifier {
                 }
             }
             .overlay(alignment: .top) {
-                if topInset > 1 { LinearGradient(stops: [ .init(color: fadeColor.opacity(0.88), location: 0), .init(color: fadeColor.opacity(0.68), location: 0.28), .init(color: fadeColor.opacity(0.40), location: 0.56), .init(color: fadeColor.opacity(0.16), location: 0.80), .init(color: fadeColor.opacity(0), location: 1) ], startPoint: .top, endPoint: .bottom).frame(height: topInset + 8).ignoresSafeArea(edges: .top).allowsHitTesting(false) }
+                if topInset > 1 { LinearGradient(stops: [.init(color: fadeColor.opacity(0.88), location: 0), .init(color: fadeColor.opacity(0.68), location: 0.28), .init(color: fadeColor.opacity(0.40), location: 0.56), .init(color: fadeColor.opacity(0.16), location: 0.80), .init(color: fadeColor.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: topInset + 8).ignoresSafeArea(edges: .top).allowsHitTesting(false) }
             }
     }
 }
@@ -567,6 +584,13 @@ struct HubLeadingToolbarSpacer: ToolbarContent {
         #endif
     }
 }
+struct HubSidebarFixedSpacer: ToolbarContent {
+    var body: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+        #endif
+    }
+}
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
     @ViewBuilder var first: () -> First; @ViewBuilder var second: () -> Second; @ViewBuilder var third: () -> Third
     init(@ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second, @ViewBuilder third: @escaping () -> Third) { self.first = first; self.second = second; self.third = third }
@@ -600,13 +624,15 @@ extension ToolbarContent {
     }
 }
 struct HubToolbarImageMenu<MenuContent: View>: View {
-    let title: String; let image: PlatformImage?; let fallbackSystemImage: String; let helpText: String; @ViewBuilder var content: () -> MenuContent
+    let title: String
+    let image: PlatformImage?
+    let fallbackSystemImage: String; let helpText: String; @ViewBuilder var content: () -> MenuContent
     var body: some View {
         #if os(macOS)
         Menu { content() } label: {
             Label { Text(title).lineLimit(1).truncationMode(.tail) } icon: {
                 if let image { Image(platform: image).renderingMode(.original) } else { Image(systemName: fallbackSystemImage) }
-            }.labelStyle(.titleAndIcon).frame(maxWidth: 128)
+            }.labelStyle(.titleAndIcon).frame(maxWidth: 96)
         }.menuIndicator(.visible).help(helpText).accessibilityLabel(helpText).accessibilityValue(title)
         #else
         Menu { content() } label: {
@@ -754,7 +780,7 @@ extension View {
         #if os(macOS)
         self.menuStyle(.borderlessButton)
         #else
-        self
+        self.buttonStyle(.borderless)
         #endif
     }
     @ViewBuilder func hubSheetFrame(width: CGFloat, height: CGFloat) -> some View {
@@ -842,6 +868,36 @@ extension View {
         self.frame(minWidth: min(88, cap), idealWidth: resolved, maxWidth: cap, alignment: .leading)
         #endif
     }
+    @ViewBuilder func hubStageTabPillBackground(active: Bool, hovered: Bool, inToolbar: Bool, cornerRadius: CGFloat, fill: Color, stroke: Color, strokeWidth: CGFloat, inset: CGFloat) -> some View {
+        if inToolbar {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                self.background { Capsule().fill(active ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear)).glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule()).overlay(Capsule() .strokeBorder(active ? stroke : (hovered ? stroke.opacity(0.8) : stroke.opacity(0.55)), lineWidth: active ? 0.75 : 0.5)).padding(.vertical, inset) }
+            } else { self.background(Capsule() .fill(fill) .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth)) .padding(.vertical, inset)) }
+            #elseif os(iOS)
+            if #available(iOS 26.0, *) {
+                self.background { Capsule().fill(active ? fill.opacity(0.75) : Color.clear).glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule()).overlay(Capsule() .strokeBorder(active ? stroke : stroke.opacity(0.55), lineWidth: active ? 0.75 : 0.5)).padding(.vertical, inset) }
+            } else { self.background(Capsule() .fill(fill) .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth)) .padding(.vertical, inset)) }
+            #else
+            self.background(Capsule() .fill(fill) .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth)) .padding(.vertical, inset))
+            #endif
+        } else { self.background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill) .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .strokeBorder(stroke, lineWidth: strokeWidth)) .padding(.vertical, inset)) }
+    }
+    @ViewBuilder func hubStageAddTabBackground(pressed: Bool, hovered: Bool, inToolbar: Bool, cornerRadius: CGFloat, fill: Color, stroke: Color, inset: CGFloat) -> some View {
+        if inToolbar {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                self.background { Circle().fill(pressed ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear)).glassEffect(.regular.interactive(), in: Circle()).overlay(Circle() .strokeBorder(hovered || pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)).padding(inset) }
+            } else { self.background(Circle() .fill(fill) .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75)) .padding(inset)) }
+            #elseif os(iOS)
+            if #available(iOS 26.0, *) {
+                self.background { Circle().fill(pressed ? fill.opacity(0.75) : Color.clear).glassEffect(.regular.interactive(), in: Circle()).overlay(Circle() .strokeBorder(pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)).padding(inset) }
+            } else { self.background(Circle() .fill(fill) .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75)) .padding(inset)) }
+            #else
+            self.background(Circle() .fill(fill) .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75)) .padding(inset))
+            #endif
+        } else { self.background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill) .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .strokeBorder(stroke, lineWidth: 0.75)) .padding(inset)) }
+    }
     @ViewBuilder func hubBindWindowFullscreen(controller: PlatformWindowFullscreenController, onSystemChange: @escaping (Bool) -> Void) -> some View {
         #if os(macOS)
         self.background(MacWindowFullscreenBridge(controller: controller, onSystemChange: onSystemChange))
@@ -860,7 +916,8 @@ var platformSupportsDisplayFullscreen: Bool {
 @MainActor @Observable
 final class PlatformWindowFullscreenController {
     private(set) var isSystemFullscreen: Bool = false
-    fileprivate var onApply: ((Bool) -> Void)?; fileprivate var readWindowFullscreen: (() -> Bool)?
+    fileprivate var onApply: ((Bool) -> Void)?
+    fileprivate var readWindowFullscreen: (() -> Bool)?
     var currentWindowFullscreen: Bool { readWindowFullscreen?() ?? isSystemFullscreen }; func setSystemFullscreen(_ active: Bool) { onApply?(active) }
     fileprivate func syncFromWindow(_ active: Bool) {
         if isSystemFullscreen != active { isSystemFullscreen = active }
@@ -874,7 +931,8 @@ private final class MacWindowFullscreenObserverView: NSView {
     var onSystemChange: ((Bool) -> Void)?
     private weak var observedWindow: NSWindow?
     private var tokens: [NSObjectProtocol] = []; private var isTransitioning = false; private var isEnteringFullScreen = false
-    private var desiredFullScreen: Bool?; private var transitionFallbackWork: DispatchWorkItem?
+    private var desiredFullScreen: Bool?
+    private var transitionFallbackWork: DispatchWorkItem?
     deinit {
         transitionFallbackWork?.cancel(); removeObservers()
     }
@@ -912,7 +970,8 @@ private final class MacWindowFullscreenObserverView: NSView {
         tokens.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.isTransitioning = true; self.isEnteringFullScreen = true
+                self.isTransitioning = true
+                self.isEnteringFullScreen = true
                 self.scheduleTransitionFallback()
             }
         })
@@ -920,7 +979,9 @@ private final class MacWindowFullscreenObserverView: NSView {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.transitionFallbackWork?.cancel()
-                self.transitionFallbackWork = nil; self.isTransitioning = false; self.isEnteringFullScreen = false
+                self.transitionFallbackWork = nil
+                self.isTransitioning = false
+                self.isEnteringFullScreen = false
                 self.controller?.syncFromWindow(true)
                 self.onSystemChange?(true)
                 self.reconcileDesiredIfNeeded()
@@ -929,7 +990,8 @@ private final class MacWindowFullscreenObserverView: NSView {
         tokens.append(nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: win, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.isTransitioning = true; self.isEnteringFullScreen = false
+                self.isTransitioning = true
+                self.isEnteringFullScreen = false
                 self.scheduleTransitionFallback()
             }
         })
@@ -937,7 +999,9 @@ private final class MacWindowFullscreenObserverView: NSView {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.transitionFallbackWork?.cancel()
-                self.transitionFallbackWork = nil; self.isTransitioning = false; self.isEnteringFullScreen = false
+                self.transitionFallbackWork = nil
+                self.isTransitioning = false
+                self.isEnteringFullScreen = false
                 self.controller?.syncFromWindow(false)
                 self.onSystemChange?(false)
                 self.reconcileDesiredIfNeeded()
@@ -1101,7 +1165,8 @@ private struct MacThemeObserverBridge: NSViewRepresentable {
 }
 #elseif os(iOS)
 private final class IOSThemeObserverView: UIView {
-    var themePref: String = "system"; private var traitRegistration: (any UITraitChangeRegistration)?
+    var themePref: String = "system"
+    private var traitRegistration: (any UITraitChangeRegistration)?
     override init(frame: CGRect) {
         super.init(frame: frame); isHidden = true; isUserInteractionEnabled = false
         traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: IOSThemeObserverView, _) in
@@ -1305,7 +1370,9 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
+    var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
         container.onTextChange = { next in
@@ -1339,7 +1406,9 @@ private struct HubMacComposerText: NSViewRepresentable {
 }
 final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let scrollView = NSScrollView(); let textView = HubNSComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?
+    var onTextChange: ((String) -> Void)?
+    var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
     init() {
         super.init(frame: .zero); scrollView.borderType = .noBorder; scrollView.hasVerticalScroller = false; scrollView.hasHorizontalScroller = false; scrollView.drawsBackground = false; scrollView.translatesAutoresizingMaskIntoConstraints = false; addSubview(scrollView); NSLayoutConstraint.activate([scrollView.leadingAnchor.constraint(equalTo: leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: trailingAnchor), scrollView.topAnchor.constraint(equalTo: topAnchor), scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)]); textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isRichText = false; textView.allowsUndo = true; textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false; textView.isAutomaticTextReplacementEnabled = false; textView.drawsBackground = false; textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false; textView.textContainer?.widthTracksTextView = true; textView.textContainerInset = NSSize(width: 16, height: 12); textView.textContainer?.lineFragmentPadding = 0; textView.autoresizingMask = [.width]; textView.unregisterDraggedTypes(); scrollView.unregisterDraggedTypes(); scrollView.documentView = textView
@@ -1390,7 +1459,8 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 }
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
+    var onCompositionChange: (() -> Void)?
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange); onCompositionChange?()
     }
@@ -1424,7 +1494,9 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
+    var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
         container.onTextChange = { next in
@@ -1456,7 +1528,10 @@ private struct HubIOSComposerText: UIViewRepresentable {
     }
 }
 final class HubUIComposerContainer: UIView, UITextViewDelegate {
-    let textView = HubUIComposerTextView(frame: .zero); var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
+    let textView = HubUIComposerTextView(frame: .zero)
+    var onHeightChange: ((CGFloat) -> Void)?
+    var onTextChange: ((String) -> Void)?
+    var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     init() {
         super.init(frame: .zero); textView.translatesAutoresizingMaskIntoConstraints = false; addSubview(textView); NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)]); textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
     }
@@ -1542,7 +1617,9 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 #endif
-enum DesktopHapticKind { case tap; case rightClick; case dragStart; case selection }
+enum DesktopHapticKind {
+    case tap; case rightClick; case dragStart; case selection
+}
 @MainActor func platformTriggerDesktopHaptic(_ kind: DesktopHapticKind) {
     #if os(iOS)
     switch kind {

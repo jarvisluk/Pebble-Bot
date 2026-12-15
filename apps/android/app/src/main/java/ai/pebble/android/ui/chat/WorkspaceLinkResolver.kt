@@ -10,7 +10,8 @@ sealed class ResolvedWorkspaceLink {
     data class Files(val relPath: String) : ResolvedWorkspaceLink()
     data class UnmappedFile(val path: String) : ResolvedWorkspaceLink()
 }
-val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }
+data class MarkdownMessageContext(val role: String? = null, val originHost: String? = null)
+val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }; val LocalMarkdownMessageContext = compositionLocalOf { MarkdownMessageContext() }; val LocalMarkdownLoopbackLinkHandler = compositionLocalOf<((String, MarkdownMessageContext) -> Unit)?> { null }
 object WorkspaceLinkResolver {
     private val percentEncodedRegex = Regex("(?:%[0-9a-fA-F]{2})+"); private val multiSlashRegex = Regex("/{2,}")
     fun classifyHref(rawUrl: String, allowMailto: Boolean = true): MarkdownHrefKind {

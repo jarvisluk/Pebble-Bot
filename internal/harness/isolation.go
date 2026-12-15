@@ -28,12 +28,22 @@ func (h isolatedDirHandle) cleanup() {
 		_ = os.RemoveAll(h.tempDir)
 	}
 }
+func isFilesystemRootPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return filepath.Dir(clean) == clean
+}
 func resolveHarnessStateRoot(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
-			return filepath.Join(filepath.Dir(sf), "harnesses")
+			if dir := filepath.Dir(sf); !isFilesystemRootPath(dir) {
+				return filepath.Join(dir, "harnesses")
+			}
 		}
-		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" && !isFilesystemRootPath(root) {
 			return filepath.Join(root, "state", "harnesses")
 		}
 	}
@@ -241,7 +251,10 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 }
 func isSafeSessionFileID(sid string) bool {
 	sid = strings.TrimSpace(sid)
-	if sid == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, `/\`) {
+	if sid == "" || sid == "." || sid == ".." {
+		return false
+	}
+	if strings.ContainsAny(sid, `/\`) {
 		return false
 	}
 	return filepath.Base(sid) == sid
@@ -261,7 +274,10 @@ func agySessionFilesExist(appDir, sid string) bool {
 }
 func findLegacyAgySessionDir(hostGemini, targetDir, sid string) string {
 	sid = strings.TrimSpace(sid)
-	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) || strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
+	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) {
+		return ""
+	}
+	if strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
 		return ""
 	}
 	for _, sub := range []string{"antigravity-cli", "antigravity"} {

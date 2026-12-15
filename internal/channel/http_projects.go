@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/project"
@@ -27,7 +26,10 @@ func (s *HTTPServer) requireProjectAdmin(w http.ResponseWriter, r *http.Request)
 }
 func (s *HTTPServer) requireProjectRegisterAccess(w http.ResponseWriter, r *http.Request) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin || p.Kind == principalScoped && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+	if p.Kind == principalAdmin {
+		return true
+	}
+	if p.Kind == principalScoped && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		return true
 	}
 	writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin or coordinator bot privileges required", "code": "forbidden"})
@@ -82,11 +84,15 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(p.AllowedProjects) > 0 {
 		filtered := make([]hub.ProjectView, 0, len(list))
 		for _, item := range list {
-			zzIf(p.canAccessProject(item.Config.ID), func() { filtered = append(filtered, item) })
+			if p.canAccessProject(item.Config.ID) {
+				filtered = append(filtered, item)
+			}
 		}
 		list = filtered
 	}
-	zzIf(list == nil, func() { list = []hub.ProjectView{} })
+	if list == nil {
+		list = []hub.ProjectView{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": list})
 }
 func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +123,9 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		if !validateScopedProjectCreate(w, req) {
 			return
 		}
-		zzIf(strings.TrimSpace(req.Sync.AutoFastForward) == "", func() { req.Sync.AutoFastForward = project.AutoFFNonCurrent })
+		if strings.TrimSpace(req.Sync.AutoFastForward) == "" {
+			req.Sync.AutoFastForward = project.AutoFFNonCurrent
+		}
 		ctx = hub.WithProjectAccessFilter(ctx, p.canAccessProject)
 	}
 	view, err := s.hub.AddProject(ctx, req)
@@ -126,7 +134,7 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	status := http.StatusCreated
-	zzIf(view != nil && view.Deduplicated, func() { status = http.StatusOK })
+	zzSet(view != nil && view.Deduplicated, &status, http.StatusOK)
 	writeJSON(w, status, view)
 }
 func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +300,9 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 		writeHubErr(w, err)
 		return
 	}
-	zzIf(commits == nil, func() { commits = []project.CommitInfo{} })
+	if commits == nil {
+		commits = []project.CommitInfo{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"projectId": id, "ref": resolvedRef, "commits": commits})
 }
 func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +341,9 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 		return
 	}
 	q, projectID := r.URL.Query(), strings.TrimSpace(r.PathValue("id"))
-	zzIf(projectID == "", func() { projectID = strings.TrimSpace(q.Get("projectId")) })
+	if projectID == "" {
+		projectID = strings.TrimSpace(q.Get("projectId"))
+	}
 	if projectID != "" && !s.requireProjectAccess(w, r, projectID) {
 		return
 	}
@@ -410,12 +422,16 @@ func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Req
 func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 	s.gitHandlerOnce.Do(func() {
 		var mirrors *project.MirrorManager
-		zzIf(s.hub != nil, func() { mirrors = s.hub.Mirrors() })
+		if s.hub != nil {
+			mirrors = s.hub.Mirrors()
+		}
 		s.gitHandler = project.NewSmartHTTPHandler(project.SmartHTTPOptions{
 			Mirrors: mirrors, PathPrefix: "/api/git/", AutoEnsure: false,
 			Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
 				p, refNS := authPrincipalFromRequest(r), project.DefaultRefNamespace
-				zzIf(s.hub != nil, func() { refNS = s.hub.ProjectRefNamespace(projectID) })
+				if s.hub != nil {
+					refNS = s.hub.ProjectRefNamespace(projectID)
+				}
 				switch p.Kind {
 				case principalAdmin:
 					return project.SmartHTTPAuth{AuthorizedNodeID: "", RefNamespace: refNS, AllowWrite: true}, nil
@@ -425,7 +441,7 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 					if boundNodeID != "" && hasReg && regNodeID != boundNodeID {
 						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token node binding mismatch", Err: project.ErrWriteForbidden}
 					}
-					zzIf(boundNodeID == "" && hasReg, func() { boundNodeID = regNodeID })
+					zzSet(boundNodeID == "" && hasReg, &boundNodeID, regNodeID)
 					if boundNodeID == "" {
 						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token is not bound to a registered node", Err: project.ErrWriteForbidden}
 					}
@@ -435,7 +451,9 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 				}
 			},
 			OnPush: func(projectID, nodeID string, updatedRefs []project.RefUpdate) {
-				zzIf(s.hub != nil, func() { s.hub.OnMirrorPush(projectID, nodeID, updatedRefs) })
+				if s.hub != nil {
+					s.hub.OnMirrorPush(projectID, nodeID, updatedRefs)
+				}
 			},
 		})
 	})
@@ -448,23 +466,28 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	s.gitSmartHTTPHandler().ServeHTTP(w, r)
 }
+func needsLocalGitProxy(peerURL, base string) bool {
+	trimmed := strings.TrimSpace(peerURL)
+	return strings.HasPrefix(trimmed, "tailcat://") || strings.HasPrefix(trimmed, "mesh://") || strings.EqualFold(base, "http://tailcat.local") || strings.EqualFold(base, "http://mesh.local")
+}
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
-	if peers := s.configuredPeerHosts(); len(peers) == 0 {
+	peers := s.configuredPeerHosts()
+	if len(peers) == 0 {
 		return
 	}
-	rt := s.fleetRuntime()
-	roleState, activeHostID, _, _ := rt.Snapshot()
-	if selfHostID := s.selfHostID(); roleState != cluster.RoleStandby || activeHostID == "" || activeHostID == selfHostID {
-		return
+	selfHostID := s.selfHostID()
+	for _, peer := range peers {
+		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = s.syncPeerProjectMirrors(ctx, peer)
 	}
-	peer, ok := s.findPeerHost(activeHostID)
-	if !ok {
-		return
-	}
-	_, _ = s.syncPeerProjectMirrors(ctx, peer)
 }
 func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.SyncPeerConfig) (int, error) {
 	if s.hub == nil {
@@ -477,7 +500,7 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 	defer cleanup()
 	gitBase := base
 	var closeProxy func()
-	if strings.HasPrefix(strings.TrimSpace(peer.URL), "tailcat://") || strings.EqualFold(base, "http://tailcat.local") {
+	if needsLocalGitProxy(peer.URL, base) {
 		upstream, uerr := url.Parse(base)
 		if uerr != nil {
 			return 0, uerr

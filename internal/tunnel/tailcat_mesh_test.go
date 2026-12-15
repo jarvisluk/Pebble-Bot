@@ -269,11 +269,7 @@ func TestMeshOverTailcatUDPUnderlayE2E(t *testing.T) {
 	dialA, closeA, err := ConnectMesh(ctx, sim5GLink, MeshTransportOptions{ListenAddr: "127.0.0.1:0", DirectDialTimeout: 250 * time.Millisecond})
 	tbFailIf(t, err != nil, "ConnectMesh 5G fallback: %v", err)
 	defer func() { _ = closeA() }()
-	cliA := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dialA(dctx) },
-		},
-	}
+	cliA := &http.Client{Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dialA(dctx) }}}
 	defer cliA.CloseIdleConnections()
 	respA, err := cliA.Get("http://mesh.local/status")
 	tbFailIf(t, err != nil, "HTTP GET via 5G Tailcat fallback: %v", err)
@@ -291,11 +287,7 @@ func TestMeshOverTailcatUDPUnderlayE2E(t *testing.T) {
 	dialB, closeB, err := ConnectMesh(ctx, pureTCLink, MeshTransportOptions{Node: cliNodeB, OwnsNode: false, StreamKind: mesh.StreamHTTP})
 	tbFailIf(t, err != nil, "ConnectMesh pure tailcat link: %v", err)
 	defer func() { _ = closeB() }()
-	cliB := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dialB(dctx) },
-		},
-	}
+	cliB := &http.Client{Transport: &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dialB(dctx) }}}
 	defer cliB.CloseIdleConnections()
 	respB, err := cliB.Get("http://mesh.local/direct-tailcat")
 	tbFailIf(t, err != nil, "HTTP GET via pure tailcat link: %v", err)

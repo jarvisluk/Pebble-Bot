@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,14 +29,36 @@ type lineProc struct {
 	stderr                  *tailWriter
 	wmu, killMu             sync.Mutex
 	stopped, killed, reaped bool
+	waitErr                 error
 }
 
 const maxLineProcBytes = 16 * 1024 * 1024
 
+var lineProcKillWait, lineProcPostEOFWait = 3 * time.Second, 5 * time.Second
+
+func waitCmdBounded(cmd *exec.Cmd, timeout time.Duration) (error, bool) {
+	if cmd == nil {
+		return nil, true
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	if timeout <= 0 {
+		return <-waitCh, true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-waitCh:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	}
+}
+
 var errLineTooLong = errors.New("stdout line exceeded maximum allowed length")
 
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	zzIf(maxBytes <= 0, func() { maxBytes = maxLineProcBytes })
+	zzSet(maxBytes <= 0, &maxBytes, maxLineProcBytes)
 	var buf []byte
 	for {
 		frag, err := r.ReadSlice('\n')
@@ -71,7 +94,7 @@ func startLineProc(cmd *exec.Cmd) (*lineProc, error) {
 	return startLineProcWithLimit(cmd, maxLineProcBytes)
 }
 func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) {
-	zzIf(maxLineBytes <= 0, func() { maxLineBytes = maxLineProcBytes })
+	zzSet(maxLineBytes <= 0, &maxLineBytes, maxLineProcBytes)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -119,9 +142,27 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		}
 	finish:
 		_ = stdout.Close()
-		_ = cmd.Wait()
 		p.killMu.Lock()
-		p.reaped = true
+		wasKilled := p.killed
+		p.killMu.Unlock()
+		waitBudget := lineProcPostEOFWait
+		zzSet(wasKilled, &waitBudget, lineProcKillWait)
+		waitErr, reaped := waitCmdBounded(cmd, waitBudget)
+		if !reaped {
+			if !wasKilled && cmd.Process != nil {
+				p.kill()
+				waitErr, reaped = waitCmdBounded(cmd, lineProcKillWait)
+			}
+			if !reaped {
+				pid := 0
+				if cmd.Process != nil {
+					pid = cmd.Process.Pid
+				}
+				log.Printf("[harness] process pid=%d did not exit within %s after kill; abandoning wait", pid, lineProcKillWait)
+			}
+		}
+		p.killMu.Lock()
+		p.reaped, p.waitErr = reaped, waitErr
 		p.killMu.Unlock()
 		close(p.lines)
 		close(p.done)
@@ -151,20 +192,34 @@ func (p *lineProc) kill() {
 	firstStop := !p.stopped
 	if firstStop {
 		p.stopped = true
-		zzIf(p.stop != nil, func() { close(p.stop) })
+		if p.stop != nil {
+			close(p.stop)
+		}
 	}
 	if !p.reaped && !p.killed && p.cmd != nil && p.cmd.Process != nil {
 		p.killed = true
 		_ = killProcessGroup(p.cmd)
 	}
 	p.killMu.Unlock()
-	zzIf(firstStop && p.stdin != nil, func() { _ = p.stdin.Close() })
+	if firstStop && p.stdin != nil {
+		_ = p.stdin.Close()
+	}
 }
 func (p *lineProc) exitDetail() string {
-	if s := strings.TrimSpace(p.stderr.String()); s != "" {
-		return s
+	p.killMu.Lock()
+	waitErr := p.waitErr
+	p.killMu.Unlock()
+	stderr := redactACPLogText(strings.TrimSpace(p.stderr.String()), 2048)
+	switch {
+	case waitErr != nil && stderr != "":
+		return fmt.Sprintf("%s: %s", waitErr.Error(), stderr)
+	case stderr != "":
+		return stderr
+	case waitErr != nil:
+		return waitErr.Error()
+	default:
+		return "process exited"
 	}
-	return "process exited"
 }
 
 type tailWriter struct {
@@ -309,11 +364,15 @@ func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int
 		_ = json.Unmarshal(raw, &doc)
 	}
 	servers, _ := doc["mcpServers"].(map[string]any)
-	zzIf(servers == nil, func() { servers = map[string]any{} })
+	zzSet(servers == nil, &servers, map[string]any{})
 	delete(servers, config.LegacyMCPServerName)
 	server := map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:]}
-	zzIf(len(opts.MCPEnv) > 0, func() { server["env"] = opts.MCPEnv })
-	zzIf(timeoutSeconds != 0, func() { server["timeoutSeconds"] = timeoutSeconds })
+	if len(opts.MCPEnv) > 0 {
+		server["env"] = opts.MCPEnv
+	}
+	if timeoutSeconds != 0 {
+		server["timeoutSeconds"] = timeoutSeconds
+	}
 	servers[config.MCPServerName] = server
 	doc["mcpServers"] = servers
 	b, err := json.MarshalIndent(doc, "", "  ")
@@ -402,7 +461,9 @@ func (p *procPool[P]) ensureReaperLocked() {
 	}()
 }
 func (p *procPool[P]) trackUnpooledLocked(proc P) {
-	zzIf(p.unpooled == nil, func() { p.unpooled = make(map[P]struct{}) })
+	if p.unpooled == nil {
+		p.unpooled = make(map[P]struct{})
+	}
 	p.unpooled[proc] = struct{}{}
 }
 func (p *procPool[P]) unpooledReleaseFunc(proc P) func() {
@@ -475,7 +536,9 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 		}
 	}
 	p.mu.Unlock()
-	zzIf(hasOld, func() { old.kill() })
+	if hasOld {
+		old.kill()
+	}
 	proc, err := start()
 	if err != nil {
 		var zero P
@@ -495,7 +558,9 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 		p.mu.Unlock()
 		return proc, p.unpooledReleaseFunc(proc), nil
 	}
-	zzIf(p.entries == nil, func() { p.entries = make(map[string]*procEntry[P]) })
+	if p.entries == nil {
+		p.entries = make(map[string]*procEntry[P])
+	}
 	if prev := p.entries[botID]; prev != nil {
 		if prev.inUse > 0 {
 			p.trackUnpooledLocked(proc)
@@ -508,7 +573,9 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 	p.entries[botID] = entry
 	p.ensureReaperLocked()
 	p.mu.Unlock()
-	zzIf(hasReplaced, func() { replaced.kill() })
+	if hasReplaced {
+		replaced.kill()
+	}
 	return proc, p.releaseFunc(botID, entry), nil
 }
 func (p *procPool[P]) releaseFunc(botID string, entry *procEntry[P]) func() {
@@ -517,14 +584,18 @@ func (p *procPool[P]) releaseFunc(botID string, entry *procEntry[P]) func() {
 		once.Do(func() {
 			var killProc bool
 			p.mu.Lock()
-			zzIf(entry.inUse > 0, func() { entry.inUse-- })
+			if entry.inUse > 0 {
+				entry.inUse--
+			}
 			entry.lastUsed = time.Now()
 			if entry.evicted && entry.inUse == 0 {
 				delete(p.unpooled, entry.proc)
 				killProc = true
 			}
 			p.mu.Unlock()
-			zzIf(killProc, func() { entry.proc.kill() })
+			if killProc {
+				entry.proc.kill()
+			}
 		})
 	}
 }
@@ -608,7 +679,9 @@ func (p *procPool[P]) close() {
 		delete(p.unpooled, proc)
 	}
 	p.mu.Unlock()
-	zzIf(stop != nil, func() { close(stop) })
+	if stop != nil {
+		close(stop)
+	}
 	for _, proc := range toKill {
 		proc.kill()
 	}

@@ -188,7 +188,10 @@ func (b BotConfig) EffectivePermissionMode() string {
 	if pm, err := NormalizePermissionMode(b.PermissionMode); err == nil && pm != "" {
 		return pm
 	}
-	return zzPick(b.AutoApprove != nil && !*b.AutoApprove, PermissionModeAsk, PermissionModeAuto)
+	if b.AutoApprove != nil && !*b.AutoApprove {
+		return PermissionModeAsk
+	}
+	return PermissionModeAuto
 }
 func (b BotConfig) ShouldAutoApprove() bool { return b.EffectivePermissionMode() == PermissionModeAuto }
 
@@ -313,6 +316,52 @@ func (h HTTPConfig) BaseURL() string {
 	return fmt.Sprintf("http://%s:%d", host, port)
 }
 
+type PortForwardConfig struct {
+	ID         string `json:"id"`
+	Name       string `json:"name,omitempty"`
+	Target     string `json:"target"`
+	RemotePort int    `json:"remotePort"`
+	LocalPort  int    `json:"localPort"`
+	Enabled    *bool  `json:"enabled,omitempty"`
+}
+
+func (p PortForwardConfig) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
+
+type IntranetConfig struct {
+	AllowPeerAccess *bool               `json:"allowPeerAccess,omitempty"`
+	HiddenPorts     []int               `json:"hiddenPorts,omitempty"`
+	Forwards        []PortForwardConfig `json:"forwards,omitempty"`
+}
+
+func (c *IntranetConfig) ShouldAllowPeerAccess() bool {
+	return c == nil || c.AllowPeerAccess == nil || *c.AllowPeerAccess
+}
+func CloneIntranetConfig(c *IntranetConfig) *IntranetConfig {
+	if c == nil {
+		return nil
+	}
+	cp := IntranetConfig{}
+	if c.AllowPeerAccess != nil {
+		v := *c.AllowPeerAccess
+		cp.AllowPeerAccess = &v
+	}
+	if len(c.HiddenPorts) > 0 {
+		cp.HiddenPorts = append([]int(nil), c.HiddenPorts...)
+	}
+	if len(c.Forwards) > 0 {
+		cp.Forwards = make([]PortForwardConfig, len(c.Forwards))
+		for i, f := range c.Forwards {
+			fc := f
+			if f.Enabled != nil {
+				v := *f.Enabled
+				fc.Enabled = &v
+			}
+			cp.Forwards[i] = fc
+		}
+	}
+	return &cp
+}
+
 type DesktopConfig struct {
 	Mode                  string `json:"mode,omitempty"`
 	AutoInstall           bool   `json:"autoInstall,omitempty"`
@@ -429,7 +478,10 @@ func (s *SyncConfig) EffectivePriority() int {
 	if s != nil && s.Priority > 0 {
 		return s.Priority
 	}
-	return zzPick(s.EffectiveRole() == "standby", 20, 10)
+	if s.EffectiveRole() == "standby" {
+		return 20
+	}
+	return 10
 }
 func (s *SyncConfig) HigherPriorityPeers() []SyncPeerConfig {
 	if s == nil {
@@ -528,7 +580,10 @@ func (b *BackgroundModelConfig) EffectiveProvider() string {
 	if b == nil {
 		return BackgroundModelProviderHarness
 	}
-	return zzPick(strings.EqualFold(strings.TrimSpace(b.Provider), BackgroundModelProviderOpenAI), BackgroundModelProviderOpenAI, BackgroundModelProviderHarness)
+	if strings.EqualFold(strings.TrimSpace(b.Provider), BackgroundModelProviderOpenAI) {
+		return BackgroundModelProviderOpenAI
+	}
+	return BackgroundModelProviderHarness
 }
 func (b *BackgroundModelConfig) IsConfigured() bool {
 	if b == nil {
@@ -558,7 +613,10 @@ type MemoryConfig struct {
 
 func (m *MemoryConfig) IsEnabled() bool { return m == nil || m.Enabled == nil || *m.Enabled }
 func (m *MemoryConfig) EffectiveCoexistence() string {
-	return zzPick(m != nil && strings.EqualFold(strings.TrimSpace(m.Coexistence), MemoryCoexistenceIsolated), MemoryCoexistenceIsolated, MemoryCoexistenceAuto)
+	if m != nil && strings.EqualFold(strings.TrimSpace(m.Coexistence), MemoryCoexistenceIsolated) {
+		return MemoryCoexistenceIsolated
+	}
+	return MemoryCoexistenceAuto
 }
 func (m *MemoryConfig) EffectiveSnapshotMaxChars() int {
 	if m == nil || m.SnapshotMaxChars <= 0 {
@@ -716,7 +774,10 @@ func (s *SessionContextConfig) EffectiveRecentMessages() int {
 	if n < 0 {
 		return 0
 	}
-	return zzPick(n > MaxSessionRecentMessages, MaxSessionRecentMessages, n)
+	if n > MaxSessionRecentMessages {
+		return MaxSessionRecentMessages
+	}
+	return n
 }
 func (s *SessionContextConfig) EffectiveMinRotateTokens() int {
 	if s == nil || s.MinRotateTokens <= 0 {
@@ -903,6 +964,8 @@ func CloneMeshConfig(m *MeshConfig) *MeshConfig {
 type HubConfig struct {
 	ProjectRoot, ConfigPath string                  `json:"-"`
 	PrimaryBotID            string                  `json:"primaryBotId,omitempty"`
+	PinnedBots              []string                `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt     string                  `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness          string                  `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode   string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode  string                  `json:"defaultRunningSendMode,omitempty"`
@@ -913,6 +976,7 @@ type HubConfig struct {
 	DesktopHarness          string                  `json:"desktopHarness,omitempty"`
 	DesktopModel            string                  `json:"desktopModel,omitempty"`
 	Desktop                 DesktopConfig           `json:"desktop,omitempty"`
+	Intranet                *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel         *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	OpenCodeServerURL       string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir               string                  `json:"sharedDir,omitempty"`

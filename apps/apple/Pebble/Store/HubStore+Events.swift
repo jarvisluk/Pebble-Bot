@@ -1,7 +1,14 @@
 import Foundation
 struct PendingTurnChunkBatch {
-    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?
-    var interimText: String?; var rawSegmentsData: Data?
+    var turnId: String
+    var sessionId: String?
+    var turnNum: Int?
+    var startedAt: Int64?
+    var chunk: String
+    var segSeq: Int?
+    var interimKind: String?
+    var interimText: String?
+    var rawSegmentsData: Data?
 }
 extension HubStore {
     var totalBadgeCount: Int { computeAppBadgeCount(unread: unread, takeoverCount: takeovers.count, approvalCount: approvals.count, questionCount: questions.count, secretCount: secrets.count) }
@@ -208,7 +215,7 @@ extension HubStore {
             if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk; let effectiveInterim = (interimText ?? "").isEmpty
                 ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
                 : (interimText ?? "")
-            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn( turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, segments: segments, plan: nil ))
+            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, segments: segments, plan: nil))
         }
     }
     private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
@@ -275,6 +282,8 @@ extension HubStore {
         case let .meshJoinRequest(req):
             lanJoinRequests.removeAll { $0.id == req.id }; lanJoinRequests.append(req)
         case let .meshJoinRequestResolved(id): lanJoinRequests.removeAll { $0.id == id }
+        case let .meshInviteUsed(ev):
+            lastMeshInviteUsed = ev; let name = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines); showToast(t("meshInviteJoinedToast", ["name": name.isEmpty ? "Pebble" : name]))
         case let .projectChanged(projectId, action):
             let seq = connSeq
             Task { [weak self] in
@@ -282,6 +291,13 @@ extension HubStore {
                 if !projectId.isEmpty, action != "deleted", self.projects.contains(where: { $0.id == projectId }) {
                     _ = try? await self.refreshProject(id: projectId); if self.projectStatuses[projectId] != nil { _ = try? await self.refreshProjectStatus(id: projectId) }
                 } else { _ = try? await self.refreshProjects(quiet: true) }
+            }
+        case .vaultUpdated:
+            vaultRefreshSeq &+= 1; let seq = connSeq
+            if vaultStatus != nil || !vaultItems.isEmpty {
+                Task { [weak self] in
+                    guard let self, self.connSeq == seq else { return }; await self.refreshVault(quiet: true)
+                }
             }
         case let .desktopTarget(at): activeDesktopTarget = at; case let .stageOpen(ev): pendingStageOpen = ev
         case let .takeover(list):
@@ -364,6 +380,11 @@ extension HubStore {
             }
             rippleEventSeq[post.rippleId, default: 0] += 1
         case let .updateStatus(st): updateStatus = st; case let .localEmbedStatus(st): localEmbedStatus = st
+        case .settingsChanged:
+            let seq = connSeq
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
+            }
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {

@@ -109,11 +109,7 @@ func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
 }
 func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *http.Transport) {
 	var tokenMu sync.RWMutex
-	activeToken := strings.TrimSpace(expectedToken)
-	tr := &http.Transport{
-		DialContext:  func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-		MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024, ResponseHeaderTimeout: 0,
-	}
+	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024, ResponseHeaderTimeout: 0}
 	rp := &httputil.ReverseProxy{
 		Transport: tr, FlushInterval: -1, BufferPool: &proxyBufPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {

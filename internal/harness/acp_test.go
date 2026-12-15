@@ -57,10 +57,7 @@ func TestACPHarnessRunTurn(t *testing.T) {
 	t.Setenv("GO_WANT_ACP_HELPER", "1")
 	var streamed strings.Builder
 	var tools []string
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{ID: "b1", Workspace: t.TempDir()}, Prompt: "hi", OnText: func(c string) { streamed.WriteString(c) },
-		OnToolUse: func(name string) { tools = append(tools, name) },
-	})
+	res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: t.TempDir()}, Prompt: "hi", OnText: func(c string) { streamed.WriteString(c) }, OnToolUse: func(name string) { tools = append(tools, name) }})
 	if err != nil {
 		t.Fatalf("RunTurn error: %v", err)
 	}

@@ -46,13 +46,41 @@ type Client struct {
 
 func NewClient(opts ClientOptions) *Client {
 	binPath := strings.TrimSpace(opts.BinaryPath)
-	zzIf(binPath == "", func() { binPath, _ = os.Executable() })
+	if binPath == "" {
+		binPath, _ = os.Executable()
+	}
 	var override *Meta
 	if opts.MetaOverride != nil {
 		cp := *opts.MetaOverride
 		override = &cp
 	}
 	return &Client{stateDir: strings.TrimSpace(opts.StateDir), configPath: strings.TrimSpace(opts.ConfigPath), binaryPath: binPath, version: strings.TrimSpace(opts.Version), commit: strings.TrimSpace(opts.Commit), autoSpawn: opts.AutoSpawn, metaOverride: override}
+}
+func resolveDaemonWorkDir(stateDir, configPath string) string {
+	var candidates []string
+	if cp := strings.TrimSpace(configPath); cp != "" {
+		cfgDir := filepath.Dir(filepath.Clean(cp))
+		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+			candidates = append(candidates, filepath.Dir(cfgDir))
+		}
+	}
+	if sd := strings.TrimSpace(stateDir); sd != "" {
+		cleanSD := filepath.Clean(sd)
+		if strings.EqualFold(filepath.Base(cleanSD), "state") {
+			candidates = append(candidates, filepath.Dir(cleanSD))
+		}
+		candidates = append(candidates, cleanSD)
+	}
+	for _, cand := range candidates {
+		clean := filepath.Clean(cand)
+		if clean == "" || filepath.Dir(clean) == clean {
+			continue
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+	}
+	return ""
 }
 func (c *Client) StateDir() string {
 	if c == nil {
@@ -63,7 +91,10 @@ func (c *Client) StateDir() string {
 func (c *Client) cachedMeta(requireFresh bool) (Meta, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.lastMeta == nil || requireFresh && time.Since(c.lastVerifiedAt) > runnerMetaCacheTTL {
+	if c.lastMeta == nil {
+		return Meta{}, false
+	}
+	if requireFresh && time.Since(c.lastVerifiedAt) > runnerMetaCacheTTL {
 		return Meta{}, false
 	}
 	if c.lastMeta.PID > 0 && !isProcessAlive(c.lastMeta.PID) {
@@ -163,7 +194,10 @@ func (c *Client) needsUpgrade(p *PingResult) bool {
 	if p == nil || !c.autoSpawn {
 		return false
 	}
-	return zzPick(c.version != "" && p.Version != "" && p.Version != c.version || c.commit != "" && p.Commit != "" && p.Commit != c.commit, true, false)
+	if c.version != "" && p.Version != "" && p.Version != c.version {
+		return true
+	}
+	return c.commit != "" && p.Commit != "" && p.Commit != c.commit
 }
 func (c *Client) tryExisting(ctx context.Context) (Meta, *PingResult, bool) {
 	if c.metaOverride != nil {
@@ -177,7 +211,10 @@ func (c *Client) tryExisting(ctx context.Context) (Meta, *PingResult, bool) {
 		return Meta{}, nil, false
 	}
 	m, err := ReadMeta(c.stateDir)
-	if err != nil || m.Address == "" || m.Token == "" || m.PID > 0 && !isProcessAlive(m.PID) {
+	if err != nil || m.Address == "" || m.Token == "" {
+		return Meta{}, nil, false
+	}
+	if m.PID > 0 && !isProcessAlive(m.PID) {
 		return Meta{}, nil, false
 	}
 	p, err := c.pingMeta(ctx, m)
@@ -225,7 +262,9 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 	if c == nil {
 		return Meta{}, errors.New("runnerd client is nil")
 	}
-	zzIf(ctx == nil, func() { ctx = context.Background() })
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if m, ok := c.cachedMeta(true); ok {
 		return m, nil
 	}
@@ -495,13 +534,13 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 			return
 		case <-detachCh:
 			markDetached()
-			_ = conn.Close()
 			cancelPrompts()
+			_ = conn.Close()
 		case <-ctx.Done():
 			if isChannelClosed(detachCh) {
 				markDetached()
-				_ = conn.Close()
 				cancelPrompts()
+				_ = conn.Close()
 				return
 			}
 			cancelPrompts()
@@ -572,7 +611,9 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 			}
 			return nil, fmt.Errorf("runner daemon stream interrupted: %w", err)
 		}
-		zzIf(f.Seq > 0 && cbs.OnSeq != nil, func() { cbs.OnSeq(f.Seq) })
+		if f.Seq > 0 && cbs.OnSeq != nil {
+			cbs.OnSeq(f.Seq)
+		}
 		switch f.Kind {
 		case FrameSteerResp:
 			if f.ReqID != "" {
@@ -582,7 +623,7 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 				pendingSteerMu.Unlock()
 				if ch != nil {
 					var sErr error
-					zzIf(f.Error != "", func() { sErr = errors.New(f.Error) })
+					zzSet(f.Error != "", &sErr, errors.New(f.Error))
 					select {
 					case ch <- sErr:
 					default:
@@ -595,15 +636,25 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 			}
 			return nil, errors.New(f.Error)
 		case FrameText:
-			zzIf(cbs.OnText != nil && f.Text != "", func() { cbs.OnText(f.Text) })
+			if cbs.OnText != nil && f.Text != "" {
+				cbs.OnText(f.Text)
+			}
 		case FrameTextBreak:
-			zzIf(cbs.OnTextBreak != nil, func() { cbs.OnTextBreak() })
+			if cbs.OnTextBreak != nil {
+				cbs.OnTextBreak()
+			}
 		case FrameThought:
-			zzIf(cbs.OnThought != nil && f.Text != "", func() { cbs.OnThought(f.Text) })
+			if cbs.OnThought != nil && f.Text != "" {
+				cbs.OnThought(f.Text)
+			}
 		case FrameToolUse:
-			zzIf(cbs.OnToolUse != nil && f.ToolName != "", func() { cbs.OnToolUse(f.ToolName) })
+			if cbs.OnToolUse != nil && f.ToolName != "" {
+				cbs.OnToolUse(f.ToolName)
+			}
 		case FramePlan:
-			zzIf(cbs.OnPlan != nil && f.Plan != nil, func() { cbs.OnPlan(*f.Plan) })
+			if cbs.OnPlan != nil && f.Plan != nil {
+				cbs.OnPlan(*f.Plan)
+			}
 		case FrameQuestionReq:
 			if f.QuestionReq != nil {
 				reqCopy, reqID := *f.QuestionReq, f.ReqID
@@ -613,11 +664,10 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 						return
 					}
 					resp, qErr := cbs.OnQuestion(promptCtx, reqCopy)
-					if wasDetached() || isChannelClosed(detachCh) || promptCtx.Err() != nil {
-						return
-					}
 					out := Frame{Kind: FrameQuestionResp, RunID: runID, ReqID: reqID, QuestionResp: &resp}
-					zzIf(qErr != nil, func() { out.Error = qErr.Error() })
+					if qErr != nil {
+						out.Error = qErr.Error()
+					}
 					_ = fw.Write(out)
 				}()
 			}
@@ -630,11 +680,10 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 						return
 					}
 					resp, pErr := cbs.OnPermission(promptCtx, reqCopy)
-					if wasDetached() || isChannelClosed(detachCh) || promptCtx.Err() != nil {
-						return
-					}
 					out := Frame{Kind: FramePermissionResp, RunID: runID, ReqID: reqID, PermissionResp: &resp}
-					zzIf(pErr != nil, func() { out.Error = pErr.Error() })
+					if pErr != nil {
+						out.Error = pErr.Error()
+					}
 					_ = fw.Write(out)
 				}()
 			}

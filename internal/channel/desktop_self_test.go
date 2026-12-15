@@ -119,21 +119,17 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctrlWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local"
-	cconn, _, err := websocket.Dial(ctx, ctrlWSURL, &websocket.DialOptions{HTTPHeader: sameHostHeaders})
-	tbFailIf(t, err != nil, "dial v2 control ws: %v", err)
+	cconn, _ := tbVal2(websocket.Dial(ctx, ctrlWSURL, &websocket.DialOptions{HTTPHeader: sameHostHeaders}))(t, "dial v2 control ws: %v")
 	defer cconn.CloseNow()
-	_, rawHello, err := cconn.Read(ctx)
-	tbFailIf(t, err != nil, "read v2 control hello: %v", err)
+	_, rawHello := tbVal2(cconn.Read(ctx))(t, "read v2 control hello: %v")
 	var hello V2ControlHelloMsg
 	tbFailIf(t, (json.Unmarshal(rawHello, &hello)) != nil || hello.InputEnabled || !hello.SelfControl, "v2 control hello = %s, want inputEnabled=false selfControl=true", string(rawHello))
 	tbMustf(t, cconn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":7,"event":{"kind":"move","nx":0.5,"ny":0.5}}`)), "write blocked input: %v")
-	_, rawAck, err := cconn.Read(ctx)
-	tbFailIf(t, err != nil, "read blocked input ack: %v", err)
+	_, rawAck := tbVal2(cconn.Read(ctx))(t, "read blocked input ack: %v")
 	var ack V2InputAckMsg
 	tbFailIf(t, (json.Unmarshal(rawAck, &ack)) != nil || ack.OK || ack.Code != ErrCodeSelfControlBlocked, "v2 control input_ack = %s, want ok=false code=%s", string(rawAck), ErrCodeSelfControlBlocked)
 	tbMustf(t, cconn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":8,"text":"nope"}`)), "write blocked clipboard_set: %v")
-	_, rawClip, err := cconn.Read(ctx)
-	tbFailIf(t, err != nil, "read blocked clipboard ack: %v", err)
+	_, rawClip := tbVal2(cconn.Read(ctx))(t, "read blocked clipboard ack: %v")
 	var clipAck V2ClipboardDataMsg
 	tbFailIf(t, (json.Unmarshal(rawClip, &clipAck)) != nil || clipAck.OK || clipAck.Code != ErrCodeSelfControlBlocked, "v2 control clipboard_data = %s, want ok=false code=%s", string(rawClip), ErrCodeSelfControlBlocked)
 	remoteNodeReq := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)

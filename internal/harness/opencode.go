@@ -95,9 +95,11 @@ func NewOpenCodeHarnessWithDB(externalURL, dbPath string) *OpenCodeHarness {
 func resolveOpenCodeDBPath(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
-			return filepath.Join(filepath.Dir(sf), "opencode.db")
+			if dir := filepath.Dir(sf); !isFilesystemRootPath(dir) {
+				return filepath.Join(dir, "opencode.db")
+			}
 		}
-		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" && !isFilesystemRootPath(root) {
 			return filepath.Join(root, "state", "opencode.db")
 		}
 	}
@@ -144,7 +146,10 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	return filtered
 }
 func (h *OpenCodeHarness) requiresStrictIsolation(opts RunOptions) bool {
-	return zzPick(opts.isTextOnly() || opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.SystemPromptAppend) != "", true, false)
+	if opts.isTextOnly() {
+		return true
+	}
+	return opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.SystemPromptAppend) != ""
 }
 func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	if h.requiresStrictIsolation(opts) {
@@ -176,7 +181,9 @@ func sanitizeOpenCodeTaskKey(taskID string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "._")
-	zzIf(len(out) > 96, func() { out = out[:96] })
+	if len(out) > 96 {
+		out = out[:96]
+	}
 	return out
 }
 func OpenCodeTaskConfigDir(taskID string) string {
@@ -216,17 +223,25 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			return "", "", nil, chmodErr
 		}
 	}
-	cleanupOnErr := func() { zzIf(!persistentDir, func() { _ = os.RemoveAll(tmpDir) }) }
+	cleanupOnErr := func() {
+		if !persistentDir {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}
 	doc, textOnly, isComputerUse, sysAppend, hasTaskID, loadedFromConfigWS := map[string]any{"$schema": "https://opencode.ai/config.json"}, opts.isTextOnly(), opts.isComputerUseRole(), strings.TrimSpace(opts.SystemPromptAppend), strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "", false
 	if !textOnly && !isComputerUse {
 		var raw []byte
 		var rerr error
-		zzIf(opts.Bot.Workspace != "", func() { raw, rerr = os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json")) })
+		if opts.Bot.Workspace != "" {
+			raw, rerr = os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json"))
+		}
 		if (rerr != nil || len(raw) == 0) && isExternalWorkspace(opts) {
 			raw, rerr = os.ReadFile(filepath.Join(opts.ConfigWorkspace, "opencode.json"))
-			zzIf(rerr == nil && len(raw) > 0, func() { loadedFromConfigWS = true })
+			zzSet(rerr == nil && len(raw) > 0, &loadedFromConfigWS, true)
 		}
-		zzIf(rerr == nil && len(raw) > 0, func() { _ = json.Unmarshal(raw, &doc) })
+		if rerr == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &doc)
+		}
 	}
 	const relPlatInstr, legacyRelPlatInstr = "_shared/" + config.PlatformInstructionsFilename, "_shared/" + config.LegacyPlatformInstructionsFilename
 	platPath, hasPlatFile := strings.TrimSpace(opts.PlatformInstructionsPath), false
@@ -286,11 +301,15 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 				addInstr(trimmed)
 			}
 		}
-		zzIf(hasPlatFile && externalOrIsolated, func() { addInstr(platPath) })
-		zzIf(len(nextInstr) > 0, func() { doc["instructions"] = nextInstr })
+		if hasPlatFile && externalOrIsolated {
+			addInstr(platPath)
+		}
+		if len(nextInstr) > 0 {
+			doc["instructions"] = nextInstr
+		}
 	}
 	mcpMap, _ := doc["mcp"].(map[string]any)
-	zzIf(mcpMap == nil, func() { mcpMap = map[string]any{} })
+	zzSet(mcpMap == nil, &mcpMap, map[string]any{})
 	delete(mcpMap, config.LegacyMCPServerName)
 	delete(mcpMap, config.MCPServerName)
 	servers := map[string]any{}
@@ -320,10 +339,10 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	if !textOnly {
 		if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 {
 			permMap, _ := doc["permission"].(map[string]any)
-			zzIf(permMap == nil && doc["permission"] == nil, func() { permMap = map[string]any{} })
+			zzSet(permMap == nil && doc["permission"] == nil, &permMap, map[string]any{})
 			if permMap != nil {
 				extDir, _ := permMap["external_directory"].(map[string]any)
-				zzIf(extDir == nil && permMap["external_directory"] == nil, func() { extDir = map[string]any{} })
+				zzSet(extDir == nil && permMap["external_directory"] == nil, &extDir, map[string]any{})
 				if extDir != nil {
 					for _, dir := range roDirs {
 						if _, exists := extDir[dir]; !exists {
@@ -361,8 +380,12 @@ func (h *OpenCodeHarness) SupportsSteer() bool   { return true }
 func (h *OpenCodeHarness) lookupModelContextWindow(provider, model, fallback string) int {
 	var cands []string
 	p, m := strings.TrimSpace(provider), strings.TrimSpace(model)
-	zzIf(p != "" && m != "", func() { cands = append(cands, p+"/"+m) })
-	zzIf(m != "", func() { cands = append(cands, m) })
+	if p != "" && m != "" {
+		cands = append(cands, p+"/"+m)
+	}
+	if m != "" {
+		cands = append(cands, m)
+	}
 	if f := strings.TrimSpace(fallback); f != "" {
 		cands = append(cands, f)
 		if _, id, ok := strings.Cut(f, "/"); ok && strings.TrimSpace(id) != "" {
@@ -397,8 +420,12 @@ func (h *OpenCodeHarness) effectiveInterruptWait() time.Duration {
 	return 500 * time.Millisecond
 }
 func (h *OpenCodeHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struct{}, gen uint64) {
-	zzIf(h.closeCh == nil, func() { h.closeCh = make(chan struct{}) })
-	zzIf(h.reloadCh == nil, func() { h.reloadCh = make(chan struct{}) })
+	if h.closeCh == nil {
+		h.closeCh = make(chan struct{})
+	}
+	if h.reloadCh == nil {
+		h.reloadCh = make(chan struct{})
+	}
 	return h.closeCh, h.reloadCh, h.reloadGen
 }
 func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
@@ -444,7 +471,9 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		pw = randHex(16)
 		base = fmt.Sprintf("http://127.0.0.1:%d", port)
 		bin, ok := h.resolveBinary()
-		zzIf(!ok, func() { bin = h.binary })
+		if !ok {
+			bin = h.binary
+		}
 		cmd = exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
 		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
 		configureProcessGroup(cmd)
@@ -468,9 +497,13 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		}()
 	}
 	cleanupFailedStart := func() {
-		zzIf(srv.stopEv != nil, func() { srv.stopEv() })
+		if srv.stopEv != nil {
+			srv.stopEv()
+		}
 		srv.markDown()
-		zzIf(cmd != nil, func() { terminateProcessGroup(cmd, exited, 0) })
+		if cmd != nil {
+			terminateProcessGroup(cmd, exited, 0)
+		}
 	}
 	healthCtx, cancelHealth := context.WithCancel(ctx)
 	go func() {
@@ -542,7 +575,9 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	}
 	h.server = srv
 	h.mu.Unlock()
-	zzIf(cmd != nil, func() { log.Printf("[opencode] server ready at %s (pid %d)", base, cmd.Process.Pid) })
+	if cmd != nil {
+		log.Printf("[opencode] server ready at %s (pid %d)", base, cmd.Process.Pid)
+	}
 	return srv, nil
 }
 func opencodeIsolatedPoolKey(opts RunOptions) string {
@@ -594,7 +629,9 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		release()
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	zzIf(h.isoPool == nil, func() { h.isoPool = make(map[string]*ocServer) })
+	if h.isoPool == nil {
+		h.isoPool = make(map[string]*ocServer)
+	}
 	if existing := h.isoPool[poolKey]; existing != nil && existing != srv {
 		if !existing.isDown() && existing.isoKey == isoKey {
 			h.mu.Unlock()
@@ -608,10 +645,16 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 	h.isoPool[poolKey] = srv
 	h.mu.Unlock()
 	if replaced != nil {
-		zzIf(replaced.stopEv != nil, func() { replaced.stopEv() })
+		if replaced.stopEv != nil {
+			replaced.stopEv()
+		}
 		replaced.markDown()
-		zzIf(replaced.cmd != nil, func() { terminateProcessGroup(replaced.cmd, replaced.exited, h.effectiveKillGrace()) })
-		zzIf(replaced.tempDir != "", func() { _ = os.RemoveAll(replaced.tempDir) })
+		if replaced.cmd != nil {
+			terminateProcessGroup(replaced.cmd, replaced.exited, h.effectiveKillGrace())
+		}
+		if replaced.tempDir != "" {
+			_ = os.RemoveAll(replaced.tempDir)
+		}
 	}
 	return srv, func() {}, nil
 }
@@ -621,7 +664,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		h.mu.Unlock()
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	zzIf(h.closeCh == nil, func() { h.closeCh = make(chan struct{}) })
+	if h.closeCh == nil {
+		h.closeCh = make(chan struct{})
+	}
 	closeCh := h.closeCh
 	h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -641,7 +686,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	removeTmpDir := !isPersistentOpenCodeTaskDir(opts)
 	port, err := freePort()
 	if err != nil {
-		zzIf(removeTmpDir, func() { _ = os.RemoveAll(tmpDir) })
+		if removeTmpDir {
+			_ = os.RemoveAll(tmpDir)
+		}
 		return nil, nil, err
 	}
 	pw, base, extra := randHex(16), fmt.Sprintf("http://127.0.0.1:%d", port), make(map[string]string, len(opts.Bot.Env)+len(opts.MCPEnv)+len(opts.ExtraEnv)+4)
@@ -655,17 +702,23 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		extra[k] = v
 	}
 	extra["OPENCODE_SERVER_PASSWORD"], extra["OPENCODE_CONFIG"], extra["OPENCODE_CONFIG_CONTENT"] = pw, cfgPath, string(cfgJSON)
-	zzIf(opts.Ephemeral || opts.isTextOnly(), func() { extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db") })
+	if opts.Ephemeral || opts.isTextOnly() {
+		extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db")
+	}
 	cmd := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
-	zzIf(opts.Bot.Workspace != "", func() { cmd.Dir = opts.Bot.Workspace })
+	if opts.Bot.Workspace != "" {
+		cmd.Dir = opts.Bot.Workspace
+	}
 	cmd.Env = h.opencodeEnv(extra)
 	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
-		zzIf(removeTmpDir, func() { _ = os.RemoveAll(tmpDir) })
+		if removeTmpDir {
+			_ = os.RemoveAll(tmpDir)
+		}
 		return nil, nil, fmt.Errorf("start isolated opencode serve: %w", err)
 	}
 	exited, srvTmpDir := make(chan struct{}), ""
-	zzIf(removeTmpDir, func() { srvTmpDir = tmpDir })
+	zzSet(removeTmpDir, &srvTmpDir, tmpDir)
 	srv := &ocServer{baseURL: base, password: pw, cmd: cmd, exited: exited, down: make(chan struct{}), tempDir: srvTmpDir, resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
 	go func() {
 		_ = cmd.Wait()
@@ -673,17 +726,23 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		srv.markDown()
 		h.mu.Lock()
 		delete(h.isolated, srv)
-		zzIf(srv.poolKey != "" && h.isoPool[srv.poolKey] == srv, func() { delete(h.isoPool, srv.poolKey) })
+		if srv.poolKey != "" && h.isoPool[srv.poolKey] == srv {
+			delete(h.isoPool, srv.poolKey)
+		}
 		h.mu.Unlock()
 	}()
 	cleanupServer := func(grace time.Duration) {
 		h.mu.Lock()
 		delete(h.isolated, srv)
 		h.mu.Unlock()
-		zzIf(srv.stopEv != nil, func() { srv.stopEv() })
+		if srv.stopEv != nil {
+			srv.stopEv()
+		}
 		srv.markDown()
 		terminateProcessGroup(cmd, exited, grace)
-		zzIf(srv.tempDir != "", func() { _ = os.RemoveAll(srv.tempDir) })
+		if srv.tempDir != "" {
+			_ = os.RemoveAll(srv.tempDir)
+		}
 	}
 	h.mu.Lock()
 	if h.closed {
@@ -691,7 +750,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		cleanupServer(0)
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	zzIf(h.isolated == nil, func() { h.isolated = make(map[*ocServer]struct{}) })
+	if h.isolated == nil {
+		h.isolated = make(map[*ocServer]struct{})
+	}
 	h.isolated[srv] = struct{}{}
 	h.mu.Unlock()
 	healthCtx, cancelHealth := context.WithCancel(ctx)
@@ -748,7 +809,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 }
 func (h *OpenCodeHarness) resetLocked() {
 	if h.server != nil {
-		zzIf(h.server.stopEv != nil, func() { h.server.stopEv() })
+		if h.server.stopEv != nil {
+			h.server.stopEv()
+		}
 		h.server.markDown()
 		h.server = nil
 	}
@@ -757,13 +820,17 @@ func (h *OpenCodeHarness) Close() {
 	h.mu.Lock()
 	if !h.closed {
 		h.closed = true
-		zzIf(h.closeCh != nil, func() { close(h.closeCh) })
+		if h.closeCh != nil {
+			close(h.closeCh)
+		}
 	}
 	srv := h.server
 	h.resetLocked()
 	var iso []*ocServer
 	for s := range h.isolated {
-		zzIf(s.stopEv != nil, func() { s.stopEv() })
+		if s.stopEv != nil {
+			s.stopEv()
+		}
 		s.markDown()
 		iso = append(iso, s)
 		delete(h.isolated, s)
@@ -771,10 +838,16 @@ func (h *OpenCodeHarness) Close() {
 	h.isoPool = make(map[string]*ocServer)
 	h.mu.Unlock()
 	grace := h.effectiveKillGrace()
-	zzIf(srv != nil && srv.cmd != nil, func() { terminateProcessGroup(srv.cmd, srv.exited, grace) })
+	if srv != nil && srv.cmd != nil {
+		terminateProcessGroup(srv.cmd, srv.exited, grace)
+	}
 	for _, s := range iso {
-		zzIf(s.cmd != nil, func() { terminateProcessGroup(s.cmd, s.exited, grace) })
-		zzIf(s.tempDir != "", func() { _ = os.RemoveAll(s.tempDir) })
+		if s.cmd != nil {
+			terminateProcessGroup(s.cmd, s.exited, grace)
+		}
+		if s.tempDir != "" {
+			_ = os.RemoveAll(s.tempDir)
+		}
 	}
 }
 func (h *OpenCodeHarness) Reload() {
@@ -792,7 +865,9 @@ func (h *OpenCodeHarness) Reload() {
 	h.resetLocked()
 	var pooledIso []*ocServer
 	for k, s := range h.isoPool {
-		zzIf(s.stopEv != nil, func() { s.stopEv() })
+		if s.stopEv != nil {
+			s.stopEv()
+		}
 		s.markDown()
 		pooledIso = append(pooledIso, s)
 		delete(h.isolated, s)
@@ -800,10 +875,16 @@ func (h *OpenCodeHarness) Reload() {
 	}
 	h.mu.Unlock()
 	grace := h.effectiveKillGrace()
-	zzIf(srv != nil && srv.cmd != nil, func() { terminateProcessGroup(srv.cmd, srv.exited, grace) })
+	if srv != nil && srv.cmd != nil {
+		terminateProcessGroup(srv.cmd, srv.exited, grace)
+	}
 	for _, s := range pooledIso {
-		zzIf(s.cmd != nil, func() { terminateProcessGroup(s.cmd, s.exited, grace) })
-		zzIf(s.tempDir != "", func() { _ = os.RemoveAll(s.tempDir) })
+		if s.cmd != nil {
+			terminateProcessGroup(s.cmd, s.exited, grace)
+		}
+		if s.tempDir != "" {
+			_ = os.RemoveAll(s.tempDir)
+		}
 	}
 	h.modelsCache.invalidate()
 	h.modelWindows.Range(func(k, _ any) bool {
@@ -847,7 +928,9 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 					continue
 				}
 				if evt.Type == "server.connected" {
-					zzIf(connectedOnce, func() { srv.notifyResync() })
+					if connectedOnce {
+						srv.notifyResync()
+					}
 					connectedOnce = true
 					once.Do(func() { close(ready) })
 					continue
@@ -855,11 +938,15 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 				srv.dispatch(evt)
 			}
 		}
-		zzIf(resp != nil, func() { resp.Body.Close() })
+		if resp != nil {
+			resp.Body.Close()
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		zzIf(connectedOnce, func() { srv.notifyResync() })
+		if connectedOnce {
+			srv.notifyResync()
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -878,7 +965,9 @@ func (s *ocServer) dispatch(evt ocEvent) {
 		return
 	}
 	sid := d.SessionID
-	zzIf(sid == "" && d.Form != nil, func() { sid = d.Form.SessionID })
+	if sid == "" && d.Form != nil {
+		sid = d.Form.SessionID
+	}
 	if sid == "" {
 		return
 	}
@@ -901,19 +990,25 @@ func (s *ocServer) dispatch(evt ocEvent) {
 func (s *ocServer) subscribe(sid string) *ocSub {
 	sub := &ocSub{events: make(chan ocEvent, 1024), resync: make(chan struct{}, 1)}
 	s.subsMu.Lock()
-	zzIf(s.subs == nil, func() { s.subs = make(map[string]*ocSub) })
+	if s.subs == nil {
+		s.subs = make(map[string]*ocSub)
+	}
 	s.subs[sid] = sub
 	s.subsMu.Unlock()
 	return sub
 }
 func (s *ocServer) unsubscribe(sid string, sub *ocSub) {
 	s.subsMu.Lock()
-	zzIf(s.subs[sid] == sub, func() { delete(s.subs, sid) })
+	if s.subs[sid] == sub {
+		delete(s.subs, sid)
+	}
 	s.subsMu.Unlock()
 }
 func (h *OpenCodeHarness) markPendingInterrupt(sid string) {
 	h.subsMu.Lock()
-	zzIf(h.pendingInterrupt == nil, func() { h.pendingInterrupt = make(map[string]time.Time) })
+	if h.pendingInterrupt == nil {
+		h.pendingInterrupt = make(map[string]time.Time)
+	}
 	h.pendingInterrupt[sid] = time.Now()
 	h.subsMu.Unlock()
 }

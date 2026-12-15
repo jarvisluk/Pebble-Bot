@@ -1,5 +1,4 @@
-import SwiftUI; struct DepartingInterimSnapshot: Equatable, Identifiable { var id: String; var kind: String; var text: String; var plan: LiveTurnPlan?; var shimmer: String; var sessionId: String? = nil; var turn: Int? = nil; var startedAt: Int64? = nil }
-private struct DisplayedInterimState: Equatable { var seq: Int; var kind: String; var text: String; var plan: LiveTurnPlan? }; private struct DustParticleSpec { var nx: CGFloat; var ny: CGFloat; var vx: CGFloat; var vy: CGFloat; var curlFreq: CGFloat; var curlAmp: CGFloat; var curlPhase: CGFloat; var size: CGFloat; var delay: Double; var life: Double; var alpha0: Double; var isTextMote: Bool }
+import SwiftUI; struct DepartingInterimSnapshot: Equatable, Identifiable { var id: String; var kind: String; var text: String; var plan: LiveTurnPlan?; var shimmer: String; var sessionId: String? = nil; var turn: Int? = nil; var startedAt: Int64? = nil }; private struct DisplayedInterimState: Equatable { var seq: Int; var kind: String; var text: String; var plan: LiveTurnPlan? }; private struct DustParticleSpec { var nx: CGFloat; var ny: CGFloat; var vx: CGFloat; var vy: CGFloat; var curlFreq: CGFloat; var curlAmp: CGFloat; var curlPhase: CGFloat; var size: CGFloat; var delay: Double; var life: Double; var alpha0: Double; var isTextMote: Bool }
 private struct SplitMix64 {
     var state: UInt64; mutating func next() -> UInt64 { state &+= 0x9e3779b97f4a7c15; var z = state; z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9; z = (z ^ (z >> 27)) &* 0x94d049bb133111eb; return z ^ (z >> 31) }; mutating func nextUnit() -> Double { Double(next() & 0x1FFFFFFFFFFFFF) / Double(0x1FFFFFFFFFFFFF) }
 }
@@ -40,8 +39,7 @@ private struct SettleRevealModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion; var trigger: Int; var delay: Double = 0; @State private var revealed = false
     func body(content: Content) -> some View {
         content
-            .opacity(reduceMotion || revealed ? 1 : 0).offset(y: reduceMotion || revealed ? 0 : 6)
-            .task(id: trigger) { if reduceMotion { revealed = true; return }; revealed = false; await Task.yield(); guard !Task.isCancelled else { return }; withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.44).delay(delay)) { revealed = true } }
+            .opacity(reduceMotion || revealed ? 1 : 0).offset(y: reduceMotion || revealed ? 0 : 6).task(id: trigger) { if reduceMotion { revealed = true; return }; revealed = false; await Task.yield(); guard !Task.isCancelled else { return }; withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.44).delay(delay)) { revealed = true } }
     }
 }
 private struct InterimShimmerFooter: View {

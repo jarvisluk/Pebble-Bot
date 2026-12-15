@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -15,11 +16,19 @@ func TestSecretExecInjectsEnvAndRedactsOutput(t *testing.T) {
 	secFile := filepath.Join(dir, "s_tok")
 	tbMustf(t, os.WriteFile(secFile, []byte("top-secret-token-7788\n"), 0o600), "write secret file: %v")
 	var stdout, stderr bytes.Buffer
-	if code := runMain([]string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "/bin/sh", "-c", `echo "out=$MY_TOKEN"; echo "err=$MY_TOKEN" >&2`}, dir, strings.NewReader(""), &stdout, &stderr); code != 0 {
+	args := []string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "/bin/sh", "-c", `echo "out=$MY_TOKEN"; echo "err=$MY_TOKEN" >&2`}
+	zzSet(runtime.GOOS == "windows", &args, []string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "cmd.exe", "/C", `echo out=%MY_TOKEN%& echo err=%MY_TOKEN% 1>&2`})
+	if code := runMain(args, dir, strings.NewReader(""), &stdout, &stderr); code != 0 {
 		t.Fatalf("expected exit 0, got %d; stderr=%q", code, stderr.String())
 	}
-	tbLazyF(t, strings.Contains(stdout.String(), "top-secret-token-7788"), "secret leaked in stdout: %q", func() []any { return []any{stdout.String()} })
-	tbLazyF(t, strings.Contains(stderr.String(), "top-secret-token-7788"), "secret leaked in stderr: %q", func() []any { return []any{stderr.String()} })
-	tbLazyF(t, !strings.Contains(stdout.String(), "out=[REDACTED]") || !strings.Contains(stderr.String(), "err=[REDACTED]"), "expected [REDACTED] in stdout/stderr, got out=%q err=%q", func() []any { return []any{stdout.String(), stderr.String()} })
+	if strings.Contains(stdout.String(), "top-secret-token-7788") {
+		t.Fatalf("secret leaked in stdout: %q", stdout.String())
+	}
+	if strings.Contains(stderr.String(), "top-secret-token-7788") {
+		t.Fatalf("secret leaked in stderr: %q", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "out=[REDACTED]") || !strings.Contains(stderr.String(), "err=[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in stdout/stderr, got out=%q err=%q", stdout.String(), stderr.String())
+	}
 	_ = context.Background()
 }

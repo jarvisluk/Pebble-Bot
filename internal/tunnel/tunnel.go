@@ -90,8 +90,7 @@ func (c *trackedTailcatConn) CloseWrite() error {
 }
 func newManagedTailcatClient(ctx context.Context, port uint16, newClient func() tailcatClientIface) (*managedTailcatClient, error) {
 	initial := newClient()
-	err := waitForPing(ctx, 60*time.Second, 250*time.Millisecond, func(pctx context.Context) error { return initial.Ping(pctx) })
-	if err != nil {
+	if err := waitForPing(ctx, 60*time.Second, 250*time.Millisecond, func(pctx context.Context) error { return initial.Ping(pctx) }); err != nil {
 		_ = initial.Close()
 		return nil, fmt.Errorf("tailcat: server unreachable: %w", err)
 	}

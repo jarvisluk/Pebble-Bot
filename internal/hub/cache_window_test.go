@@ -559,10 +559,7 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			kind: "claude",
 			defaultSpec: func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec {
 				tbErrIf(t, !opts.ProbeMode, "expected ProbeMode=true on probe turn")
-				return cacheTestTurnSpec{
-					provider: "relay.internal:8443", model: "claude-sonnet-4-5", text: "OK", usage: harness.Usage{InputTokens: 4500, CacheReadTokens: 4400},
-					onRun: func(o harness.RunOptions) { <-blockCh },
-				}
+				return cacheTestTurnSpec{provider: "relay.internal:8443", model: "claude-sonnet-4-5", text: "OK", usage: harness.Usage{InputTokens: 4500, CacheReadTokens: 4400}, onRun: func(o harness.RunOptions) { <-blockCh }}
 			},
 		}
 		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "proxy-bot", Name: "ProxyBot", Harness: "claude", Model: "claude-sonnet-4-5", Env: map[string]string{"ANTHROPIC_BASE_URL": "https://relay.internal:8443/v1"}}}, nil)

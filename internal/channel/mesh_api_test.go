@@ -153,9 +153,7 @@ func TestMeshStatusAndSettingsPriorityAndNodesAPI(t *testing.T) {
 func TestTaskPlacementViewHTTPAndSSE(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	tbMust(t, err)
-	reg := harness.NewRegistry()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
 	reg.Register(sandboxAwareHarness{kind: "claude", supportsNativeSandbox: true})
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Node: &config.NodeConfig{ID: "mac-main", Name: "Main Mac", PriorityTier: protocol.PeerPriorityPrimary}, Bots: []config.BotConfig{{ID: "dev", Name: "Dev", Workspace: filepath.Join(tmp, "dev"), Harness: "claude", PermissionMode: config.PermissionModeAuto}}}
 	h := hub.New(cfg, store, nil, reg)

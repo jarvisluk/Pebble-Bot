@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -16,15 +17,82 @@ import (
 
 type agyACPProc struct {
 	*acpClient
-	binary         string
-	skipPerms      bool
-	agent, tempDir string
-	cleanOnce      sync.Once
+	binary                    string
+	skipPerms                 bool
+	agent, geminiDir, tempDir string
+	cleanOnce                 sync.Once
 }
 
+func collectAgyACPLogTail(geminiDir string) string {
+	dir := strings.TrimSpace(geminiDir)
+	if dir == "" {
+		return ""
+	}
+	appDir := filepath.Join(dir, agyAppDataDir)
+	var parts []string
+	if tail := readNewestFileTail(filepath.Join(appDir, "log"), "acp-server-*.log", 16, 1200); tail != "" {
+		parts = append(parts, "log="+tail)
+	}
+	if crash := readNewestFileTail(filepath.Join(appDir, "crashes"), "*.log", 8, 400); crash != "" {
+		parts = append(parts, "crash="+crash)
+	}
+	return strings.Join(parts, " ; ")
+}
+func readNewestFileTail(dir, pattern string, maxLines, maxBytes int) string {
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	var newestPath string
+	var newestMod time.Time
+	for _, p := range matches {
+		st, statErr := os.Stat(p)
+		if statErr != nil || st.IsDir() {
+			continue
+		}
+		if newestPath == "" || st.ModTime().After(newestMod) {
+			newestPath = p
+			newestMod = st.ModTime()
+		}
+	}
+	if newestPath == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(newestPath)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	const maxReadWindow = 16 * 1024
+	if len(raw) > maxReadWindow {
+		raw = raw[len(raw)-maxReadWindow:]
+	}
+	lines, kept := strings.Split(string(raw), "\n"), make([]string, 0, maxLines)
+	for i := len(lines) - 1; i >= 0 && len(kept) < maxLines; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	joined := filepath.Base(newestPath) + ": " + strings.Join(kept, " | ")
+	if maxBytes > 0 && len(joined) > maxBytes {
+		joined = filepath.Base(newestPath) + ": ..." + joined[len(joined)-maxBytes:]
+	}
+	return joined
+}
 func (p *agyACPProc) kill() {
 	p.acpClient.kill()
-	p.cleanOnce.Do(func() { zzIf(p.tempDir != "", func() { _ = os.RemoveAll(p.tempDir) }) })
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 func probeLegacyStreamJSON(line []byte) error {
 	var probe struct {
@@ -45,7 +113,9 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 	)
 }
 func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptions, skipPerms bool) (*agyACPProc, error) {
-	zzIf(opts.isTextOnly(), func() { opts.MCPCommand, opts.MCPEnv = nil, nil })
+	if opts.isTextOnly() {
+		opts.MCPCommand, opts.MCPEnv = nil, nil
+	}
 	bot := opts.Bot
 	agent := strings.TrimSpace(bot.Agent)
 	if err := writeAgyWorkspaceFiles(bot.Workspace, opts); err != nil {
@@ -56,9 +126,15 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	args := []string{"acp"}
-	zzIf(skipPerms, func() { args = append(args, "--dangerously-skip-permissions") })
-	zzIf(agent != "", func() { args = append(args, "--agent", agent) })
-	zzIf(iso.dir != "", func() { args = append(args, "--gemini-dir", iso.dir, "--app-data-dir", agyAppDataDir) })
+	if skipPerms {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	if iso.dir != "" {
+		args = append(args, "--gemini-dir", iso.dir, "--app-data-dir", agyAppDataDir)
+	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = bot.Workspace
 	cmd.Env = procEnv(cmd, opts)
@@ -67,11 +143,13 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, tempDir: iso.tempDir}
+	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir}
 	ap.envDigest = poolEnvDigest(opts)
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
-		zzIf(errors.Is(err, errLegacyStreamJSON), func() { h.setACPSupported(bin, false) })
+		if errors.Is(err, errLegacyStreamJSON) {
+			h.setACPSupported(bin, false)
+		}
 		return nil, err
 	}
 	h.setACPSupported(bin, true)
@@ -215,22 +293,26 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		dropProc()
 		return nil, false, fmt.Errorf("agy set model %q: %w", modelID, err)
 	}
-	acc := &acpTurnAccumulator{
-		opts:         opts,
-		onCommands:   func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) },
-		onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo,
-	}
-	steerCh := opts.SteerCh
-	zzIf(opts.isTextOnly() || IsCompactCommand(opts.Prompt), func() { steerCh = nil })
+	acc, steerCh := &acpTurnAccumulator{opts: opts, onCommands: func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) }, onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo}, opts.SteerCh
+	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	caps := h.MediaCapabilities()
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		if ctx.Err() != nil {
+			reason := "interrupted"
+			zzSet(errors.Is(ctx.Err(), context.DeadlineExceeded), &reason, "timeout")
+			logACPPromptDiagnostic(p.logPrefix, reason, bot.ID, p.sessionID, started, acc, p.stderrDetail(), collectAgyACPLogTail(p.geminiDir))
+		}
 		dropProc()
 		if ctx.Err() != nil {
 			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}
 		return partial, false, fmt.Errorf("agy failed for bot %q: %w", bot.ID, err)
+	}
+	if promptOut.StopReason == acpStopReasonSilentSettle {
+		logACPPromptDiagnostic(p.logPrefix, acpStopReasonSilentSettle, bot.ID, p.sessionID, started, acc, p.stderrDetail(), collectAgyACPLogTail(p.geminiDir))
+		dropProc()
 	}
 	if promptOut.StopReason == "cancelled" {
 		return acc.partialResult(bot.ID, p.sessionID), false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
@@ -240,7 +322,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		return acc.partialResult(bot.ID, p.sessionID), false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
 	}
 	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
-	zzIf(resolvedModel == "", func() { resolvedModel = strings.TrimSpace(bot.Model) })
+	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: inferAgyProvider(resolvedModel), Model: resolvedModel}, text, usage, started)
 	outRes.Tools = acc.tools
 	return outRes, false, nil

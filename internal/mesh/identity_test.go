@@ -189,10 +189,7 @@ func TestMutualTLSAuthAndRevokedPeerRejection(t *testing.T) {
 			t.Fatal("server admitted revoked peer into active connection pool")
 		}
 	}
-	clientRevokingServer, err := NewNode(NodeConfig{
-		Identity: goodClientID, ListenAddr: "127.0.0.1:0",
-		IsRevoked: func(p PeerID) bool { return p == serverID.PeerID },
-	})
+	clientRevokingServer, err := NewNode(NodeConfig{Identity: goodClientID, ListenAddr: "127.0.0.1:0", IsRevoked: func(p PeerID) bool { return p == serverID.PeerID }})
 	if err != nil {
 		t.Fatalf("start clientRevokingServer: %v", err)
 	}

@@ -33,9 +33,7 @@ extension MarkdownText {
         flushBuf(); return result
     }
 }
-private enum MathSeg {
-    case text(String); case frac(num: String, den: String)
-}
+private enum MathSeg { case text(String); case frac(num: String, den: String) }
 struct MathBlockView: View {
     @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var expr: String; var color: Color
     var body: some View {

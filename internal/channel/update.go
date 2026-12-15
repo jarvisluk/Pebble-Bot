@@ -49,10 +49,7 @@ func (s *HTTPServer) updateManager() *update.Manager {
 			},
 		}
 	}
-	s.updater = update.NewManager(update.Options{
-		StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks,
-		OnChange: func(st update.Status) { zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) }) },
-	})
+	s.updater = update.NewManager(update.Options{StateDir: stateDir, CurrentVersion: protocol.AppVersion, Drain: drainHooks, OnChange: func(st update.Status) { zzIf(s.hub != nil, func() { s.hub.BroadcastUpdateStatus(st) }) }})
 	return s.updater
 }
 func toUpdateDrainStatus(a hub.DrainActivity) update.DrainStatus {

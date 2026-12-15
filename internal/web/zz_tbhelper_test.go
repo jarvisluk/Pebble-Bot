@@ -2,12 +2,6 @@ package web
 
 import "testing"
 
-func tbFailIf(t testing.TB, cond bool, format string, args ...any) {
-	t.Helper()
-	if cond {
-		t.Fatalf(format, args...)
-	}
-}
 func tbFailNowIf(t testing.TB, cond bool, args ...any) {
 	t.Helper()
 	if cond {

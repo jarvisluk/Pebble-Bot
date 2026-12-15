@@ -33,7 +33,10 @@ func ClassifyStartupHealth(firstTurnCount, avgTokens int) string {
 	if avgTokens >= StartupCriticalThresholdTokens {
 		return "critical"
 	}
-	return zzPick(avgTokens >= StartupHeavyThresholdTokens, "heavy", "good")
+	if avgTokens >= StartupHeavyThresholdTokens {
+		return "heavy"
+	}
+	return "good"
 }
 func ClassifyCacheHealth(sampleCount int, hitRate float64) string {
 	if sampleCount <= 0 {
@@ -42,7 +45,10 @@ func ClassifyCacheHealth(sampleCount int, hitRate float64) string {
 	if hitRate < CacheHitCriticalThreshold {
 		return "critical"
 	}
-	return zzPick(hitRate < CacheHitLowThreshold, "low", "good")
+	if hitRate < CacheHitLowThreshold {
+		return "low"
+	}
+	return "good"
 }
 func ClassifyOverallHealth(startupHealth, cacheHealth string) string {
 	if startupHealth == "critical" || cacheHealth == "critical" {
@@ -51,7 +57,10 @@ func ClassifyOverallHealth(startupHealth, cacheHealth string) string {
 	if startupHealth == "heavy" || cacheHealth == "low" {
 		return "warn"
 	}
-	return zzPick(startupHealth == "good" || cacheHealth == "good", "good", "no_data")
+	if startupHealth == "good" || cacheHealth == "good" {
+		return "good"
+	}
+	return "no_data"
 }
 func healthSeverityRank(h string) int {
 	switch h {
@@ -118,12 +127,18 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		if acc == nil || actual <= 0 {
 			continue
 		}
-		zzIf(newSessID != "", func() { rotFirstBySession[newSessID] = actual })
+		if newSessID != "" {
+			rotFirstBySession[newSessID] = actual
+		}
 		rotSamples = append(rotSamples, rotFirstSample{harnessName: harnessName, newSessID: newSessID, actual: actual})
 		varEst := (seedChars + memChars) / 3
 		base := actual - varEst
-		zzIf(base < 1000, func() { base = actual / 2 })
-		zzIf(base > 0, func() { acc.baseSamples = append(acc.baseSamples, base) })
+		if base < 1000 {
+			base = actual / 2
+		}
+		if base > 0 {
+			acc.baseSamples = append(acc.baseSamples, base)
+		}
 	}
 	if err := rotRows.Err(); err != nil {
 		rotRows.Close()
@@ -146,7 +161,13 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			MAX(CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END),
 			MAX(m.cache_read_tokens),
 			MAX(m.cache_write_tokens),
-			MAX(CASE WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply') THEN m.cache_hit_rate ELSE -1 END),
+			MAX(CASE
+				WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+				 AND m.cache_hit_rate >= 0
+				 AND (m.cache_hit_rate > 0 OR m.context_tokens > 0 OR m.first_step_context_tokens > 0 OR m.cache_read_tokens > 0 OR m.cache_write_tokens > 0)
+				THEN m.cache_hit_rate
+				ELSE -1
+			END),
 			MAX(m.duration_ms)
 		FROM messages m
 		JOIN sessions s ON s.id = m.session_id
@@ -175,11 +196,15 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		}
 		if turn == 1 {
 			startTokens := firstStepTokens
-			zzIf(startTokens <= 0 && sessionID != "", func() { startTokens = rotFirstBySession[sessionID] })
-			zzIf(startTokens <= 0 && hasTools == 0, func() { startTokens = ctxTokens })
+			if startTokens <= 0 && sessionID != "" {
+				startTokens = rotFirstBySession[sessionID]
+			}
+			zzSet(startTokens <= 0 && hasTools == 0, &startTokens, ctxTokens)
 			if startTokens > 0 {
 				acc.firstTokens = append(acc.firstTokens, startTokens)
-				zzIf(sessionID != "", func() { seenFirstTurnSessions[sessionID] = true })
+				if sessionID != "" {
+					seenFirstTurnSessions[sessionID] = true
+				}
 				if durMs > 0 {
 					acc.firstDurSum += durMs
 					acc.firstDurCount++
@@ -219,7 +244,9 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		}
 		if rs.newSessID == "" || !seenFirstTurnSessions[rs.newSessID] {
 			acc.firstTokens = append(acc.firstTokens, rs.actual)
-			zzIf(rs.newSessID != "", func() { seenFirstTurnSessions[rs.newSessID] = true })
+			if rs.newSessID != "" {
+				seenFirstTurnSessions[rs.newSessID] = true
+			}
 		}
 	}
 	obsWhere, obsArgs := `source = 'passive' AND created_at >= ? AND harness != ''`, []any{cutoff}
@@ -270,7 +297,7 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			ev.AvgFirstTurnTokens = int(math.Round(float64(sum) / float64(len(acc.firstTokens))))
 			p90Idx := int(math.Ceil(0.9*float64(len(acc.firstTokens)))) - 1
 			p90Idx = max(p90Idx, 0)
-			zzIf(p90Idx >= len(acc.firstTokens), func() { p90Idx = len(acc.firstTokens) - 1 })
+			zzSet(p90Idx >= len(acc.firstTokens), &p90Idx, len(acc.firstTokens)-1)
 			ev.P90FirstTurnTokens = acc.firstTokens[p90Idx]
 		}
 		if acc.firstDurCount > 0 {
@@ -280,7 +307,9 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			sort.Ints(acc.baseSamples)
 			ev.EstBasePromptTokens = acc.baseSamples[len(acc.baseSamples)/2]
 		}
-		zzIf(acc.warmCount > 0, func() { ev.AvgCacheHitRate = math.Round(acc.warmHitRateSum/float64(acc.warmCount)*10000) / 10000 })
+		if acc.warmCount > 0 {
+			ev.AvgCacheHitRate = math.Round(acc.warmHitRateSum/float64(acc.warmCount)*10000) / 10000
+		}
 		if acc.passiveCount > 0 {
 			ev.PassiveHitRate = math.Round(float64(acc.passiveHitSum)/float64(acc.passiveCount)*10000) / 10000
 		}

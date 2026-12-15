@@ -674,6 +674,25 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			out.Subtitle = fmt.Sprintf("%s · %d members · %d posts", ripple.Status, len(ripple.Members), ripple.PostCount)
 		}
 	} else if kind == "browser" || kind == "artifact" || kind == "mcp-app" {
+		if kind == "browser" {
+			if out.Target == "" || strings.EqualFold(out.Target, "local") {
+				if b, ok := h.GetBot(botID); ok {
+					pt, dt := strings.TrimSpace(b.ProjectTarget), strings.TrimSpace(b.DesktopTarget)
+					if pt != "" && !strings.EqualFold(pt, "local") {
+						out.Target = pt
+					} else if dt != "" && !strings.EqualFold(dt, "local") {
+						out.Target = dt
+					}
+				}
+				if out.Target == "" || strings.EqualFold(out.Target, "local") {
+					if hid := strings.TrimSpace(h.HostID()); hid != "" {
+						out.Target = "host:" + hid
+					} else {
+						out.Target = "local"
+					}
+				}
+			}
+		}
 		if out.Subtitle == "" {
 			if out.URL != "" {
 				out.Subtitle = out.URL
@@ -704,6 +723,12 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			} else {
 				out.ID = "terminal:" + botID + ":" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 			}
+		case kind == "browser" && out.URL != "":
+			t := out.Target
+			if t == "" {
+				t = "local"
+			}
+			out.ID = "browser:" + t + ":" + out.URL
 		default:
 			out.ID = kind + ":" + botID + ":" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}

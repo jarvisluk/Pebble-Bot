@@ -56,9 +56,13 @@ func newBaseTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	canApprove := false
-	zzIf(resolved.CoordinatorCanApprove != nil, func() { canApprove = *resolved.CoordinatorCanApprove })
+	if resolved.CoordinatorCanApprove != nil {
+		canApprove = *resolved.CoordinatorCanApprove
+	}
 	hop := 0
-	zzIf(resolved.Hop != nil, func() { hop = *resolved.Hop })
+	if resolved.Hop != nil {
+		hop = *resolved.Hop
+	}
 	return &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias, cachedToken: resolved.Token}
 }
 func (c *Client) HubURL() string     { return c.hubURL }
@@ -66,7 +70,9 @@ func (c *Client) SelfBotID() string  { return c.selfBotID }
 func (c *Client) ConfigPath() string { return c.configPath }
 func (c *Client) Policy() Policy {
 	p := c.policy
-	zzIf(!c.explicitCoordApprove, func() { p.CoordinatorCanApprove = config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1" })
+	if !c.explicitCoordApprove {
+		p.CoordinatorCanApprove = config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1"
+	}
 	return p
 }
 func (c *Client) Hop() int            { return c.hop }
@@ -93,7 +99,9 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	if c.explicitCoordApprove || c.selfBotID == "" || c.hubURL == "" {
 		return fallback
 	}
-	zzIf(ctx == nil, func() { ctx = context.Background() })
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	qctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	body, err := c.DoJSON(qctx, http.MethodGet, "/api/bots/"+url.PathEscape(c.selfBotID), nil)
@@ -110,7 +118,9 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 }
 func (c *Client) CheckLive(ctx context.Context, cap Capability, actionLabel string) error {
 	p := c.Policy()
-	zzIf(cap == CapTaskApprove && !p.IsComputerUse() && (p.ScopedToken || strings.TrimSpace(p.SelfBotID) != ""), func() { p.CoordinatorCanApprove = c.LiveCoordinatorCanApprove(ctx) })
+	if cap == CapTaskApprove && !p.IsComputerUse() && (p.ScopedToken || strings.TrimSpace(p.SelfBotID) != "") {
+		p.CoordinatorCanApprove = c.LiveCoordinatorCanApprove(ctx)
+	}
 	return p.Check(cap, actionLabel)
 }
 func (c *Client) ResolveBotID(explicit string) string {
@@ -131,12 +141,20 @@ type HTTPStatusError struct {
 
 func (e *HTTPStatusError) Error() string {
 	base := e.Message
-	zzIf(base == "", func() { base = fmt.Sprintf("HTTP %d", e.StatusCode) })
+	zzSet(base == "", &base, fmt.Sprintf("HTTP %d", e.StatusCode))
 	var details []string
-	zzIf(e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != ""), func() { details = append(details, "code="+e.Code) })
-	zzIf(e.Branch != "", func() { details = append(details, "branch="+e.Branch) })
-	zzIf(len(e.Conflicts) > 0, func() { details = append(details, "conflicts="+strings.Join(e.Conflicts, ", ")) })
-	zzIf(len(e.Files) > 0, func() { details = append(details, "files="+strings.Join(e.Files, ", ")) })
+	if e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != "") {
+		details = append(details, "code="+e.Code)
+	}
+	if e.Branch != "" {
+		details = append(details, "branch="+e.Branch)
+	}
+	if len(e.Conflicts) > 0 {
+		details = append(details, "conflicts="+strings.Join(e.Conflicts, ", "))
+	}
+	if len(e.Files) > 0 {
+		details = append(details, "files="+strings.Join(e.Files, ", "))
+	}
 	if len(details) > 0 {
 		return base + " (" + strings.Join(details, "; ") + ")"
 	}
@@ -145,7 +163,12 @@ func (e *HTTPStatusError) Error() string {
 func (c *Client) token() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	zzIf(c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse(), func() { c.cachedToken = config.ReadAPIToken(c.configPath) })
+	if c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
+		c.cachedToken = config.ReadAPIToken(c.configPath)
+	}
+	if c.cachedToken == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
+		c.cachedToken = readLocalExternalAgentToken()
+	}
 	return c.cachedToken
 }
 func isLongRunningEndpoint(method, path string) bool {
@@ -159,7 +182,7 @@ func isLongRunningEndpoint(method, path string) bool {
 		}
 	}
 	switch {
-	case cleanPath == "/api/desktop/task", cleanPath == "/api/desktop/takeover/request", cleanPath == "/api/desktop/setup", cleanPath == "/api/memory/dream", cleanPath == "/api/memory/reindex", cleanPath == "/api/memory/import/magpie", cleanPath == "/api/memory/local-embed/install", cleanPath == "/api/update/apply":
+	case cleanPath == "/api/desktop/task", cleanPath == "/api/desktop/takeover/request", cleanPath == "/api/desktop/setup", cleanPath == "/api/memory/dream", cleanPath == "/api/memory/reindex", cleanPath == "/api/memory/import/magpie", cleanPath == "/api/memory/local-embed/install", cleanPath == "/api/update/apply", cleanPath == "/api/vault/checkout":
 		return true
 	case strings.HasSuffix(cleanPath, "/wait"):
 		return true
@@ -186,7 +209,9 @@ func (c *Client) clientForRequest(method, path string) *http.Client {
 	return c.httpClient
 }
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	zzIf(ctx == nil, func() { ctx = context.Background() })
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var rawBody []byte
 	if payload != nil {
 		var err error
@@ -198,13 +223,19 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	hc := c.clientForRequest(method, path)
 	doOnce := func(tok string) (int, []byte, error) {
 		var bodyReader io.Reader
-		zzIf(rawBody != nil, func() { bodyReader = bytes.NewReader(rawBody) })
+		if rawBody != nil {
+			bodyReader = bytes.NewReader(rawBody)
+		}
 		req, err := http.NewRequestWithContext(ctx, method, c.hubURL+path, bodyReader)
 		if err != nil {
 			return 0, nil, err
 		}
-		zzIf(rawBody != nil, func() { req.Header.Set("Content-Type", "application/json") })
-		zzIf(tok != "", func() { req.Header.Set("Authorization", "Bearer "+tok) })
+		if rawBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 		resp, err := hc.Do(req)
 		if err != nil {
 			return 0, nil, fmt.Errorf("pebble API unreachable at %s (is `pebble serve` running?): %w", c.hubURL, err)
@@ -260,7 +291,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		}
 		if json.Unmarshal(b, &errObj) == nil && (errObj.Error != "" || errObj.Code != "" || len(errObj.Conflicts) > 0 || len(errObj.Files) > 0) {
 			msg := strings.TrimSpace(errObj.Error)
-			zzIf(msg == "", func() { msg = fmt.Sprintf("HTTP %d", code) })
+			zzSet(msg == "", &msg, fmt.Sprintf("HTTP %d", code))
 			return nil, &HTTPStatusError{StatusCode: code, Message: msg, Code: strings.TrimSpace(errObj.Code), Conflicts: errObj.Conflicts, Files: errObj.Files, Branch: strings.TrimSpace(errObj.Branch), RawBody: rawCopy}
 		}
 		return nil, &HTTPStatusError{StatusCode: code, Message: fmt.Sprintf("HTTP %d: %s", code, strings.TrimSpace(string(b))), RawBody: rawCopy}
@@ -269,8 +300,12 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 }
 func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
 	q := url.Values{}
-	zzIf(validate, func() { q.Set("validate", "1") })
-	zzIf(dryRun, func() { q.Set("dryRun", "1") })
+	if validate {
+		q.Set("validate", "1")
+	}
+	if dryRun {
+		q.Set("dryRun", "1")
+	}
 	if enc := q.Encode(); enc != "" {
 		return path + "?" + enc
 	}

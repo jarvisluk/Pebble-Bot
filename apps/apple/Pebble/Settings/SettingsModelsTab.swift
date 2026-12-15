@@ -105,10 +105,7 @@ struct SettingsModelsTab: View {
                     let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b)); let per = (hub.settings?.defaultModels?[d.harness] ?? "").trimmingCharacters(in: .whitespaces); let ph = per.isEmpty ? resolveDefaultModel(defaultModel.trimmingCharacters(in: .whitespaces), d.harness, defaultHarness: defaultHarness) : per
                     VStack(alignment: .leading, spacing: 8) {
                         let identity = HStack(spacing: 10) {
-                            BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(b.displayName).font(AppFont.font(.body, weight: .semibold)).lineLimit(1); Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                            BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color); VStack(alignment: .leading, spacing: 0) { Text(b.displayName).font(AppFont.font(.body, weight: .semibold)).lineLimit(1); Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1) }
                         }
                         let botHarnessLbl = harnessLabelForSelection(d.harness, from: hub)
                         let harnessControl: AnyView = {
@@ -133,9 +130,7 @@ struct SettingsModelsTab: View {
                             )
                         }()
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 10) {
-                                identity; Spacer(minLength: 8); harnessControl
-                            }
+                            HStack(spacing: 10) { identity; Spacer(minLength: 8); harnessControl }
                             VStack(alignment: .leading, spacing: 6) {
                                 identity
                                 harnessControl
@@ -165,17 +160,7 @@ struct SettingsModelsTab: View {
             Button { router.sheet = .createBot } label: { Label(hub.t("newBot"), systemImage: "plus") }
         }
     }
-    private func sync() { guard hub.settings != nil else { return }; if !defaultHarnessTouched { defaultHarness = baseDefaultHarness }; if !defaultPermModeTouched { defaultPermMode = baseDefaultPermMode }; if !defaultTouched { defaultModel = baseDefaultModel }; syncBackgroundModel(); syncDrafts() }; private func syncDrafts() { let validIds = Set(hub.bots.map(\.id)); for id in drafts.keys where !validIds.contains(id) { drafts.removeValue(forKey: id) }; for b in hub.bots where !touchedBots.contains(b.id) { drafts[b.id] = BotDraft(harness: b.harness ?? "", model: origModel(b)) } }
-    private func registerHandlers() {
-        router.registerSettingsHandlers(
-            for: .models,
-            dirty: dirty,
-            save: { await saveAll() },
-            discard: {
-                defaultHarnessTouched = false; defaultPermModeTouched = false; defaultTouched = false; bgTouched = false; bgTestOk = nil; bgTestMessage = ""; touchedBots = []; drafts = [:]; sync()
-            }
-        )
-    }
+    private func sync() { guard hub.settings != nil else { return }; if !defaultHarnessTouched { defaultHarness = baseDefaultHarness }; if !defaultPermModeTouched { defaultPermMode = baseDefaultPermMode }; if !defaultTouched { defaultModel = baseDefaultModel }; syncBackgroundModel(); syncDrafts() }; private func syncDrafts() { let validIds = Set(hub.bots.map(\.id)); for id in drafts.keys where !validIds.contains(id) { drafts.removeValue(forKey: id) }; for b in hub.bots where !touchedBots.contains(b.id) { drafts[b.id] = BotDraft(harness: b.harness ?? "", model: origModel(b)) } }; private func registerHandlers() { router.registerSettingsHandlers(for: .models, dirty: dirty, save: { await saveAll() }, discard: { defaultHarnessTouched = false; defaultPermModeTouched = false; defaultTouched = false; bgTouched = false; bgTestOk = nil; bgTestMessage = ""; touchedBots = []; drafts = [:]; sync() }) }
     private func saveAll() async -> Bool {
         hubDismissKeyboard(); error = ""; saved = ""
         do {

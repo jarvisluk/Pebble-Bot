@@ -34,7 +34,7 @@ func defaultRunLocalDesktopSetup(ctx context.Context, stdout io.Writer) error {
 }
 func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble desktop <task|takeover|setup|power|targets|focus> [flags]")
+		return errors.New("usage: pebble desktop <task|takeover|setup|power|targets|focus|window> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -71,7 +71,9 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapDesktopTask, "desktop task"); err != nil {
 			return err
 		}
-		zzIf(*goal == "" && fs.NArg() > 0, func() { *goal = strings.Join(fs.Args(), " ") })
+		if *goal == "" && fs.NArg() > 0 {
+			*goal = strings.Join(fs.Args(), " ")
+		}
 		if strings.TrimSpace(*goal) == "" {
 			return errors.New("--goal is required")
 		}
@@ -89,7 +91,9 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		zzIf(*reason == "" && fs.NArg() > 0, func() { *reason = strings.Join(fs.Args(), " ") })
+		if *reason == "" && fs.NArg() > 0 {
+			*reason = strings.Join(fs.Args(), " ")
+		}
 		if strings.TrimSpace(*reason) == "" {
 			return errors.New("--reason is required")
 		}
@@ -138,7 +142,9 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapDesktopAdmin, "desktop power"); err != nil {
 			return err
 		}
-		zzIf(strings.TrimSpace(*powerAction) == "" && fs.NArg() > 0, func() { *powerAction = fs.Arg(0) })
+		if strings.TrimSpace(*powerAction) == "" && fs.NArg() > 0 {
+			*powerAction = fs.Arg(0)
+		}
 		if strings.TrimSpace(*powerAction) == "" {
 			return errors.New("--action is required (wake|freeze|stop|keep_awake|allow_sleep)")
 		}
@@ -147,7 +153,52 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "window":
+		if len(rest) == 0 {
+			return errors.New("usage: pebble desktop window <borrow|return|list> [flags]")
+		}
+		sub, subRest := rest[0], rest[1:]
+		switch sub {
+		case "borrow":
+			fs := newSubFlagSet("desktop window borrow", stderr, &co)
+			target, app, windowID := fs.String("target", "", "virtual display target (virtual:<slot>)"), fs.String("app", "", "application name or bundle ID"), fs.String("window-id", "", "optional CGWindowID (e.g. w-123 or 123)")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowBorrow(ctx, *target, *app, *windowID)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		case "return":
+			fs := newSubFlagSet("desktop window return", stderr, &co)
+			target, id, all := fs.String("target", "", "virtual display target (virtual:<slot>)"), fs.String("id", "", "borrowed window ID"), fs.Bool("all", false, "return all borrowed windows on this virtual display")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowReturn(ctx, *target, *id, *all)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		case "list":
+			fs := newSubFlagSet("desktop window list", stderr, &co)
+			target := fs.String("target", "", "virtual display target (virtual:<slot>)")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowBorrowed(ctx, *target)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		default:
+			return fmt.Errorf("unknown desktop window action %q (expected borrow|return|list)", sub)
+		}
 	default:
-		return fmt.Errorf("unknown desktop action %q (expected task|takeover|setup|power|targets|focus)", action)
+		return fmt.Errorf("unknown desktop action %q (expected task|takeover|setup|power|targets|focus|window)", action)
 	}
 }

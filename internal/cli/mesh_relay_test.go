@@ -38,8 +38,7 @@ func TestMeshRelayCLIAndPingOverUDPAndWSS(t *testing.T) {
 	}
 	tbMustf(t, json.Unmarshal([]byte(line), &relayInfo), "parse mesh relay json %q: %v", line)
 	tbFailIf(t, relayInfo.UDPAddr == "" || relayInfo.HTTPAddr == "" || !relayInfo.AuthRequired || relayInfo.WSSPath != "/relay", "unexpected relay info: %+v", relayInfo)
-	hresp, err := http.Get("http://" + relayInfo.HTTPAddr + "/healthz")
-	tbFailIf(t, err != nil, "GET /healthz: %v", err)
+	hresp := tbVal(http.Get("http://"+relayInfo.HTTPAddr+"/healthz"))(t, "GET /healthz: %v")
 	hraw, _ := io.ReadAll(hresp.Body)
 	_ = hresp.Body.Close()
 	tbFailIf(t, hresp.StatusCode != http.StatusOK || strings.Contains(string(hraw), "cli-relay-secret"), "unexpected /healthz status=%d body=%s", hresp.StatusCode, string(hraw))

@@ -37,7 +37,9 @@ func doHealthGET(t *testing.T, srv *HTTPServer, path, authHeader string) (*httpt
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Host = "127.0.0.1:3789"
-	tbIf(authHeader != "", func() { req.Header.Set("Authorization", authHeader) })
+	if authHeader != "" {
+		req.Header.Set("Authorization", authHeader)
+	}
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
 	var report HealthReport
@@ -68,17 +70,27 @@ func TestHealthEndpointHealthyAndQueryParams(t *testing.T) {
 		return []hub.HarnessInfo{{ID: "opencode", Installed: true, AuthStatus: "ready"}}
 	}
 	rec, report := doHealthGET(t, srv, "/api/health", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "GET /api/health status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, !report.Healthy || len(report.Issues) != 0, "expected healthy report with 0 issues, got %+v", report)
 	tbFailIf(t, report.StuckSec != 900 || report.Summary.Bots != 1 || report.Summary.HarnessesChecked != 1, "unexpected report defaults/summary: %+v", report)
-	tbLazyF(t, !strings.Contains(rec.Body.String(), `"issues":[]`), "expected non-null empty issues array, got: %s", func() []any { return []any{rec.Body.String()} })
-	tbLazyF(t, harnessCalls.Load() != 1, "expected 1 harness check call, got %d", func() []any { return []any{harnessCalls.Load()} })
+	if !strings.Contains(rec.Body.String(), `"issues":[]`) {
+		t.Fatalf("expected non-null empty issues array, got: %s", rec.Body.String())
+	}
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected 1 harness check call, got %d", harnessCalls.Load())
+	}
 	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=10&checkHarnesses=0", "")
 	tbFailIf(t, rec.Code != http.StatusOK || report.StuckSec != 60 || report.Summary.HarnessesChecked != 0, "unexpected clamped/skipped health report: code=%d report=%+v", rec.Code, report)
-	tbLazyF(t, harnessCalls.Load() != 1, "expected checkHarnesses=0 to skip harness check, got %d calls", func() []any { return []any{harnessCalls.Load()} })
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected checkHarnesses=0 to skip harness check, got %d calls", harnessCalls.Load())
+	}
 	rec, report = doHealthGET(t, srv, "/api/health?stuckSec=-5&checkHarnesses=false", "")
 	tbFailIf(t, rec.Code != http.StatusOK || report.StuckSec != 900 || report.Summary.HarnessesChecked != 0, "unexpected fallback health report: code=%d report=%+v", rec.Code, report)
-	tbLazyF(t, harnessCalls.Load() != 1, "expected checkHarnesses=false to skip harness check, got %d calls", func() []any { return []any{harnessCalls.Load()} })
+	if harnessCalls.Load() != 1 {
+		t.Fatalf("expected checkHarnesses=false to skip harness check, got %d calls", harnessCalls.Load())
+	}
 }
 func TestHealthEndpointHarnessesUsedByBots(t *testing.T) {
 	t.Parallel()
@@ -99,7 +111,9 @@ func TestHealthEndpointHarnessesUsedByBots(t *testing.T) {
 		return []hub.HarnessInfo{{ID: "opencode", Installed: true, AuthStatus: "ready"}, {ID: "claude", Installed: false, AuthStatus: "unknown"}, {ID: "codex", Installed: true, AuthStatus: "needs_login", AuthDetail: "Sign in to ChatGPT account"}, {ID: "agy", Installed: true, AuthStatus: "unknown"}, {ID: "grok", Installed: false, AuthStatus: "unknown"}}
 	}
 	rec, report := doHealthGET(t, srv, "/api/health", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, report.Healthy || report.Summary.HarnessesChecked != 4 || report.Summary.Errors != 2 || len(report.Issues) != 2, "unexpected harness health report: %+v", report)
 	tbFailIf(t, report.Issues[0].TargetID != "claude" || report.Issues[0].Code != "harness_not_installed" || report.Issues[0].Severity != "error", "unexpected issue[0]: %+v", report.Issues[0])
 	tbFailIf(t, report.Issues[1].TargetID != "codex" || report.Issues[1].Code != "harness_needs_login" || report.Issues[1].Severity != "error", "unexpected issue[1]: %+v", report.Issues[1])
@@ -136,11 +150,15 @@ func TestHealthEndpointStuckLaneAndQueueBacklog(t *testing.T) {
 	defer srv.Shutdown(context.Background())
 	srv.healthNowFn = func() time.Time { return time.Now().UTC() }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, report.Healthy || len(report.Issues) != 1 || report.Issues[0].Code != "queue_backlog" || report.Issues[0].Severity != "warn", "expected only queue_backlog warn, got %+v", report)
 	srv.healthNowFn = func() time.Time { return time.Now().UTC().Add(20 * time.Minute) }
 	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, report.Healthy || len(report.Issues) != 2 || report.Summary.Errors != 1 || report.Summary.Warnings != 1, "expected 1 error + 1 warn, got %+v", report)
 	tbFailIf(t, report.Issues[0].Code != "lane_stuck" || report.Issues[0].Severity != "error" || report.Issues[0].BotID != "mercury", "unexpected issue[0]: %+v", report.Issues[0])
 	tbFailIf(t, report.Issues[1].Code != "queue_backlog" || report.Issues[1].Severity != "warn" || report.Issues[1].BotID != "mercury", "unexpected issue[1]: %+v", report.Issues[1])
@@ -168,7 +186,9 @@ func TestHealthEndpointTasks(t *testing.T) {
 	defer srv.Shutdown(context.Background())
 	srv.healthNowFn = func() time.Time { return now }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, report.Healthy, "expected unhealthy report, got %+v", report)
 	tbFailIf(t, report.Summary.ActiveTasks != 7, "expected 7 activeTasks, got %d (%+v)", report.Summary.ActiveTasks, report.Summary)
 	tbFailIf(t, report.Summary.Errors != 2 || report.Summary.Warnings != 3 || len(report.Issues) != 5, "expected 2 errors + 3 warnings, got %+v", report)
@@ -205,23 +225,33 @@ func TestHealthEndpointRoutinesAndWatchProbes(t *testing.T) {
 	srv.startedAt = now.Add(-10 * time.Minute)
 	srv.healthNowFn = func() time.Time { return now }
 	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK, "status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	tbFailIf(t, report.Healthy || report.Summary.EnabledRoutines != 7 || report.Summary.WatchRoutines != 6, "unexpected routine summary: %+v", report)
-	tbLazyF(t, len(report.Issues) != 3, "expected 3 issues (rt-err, watch-fail, watch-stale), got %d: %+v", func() []any { return []any{len(report.Issues), report.Issues} })
+	if len(report.Issues) != 3 {
+		t.Fatalf("expected 3 issues (rt-err, watch-fail, watch-stale), got %d: %+v", len(report.Issues), report.Issues)
+	}
 	tbFailIf(t, report.Issues[0].Code != "routine_error" || report.Issues[0].TargetID != "rt-err" || !strings.Contains(report.Issues[0].Message, "upstream timeout detail line 2"), "unexpected issue[0]: %+v", report.Issues[0])
 	tbFailIf(t, report.Issues[1].Code != "watch_probe_failed" || report.Issues[1].TargetID != "watch-fail", "unexpected issue[1]: %+v", report.Issues[1])
 	tbFailIf(t, report.Issues[2].Code != "watch_probe_stale" || report.Issues[2].TargetID != "watch-stale", "unexpected issue[2]: %+v", report.Issues[2])
 	srv.startedAt = now.Add(-45 * time.Minute)
 	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK || len(report.Issues) != 4, "expected watch-brand-new to flag once uptime >= 30m without future timer, got %+v", func() []any { return []any{report.Issues} })
+	if rec.Code != http.StatusOK || len(report.Issues) != 4 {
+		t.Fatalf("expected watch-brand-new to flag once uptime >= 30m without future timer, got %+v", report.Issues)
+	}
 	foundBrandNew := false
 	for _, iss := range report.Issues {
-		tbIf(iss.TargetID == "watch-brand-new" && iss.Code == "watch_probe_stale", func() { foundBrandNew = true })
+		zzSet(iss.TargetID == "watch-brand-new" && iss.Code == "watch_probe_stale", &foundBrandNew, true)
 	}
-	tbLazyF(t, !foundBrandNew, "missing watch-brand-new stale issue: %+v", func() []any { return []any{report.Issues} })
+	if !foundBrandNew {
+		t.Fatalf("missing watch-brand-new stale issue: %+v", report.Issues)
+	}
 	srv.SetScheduler(&stubHealthScheduler{status: map[string]map[string]scheduler.RoutineRuntimeStatus{"mercury": {"watch-self-running": {Running: true}, "watch-brand-new": {NextRunAt: now.Add(5 * time.Minute).Format(time.RFC3339)}}}})
 	rec, report = doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
-	tbLazyF(t, rec.Code != http.StatusOK || len(report.Issues) != 3, "expected newly armed future watch routine not to false-alarm, got %+v", func() []any { return []any{report.Issues} })
+	if rec.Code != http.StatusOK || len(report.Issues) != 3 {
+		t.Fatalf("expected newly armed future watch routine not to false-alarm, got %+v", report.Issues)
+	}
 }
 func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 	t.Parallel()
@@ -243,7 +273,9 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 	hzReq.Host = "127.0.0.1:3789"
 	hzRec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(hzRec, hzReq)
-	tbLazyF(t, hzRec.Code != http.StatusOK || !strings.Contains(hzRec.Body.String(), `"ok":true`), "GET /healthz regressed: %d %s", func() []any { return []any{hzRec.Code, hzRec.Body.String()} })
+	if hzRec.Code != http.StatusOK || !strings.Contains(hzRec.Body.String(), `"ok":true`) {
+		t.Fatalf("GET /healthz regressed: %d %s", hzRec.Code, hzRec.Body.String())
+	}
 	unauthRec, _ := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	tbFailIf(t, unauthRec.Code != http.StatusUnauthorized, "expected 401 unauthenticated /api/health, got %d", unauthRec.Code)
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use"})
@@ -253,7 +285,9 @@ func TestHealthEndpointScopedAuthAndPrivateRedaction(t *testing.T) {
 	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
 	defer h.RevokeScopedToken(opsTok)
 	opsRec, opsReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+opsTok)
-	tbLazyF(t, opsRec.Code != http.StatusOK, "expected 200 for bot-scoped token, got %d %s", func() []any { return []any{opsRec.Code, opsRec.Body.String()} })
+	if opsRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for bot-scoped token, got %d %s", opsRec.Code, opsRec.Body.String())
+	}
 	tbFailIf(t, opsReport.Healthy || len(opsReport.Issues) != 2, "expected 2 flagged issues for private bot, got %+v", opsReport)
 	rawBody := opsRec.Body.String()
 	for _, secretStr := range []string{"Confidential M&A Plan", "secret-account-9999", "private-broker-key"} {
@@ -279,4 +313,36 @@ func TestHealthEndpointDeterministicSorting(t *testing.T) {
 	if want := []string{"error|harness||claude|harness_not_installed", "error|harness||codex|harness_needs_login", "error|routine|a|r2|routine_error", "error|routine|b|r1|routine_error", "error|watch|a|w2|watch_probe_failed", "error|watch|a|w2|watch_probe_stale", "warn|bot|z||queue_backlog", "warn|task|a|t1|task_waiting_stale"}; strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("unexpected sort order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+func TestHealthEndpointFlagsMemoryDreamError(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	dreamEnabled, memEnabled := true, true
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), HTTP: config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret-tok"}, Memory: &config.MemoryConfig{Enabled: &memEnabled, Dream: &config.MemoryDreamConfig{Enabled: &dreamEnabled, DailyAt: "03:30"}}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	now := time.Date(2026, 12, 14, 4, 0, 0, 0, time.UTC)
+	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream", RoutineName: "Memory Dream", Trigger: "schedule", Status: "error", Error: "secret-bot: background model timeout", StartedAt: now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat), FinishedAt: now.Add(-1 * time.Minute).Format(state.FixedWidthUTCFormat)})))
+	srv := NewHTTPServer(h, cfg.HTTP)
+	defer srv.Shutdown(context.Background())
+	srv.startedAt = now.Add(-10 * time.Minute)
+	srv.healthNowFn = func() time.Time { return now }
+	admRec, admReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	tbFailIf(t, admRec.Code != http.StatusOK || admReport.Healthy || len(admReport.Issues) != 1, "expected 1 memory_dream_error issue for admin, got code=%d report=%+v", admRec.Code, admReport)
+	iss := admReport.Issues[0]
+	tbFailIf(t, iss.Code != "memory_dream_error" || iss.BotID != "_system" || iss.TargetID != "memory_dream" || !strings.Contains(iss.Message, "background model timeout"), "unexpected memory dream issue: %+v", iss)
+	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(botTok)
+	botRec, botReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+botTok)
+	tbFailIf(t, botRec.Code != http.StatusOK || len(botReport.Issues) != 1, "expected 1 redacted memory_dream_error issue for scoped bot, got code=%d report=%+v", botRec.Code, botReport)
+	if strings.Contains(botReport.Issues[0].Message, "secret-bot") {
+		t.Fatalf("scoped bot token should not see raw memory dream error details: %+v", botReport.Issues[0])
+	}
+	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "_system", RoutineID: "memory_dream", RoutineName: "Memory Dream", Trigger: "schedule", Status: "ok", StartedAt: now.Add(-30 * time.Second).Format(state.FixedWidthUTCFormat), FinishedAt: now.Format(state.FixedWidthUTCFormat)})))
+	_, recovReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	tbFailIf(t, !recovReport.Healthy || len(recovReport.Issues) != 0, "expected memory_dream_error to clear after ok run, got %+v", recovReport)
 }

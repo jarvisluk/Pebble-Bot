@@ -46,9 +46,7 @@ struct SettingsContextTab: View {
             VStack(alignment: .leading, spacing: 5) {
                 HubInlineField(label: hub.t("ctxWindowLabel")) { TextField(hub.t("ctxWindowLabel"), text: scBinding($scContextWindowTokens), prompt: Text(hub.t("ctxWindowPh"))).monoInput().numberPadKeyboard() }; Text(hub.t("ctxWindowHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle(hub.t("ctxAutoCompactLabel"), isOn: scBinding($scAutoCompact)).tint(p.sageInk); Text(hub.t("ctxAutoCompactHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
-            }
+            VStack(alignment: .leading, spacing: 5) { Toggle(hub.t("ctxAutoCompactLabel"), isOn: scBinding($scAutoCompact)).tint(p.sageInk); Text(hub.t("ctxAutoCompactHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true) }
             if scAutoCompact {
                 VStack(alignment: .leading, spacing: 5) {
                     HubInlineField(label: hub.t("ctxAutoCompactThresholdLabel")) { TextField(hub.t("ctxAutoCompactThresholdLabel"), text: scBinding($scAutoCompactThresholdPct), prompt: Text(hub.t("ctxAutoCompactThresholdPh"))).monoInput().numberPadKeyboard() }; Text(hub.t("ctxAutoCompactThresholdHint", ["tokens": formatCompactTokens(previewAutoCompactTriggerTokens)])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
@@ -63,9 +61,7 @@ struct SettingsContextTab: View {
                                     harnessFeedbackSeq += 1
                                     toggleAutoCompactHarness(item.id)
                                 } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .semibold)).accessibilityHidden(true); Text(item.label).font(AppFont.font(.secondary, weight: .medium))
-                                    }
+                                    HStack(spacing: 4) { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .semibold)).accessibilityHidden(true); Text(item.label).font(AppFont.font(.secondary, weight: .medium)) }
                                 }
                                 .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize)
                                 .accessibilityAddTraits(.isSelected)
@@ -98,23 +94,10 @@ struct SettingsContextTab: View {
             }
         )
     }
-    private func sync() { guard hub.settings != nil else { return }; if !scTouched { scAutoRotate = baseScAutoRotate; scWarmBloatRotate = baseScWarmBloatRotate; scShowContextStats = baseScShowContextStats; scRecentMessages = "\(baseScRecentMessages)"; scMinRotateTokens = "\(baseScMinRotateTokens)"; scSeedMaxChars = "\(baseScSeedMaxChars)"; scFallbackTtlSec = "\(baseScFallbackTtlSec)"; scContextWindowTokens = baseScContextWindowTokensText; scAutoCompact = baseScAutoCompact; scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)"; scAutoCompactHarnesses = baseScAutoCompactHarnesses }; if probeHarness.isEmpty { probeHarness = baseDefaultHarness.isEmpty ? (installedHarnesses.first?.id ?? "") : baseDefaultHarness } }
-    private func registerHandlers() {
-        router.registerSettingsHandlers(
-            for: .context,
-            dirty: dirty,
-            save: { await saveAll() },
-            discard: {
-                scTouched = false; sync()
-            }
-        )
-    }
+    private func sync() { guard hub.settings != nil else { return }; if !scTouched { scAutoRotate = baseScAutoRotate; scWarmBloatRotate = baseScWarmBloatRotate; scShowContextStats = baseScShowContextStats; scRecentMessages = "\(baseScRecentMessages)"; scMinRotateTokens = "\(baseScMinRotateTokens)"; scSeedMaxChars = "\(baseScSeedMaxChars)"; scFallbackTtlSec = "\(baseScFallbackTtlSec)"; scContextWindowTokens = baseScContextWindowTokensText; scAutoCompact = baseScAutoCompact; scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)"; scAutoCompactHarnesses = baseScAutoCompactHarnesses }; if probeHarness.isEmpty { probeHarness = baseDefaultHarness.isEmpty ? (installedHarnesses.first?.id ?? "") : baseDefaultHarness } }; private func registerHandlers() { router.registerSettingsHandlers(for: .context, dirty: dirty, save: { await saveAll() }, discard: { scTouched = false; sync() }) }
     private func saveAll() async -> Bool {
         hubDismissKeyboard(); error = ""; saved = ""; let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines); let mtStr = scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines); let smStr = scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines); let ttlStr = scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines); let cwStr = scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines); let pctStr = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines); guard let rm = rmStr.isEmpty ? baseScRecentMessages : Int(rmStr), rm >= 0, let mt = mtStr.isEmpty ? baseScMinRotateTokens : Int(mtStr), mt >= 0, let sm = smStr.isEmpty ? baseScSeedMaxChars : Int(smStr), sm >= 0, let ttl = ttlStr.isEmpty ? baseScFallbackTtlSec : Int(ttlStr), ttl >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }; let cw: Int; if cwStr.isEmpty { cw = 0 } else if let parsed = Int(cwStr), (minContextWindowTokens...maxContextWindowTokens).contains(parsed) { cw = parsed } else { self.error = hub.t("ctxWindowInvalid"); return false }; let pct: Int
-        if scAutoCompact {
-            guard let parsed = pctStr.isEmpty ? baseScAutoCompactThresholdPct : Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(parsed) else { self.error = hub.t("ctxAutoCompactThresholdInvalid"); return false }; pct = parsed
-        } else if let parsed = Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(parsed) { pct = parsed } else { pct = baseScAutoCompactThresholdPct }
-        let payload: [String: Any] = ["autoRotate": scAutoRotate, "warmBloatRotate": scWarmBloatRotate, "showContextStats": scShowContextStats, "recentMessages": min(100, rm), "minRotateTokens": mt, "seedMaxChars": sm, "fallbackTtlSec": ttl, "contextWindowTokens": cw, "autoCompact": scAutoCompact, "autoCompactThresholdPct": pct, "autoCompactHarnesses": normalizeAutoCompactHarnesses(scAutoCompactHarnesses)]; do { try await hub.saveSessionContext(payload); scTouched = false; sync(); router.updateSettingsDirty(for: .context, dirty: false); saved = hub.t("settingsSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false }
+        if scAutoCompact { guard let parsed = pctStr.isEmpty ? baseScAutoCompactThresholdPct : Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(parsed) else { self.error = hub.t("ctxAutoCompactThresholdInvalid"); return false }; pct = parsed } else if let parsed = Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(parsed) { pct = parsed } else { pct = baseScAutoCompactThresholdPct }; let payload: [String: Any] = ["autoRotate": scAutoRotate, "warmBloatRotate": scWarmBloatRotate, "showContextStats": scShowContextStats, "recentMessages": min(100, rm), "minRotateTokens": mt, "seedMaxChars": sm, "fallbackTtlSec": ttl, "contextWindowTokens": cw, "autoCompact": scAutoCompact, "autoCompactThresholdPct": pct, "autoCompactHarnesses": normalizeAutoCompactHarnesses(scAutoCompactHarnesses)]; do { try await hub.saveSessionContext(payload); scTouched = false; sync(); router.updateSettingsDirty(for: .context, dirty: false); saved = hub.t("settingsSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false }
     }
     func preloadAllModels(force: Bool) async {
         let ids = installedHarnesses.map(\.id)

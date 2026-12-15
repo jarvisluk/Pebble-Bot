@@ -33,8 +33,8 @@ struct SettingsSidebarView: View {
                 }.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
             }.navigationTitle(hub.t("settings")).inlineNavTitle()
             .toolbar {
-                ToolbarItem(placement: .hubLeading) {
-                    Button { router.requestExitSettings() } label: { Label(hub.t("backToChat"), systemImage: "chevron.left") }.disabled(router.settingsSaving).help(hub.t("backToChat"))
+                ToolbarItem(placement: .hubSidebarLeading) {
+                    Button { router.requestExitSettings() } label: { Label(hub.t("backToChat"), systemImage: "chevron.left").labelStyle(.iconOnly) }.disabled(router.settingsSaving).help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                 }
             }.sensoryFeedback(.selection, trigger: router.settingsTab)
         }

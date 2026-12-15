@@ -461,8 +461,7 @@ func (m *LocalLlamaManager) extractRuntimeArchive(archivePath, format string) er
 	}
 	defer os.RemoveAll(stageDir)
 	extractOpts := fetchutil.ExtractOptions{
-		MaxFileBytes: maxLocalEmbedArchiveFileBytes, AllowSymlinks: true,
-		Filter: func(_, base string) bool { return shouldExtractRuntimeFile(base) },
+		MaxFileBytes: maxLocalEmbedArchiveFileBytes, AllowSymlinks: true, Filter: func(_, base string) bool { return shouldExtractRuntimeFile(base) },
 		FileMode: func(base string, archiveMode os.FileMode) os.FileMode {
 			return zzPick[os.FileMode](strings.EqualFold(base, "llama-server") || strings.EqualFold(base, "llama-server.exe") || (archiveMode&0o111) != 0, 0o755, 0o644)
 		},

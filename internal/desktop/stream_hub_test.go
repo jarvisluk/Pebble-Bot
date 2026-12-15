@@ -436,18 +436,16 @@ func TestStreamHubV2SlowViewerDropToIDRAndFastViewerIsolation(t *testing.T) {
 	var fastPkts []VideoPacketV2
 	fastReady := make(chan StreamControl, 1)
 	go func() {
-		_ = hub.SubscribeV2(fastCtx, "high", "h264", nil, func(c StreamControl) { fastReady <- c },
-			func(p VideoPacketV2) error {
-				fastMu.Lock()
-				fastPkts = append(fastPkts, p)
-				fastMu.Unlock()
-				select {
-				case fastAck <- p.Seq:
-				default:
-				}
-				return nil
-			},
-		)
+		_ = hub.SubscribeV2(fastCtx, "high", "h264", nil, func(c StreamControl) { fastReady <- c }, func(p VideoPacketV2) error {
+			fastMu.Lock()
+			fastPkts = append(fastPkts, p)
+			fastMu.Unlock()
+			select {
+			case fastAck <- p.Seq:
+			default:
+			}
+			return nil
+		})
 	}()
 	slowCtx, slowCancel := context.WithCancel(context.Background())
 	defer slowCancel()
@@ -456,19 +454,17 @@ func TestStreamHubV2SlowViewerDropToIDRAndFastViewerIsolation(t *testing.T) {
 	slowReady := make(chan StreamControl, 1)
 	go func() {
 		blockedOnce := false
-		_ = hub.SubscribeV2(slowCtx, "high", "h264", nil, func(c StreamControl) { slowReady <- c },
-			func(p VideoPacketV2) error {
-				slowMu.Lock()
-				slowPkts = append(slowPkts, p)
-				slowMu.Unlock()
-				if p.Kind == PacketVideoFrame && !blockedOnce {
-					blockedOnce = true
-					close(slowBlocked)
-					<-unblockSlow
-				}
-				return nil
-			},
-		)
+		_ = hub.SubscribeV2(slowCtx, "high", "h264", nil, func(c StreamControl) { slowReady <- c }, func(p VideoPacketV2) error {
+			slowMu.Lock()
+			slowPkts = append(slowPkts, p)
+			slowMu.Unlock()
+			if p.Kind == PacketVideoFrame && !blockedOnce {
+				blockedOnce = true
+				close(slowBlocked)
+				<-unblockSlow
+			}
+			return nil
+		})
 	}()
 	var fCtrl, sCtrl StreamControl
 	select {

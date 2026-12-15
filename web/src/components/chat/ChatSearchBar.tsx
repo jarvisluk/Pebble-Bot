@@ -7,10 +7,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({ lang, bots, active
       <div className="chat-search-row">
         <label className="chat-search-field">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-          <input
-            ref={inputRef} type="search" value={query} placeholder={t('chatSearchPh')} aria-label={t('chatSearch')} enterKeyHint="search" onChange={(e) => setQuery(e.target.value)} onFocus={() => setListOpen(true)}
-            onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (showList) setListOpen(false); else onClose(); } else if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? 'newer' : 'older'); } else if (e.key === 'ArrowDown' && pos.total > 0) { e.preventDefault(); step('older'); } else if (e.key === 'ArrowUp' && pos.total > 0) { e.preventDefault(); step('newer'); } }}
-          />
+          <input ref={inputRef} type="search" value={query} placeholder={t('chatSearchPh')} aria-label={t('chatSearch')} enterKeyHint="search" onChange={(e) => setQuery(e.target.value)} onFocus={() => setListOpen(true)} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (showList) setListOpen(false); else onClose(); } else if (e.key === 'Enter') { e.preventDefault(); step(e.shiftKey ? 'newer' : 'older'); } else if (e.key === 'ArrowDown' && pos.total > 0) { e.preventDefault(); step('older'); } else if (e.key === 'ArrowUp' && pos.total > 0) { e.preventDefault(); step('newer'); } }} />
           {query && (<button type="button" className="chat-search-clear" aria-label={t('clear')} title={t('clear')} onClick={() => { setQuery(''); inputRef.current?.focus(); }}> × </button>)}
           {state.status === 'loading' ? (<span className="chat-search-count">…</span>) : pos.total > 0 ? (<span className="chat-search-count">{`${pos.index}/${pos.total}`}</span>) : statusText ? (<span className="chat-search-count">{statusText}</span>) : null}
         </label>
@@ -18,15 +15,7 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({ lang, bots, active
         <button type="button" className="ghost" aria-label={t('chatSearchNewer')} title={t('chatSearchNewer')} disabled={pos.total === 0} onClick={() => step('newer')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg></button>
         <button type="button" className="ghost" aria-label={t('close')} title={t('close')} onClick={onClose}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       </div>
-      {showList && (
-        <ul className="chat-search-results" role="listbox" aria-label={t('chatSearch')}>
-          {hits.map((h, idx) => (
-            <li key={h.messageId} role="option" aria-selected={idx === current} aria-disabled={!h.loaded}>
-              <button type="button" className={`chat-search-hit${idx === current ? ' on' : ''}`} disabled={!h.loaded} onClick={() => jumpTo(idx)}><span className="chat-search-hit-meta"><b>{senderLabel(h)}</b><span>{formatStamp(h.createdAt, lang)}</span>{!h.loaded && <span className="chat-search-hit-tag">{t('chatSearchNotLoaded')}</span>}</span><span className="chat-search-hit-text">{splitHighlight(h.excerpt, state.status === 'done' ? state.query : '').map((seg, i) => seg.hit ? <mark key={i}>{seg.text}</mark> : <React.Fragment key={i}>{seg.text}</React.Fragment>)}</span></button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {showList && (<ul className="chat-search-results" role="listbox" aria-label={t('chatSearch')}>{hits.map((h, idx) => (<li key={h.messageId} role="option" aria-selected={idx === current} aria-disabled={!h.loaded}><button type="button" className={`chat-search-hit${idx === current ? ' on' : ''}`} disabled={!h.loaded} onClick={() => jumpTo(idx)}><span className="chat-search-hit-meta"><b>{senderLabel(h)}</b><span>{formatStamp(h.createdAt, lang)}</span>{!h.loaded && <span className="chat-search-hit-tag">{t('chatSearchNotLoaded')}</span>}</span><span className="chat-search-hit-text">{splitHighlight(h.excerpt, state.status === 'done' ? state.query : '').map((seg, i) => seg.hit ? <mark key={i}>{seg.text}</mark> : <React.Fragment key={i}>{seg.text}</React.Fragment>)}</span></button></li>))}</ul>)}
     </div>
   );
 };

@@ -86,10 +86,7 @@ func TestStartApplyFromPeerBinaryAndChecksumRejection(t *testing.T) {
 	writeFakePebbleBinary(t, localBin, "0.1.0", "old1111")
 	var restarted RestartRequest
 	var restartCalled bool
-	mgr := NewManager(Options{
-		StateDir: filepath.Join(localDir, "state"), CurrentVersion: "0.1.0", InstallTargetPath: localBin, RestartGrace: time.Millisecond,
-		OnRestart: func(req RestartRequest) { restartCalled, restarted = true, req },
-	})
+	mgr := NewManager(Options{StateDir: filepath.Join(localDir, "state"), CurrentVersion: "0.1.0", InstallTargetPath: localBin, RestartGrace: time.Millisecond, OnRestart: func(req RestartRequest) { restartCalled, restarted = true, req }})
 	fetchFn := func(ctx context.Context, target InstallTarget, destPath string, onProgress func(int)) (BundleMeta, string, error) {
 		return DownloadPeerBundleToFile(ctx, srv.Client(), srv.URL+"/api/update/self-bundle", "tok", destPath, 0, onProgress)
 	}
@@ -147,10 +144,7 @@ func TestStartApplyFromPeerHeterogeneousFallbackToGitHub(t *testing.T) {
 	localBin := filepath.Join(tmpDir, "pebble")
 	writeFakePebbleBinary(t, localBin, "0.1.0", "old000")
 	var restarted string
-	mgr := NewManager(Options{
-		StateDir: filepath.Join(tmpDir, "state"), CurrentVersion: "0.1.0", WebBase: ghSrv.URL, AllowPrivateHosts: true, InstallTargetPath: localBin, RestartGrace: time.Millisecond,
-		OnRestart: func(req RestartRequest) { restarted = req.NewVersion },
-	})
+	mgr := NewManager(Options{StateDir: filepath.Join(tmpDir, "state"), CurrentVersion: "0.1.0", WebBase: ghSrv.URL, AllowPrivateHosts: true, InstallTargetPath: localBin, RestartGrace: time.Millisecond, OnRestart: func(req RestartRequest) { restarted = req.NewVersion }})
 	_, err = mgr.ApplyFromPeerSync(context.Background(), PeerApplyOptions{
 		PeerID: "mac-peer", PeerName: "Mac Peer", Version: "0.2.0", FallbackToGitHub: true,
 		FetchBundle: func(ctx context.Context, target InstallTarget, destPath string, onProgress func(int)) (BundleMeta, string, error) {

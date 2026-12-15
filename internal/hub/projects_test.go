@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
@@ -137,7 +138,7 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			gotEnvProjectID = opts.ExtraEnv["PEBBLE_PROJECT_ID"]
 			b, err := os.ReadFile(filepath.Join(opts.Bot.Workspace, "feature.txt"))
-			tbIf(err == nil, func() { gotWorkdirContent = strings.TrimSpace(string(b)) })
+			zzSet(err == nil, &gotWorkdirContent, strings.TrimSpace(string(b)))
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "task-out.txt"), []byte("created by task\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -342,17 +343,40 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	gotPrompts := append([]string(nil), prompts...)
 	mu.Unlock()
 	tbFailIf(t, len(gotPrompts) != 4, "expected 4 turns, got %d", len(gotPrompts))
-	tbLazyF(t, !strings.Contains(gotPrompts[0], projectsContextOpenTag) || !strings.Contains(gotPrompts[0], "alpha") || strings.Contains(gotPrompts[0], "beta"), "Turn 1 prompt missing scoped projects context:\n%s", func() []any { return []any{gotPrompts[0]} })
-	tbLazyF(t, strings.Contains(gotPrompts[1], projectsContextOpenTag), "Turn 2 prompt must not re-inject projects context:\n%s", func() []any { return []any{gotPrompts[1]} })
-	tbLazyF(t, !strings.Contains(gotPrompts[2], "[Projects context updated — reference only]") || !strings.Contains(gotPrompts[2], "beta"), "Turn 3 prompt must include append-only projects delta after AllowedProjects change:\n%s", func() []any { return []any{gotPrompts[2]} })
-	tbLazyF(t, strings.Contains(gotPrompts[3], "[Projects context updated") || strings.Contains(gotPrompts[3], projectsContextOpenTag), "Turn 4 prompt must not re-inject projects delta when unchanged:\n%s", func() []any { return []any{gotPrompts[3]} })
+	if !strings.Contains(gotPrompts[0], projectsContextOpenTag) || !strings.Contains(gotPrompts[0], "alpha") || strings.Contains(gotPrompts[0], "beta") {
+		t.Fatalf("Turn 1 prompt missing scoped projects context:\n%s", gotPrompts[0])
+	}
+	if strings.Contains(gotPrompts[1], projectsContextOpenTag) {
+		t.Fatalf("Turn 2 prompt must not re-inject projects context:\n%s", gotPrompts[1])
+	}
+	if !strings.Contains(gotPrompts[2], "[Projects context updated — reference only]") || !strings.Contains(gotPrompts[2], "beta") {
+		t.Fatalf("Turn 3 prompt must include append-only projects delta after AllowedProjects change:\n%s", gotPrompts[2])
+	}
+	if strings.Contains(gotPrompts[3], "[Projects context updated") || strings.Contains(gotPrompts[3], projectsContextOpenTag) {
+		t.Fatalf("Turn 4 prompt must not re-inject projects delta when unchanged:\n%s", gotPrompts[3])
+	}
 	var bigBody strings.Builder
 	bigBody.WriteString("## Projects\n")
 	for i := 0; i < 80; i++ {
 		bigBody.WriteString(fmt.Sprintf("- proj-%02d (name=%q, defaultBranch=main)\n  - node=hub [local] path=/very/long/path/to/workspace/project-%02d branch=main dirty=false\n", i, fmt.Sprintf("Project Number %02d", i), i))
 	}
 	bounded := formatBoundedProjectsContext(bigBody.String(), maxBotProjectsContextChars)
-	tbLazyF(t, utf8.RuneCountInString(bounded) > maxBotProjectsContextChars, "bounded projects context exceeded %d runes: got %d", func() []any { return []any{maxBotProjectsContextChars, utf8.RuneCountInString(bounded)} })
+	if utf8.RuneCountInString(bounded) > maxBotProjectsContextChars {
+		t.Fatalf("bounded projects context exceeded %d runes: got %d", maxBotProjectsContextChars, utf8.RuneCountInString(bounded))
+	}
 	tbFailIf(t, !strings.HasPrefix(bounded, projectsContextOpenTag) || !strings.HasSuffix(bounded, projectsContextCloseTag), "bounded projects context broke wrapper tags:\n%s", bounded)
 	tbFailIf(t, !strings.Contains(bounded, "truncated"), "expected truncation note in bounded context:\n%s", bounded)
+}
+func TestMeshPeerProjectWorkspacesAggregation(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "mh"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "macbook-local", Name: "MacBook Pro"}
+	})
+	proj, syncEnabled := project.ProjectConfig{ID: "copy-strategy", Name: "copy strategy", DefaultBranch: "main"}, true
+	h.SetPeerProjectWorkspaces("mac-mini-5c08", "Junrongs-Mac-mini", true, []cluster.PeerWorkspace{{ID: "ws-copy", Name: "copy-strategy", Path: "/Users/junrong/codespace/copy-strategy", ProjectID: "copy-strategy", DefaultBranch: "main", CurrentBranch: "main", Dirty: true, SyncEnabled: &syncEnabled}, {ID: "ws-other", Path: "/Users/junrong/codespace/other", ProjectID: "other-proj"}})
+	mounts := h.buildProjectMounts(context.Background(), proj)
+	tbFailIf(t, len(mounts) != 1, "expected 1 mesh peer mount, got %d: %+v", len(mounts), mounts)
+	tbFailIf(t, mounts[0].NodeID != "mac-mini-5c08" || mounts[0].NodeName != "Junrongs-Mac-mini" || !mounts[0].Online, "unexpected mount metadata: %+v", mounts[0])
+	tbFailIf(t, mounts[0].CurrentBranch != "main" || !mounts[0].Dirty || !mounts[0].SyncEnabled, "unexpected mount git state: %+v", mounts[0])
+	tbFailIf(t, !h.peerHasProjectMount("mac-mini-5c08", "copy-strategy"), "expected peerHasProjectMount to return true for mesh peer workspace")
+	tbFailIf(t, h.peerHasProjectMount("mac-mini-5c08", "missing-proj"), "expected peerHasProjectMount to return false for unmounted project")
 }

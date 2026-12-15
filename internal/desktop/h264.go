@@ -529,7 +529,9 @@ func formatHEVCCodecString(profileSpace, tierFlag, profileIDC uint8, compatFlags
 	case 3:
 		spaceStr = "C"
 	}
-	tierChar, revCompat := zzPick(tierFlag != 0, "H", "L"), bits.Reverse32(compatFlags)
+	tierChar := "L"
+	zzSet(tierFlag != 0, &tierChar, "H")
+	revCompat := bits.Reverse32(compatFlags)
 	var b strings.Builder
 	fmt.Fprintf(&b, "hvc1.%s%d.%X.%s%d", spaceStr, profileIDC, revCompat, tierChar, levelIDC)
 	lastNonZero := -1
@@ -775,7 +777,7 @@ func NormalizeVideoCodec(codec string) string {
 		return "h264"
 	}
 }
-func (e *Engine) StartVideoStream(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
+func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
@@ -817,7 +819,7 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset, codec string, onM
 	}
 	if nativeCaptureAvailable() {
 		meta := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: codecName, Backend: "sck/" + codecName}
-		nativeCtx, nativeCancel := context.WithCancel(ctx)
+		nativeCtx, nativeCancel := context.WithCancel(withNativeDisplayID(ctx, virtualDisplayIDFromEnv(e.Env())))
 		defer nativeCancel()
 		var metaMu sync.Mutex
 		var metaSent bool
@@ -1143,7 +1145,8 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 	default:
 		args = append(args, "-maxrate", kbps+"k", "-bufsize", kbps+"k")
 	}
-	outFmt := zzPick(isHEVCEncoder(encoder), "hevc", "h264")
+	outFmt := "h264"
+	zzSet(isHEVCEncoder(encoder), &outFmt, "hevc")
 	args = append(args, "-flush_packets", "1", "-f", outFmt, "pipe:1")
 	return args
 }

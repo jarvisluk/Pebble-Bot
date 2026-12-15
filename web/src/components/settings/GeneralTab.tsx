@@ -1,41 +1,10 @@
 import React, { useEffect, useState } from 'react'; import type { BotStatus, ConfirmOptions, LangPref, ResolvedLang, RunningSendMode, ServerInfo, ThemePref, UpdateStatus } from '../../types'; import { CLIENT_PROTOCOL, safeHttpsUrl } from '../../lib/api'; import { translate } from '../../lib/i18n'; import { diagLogger } from '../../lib/diagnosticsLogger'; import { BotTrashSection } from './BotTrashSection'; import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
-interface GeneralTabProps {
-  lang: ResolvedLang; langPref: LangPref; themePref: ThemePref; bots: BotStatus[]; primaryBotId: string; defaultRunningSendMode: RunningSendMode; serverInfo: ServerInfo | null; updateStatus: UpdateStatus | null; updateChecking: boolean; canCheckUpdate: boolean; canApplyUpdate: boolean; onThemeChange: (pref: ThemePref) => void; onLangChange: (pref: LangPref) => void; onPrimaryBotChange: (botId: string) => Promise<void>; onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>; onCheckUpdates: () => Promise<void>; onApplyUpdate: () => Promise<void>; onCancelUpdate: () => Promise<void>;
-  onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string; }) => Promise<void>; onReopenUnbox: () => void; onConfirm: (dlg: ConfirmOptions) => void; onToast: (msg: string) => void; onReloadBots: () => Promise<void>;
-}
+interface GeneralTabProps { lang: ResolvedLang; langPref: LangPref; themePref: ThemePref; bots: BotStatus[]; primaryBotId: string; defaultRunningSendMode: RunningSendMode; serverInfo: ServerInfo | null; updateStatus: UpdateStatus | null; updateChecking: boolean; canCheckUpdate: boolean; canApplyUpdate: boolean; onThemeChange: (pref: ThemePref) => void; onLangChange: (pref: LangPref) => void; onPrimaryBotChange: (botId: string) => Promise<void>; onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>; onCheckUpdates: () => Promise<void>; onApplyUpdate: () => Promise<void>; onCancelUpdate: () => Promise<void>; onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string; }) => Promise<void>; onReopenUnbox: () => void; onConfirm: (dlg: ConfirmOptions) => void; onToast: (msg: string) => void; onReloadBots: () => Promise<void>; }
 function formatCheckedAt(iso: string | undefined, lang: ResolvedLang): string { if (!iso) return ''; const d = new Date(iso); if (Number.isNaN(d.getTime())) return iso; try { return d.toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } }
 export const GeneralTab: React.FC<GeneralTabProps> = ({ lang, langPref, themePref, bots, primaryBotId, defaultRunningSendMode, serverInfo, updateStatus, updateChecking, canCheckUpdate, canApplyUpdate, onThemeChange, onLangChange, onPrimaryBotChange, onRunningSendModeChange, onCheckUpdates, onApplyUpdate, onCancelUpdate, onSaveUpdateConfig, onReopenUnbox, onConfirm, onToast, onReloadBots }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const [diagOpen, setDiagOpen] = useState(false); const [diagUploading, setDiagUploading] = useState(false); const canDebugLogs = Boolean(serverInfo?.capabilities?.includes('debug.logs')); useEffect(() => { diagLogger.setUploadEnabled(canDebugLogs); }, [canDebugLogs]); const state = updateStatus?.state || 'idle'; const isChecking = updateChecking || state === 'checking'; const isApplying = state === 'downloading' || state === 'verifying' || state === 'waiting_idle' || state === 'draining' || state === 'restarting'; const latest = updateStatus?.latest; const hasUpdate = Boolean(updateStatus?.hasUpdate && latest?.version); const safeReleaseUrl = safeHttpsUrl(latest?.url); const canSelfUpdate = Boolean(canApplyUpdate && updateStatus?.selfUpdateSupported); const checkedText = updateStatus?.checkedAt ? formatCheckedAt(updateStatus.checkedAt, lang) : ''; const targetVerLabel = updateStatus?.targetVersion ? `v${updateStatus.targetVersion}` : latest?.tag || (latest?.version ? `v${latest.version}` : ''); const drain = updateStatus?.drain; const drainActiveCount = drain ? drain.activeTurns + drain.queuedTurns + drain.activeTasks : 0;
-  const applyingText = (() => {
-    switch (state) {
-      case 'downloading': if (updateStatus?.sourcePeer) { return t('updateDownloadingFromPeer', { version: targetVerLabel, peer: updateStatus.sourcePeer, progress: updateStatus?.progress ?? 0 }); } return t('updateDownloading', { version: targetVerLabel, progress: updateStatus?.progress ?? 0 });
-      case 'verifying': return t('updateVerifying', { version: targetVerLabel });
-      case 'waiting_idle': { const sec = Math.max(drain?.idleSeconds ?? 0, 1); if (drainActiveCount > 0) { return t('updateWaitingIdleBusy', { count: drainActiveCount, seconds: sec }); } return t('updateWaitingIdle', { seconds: sec }); }
-      case 'draining': return t('updateDraining', { count: Math.max(drainActiveCount, 0) });
-      case 'restarting': return t('updateRestarting');
-      default: return '';
-    }
-  })();
-  const errorText = (() => {
-    if (state !== 'error') return '';
-    switch (updateStatus?.errorCode) {
-      case 'rate_limited': return t('updateErrRateLimited');
-      case 'network_error': return t('updateErrNetwork');
-      case 'self_update_unsupported': return t('updateErrUnsupported');
-      case 'not_writable': return t('updateErrNotWritable');
-      case 'asset_not_found': return t('updateErrAssetNotFound');
-      case 'bundle_incompatible': return t('updateErrBundleIncompatible');
-      case 'peer_unavailable': return t('updateErrPeerUnavailable');
-      case 'checksum_mismatch': return t('updateErrChecksum');
-      case 'verify_failed': return t('updateErrVerify');
-      case 'drain_timeout': return t('updateErrDrainTimeout');
-      case 'apply_failed': return t('updateErrApply');
-      case 'local_update_forbidden': return t('updateErrLocalForbidden');
-      case 'invalid_local_artifact': return t('updateErrInvalidLocal');
-      default: return updateStatus?.error || t('updateErrGeneric');
-    }
-  })();
-  const autoCheck = updateStatus?.config?.autoCheck ?? true; const autoFollowPeers = updateStatus?.config?.autoFollowPeers ?? true; const interval = updateStatus?.config?.interval || '6h'; const channel = updateStatus?.config?.channel || 'stable'; const externalArrow = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg>);
+  const applyingText = (() => { switch (state) { case 'downloading': if (updateStatus?.sourcePeer) { return t('updateDownloadingFromPeer', { version: targetVerLabel, peer: updateStatus.sourcePeer, progress: updateStatus?.progress ?? 0 }); } return t('updateDownloading', { version: targetVerLabel, progress: updateStatus?.progress ?? 0 }); case 'verifying': return t('updateVerifying', { version: targetVerLabel }); case 'waiting_idle': { const sec = Math.max(drain?.idleSeconds ?? 0, 1); if (drainActiveCount > 0) { return t('updateWaitingIdleBusy', { count: drainActiveCount, seconds: sec }); } return t('updateWaitingIdle', { seconds: sec }); } case 'draining': return t('updateDraining', { count: Math.max(drainActiveCount, 0) }); case 'restarting': return t('updateRestarting'); default: return ''; } })();
+  const errorText = (() => { if (state !== 'error') return ''; switch (updateStatus?.errorCode) { case 'rate_limited': return t('updateErrRateLimited'); case 'network_error': return t('updateErrNetwork'); case 'self_update_unsupported': return t('updateErrUnsupported'); case 'not_writable': return t('updateErrNotWritable'); case 'asset_not_found': return t('updateErrAssetNotFound'); case 'bundle_incompatible': return t('updateErrBundleIncompatible'); case 'peer_unavailable': return t('updateErrPeerUnavailable'); case 'checksum_mismatch': return t('updateErrChecksum'); case 'verify_failed': return t('updateErrVerify'); case 'drain_timeout': return t('updateErrDrainTimeout'); case 'apply_failed': return t('updateErrApply'); case 'local_update_forbidden': return t('updateErrLocalForbidden'); case 'invalid_local_artifact': return t('updateErrInvalidLocal'); default: return updateStatus?.error || t('updateErrGeneric'); } })(); const autoCheck = updateStatus?.config?.autoCheck ?? true; const autoFollowPeers = updateStatus?.config?.autoFollowPeers ?? true; const interval = updateStatus?.config?.interval || '6h'; const channel = updateStatus?.config?.channel || 'stable'; const externalArrow = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg>);
   return (
     <div id="sTabGeneral" className="tab-pane tab-anim">
       <div className="set-group">
@@ -86,25 +55,9 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({ lang, langPref, themePre
         </>
       )}
 
-      {canDebugLogs && (
-        <div className="set-group">
-          <div className="set-group-hd"><h2>{t('debugLogsSection')}</h2></div>
-          <section className="set-card set-card-rows"><div className="set-row"><div className="diag-actions"><button type="button" className="btn pri" onClick={() => setDiagOpen(true)}>{t('debugLogsOpenBtn')}</button><button type="button" className="btn" disabled={diagUploading} onClick={async () => { setDiagUploading(true); try { const n = await diagLogger.flushNow(true); onToast(t('debugLogsUploaded', { n })); } finally { setDiagUploading(false); } }}>{t('debugLogsUploadBtn')}</button></div></div></section>
-          <p className="set-group-ft">{t('debugLogsDesc')}</p>
-          <DiagnosticsLogsModal open={diagOpen} lang={lang} onClose={() => setDiagOpen(false)} onToast={onToast} />
-        </div>
-      )}
+      {canDebugLogs && (<div className="set-group"><div className="set-group-hd"><h2>{t('debugLogsSection')}</h2></div><section className="set-card set-card-rows"><div className="set-row"><div className="diag-actions"><button type="button" className="btn pri" onClick={() => setDiagOpen(true)}>{t('debugLogsOpenBtn')}</button><button type="button" className="btn" disabled={diagUploading} onClick={async () => { setDiagUploading(true); try { const n = await diagLogger.flushNow(true); onToast(t('debugLogsUploaded', { n })); } finally { setDiagUploading(false); } }}>{t('debugLogsUploadBtn')}</button></div></div></section><p className="set-group-ft">{t('debugLogsDesc')}</p><DiagnosticsLogsModal open={diagOpen} lang={lang} onClose={() => setDiagOpen(false)} onToast={onToast} /></div>)}
 
-      <div className="set-group">
-        <div className="set-group-hd"><h2>{t('aboutSection')}</h2></div>
-        <section className="set-card set-card-rows">
-          <div className="set-row"><span className="set-row-lbl">{t('appVersionLbl')}</span><span className="set-row-val">{__PEBBLE_APP_VERSION__}</span></div>
-          <div className="set-row"><span className="set-row-lbl">{t('clientVersionLbl')}</span><span className="set-row-val">v{CLIENT_PROTOCOL}</span></div>
-          <div className="set-row"><span className="set-row-lbl">{t('serverVersionLbl')}</span><span className="set-row-val">{serverInfo?.version ? (serverInfo.commit && serverInfo.commit !== 'unknown' ? `${serverInfo.version} (${serverInfo.commit.slice(0, 8)})` : serverInfo.version) : '—'}</span></div>
-          <div className="set-row"><a id="sOpenGitHub" className="set-row-link" href="https://github.com/jarvisluk/pebble" target="_blank" rel="noopener noreferrer"><span>{t('openSourceLinkBtn')}</span>{externalArrow}</a></div>
-        </section>
-        <p className="set-group-ft">{t('openSourceDesc')}</p>
-      </div>
+      <div className="set-group"><div className="set-group-hd"><h2>{t('aboutSection')}</h2></div><section className="set-card set-card-rows"><div className="set-row"><span className="set-row-lbl">{t('appVersionLbl')}</span><span className="set-row-val">{__PEBBLE_APP_VERSION__}</span></div><div className="set-row"><span className="set-row-lbl">{t('clientVersionLbl')}</span><span className="set-row-val">v{CLIENT_PROTOCOL}</span></div><div className="set-row"><span className="set-row-lbl">{t('serverVersionLbl')}</span><span className="set-row-val">{serverInfo?.version ? (serverInfo.commit && serverInfo.commit !== 'unknown' ? `${serverInfo.version} (${serverInfo.commit.slice(0, 8)})` : serverInfo.version) : '—'}</span></div><div className="set-row"><a id="sOpenGitHub" className="set-row-link" href="https://github.com/jarvisluk/pebble" target="_blank" rel="noopener noreferrer"><span>{t('openSourceLinkBtn')}</span>{externalArrow}</a></div></section><p className="set-group-ft">{t('openSourceDesc')}</p></div>
     </div>
   );
 };

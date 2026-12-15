@@ -299,8 +299,7 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	tbMust(t, err)
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
 	defer store.Close()
 	reg := harness.NewRegistry()
 	reg.Register(&questionTestHarness{
@@ -312,9 +311,7 @@ func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{bot}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-	rippleClone, err := store.CreateBotTask(state.BotTask{ID: "tsk_ripple_clone", BotID: "ops", Kind: state.TaskKindWorker, Title: "@parser", Prompt: "parse logs", Status: state.TaskStatusRunning, RippleID: "rpl_attr_1", Alias: "parser", Role: state.TaskRoleWorker})
-	tbMust(t, err)
-	soloTask := tbVal(store.CreateBotTask(state.BotTask{ID: "tsk_solo_worker", BotID: "ops", Kind: state.TaskKindWorker, Title: "Build Release Bundle", Prompt: "build release", Status: state.TaskStatusRunning}))(t)
+	rippleClone, soloTask := tbVal(store.CreateBotTask(state.BotTask{ID: "tsk_ripple_clone", BotID: "ops", Kind: state.TaskKindWorker, Title: "@parser", Prompt: "parse logs", Status: state.TaskStatusRunning, RippleID: "rpl_attr_1", Alias: "parser", Role: state.TaskRoleWorker}))(t), tbVal(store.CreateBotTask(state.BotTask{ID: "tsk_solo_worker", BotID: "ops", Kind: state.TaskKindWorker, Title: "Build Release Bundle", Prompt: "build release", Status: state.TaskStatusRunning}))(t)
 	subID, evCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
 	drainEvent := func(wantType string) Event {

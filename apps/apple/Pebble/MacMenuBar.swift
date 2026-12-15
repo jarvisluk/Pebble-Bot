@@ -13,7 +13,8 @@ private enum MacMenuBarAvatarCache {
     private weak var hub: HubStore?
     private weak var host: DesktopHostManager?
     private weak var router: Router?
-    private var openMainWindow: (() -> Void)?; private var statusItem: NSStatusItem?
+    private var openMainWindow: (() -> Void)?
+    private var statusItem: NSStatusItem?
     private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false
     private override init() {
         super.init(); menu.delegate = self; menu.autoenablesItems = false
@@ -34,7 +35,7 @@ private enum MacMenuBarAvatarCache {
     private func startObserving() {
         guard observing, let hub else { return }
         withObservationTracking {
-            _ = hub.showMenuBarIcon; _ = hub.takeovers.count; _ = hub.approvals.count; _ = hub.questions.count; _ = hub.secrets.count
+            _ = hub.showMenuBarIcon; _ = hub.takeovers.count; _ = hub.approvals.count; _ = hub.questions.count; _ = hub.secrets.count; _ = hub.activeIntranetForwards.count
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observing else { return }; self.updateStatusItem(); self.startObserving()
@@ -103,7 +104,7 @@ private enum MacMenuBarAvatarCache {
         }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems(); actions.removeAll(); nextTag = 1; guard let hub, let host, let router else { return }; let pinnedIds = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []; let snap = MacMenuBarPlanner.build(bots: hub.bots, unread: hub.unread, tools: hub.tools, lastMessages: hub.last, tasks: hub.tasks, pinnedIds: pinnedIds, approvals: hub.approvals, questions: hub.questions, secrets: hub.secrets, takeovers: hub.takeovers, desktopTargets: hub.desktopTargets, resolveDesktopName: { hub.desktopTargetDisplayName($0) }, isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) }, isConnected: hub.isConnected, connIsError: hub.connState == .error || hub.connState == .unauthorized, hostMode: host.snapshot.mode, hostLink: "", hostStatusState: host.snapshot.statusState, hostDaemonError: host.daemonError, failoverActive: false, canFailback: false, remoteFallbackName: hub.t("macRemoteDeviceFallback"))
+        menu.removeAllItems(); actions.removeAll(); nextTag = 1; guard let hub, let host, let router else { return }; let pinnedIds = hub.pinnedBotIds; let snap = MacMenuBarPlanner.build(bots: hub.bots, unread: hub.unread, tools: hub.tools, lastMessages: hub.last, tasks: hub.tasks, pinnedIds: pinnedIds, approvals: hub.approvals, questions: hub.questions, secrets: hub.secrets, takeovers: hub.takeovers, desktopTargets: hub.desktopTargets, resolveDesktopName: { hub.desktopTargetDisplayName($0) }, isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) }, isConnected: hub.isConnected, connIsError: hub.connState == .error || hub.connState == .unauthorized, hostMode: host.snapshot.mode, hostLink: "", hostStatusState: host.snapshot.statusState, hostDaemonError: host.daemonError, failoverActive: false, canFailback: false, remoteFallbackName: hub.t("macRemoteDeviceFallback"))
         switch snap.hostBanner {
         case .none: break
         case let .remoteOffline(hostLabel):
@@ -159,6 +160,21 @@ private enum MacMenuBarAvatarCache {
                 self?.bringMainWindowFront()
                 DispatchQueue.main.async { NotificationCenter.default.post(name: .hubOpenDesktop, object: nil) }
             })
+        }
+        let listeningForwards = hub.activeIntranetForwards.filter { $0.enabled && $0.status == "listening" }
+        if hub.isConnected && !listeningForwards.isEmpty {
+            menu.addItem(.separator()); menu.addItem(NSMenuItem.sectionHeader(title: hub.t("intranetForwardsTitle"))); let httpPrefix = "http" + "://"
+            for fwd in listeningForwards {
+                let dev = (fwd.deviceName?.isEmpty == false) ? fwd.deviceName! : fwd.target; let label = (fwd.name?.isEmpty == false)
+                    ? "\(fwd.name!) (127.0.0.1:\(fwd.localPort))"
+                    : "127.0.0.1:\(fwd.localPort) → \(dev):\(fwd.remotePort)"
+                let urlStr = fwd.localUrl ?? "\(httpPrefix)127.0.0.1:\(fwd.localPort)/"
+                menu.addItem(makeActionItem(title: label, image: symbolImage("globe")) {
+                    if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
+                })
+            }
+        } else if hub.isConnected {
+            Task { _ = try? await hub.fetchIntranetServices(force: false) }
         }
         menu.addItem(.separator())
         menu.addItem(makeActionItem(title: hub.t("macMenuSettings"), image: symbolImage("gearshape"), keyEquivalent: ",") { [weak self] in

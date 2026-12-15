@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
@@ -404,8 +405,105 @@ func (h *Hub) getMountRuntime(projectID, nodeID, wsPath string) (lastSyncAt, las
 	}
 	return "", "", "", false
 }
+
+type meshPeerWorkspaceState struct {
+	PeerID, PeerName string
+	Online           bool
+	Workspaces       []cluster.PeerWorkspace
+}
+
+func (h *Hub) SetPeerProjectWorkspaces(peerID, peerName string, online bool, workspaces []cluster.PeerWorkspace) {
+	if h == nil {
+		return
+	}
+	id := strings.TrimSpace(peerID)
+	if id == "" {
+		return
+	}
+	name, cloned := cmp.Or(strings.TrimSpace(peerName), id), make([]cluster.PeerWorkspace, 0, len(workspaces))
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws.ProjectID) == "" {
+			continue
+		}
+		cp := ws
+		cp.SyncEnabled = cloneBoolPtrHub(ws.SyncEnabled)
+		cp.ShadowWIP = cloneBoolPtrHub(ws.ShadowWIP)
+		cloned = append(cloned, cp)
+	}
+	h.projectsMu.Lock()
+	if h.meshPeerWorkspaces == nil {
+		h.meshPeerWorkspaces = make(map[string]meshPeerWorkspaceState)
+	}
+	h.meshPeerWorkspaces[strings.ToLower(id)] = meshPeerWorkspaceState{PeerID: id, PeerName: name, Online: online, Workspaces: cloned}
+	h.projectsMu.Unlock()
+}
+func (h *Hub) snapshotMeshPeerWorkspaces() []meshPeerWorkspaceState {
+	if h == nil {
+		return nil
+	}
+	h.projectsMu.Lock()
+	defer h.projectsMu.Unlock()
+	if len(h.meshPeerWorkspaces) == 0 {
+		return nil
+	}
+	out := make([]meshPeerWorkspaceState, 0, len(h.meshPeerWorkspaces))
+	for _, st := range h.meshPeerWorkspaces {
+		cp := meshPeerWorkspaceState{PeerID: st.PeerID, PeerName: st.PeerName, Online: st.Online, Workspaces: append([]cluster.PeerWorkspace(nil), st.Workspaces...)}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].PeerID) < strings.ToLower(out[j].PeerID)
+	})
+	return out
+}
+func (h *Hub) meshPeerHasProjectMount(peerID, projectID string) bool {
+	if h == nil {
+		return false
+	}
+	pid, key := strings.TrimSpace(projectID), strings.ToLower(strings.TrimSpace(peerID))
+	if pid == "" || key == "" {
+		return false
+	}
+	h.projectsMu.Lock()
+	st, ok := h.meshPeerWorkspaces[key]
+	h.projectsMu.Unlock()
+	if !ok {
+		return false
+	}
+	for _, ws := range st.Workspaces {
+		if strings.TrimSpace(ws.ProjectID) == pid {
+			return true
+		}
+	}
+	return false
+}
+func (h *Hub) SnapshotLocalProjectWorkspaces(ctx context.Context) []cluster.PeerWorkspace {
+	if h == nil {
+		return nil
+	}
+	localID, raw := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]cluster.PeerWorkspace, 0, len(raw))
+	for _, ws := range raw {
+		pid := strings.TrimSpace(ws.ProjectID)
+		if pid == "" {
+			continue
+		}
+		lastSync, lastErr, branch, dirty := h.getMountRuntime(pid, localID, ws.Path)
+		if b, d, isGit := project.FastProbeBranchAndDirty(ctx, ws.Path); isGit {
+			branch, dirty = b, d
+		}
+		branch = cmp.Or(branch, ws.DefaultBranch)
+		syncEnabled := ws.IsSyncEnabled()
+		out = append(out, cluster.PeerWorkspace{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: pid, DefaultBranch: ws.DefaultBranch, CurrentBranch: branch, Dirty: dirty, SyncEnabled: &syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
+	}
+	return out
+}
 func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig) []ProjectMountView {
 	mounts, localID, localName := make([]ProjectMountView, 0), h.localProjectNodeID(), h.localProjectNodeName()
+	seenNodes := map[string]bool{strings.ToLower(strings.TrimSpace(localID)): true}
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
@@ -418,6 +516,7 @@ func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig
 	}
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
+			seenNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
 			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
@@ -426,6 +525,25 @@ func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig
 				branch = cmp.Or(branch, ws.DefaultBranch)
 				mounts = append(mounts, ProjectMountView{NodeID: n.ID, NodeName: n.Name, Online: n.Connected, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: dirty, SyncEnabled: ws.IsSyncEnabled(), AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
 			}
+		}
+	}
+	for _, peer := range h.snapshotMeshPeerWorkspaces() {
+		if seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+			continue
+		}
+		for _, ws := range peer.Workspaces {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			syncEnabled := true
+			if ws.SyncEnabled != nil {
+				syncEnabled = *ws.SyncEnabled
+			}
+			branch := strings.TrimSpace(ws.CurrentBranch)
+			if branch == "" {
+				branch = strings.TrimSpace(ws.DefaultBranch)
+			}
+			mounts = append(mounts, ProjectMountView{NodeID: peer.PeerID, NodeName: peer.PeerName, Online: peer.Online, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: ws.Dirty, SyncEnabled: syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: ws.LastSyncAt, LastError: ws.LastError})
 		}
 	}
 	return mounts
@@ -2744,7 +2862,10 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			return mounts[i].path < mounts[j].path
 		})
 		for _, m := range mounts {
-			locality := zzPick(m.isLocal, "local", "online")
+			locality := "online"
+			if m.isLocal {
+				locality = "local"
+			}
 			lines = append(lines, fmt.Sprintf("  - node=%s [%s] path=%s", m.nodeID, locality, m.path))
 		}
 	}

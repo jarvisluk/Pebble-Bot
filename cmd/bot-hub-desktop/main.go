@@ -107,10 +107,7 @@ func (d *desktop) execPendingRestart() error {
 }
 func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
 func (d *desktop) run() {
-	app := application.New(application.Options{
-		Name: "Pebble", Description: "Personal bot hub", Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		OnShutdown: func() { d.host.Halt() },
-	})
+	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, OnShutdown: func() { d.host.Halt() }})
 	d.restartMu.Lock()
 	d.app = app
 	d.restartMu.Unlock()

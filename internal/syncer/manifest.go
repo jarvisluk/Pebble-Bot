@@ -57,8 +57,7 @@ func ShouldSyncPath(relPath string) bool {
 		if seg == "" || seg == "." || seg == ".." {
 			return false
 		}
-		lowerSeg := strings.ToLower(seg)
-		if lowerSeg == ".git" || lowerSeg == "node_modules" || lowerSeg == ".pebble" || lowerSeg == ".ds_store" || lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") || isWorkspace && i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
+		if lowerSeg := strings.ToLower(seg); lowerSeg == ".git" || lowerSeg == "node_modules" || lowerSeg == ".pebble" || lowerSeg == ".ds_store" || lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") || isWorkspace && i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
 			return false
 		}
 	}
