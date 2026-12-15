@@ -11,6 +11,7 @@
   - `PermissionMode`（`auto` / `ask` / `plan`）；
   - `envDigest` 进程/会话池回收（token、角色或环境变更时必须淘汰旧池实例，禁止复用陈旧凭据与上下文）。
 - 错误分类（额度/限流、HTTP `429`、`529` / `overloaded_error`、鉴权失败 `401`、瞬态 `5xx` 等）必须统一调用 `harness.ClassifyError`（`internal/harness/errors.go`）；**严禁在 `internal/hub/` 中手写重复的错误子串匹配**（如 `isRippleQuotaError` 直接复用 `harness.ClassifyError` 判定 `ErrorKindUsageLimit`）。
+- **全量 Harness 排查纪律**：排查或修复任意涉及 harness 行为的缺陷（包括但不限于模型标识归一化与切换、会话创建/续接、缓存命中与 token 统计、权限模式、流式输出、错误分类与进程池复用）时，**必须逐一核查 `harness.NewDefaultRegistry()`（`internal/harness/harness.go`）中注册的全部 harness**，不得只修复单个报错 harness 就收尾；在提交与回复中须确认其余 harness 已审计并一并补齐同类缺陷与回归测试。
 - 增删改 harness 能力或字段时，必须同步对齐 `README.md`、托管技能文档（`internal/config/skills/pebble-setup/SKILL.md`、`internal/config/skills/pebble-ripple/SKILL.md`）与配置预览校验接口（`Hub.ValidateBotUpdate`，见 `internal/hub/bots.go`）。
 
 ## 2. Bot 身份（Persona）隔离与反自我设限

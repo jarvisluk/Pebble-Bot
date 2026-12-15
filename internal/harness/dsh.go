@@ -704,6 +704,21 @@ func decodeDshModelValue(val string) string {
 	return val
 }
 
+func sameDshModelID(applied, requested string) bool {
+	applied = strings.TrimSpace(applied)
+	requested = strings.TrimSpace(requested)
+	if applied == "" || requested == "" {
+		return false
+	}
+	if strings.EqualFold(applied, requested) {
+		return true
+	}
+	if reqProv, _ := splitProviderModel(requested); reqProv != "" {
+		return false
+	}
+	return sameACPModelID(applied, requested)
+}
+
 func acpModels(opts []acpConfigOption) []string {
 	var out []string
 	for _, o := range opts {
@@ -801,7 +816,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	s.mu.Lock()
 	curModel := s.model
 	s.mu.Unlock()
-	if bot.Model != "" && !sameACPModelID(curModel, bot.Model) {
+	if bot.Model != "" && !sameDshModelID(curModel, bot.Model) {
 		provider, id := splitModel(bot.Model)
 		value, _ := json.Marshal([]string{provider, id})
 		if _, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)}); err != nil {

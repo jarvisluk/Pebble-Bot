@@ -848,3 +848,16 @@ done
 		})
 	}
 }
+
+func TestSameDshModelIDRespectsExplicitProvider(t *testing.T) {
+	t.Parallel()
+	if !sameDshModelID("deepseek/deepseek-chat", "deepseek/deepseek-chat") {
+		t.Fatal("exact provider/model should match")
+	}
+	if sameDshModelID("deepseek/deepseek-chat", "openrouter/deepseek-chat") {
+		t.Fatal("different explicit providers must not match")
+	}
+	if !sameDshModelID("deepseek/deepseek-chat", "deepseek-chat") {
+		t.Fatal("bare requested model should match same bare model")
+	}
+}

@@ -223,6 +223,60 @@ func TestClaudeShortAliasRecognizedAsSameModel(t *testing.T) {
 	}
 }
 
+func TestModelIdentityCrossHarnessCustomProviderSuffixAndAuto(t *testing.T) {
+	t.Parallel()
+
+	claudeEnv := map[string]string{"ANTHROPIC_BASE_URL": "https://relay.example.com/v1"}
+	prevClaude, ok := resolveLastExecutedTarget("claude", "claude", "relay.example.com", "claude-opus-4-6", state.HarnessBinding{}, false)
+	if !ok {
+		t.Fatal("expected resolved prev claude target")
+	}
+	if dec := evaluateModelSwitch("claude", prevClaude, true, "claude-opus-4-6[1m]", 80000, nil, claudeEnv); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("claude relay + [1m] suffix must not trigger false model/provider switch: %+v", dec)
+	}
+	if dec := evaluateModelSwitch("claude", prevClaude, true, "opus[1m]", 80000, nil, claudeEnv); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("claude relay + opus[1m] alias must not trigger false switch: %+v", dec)
+	}
+	claudeEnvChanged := map[string]string{"ANTHROPIC_BASE_URL": "https://other-relay.example.com/v1"}
+	if dec := evaluateModelSwitch("claude", prevClaude, true, "claude-opus-4-6[1m]", 5000, nil, claudeEnvChanged); !dec.ModelChanged || !dec.ProviderChanged || !dec.ForceFreshRuntime {
+		t.Fatalf("claude relay change must trigger authoritative provider switch: %+v", dec)
+	}
+
+	codexEnv := map[string]string{"OPENAI_BASE_URL": "https://codex-relay.example.com/v1"}
+	prevCodex, ok := resolveLastExecutedTarget("codex", "codex", "codex-relay.example.com", "gpt-5.4", state.HarnessBinding{}, false)
+	if !ok {
+		t.Fatal("expected resolved prev codex target")
+	}
+	if dec := evaluateModelSwitch("codex", prevCodex, true, "gpt-5.4", 80000, nil, codexEnv); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("codex custom OPENAI_BASE_URL must not trigger false provider switch: %+v", dec)
+	}
+	if dec := evaluateModelSwitch("codex", prevCodex, true, "gpt-5.4", 80000, nil); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("codex host config.toml custom provider without botEnv must not trigger false provider switch: %+v", dec)
+	}
+	if dec := evaluateModelSwitch("claude", prevClaude, true, "claude-opus-4-6[1m]", 80000, nil); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("claude host settings.json custom provider without botEnv must not trigger false provider switch: %+v", dec)
+	}
+
+	prevPi, ok := resolveLastExecutedTarget("pi", "pi", "magpie", "claude-sonnet-4-5", state.HarnessBinding{}, false)
+	if !ok {
+		t.Fatal("expected resolved prev pi target")
+	}
+	if dec := evaluateModelSwitch("pi", prevPi, true, "claude-sonnet-4-5", 80000, nil); dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+		t.Fatalf("pi bare model with runtime provider must not trigger false provider switch: %+v", dec)
+	}
+	if dec := evaluateModelSwitch("pi", prevPi, true, "openrouter/claude-sonnet-4-5", 5000, nil); !dec.ModelChanged || !dec.ProviderChanged || !dec.ForceFreshRuntime {
+		t.Fatalf("pi explicit provider switch must force fresh runtime: %+v", dec)
+	}
+
+	prevQoder, ok := resolveLastExecutedTarget("qoder", "qoder", "qwen", "qwen3-coder-plus", state.HarnessBinding{}, false)
+	if !ok {
+		t.Fatal("expected resolved prev qoder target")
+	}
+	if dec := evaluateModelSwitch("qoder", prevQoder, true, "auto", 80000, nil); dec.ModelChanged || dec.ForceFreshRuntime {
+		t.Fatalf("qoder/trae 'auto' model must match resolved runtime model: %+v", dec)
+	}
+}
+
 func TestHandoffAnchorPriorityIntactSelectionAndOmittedPointers(t *testing.T) {
 	t.Parallel()
 	anchor := state.ChatMessage{

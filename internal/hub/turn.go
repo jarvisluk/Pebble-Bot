@@ -1655,6 +1655,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			bot.Model,
 			prevContextTokensForSwitch,
 			sc,
+			bot.Env,
 		)
 
 		if sc.IsAutoRotate() && !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil &&
@@ -1718,7 +1719,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						hasBinding = false
 						effectiveRuntimeSessionID = ""
 						hasPrevExecuted = false
-						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model)}
+						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model, bot.Env)}
 						if userMsgID != "" {
 							targetTurn := sess.TurnCount + 1
 							h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)

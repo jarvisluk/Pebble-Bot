@@ -376,6 +376,43 @@ done
 	}
 }
 
+func TestACPUsageTrackerPreservesInputIncludesCacheWhenPromptResultOmitsTotal(t *testing.T) {
+	t.Parallel()
+	var tracker acpUsageTracker
+	tracker.applyUsageUpdate(acpSessionUpdate{
+		SessionUpdate: "usage_update",
+		Used:          30000,
+		Size:          1000000,
+		Meta: &acpSessionUpdateMeta{
+			Antigravity: &struct {
+				TurnUsage *acpUsagePayload `json:"turnUsage"`
+			}{
+				TurnUsage: &acpUsagePayload{
+					TotalTokens:      30500,
+					InputTokens:      30000,
+					OutputTokens:     500,
+					CachedReadTokens: 27000,
+				},
+			},
+		},
+	})
+	usage := tracker.toUsage(acpPromptResult{
+		StopReason: "end_turn",
+		Usage: &acpUsagePayload{
+			InputTokens:      30000,
+			OutputTokens:     500,
+			CachedReadTokens: 27000,
+		},
+	}, false)
+	if !usage.InputIncludesCache {
+		t.Fatalf("expected InputIncludesCache=true when usage_update proved inclusive input and promptResult omitted totalTokens: %+v", usage)
+	}
+	firstTotal, firstRead, _, exact := usage.FirstStepTelemetry()
+	if !exact || firstTotal != 30000 || firstRead != 27000 {
+		t.Fatalf("unexpected FirstStepTelemetry: total=%d read=%d exact=%v (must not double-count cache)", firstTotal, firstRead, exact)
+	}
+}
+
 func TestACPProtocolPrimitives(t *testing.T) {
 	if (rpcMessage{Method: "session/update"}).isRequest() {
 		t.Fatal("notification without id must not be a request")

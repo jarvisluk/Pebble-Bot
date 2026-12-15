@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,8 +61,101 @@ func inferProviderForModelSwitch(harnessKind, model string) string {
 	}
 }
 
-func resolveDesiredModelTarget(harnessKind, configuredModel string) cachewindow.Target {
+func hasExplicitProviderPrefix(configuredModel string) bool {
+	p, rest, ok := strings.Cut(strings.TrimSpace(configuredModel), "/")
+	return ok && strings.TrimSpace(p) != "" && strings.TrimSpace(rest) != ""
+}
+
+func stripModelContextSuffix(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndex(m, "["); idx > 0 && strings.HasSuffix(m, "]") {
+		inner := m[idx+1 : len(m)-1]
+		if len(inner) >= 2 {
+			last := inner[len(inner)-1]
+			if last == 'm' || last == 'k' {
+				allDigits := true
+				for i := 0; i < len(inner)-1; i++ {
+					if inner[i] < '0' || inner[i] > '9' {
+						allDigits = false
+						break
+					}
+				}
+				if allDigits {
+					return strings.TrimSpace(m[:idx])
+				}
+			}
+		}
+	}
+	return m
+}
+
+func explicitProviderFromBotEnv(harnessKind string, botEnv ...map[string]string) string {
+	lookup := func(key string) string {
+		for _, m := range botEnv {
+			if m == nil {
+				continue
+			}
+			if v := strings.TrimSpace(m[key]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	isTruthy := func(v string) bool {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			return true
+		default:
+			return false
+		}
+	}
+	providerFromURL := func(raw, defProv, defHost string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return defProv
+		}
+		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+		if host == "" {
+			return defProv
+		}
+		if defHost != "" && (host == defHost || strings.HasSuffix(host, "."+defHost)) {
+			return defProv
+		}
+		return host
+	}
+	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
+	case "claude":
+		if isTruthy(lookup("CLAUDE_CODE_USE_BEDROCK")) {
+			return "bedrock"
+		}
+		if isTruthy(lookup("CLAUDE_CODE_USE_VERTEX")) {
+			return "vertex"
+		}
+		if raw := lookup("ANTHROPIC_BASE_URL"); raw != "" {
+			return providerFromURL(raw, "anthropic", "anthropic.com")
+		}
+	case "codex":
+		if raw := lookup("OPENAI_BASE_URL"); raw != "" {
+			return providerFromURL(raw, "openai", "openai.com")
+		}
+	}
+	return ""
+}
+
+func desiredProviderIsAuthoritative(harnessKind, configuredModel string, botEnv ...map[string]string) bool {
+	if hasExplicitProviderPrefix(configuredModel) {
+		return true
+	}
+	return explicitProviderFromBotEnv(harnessKind, botEnv...) != ""
+}
+
+func resolveDesiredModelTarget(harnessKind, configuredModel string, botEnv ...map[string]string) cachewindow.Target {
 	t := cachewindow.NormalizeTarget(harnessKind, "", "", configuredModel)
+	if !hasExplicitProviderPrefix(configuredModel) {
+		if envProv := explicitProviderFromBotEnv(harnessKind, botEnv...); envProv != "" {
+			t.Provider = envProv
+		}
+	}
 	if (t.Provider == "" || t.Provider == "default") && t.Model != "" && t.Model != "default" {
 		if p := inferProviderForModelSwitch(harnessKind, t.Model); p != "" {
 			t.Provider = p
@@ -95,19 +189,20 @@ func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel
 	return t, true
 }
 
-func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string) bool {
+func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string, botEnv ...map[string]string) bool {
 	cfgModel := strings.ToLower(strings.TrimSpace(configuredModel))
-	if cfgModel == "" || cfgModel == "default" {
+	if cfgModel == "" || cfgModel == "default" || cfgModel == "auto" {
 		return true
 	}
-	if prev.Provider != "" && prev.Provider != "default" &&
+	if desiredProviderIsAuthoritative(harnessKind, configuredModel, botEnv...) &&
+		prev.Provider != "" && prev.Provider != "default" &&
 		next.Provider != "" && next.Provider != "default" &&
 		prev.Provider != next.Provider {
 		return false
 	}
-	pm := strings.ToLower(strings.TrimSpace(prev.Model))
-	nm := strings.ToLower(strings.TrimSpace(next.Model))
-	if pm == "" || pm == "default" || nm == "" || nm == "default" {
+	pm := stripModelContextSuffix(prev.Model)
+	nm := stripModelContextSuffix(next.Model)
+	if pm == "" || pm == "default" || nm == "" || nm == "default" || nm == "auto" {
 		return pm == nm
 	}
 	if pm == nm {
@@ -143,12 +238,13 @@ func evaluateModelSwitch(
 	configuredModel string,
 	prevContextTokens int,
 	sc *config.SessionContextConfig,
+	botEnv ...map[string]string,
 ) modelSwitchDecision {
-	nextTarget := resolveDesiredModelTarget(harnessKind, configuredModel)
+	nextTarget := resolveDesiredModelTarget(harnessKind, configuredModel, botEnv...)
 	if !hasPrev {
 		return modelSwitchDecision{NextTarget: nextTarget}
 	}
-	if sameModelIdentity(harnessKind, prevTarget, nextTarget, configuredModel) {
+	if sameModelIdentity(harnessKind, prevTarget, nextTarget, configuredModel, botEnv...) {
 		return modelSwitchDecision{NextTarget: nextTarget}
 	}
 	providerChanged := prevTarget.Provider != "" && prevTarget.Provider != "default" &&

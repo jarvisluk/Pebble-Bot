@@ -1454,7 +1454,8 @@ func (t *acpUsageTracker) toUsage(r acpPromptResult, sawTools bool) Usage {
 			t.prevTurnUsage.ThoughtTokens,
 		)
 	}
-	if !usage.InputIncludesCache && t.sawInputInclCache && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+	if !usage.InputIncludesCache && t.sawInputInclCache &&
+		(r.Usage == nil || r.Usage.TotalTokens <= 0 || (usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0)) {
 		usage.InputIncludesCache = true
 	}
 	if t.firstStep != nil {

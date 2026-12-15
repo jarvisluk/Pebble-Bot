@@ -1863,12 +1863,14 @@ func (h *Hub) applyTaskSameHarnessModelSwitch(task *state.BotTask, prevModel, ne
 		prevCtx = binding.LastContextTokens
 	}
 	var sc *config.SessionContextConfig
+	var botEnv map[string]string
 	if bot, ok := h.GetBot(task.BotID); ok {
 		h.lanesMu.RLock()
 		sc = bot.EffectiveSessionContext(h.cfg)
+		botEnv = bot.Env
 		h.lanesMu.RUnlock()
 	}
-	dec := evaluateModelSwitch(harnessKind, prevTarget, hasPrev, newModel, prevCtx, sc)
+	dec := evaluateModelSwitch(harnessKind, prevTarget, hasPrev, newModel, prevCtx, sc, botEnv)
 	if dec.ForceFreshRuntime {
 		task.RuntimeSessionID = ""
 		task.LastContextTokens = 0
@@ -2774,7 +2776,7 @@ func (h *Hub) prepareTaskHarnessTurn(
 		prevWin = binding.LastContextWindowTokens
 	}
 	prevTarget, hasPrev := resolveLastExecutedTarget(harnessKind, harnessKind, binding.LastProvider, binding.LastModel, binding, hasBinding)
-	modelSwitch := evaluateModelSwitch(harnessKind, prevTarget, hasPrev && effectiveSessionID != "", bot.Model, prevCtx, sc)
+	modelSwitch := evaluateModelSwitch(harnessKind, prevTarget, hasPrev && effectiveSessionID != "", bot.Model, prevCtx, sc, bot.Env)
 	if effectiveSessionID != "" && modelSwitch.ForceFreshRuntime {
 		effectiveSessionID = ""
 	}
@@ -4365,7 +4367,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && sessionID != "" && isFatalSessionError(err) {
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
 			pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB)
-			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {
+			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil, bot.Env).ModelChanged {
 				log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
 					sessionID, task.ID, bot.ID, bot.Harness, err)
 				fatalSessionRetried = true
