@@ -22,14 +22,35 @@ data class DesktopLandscapeFullscreenState(val isFullscreen: Boolean = false, va
 }
 data class DesktopVirtualCursorState(val nx: Double = 0.5, val ny: Double = 0.5, val dragging: Boolean = false) {
     fun synced(nx: Double, ny: Double): DesktopVirtualCursorState = copy(nx = nx.coerceIn(0.0, 1.0), ny = ny.coerceIn(0.0, 1.0))
-    fun movedBy(dxPx: Float, dyPx: Float, boxW: Float, boxH: Float, viewportScale: Float, density: Float): DesktopVirtualCursorState {
-        val w = maxOf(boxW.toDouble(), 120.0); val h = maxOf(boxH.toDouble(), 120.0); val speedDp = hypot(dxPx.toDouble(), dyPx.toDouble()) / maxOf(density.toDouble(), 1.0)
+    fun movedBy(
+        dxPx: Float,
+        dyPx: Float,
+        boxW: Float,
+        boxH: Float,
+        viewportScale: Float,
+        density: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        dtSec: Double? = null,
+    ): DesktopVirtualCursorState {
+        val (cwPx, chPx) = DesktopViewportState.fittedContentSize(boxW, boxH, imageW, imageH)
+        val safeDensity = maxOf(density.toDouble(), 1.0)
+        val wDp = maxOf(cwPx.toDouble() / safeDensity, 40.0)
+        val hDp = maxOf(chPx.toDouble() / safeDensity, 40.0)
+        val dxDp = dxPx.toDouble() / safeDensity
+        val dyDp = dyPx.toDouble() / safeDensity
+        val clampedDt = if (dtSec != null && dtSec.isFinite() && dtSec > 0.0) dtSec.coerceIn(0.004, 0.05) else (1.0 / 60.0)
+        val velocity = hypot(dxDp, dyDp) / clampedDt
         val gain = when {
-            speedDp < 3.0 -> 0.85
-            speedDp < 14.0 -> 1.25
-            else -> 1.85
+            velocity <= 80.0 -> 1.0
+            velocity < 400.0 -> 1.0 + 0.6 * ((velocity - 80.0) / 320.0)
+            else -> minOf(2.2, 1.6 + 0.6 * ((velocity - 400.0) / 400.0))
         }
-        val damping = maxOf(1.0, viewportScale.toDouble()); return copy(nx = (nx + (dxPx.toDouble() * gain) / (w * damping)).coerceIn(0.0, 1.0), ny = (ny + (dyPx.toDouble() * gain) / (h * damping)).coerceIn(0.0, 1.0))
+        val damping = maxOf(1.0, if (viewportScale.isFinite()) viewportScale.toDouble() else 1.0)
+        return copy(
+            nx = (nx + (dxDp * gain) / (wDp * damping)).coerceIn(0.0, 1.0),
+            ny = (ny + (dyDp * gain) / (hDp * damping)).coerceIn(0.0, 1.0),
+        )
     }
     fun screenOffset(boxW: Float, boxH: Float, meta: DesktopStreamMeta?, viewport: DesktopViewportState): Offset? { val m = meta ?: return null; if (boxW <= 0f || boxH <= 0f || m.imageWidth <= 0 || m.imageHeight <= 0) return null; val fitScale = minOf(boxW / m.imageWidth.toFloat(), boxH / m.imageHeight.toFloat()); val dw = m.imageWidth.toFloat() * fitScale; val dh = m.imageHeight.toFloat() * fitScale; val contentPt = Offset(x = (boxW - dw) / 2f + nx.toFloat() * dw, y = (boxH - dh) / 2f + ny.toFloat() * dh); return viewport.contentToViewport(contentPt, boxW, boxH) }
 }

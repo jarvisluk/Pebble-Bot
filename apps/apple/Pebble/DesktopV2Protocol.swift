@@ -324,3 +324,37 @@ struct DesktopMacScrollAccumulator: Sendable {
         return (stepX, stepY)
     }
 }
+enum DesktopTrackpadCursorMath {
+    static func step(
+        nx: Double,
+        ny: Double,
+        dx: Double,
+        dy: Double,
+        contentWidth: Double,
+        contentHeight: Double,
+        viewportScale: Double,
+        dt: Double? = nil
+    ) -> (nx: Double, ny: Double) {
+        let w = max(contentWidth, 40.0)
+        let h = max(contentHeight, 40.0)
+        let clampedDt: Double
+        if let dt, dt.isFinite, dt > 0 {
+            clampedDt = min(max(dt, 0.004), 0.05)
+        } else {
+            clampedDt = 1.0 / 60.0
+        }
+        let velocity = hypot(dx, dy) / clampedDt
+        let gain: Double
+        if velocity <= 80.0 {
+            gain = 1.0
+        } else if velocity < 400.0 {
+            gain = 1.0 + 0.6 * ((velocity - 80.0) / 320.0)
+        } else {
+            gain = min(2.2, 1.6 + 0.6 * ((velocity - 400.0) / 400.0))
+        }
+        let zoomDamping = max(1.0, viewportScale.isFinite ? viewportScale : 1.0)
+        let nextNx = min(max(nx + (dx * gain) / (w * zoomDamping), 0.0), 1.0)
+        let nextNy = min(max(ny + (dy * gain) / (h * zoomDamping), 0.0), 1.0)
+        return (nextNx, nextNy)
+    }
+}
