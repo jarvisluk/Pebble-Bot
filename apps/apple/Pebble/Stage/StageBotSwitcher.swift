@@ -62,7 +62,7 @@ struct StageBotSwitcher: View {
         if let bot = currentBot {
             let avatarImg = botAvatarMenuImage(
                 id: bot.id,
-                size: 18,
+                size: 20,
                 index: currentIndex,
                 avatar: bot.avatar,
                 color: bot.color,

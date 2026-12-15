@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -100,6 +101,7 @@ internal fun StageBotSwitcher(
     selectedBotId: String?,
     onSelectBot: (String) -> Unit,
     modifier: Modifier = Modifier,
+    avatarOnly: Boolean = false,
 ) {
     val p = LocalPalette.current
     var expanded by remember { mutableStateOf(false) }
@@ -124,41 +126,58 @@ internal fun StageBotSwitcher(
 
     val switchLabel = store.t("deskSwitchBot")
     Box(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (expanded) p.s1 else Color.Transparent)
-                .semantics { contentDescription = switchLabel }
-                .clickable(role = Role.DropdownList) { expanded = true }
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            BotAvatar(
-                id = currentBot.id,
-                size = 20.dp,
-                index = currentIndex,
-                avatar = currentBot.avatar,
-                color = currentBot.color,
-                busy = currentBot.isBusy,
-                interactive = false,
-            )
-            Text(
-                text = currentBot.displayName,
-                color = p.text,
-                fontSize = PebbleFont.secondary,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Icon(
-                painter = painterResource(PebbleIcons.KeyboardArrowDown),
-                contentDescription = null,
-                tint = p.mute,
-                modifier = Modifier.size(16.dp),
-            )
+        if (avatarOnly) {
+            IconButton(
+                onClick = { expanded = true },
+                modifier = Modifier.semantics { contentDescription = "$switchLabel: ${currentBot.displayName}" },
+            ) {
+                BotAvatar(
+                    id = currentBot.id,
+                    size = 24.dp,
+                    index = currentIndex,
+                    avatar = currentBot.avatar,
+                    color = currentBot.color,
+                    busy = currentBot.isBusy,
+                    interactive = false,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (expanded) p.s1 else Color.Transparent)
+                    .semantics { contentDescription = switchLabel }
+                    .clickable(role = Role.DropdownList) { expanded = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BotAvatar(
+                    id = currentBot.id,
+                    size = 20.dp,
+                    index = currentIndex,
+                    avatar = currentBot.avatar,
+                    color = currentBot.color,
+                    busy = currentBot.isBusy,
+                    interactive = false,
+                )
+                Text(
+                    text = currentBot.displayName,
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    painter = painterResource(PebbleIcons.KeyboardArrowDown),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         StageBotDropdownMenu(
             store = store,
