@@ -39,6 +39,17 @@ func formatCompactModelName(_ rawModel: String, fallback: String) -> String { va
 let thinkingLevelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; private let thinkingLevelSet = Set(thinkingLevelOrder); private let thinkingLevelDefaultPreference = ["high", "medium", "low", "xhigh", "max", "minimal", "off"]
 struct ModelVariant: Equatable, Hashable { let level: String; let modelId: String }
 struct GroupedModel: Identifiable, Equatable { let id: String; let hasVariants: Bool; let variants: [ModelVariant]; let defaultModelId: String }
+struct ModelCatalogRow: Identifiable, Equatable { var id: String { group.id }; let group: GroupedModel; let displayName: String; let routePrefix: String; let searchHaystack: String }
+func buildModelCatalogRows(_ rawModels: [String], displayNames: [String: String]? = nil, precomputedGroups: [GroupedModel]? = nil) -> [ModelCatalogRow] {
+    let groups = precomputedGroups ?? groupModelVariants(rawModels)
+    return groups.map { group in
+        let displayName = resolveGroupDisplayName(group, displayNames: displayNames)
+        let routePrefix = splitModelRoutePrefix(group.id).prefix
+        var parts = [group.id, displayName]
+        for v in group.variants where v.modelId != group.id { parts.append(v.modelId) }
+        return ModelCatalogRow(group: group, displayName: displayName, routePrefix: routePrefix, searchHaystack: parts.joined(separator: "\n").lowercased())
+    }
+}
 func splitThinkingLevelSuffix(_ rawModel: String) -> (base: String, level: String)? { let s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard !s.isEmpty else { return nil }; let dashIdx = s.lastIndex(of: "-"); let colonIdx = s.lastIndex(of: ":"); let sepIdx: String.Index; switch (dashIdx, colonIdx) { case let (d?, c?): sepIdx = d > c ? d : c; case let (d?, nil): sepIdx = d; case let (nil, c?): sepIdx = c; case (nil, nil): return nil }; let nextIdx = s.index(after: sepIdx); guard sepIdx > s.startIndex, nextIdx < s.endIndex else { return nil }; let base = String(s[..<sepIdx]); guard !base.isEmpty, !base.hasSuffix("/") else { return nil }; let suffix = String(s[nextIdx...]).lowercased(); guard thinkingLevelSet.contains(suffix) else { return nil }; return (base: base, level: suffix) }
 func groupModelVariants(_ rawModels: [String]) -> [GroupedModel] {
     var unique: [String] = []; var seen: Set<String> = []

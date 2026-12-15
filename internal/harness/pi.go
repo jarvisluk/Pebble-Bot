@@ -21,14 +21,17 @@ type PiHarness struct {
 	commands         map[string][]SlashCommand
 	modelsMu         sync.Mutex
 	models           []string
+	modelNames       map[string]string
 }
 type piProc struct {
 	*lineProc
-	binary, workspace, model, agent, sessionID, envDigest string
-	seq, contextWindow                                    int
-	stateChecked                                          bool
-	tempDir                                               string
-	cleanOnce                                             sync.Once
+	binary, workspace, model, agent, sessionID, permissionMode, envDigest string
+	seq, contextWindow                                                    int
+	stateChecked                                                          bool
+	tempDir                                                               string
+	cleanOnce                                                             sync.Once
+	permMu                                                                sync.Mutex
+	allowedTools                                                          map[string]bool
 }
 type piPlanItem struct {
 	Content    string `json:"content"`
@@ -118,7 +121,7 @@ func NewPiHarnessWithStateDir(stateDir string) *PiHarness {
 func (h *PiHarness) Kind() string  { return "pi" }
 func (h *PiHarness) Label() string { return "Pi" }
 func (h *PiHarness) PermissionCapabilities() PermissionCapabilities {
-	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto}, InteractiveApproval: false, SupportsAllowAlways: false}
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true}
 }
 func (h *PiHarness) SupportsCompact() bool { return true }
 func (h *PiHarness) SupportsSteer() bool   { return true }
@@ -163,9 +166,9 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	list := h.runRPCModels(ctx, bin, true)
+	list, names := h.runRPCModels(ctx, bin, true)
 	if len(list) == 0 {
-		list = h.runRPCModels(ctx, bin, false)
+		list, names = h.runRPCModels(ctx, bin, false)
 	}
 	if len(list) == 0 {
 		list = h.runListModels(ctx, bin, "--list-models", "--offline")
@@ -175,10 +178,31 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	}
 	if len(list) > 0 {
 		h.models = list
+		if len(names) > 0 {
+			h.modelNames = names
+		} else {
+			h.modelNames = nil
+		}
 	}
 	return append([]string(nil), h.models...), nil
 }
-func (h *PiHarness) runRPCModels(ctx context.Context, bin string, offline bool) []string {
+func (h *PiHarness) ModelDisplayNames(ctx context.Context) map[string]string {
+	h.modelsMu.Lock()
+	hasModels := len(h.models) > 0
+	h.modelsMu.Unlock()
+	zzIf(!hasModels, func() { _, _ = h.Models(ctx) })
+	h.modelsMu.Lock()
+	defer h.modelsMu.Unlock()
+	if len(h.modelNames) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h.modelNames))
+	for k, v := range h.modelNames {
+		out[k] = v
+	}
+	return out
+}
+func (h *PiHarness) runRPCModels(ctx context.Context, bin string, offline bool) ([]string, map[string]string) {
 	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	args := []string{"--mode", "rpc", "--no-session", "--no-tools", "--no-mcp"}
@@ -190,13 +214,13 @@ func (h *PiHarness) runRPCModels(ctx context.Context, bin string, offline bool) 
 	configureContextCommand(cmd)
 	lp, err := startLineProc(cmd)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	p := &piProc{lineProc: lp}
 	defer p.kill()
 	evt, err := h.call(fctx, p, map[string]any{"type": "get_available_models"})
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	return parsePiAvailableModels(evt.Data.Raw)
 }
@@ -205,27 +229,72 @@ var piThinkingLevelOrder = []string{"off", "minimal", "low", "medium", "high", "
 
 const piDefaultThinkingLevel = "medium"
 
+const piPermRequestPrefix = "__pebble_perm__:"
+
+const piPermGateExtensionJS = `const PREFIX = "__pebble_perm__:";
+export default function (pi) {
+  pi.on("tool_call", async (event, ctx) => {
+    const payload = JSON.stringify({
+      toolName: event.toolName || "",
+      toolCallId: event.toolCallId || "",
+      input: event.input && typeof event.input === "object" ? event.input : {},
+    });
+    const decision = await ctx.ui.select(PREFIX + payload, ["allow_once", "allow_always", "reject"]);
+    if (decision === "allow_once" || decision === "allow_always") {
+      return undefined;
+    }
+    if (typeof decision === "string" && decision.startsWith("reject:")) {
+      return { block: true, reason: decision.slice("reject:".length) || "Tool call denied by permission policy" };
+    }
+    return { block: true, reason: "Tool call denied by permission policy" };
+  });
+}
+`
+
 type piAvailableModel struct {
 	Provider         string                     `json:"provider"`
 	ID               string                     `json:"id"`
+	Name             string                     `json:"name"`
+	Reasoning        bool                       `json:"reasoning"`
 	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
 }
 
-func parsePiAvailableModels(raw []byte) []string {
+func piSupportedThinkingLevels(m piAvailableModel) []string {
+	if !m.Reasoning {
+		return nil
+	}
+	var levels []string
+	for _, level := range piThinkingLevelOrder {
+		v, ok := m.ThinkingLevelMap[level]
+		if ok && (len(v) == 0 || string(v) == "null") {
+			continue
+		}
+		if (level == "xhigh" || level == "max") && !ok {
+			continue
+		}
+		levels = append(levels, level)
+	}
+	return levels
+}
+func parsePiAvailableModels(raw []byte) ([]string, map[string]string) {
 	var resp struct {
 		Models []piAvailableModel `json:"models"`
 	}
 	if json.Unmarshal(raw, &resp) != nil {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[string]struct{})
+	names := make(map[string]string)
 	var list []string
-	add := func(id string) {
+	add := func(id, name string) {
 		if _, dup := seen[id]; dup {
 			return
 		}
 		seen[id] = struct{}{}
 		list = append(list, id)
+		if name != "" {
+			names[id] = name
+		}
 	}
 	for _, m := range resp.Models {
 		prov, id := strings.TrimSpace(m.Provider), strings.TrimSpace(m.ID)
@@ -233,23 +302,20 @@ func parsePiAvailableModels(raw []byte) []string {
 			continue
 		}
 		base := prov + "/" + id
-		add(base)
-		var levels []string
-		for _, level := range piThinkingLevelOrder {
-			v, ok := m.ThinkingLevelMap[level]
-			if !ok || len(v) == 0 || string(v) == "null" {
-				continue
-			}
-			levels = append(levels, level)
-		}
+		displayName := strings.TrimSpace(m.Name)
+		levels := piSupportedThinkingLevels(m)
 		if len(levels) < 2 {
+			add(base, displayName)
 			continue
 		}
 		for _, level := range levels {
-			add(base + ":" + level)
+			add(base+":"+level, displayName)
 		}
 	}
-	return list
+	if len(names) == 0 {
+		names = nil
+	}
+	return list, names
 }
 func splitPiModelThinking(raw string) (string, string) {
 	raw = strings.TrimSpace(raw)
@@ -337,7 +403,7 @@ func (h *PiHarness) Close() { h.pool.close() }
 func (h *PiHarness) Reload() {
 	h.pool.clear()
 	h.modelsMu.Lock()
-	h.models = nil
+	h.models, h.modelNames = nil, nil
 	h.modelsMu.Unlock()
 }
 func (h *PiHarness) drop(botID string, p *piProc) { h.pool.drop(botID, p) }
@@ -361,16 +427,17 @@ func (h *PiHarness) effectiveBinary() string {
 }
 func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), error) {
 	bot, bin, envDigest := opts.Bot, h.effectiveBinary(), poolEnvDigest(opts)
-	reqModel, reqAgent := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent)
+	reqModel, reqAgent, permMode := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent), EffectivePermissionMode(opts)
 	return h.pool.acquire(bot.ID, func(p *piProc) bool {
-		return p.binary == bin && p.workspace == bot.Workspace && sessionID != "" && p.sessionID == sessionID && p.envDigest == envDigest && p.agent == reqAgent && !(reqModel == "" && strings.TrimSpace(p.model) != "")
+		return p.binary == bin && p.workspace == bot.Workspace && sessionID != "" && p.sessionID == sessionID && p.permissionMode == permMode && p.envDigest == envDigest && p.agent == reqAgent && !(reqModel == "" && strings.TrimSpace(p.model) != "")
 	},
 		func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) },
 	)
 }
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
 	bot, avoidMutation, strict, textOnly := opts.Bot, shouldAvoidWorkspaceMutation(opts), isStrictHarnessIsolation(opts), opts.isTextOnly()
-	var isoAgentDir, isoSessionDir string
+	permMode := EffectivePermissionMode(opts)
+	var isoAgentDir, isoSessionDir, tempDir string
 	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
@@ -386,6 +453,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		if isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir); err != nil {
 			return nil, err
 		}
+		tempDir = isoAgentDir
 	}
 	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
 	if role == "" {
@@ -400,6 +468,23 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		args = append(args, "--no-approve")
 	} else {
 		args = append(args, "--approve")
+	}
+	if !textOnly && permMode != config.PermissionModeAuto {
+		extDir := tempDir
+		if extDir == "" {
+			var mkErr error
+			if extDir, mkErr = os.MkdirTemp("", "pebble-pi-perm-*"); mkErr != nil {
+				return nil, fmt.Errorf("create pi permission extension dir: %w", mkErr)
+			}
+			_ = os.Chmod(extDir, 0o700)
+			tempDir = extDir
+		}
+		extPath := filepath.Join(extDir, "pebble-permission-gate.js")
+		if wErr := os.WriteFile(extPath, []byte(piPermGateExtensionJS), 0o600); wErr != nil {
+			_ = os.RemoveAll(tempDir)
+			return nil, fmt.Errorf("write pi permission extension: %w", wErr)
+		}
+		args = append(args, "--extension", extPath)
 	}
 	if ephemeral {
 		args = append(args, "--no-session")
@@ -438,12 +523,12 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	cmd.Env = env
 	lp, err := startLineProc(cmd)
 	if err != nil {
-		if isoAgentDir != "" {
-			_ = os.RemoveAll(isoAgentDir)
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, envDigest: poolEnvDigest(opts), tempDir: isoAgentDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, envDigest: poolEnvDigest(opts), tempDir: tempDir}, nil
 }
 func piAgentDir(opts RunOptions) string {
 	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
@@ -630,23 +715,36 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			h.drop(bot.ID, p)
 		}
 	}
-	initProv, initModel := splitProviderModel(bot.Model)
+	initModelArg, _ := splitPiModelThinking(bot.Model)
+	initProv, initModel := splitProviderModel(initModelArg)
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	if bot.Model != "" && bot.Model != p.model {
 		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
-		if _, prevThinking := splitPiModelThinking(p.model); thinkingLevel == "" && prevThinking != "" {
+		prevModelArg, prevThinking := splitPiModelThinking(p.model)
+		if thinkingLevel == "" && prevThinking != "" {
 			thinkingLevel = piDefaultThinkingLevel
 		}
-		provider, id := splitModel(modelArg)
-		setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
-		if err != nil {
-			dropProc()
-			if ctx.Err() != nil {
-				return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		if modelArg != prevModelArg {
+			provider, id := splitModel(modelArg)
+			setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
+			if err != nil {
+				dropProc()
+				if ctx.Err() != nil {
+					return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				}
+				return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
 			}
-			return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
+			p.contextWindow, p.stateChecked = 0, false
+			if setEvt != nil {
+				var m struct {
+					ContextWindow int `json:"contextWindow"`
+				}
+				if json.Unmarshal(setEvt.Data.Raw, &m) == nil && m.ContextWindow > 0 {
+					p.contextWindow, p.stateChecked = m.ContextWindow, true
+				}
+			}
 		}
-		if thinkingLevel != "" {
+		if thinkingLevel != "" && (modelArg != prevModelArg || thinkingLevel != prevThinking) {
 			if _, err := h.call(ctx, p, map[string]any{"type": "set_thinking_level", "level": thinkingLevel}); err != nil {
 				dropProc()
 				if ctx.Err() != nil {
@@ -655,15 +753,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				return partial, fmt.Errorf("pi set_thinking_level %q for model %q: %w", thinkingLevel, bot.Model, err)
 			}
 		}
-		p.model, p.contextWindow, p.stateChecked = bot.Model, 0, false
-		if setEvt != nil {
-			var m struct {
-				ContextWindow int `json:"contextWindow"`
-			}
-			if json.Unmarshal(setEvt.Data.Raw, &m) == nil && m.ContextWindow > 0 {
-				p.contextWindow, p.stateChecked = m.ContextWindow, true
-			}
-		}
+		p.model = bot.Model
 	}
 	h.mu.Lock()
 	_, hasCachedCmds := h.commands[bot.ID]
@@ -999,6 +1089,58 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "extension_ui_request":
+				if evt.Method == "select" && strings.HasPrefix(evt.Title, piPermRequestPrefix) {
+					permReq, ok := parsePiPermissionRequest(evt)
+					if !ok {
+						_ = p.send(map[string]any{"type": "extension_ui_response", "id": evt.ID, "value": "reject:invalid permission request"})
+						continue
+					}
+					pCtx, pCancel := context.WithCancel(ctx)
+					reqID, formEntry := evt.ID, &activePermEntry{cancel: pCancel}
+					formMu.Lock()
+					if prev, exists := activeForms[reqID]; exists {
+						prev.cancel()
+					}
+					activeForms[reqID] = formEntry
+					formMu.Unlock()
+					go func() {
+						defer pCancel()
+						defer func() {
+							formMu.Lock()
+							if activeForms[reqID] == formEntry {
+								delete(activeForms, reqID)
+							}
+							formMu.Unlock()
+						}()
+						mode := EffectivePermissionMode(opts)
+						if mode == config.PermissionModeAuto || IsReadOnlyTool(permReq.Kind, permReq.ToolName) || (mode == config.PermissionModeAsk && p.isToolAllowed(permReq.ToolName)) {
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "allow_once"})
+							return
+						}
+						resp := ResolveApprovalDecision(pCtx, opts, permReq)
+						if pCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
+							return
+						}
+						if pCtx.Err() != nil && ctx.Err() != nil {
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "cancelled": true})
+							return
+						}
+						switch resp.Decision {
+						case "allow_always":
+							p.allowTool(permReq.ToolName)
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "allow_always"})
+						case "allow_once":
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "allow_once"})
+						default:
+							reason := strings.TrimSpace(resp.Reason)
+							if reason == "" {
+								reason = "Tool call denied by permission policy"
+							}
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "reject:" + reason})
+						}
+					}()
+					continue
+				}
 				switch evt.Method {
 				case "select", "confirm", "input", "editor":
 					if opts.OnQuestion == nil {
@@ -1165,6 +1307,50 @@ func emitPiPlan(evt piEvent, onPlan func(PlanProgress)) {
 		}
 	}
 	onPlan(PlanProgress{Done: done, Total: len(items), Current: current})
+}
+func (p *piProc) isToolAllowed(toolName string) bool {
+	key := strings.ToLower(strings.TrimSpace(toolName))
+	if key == "" {
+		return false
+	}
+	p.permMu.Lock()
+	defer p.permMu.Unlock()
+	return p.allowedTools[key]
+}
+func (p *piProc) allowTool(toolName string) {
+	key := strings.ToLower(strings.TrimSpace(toolName))
+	if key == "" {
+		return
+	}
+	p.permMu.Lock()
+	if p.allowedTools == nil {
+		p.allowedTools = make(map[string]bool)
+	}
+	p.allowedTools[key] = true
+	p.permMu.Unlock()
+}
+func parsePiPermissionRequest(evt piEvent) (PermissionRequest, bool) {
+	if evt.ID == "" || !strings.HasPrefix(evt.Title, piPermRequestPrefix) {
+		return PermissionRequest{}, false
+	}
+	var payload struct {
+		ToolName   string         `json:"toolName"`
+		ToolCallID string         `json:"toolCallId"`
+		Input      map[string]any `json:"input"`
+	}
+	if json.Unmarshal([]byte(strings.TrimPrefix(evt.Title, piPermRequestPrefix)), &payload) != nil {
+		return PermissionRequest{}, false
+	}
+	toolName := strings.TrimSpace(payload.ToolName)
+	if toolName == "" {
+		return PermissionRequest{}, false
+	}
+	return PermissionRequest{
+		ID:       evt.ID,
+		ToolName: toolName,
+		Kind:     ClassifyToolKind(toolName),
+		RawInput: payload.Input,
+	}, true
 }
 func piQuestionRequest(evt piEvent) (QuestionRequest, bool) {
 	if evt.ID == "" {

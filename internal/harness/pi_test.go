@@ -173,7 +173,7 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"get_available_models"'*)
-      printf '{"type":"response","id":"%s","command":"get_available_models","success":true,"data":{"models":[{"provider":"google-ai-ultra","id":"gemini-4-carbon","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":null,"max":null}},{"provider":"magpie","id":"acer/auto/hy4free","reasoning":false},{"provider":"custom","id":"single-level","reasoning":true,"thinkingLevelMap":{"high":"high"}}]}}\n' "$id"
+      printf '{"type":"response","id":"%s","command":"get_available_models","success":true,"data":{"models":[{"provider":"google-ai-ultra","id":"gemini-4-carbon","name":"Gemini 4 Carbon","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":null,"max":null}},{"provider":"magpie","id":"acer/auto/gemma-4-31b-it","name":"Gemma 4 31B IT","reasoning":true},{"provider":"magpie","id":"acer/auto/glm-5.3-flash","name":"GLM-5.3-Flash","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":null,"high":"high","xhigh":null,"max":"max"}},{"provider":"magpie","id":"acer/auto/hy4free","name":"Hy4","reasoning":false},{"provider":"custom","id":"single-level","name":"Single Level","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":null,"medium":null,"high":"high","xhigh":null,"max":null}}]}}\n' "$id"
       ;;
   esac
 done
@@ -182,17 +182,26 @@ done
 	h := &PiHarness{binary: script}
 	models := tbVal(h.Models(context.Background()))(t)
 	want := []string{
-		"google-ai-ultra/gemini-4-carbon",
 		"google-ai-ultra/gemini-4-carbon:low",
 		"google-ai-ultra/gemini-4-carbon:medium",
 		"google-ai-ultra/gemini-4-carbon:high",
+		"magpie/acer/auto/gemma-4-31b-it:off",
+		"magpie/acer/auto/gemma-4-31b-it:minimal",
+		"magpie/acer/auto/gemma-4-31b-it:low",
+		"magpie/acer/auto/gemma-4-31b-it:medium",
+		"magpie/acer/auto/gemma-4-31b-it:high",
+		"magpie/acer/auto/glm-5.3-flash:low",
+		"magpie/acer/auto/glm-5.3-flash:high",
+		"magpie/acer/auto/glm-5.3-flash:max",
 		"magpie/acer/auto/hy4free",
 		"custom/single-level",
 	}
-	tbFailIf(t, len(models) != len(want), "unexpected models: %#v", models)
+	tbFailIf(t, len(models) != len(want), "unexpected models (%d vs %d): %#v", len(models), len(want), models)
 	for i := range want {
 		tbFailIf(t, models[i] != want[i], "models[%d]=%q want %q (all=%#v)", i, models[i], want[i], models)
 	}
+	names := h.ModelDisplayNames(context.Background())
+	tbFailIf(t, names["google-ai-ultra/gemini-4-carbon:high"] != "Gemini 4 Carbon" || names["magpie/acer/auto/gemma-4-31b-it:medium"] != "Gemma 4 31B IT" || names["magpie/acer/auto/hy4free"] != "Hy4", "unexpected display names: %#v", names)
 }
 
 func TestPiModelThinkingWiring(t *testing.T) {
@@ -240,19 +249,128 @@ done
 	tbFailIf(t, res1.Text != "ok", "unexpected turn 1 text: %q", res1.Text)
 	bot.Model = "google-ai-ultra/gemini-4-carbon:low"
 	res2 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "second"}))(t, "turn 2 failed: %v")
-	tbFailIf(t, res2.Text != "ok" || res2.Usage.ContextWindowTokens != 1000000, "unexpected turn 2 result: %+v", res2)
-	bot.Model = "google-ai-ultra/gemini-4-carbon"
+	tbFailIf(t, res2.Text != "ok", "unexpected turn 2 result: %+v", res2)
+	bot.Model = "google-ai-ultra/gemini-4-neon:xhigh"
 	res3 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "third"}))(t, "turn 3 failed: %v")
-	tbFailIf(t, res3.Text != "ok", "unexpected turn 3 text: %q", res3.Text)
+	tbFailIf(t, res3.Text != "ok" || res3.Usage.ContextWindowTokens != 1000000, "unexpected turn 3 result: %+v", res3)
+	bot.Model = "google-ai-ultra/gemini-4-neon"
+	res4 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "fourth"}))(t, "turn 4 failed: %v")
+	tbFailIf(t, res4.Text != "ok", "unexpected turn 4 text: %q", res4.Text)
 	argsRaw := tbVal(os.ReadFile(argsLog))(t)
 	argsLines := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
 	tbFailIf(t, len(argsLines) != 1, "expected one spawned process, got %d:\n%s", len(argsLines), argsRaw)
 	tbFailIf(t, !strings.Contains(argsLines[0], "--model google-ai-ultra/gemini-4-carbon --thinking high") || strings.Contains(argsLines[0], "gemini-4-carbon:high"), "expected base --model with --thinking high, got args: %s", argsLines[0])
 	stdinRaw := tbVal(os.ReadFile(stdinLog))(t)
 	log := string(stdinRaw)
-	tbFailIf(t, !strings.Contains(log, `"type":"set_model"`) || !strings.Contains(log, `"modelId":"gemini-4-carbon"`) || strings.Contains(log, `"modelId":"gemini-4-carbon:low"`), "expected base modelId in set_model, got:\n%s", log)
-	tbFailIf(t, !strings.Contains(log, `"type":"set_thinking_level"`) || !strings.Contains(log, `"level":"low"`), "expected set_thinking_level low, got:\n%s", log)
-	tbFailIf(t, !strings.Contains(log, `"level":"medium"`), "expected reset to default thinking medium when switching back to base, got:\n%s", log)
+	tbFailIf(t, strings.Count(log, `"type":"set_model"`) != 1, "expected exactly 1 set_model (only when base model changed), got:\n%s", log)
+	tbFailIf(t, !strings.Contains(log, `"modelId":"gemini-4-neon"`) || strings.Contains(log, `"modelId":"gemini-4-neon:xhigh"`), "expected base modelId in set_model, got:\n%s", log)
+	tbFailIf(t, !strings.Contains(log, `"level":"low"`) || !strings.Contains(log, `"level":"xhigh"`) || !strings.Contains(log, `"level":"medium"`), "expected set_thinking_level low, xhigh, and medium reset, got:\n%s", log)
+}
+
+func TestPiPermissionModesAndCapabilities(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	caps := NewPiHarness().PermissionCapabilities()
+	tbFailIf(t, !caps.InteractiveApproval || !caps.SupportsAllowAlways || caps.SupportsNativeSandbox || len(caps.Modes) != 3, "unexpected PermissionCapabilities: %+v", caps)
+	dir := t.TempDir()
+	argsLog, stdinLog := filepath.Join(dir, "args.log"), filepath.Join(dir, "stdin.log")
+	script := filepath.Join(dir, "fake-pi-perm.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+while IFS= read -r line; do
+  printf '%%s\n' "$line" >> %q
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
+      if printf '%%s' "$line" | grep -q "ask_flow"; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-read","method":"select","title":"__pebble_perm__:{\"toolName\":\"read\",\"toolCallId\":\"tc1\",\"input\":{\"path\":\"README.md\"}}","options":["allow_once","allow_always","reject"]}'
+      elif printf '%%s' "$line" | grep -q "plan_flow"; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-plan-read","method":"select","title":"__pebble_perm__:{\"toolName\":\"read\",\"toolCallId\":\"tc1\",\"input\":{\"path\":\"README.md\"}}","options":["allow_once","allow_always","reject"]}'
+      else
+        printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"auto ok"}]}}\n'
+        printf '{"type":"agent_settled"}\n'
+      fi
+      ;;
+    *'"type":"extension_ui_response"'*)
+      if printf '%%s' "$line" | grep -q '"id":"perm-read"'; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-bash-1","method":"select","title":"__pebble_perm__:{\"toolName\":\"bash\",\"toolCallId\":\"tc2\",\"input\":{\"command\":\"ls\"}}","options":["allow_once","allow_always","reject"]}'
+      elif printf '%%s' "$line" | grep -q '"id":"perm-bash-1"'; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-bash-2","method":"select","title":"__pebble_perm__:{\"toolName\":\"bash\",\"toolCallId\":\"tc3\",\"input\":{\"command\":\"pwd\"}}","options":["allow_once","allow_always","reject"]}'
+      elif printf '%%s' "$line" | grep -q '"id":"perm-bash-2"'; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-write","method":"select","title":"__pebble_perm__:{\"toolName\":\"write\",\"toolCallId\":\"tc4\",\"input\":{\"path\":\"a.txt\"}}","options":["allow_once","allow_always","reject"]}'
+      elif printf '%%s' "$line" | grep -q '"id":"perm-write"'; then
+        printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ask ok"}]}}\n'
+        printf '{"type":"agent_settled"}\n'
+      elif printf '%%s' "$line" | grep -q '"id":"perm-plan-read"'; then
+        printf '%%s\n' '{"type":"extension_ui_request","id":"perm-plan-bash","method":"select","title":"__pebble_perm__:{\"toolName\":\"bash\",\"toolCallId\":\"tc5\",\"input\":{\"command\":\"rm -rf /\"}}","options":["allow_once","allow_always","reject"]}'
+      elif printf '%%s' "$line" | grep -q '"id":"perm-plan-bash"'; then
+        printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"plan ok"}]}}\n'
+        printf '{"type":"agent_settled"}\n'
+      fi
+      ;;
+  esac
+done
+`,
+		argsLog, stdinLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
+	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	resAuto := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "pi-perm", Workspace: dir, PermissionMode: config.PermissionModeAuto}, SessionID: "sess-perm", Prompt: "auto_flow"}))(t)
+	tbFailIf(t, resAuto.Text != "auto ok", "unexpected auto result: %+v", resAuto)
+
+	var prompted []string
+	resAsk := tbVal(h.RunTurn(ctx, RunOptions{
+		Bot:            config.BotConfig{ID: "pi-perm", Workspace: dir, PermissionMode: config.PermissionModeAsk},
+		SessionID:      "sess-perm",
+		PermissionMode: config.PermissionModeAsk,
+		Prompt:         "ask_flow",
+		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
+			prompted = append(prompted, req.ToolName)
+			if req.ToolName == "bash" {
+				return PermissionResponse{Decision: "allow_always"}, nil
+			}
+			return PermissionResponse{Decision: "reject", Reason: "no writes"}, nil
+		},
+	}))(t)
+	tbFailIf(t, resAsk.Text != "ask ok", "unexpected ask result: %+v", resAsk)
+	tbFailIf(t, len(prompted) != 2 || prompted[0] != "bash" || prompted[1] != "write", "expected read auto-allowed and bash allow_always cached, prompted=%v", prompted)
+
+	planPrompts := 0
+	resPlan := tbVal(h.RunTurn(ctx, RunOptions{
+		Bot:            config.BotConfig{ID: "pi-perm", Workspace: dir, PermissionMode: config.PermissionModePlan},
+		SessionID:      "sess-perm",
+		PermissionMode: config.PermissionModePlan,
+		Prompt:         "plan_flow",
+		OnPermission: func(_ context.Context, _ PermissionRequest) (PermissionResponse, error) {
+			planPrompts++
+			return PermissionResponse{Decision: "allow_once"}, nil
+		},
+	}))(t)
+	tbFailIf(t, resPlan.Text != "plan ok" || planPrompts != 0, "expected plan mode to resolve without prompting, res=%+v prompts=%d", resPlan, planPrompts)
+
+	argsLines := strings.Split(strings.TrimSpace(string(tbVal(os.ReadFile(argsLog))(t))), "\n")
+	tbFailIf(t, len(argsLines) != 3, "expected 3 isolated procs across auto/ask/plan, got %d:\n%v", len(argsLines), argsLines)
+	tbFailIf(t, strings.Contains(argsLines[0], "--extension"), "auto mode should not attach permission extension: %s", argsLines[0])
+	tbFailIf(t, !strings.Contains(argsLines[1], "--extension") || !strings.Contains(argsLines[1], "pebble-permission-gate.js"), "ask mode should attach permission extension: %s", argsLines[1])
+	tbFailIf(t, !strings.Contains(argsLines[2], "--extension") || !strings.Contains(argsLines[2], "pebble-permission-gate.js"), "plan mode should attach permission extension: %s", argsLines[2])
+
+	stdinText := string(tbVal(os.ReadFile(stdinLog))(t))
+	tbFailIf(t, !strings.Contains(stdinText, `"id":"perm-read"`) || !strings.Contains(stdinText, `"value":"allow_once"`), "expected read auto-allowed in ask mode:\n%s", stdinText)
+	tbFailIf(t, !strings.Contains(stdinText, `"id":"perm-bash-1"`) || !strings.Contains(stdinText, `"value":"allow_always"`), "expected bash-1 allow_always:\n%s", stdinText)
+	tbFailIf(t, !strings.Contains(stdinText, `"id":"perm-write"`) || !strings.Contains(stdinText, `"value":"reject:no writes"`), "expected write rejected:\n%s", stdinText)
+	tbFailIf(t, !strings.Contains(stdinText, `"id":"perm-plan-bash"`) || !strings.Contains(stdinText, `Plan mode only allows read-only analysis`), "expected plan bash rejected:\n%s", stdinText)
 }
 
 func TestPiPreservesUpstreamErrorWhenInterruptedDuringRetry(t *testing.T) {
