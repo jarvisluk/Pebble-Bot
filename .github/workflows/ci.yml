@@ -13,6 +13,27 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      wails: ${{ steps.filter.outputs.wails }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            wails:
+              - 'web/**'
+              - 'cmd/bot-hub-desktop/**'
+              - 'internal/**'
+              - 'build/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'Makefile'
+              - 'scripts/**'
+              - '.github/workflows/ci.yml'
+
   verify-web:
     runs-on: ubuntu-latest
     steps:
@@ -44,8 +65,19 @@ jobs:
           go test -count=1 -tags="$GO_TAGS" ./internal/web
           go test -count=1 -tags="$GO_TAGS" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
 
-  verify-go-channel:
+  verify-scripts:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run release and regression script unit tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
+
+  verify-go-channel:
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -57,10 +89,10 @@ jobs:
       - name: Run channel package tests with race detector
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -count=1 -tags="$GO_TAGS" ./internal/channel/...
+          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/channel/...
 
   verify-go-hub:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -72,10 +104,10 @@ jobs:
       - name: Run hub package tests with race detector
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -count=1 -tags="$GO_TAGS" ./internal/hub/...
+          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/hub/...
 
   verify-go-core:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -108,7 +140,7 @@ jobs:
             ./internal/runnerd/...
             ./cmd/libbothub/...
           )
-          go test -race -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
+          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
           # Test remaining non-race packages once without re-running already-tested packages
           ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
           COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... "${RACE_PKGS[@]}")
@@ -116,12 +148,6 @@ jobs:
           if [ -n "$REMAINING_PKGS" ]; then
             echo "$REMAINING_PKGS" | xargs go test -count=1 -tags="$GO_TAGS"
           fi
-
-      - name: Run release and regression script unit tests
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
 
   verify-cross:
     runs-on: ubuntu-latest
@@ -132,6 +158,15 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      - name: Cache cross-compile Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: verify-cross-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            verify-cross-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            verify-cross-${{ runner.os }}-
 
       - name: Verify Wails desktop shell (Linux purego)
         run: make verify-wails
@@ -152,6 +187,8 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS,purego" -o "$TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
 
   verify-wails:
+    needs: changes
+    if: needs.changes.outputs.wails == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
