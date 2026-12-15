@@ -38,6 +38,18 @@ func (m nodeProjectRelayMeta) effectiveRefNamespace() string {
 }
 func (m nodeProjectRelayMeta) isAutoPush() bool  { return m.AutoPush == nil || *m.AutoPush }
 func (m nodeProjectRelayMeta) isAutoFetch() bool { return m.AutoFetch == nil || *m.AutoFetch }
+func (m nodeProjectRelayMeta) effectiveAutoFastForward() string {
+	switch strings.ToLower(strings.TrimSpace(m.AutoFastForward)) {
+	case project.AutoFFOff:
+		return project.AutoFFOff
+	case project.AutoFFNonCurrent:
+		return project.AutoFFNonCurrent
+	case project.AutoFFCleanCurrent:
+		return project.AutoFFCleanCurrent
+	default:
+		return project.AutoFFCleanCurrent
+	}
+}
 
 type nodeWorkspaceSyncState struct {
 	lastDigest, pendingDigest   string
@@ -498,7 +510,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	}
 	if autoFF == "" {
 		meta := a.relayMetaFor(projectID)
-		autoFF = strings.ToLower(strings.TrimSpace(meta.AutoFastForward))
+		autoFF = meta.effectiveAutoFastForward()
 	}
 	var resp ProjectSyncResponse
 	if direction == "push" || direction == "both" {
@@ -756,7 +768,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if ws.ShadowWIP != nil {
 			shadowWIP = *ws.ShadowWIP
 		}
-		autoFF := meta.AutoFastForward
+		autoFF := meta.effectiveAutoFastForward()
 		if strings.TrimSpace(ws.AutoFastForward) != "" {
 			autoFF = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
 		}

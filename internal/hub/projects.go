@@ -168,6 +168,10 @@ type projectMountRuntime struct {
 	currentBranch                                    string
 	dirty                                            bool
 }
+type peerMirrorPushReq struct {
+	refNS        string
+	sourceNodeID string
+}
 
 func (h *Hub) Mirrors() *project.MirrorManager {
 	if h == nil {
@@ -182,6 +186,24 @@ func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
 	h.projectsMu.Lock()
 	h.standbyMirrorSyncFn = fn
 	h.projectsMu.Unlock()
+}
+func (h *Hub) SetPeerMirrorPushFunc(fn func(ctx context.Context, projectID, refNamespace, sourceNodeID string)) {
+	if h == nil {
+		return
+	}
+	h.projectsMu.Lock()
+	h.peerMirrorPushFn = fn
+	h.projectsMu.Unlock()
+}
+func (h *Hub) EnsureKnownProjectMirror(ctx context.Context, projectID string) error {
+	if h == nil || h.mirrors == nil {
+		return nil
+	}
+	if _, ok := h.findProjectConfig(projectID); !ok {
+		return nil
+	}
+	_, err := h.mirrors.EnsureMirror(ctx, projectID)
+	return err
 }
 func (h *Hub) SetProjectSyncIntervals(poll, debounce, standby time.Duration) {
 	if h == nil {
@@ -1953,10 +1975,65 @@ func (h *Hub) handleProjectSyncPushed(nodeID string, payload node.ProjectSyncPus
 }
 func (h *Hub) notifyAfterPush(proj project.ProjectConfig, sourceNodeID string, updatedRefs []string) {
 	h.broadcastProjectPolicyToNodes(context.Background(), proj, "node", sourceNodeID, updatedRefs)
-	if sourceNodeID != h.localProjectNodeID() {
+	localID := h.localProjectNodeID()
+	if sourceNodeID != localID {
 		h.queueLocalProjectFetch(proj.ID)
+	} else if sourceNodeID != "" && proj.Relay.EffectiveMode() == project.RelayModeHubMirror {
+		h.schedulePeerMirrorPush(proj.ID, proj.Relay.EffectiveRefNamespace(), sourceNodeID)
 	}
 	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "node", "nodeId": sourceNodeID, "updatedRefs": updatedRefs, "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
+}
+func (h *Hub) schedulePeerMirrorPush(projectID, refNS, sourceNodeID string) {
+	if h == nil || h.isClosed() || strings.TrimSpace(projectID) == "" || strings.TrimSpace(sourceNodeID) == "" {
+		return
+	}
+	h.projectsMu.Lock()
+	fn := h.peerMirrorPushFn
+	if fn == nil {
+		h.projectsMu.Unlock()
+		return
+	}
+	if h.projectPeerPushInFlight == nil {
+		h.projectPeerPushInFlight = make(map[string]bool)
+	}
+	if h.projectPeerPushPending == nil {
+		h.projectPeerPushPending = make(map[string]peerMirrorPushReq)
+	}
+	if h.projectPeerPushInFlight[projectID] {
+		h.projectPeerPushPending[projectID] = peerMirrorPushReq{refNS: refNS, sourceNodeID: sourceNodeID}
+		h.projectsMu.Unlock()
+		return
+	}
+	h.projectPeerPushInFlight[projectID] = true
+	h.projectsMu.Unlock()
+	if !h.GoBackground(func() {
+		curRefNS, curSourceNodeID := refNS, sourceNodeID
+		for {
+			baseCtx := h.bgCtx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			pctx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
+			fn(pctx, projectID, curRefNS, curSourceNodeID)
+			cancel()
+			h.projectsMu.Lock()
+			next, hasPending := h.projectPeerPushPending[projectID]
+			if !hasPending || h.isClosed() {
+				delete(h.projectPeerPushInFlight, projectID)
+				delete(h.projectPeerPushPending, projectID)
+				h.projectsMu.Unlock()
+				return
+			}
+			delete(h.projectPeerPushPending, projectID)
+			curRefNS, curSourceNodeID = next.refNS, next.sourceNodeID
+			h.projectsMu.Unlock()
+		}
+	}) {
+		h.projectsMu.Lock()
+		delete(h.projectPeerPushInFlight, projectID)
+		delete(h.projectPeerPushPending, projectID)
+		h.projectsMu.Unlock()
+	}
 }
 func (h *Hub) buildNotifyPayload(proj project.ProjectConfig, source, sourceNodeID string, updatedRefs []string) node.ProjectSyncNotifyPayload {
 	sw := proj.Sync.ShadowWIP
@@ -2458,6 +2535,65 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 	}
 	wg.Wait()
 	return int(synced.Load()), firstErr
+}
+func (h *Hub) PushProjectMirrorToPeer(ctx context.Context, peerBaseURL, peerToken, projectID, refNamespace, sourceNodeID string) error {
+	if h == nil || h.mirrors == nil {
+		return errors.New("mirror manager unavailable")
+	}
+	if err := project.ValidateProjectID(projectID); err != nil {
+		return err
+	}
+	if err := project.ValidateNodeID(sourceNodeID); err != nil {
+		return err
+	}
+	ns, err := project.NormalizeRefNamespace(refNamespace)
+	if err != nil {
+		return err
+	}
+	base := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
+	if base == "" {
+		return errors.New("peer base URL is required")
+	}
+	if err := project.ValidateRemoteURL(base); err != nil {
+		return err
+	}
+	if parsedBase, perr := url.Parse(base); perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment"}
+	}
+	tok := strings.TrimSpace(peerToken)
+	if strings.ContainsAny(tok, "\r\n\x00") {
+		return errors.New("peer token contains invalid control characters")
+	}
+	if !h.mirrors.MirrorExists(projectID) {
+		return nil
+	}
+	mirrorPath, err := h.mirrors.MirrorPath(projectID)
+	if err != nil {
+		return err
+	}
+	baseEnv := filterMirrorGitEnv(os.Environ())
+	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
+	if tok != "" {
+		baseEnv = append(baseEnv, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
+	}
+	peerGitURL := base + "/api/git/" + projectID + ".git"
+	refspec := fmt.Sprintf("+%s/%s/*:%s/%s/*", ns, sourceNodeID, ns, sourceNodeID)
+	args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "push", "--prune", "--no-tags", peerGitURL, refspec}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = baseEnv
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if tok != "" && len(tok) >= 4 {
+			msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("push mirror %q to peer: %s", projectID, msg)
+	}
+	return nil
 }
 func filterMirrorGitEnv(base []string) []string {
 	out := make([]string, 0, len(base))
