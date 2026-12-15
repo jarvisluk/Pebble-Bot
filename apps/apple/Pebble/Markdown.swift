@@ -52,13 +52,29 @@ struct MarkdownText: View {
 
     var body: some View {
         let blocks = Self.parse(text, useCache: !isStreaming)
-        let lastIdx = blocks.count - 1
+        let segments = Self.groupRenderSegments(blocks)
+        let lastSegIdx = segments.count - 1
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, b in
-                block(b, useInlineCache: !isStreaming || idx < lastIdx)
+            ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
+                let useSegCache = !isStreaming || idx < lastSegIdx
+                switch seg {
+                case let .prose(proseBlocks):
+                    HubSelectableMarkdownProse(
+                        blocks: proseBlocks,
+                        baseColor: color,
+                        useInlineCache: useSegCache
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(proseBlocks.enumerated()), id: \.offset) { pIdx, b in
+                                block(b, useInlineCache: useSegCache || pIdx < proseBlocks.count - 1)
+                            }
+                        }
+                    }
+                case let .widget(b):
+                    block(b, useInlineCache: useSegCache)
+                }
             }
         }
-        .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             if let href = WorkspaceLinkResolver.extractInternalFileHref(url) {
                 markdownFileLinkHandler?(href)

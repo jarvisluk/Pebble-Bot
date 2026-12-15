@@ -414,6 +414,7 @@ internal suspend fun PebbleStore.sendMessageImpl(
     text: String,
     mediaIds: List<String> = emptyList(),
     mode: String? = null,
+    replyTo: MessageReplyTo? = null,
 ): String? {
     if (!isConnected || baseURL.isEmpty()) {
         throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed"))
@@ -421,6 +422,9 @@ internal suspend fun PebbleStore.sendMessageImpl(
     val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
     if (!mode.isNullOrBlank()) body["mode"] = mode
+    if (replyTo != null && replyTo.messageId.isNotBlank()) {
+        body["replyTo"] = replyTo.toBodyMap()
+    }
     val d = api.call<TextResp>(
         "/api/bots/${encodeURIComponent(botId)}/message",
         method = "POST",

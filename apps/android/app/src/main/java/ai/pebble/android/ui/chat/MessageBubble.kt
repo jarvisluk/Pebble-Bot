@@ -2,10 +2,12 @@ package ai.pebble.android.ui.chat
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -103,6 +105,7 @@ import java.util.Locale
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.scaledIconDp
 
 internal val ChatThreadMaxWidth = 760.dp
@@ -148,6 +151,7 @@ internal fun ChatBubbleRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MessageBubble(
     store: PebbleStore,
@@ -158,16 +162,28 @@ fun MessageBubble(
     showCollabHeader: Boolean = true,
     bubbleColor: Color? = null,
     botId: String = "",
+    botName: String = "",
+    accentColor: Color? = null,
     inSidebar: Boolean = false,
     suppressedTaskFooterIds: Set<String> = emptySet(),
     onOpenStageRef: ((StageRef) -> Unit)? = null,
+    onReply: ((ChatMessage, String?) -> Unit)? = null,
+    onSelectText: ((ChatMessage) -> Unit)? = null,
+    onJumpToMessage: ((String) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val bubbleShape = if (inSidebar) RoundedCornerShape(16.dp) else PebbleDimens.bubbleShape
     val hPad = if (inSidebar) 12.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
     val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar)
     val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar)
+    val resolvedBotName = botName.ifEmpty { store.bots.firstOrNull { it.id == botId }?.displayName ?: botId }
+    val resolvedAccent = accentColor ?: p.accent
+    val hasActionMenu = onReply != null || onSelectText != null
+    val hasCopyableText = msg.body.isNotBlank()
+    var menuOpen by remember(msg.id) { mutableStateOf(false) }
 
     when (msg.role) {
         "user" -> {
@@ -175,7 +191,7 @@ fun MessageBubble(
             val userImages = allMedia.filter { it.isImage }
             val userFiles = allMedia.filterNot { it.isImage }
             val trimmedBody = msg.body.trim()
-            val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty()
+            val showBubble = trimmedBody.isNotEmpty() || userFiles.isNotEmpty() || msg.replyTo != null
             val botIdx = store.bots.indexOfFirst { it.id == botId }
             val botCustom = if (botIdx >= 0) store.bots[botIdx].color else null
             val linkColor = p.bot(botId, botIdx.coerceAtLeast(0), botCustom).collabInk
@@ -206,43 +222,87 @@ fun MessageBubble(
                         maxWidthFraction = maxWidthFraction,
                         maxBubbleWidth = maxBubbleWidth,
                     ) {
-                        Surface(
-                            color = if (inSidebar && p.dark) p.s2 else soft,
-                            shape = bubbleShape,
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                                horizontalAlignment = Alignment.Start,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                        Box {
+                            Surface(
+                                color = if (inSidebar && p.dark) p.s2 else soft,
+                                shape = bubbleShape,
+                                modifier = if (hasActionMenu) {
+                                    Modifier
+                                        .clip(bubbleShape)
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                menuOpen = true
+                                            },
+                                        )
+                                } else {
+                                    Modifier
+                                },
                             ) {
-                                if (trimmedBody.isNotEmpty()) {
-                                    SelectionContainer {
-                                        if (userImages.isNotEmpty()) {
-                                            UserMessageInlineText(
-                                                store = store,
-                                                text = msg.body,
-                                                images = userImages,
-                                                linkColor = linkColor,
-                                                onPreviewMedia = onPreviewMedia,
-                                            )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                                    horizontalAlignment = Alignment.Start,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    msg.replyTo?.let { reply ->
+                                        MessageReplyReferenceCard(
+                                            store = store,
+                                            reply = reply,
+                                            botName = resolvedBotName,
+                                            accentColor = resolvedAccent,
+                                            onUserBubble = true,
+                                            onJump = onJumpToMessage,
+                                        )
+                                    }
+                                    if (trimmedBody.isNotEmpty()) {
+                                        val userBody: @Composable () -> Unit = {
+                                            if (userImages.isNotEmpty()) {
+                                                UserMessageInlineText(
+                                                    store = store,
+                                                    text = msg.body,
+                                                    images = userImages,
+                                                    linkColor = linkColor,
+                                                    onPreviewMedia = onPreviewMedia,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = msg.body,
+                                                    color = p.text,
+                                                    fontSize = PebbleFont.body,
+                                                    lineHeight = PebbleFont.body * 1.45f,
+                                                )
+                                            }
+                                        }
+                                        if (hasActionMenu) {
+                                            userBody()
                                         } else {
-                                            Text(
-                                                text = msg.body,
-                                                color = p.text,
-                                                fontSize = PebbleFont.body,
-                                                lineHeight = PebbleFont.body * 1.45f,
-                                            )
+                                            SelectionContainer { userBody() }
                                         }
                                     }
+                                    if (userFiles.isNotEmpty()) {
+                                        MediaGrid(
+                                            store = store,
+                                            media = userFiles,
+                                            hideImages = true,
+                                            onPreviewMedia = onPreviewMedia,
+                                        )
+                                    }
                                 }
-                                if (userFiles.isNotEmpty()) {
-                                    MediaGrid(
-                                        store = store,
-                                        media = userFiles,
-                                        hideImages = true,
-                                        onPreviewMedia = onPreviewMedia,
-                                    )
-                                }
+                            }
+                            if (hasActionMenu) {
+                                MessageActionMenu(
+                                    expanded = menuOpen,
+                                    onDismiss = { menuOpen = false },
+                                    store = store,
+                                    hasText = hasCopyableText,
+                                    onReply = onReply?.let { cb -> { cb(msg, null) } },
+                                    onCopy = {
+                                        copyToClipboard(context, msg.body)
+                                        store.showToast(store.t("copied"))
+                                    },
+                                    onSelectText = onSelectText?.let { cb -> { cb(msg) } },
+                                )
                             }
                         }
                     }
@@ -296,106 +356,148 @@ fun MessageBubble(
                 maxBubbleWidth = maxBubbleWidth,
                 modifier = modifier,
             ) {
-                Surface(
-                    modifier = Modifier.testTag("chat.message.assistant"),
-                    color = if (inSidebar) p.s1 else p.card,
-                    shape = bubbleShape,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                Box {
+                    Surface(
+                        modifier = Modifier
+                            .testTag("chat.message.assistant")
+                            .then(
+                                if (hasActionMenu) {
+                                    Modifier
+                                        .clip(bubbleShape)
+                                        .combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                menuOpen = true
+                                            },
+                                        )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                        color = if (inSidebar) p.s1 else p.card,
+                        shape = bubbleShape,
                     ) {
-                        val from = msg.from.orEmpty()
-                        if (from.startsWith("routine:")) {
-                            Text(
-                                text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))),
-                                color = p.accent,
-                                fontSize = PebbleFont.secondary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        if (msg.body.isNotEmpty()) {
-                            androidx.compose.runtime.CompositionLocalProvider(
-                                LocalMarkdownMessageContext provides MarkdownMessageContext(
-                                    role = msg.role,
-                                    originHost = msg.originHost,
-                                ),
-                            ) {
-                                MarkdownText(text = msg.body)
+                        Column(
+                            modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val from = msg.from.orEmpty()
+                            if (from.startsWith("routine:")) {
+                                Text(
+                                    text = store.t("routineReceiptFrom", mapOf("name" to from.removePrefix("routine:"))),
+                                    color = p.accent,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
-                        }
-                        MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta.joinToString(" · "),
-                                color = p.mute,
-                                fontSize = PebbleFont.secondary,
-                            )
-                        }
-                        val taskStage = msg.stage?.takeIf {
-                            it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
-                                !it.taskId.isNullOrBlank() &&
-                                it.taskId !in suppressedTaskFooterIds
-                        }
-                        if (taskStage != null) {
-                            val tid = taskStage.taskId.orEmpty()
-                            val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
-                            val liveTask = store.tasks[targetBotId].orEmpty().firstOrNull { it.id == tid }
-                            val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }
-                            val (fg, bg) = taskStatusColors(statusRaw, p)
-                            val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }
-                            androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onOpenStageRef?.invoke(taskStage) }
-                                    .padding(vertical = 6.dp)
-                                    .testTag("chat.message.taskFooter"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            msg.replyTo?.let { reply ->
+                                MessageReplyReferenceCard(
+                                    store = store,
+                                    reply = reply,
+                                    botName = resolvedBotName,
+                                    accentColor = resolvedAccent,
+                                    onUserBubble = false,
+                                    onJump = onJumpToMessage,
+                                )
+                            }
+                            if (msg.body.isNotEmpty()) {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    LocalMarkdownMessageContext provides MarkdownMessageContext(
+                                        role = msg.role,
+                                        originHost = msg.originHost,
+                                    ),
                                 ) {
-                                    ai.pebble.android.ui.theme.BotAvatar(
-                                        id = liveTask?.let(::subBotAvatarSeed) ?: "$targetBotId:$tid",
-                                        size = 18.dp,
-                                        color = parentBotColorHex(targetBotId, store.bots),
-                                        busy = isSubBotRunning(statusRaw),
-                                        subBot = true,
-                                    )
-                                    Text(
-                                        text = label,
-                                        color = p.text,
-                                        fontSize = PebbleFont.caption,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    Surface(color = bg, shape = CircleShape) {
+                                    MarkdownText(text = msg.body, selectable = !hasActionMenu)
+                                }
+                            }
+                            MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    text = meta.joinToString(" · "),
+                                    color = p.mute,
+                                    fontSize = PebbleFont.secondary,
+                                )
+                            }
+                            val taskStage = msg.stage?.takeIf {
+                                it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
+                                    !it.taskId.isNullOrBlank() &&
+                                    it.taskId !in suppressedTaskFooterIds
+                            }
+                            if (taskStage != null) {
+                                val tid = taskStage.taskId.orEmpty()
+                                val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
+                                val liveTask = store.tasks[targetBotId].orEmpty().firstOrNull { it.id == tid }
+                                val statusRaw = liveTask?.status ?: taskStage.subtitle.orEmpty().ifEmpty { "completed" }
+                                val (fg, bg) = taskStatusColors(statusRaw, p)
+                                val label = taskStage.title.orEmpty().ifEmpty { liveTask?.displayTitle ?: tid }
+                                androidx.compose.material3.HorizontalDivider(color = p.s2, thickness = 0.5.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onOpenStageRef?.invoke(taskStage) }
+                                        .padding(vertical = 6.dp)
+                                        .testTag("chat.message.taskFooter"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        ai.pebble.android.ui.theme.BotAvatar(
+                                            id = liveTask?.let(::subBotAvatarSeed) ?: "$targetBotId:$tid",
+                                            size = 18.dp,
+                                            color = parentBotColorHex(targetBotId, store.bots),
+                                            busy = isSubBotRunning(statusRaw),
+                                            subBot = true,
+                                        )
                                         Text(
-                                            text = taskStatusText(statusRaw, store),
-                                            color = fg,
+                                            text = label,
+                                            color = p.text,
                                             fontSize = PebbleFont.caption,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
+                                        Surface(color = bg, shape = CircleShape) {
+                                            Text(
+                                                text = taskStatusText(statusRaw, store),
+                                                color = fg,
+                                                fontSize = PebbleFont.caption,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
+                                    Text(
+                                        text = "${store.t("stageOpenAction")} ›",
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
                                 }
-                                Text(
-                                    text = "${store.t("stageOpenAction")} ›",
-                                    color = p.text2,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                )
                             }
                         }
+                    }
+                    if (hasActionMenu) {
+                        MessageActionMenu(
+                            expanded = menuOpen,
+                            onDismiss = { menuOpen = false },
+                            store = store,
+                            hasText = hasCopyableText,
+                            onReply = onReply?.let { cb -> { cb(msg, null) } },
+                            onCopy = {
+                                copyToClipboard(context, msg.body)
+                                store.showToast(store.t("copied"))
+                            },
+                            onSelectText = onSelectText?.let { cb -> { cb(msg) } },
+                        )
                     }
                 }
             }

@@ -24,6 +24,7 @@ import { QuestionCard } from '../QuestionCard';
 import { SecretRequestCard } from '../SecretRequestCard';
 import { isSubBotLive } from '../../lib/tasks';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
 import { CollabRow, MessageRow } from './MessageRow';
 import { QueuedTray } from './QueuedTray';
 import { SubBotCard } from './SubBotCard';
@@ -70,6 +71,8 @@ interface ChatMessageListProps {
   onInspectRipple?: (rippleId: string) => void;
   onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onPreviewImage: (media: import('../../types').MessageMedia) => void;
+  onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
   onReplyApproval: (
     id: string,
     decision: 'allow_once' | 'allow_always' | 'reject',
@@ -129,6 +132,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onInspectRipple,
   onCloseRipple,
   onPreviewImage,
+  onReplyMessage,
+  onJumpToMessage,
   onReplyApproval,
   onRespondCard,
   onReplyQuestion,
@@ -155,6 +160,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const [visibleLimit, setVisibleLimit] = useState(initialVisibleLimit);
+  const [ctxMenu, setCtxMenu] = useState<MessageContextMenuState | null>(null);
   const threadRef = useRef<HTMLDivElement>(null);
   const lastFlashedElRef = useRef<HTMLElement | null>(null);
   const pendingTopRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
@@ -560,6 +566,42 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return flags;
   }, [timelineItems, visibleEntries, visibleStart, showContextStats]);
 
+  const msgById = useMemo(() => {
+    const map = new Map<string, ChatMessage>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
+
+  const handleThreadContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (!onReplyMessage) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('a, input, textarea, button, pre, code')) return;
+      const rowEl = target.closest('[data-mid]') as HTMLElement | null;
+      if (!rowEl) return;
+      const mid = rowEl.getAttribute('data-mid') || '';
+      const msg = msgById.get(mid);
+      if (!msg || !['user', 'assistant', 'agent_reply'].includes(msg.role)) return;
+      let selectedText = '';
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) {
+        const anchorNode = sel.anchorNode;
+        const focusNode = sel.focusNode;
+        if (anchorNode && focusNode && rowEl.contains(anchorNode) && rowEl.contains(focusNode)) {
+          selectedText = sel.toString().trim();
+        }
+      }
+      e.preventDefault();
+      setCtxMenu({ msg, x: e.clientX, y: e.clientY, selectedText });
+    },
+    [msgById, onReplyMessage]
+  );
+
+  const handleCopyText = useCallback((text: string) => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).catch(() => {});
+  }, []);
+
   return (
     <div
       ref={scrollRef}
@@ -567,7 +609,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       className="scroll"
       onScroll={handleListScroll}
     >
-      <div ref={threadRef} id={inDesktopSidebar ? undefined : 'thread'} className="thread">
+      <div
+        ref={threadRef}
+        id={inDesktopSidebar ? undefined : 'thread'}
+        className="thread"
+        onContextMenu={handleThreadContextMenu}
+      >
         {!activeBot ? (
           <div className="hello">
             <h2>{t('emptyBotsTitle')}</h2>
@@ -686,6 +733,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     showStamp={showStamp}
                     freshClass={freshClass}
                     activeBotId={activeBot.id}
+                    activeBotName={activeBot.name}
                     activeBotColor={activeBotColor}
                     showContextStats={showContextStats}
                     canUseTerminal={canUseTerminal}
@@ -694,6 +742,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     hasStageTask={hasStageTask}
                     onToggleReply={handleToggleReply}
                     onPreviewImage={onPreviewImage}
+                    onReplyMessage={onReplyMessage}
+                    onJumpToMessage={onJumpToMessage}
                     onOpenStageRef={onOpenStageRef}
                     bots={isSubStageRow ? bots : undefined}
                     stageTask={isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined}
@@ -775,6 +825,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           </>
         )}
       </div>
+      {onReplyMessage && (
+        <MessageContextMenu
+          menu={ctxMenu}
+          lang={lang}
+          onReply={onReplyMessage}
+          onCopy={handleCopyText}
+          onClose={() => setCtxMenu(null)}
+        />
+      )}
     </div>
   );
 };

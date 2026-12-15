@@ -153,6 +153,26 @@ data class ContextStatsSummary(
 )
 
 @Serializable
+data class MessageReplyTo(
+    val messageId: String,
+    val role: String? = null,
+    val senderName: String? = null,
+    val excerpt: String? = null,
+    val quote: String? = null,
+) {
+    val displayExcerpt: String
+        get() = quote?.trim().takeIf { !it.isNullOrEmpty() } ?: excerpt?.trim().orEmpty()
+
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("messageId", messageId)
+        role?.takeIf { it.isNotBlank() }?.let { put("role", it) }
+        senderName?.takeIf { it.isNotBlank() }?.let { put("senderName", it) }
+        excerpt?.takeIf { it.isNotBlank() }?.let { put("excerpt", it) }
+        quote?.takeIf { it.isNotBlank() }?.let { put("quote", it) }
+    }
+}
+
+@Serializable
 data class QueuedItem(
     val id: Long,
     val text: String = "",
@@ -165,6 +185,7 @@ data class QueuedItem(
     val fromBotId: String? = null,
     val createdAt: String? = null,
     val mediaCount: Int = 0,
+    val replyTo: MessageReplyTo? = null,
 ) {
     val resolvedKind: String
         get() {
@@ -467,6 +488,7 @@ data class ChatMessage(
     val media: List<MessageMedia>? = null,
     val stage: StageRef? = null,
     val card: ChatCard? = null,
+    val replyTo: MessageReplyTo? = null,
     val createdAt: String? = null,
     val tools: List<String>? = null,
     val durationMs: Double? = null,

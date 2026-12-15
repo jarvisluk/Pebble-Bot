@@ -13,6 +13,8 @@ struct ChatView: View {
 
     @State private var sendErr = ""
     @State private var previewMedia: MessageMedia?
+    @State private var replyingTo: MessageReplyTo? = nil
+    @State private var selectTextMessage: ChatMessage? = nil
     @State private var commands: [SlashCommandItem] = []
     @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
@@ -237,6 +239,8 @@ struct ChatView: View {
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner))
                 sendErr = ""
                 previewMedia = nil
+                replyingTo = nil
+                selectTextMessage = nil
                 commands = hub.cachedCommands(for: nextBotId)
                 pendingDrop = nil
                 chatDropTargeted = false
@@ -309,6 +313,19 @@ struct ChatView: View {
             .hubMarkdownFileLinks(botId: botId)
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
+            }
+            .sheet(item: $selectTextMessage) { msg in
+                MessageSelectTextSheet(
+                    message: msg,
+                    botName: name,
+                    onQuote: { selected in
+                        replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected)
+                    },
+                    onDismiss: {
+                        selectTextMessage = nil
+                    }
+                )
+                .hubSheetFrame(width: 480, height: 380)
             }
             .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }
             .onChange(of: hub.bots.map(\.id)) { _, ids in
@@ -722,6 +739,7 @@ struct ChatView: View {
                 commands: commands,
                 pendingDrop: pendingDrop,
                 sendErr: $sendErr,
+                replyTo: $replyingTo,
                 onWillSend: {
                     cancelJumpToLatest()
                     scrollCtl.isPinnedToBottom = true
@@ -1148,9 +1166,20 @@ struct ChatView: View {
                         msg: m,
                         soft: pal.soft,
                         botId: botId,
+                        botName: name,
+                        accentColor: pal.accent,
                         inSidebar: inDesktopSidebar,
                         suppressedTaskFooterIds: suppressedTaskIds,
-                        onPreviewMedia: { previewMedia = $0 }
+                        onPreviewMedia: { previewMedia = $0 },
+                        onReply: { target, quote in
+                            replyingTo = makeMessageReplyTarget(msg: target, botName: name, hub: hub, quote: quote)
+                        },
+                        onSelectText: { target in
+                            selectTextMessage = target
+                        },
+                        onJumpToMessage: { targetId in
+                            jumpToMessageById(targetId)
+                        }
                     )
                 }
             }
@@ -1642,6 +1671,29 @@ struct ChatView: View {
     /// 被合并进协作 chip 的消息映射到 chip 本身，其余消息就是自身的行。
     private func timelineEntryId(forMessage messageId: String) -> String {
         timelineSnapshot.entryIdByMessageId[messageId] ?? messageId
+    }
+
+    private func jumpToMessageById(_ targetId: String) {
+        let entries = timelineEntries
+        guard let idx = entries.firstIndex(where: { entry in
+            switch entry {
+            case let .message(m):
+                return m.id == targetId
+            case let .collab(_, _, items, _):
+                return items.contains(where: { $0.id == targetId })
+            }
+        }) else {
+            return
+        }
+        let targetEntry = entries[idx]
+        if case let .message(m) = targetEntry, m.role == "agent_reply" {
+            hub.expandedAgentReplyIds.insert(m.id)
+        }
+        let neededFromTail = entries.count - idx + 6
+        if visibleRowLimit < neededFromTail {
+            visibleRowLimit = max(visibleRowLimit, neededFromTail)
+        }
+        searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: targetEntry.id)
     }
 
     private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {

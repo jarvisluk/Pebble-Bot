@@ -353,7 +353,13 @@ extension HubStore {
     }
 
     @discardableResult
-    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil) async throws -> String? {
+    func sendMessage(
+        _ botId: String,
+        _ text: String,
+        mediaIds: [String] = [],
+        mode: String? = nil,
+        replyTo: MessageReplyTo? = nil
+    ) async throws -> String? {
         guard isConnected && !baseURL.isEmpty else {
             throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed"))
         }
@@ -363,6 +369,9 @@ extension HubStore {
         }
         if let mode, !mode.isEmpty {
             body["mode"] = mode
+        }
+        if let replyTo, !replyTo.messageId.isEmpty {
+            body["replyTo"] = replyTo.jsonDictionary
         }
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

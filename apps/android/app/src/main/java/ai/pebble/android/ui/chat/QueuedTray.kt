@@ -521,6 +521,15 @@ internal fun QueuedTray(
                                     )
                                 }
                             }
+                            item.replyTo?.let { reply ->
+                                MessageReplyReferenceCard(
+                                    store = store,
+                                    reply = reply,
+                                    botName = queuedSourceLabel(store, item),
+                                    accentColor = pal.accent,
+                                    onUserBubble = isUser,
+                                )
+                            }
                             if (isEditing) {
                                 editBlock()
                             } else {

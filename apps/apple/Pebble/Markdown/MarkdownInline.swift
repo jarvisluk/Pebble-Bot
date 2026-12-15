@@ -179,6 +179,7 @@ extension MarkdownText {
                     }
                     var codeAttr = AttributedString(content)
                     codeAttr.font = AppFont.font(.secondary, design: .monospaced)
+                    codeAttr.inlinePresentationIntent = .code
                     codeAttr.backgroundColor = palette.s2
                     codeAttr.foregroundColor = baseColor
                     result.append(codeAttr)
@@ -250,6 +251,7 @@ extension MarkdownText {
                         case "code", "kbd":
                             var tagAttr = AttributedString(inner)
                             tagAttr.font = AppFont.font(.secondary, design: .monospaced)
+                            tagAttr.inlinePresentationIntent = .code
                             tagAttr.backgroundColor = palette.s2
                             tagAttr.foregroundColor = baseColor
                             result.append(tagAttr)

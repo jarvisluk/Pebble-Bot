@@ -194,9 +194,37 @@ struct MessageBubble: View {
     var showCollabHeader: Bool = true
     var bubbleColor: Color? = nil
     var botId: String = ""
+    var botName: String = ""
+    var accentColor: Color? = nil
     var inSidebar: Bool = false
     var suppressedTaskFooterIds: Set<String> = []
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
+    var onReply: ((ChatMessage, String?) -> Void)? = nil
+    var onSelectText: ((ChatMessage) -> Void)? = nil
+    var onJumpToMessage: ((String) -> Void)? = nil
+
+    private var resolvedBotName: String {
+        if !botName.isEmpty { return botName }
+        return hub.bots.first { $0.id == botId }?.displayName ?? botId
+    }
+
+    private var resolvedAccentColor: Color {
+        accentColor ?? p.accent
+    }
+
+    private func makeActionCallbacks(copyable: Bool = true) -> MessageActionCallbacks? {
+        let canReply = onReply != nil
+        let canCopy = copyable && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSelect = onSelectText != nil && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard canReply || canCopy || canSelect else { return nil }
+        return MessageActionCallbacks(
+            messageId: msg.id,
+            onReply: canReply ? { onReply?(msg, nil) } : nil,
+            onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil,
+            onCopy: canCopy ? { copyToClipboard(msg.body) } : nil,
+            onSelectText: canSelect ? { onSelectText?(msg) } : nil
+        )
+    }
 
     var body: some View {
         let hPad: CGFloat = inSidebar ? 12 : 16
@@ -208,10 +236,11 @@ struct MessageBubble: View {
             let userImages = allMedia.filter(\.isImage)
             let userFiles = allMedia.filter { !$0.isImage }
             let trimmedBody = msg.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty
+            let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty || msg.replyTo != nil
             let linkIdx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0)
             let linkBot = hub.bots.first { $0.id == botId }
             let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+            let actions = makeActionCallbacks()
             VStack(alignment: .trailing, spacing: 6) {
                 if !userImages.isEmpty {
                     ChatBubbleRowLayout(
@@ -237,6 +266,15 @@ struct MessageBubble: View {
                         vPad: vPad
                     ) {
                         VStack(alignment: .leading, spacing: 6) {
+                            if let reply = msg.replyTo {
+                                MessageReplyReferenceCard(
+                                    reply: reply,
+                                    botName: resolvedBotName,
+                                    accentColor: resolvedAccentColor,
+                                    onUserBubble: true,
+                                    onJump: onJumpToMessage
+                                )
+                            }
                             if !trimmedBody.isEmpty {
                                 if !userImages.isEmpty {
                                     UserMessageInlineText(
@@ -246,16 +284,20 @@ struct MessageBubble: View {
                                         onPreviewMedia: onPreviewMedia
                                     )
                                 } else {
-                                    Text(msg.body)
-                                        .font(AppFont.font(.body))
-                                        .textSelection(.enabled)
+                                    HubSelectablePlainText(text: msg.body)
                                 }
                             }
                             if !userFiles.isEmpty {
                                 MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia)
                             }
                         }
+                        .environment(\.messageActionCallbacks, actions)
                     }
+                    .hubMessageBubbleContextMenu(
+                        onReply: actions?.onReply,
+                        onCopy: actions?.onCopy,
+                        onSelectText: actions?.onSelectText
+                    )
                 }
                 let isRead = !(msg.botReadAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
@@ -287,6 +329,7 @@ struct MessageBubble: View {
                 contextMeta,
                 (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil,
             ].compactMap { $0 }
+            let actions = makeActionCallbacks()
             ChatBubbleSurface(
                 alignment: .leading,
                 inSidebar: inSidebar,
@@ -299,6 +342,15 @@ struct MessageBubble: View {
                     if let from = msg.from, from.hasPrefix("routine:") {
                         Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))]))
                             .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent)
+                    }
+                    if let reply = msg.replyTo {
+                        MessageReplyReferenceCard(
+                            reply: reply,
+                            botName: resolvedBotName,
+                            accentColor: resolvedAccentColor,
+                            onUserBubble: false,
+                            onJump: onJumpToMessage
+                        )
                     }
                     if !msg.body.isEmpty {
                         MarkdownText(text: msg.body)
@@ -362,14 +414,27 @@ struct MessageBubble: View {
                         .accessibilityIdentifier("chat.message.taskFooter")
                     }
                 }
+                .environment(\.messageActionCallbacks, actions)
             }
+            .hubMessageBubbleContextMenu(
+                onReply: actions?.onReply,
+                onCopy: actions?.onCopy,
+                onSelectText: actions?.onSelectText
+            )
             .accessibilityIdentifier("chat.message.assistant")
         case "agent_reply":
+            let actions = makeActionCallbacks()
             AgentReplyBubble(
                 msg: msg,
                 botId: botId,
                 inSidebar: inSidebar,
                 onPreviewMedia: onPreviewMedia
+            )
+            .environment(\.messageActionCallbacks, actions)
+            .hubMessageBubbleContextMenu(
+                onReply: actions?.onReply,
+                onCopy: actions?.onCopy,
+                onSelectText: actions?.onSelectText
             )
             .accessibilityIdentifier("chat.message.agent_reply")
         case "bot_out", "bot_in":
@@ -792,21 +857,31 @@ struct UserMessageInlineText: View {
     }
 
     var body: some View {
-        Text(attributedContent)
-            .font(AppFont.font(.body))
-            .textSelection(.enabled)
-            .tint(linkColor)
-            .environment(\.openURL, OpenURLAction { url in
+        HubSelectablePlainText(
+            text: text,
+            attributed: attributedContent,
+            onOpenURL: { url in
                 if url.scheme == "pebble-img",
                    let host = url.host,
                    let idx = Int(host),
                    idx >= 1,
                    idx <= images.count {
                     onPreviewMedia?(images[idx - 1])
-                    return .handled
                 }
-                return .systemAction
-            })
+            }
+        )
+        .tint(linkColor)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "pebble-img",
+               let host = url.host,
+               let idx = Int(host),
+               idx >= 1,
+               idx <= images.count {
+                onPreviewMedia?(images[idx - 1])
+                return .handled
+            }
+            return .systemAction
+        })
     }
 }
 

@@ -156,6 +156,7 @@ var applePlatformShellFiles = map[string]bool{
 	"apps/apple/Pebble/PermissionsManager.swift":   true,
 	"apps/apple/Pebble/Platform.swift":                 true,
 	"apps/apple/Pebble/PlatformAttachmentPicker.swift": true,
+	"apps/apple/Pebble/PlatformMarkdownSelection.swift": true,
 	"apps/apple/Pebble/PushManager.swift":          true,
 	"apps/apple/Pebble/QRScannerView.swift":        true,
 	"apps/apple/Pebble/Store.swift":                true,

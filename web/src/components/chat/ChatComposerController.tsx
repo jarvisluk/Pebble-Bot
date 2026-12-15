@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import type {
   BotStatus,
   HarnessInfo,
+  MessageReplyTo,
   PendingAttachment,
   PermissionMode,
   QueuedItem,
@@ -52,7 +53,15 @@ export interface ChatComposerControllerProps {
   onConsumePendingInsert?: (seq: number) => void;
   onSetDragging: (v: boolean) => void;
   onBeforeSend?: () => void;
-  onSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
+  onSendMessage: (
+    text: string,
+    mediaIds?: string[],
+    mode?: 'steer' | 'queue',
+    replyTo?: MessageReplyTo | null
+  ) => Promise<boolean | void>;
+  replyTo?: MessageReplyTo | null;
+  onCancelReply?: () => void;
+  onRestoreReply?: (reply: MessageReplyTo) => void;
   onInterrupt: () => Promise<void>;
   onSwitchMode: (next: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
@@ -104,6 +113,9 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
   onSetDragging,
   onBeforeSend,
   onSendMessage,
+  replyTo,
+  onCancelReply,
+  onRestoreReply,
   onInterrupt,
   onSwitchMode,
   onLoadModels,
@@ -462,17 +474,19 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
       const sendScopeId = scopeId;
       const sentMediaIds = [...readyMediaIds];
       const sentAttIds = new Set(readyAttachments.map((a) => a.id));
+      const sentReply = replyTo ?? null;
       const optimisticCleared = optimisticClear && scopeIdRef.current === sendScopeId;
       onBeforeSend?.();
       if (optimisticCleared) {
         setDraft('');
         setCursorPos(0);
         setAcDismissed(false);
+        if (sentReply) onCancelReply?.();
       }
       setSendingByScope((prev) => ({ ...prev, [sendScopeId]: (prev[sendScopeId] ?? 0) + 1 }));
       let ok = false;
       try {
-        const res = await onSendMessage(text, sentMediaIds, mode);
+        const res = await onSendMessage(text, sentMediaIds, mode, sentReply);
         ok = res !== false;
       } catch {
         ok = false;
@@ -494,6 +508,7 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
       if (!ok) {
         if (optimisticCleared) {
           setDraft((cur) => (cur === '' ? rawDraft : cur));
+          if (sentReply) onRestoreReply?.(sentReply);
         }
         return;
       }
@@ -501,6 +516,7 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
         setDraft('');
         setCursorPos(0);
         setAcDismissed(false);
+        if (sentReply) onCancelReply?.();
       }
       setAttachments((prev) => {
         const kept: PendingAttachment[] = [];
@@ -519,11 +535,14 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
       draft,
       hasUploading,
       onBeforeSend,
+      onCancelReply,
       onInterrupt,
+      onRestoreReply,
       onSendMessage,
       optimisticClear,
       readyAttachments,
       readyMediaIds,
+      replyTo,
       scopeId,
       sending,
       setAcDismissed,
@@ -536,6 +555,8 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({
   return (
     <ChatComposer
       topDock={topDock}
+      replyTo={replyTo}
+      onCancelReply={onCancelReply}
       running={running}
       supportsSteer={supportsSteer}
       queueHeld={queueHeld}

@@ -3,6 +3,7 @@ import type {
   BotStatus,
   HarnessInfo,
   MentionCandidate,
+  MessageReplyTo,
   PendingAttachment,
   PermissionMode,
   QueuedItem,
@@ -26,6 +27,7 @@ import {
 import { translate } from '../../lib/i18n';
 import { HarnessIcon } from '../HarnessIcon';
 import { ChatSettingsPopover, type BotRuntimePatch } from './ChatSettingsPopover';
+import { ComposerReplyBar } from './MessageReplyUi';
 import type { AcContext } from './useChatAutocomplete';
 
 interface ChatComposerProps {
@@ -86,6 +88,8 @@ interface ChatComposerProps {
   onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
   onDeleteQueueItem?: (itemId: number) => Promise<void>;
   topDock?: React.ReactNode;
+  replyTo?: MessageReplyTo | null;
+  onCancelReply?: () => void;
 }
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
@@ -146,6 +150,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onEditQueueItem,
   onDeleteQueueItem,
   topDock,
+  replyTo,
+  onCancelReply,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const uid = useId();
@@ -456,6 +462,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }
           }}
         />
+        {replyTo && onCancelReply && (
+          <ComposerReplyBar
+            reply={replyTo}
+            botName={activeBot?.name || 'Bot'}
+            lang={lang}
+            onCancel={onCancelReply}
+          />
+        )}
         <textarea
           ref={inputRef}
           id={inDesktopSidebar ? `${uid}-input` : 'input'}
@@ -509,6 +523,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 }
                 return;
               }
+            }
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing && replyTo && onCancelReply) {
+              e.preventDefault();
+              onCancelReply();
+              return;
             }
             if (
               e.key === 'Tab' &&

@@ -227,6 +227,14 @@ export type AppliedDeliveryMode = 'started' | 'steered' | 'queued' | 'queued_fro
 
 export type QueuedItemKind = 'user' | 'task' | 'bot' | 'routine' | 'ripple' | 'system' | string;
 
+export interface MessageReplyTo {
+  messageId: string;
+  role?: string;
+  senderName?: string;
+  excerpt?: string;
+  quote?: string;
+}
+
 export interface QueuedItem {
   id: number;
   text: string;
@@ -239,6 +247,7 @@ export interface QueuedItem {
   fromBotId?: string;
   createdAt?: string;
   mediaCount?: number;
+  replyTo?: MessageReplyTo;
 }
 
 export interface BotStatus {
@@ -448,6 +457,7 @@ export interface ChatMessage {
   media?: MessageMedia[];
   stage?: StageRef;
   card?: ChatCard;
+  replyTo?: MessageReplyTo;
   createdAt: string;
   tools?: string[];
   durationMs?: number;
