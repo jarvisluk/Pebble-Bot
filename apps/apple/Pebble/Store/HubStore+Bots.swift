@@ -47,7 +47,69 @@ extension HubStore {
             guard let self else { return }; await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
         }
     }
-    func invalidateSyncedMessages() { syncedMessageBots.removeAll(); derivedCache.tasksFetchedAtByBot.removeAll(); derivedCache.ripplesFetchedAtByBot.removeAll(); derivedCache.desktopTargetsFetchedAt = nil }
+    func invalidateSyncedMessages(clearEtags: Bool = false) {
+        syncedMessageBots.removeAll()
+        if clearEtags {
+            messageEtags.removeAll()
+            messageGapBots.formUnion(msgs.keys)
+            if let bid = activeChat, !bid.isEmpty { messageGapBots.insert(bid) }
+        }
+        derivedCache.tasksFetchedAtByBot.removeAll()
+        derivedCache.ripplesFetchedAtByBot.removeAll()
+        derivedCache.desktopTargetsFetchedAt = nil
+    }
+    func cancelMessageRetry(for botId: String) {
+        messageRetryTaskTokens.removeValue(forKey: botId)
+        messageRetryTasks.removeValue(forKey: botId)?.cancel()
+    }
+    func cancelAllMessageRetries() {
+        for (_, task) in messageRetryTasks { task.cancel() }
+        messageRetryTasks.removeAll()
+        messageRetryTaskTokens.removeAll()
+    }
+    func scheduleMessageLoadWithRetry(_ botId: String, force: Bool = false) {
+        guard !botId.isEmpty else { return }
+        cancelMessageRetry(for: botId)
+        let token = UUID()
+        messageRetryTaskTokens[botId] = token
+        messageRetryTasks[botId] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadMessagesWithRetry(botId, force: force)
+            if self.messageRetryTaskTokens[botId] == token {
+                self.messageRetryTaskTokens.removeValue(forKey: botId)
+                self.messageRetryTasks.removeValue(forKey: botId)
+            }
+        }
+    }
+    func ensureActiveChatSynced(force: Bool = false) {
+        guard isConnected, !baseURL.isEmpty, let bid = activeChat, !bid.isEmpty else { return }
+        if !force && syncedMessageBots.contains(bid) && hydratedMessageBots.contains(bid) && !messageGapBots.contains(bid) { return }
+        if !force && loadingMessageBots.contains(bid) { return }
+        scheduleMessageLoadWithRetry(bid, force: force || messageGapBots.contains(bid))
+    }
+    func loadMessagesWithRetry(_ botId: String, force: Bool = false) async {
+        guard !botId.isEmpty else { return }
+        let connSeqAtStart = connSeq
+        let scopeAtStart = activeCacheScope
+        var attempt = 0
+        while !Task.isCancelled {
+            guard connSeq == connSeqAtStart, activeCacheScope == scopeAtStart, !baseURL.isEmpty, isConnected || force else { return }
+            if attempt > 0 && !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) && !messageGapBots.contains(botId) { return }
+            do {
+                try await loadMessages(botId, force: force || attempt > 0)
+                return
+            } catch {
+                if isCancellationError(error) || Task.isCancelled { return }
+                if (error as? HubError)?.unauthorized == true { return }
+                guard connSeq == connSeqAtStart, activeCacheScope == scopeAtStart, !baseURL.isEmpty, isConnected || force else { return }
+                messageGapBots.insert(botId)
+                messageEtags.removeValue(forKey: botId)
+                guard let delayNs = MessageLoadRetryPolicy.delayNanoseconds(forAttempt: attempt) else { return }
+                attempt += 1
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+        }
+    }
     func markMessageUpdated(_ msgId: String) {
         guard !msgId.isEmpty else { return }; messageUpdateSeq += 1; messageUpdatedVer[msgId] = messageUpdateSeq
         if messageUpdatedVer.count > 2000 {
@@ -116,7 +178,7 @@ extension HubStore {
         return out
     }
     func loadMessages(_ botId: String, force: Bool = false) async throws {
-        await ensureBotHydratedFromCache(botId); guard !baseURL.isEmpty, isConnected || force else { return }; if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) { return }; let seq = (messageLoadSeq[botId] ?? 0) + 1; messageLoadSeq[botId] = seq; let connSeqAtStart = connSeq; let scopeAtStart = activeCacheScope; let sseOnlineAtStart = online; let sseGenAtStart = sseGen; let sentEtag = messageEtags[botId] ?? ""; let sentAfterId = (!sentEtag.isEmpty && hydratedMessageBots.contains(botId)) ? ((msgs[botId] ?? []).last { !$0.id.isEmpty && !isSyntheticLocalMessage($0) }?.id ?? "") : ""; let fetchStartUpdateSeq = messageUpdateSeq; let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty }); loadingMessageBots.insert(botId)
+        await ensureBotHydratedFromCache(botId); guard !baseURL.isEmpty, isConnected || force else { return }; if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) && !messageGapBots.contains(botId) { return }; let seq = (messageLoadSeq[botId] ?? 0) + 1; messageLoadSeq[botId] = seq; let connSeqAtStart = connSeq; let scopeAtStart = activeCacheScope; let sseOnlineAtStart = online; let sseGenAtStart = sseGen; let hasSyncGap = messageGapBots.contains(botId); let sentEtag = hasSyncGap ? "" : (messageEtags[botId] ?? ""); let sentAfterId = resolveMessageDeltaAfterId(etag: sentEtag, isHydrated: hydratedMessageBots.contains(botId), hasSyncGap: hasSyncGap, messages: msgs[botId] ?? []); let fetchStartUpdateSeq = messageUpdateSeq; let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty }); loadingMessageBots.insert(botId)
         defer {
             if messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart { loadingMessageBots.remove(botId) }
         }
@@ -127,10 +189,10 @@ extension HubStore {
               !Task.isCancelled else { return }
         switch res {
         case .notModified:
-            hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }
+            messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }
             if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag, isDelta):
-            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
+            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let baseFetched = isDelta ? combineDeltaMessages(existing: cur, delta: list, limit: 200) : list; let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: baseFetched, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; messageGapBots.remove(botId); hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m { last[botId] = m }
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }

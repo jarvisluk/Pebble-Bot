@@ -3,12 +3,16 @@ package channel
 import (
 	"bot-hub/internal/state"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
+
+var bootstrapSubHandlerTimeout = 2 * time.Second
 
 type rawJSONCapture struct {
 	header http.Header
@@ -25,20 +29,43 @@ func (c *rawJSONCapture) WriteHeader(code int)        { c.status = code }
 func (c *rawJSONCapture) Write(p []byte) (int, error) { return c.buf.Write(p) }
 
 func captureSubHandlerJSON(fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string) json.RawMessage {
-	rec := newRawJSONCapture()
-	subReq := baseReq.Clone(baseReq.Context())
+	return captureSubHandlerJSONWithTimeout(fn, baseReq, path, bootstrapSubHandlerTimeout)
+}
+
+func captureSubHandlerJSONWithTimeout(fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string, timeout time.Duration) json.RawMessage {
+	ctx := baseReq.Context()
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	subReq := baseReq.Clone(ctx)
 	subReq.Method = http.MethodGet
 	subReq.URL.Path = path
 	subReq.URL.RawQuery = ""
-	fn(rec, subReq)
-	if rec.status != 0 && rec.status != http.StatusOK {
+	done := make(chan json.RawMessage, 1)
+	go func() {
+		rec := newRawJSONCapture()
+		fn(rec, subReq)
+		if rec.status != 0 && rec.status != http.StatusOK {
+			done <- nil
+			return
+		}
+		trimmed := bytes.TrimSpace(rec.buf.Bytes())
+		if len(trimmed) == 0 || !json.Valid(trimmed) {
+			done <- nil
+			return
+		}
+		out := make(json.RawMessage, len(trimmed))
+		copy(out, trimmed)
+		done <- out
+	}()
+	select {
+	case res := <-done:
+		return res
+	case <-ctx.Done():
 		return nil
 	}
-	trimmed := bytes.TrimSpace(rec.buf.Bytes())
-	if len(trimmed) == 0 || !json.Valid(trimmed) {
-		return nil
-	}
-	return json.RawMessage(trimmed)
 }
 
 func extractWrappedRawArray(raw json.RawMessage, field string) json.RawMessage {

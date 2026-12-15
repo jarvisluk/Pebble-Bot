@@ -137,3 +137,36 @@ func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
 		t.Fatalf("expected full 3-message response after rewrite, got delta=%v count=%d", fullResp.Delta, len(fullResp.Messages))
 	}
 }
+
+func TestCaptureSubHandlerJSONTimeoutDoesNotBlock(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+
+	start := time.Now()
+	slowDone := make(chan struct{})
+	res := captureSubHandlerJSONWithTimeout(func(w http.ResponseWriter, r *http.Request) {
+		defer close(slowDone)
+		select {
+		case <-time.After(400 * time.Millisecond):
+			writeJSON(w, http.StatusOK, map[string]any{"slow": true})
+		case <-r.Context().Done():
+			time.Sleep(150 * time.Millisecond)
+			writeJSON(w, http.StatusOK, map[string]any{"late": true})
+		}
+	}, req, "/api/slow", 40*time.Millisecond)
+	elapsed := time.Since(start)
+	if res != nil {
+		t.Fatalf("expected nil on timed-out sub-handler, got %s", string(res))
+	}
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("sub-handler timeout blocked too long: %v", elapsed)
+	}
+	<-slowDone
+
+	fast := captureSubHandlerJSONWithTimeout(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}, req, "/api/fast", 200*time.Millisecond)
+	if len(fast) == 0 {
+		t.Fatalf("expected valid JSON from fast sub-handler")
+	}
+}

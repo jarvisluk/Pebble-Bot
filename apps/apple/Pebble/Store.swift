@@ -78,7 +78,13 @@ final class HubStore {
     @ObservationIgnored var toastClearTask: Task<Void, Never>? = nil
     @ObservationIgnored var onManagedSwitchMode: (() async -> Void)? = nil
     @ObservationIgnored var onManagedRetry: (() async -> Void)? = nil
-    @ObservationIgnored var activeChat: String?
+    @ObservationIgnored var activeChat: String? {
+        didSet {
+            if let oldValue, oldValue != activeChat {
+                cancelMessageRetry(for: oldValue)
+            }
+        }
+    }
     @ObservationIgnored var connSeq = 0
     @ObservationIgnored var managedIsRemote = false
     @ObservationIgnored let stream = EventStream()
@@ -95,7 +101,10 @@ final class HubStore {
     @ObservationIgnored var activeCacheScope: String? = nil
     @ObservationIgnored var hydratedMessageBots: Set<String> = []
     @ObservationIgnored var syncedMessageBots: Set<String> = []
+    @ObservationIgnored var messageGapBots: Set<String> = []
     @ObservationIgnored var messageEtags: [String: String] = [:]
+    @ObservationIgnored var messageRetryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var messageRetryTaskTokens: [String: UUID] = [:]
     @ObservationIgnored var messageUpdateSeq: Int = 0
     @ObservationIgnored var messageUpdatedVer: [String: Int] = [:]
     @ObservationIgnored var sseGen: Int = 0
