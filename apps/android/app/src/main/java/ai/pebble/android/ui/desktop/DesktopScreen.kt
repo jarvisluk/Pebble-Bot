@@ -1010,6 +1010,7 @@ fun DesktopScreen(
                                         store = store,
                                         selectedBotId = resolvedBotId,
                                         onSelectBot = selectBot,
+                                        avatarOnly = true,
                                     )
                                 }
                                 HorizontalDivider(thickness = 1.dp, color = p.s2)
@@ -1096,6 +1097,7 @@ fun DesktopScreen(
                                             store = store,
                                             selectedBotId = resolvedBotId,
                                             onSelectBot = selectBot,
+                                            avatarOnly = true,
                                         )
                                         Box(
                                             modifier = Modifier

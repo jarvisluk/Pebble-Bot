@@ -54,7 +54,7 @@ struct MarkdownText: View {
         let blocks = Self.parse(text, useCache: !isStreaming)
         let segments = Self.groupRenderSegments(blocks)
         let lastSegIdx = segments.count - 1
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
                 let useSegCache = !isStreaming || idx < lastSegIdx
                 switch seg {
@@ -64,14 +64,14 @@ struct MarkdownText: View {
                         baseColor: color,
                         useInlineCache: useSegCache
                     ) {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 10) {
                             ForEach(Array(proseBlocks.enumerated()), id: \.offset) { pIdx, b in
-                                block(b, useInlineCache: useSegCache || pIdx < proseBlocks.count - 1)
+                                block(b, isFirst: idx == 0 && pIdx == 0, useInlineCache: useSegCache || pIdx < proseBlocks.count - 1)
                             }
                         }
                     }
                 case let .widget(b):
-                    block(b, useInlineCache: useSegCache)
+                    block(b, isFirst: idx == 0, useInlineCache: useSegCache)
                 }
             }
         }
@@ -90,7 +90,7 @@ struct MarkdownText: View {
     }
 
     @ViewBuilder
-    private func block(_ b: Block, useInlineCache: Bool) -> some View {
+    private func block(_ b: Block, isFirst: Bool = true, useInlineCache: Bool) -> some View {
         let fg = color ?? p.text
         let fgTag: UInt8 = color == nil ? 1 : 0
         switch b {
@@ -101,8 +101,8 @@ struct MarkdownText: View {
         case let .details(summary, isOpen, inner):
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(inner.enumerated()), id: \.offset) { _, sub in
-                        AnyView(block(sub, useInlineCache: useInlineCache))
+                    ForEach(Array(inner.enumerated()), id: \.offset) { subIdx, sub in
+                        AnyView(block(sub, isFirst: subIdx == 0, useInlineCache: useInlineCache))
                     }
                 }
             }
@@ -111,6 +111,8 @@ struct MarkdownText: View {
             inline(t, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag, useCache: useInlineCache)
                 .font(AppFont.font(role, weight: .bold))
                 .foregroundStyle(level >= 5 ? p.text2 : fg)
+                .lineSpacing(2)
+                .padding(.top, isFirst ? 0 : 4)
         case .rule:
             Rectangle().fill(p.s3).frame(height: 1).padding(.vertical, 4)
         case let .quote(level, t):
@@ -131,8 +133,9 @@ struct MarkdownText: View {
                     .foregroundStyle(fg)
             })
         case let .list(items):
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { itemIdx, item in
+                    let groupBreak = itemIdx > 0 && item.indent < items[itemIdx - 1].indent
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if item.task {
                             Image(systemName: item.checked ? "checkmark.square.fill" : "square")
@@ -146,9 +149,11 @@ struct MarkdownText: View {
                         inline(item.text, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag, useCache: useInlineCache)
                             .foregroundStyle(item.task && item.checked ? p.text2 : fg)
                             .strikethrough(item.task && item.checked)
+                            .lineSpacing(4)
                     }
                     .font(AppFont.font(.body))
                     .padding(.leading, CGFloat(item.indent) * 16)
+                    .padding(.top, groupBreak ? 6 : 0)
                 }
             }
         case let .footnote(id, t):

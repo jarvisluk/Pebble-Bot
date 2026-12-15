@@ -63,11 +63,13 @@ import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolSummary
+import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.LocalReduceMotion
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.scaledIconDp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -314,6 +316,7 @@ private fun InterimBubbleBody(
     shimmer: String,
     inSidebar: Boolean,
     reducedMotion: Boolean,
+    compact: Boolean = false,
     revealToken: Int = 0,
 ) {
     val p = LocalPalette.current
@@ -322,7 +325,7 @@ private fun InterimBubbleBody(
 
     if (isProse) {
         val radius = if (inSidebar) 16.dp else 20.dp
-        val hPad = if (inSidebar) 12.dp else 16.dp
+        val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
         val vPad = if (inSidebar) 9.dp else 10.dp
         val fill = if (inSidebar) p.s1 else p.card
 
@@ -501,7 +504,14 @@ internal fun LiveTurnCard(
     store: PebbleStore,
     liveTurn: LiveTurn,
     inSidebar: Boolean,
+    compact: Boolean = false,
     expandKey: String = liveTurn.turnId,
+    botId: String = "",
+    avatarIndex: Int = -1,
+    avatar: String? = null,
+    avatarColor: String? = null,
+    subBot: Boolean = false,
+    waiting: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -556,6 +566,7 @@ internal fun LiveTurnCard(
     } else {
         store.t("thinking")
     }
+    val mood = pebbleMoodFor(lastTool, displayed.kind.ifEmpty { liveTurn.interimKind.orEmpty() }, waiting)
 
     val drawerSegments: List<LiveTurnSegment> = remember(
         liveTurn.segments,
@@ -584,7 +595,7 @@ internal fun LiveTurnCard(
 
     ChatBubbleRow(
         alignEnd = false,
-        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false),
         maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
         lockWrappedWidth = false,
         modifier = modifier,
@@ -613,7 +624,21 @@ internal fun LiveTurnCard(
                     tint = p.mute,
                     modifier = Modifier.size(scaledIconDp(14.dp)),
                 )
-                LivePulseDot(color = p.busy, reducedMotion = reducedMotion)
+                if (botId.isNotEmpty()) {
+                    BotAvatar(
+                        id = botId,
+                        size = 20.dp,
+                        index = avatarIndex,
+                        avatar = avatar,
+                        color = avatarColor,
+                        busy = subBot,
+                        showBusyDot = false,
+                        subBot = subBot,
+                        mood = mood,
+                    )
+                } else {
+                    LivePulseDot(color = p.busy, reducedMotion = reducedMotion)
+                }
                 Text(
                     text = pillLabel,
                     color = p.text2,
@@ -741,6 +766,7 @@ internal fun LiveTurnCard(
                         shimmer = shimmerLabel,
                         inSidebar = inSidebar,
                         reducedMotion = reducedMotion,
+                        compact = compact,
                         revealToken = revealToken,
                     )
                 }
@@ -754,6 +780,7 @@ internal fun DepartingInterimVapor(
     store: PebbleStore,
     snapshot: DepartingInterimSnapshot,
     inSidebar: Boolean,
+    compact: Boolean = false,
     onSwap: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
@@ -766,7 +793,7 @@ internal fun DepartingInterimVapor(
 
     ChatBubbleRow(
         alignEnd = false,
-        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false),
         maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
         lockWrappedWidth = false,
         modifier = modifier,
@@ -785,6 +812,7 @@ internal fun DepartingInterimVapor(
                 shimmer = snapshot.shimmer,
                 inSidebar = inSidebar,
                 reducedMotion = reducedMotion,
+                compact = compact,
             )
         }
     }

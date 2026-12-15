@@ -715,5 +715,6 @@ func (h *Hub) SetPinnedBots(botIDs []string) ([]string, string, error) {
 	h.lanesMu.Unlock()
 
 	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return next, updatedAt, nil
 }

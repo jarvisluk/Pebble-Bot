@@ -305,6 +305,18 @@ extension HubStore {
         if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
            let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) {
             list.insert(msg, at: insertAt)
+        } else if let tail = list.last,
+                  let inD = parseISO(msg.createdAt),
+                  let tailD = parseISO(tail.createdAt),
+                  inD < tailD {
+            var idx = list.count
+            while idx > 0 {
+                if let prevD = parseISO(list[idx - 1].createdAt), prevD <= inD {
+                    break
+                }
+                idx -= 1
+            }
+            list.insert(msg, at: idx)
         } else {
             list.append(msg)
         }
@@ -315,10 +327,18 @@ extension HubStore {
         }
         if msg.role != "system" && msg.role != "context_rotation" {
             let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])
+            let existingLastIsNewer: Bool = {
+                guard let cur = last[botId],
+                      let curD = parseISO(cur.createdAt),
+                      let inD = parseISO(msg.createdAt) else { return false }
+                return curD > inD
+            }()
             if !redundantAgentReply {
-                last[botId] = msg
-                if !isSyntheticLocalMessage(msg) {
-                    scheduleBotSnapshotPersist()
+                if !existingLastIsNewer {
+                    last[botId] = msg
+                    if !isSyntheticLocalMessage(msg) {
+                        scheduleBotSnapshotPersist()
+                    }
                 }
                 if msg.role != "user" && !(isAppActive && activeChat == botId) {
                     unread[botId, default: 0] += 1
@@ -1007,14 +1027,22 @@ extension HubStore {
                     _ = try? await self?.loadCacheWindows()
                 }
             }
-        case let .syncMerged(synced):
+        case let .syncMerged(synced, botIds):
             if synced > 0 {
                 let seq = connSeq
-                sseGen += 1
-                invalidateSyncedMessages()
+                let targeted = Set(botIds.filter { !$0.isEmpty })
+                if targeted.isEmpty {
+                    sseGen += 1
+                    invalidateSyncedMessages()
+                } else {
+                    for bid in targeted {
+                        syncedMessageBots.remove(bid)
+                        messageEtags.removeValue(forKey: bid)
+                    }
+                }
                 Task { [weak self] in
                     guard let self, self.connSeq == seq else { return }
-                    if let bid = self.activeChat {
+                    if let bid = self.activeChat, targeted.isEmpty || targeted.contains(bid) {
                         try? await self.loadMessages(bid, force: true)
                     }
                     try? await self.refreshBots()

@@ -454,6 +454,18 @@ export function useHubEvents(opts: UseHubEventsOpts) {
             return { ...prev, [m.botId]: next };
           }
         }
+        const tail = list[list.length - 1];
+        if (m.createdAt && tail?.createdAt && m.createdAt < tail.createdAt) {
+          let idx = list.length;
+          while (idx > 0) {
+            const prevTs = list[idx - 1]?.createdAt;
+            if (prevTs && prevTs <= m.createdAt) break;
+            idx -= 1;
+          }
+          const next = [...list];
+          next.splice(idx, 0, m);
+          return { ...prev, [m.botId]: next };
+        }
         return { ...prev, [m.botId]: [...list, m] };
       });
       cur.onBotMessagesMutated?.(m.botId);
@@ -730,14 +742,17 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       optsRef.current.setVaultRefreshSeq?.((n) => n + 1);
     });
 
-    on('sync_merged', ({ payload }: { payload?: { messagesSynced?: number } }) => {
+    on('sync_merged', ({ payload }: { payload?: { messagesSynced?: number; botIds?: string[] } }) => {
       const cur = optsRef.current;
       cur.setClusterRefreshSeq?.((n) => n + 1);
       if (payload && typeof payload.messagesSynced === 'number' && payload.messagesSynced > 0) {
+        const targeted = Array.isArray(payload.botIds)
+          ? payload.botIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : [];
         if (cur.sseGenRef) cur.sseGenRef.current += 1;
         cur.invalidateSyncedBots?.();
         const activeId = cur.activeBotIdRef.current;
-        if (activeId && cur.loadMessages) {
+        if (activeId && cur.loadMessages && (targeted.length === 0 || targeted.includes(activeId))) {
           void cur.loadMessages(activeId, true, { force: true });
         }
         void cur.loadBots().catch(() => {});

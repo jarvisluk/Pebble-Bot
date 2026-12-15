@@ -20,6 +20,10 @@ const (
 	RoutineOfflineDefer    = "defer"
 	RoutineOfflineRunLocal = "run_local"
 
+	RoutineOnErrorNotify   = "notify"
+	RoutineOnErrorTriage   = "triage"
+	RoutineOnErrorAutoHeal = "auto_heal"
+
 	PermissionModeAuto = "auto"
 	PermissionModeAsk  = "ask"
 	PermissionModePlan = "plan"
@@ -86,6 +90,7 @@ type ScheduleConfig struct {
 	MainDelivery    string `json:"mainDelivery,omitempty"`
 	FailoverPolicy  string `json:"failoverPolicy,omitempty"`
 	OfflinePolicy   string `json:"offlinePolicy,omitempty"`
+	OnError         string `json:"onError,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
 	PermissionMode  string `json:"permissionMode,omitempty"`
 	Enabled         *bool  `json:"enabled,omitempty"`
@@ -147,6 +152,19 @@ func (s ScheduleConfig) EffectiveOfflinePolicy() string {
 		return RoutineOfflineRunLocal
 	default:
 		return RoutineOfflineDefer
+	}
+}
+
+func (s ScheduleConfig) EffectiveOnError() string {
+	switch strings.ToLower(strings.TrimSpace(s.OnError)) {
+	case "", RoutineOnErrorNotify:
+		return RoutineOnErrorNotify
+	case RoutineOnErrorTriage:
+		return RoutineOnErrorTriage
+	case RoutineOnErrorAutoHeal:
+		return RoutineOnErrorAutoHeal
+	default:
+		return strings.ToLower(strings.TrimSpace(s.OnError))
 	}
 }
 

@@ -343,3 +343,22 @@ func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
 		t.Fatalf("DefaultRunningSendMode = %q, want %q", got, config.RunningSendModeQueue)
 	}
 }
+
+func TestCardSettingAvatarShuffleGeneratesStone(t *testing.T) {
+	h := &Hub{}
+	spec, err := h.resolveCardSettingSpec("bot.avatar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.coerceAndValidateSettingValue("bot.avatar", spec, "Shuffle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	av, _ := got.(string)
+	if norm, err := config.NormalizeBotAvatar(av); err != nil || norm != av || !strings.HasPrefix(av, "pebble:") {
+		t.Fatalf("shuffle produced %q (%q, %v)", av, norm, err)
+	}
+	if got, err := h.coerceAndValidateSettingValue("bot.avatar", spec, "pebble:K3F9A2QZ"); err != nil || got != "pebble:k3f9a2qz" {
+		t.Fatalf("generated avatar = %v, %v", got, err)
+	}
+}

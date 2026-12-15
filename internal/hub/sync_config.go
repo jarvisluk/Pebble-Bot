@@ -423,14 +423,17 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		return nil
 	}
 	return &config.HubConfig{
-		ProjectRoot:    h.cfg.ProjectRoot,
-		SharedDir:      h.cfg.SharedDir,
-		DefaultHarness: h.cfg.DefaultHarness,
-		DefaultModel:   h.cfg.DefaultModel,
-		Memory:         cloneMemoryConfig(h.cfg.Memory),
-		Projects:       config.CloneProjects(h.cfg.Projects),
-		Bots:           cloneBotsSlice(h.cfg.Bots),
-		Sync:           cloneSyncConfig(h.cfg.Sync),
+		ProjectRoot:         h.cfg.ProjectRoot,
+		SharedDir:           h.cfg.SharedDir,
+		PrimaryBotID:        h.cfg.PrimaryBotID,
+		PinnedBots:          append([]string(nil), h.cfg.PinnedBots...),
+		PinnedBotsUpdatedAt: h.cfg.PinnedBotsUpdatedAt,
+		DefaultHarness:      h.cfg.DefaultHarness,
+		DefaultModel:        h.cfg.DefaultModel,
+		Memory:              cloneMemoryConfig(h.cfg.Memory),
+		Projects:            config.CloneProjects(h.cfg.Projects),
+		Bots:                cloneBotsSlice(h.cfg.Bots),
+		Sync:                cloneSyncConfig(h.cfg.Sync),
 	}
 }
 
@@ -443,11 +446,20 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		h.lanesMu.RUnlock()
 		return config.PortableBundle{}
 	}
+	var bgSnap *config.BackgroundModelConfig
+	if h.cfg.BackgroundModel != nil {
+		cp := *h.cfg.BackgroundModel
+		bgSnap = &cp
+	}
 	cfgSnap := &config.HubConfig{
-		Memory:   cloneMemoryConfig(h.cfg.Memory),
-		Mesh:     config.CloneMeshConfig(h.cfg.Mesh),
-		Projects: config.CloneProjects(h.cfg.Projects),
-		Bots:     cloneBotsSlice(h.cfg.Bots),
+		PrimaryBotID:        h.cfg.PrimaryBotID,
+		PinnedBots:          append([]string(nil), h.cfg.PinnedBots...),
+		PinnedBotsUpdatedAt: h.cfg.PinnedBotsUpdatedAt,
+		Memory:              cloneMemoryConfig(h.cfg.Memory),
+		BackgroundModel:     bgSnap,
+		Mesh:                config.CloneMeshConfig(h.cfg.Mesh),
+		Projects:            config.CloneProjects(h.cfg.Projects),
+		Bots:                cloneBotsSlice(h.cfg.Bots),
 	}
 	h.lanesMu.RUnlock()
 

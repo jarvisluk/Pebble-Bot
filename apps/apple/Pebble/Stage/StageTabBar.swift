@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct StageTabBar: View {
+struct StageTabBar<Trailing: View>: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -10,18 +10,69 @@ struct StageTabBar: View {
     var inCard: Bool = false
     var inToolbar: Bool = false
     var maxToolbarWidth: CGFloat? = nil
+    var minBarHeight: CGFloat? = nil
     var onSelect: (String) -> Void
     var onClose: (String) -> Void
     var onNewTab: () -> Void
+    @ViewBuilder var trailing: () -> Trailing
 
     @State private var hoveredTabId: String? = nil
     @State private var selectionFeedback = 0
     @State private var measuredStripWidth: CGFloat = 0
 
+    init(
+        tabs: [StageTab],
+        activeTabId: String,
+        inCard: Bool = false,
+        inToolbar: Bool = false,
+        maxToolbarWidth: CGFloat? = nil,
+        minBarHeight: CGFloat? = nil,
+        onSelect: @escaping (String) -> Void,
+        onClose: @escaping (String) -> Void,
+        onNewTab: @escaping () -> Void,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.tabs = tabs
+        self.activeTabId = activeTabId
+        self.inCard = inCard
+        self.inToolbar = inToolbar
+        self.maxToolbarWidth = maxToolbarWidth
+        self.minBarHeight = minBarHeight
+        self.onSelect = onSelect
+        self.onClose = onClose
+        self.onNewTab = onNewTab
+        self.trailing = trailing
+    }
+
+    init(
+        tabs: [StageTab],
+        activeTabId: String,
+        inCard: Bool = false,
+        inToolbar: Bool = false,
+        maxToolbarWidth: CGFloat? = nil,
+        minBarHeight: CGFloat? = nil,
+        onSelect: @escaping (String) -> Void,
+        onClose: @escaping (String) -> Void,
+        onNewTab: @escaping () -> Void
+    ) where Trailing == EmptyView {
+        self.init(
+            tabs: tabs,
+            activeTabId: activeTabId,
+            inCard: inCard,
+            inToolbar: inToolbar,
+            maxToolbarWidth: maxToolbarWidth,
+            minBarHeight: minBarHeight,
+            onSelect: onSelect,
+            onClose: onClose,
+            onNewTab: onNewTab,
+            trailing: { EmptyView() }
+        )
+    }
+
     var body: some View {
-        let rowHeight: CGFloat = inToolbar ? platformStageToolbarTabHeight : platformMinHitTarget
-        let closeWidth: CGFloat = inToolbar ? platformStageToolbarCloseWidth : platformMinHitTarget
-        let pillVerticalInset: CGFloat = inToolbar ? (platformIsTouch ? 4 : 0) : (platformIsTouch ? 5 : 2)
+        let rowHeight: CGFloat = platformStageTabHeight
+        let closeWidth: CGFloat = platformStageTabCloseWidth
+        let pillVerticalInset: CGFloat = platformIsTouch ? 5 : 1
         let pillCornerRadius: CGFloat = platformIsTouch ? 10 : 8
         let addButton = Button {
             selectionFeedback += 1
@@ -34,7 +85,7 @@ struct StageTabBar: View {
                 .frame(minWidth: rowHeight, minHeight: rowHeight)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(StageTabAddButtonStyle(inToolbar: inToolbar, cornerRadius: pillCornerRadius, inset: pillVerticalInset))
+        .buttonStyle(StageTabAddButtonStyle(cornerRadius: pillCornerRadius, inset: pillVerticalInset))
         .hubHoverEffect()
         .help(hub.t("stageOpenNewTab"))
         .accessibilityLabel(hub.t("stageOpenNewTab"))
@@ -66,8 +117,8 @@ struct StageTabBar: View {
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                 }
-                                .padding(.leading, 12)
-                                .padding(.trailing, tab.closable ? 2 : 12)
+                                .padding(.leading, inToolbar ? 11 : 12)
+                                .padding(.trailing, tab.closable ? 2 : (inToolbar ? 11 : 12))
                                 .frame(minHeight: rowHeight)
                                 .contentShape(Rectangle())
                             }
@@ -87,22 +138,20 @@ struct StageTabBar: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(StageTabTriggerButtonStyle())
-                                .padding(.trailing, inToolbar ? 4 : 0)
                                 .layoutPriority(1)
                                 .accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)")
                                 .help("\(hub.t("stageCloseTab")): \(tab.title)")
                             }
                         }
                         .frame(maxWidth: inToolbar ? 210 : 230)
-                        .hubStageTabPillBackground(
-                            active: active,
-                            hovered: hovered,
-                            inToolbar: inToolbar,
-                            cornerRadius: pillCornerRadius,
-                            fill: tabFill,
-                            stroke: tabStroke,
-                            strokeWidth: tabStrokeWidth,
-                            inset: pillVerticalInset
+                        .background(
+                            RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                .fill(tabFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                        .strokeBorder(tabStroke, lineWidth: tabStrokeWidth)
+                                )
+                                .padding(.vertical, pillVerticalInset)
                         )
                         .hubHoverEffect()
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
@@ -145,13 +194,20 @@ struct StageTabBar: View {
                         contentWidth: measuredStripWidth
                     )
             } else {
-                strip
-                    .frame(minHeight: platformMinHitTarget)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(inCard ? p.card : p.page)
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(p.s2).frame(height: 1)
+                HStack(spacing: 4) {
+                    strip
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if Trailing.self != EmptyView.self {
+                        trailing()
+                            .padding(.trailing, 8)
                     }
+                }
+                .frame(minHeight: minBarHeight ?? rowHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(inCard ? p.card : p.page)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(p.s2).frame(height: 1)
+                }
             }
         }
         .sensoryFeedback(.selection, trigger: selectionFeedback)
@@ -168,7 +224,6 @@ private struct StageTabTriggerButtonStyle: ButtonStyle {
 
 private struct StageTabAddButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
-    var inToolbar: Bool
     var cornerRadius: CGFloat
     var inset: CGFloat
     @State private var hovering = false
@@ -183,14 +238,14 @@ private struct StageTabAddButtonStyle: ButtonStyle {
         }
         let stroke: Color = (hovering || configuration.isPressed) ? p.s3 : p.s2
         configuration.label
-            .hubStageAddTabBackground(
-                pressed: configuration.isPressed,
-                hovered: hovering,
-                inToolbar: inToolbar,
-                cornerRadius: cornerRadius,
-                fill: fill,
-                stroke: stroke,
-                inset: inset
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: 0.75)
+                    )
+                    .padding(inset)
             )
             .animation(.easeOut(duration: 0.12), value: hovering)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)

@@ -2104,6 +2104,11 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 		return nil, err
 	}
 	if !ok {
+		if remote, ok := h.fetchRemoteMeshTaskTrace(context.Background(), MeshTaskTraceRequest{
+			TaskID: taskID,
+		}); ok && remote.Task != nil {
+			return remote.Task, nil
+		}
 		run, runOK, runErr := h.store.GetRoutineRun(taskID)
 		if runErr != nil {
 			return nil, runErr
@@ -2146,19 +2151,28 @@ func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, e
 	if _, ok, err := h.store.GetBotTask(taskID); err != nil {
 		return nil, err
 	} else if !ok {
-		run, runOK, runErr := h.store.GetRoutineRun(taskID)
-		if runErr != nil {
-			return nil, runErr
-		}
-		if !runOK {
-			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
-		}
 		evs, evErr := h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 		if evErr != nil {
 			return nil, evErr
 		}
 		if len(evs) > 0 {
 			return evs, nil
+		}
+		if remote, ok := h.fetchRemoteMeshTaskTrace(context.Background(), MeshTaskTraceRequest{
+			TaskID:        taskID,
+			IncludeEvents: true,
+			AfterSeq:      afterSeq,
+			Limit:         limit,
+			ExcludeChunks: excludeChunks,
+		}); ok && len(remote.Events) > 0 {
+			return remote.Events, nil
+		}
+		run, runOK, runErr := h.store.GetRoutineRun(taskID)
+		if runErr != nil {
+			return nil, runErr
+		}
+		if !runOK {
+			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
 		return routineRunSyntheticEvents(run, afterSeq, limit), nil
 	}
@@ -4601,7 +4615,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 				body = "(no output)"
 			}
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		case state.TaskStatusCancelled:
 			summary = fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
 			if reason := strings.TrimSpace(task.Error); reason != "" {
@@ -4616,7 +4630,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		}
 
 		if hop >= MaxBotHopDepth {

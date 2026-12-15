@@ -164,6 +164,17 @@ CREATE TABLE IF NOT EXISTS routine_watch_state (
   PRIMARY KEY (bot_id, routine_id)
 );
 
+CREATE TABLE IF NOT EXISTS routine_error_acks (
+  bot_id         TEXT NOT NULL,
+  routine_id     TEXT NOT NULL,
+  acked_run_id   TEXT NOT NULL DEFAULT '',
+  acked_watch_at TEXT NOT NULL DEFAULT '',
+  acked_at       TEXT NOT NULL DEFAULT '',
+  origin_host    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (bot_id, routine_id)
+);
+CREATE INDEX IF NOT EXISTS idx_routine_error_acks_acked_at ON routine_error_acks(acked_at);
+
 CREATE TABLE IF NOT EXISTS push_devices (
   device_id                 TEXT PRIMARY KEY,
   platform                  TEXT NOT NULL,

@@ -27,12 +27,14 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
 				sts[i].LatestStage = nil
 				sts[i].LiveTurn = nil
+				sts[i].LastMessage = nil
 			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"bots":   sts,
-		"server": s.serverInfoForRequest(r),
+		"bots":                sts,
+		"server":              s.serverInfoForRequest(r),
+		"botPreviewsIncluded": true,
 	})
 }
 

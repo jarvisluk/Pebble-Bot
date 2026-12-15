@@ -489,10 +489,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     onLayoutSettled?.();
   }, [onLayoutSettled]);
 
+  const waitingHuman = approvals.length > 0 || questions.length > 0 || secrets.length > 0;
+
   const liveTurnEl = hasInlineLive ? (
     <LiveTurnCard
       key={liveKey}
       liveTurn={liveTurn!}
+      botId={activeBot?.id}
+      bots={bots}
+      waiting={waitingHuman}
       lang={lang}
       expanded={liveExpanded}
       onToggle={handleToggleLiveTurn}
@@ -507,7 +512,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     />
   ) : hasInlineFallbackBusy && activeBot ? (
     <div className="live">
-      <BotAvatar id={activeBot.id} bots={bots} />
+      <BotAvatar id={activeBot.id} bots={bots} mood={waitingHuman ? 'wait' : 'think'} />
       <span className="shimmer">{t('processing')}</span>
     </div>
   ) : null;

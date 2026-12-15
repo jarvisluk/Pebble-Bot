@@ -431,19 +431,35 @@ var platformMinHitTarget: CGFloat {
     #endif
 }
 
-var platformStageToolbarTabHeight: CGFloat {
+var platformStageTabHeight: CGFloat {
     #if os(macOS)
-    return 34
+    return 32
     #else
     return 44
     #endif
 }
 
-var platformStageToolbarCloseWidth: CGFloat {
+var platformStageTabCloseWidth: CGFloat {
     #if os(macOS)
     return 26
     #else
     return 44
+    #endif
+}
+
+var platformStageWideUsesInlineToolbarTabs: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
+
+var platformStageExpandedHeaderHeight: CGFloat {
+    #if os(macOS)
+    return 44
+    #else
+    return 58
     #endif
 }
 
@@ -956,13 +972,50 @@ struct HubLeadingToolbarSpacer: ToolbarContent {
     }
 }
 
-struct HubSidebarFixedSpacer: ToolbarContent {
+struct HubSidebarStageToolbar<Back: View, Switcher: View, Toggle: View>: ToolbarContent {
+    var visible: Bool
+    var hasSwitcher: Bool
+    @ViewBuilder var back: () -> Back
+    @ViewBuilder var switcher: () -> Switcher
+    @ViewBuilder var toggle: () -> Toggle
+
     var body: some ToolbarContent {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .topBarLeading)
+        if visible {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarLeading) {
+                back()
+            }
+            if hasSwitcher {
+                if #available(iOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .topBarLeading)
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    switcher()
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                toggle()
+            }
+            #elseif os(macOS)
+            ToolbarItem(placement: .automatic) {
+                back()
+            }
+            if hasSwitcher {
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .automatic)
+                }
+                ToolbarItem(placement: .automatic) {
+                    switcher()
+                }
+            }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible, placement: .automatic)
+            }
+            ToolbarItem(placement: .automatic) {
+                toggle()
+            }
+            #endif
         }
-        #endif
     }
 }
 
@@ -1066,8 +1119,6 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
         } label: {
             Label {
                 Text(title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
             } icon: {
                 if let image {
                     Image(platform: image)
@@ -1076,37 +1127,27 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                     Image(systemName: fallbackSystemImage)
                 }
             }
-            .labelStyle(.titleAndIcon)
-            .frame(maxWidth: 96)
+            .labelStyle(.iconOnly)
         }
-        .menuIndicator(.visible)
-        .help(helpText)
+        .menuIndicator(.hidden)
+        .help("\(helpText): \(title)")
         .accessibilityLabel(helpText)
         .accessibilityValue(title)
         #else
         Menu {
             content()
         } label: {
-            HStack(spacing: 5) {
+            Label {
+                Text(title)
+            } icon: {
                 if let image {
                     Image(platform: image)
                         .renderingMode(.original)
                 } else {
                     Image(systemName: fallbackSystemImage)
                 }
-                Text(title)
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.large)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.large)
-                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 4)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            .labelStyle(.iconOnly)
         }
         .accessibilityLabel(helpText)
         .accessibilityValue(title)
@@ -1390,12 +1431,12 @@ extension View {
     }
 
     @ViewBuilder
-    func hubDesktopChromeHidden(_ hidden: Bool) -> some View {
+    func hubDesktopChromeHidden(_ hidden: Bool, hideNavBar: Bool = false) -> some View {
         #if os(macOS)
         self.toolbar(hidden ? .hidden : .visible, for: .windowToolbar)
         #elseif os(iOS)
         self
-            .toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+            .toolbar((hidden || hideNavBar) ? .hidden : .visible, for: .navigationBar)
             .statusBarHidden(hidden)
             .persistentSystemOverlays(hidden ? .hidden : .automatic)
         #else
@@ -1442,151 +1483,6 @@ extension View {
         #else
         self.frame(minWidth: min(88, cap), idealWidth: resolved, maxWidth: cap, alignment: .leading)
         #endif
-    }
-
-    @ViewBuilder
-    func hubStageTabPillBackground(
-        active: Bool,
-        hovered: Bool,
-        inToolbar: Bool,
-        cornerRadius: CGFloat,
-        fill: Color,
-        stroke: Color,
-        strokeWidth: CGFloat,
-        inset: CGFloat
-    ) -> some View {
-        if inToolbar {
-            #if os(macOS)
-            if #available(macOS 26.0, *) {
-                self.background {
-                    Capsule()
-                        .fill(active ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear))
-                        .glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(active ? stroke : (hovered ? stroke.opacity(0.8) : stroke.opacity(0.55)), lineWidth: active ? 0.75 : 0.5)
-                        )
-                        .padding(.vertical, inset)
-                }
-            } else {
-                self.background(
-                    Capsule()
-                        .fill(fill)
-                        .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
-                        .padding(.vertical, inset)
-                )
-            }
-            #elseif os(iOS)
-            if #available(iOS 26.0, *) {
-                self.background {
-                    Capsule()
-                        .fill(active ? fill.opacity(0.75) : Color.clear)
-                        .glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(active ? stroke : stroke.opacity(0.55), lineWidth: active ? 0.75 : 0.5)
-                        )
-                        .padding(.vertical, inset)
-                }
-            } else {
-                self.background(
-                    Capsule()
-                        .fill(fill)
-                        .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
-                        .padding(.vertical, inset)
-                )
-            }
-            #else
-            self.background(
-                Capsule()
-                    .fill(fill)
-                    .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
-                    .padding(.vertical, inset)
-            )
-            #endif
-        } else {
-            self.background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(fill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(stroke, lineWidth: strokeWidth)
-                    )
-                    .padding(.vertical, inset)
-            )
-        }
-    }
-
-    @ViewBuilder
-    func hubStageAddTabBackground(
-        pressed: Bool,
-        hovered: Bool,
-        inToolbar: Bool,
-        cornerRadius: CGFloat,
-        fill: Color,
-        stroke: Color,
-        inset: CGFloat
-    ) -> some View {
-        if inToolbar {
-            #if os(macOS)
-            if #available(macOS 26.0, *) {
-                self.background {
-                    Circle()
-                        .fill(pressed ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear))
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(hovered || pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)
-                        )
-                        .padding(inset)
-                }
-            } else {
-                self.background(
-                    Circle()
-                        .fill(fill)
-                        .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
-                        .padding(inset)
-                )
-            }
-            #elseif os(iOS)
-            if #available(iOS 26.0, *) {
-                self.background {
-                    Circle()
-                        .fill(pressed ? fill.opacity(0.75) : Color.clear)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)
-                        )
-                        .padding(inset)
-                }
-            } else {
-                self.background(
-                    Circle()
-                        .fill(fill)
-                        .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
-                        .padding(inset)
-                )
-            }
-            #else
-            self.background(
-                Circle()
-                    .fill(fill)
-                    .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
-                    .padding(inset)
-            )
-            #endif
-        } else {
-            self.background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(fill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(stroke, lineWidth: 0.75)
-                    )
-                    .padding(inset)
-            )
-        }
     }
 
     @ViewBuilder

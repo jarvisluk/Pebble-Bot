@@ -232,6 +232,8 @@ struct ChatErrorCard: View {
 
     var text: String
     var inSidebar: Bool = false
+    var taskId: String? = nil
+    var onOpenTask: (() -> Void)? = nil
 
     @State private var showDetail = false
     @State private var copied = false
@@ -254,6 +256,9 @@ struct ChatErrorCard: View {
                 metaSection += CGFloat(sumLines) * 19 + 8
             }
             bodyHeight += metaSection + 22
+        }
+        if onOpenTask != nil && !(taskId ?? "").isEmpty {
+            bodyHeight += 64
         }
         return min(max(headerHeight + 8 + bodyHeight + 14, 106), 460)
     }
@@ -356,6 +361,22 @@ struct ChatErrorCard: View {
                             .foregroundStyle(p.text2)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
+                    }
+
+                    if let onOpenTask, !(taskId ?? "").isEmpty {
+                        Section {
+                            Button {
+                                showDetail = false
+                                onOpenTask()
+                            } label: {
+                                Label(hub.t("rtOpenTask"), systemImage: "arrow.up.right.square")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accent)
+                            .hubProminentForeground()
+                            .controlSize(platformControlSize)
+                        }
                     }
                 }
                 .hubForm(compactBottom: true) { height in

@@ -316,6 +316,10 @@ type Hub struct {
 	schedMu            sync.RWMutex
 	onSchedulesChanged func()
 
+	syncHookMu        sync.RWMutex
+	onLocalSyncChange func(kind, msgID string)
+	onMeshEventSync   func(peer mesh.PeerID, stats eventlog.ReconcileStats)
+
 	subsMu         sync.Mutex
 	subs           map[uint64]chan Event
 	subList        []chan Event
@@ -456,9 +460,10 @@ type Hub struct {
 	meshNode        *mesh.Node
 	meshSync        *eventlog.MeshSync
 	meshSSH         *mesh.SSHServer
-	meshTurnSrv     *execplane.MeshTurnServer
-	meshEmbedSrv    *execplane.MeshEmbedServer
-	meshRelay       mesh.RelayTransport
+	meshTurnSrv      *execplane.MeshTurnServer
+	meshEmbedSrv     *execplane.MeshEmbedServer
+	meshTaskTraceSrv *meshTaskTraceServer
+	meshRelay        mesh.RelayTransport
 	meshDevicePeers map[string]mesh.PeerID
 	meshReadyHooks  []func(*mesh.Node)
 	meshErr         string
@@ -1155,7 +1160,53 @@ func (h *Hub) enrichBroadcastEvent(evt *Event) {
 	}
 }
 
+func (h *Hub) SetOnLocalSyncChange(fn func(kind, msgID string)) {
+	if h == nil {
+		return
+	}
+	h.syncHookMu.Lock()
+	h.onLocalSyncChange = fn
+	h.syncHookMu.Unlock()
+}
+
+func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
+	if h == nil || kind == "" {
+		return
+	}
+	h.syncHookMu.RLock()
+	fn := h.onLocalSyncChange
+	h.syncHookMu.RUnlock()
+	if fn != nil {
+		fn(kind, msgID)
+	}
+}
+
+func (h *Hub) SetOnMeshEventSync(fn func(peer mesh.PeerID, stats eventlog.ReconcileStats)) {
+	if h == nil {
+		return
+	}
+	h.syncHookMu.Lock()
+	h.onMeshEventSync = fn
+	h.syncHookMu.Unlock()
+}
+
+func (h *Hub) notifyMeshEventSync(peer mesh.PeerID, stats eventlog.ReconcileStats) {
+	if h == nil {
+		return
+	}
+	h.syncHookMu.RLock()
+	fn := h.onMeshEventSync
+	h.syncHookMu.RUnlock()
+	if fn != nil {
+		fn(peer, stats)
+	}
+}
+
 func (h *Hub) broadcast(evt Event) {
+	h.broadcastInternal(evt, false)
+}
+
+func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 	h.enrichBroadcastEvent(&evt)
 	var (
 		bodySuffix []byte
@@ -1211,9 +1262,20 @@ func (h *Hub) broadcast(evt Event) {
 		}
 	}
 	h.subsMu.Unlock()
-	if h.push != nil {
+	if !skipPush && h.push != nil {
 		h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
 	}
+}
+
+func (h *Hub) BroadcastLocalSSE(eventType, botID string, payload any) {
+	if h == nil || eventType == "" {
+		return
+	}
+	h.broadcastInternal(Event{
+		Type:    eventType,
+		BotID:   botID,
+		Payload: payload,
+	}, true)
 }
 
 func (h *Hub) BroadcastUpdateStatus(payload any) {

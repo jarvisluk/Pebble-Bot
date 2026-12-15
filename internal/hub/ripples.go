@@ -2039,7 +2039,7 @@ func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
 		summaryBlock = "\n\n" + memberSummary
 	}
 	coordinatorPrompt := fmt.Sprintf(
-		"%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report concisely to the user.]",
+		"%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report to the user in plain language (lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked, and use inline code sparingly).]",
 		digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
 	)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
@@ -2777,7 +2777,7 @@ func buildCoordinatorDirectivePrompt(r state.Ripple, userGoal string) string {
 		fmt.Sprintf("1. Scope non-overlapping slices and spawn workers via `pebble ripple add --id %s --alias <name> --role worker --brief \"...\"` (workers default to isolated git worktrees on git repos; pass `--isolation current` for read-only tasks). Each worker completes automatically and reports back to you.", r.ID),
 		fmt.Sprintf("2. Do NOT force a reviewer/verifier upfront for simple changes. You decide whether independent review is warranted — upfront or after inspecting changed files — whenever changes touch core capabilities, security/auth/data/protocols, or overlap across workers. When needed, spawn `pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"` (optionally on another harness/model).", r.ID),
 		fmt.Sprintf("3. To request follow-up fixes on a completed member, message it via `pebble ripple post --id %s --body \"@alias ...\"` or `pebble task send --id <taskId> --message \"...\"`.", r.ID),
-		fmt.Sprintf("4. Once satisfied, land worktrees (`pebble ripple land --id %s --alias <name> --remove-worktree`), close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"`, and report concisely to the user.", r.ID, r.ID),
+		fmt.Sprintf("4. Once satisfied, land worktrees (`pebble ripple land --id %s --alias <name> --remove-worktree`), close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"`, and report to the user in plain language (lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked).", r.ID, r.ID),
 		"See `.agents/skills/pebble-ripple/SKILL.md` for full coordinator guidelines.",
 		"",
 		"User task:",

@@ -738,13 +738,25 @@ class PebbleStore(context: Context) {
         val list = msgs[botId].orEmpty()
         if (list.any { it.id == msg.id }) return
         val sid = msg.sessionId
-        val next = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
+        val inTs = msg.createdAt.orEmpty()
+        val tailTs = list.lastOrNull()?.createdAt.orEmpty()
+        val next: List<ChatMessage> = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
             val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }
             if (insertAt >= 0) {
                 list.toMutableList().apply { add(insertAt, msg) }
             } else {
                 list + msg
             }
+        } else if (inTs.isNotEmpty() && tailTs.isNotEmpty() && inTs < tailTs) {
+            val mutable = list.toMutableList()
+            var idx = mutable.size
+            while (idx > 0) {
+                val prevTs = mutable[idx - 1].createdAt.orEmpty()
+                if (prevTs.isNotEmpty() && prevTs <= inTs) break
+                idx -= 1
+            }
+            mutable.add(idx, msg)
+            mutable
         } else {
             list + msg
         }
@@ -759,10 +771,14 @@ class PebbleStore(context: Context) {
                 currentLast = last[botId],
                 history = list,
             )
+            val curLastTs = last[botId]?.createdAt.orEmpty()
+            val existingLastIsNewer = curLastTs.isNotEmpty() && inTs.isNotEmpty() && curLastTs > inTs
             if (!suppressed) {
-                last[botId] = msg
-                if (!isSyntheticLocalMessage(msg)) {
-                    scheduleBotSnapshotPersist()
+                if (!existingLastIsNewer) {
+                    last[botId] = msg
+                    if (!isSyntheticLocalMessage(msg)) {
+                        scheduleBotSnapshotPersist()
+                    }
                 }
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1
@@ -932,6 +948,8 @@ class PebbleStore(context: Context) {
     suspend fun updateRoutine(botId: String, rid: String, body: Map<String, Any?>) = updateRoutineImpl(botId, rid, body)
     suspend fun deleteRoutine(botId: String, rid: String) = deleteRoutineImpl(botId, rid)
     suspend fun runRoutine(botId: String, rid: String) = runRoutineImpl(botId, rid)
+    suspend fun ackRoutineError(botId: String, rid: String, clear: Boolean = false) = ackRoutineErrorImpl(botId, rid, clear)
+    suspend fun ackAllRoutineErrors(botId: String) = ackAllRoutineErrorsImpl(botId)
     suspend fun fetchRoutineRuns(botId: String, rid: String, limit: Int = 6) : List<RoutineRun> = fetchRoutineRunsImpl(botId, rid, limit)
     fun upsertBotTask(task: BotTask) = upsertBotTaskImpl(task)
     suspend fun fetchBotTasks(

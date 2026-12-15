@@ -696,11 +696,24 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
   }
 
   if (m.from === 'error') {
+    const errTaskId = m.stage?.taskId;
     return (
       <>
         {stampEl}
         <div className={`msg sys err-row${freshClass}`} data-mid={m.id}>
-          <ChatErrorCard text={m.text} lang={lang} />
+          <ChatErrorCard
+            text={m.text}
+            lang={lang}
+            taskId={errTaskId}
+            onOpenTask={
+              errTaskId
+                ? (tid) => {
+                    if (onInspectTask) onInspectTask(tid);
+                    else if (m.stage) onOpenStageRef?.(m.stage);
+                  }
+                : undefined
+            }
+          />
         </div>
       </>
     );

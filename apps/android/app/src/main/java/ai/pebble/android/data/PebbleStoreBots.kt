@@ -6,15 +6,40 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 
+internal fun PebbleStore.applyBotPreviews(list: List<BotStatus>): Boolean {
+    var changed = false
+    for (b in list) {
+        val m = b.lastMessage ?: continue
+        val cur = last[b.id]
+        if (cur == m) continue
+        val curTs = cur?.createdAt.orEmpty()
+        val mTs = m.createdAt.orEmpty()
+        val existingIsNewer = curTs.isNotEmpty() && mTs.isNotEmpty() && curTs > mTs
+        if (!existingIsNewer) {
+            last[b.id] = m
+            changed = true
+        }
+    }
+    return changed
+}
+
 internal suspend fun PebbleStore.refreshBotsImpl() {
     if (baseURL.isEmpty()) return
+    val seq = connSeq
     val d = api.call<BotsResp>("/api/bots")
+    if (seq != connSeq) return
     serverInfo = d.server
     val list = d.bots.orEmpty()
     bots = list
+    applyBotPreviews(list)
     list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(list)
     scheduleBotSnapshotPersist()
+    scope.launch {
+        if (seq == connSeq) {
+            runCatching { loadSettings() }
+        }
+    }
     list.forEach { b ->
         scope.launch {
             runCatching { fetchBotTasks(b.id, limit = 30) }
@@ -594,13 +619,7 @@ internal fun PebbleStore.syncBotRoutineErrorCount(botId: String) {
     val idx = bots.indexOfFirst { it.id == botId }
     if (idx < 0) return
     val items = routines[botId].orEmpty()
-    val count = items.count { rt ->
-        if (rt.enabled == false) return@count false
-        val hasRunErr = rt.lastRun?.status == "error"
-        val hasWatch = !rt.watchCommand.isNullOrBlank()
-        val hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?: 0) != 0
-        hasRunErr || hasWatchErr
-    }
+    val count = items.count { rt -> rt.enabled != false && rt.isErrorActive }
     if (bots[idx].routineErrorCount != count) {
         bots = bots.toMutableList().also { it[idx] = it[idx].copy(routineErrorCount = count) }
     }
@@ -658,6 +677,24 @@ internal suspend fun PebbleStore.deleteRoutineImpl(botId: String, rid: String) {
 
 internal suspend fun PebbleStore.runRoutineImpl(botId: String, rid: String) {
     api.rawText("/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rid)}/run?async=1", method = "POST")
+    fetchRoutines(botId)
+}
+
+internal suspend fun PebbleStore.ackRoutineErrorImpl(botId: String, rid: String, clear: Boolean = false) {
+    api.rawText(
+        "/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rid)}/ack-error",
+        method = "POST",
+        body = if (clear) mapOf("clear" to true) else emptyMap<String, Any?>(),
+    )
+    fetchRoutines(botId)
+}
+
+internal suspend fun PebbleStore.ackAllRoutineErrorsImpl(botId: String) {
+    api.rawText(
+        "/api/bots/${encodeURIComponent(botId)}/routines/ack-errors",
+        method = "POST",
+        body = emptyMap<String, Any?>(),
+    )
     fetchRoutines(botId)
 }
 

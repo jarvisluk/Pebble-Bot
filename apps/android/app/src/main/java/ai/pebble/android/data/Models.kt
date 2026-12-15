@@ -241,6 +241,7 @@ data class BotStatus(
     val sessionContext: SessionContextConfig? = null,
     val instructions: String? = null,
     val latestStage: StageRef? = null,
+    val lastMessage: ChatMessage? = null,
     val liveTurn: LiveTurn? = null,
     val routineErrorCount: Int = 0,
 ) {
@@ -1270,12 +1271,33 @@ data class RoutineItem(
     val model: String? = null,
     val mainDelivery: String? = null,
     val permissionMode: String? = null,
+    val onError: String? = null,
     val enabled: Boolean? = null,
     val running: Boolean? = null,
     val nextRunAt: String? = null,
     val lastRun: RoutineRun? = null,
     val watchState: RoutineWatchState? = null,
-)
+    val hasActiveError: Boolean? = null,
+    val errorAcked: Boolean? = null,
+    val errorAckedAt: String? = null,
+) {
+    val isRawError: Boolean
+        get() {
+            if (running == true) return false
+            if (lastRun?.status == "error") return true
+            val hasWatch = !watchCommand.isNullOrBlank()
+            return hasWatch && (watchState?.lastExitCode ?: 0) != 0
+        }
+
+    val isErrorActive: Boolean
+        get() = if (running == true) false else (hasActiveError ?: isRawError)
+
+    val isErrorAcked: Boolean
+        get() = isRawError && !isErrorActive && (errorAcked == true)
+
+    val latestTaskId: String?
+        get() = lastRun?.id?.takeIf { it.startsWith("tsk_") }
+}
 
 @Serializable
 data class QuestionOption(
@@ -1589,7 +1611,7 @@ data class BotTaskEvent(
     val createdAt: String? = null,
 )
 
-@Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null)
+@Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null, val botPreviewsIncluded: Boolean? = null)
 @Serializable data class MessagesResp(val messages: List<ChatMessage>? = null)
 
 @Serializable

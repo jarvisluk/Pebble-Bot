@@ -403,9 +403,10 @@ func (h *Hub) StartMesh() error {
 		mn,
 		evLog,
 		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
-		eventlog.WithEventSyncHook(func(_ mesh.PeerID, stats eventlog.ReconcileStats) {
+		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				h.ReconcileMeshEmbeddingPolicy()
+				h.notifyMeshEventSync(peer, stats)
 			}
 		}),
 	)
@@ -437,11 +438,15 @@ func (h *Hub) StartMesh() error {
 	embedSrv := execplane.NewMeshEmbedServer(h.serveLocalMeshEmbed, h.authorizeMeshEmbedding)
 	embedSrv.AttachToNode(mn)
 
+	taskTraceSrv := newMeshTaskTraceServer(h)
+	taskTraceSrv.AttachToNode(mn)
+
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
 	if h.meshClosed || h.isClosed() || h.meshNode != nil {
 		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
+		taskTraceSrv.Close()
 		embedSrv.Close()
 		turnSrv.Close()
 		sshSrv.Close()
@@ -464,6 +469,7 @@ func (h *Hub) StartMesh() error {
 	h.meshSSH = sshSrv
 	h.meshTurnSrv = turnSrv
 	h.meshEmbedSrv = embedSrv
+	h.meshTaskTraceSrv = taskTraceSrv
 	h.meshRelay = relay
 	h.meshErr = ""
 	if len(h.meshReadyHooks) > 0 {
@@ -573,18 +579,23 @@ func (h *Hub) closeMesh() {
 	sshSrv := h.meshSSH
 	turnSrv := h.meshTurnSrv
 	embedSrv := h.meshEmbedSrv
+	taskTraceSrv := h.meshTaskTraceSrv
 	mn := h.meshNode
 	relay := h.meshRelay
 	h.meshSync = nil
 	h.meshSSH = nil
 	h.meshTurnSrv = nil
 	h.meshEmbedSrv = nil
+	h.meshTaskTraceSrv = nil
 	h.meshNode = nil
 	h.meshRelay = nil
 	h.meshDevicePeers = nil
 	h.meshReadyHooks = nil
 	h.meshMu.Unlock()
 
+	if taskTraceSrv != nil {
+		taskTraceSrv.Close()
+	}
 	if embedSrv != nil {
 		embedSrv.Close()
 	}

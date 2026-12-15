@@ -62,6 +62,7 @@ type Syncer struct {
 
 	opMu             sync.Mutex
 	mu               sync.Mutex
+	peerPushMu       map[string]*sync.Mutex
 	applyPortableFn  ApplyPortableFunc
 	exportPortableFn ExportPortableFunc
 	lastSync         *SyncSummary
@@ -317,6 +318,82 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	return summary, nil
 }
 
+func (s *Syncer) peerPushLock(peerKey string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerPushMu == nil {
+		s.peerPushMu = make(map[string]*sync.Mutex)
+	}
+	m := s.peerPushMu[peerKey]
+	if m == nil {
+		m = &sync.Mutex{}
+		s.peerPushMu[peerKey] = m
+	}
+	return m
+}
+
+func (s *Syncer) PushPortableToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (bool, error) {
+	if s == nil || s.cfg == nil {
+		return false, errors.New("syncer config is nil")
+	}
+	base, tok, cli := s.resolvePeer(client, peerBaseURL, peerToken)
+	if base == "" {
+		return false, errors.New("peerUrl is required")
+	}
+	hostID, _ := s.hostAndStore()
+	bundle := s.exportPortable(hostID)
+	var applyResp struct {
+		Changed bool `json:"changed"`
+	}
+	if err := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp); err != nil {
+		return false, fmt.Errorf("push portable config: %w", err)
+	}
+	return applyResp.Changed, nil
+}
+
+func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken, peerHost string, extraMsgUIDs []string) (int, error) {
+	if s == nil || s.cfg == nil {
+		return 0, errors.New("syncer config is nil")
+	}
+	base, tok, cli := s.resolvePeer(client, peerBaseURL, peerToken)
+	if base == "" {
+		return 0, errors.New("peerUrl is required")
+	}
+	peerKey := sanitizeHostTag(peerHost)
+	if peerKey == "" {
+		peerKey = sanitizeHostTag(base)
+	}
+	plock := s.peerPushLock(peerKey)
+	plock.Lock()
+	defer plock.Unlock()
+
+	msgSynced, _, _, err := s.pushDelta(ctx, cli, base, tok, peerHost)
+	if err != nil {
+		return msgSynced, err
+	}
+	if len(extraMsgUIDs) > 0 {
+		_, store := s.hostAndStore()
+		if store != nil {
+			extraRows, eErr := store.ExportMessagesByUIDs(extraMsgUIDs, peerHost)
+			if eErr == nil && len(extraRows) > 0 {
+				sessions := mergeReferencedSessions(store, nil, extraRows)
+				delta := state.SyncDelta{
+					Messages: extraRows,
+					Sessions: sessions,
+				}
+				var resp struct {
+					MessagesInserted int `json:"messagesInserted"`
+				}
+				if pErr := doJSONRequest(ctx, cli, http.MethodPost, base+"/api/sync/delta", tok, delta, &resp); pErr != nil {
+					return msgSynced, pErr
+				}
+				msgSynced += resp.MessagesInserted
+			}
+		}
+	}
+	return msgSynced, nil
+}
+
 func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) (SyncSummary, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -388,7 +465,14 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 		}
 	}
 
+	peerKey := sanitizeHostTag(remoteManifest.HostID)
+	if peerKey == "" {
+		peerKey = sanitizeHostTag(base)
+	}
+	plock := s.peerPushLock(peerKey)
+	plock.Lock()
 	msgSynced, runSynced, sessSynced, err := s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
+	plock.Unlock()
 	if err != nil {
 		s.recordErr(err)
 		return SyncSummary{}, fmt.Errorf("push delta: %w", err)
@@ -422,6 +506,7 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 	}
 	msgKey := "sync_cursor:pull_msg:" + peerKey
 	runKey := "sync_cursor:pull_run:" + peerKey
+	ackKey := "sync_cursor:pull_ack:" + peerKey
 	sessKey := "sync_cursor:pull_session:" + peerKey
 
 	var afterMsgID int64
@@ -431,6 +516,7 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		}
 	}
 	afterRunAt := store.GetMeta(runKey)
+	afterAckAt := store.GetMeta(ackKey)
 	afterSessionAt := store.GetMeta(sessKey)
 
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
@@ -441,6 +527,9 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		q.Set("limit", strconv.Itoa(batchLimit))
 		if afterRunAt != "" {
 			q.Set("afterRunAt", afterRunAt)
+		}
+		if afterAckAt != "" {
+			q.Set("afterAckAt", afterAckAt)
 		}
 		q.Set("afterSessionAt", afterSessionAt)
 		if strings.TrimSpace(hostID) != "" {
@@ -487,10 +576,19 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			afterRunAt = delta.NextRunCursor
 			_ = store.SetMeta(runKey, afterRunAt)
 		}
-		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.Sessions) == 0 {
+		if len(delta.RoutineErrorAcks) > 0 {
+			if _, err := store.ImportRoutineErrorAcks(delta.RoutineErrorAcks); err != nil {
+				return totalMsgs, totalRuns, totalSessions, err
+			}
+		}
+		if delta.NextAckCursor != "" && delta.NextAckCursor > afterAckAt {
+			afterAckAt = delta.NextAckCursor
+			_ = store.SetMeta(ackKey, afterAckAt)
+		}
+		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 {
 			break
 		}
-		if len(delta.Messages) < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.Sessions) < batchLimit {
+		if len(delta.Messages) < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit {
 			break
 		}
 	}
@@ -534,6 +632,7 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 	}
 	msgKey := "sync_cursor:push_msg:" + peerKey
 	runKey := "sync_cursor:push_run:" + peerKey
+	ackKey := "sync_cursor:push_ack:" + peerKey
 	sessKey := "sync_cursor:push_session:" + peerKey
 
 	var afterMsgID int64
@@ -543,6 +642,7 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		}
 	}
 	afterRunAt := store.GetMeta(runKey)
+	afterAckAt := store.GetMeta(ackKey)
 	afterSessionAt := store.GetMeta(sessKey)
 
 	totalMsgs, totalRuns, totalSessions := 0, 0, 0
@@ -555,12 +655,16 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		acks, nextAck, err := store.ExportRoutineErrorAcksSince(afterAckAt, 500)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		exportedSessions, nextSess, err := store.ExportSessionsSince(afterSessionAt, 500)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(sessions) == 0 {
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 {
 			if nextMsg > afterMsgID {
 				afterMsgID = nextMsg
 				_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
@@ -572,6 +676,8 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			NextMsgCursor:     nextMsg,
 			RoutineRuns:       runs,
 			NextRunCursor:     nextRun,
+			RoutineErrorAcks:  acks,
+			NextAckCursor:     nextAck,
 			Sessions:          sessions,
 			NextSessionCursor: nextSess,
 		}
@@ -594,11 +700,15 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			afterRunAt = nextRun
 			_ = store.SetMeta(runKey, afterRunAt)
 		}
+		if nextAck != "" && nextAck > afterAckAt {
+			afterAckAt = nextAck
+			_ = store.SetMeta(ackKey, afterAckAt)
+		}
 		if nextSess != "" && state.CompareSessionSyncCursor(nextSess, afterSessionAt) > 0 {
 			afterSessionAt = nextSess
 			_ = store.SetMeta(sessKey, afterSessionAt)
 		}
-		if len(msgs) < 500 && len(runs) < 500 && len(exportedSessions) < 500 {
+		if len(msgs) < 500 && len(runs) < 500 && len(acks) < 500 && len(exportedSessions) < 500 {
 			break
 		}
 	}

@@ -274,6 +274,9 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		BotID:   saved.BotID,
 		Payload: saved,
 	})
+	if saved.Role != "internal" && strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
+		h.notifyLocalSyncChange("messages", saved.ID)
+	}
 	return saved
 }
 
@@ -285,6 +288,7 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 	if err != nil || !ok {
 		return
 	}
+	h.InvalidateBotStatusCache(updated.BotID)
 	if bridge := h.EventLogBridge(); bridge != nil {
 		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = bridge.RecordMessage(evCtx, updated)
@@ -295,6 +299,7 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 		BotID:   updated.BotID,
 		Payload: updated,
 	})
+	h.notifyLocalSyncChange("messages", updated.ID)
 }
 
 func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
@@ -305,6 +310,7 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	if err != nil || !ok {
 		return
 	}
+	h.InvalidateBotStatusCache(updated.BotID)
 	if bridge := h.EventLogBridge(); bridge != nil {
 		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = bridge.RecordMessage(evCtx, updated)
@@ -315,6 +321,7 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 		BotID:   updated.BotID,
 		Payload: updated,
 	})
+	h.notifyLocalSyncChange("messages", updated.ID)
 }
 
 func (h *Hub) appendInternalMessage(msg state.ChatMessage) state.ChatMessage {

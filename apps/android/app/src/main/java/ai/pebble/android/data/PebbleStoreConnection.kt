@@ -259,6 +259,8 @@ private suspend fun PebbleStore.connectEndpoint(
         syncBackgroundService()
         drainPendingNotificationInterrupts()
 
+        val previewsIncluded = data.botPreviewsIncluded == true
+        applyBotPreviews(list)
         activeChat?.takeIf { it in validIds }?.let { bid ->
             scope.launch {
                 if (seq == connSeq) runCatching { loadMessages(bid, force = true) }
@@ -267,7 +269,7 @@ private suspend fun PebbleStore.connectEndpoint(
         for (b in list) {
             scope.launch {
                 val (items, fetchedTasks, fetchedRipples) = coroutineScope {
-                    val msgDef = if (b.id != activeChat) {
+                    val msgDef = if (!previewsIncluded && b.id != activeChat) {
                         async {
                             runCatching {
                                 client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10")
@@ -397,7 +399,9 @@ internal suspend fun PebbleStore.resumeImpl() {
         if (seq != connSeq) return
         serverInfo = d.server
         val botList = d.bots.orEmpty()
+        val previewsIncluded = d.botPreviewsIncluded == true
         bots = botList
+        if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
         botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
         syncLiveTurnsFromBots(botList)
         syncBackgroundService()
@@ -420,12 +424,19 @@ internal suspend fun PebbleStore.resumeImpl() {
                         }
                     }
             }
-            if (b.id != activeChat) {
+            if (!previewsIncluded && b.id != activeChat) {
                 scope.launch {
                     runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
                         .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m ->
                             if (seq == connSeq) last[b.id] = m
                         }
+                }
+            }
+        }
+        scope.launch {
+            runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let { s ->
+                if (seq == connSeq) {
+                    Snapshot.withMutableSnapshot { applySettingsFromServer(s) }
                 }
             }
         }
@@ -471,74 +482,80 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
         do {
             resyncPending = false
             if (url.isEmpty() || seq != connSeq) break
-            val client = ApiClient(url, tok)
-            val d = runCatching { client.call<BotsResp>("/api/bots") }.getOrNull() ?: continue
-            if (seq != connSeq) break
-            serverInfo = d.server
-            val botList = d.bots.orEmpty()
-            bots = botList
-            botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-            syncLiveTurnsFromBots(botList)
-            syncBackgroundService()
-            sseGen += 1
-            invalidateSyncedMessages()
-            activeChat?.let { bid ->
-                runCatching { loadMessages(bid, force = true) }
-                if (seq != connSeq) return
-            }
-            for (b in botList) {
-                scope.launch {
-                    runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
-                        .getOrNull()?.tasks?.let { t ->
-                            if (seq == connSeq) {
-                                tasks[b.id] = t
-                                t.forEach { hydrateTaskLiveState(it) }
-                                cloneActivity.syncTasksForBot(b.id, t)
-                                syncBackgroundService()
-                            }
-                        }
-                }
-                scope.launch {
-                    runCatching { client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20") }
-                        .getOrNull()?.ripples?.let { r ->
-                            if (seq == connSeq) ripples[b.id] = r
-                        }
-                }
-                if (b.id != activeChat) {
-                    scope.launch {
-                        runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
-                            .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m ->
-                                if (seq == connSeq) last[b.id] = m
-                            }
-                    }
-                }
-            }
-            scope.launch {
-                runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
-                    if (seq == connSeq) {
-                        applySettingsFromServer(it)
-                    }
-                }
-            }
-            scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
-            scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
-        scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
-            scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
-            scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-            scope.launch {
-                runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t ->
-                    if (seq == connSeq) {
-                        desktopTargets = t.targets.orEmpty()
-                        t.activeTarget?.let { activeDesktopTarget = it }
-                    }
-                }
-            }
-            scope.launch { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
+            resyncSnapshotPass(url, tok, seq)
         } while (resyncPending && seq == connSeq && url.isNotEmpty())
     } finally {
         resyncInFlight = false
         resyncPending = false
     }
+}
+
+private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq: Int) {
+    val client = ApiClient(url, tok)
+    val d = runCatching { client.call<BotsResp>("/api/bots") }.getOrNull() ?: return
+    if (seq != connSeq) return
+    serverInfo = d.server
+    val botList = d.bots.orEmpty()
+    val previewsIncluded = d.botPreviewsIncluded == true
+    bots = botList
+    if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+    botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
+    syncLiveTurnsFromBots(botList)
+    syncBackgroundService()
+    sseGen += 1
+    invalidateSyncedMessages()
+    activeChat?.let { bid ->
+        runCatching { loadMessages(bid, force = true) }
+        if (seq != connSeq) return
+    }
+    for (b in botList) {
+        scope.launch {
+            runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
+                .getOrNull()?.tasks?.let { t ->
+                    if (seq == connSeq) {
+                        tasks[b.id] = t
+                        t.forEach { hydrateTaskLiveState(it) }
+                        cloneActivity.syncTasksForBot(b.id, t)
+                        syncBackgroundService()
+                    }
+                }
+        }
+        scope.launch {
+            runCatching { client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20") }
+                .getOrNull()?.ripples?.let { r ->
+                    if (seq == connSeq) ripples[b.id] = r
+                }
+        }
+        if (!previewsIncluded && b.id != activeChat) {
+            scope.launch {
+                runCatching { client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10") }
+                    .getOrNull()?.messages?.let { pickLastPreviewMessage(it) }?.let { m ->
+                        if (seq == connSeq) last[b.id] = m
+                    }
+            }
+        }
+    }
+    scope.launch {
+        runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
+            if (seq == connSeq) {
+                applySettingsFromServer(it)
+            }
+        }
+    }
+    scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
+    scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
+    scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
+    scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
+    scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
+    scope.launch {
+        runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { t ->
+            if (seq == connSeq) {
+                desktopTargets = t.targets.orEmpty()
+                t.activeTarget?.let { activeDesktopTarget = it }
+            }
+        }
+    }
+    scope.launch { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
 }
 
 internal suspend fun PebbleStore.connectEphemeralServerImpl(

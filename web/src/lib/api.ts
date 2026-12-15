@@ -796,6 +796,26 @@ export async function fetchAllRoutines(bots?: BotStatus[]): Promise<RoutineItem[
   }
 }
 
+export async function ackRoutineError(
+  botId: string,
+  routineId: string,
+  clear = false
+): Promise<{ ok?: boolean; routine?: RoutineItem }> {
+  return api<{ ok?: boolean; routine?: RoutineItem }>(
+    `/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(routineId)}/ack-error`,
+    { method: 'POST', body: clear ? { clear: true } : {} }
+  );
+}
+
+export async function ackAllRoutineErrors(
+  botId: string
+): Promise<{ ok?: boolean; acked?: number }> {
+  return api<{ ok?: boolean; acked?: number }>(
+    `/api/bots/${encodeURIComponent(botId)}/routines/ack-errors`,
+    { method: 'POST', body: {} }
+  );
+}
+
 export async function fetchNodes(): Promise<NodeInfo[]> {
   const data = await api<{ nodes?: NodeInfo[] }>('/api/nodes');
   return data.nodes || [];

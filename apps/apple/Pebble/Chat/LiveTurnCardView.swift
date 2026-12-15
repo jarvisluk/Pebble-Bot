@@ -267,31 +267,9 @@ private struct InterimShimmerFooter: View {
     }
 }
 
-private struct LivePulseDot: View {
-    @Environment(\.palette) private var p
-    @Environment(\.hubWindowVisible) private var windowVisible
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
-    @State private var dim = false
-
-    var body: some View {
-        let active = windowVisible && !reduceMotion
-        let d = min(dotSize, 12)
-        Circle()
-            .fill(p.busy)
-            .frame(width: d, height: d)
-            .accessibilityHidden(true)
-            .opacity(active ? (dim ? 0.35 : 1) : 1)
-            .scaleEffect(active ? (dim ? 0.85 : 1) : 1)
-            .animation(active ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : nil, value: dim)
-            .task(id: active) {
-                dim = active
-            }
-    }
-}
-
 private struct InterimBubbleContentView: View {
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var hub: HubStore
     var kind: String
     var text: String
@@ -322,7 +300,7 @@ private struct InterimBubbleContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 InterimShimmerFooter(text: shimmer)
             }
-            .padding(.horizontal, inSidebar ? 12 : 16)
+            .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
             .padding(.vertical, inSidebar ? 9 : 10)
             .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .modifier(SettleRevealModifier(trigger: revealToken, delay: 0))
@@ -424,6 +402,7 @@ private struct ElapsedTimerLabel: View {
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     var botId: String
     var avatarIndex: Int = -1
@@ -439,6 +418,11 @@ struct LiveTurnCardView: View {
     private var channel: BotLiveChannel { hub.botLiveChannel(botId) }
     private var live: LiveTurn? { channel.liveTurn }
     private var activeTool: String { channel.activeTool }
+    private var waitingHuman: Bool {
+        hub.approvals.contains { $0.botId == botId }
+            || hub.questions.contains { $0.botId == botId }
+            || hub.secrets.contains { $0.botId == botId }
+    }
 
     private func toolChips(for live: LiveTurn) -> [String] {
         aggregateToolChips(steps: live.sortedSteps, fallbackTools: live.tools)
@@ -505,10 +489,15 @@ struct LiveTurnCardView: View {
             let liveText = (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let drawerSegments = buildDrawerSegments(for: live)
             let showInterim = !displayed.text.isEmpty || (displayed.plan?.total ?? 0) > 0
+            let mood = pebbleMoodFor(
+                tool: (live.lastTool ?? "").isEmpty ? activeTool : live.lastTool,
+                interimKind: displayed.kind.isEmpty ? live.interimKind : displayed.kind,
+                waiting: waitingHuman
+            )
 
             ChatBubbleRowLayout(
                 alignment: .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -523,8 +512,16 @@ struct LiveTurnCardView: View {
                                 .foregroundStyle(p.mute)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                                 .fixedSize()
-                            LivePulseDot()
-                                .fixedSize()
+                            BotAvatar(
+                                id: botId,
+                                size: 20,
+                                index: avatarIndex,
+                                avatar: avatar,
+                                color: avatarColor,
+                                showBusyDot: false,
+                                mood: mood
+                            )
+                            .fixedSize()
                             Text(label)
                                 .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.text2)
@@ -657,14 +654,23 @@ struct LiveTurnCardView: View {
                 syncDisplayedInterim(for: live)
             }
         } else {
+            let mood = pebbleMoodFor(tool: activeTool, interimKind: nil, waiting: waitingHuman)
             ChatBubbleRowLayout(
                 alignment: .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 HStack(spacing: 6) {
-                    LivePulseDot()
-                        .fixedSize()
+                    BotAvatar(
+                        id: botId,
+                        size: 20,
+                        index: avatarIndex,
+                        avatar: avatar,
+                        color: avatarColor,
+                        showBusyDot: false,
+                        mood: mood
+                    )
+                    .fixedSize()
                     Text(activeTool.isEmpty ? hub.t("processing") : hub.t("callingTool", ["tool": activeTool]))
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.text2)
@@ -698,6 +704,7 @@ struct LiveTurnCardView: View {
 /// One-shot 600ms dust vaporize view played when a live turn settles into its final reply.
 struct DepartingInterimVaporView: View {
     @Environment(HubStore.self) private var hub
+    @Environment(\.hubCompact) private var compact
     var snapshot: DepartingInterimSnapshot
     var inSidebar: Bool = false
     var onSwap: () -> Void
@@ -708,7 +715,7 @@ struct DepartingInterimVaporView: View {
     var body: some View {
         ChatBubbleRowLayout(
             alignment: .leading,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             VaporizingInterimBubble(

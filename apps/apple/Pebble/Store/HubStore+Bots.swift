@@ -1,14 +1,42 @@
 import Foundation
 
 extension HubStore {
+    func applyBotPreviews(from list: [BotStatus]) {
+        var changed = false
+        for b in list {
+            guard let m = b.lastMessage else { continue }
+            if last[b.id] == m { continue }
+            let existingIsNewer: Bool = {
+                guard let cur = last[b.id],
+                      let curD = parseISO(cur.createdAt),
+                      let inD = parseISO(m.createdAt) else { return false }
+                return curD > inD
+            }()
+            if !existingIsNewer {
+                last[b.id] = m
+                changed = true
+            }
+        }
+        if changed {
+            scheduleBotSnapshotPersist()
+        }
+    }
+
     func refreshBots() async throws {
         guard !baseURL.isEmpty else { return }
+        let seq = connSeq
         let d: BotsResp = try await callAPI("/api/bots")
+        guard seq == connSeq else { return }
         serverInfo = d.server
         let list = d.bots ?? []
         bots = list
+        applyBotPreviews(from: list)
         syncLiveTurns(from: list)
         scheduleBotSnapshotPersist()
+        Task { [weak self] in
+            guard let self, self.connSeq == seq else { return }
+            _ = try? await self.loadSettings()
+        }
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -514,10 +542,7 @@ extension HubStore {
         let items = routines[botId] ?? []
         let count = items.reduce(0) { acc, rt in
             guard rt.enabled != false else { return acc }
-            let hasRunErr = rt.lastRun?.status == "error"
-            let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0
-            return acc + ((hasRunErr || hasWatchErr) ? 1 : 0)
+            return acc + (rt.isErrorActive ? 1 : 0)
         }
         let next: Int? = count > 0 ? count : nil
         if bots[idx].routineErrorCount != next {
@@ -570,6 +595,17 @@ extension HubStore {
 
     func runRoutine(_ botId: String, _ rid: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/run?async=1", method: "POST")
+        try await fetchRoutines(botId)
+    }
+
+    func ackRoutineError(_ botId: String, _ rid: String, clear: Bool = false) async throws {
+        let body: [String: Any] = clear ? ["clear": true] : [:]
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/ack-error", method: "POST", body: body)
+        try await fetchRoutines(botId)
+    }
+
+    func ackAllRoutineErrors(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/ack-errors", method: "POST", body: [:])
         try await fetchRoutines(botId)
     }
 

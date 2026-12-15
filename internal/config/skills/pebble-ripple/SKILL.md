@@ -34,6 +34,7 @@ pebble task land --id <taskId> --remove-worktree
 
 ## 3. Lifecycle & Communication
 
+- **User-Facing Updates**: When replying to the user after spawning a sub-bot or landing results, write in plain human language — lead with the outcome, current status, and next step in short paragraphs or flat bullets. Omit internal task IDs (`tsk_*`), git branch names, commit hashes, raw function/enum names, and shell/test commands unless the user asks for them (the sub-bot/Ripple card already links to full technical details), and reserve inline code for literal commands or paths the user needs to copy.
 - Completion reports and milestone events are recorded on the Ripple timeline automatically; idle completed members cost **zero tokens** and do not trigger stall watchdog noise.
 - Mention recipients with bare `@alias` (outside Markdown code spans) ONLY when you want to wake or steer them; wrap names in backticks (`` `@alias` ``) when passively referencing them. Directed mentions on steerable harnesses (`agy`, `claude`, `codex`, `pi`) steer running members at the next tool boundary. Output **ONLY `NO_REPLY`** if a wake-up needs no action or board post.
 - If a member hits a model quota/rate limit (`paused_quota`), it pauses without blind retries and alerts `@coordinator`. Move it onto another model or harness via `pebble ripple model --id <id> --alias <alias> --harness <h> --model <m>` to resume cleanly.

@@ -8,8 +8,10 @@ enum ChatThreadMetrics {
         (inSidebar || compact) ? 12 : 24
     }
 
-    static func bubbleMaxWidthFraction(inSidebar: Bool) -> CGFloat {
-        inSidebar ? 0.86 : 0.80
+    static func bubbleMaxWidthFraction(inSidebar: Bool, compact: Bool = false, isUser: Bool = false) -> CGFloat {
+        if inSidebar { return 0.86 }
+        if compact { return isUser ? 0.82 : 0.94 }
+        return 0.80
     }
 
     static func bubbleMaxWidthCap(inSidebar: Bool) -> CGFloat? {
@@ -162,6 +164,7 @@ struct ChatBubbleRowLayout: Layout {
 }
 
 private struct ChatBubbleSurface<Content: View>: View {
+    @Environment(\.hubCompact) private var compact
     var alignment: HorizontalAlignment
     var inSidebar: Bool
     var fill: Color
@@ -173,7 +176,11 @@ private struct ChatBubbleSurface<Content: View>: View {
     var body: some View {
         ChatBubbleRowLayout(
             alignment: alignment,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(
+                inSidebar: inSidebar,
+                compact: compact,
+                isUser: alignment == .trailing
+            ),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -189,6 +196,7 @@ struct MessageBubble: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var msg: ChatMessage
     var soft: Color
     var showCollabHeader: Bool = true
@@ -227,7 +235,7 @@ struct MessageBubble: View {
     }
 
     var body: some View {
-        let hPad: CGFloat = inSidebar ? 12 : 16
+        let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16)
         let vPad: CGFloat = inSidebar ? 9 : 10
         let radius: CGFloat = inSidebar ? 16 : 20
         switch msg.role {
@@ -245,7 +253,7 @@ struct MessageBubble: View {
                 if !userImages.isEmpty {
                     ChatBubbleRowLayout(
                         alignment: .trailing,
-                        maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                        maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true),
                         maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
                     ) {
                         UserImageThumbStrip(
@@ -517,7 +525,22 @@ struct MessageBubble: View {
                         .textSelection(.enabled)
                 }
             } else if msg.from == "error" {
-                ChatErrorCard(text: msg.body, inSidebar: inSidebar)
+                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                let errTaskId = msg.stage?.taskId
+                ChatErrorCard(
+                    text: msg.body,
+                    inSidebar: inSidebar,
+                    taskId: errTaskId,
+                    onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
+                        if let tid = errTaskId, let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }) {
+                            router.openTask(botId: targetBotId, task: liveTask)
+                        } else if let ref = msg.stage {
+                            router.openStage(botId: targetBotId, ref: ref)
+                        } else if let tid = errTaskId {
+                            router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title)
+                        }
+                    }
+                )
             } else {
                 Text(msg.body)
                     .font(AppFont.font(.caption))
@@ -538,6 +561,7 @@ struct MessageBubble: View {
 struct AgentReplyBubble: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var msg: ChatMessage
     var botId: String = ""
     var inSidebar: Bool = false
@@ -590,7 +614,7 @@ struct AgentReplyBubble: View {
 
         ChatBubbleRowLayout(
             alignment: .leading,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             VStack(alignment: .leading, spacing: 6) {

@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"bot-hub/internal/cluster"
@@ -1795,6 +1796,12 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 	}
 	s.fleetObsMu.Unlock()
 
+	var (
+		mu             sync.Mutex
+		wg             sync.WaitGroup
+		sem            = make(chan struct{}, fastPeerSyncMaxConcurrency)
+		broadcastMsgs  int
+	)
 	for _, p := range peers {
 		if ctx.Err() != nil {
 			break
@@ -1802,57 +1809,84 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		if obs, ok := obsSnap[p.ID]; ok && obs.Incompatible {
 			continue
 		}
-		pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-		cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, p, 20*time.Second)
-		if err != nil {
-			cancel()
-			continue
-		}
-		peerOK := false
-		if s.hub.MeshSync() != nil {
-			if pid, ok := s.resolvePeerMeshID(pctx, p); ok {
-				if mres, merr := s.syncPeerViaMesh(pctx, p.ID, pid); merr == nil {
-					peerOK = true
-					totalMsgs += mres.ReplayedMessages
-					totalFiles += mres.MediaBlobsMaterialized
+		peer := p
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			pctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			cli, base, tok, cleanup, err := s.dialPeerHTTP(pctx, peer, 20*time.Second)
+			if err != nil {
+				cancel()
+				return
+			}
+			var (
+				localSums      []syncer.SyncSummary
+				localMsgs      int
+				localBcastMsgs int
+				localFiles     int
+				localConflicts int
+				peerOK         bool
+			)
+			if s.hub.MeshSync() != nil {
+				if pid, ok := s.resolvePeerMeshID(pctx, peer); ok {
+					if mres, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
+						peerOK = true
+						localMsgs += mres.ReplayedMessages
+						localFiles += mres.MediaBlobsMaterialized
+					}
 				}
 			}
-		}
-		if direction == "pull" || direction == "both" {
-			sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
-			if serr == nil {
-				peerOK = true
-				summaries = append(summaries, sum)
-				totalMsgs += sum.MessagesSynced
-				totalFiles += sum.FilesSynced
-				totalConflicts += len(sum.Conflicts)
+			if direction == "pull" || direction == "both" {
+				sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
+				if serr == nil {
+					peerOK = true
+					localSums = append(localSums, sum)
+					localMsgs += sum.MessagesSynced
+					localBcastMsgs += sum.MessagesSynced
+					localFiles += sum.FilesSynced
+					localConflicts += len(sum.Conflicts)
+				}
 			}
-		}
-		if direction == "push" || direction == "both" {
-			sum, serr := svc.PushToPeer(pctx, cli, base, tok)
-			if serr == nil {
-				peerOK = true
-				summaries = append(summaries, sum)
-				totalMsgs += sum.MessagesSynced
-				totalFiles += sum.FilesSynced
-				totalConflicts += len(sum.Conflicts)
+			if direction == "push" || direction == "both" {
+				sum, serr := svc.PushToPeer(pctx, cli, base, tok)
+				if serr == nil {
+					peerOK = true
+					localSums = append(localSums, sum)
+					localMsgs += sum.MessagesSynced
+					localFiles += sum.FilesSynced
+					localConflicts += len(sum.Conflicts)
+				}
 			}
-		}
-		if s.syncPeerVault(pctx, cli, base, tok, direction) {
-			peerOK = true
-		}
-		cleanup()
-		cancel()
-		if peerOK {
-			syncedPeers++
-			mctx, mcancel := context.WithTimeout(ctx, 30*time.Second)
-			_, _ = s.syncPeerProjectMirrors(mctx, p)
-			mcancel()
-		}
+			if s.syncPeerVault(pctx, cli, base, tok, direction) {
+				peerOK = true
+			}
+			cleanup()
+			cancel()
+			if peerOK {
+				mctx, mcancel := context.WithTimeout(ctx, 30*time.Second)
+				_, _ = s.syncPeerProjectMirrors(mctx, peer)
+				mcancel()
+			}
+			mu.Lock()
+			if peerOK {
+				syncedPeers++
+			}
+			summaries = append(summaries, localSums...)
+			totalMsgs += localMsgs
+			broadcastMsgs += localBcastMsgs
+			totalFiles += localFiles
+			totalConflicts += localConflicts
+			mu.Unlock()
+		}()
 	}
-	if totalMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
-		s.hub.BroadcastEvent("sync_merged", "", map[string]any{
-			"messagesSynced": totalMsgs,
+	wg.Wait()
+	if broadcastMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
+		s.hub.BroadcastLocalSSE("sync_merged", "", map[string]any{
+			"messagesSynced": broadcastMsgs,
 			"filesSynced":    totalFiles,
 			"conflicts":      totalConflicts,
 		})

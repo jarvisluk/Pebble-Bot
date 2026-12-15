@@ -14,12 +14,25 @@ struct RoutinesSection: View {
     @State private var copyFeedbackSeq = 0
 
     private var list: [RoutineItem] { hub.routines[botId] ?? [] }
+    private var hasAnyActiveError: Bool { list.contains(where: { $0.enabled != false && $0.isErrorActive }) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(hub.t("routines"))
                 Spacer()
+                if hasAnyActiveError {
+                    Button(hub.t("rtAckAllErrors")) {
+                        err = ""
+                        Task {
+                            do { try await hub.ackAllRoutineErrors(botId) }
+                            catch { err = errText(error, hub.t("opFailed")) }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.accent)
+                }
                 Button { creating = true } label: {
                     Label(hub.t("addShort"), systemImage: "plus")
                         .labelStyle(.iconOnly)
@@ -120,15 +133,18 @@ struct RoutinesSection: View {
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lastErr = rawErr.isEmpty ? watchFailText : rawErr
 
-        let isErr = !running && (rt.lastRun?.status == "error" || !watchFailText.isEmpty)
+        let isActiveErr = !running && rt.isErrorActive
+        let isAckedErr = !running && rt.isErrorAcked
         let statusDisplay: (text: String, color: Color, showDot: Bool)? = {
             if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }
-            if isErr { return (hub.t("rtStatusError"), p.danger, true) }
+            if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }
+            if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }
             if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }
             if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }
             if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }
             return nil
         }()
+        let latestTaskId = onSelectTask != nil ? rt.latestTaskId : nil
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -162,10 +178,31 @@ struct RoutinesSection: View {
                 }
             }
             if !lastErr.isEmpty {
-                Text(lastErr)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.danger)
-                    .lineLimit(2)
+                if let tid = latestTaskId {
+                    Button {
+                        onSelectTask?(tid, rt.name ?? rt.id)
+                    } label: {
+                        HStack(alignment: .top, spacing: 4) {
+                            Text(lastErr)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(isActiveErr ? p.danger : p.mute)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(isActiveErr ? p.danger : p.mute)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(hub.t("rtViewLatestRun"))
+                } else {
+                    Text(lastErr)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(isActiveErr ? p.danger : p.mute)
+                        .lineLimit(2)
+                }
             }
             FlowLayout(spacing: 8) {
                 Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) {
@@ -173,11 +210,34 @@ struct RoutinesSection: View {
                     Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } }
                 }
                 .disabled(running)
+                if let tid = latestTaskId {
+                    Button(hub.t("rtViewLatestRun")) {
+                        onSelectTask?(tid, rt.name ?? rt.id)
+                    }
+                }
                 Button(hub.t("rtRunsBtn")) {
                     historyTarget = rt
                 }
+                if isActiveErr {
+                    Button(hub.t("rtAckError")) {
+                        err = ""
+                        Task {
+                            do { try await hub.ackRoutineError(botId, rt.id) }
+                            catch { err = errText(error, hub.t("opFailed")) }
+                        }
+                    }
+                }
                 Menu {
                     Button(hub.t("edit"), systemImage: "pencil") { editing = rt }
+                    if isAckedErr {
+                        Button(hub.t("rtUnackError"), systemImage: "bell.badge") {
+                            err = ""
+                            Task {
+                                do { try await hub.ackRoutineError(botId, rt.id, clear: true) }
+                                catch { err = errText(error, hub.t("opFailed")) }
+                            }
+                        }
+                    }
                     if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty {
                         Button(hub.t("rtCopyWebhook"), systemImage: "doc.on.doc") {
                             var base = hub.baseURL
@@ -314,10 +374,6 @@ struct RoutineRunsSheet: View {
                 if !badge.text.isEmpty {
                     Tag(text: badge.text, bg: badge.bg, fg: badge.fg)
                 }
-                Text(meta)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 Spacer(minLength: 4)
                 if canOpenTask {
                     Button(hub.t("rtOpenTask")) {
@@ -327,6 +383,12 @@ struct RoutineRunsSheet: View {
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                 }
+            }
+            if !meta.isEmpty {
+                Text(meta)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             if !errText.isEmpty {
                 Text(errText)

@@ -95,13 +95,14 @@ fun MarkdownText(
 
     CompositionLocalProvider(LocalUriHandler provides interceptingUriHandler) {
         val content: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val lastIdx = blocks.lastIndex
                 blocks.forEachIndexed { idx, block ->
                     RenderMarkdownBlock(
                         block = block,
                         p = p,
                         fg = fg,
+                        isFirst = idx == 0,
                         useCache = useCache || idx < lastIdx,
                     )
                 }
@@ -124,6 +125,7 @@ private fun RenderMarkdownBlock(
     block: MarkdownBlock,
     p: PebblePalette,
     fg: Color,
+    isFirst: Boolean = true,
     useCache: Boolean,
 ) {
     when (block) {
@@ -131,7 +133,9 @@ private fun RenderMarkdownBlock(
         is MarkdownBlock.Math -> MathBlockView(expr = block.expr, color = fg)
         is MarkdownBlock.Details -> DetailsBlockView(summary = block.summary, initiallyOpen = block.isOpen) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                block.body.forEach { sub -> RenderMarkdownBlock(sub, p, fg, useCache) }
+                block.body.forEachIndexed { subIdx, sub ->
+                    RenderMarkdownBlock(sub, p, fg, isFirst = subIdx == 0, useCache = useCache)
+                }
             }
         }
         is MarkdownBlock.Heading -> {
@@ -147,7 +151,9 @@ private fun RenderMarkdownBlock(
             }
             Text(
                 text = inlineText,
+                modifier = if (isFirst) Modifier else Modifier.padding(top = 4.dp),
                 fontSize = size,
+                lineHeight = size * 1.35f,
                 fontWeight = FontWeight.Bold,
                 color = headColor,
             )
@@ -179,17 +185,18 @@ private fun RenderMarkdownBlock(
                 Text(
                     text = quoteText,
                     fontSize = PebbleFont.body,
-                    lineHeight = PebbleFont.body * 1.45f,
+                    lineHeight = PebbleFont.body * 1.52f,
                     color = p.text2,
                 )
             }
         }
         is MarkdownBlock.Table -> TableBlockView(headers = block.headers, aligns = block.aligns, rows = block.rows, fg = fg, useCache = useCache)
         is MarkdownBlock.ListBlock -> {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                block.items.forEach { item ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                block.items.forEachIndexed { itemIdx, item ->
+                    val topGap = if (itemIdx > 0 && item.indent < block.items[itemIdx - 1].indent) 6.dp else 0.dp
                     Row(
-                        modifier = Modifier.padding(start = (item.indent * 16).dp),
+                        modifier = Modifier.padding(start = (item.indent * 16).dp, top = topGap),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
@@ -206,7 +213,7 @@ private fun RenderMarkdownBlock(
                             Text(
                                 text = item.marker,
                                 fontSize = PebbleFont.body,
-                                lineHeight = PebbleFont.body * 1.45f,
+                                lineHeight = PebbleFont.body * 1.52f,
                                 color = p.mute,
                             )
                         }
@@ -217,7 +224,7 @@ private fun RenderMarkdownBlock(
                         Text(
                             text = itemText,
                             fontSize = PebbleFont.body,
-                            lineHeight = PebbleFont.body * 1.45f,
+                            lineHeight = PebbleFont.body * 1.52f,
                             color = itemColor,
                             textDecoration = if (item.task && item.checked) TextDecoration.LineThrough else null,
                         )
@@ -242,7 +249,7 @@ private fun RenderMarkdownBlock(
                 Text(
                     text = fnText,
                     fontSize = PebbleFont.secondary,
-                    lineHeight = PebbleFont.secondary * 1.4f,
+                    lineHeight = PebbleFont.secondary * 1.45f,
                     color = p.text2,
                 )
             }
@@ -255,7 +262,7 @@ private fun RenderMarkdownBlock(
             Text(
                 text = paraText,
                 fontSize = PebbleFont.body,
-                lineHeight = PebbleFont.body * 1.45f,
+                lineHeight = PebbleFont.body * 1.52f,
                 color = fg,
             )
         }

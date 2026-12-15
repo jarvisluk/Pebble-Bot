@@ -457,9 +457,11 @@ struct StageTaskView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .background(p.page)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(p.s2).frame(height: 0.5)
             }
+            .zIndex(1)
 
             ScrollViewReader { proxy in
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit)

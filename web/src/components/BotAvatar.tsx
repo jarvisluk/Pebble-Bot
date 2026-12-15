@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import type { BotStatus } from '../types';
 import { botColor } from '../lib/theme';
 import { pebbleFrame, pebbleParams, registerPebbleAvatar, resolvePebbleSeed } from '../lib/pebbleAvatar';
+import type { PebbleMood } from '../lib/pebbleAvatar';
 
 const EMPTY_BOTS: BotStatus[] = [];
 
@@ -14,6 +15,7 @@ interface BotAvatarProps {
   busy?: boolean;
   subBot?: boolean;
   parentBotId?: string;
+  mood?: PebbleMood;
 }
 
 function resolveAvatarMeta(props: BotAvatarProps): { seed: string; color: string } {
@@ -35,6 +37,7 @@ const BotAvatarInner: React.FC<BotAvatarProps> = ({
   busy = false,
   subBot = false,
   parentBotId,
+  mood = '',
 }) => {
   const { seed, color } = resolveAvatarMeta({
     id,
@@ -54,7 +57,7 @@ const BotAvatarInner: React.FC<BotAvatarProps> = ({
   const handleRef = useRef<ReturnType<typeof registerPebbleAvatar> | null>(null);
 
   const params = pebbleParams(seed);
-  const initialFrame = useMemo(() => pebbleFrame(params, 0, false, undefined, subBot), [params, subBot]);
+  const initialFrame = useMemo(() => pebbleFrame(params, 0, false, undefined, subBot, mood), [params, subBot, mood]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -76,6 +79,7 @@ const BotAvatarInner: React.FC<BotAvatarProps> = ({
       color,
       busy,
       subBot,
+      mood,
     });
     handleRef.current = handle;
     return () => {
@@ -86,8 +90,8 @@ const BotAvatarInner: React.FC<BotAvatarProps> = ({
 
   useEffect(() => {
     if (!handleRef.current) return;
-    handleRef.current.update(params, color, busy, subBot);
-  }, [params, color, busy, subBot]);
+    handleRef.current.update(params, color, busy, subBot, mood);
+  }, [params, color, busy, subBot, mood]);
 
   const eyeFill = subBot ? color : 'var(--eye)';
   const eyeOpacity = subBot ? (busy ? 1 : 0.9) : undefined;
@@ -145,7 +149,8 @@ export const BotAvatar = React.memo(BotAvatarInner, (prev, next) => {
     (prev.className ?? '') !== (next.className ?? '') ||
     Boolean(prev.busy) !== Boolean(next.busy) ||
     Boolean(prev.subBot) !== Boolean(next.subBot) ||
-    prev.parentBotId !== next.parentBotId
+    prev.parentBotId !== next.parentBotId ||
+    (prev.mood ?? '') !== (next.mood ?? '')
   ) {
     return false;
   }

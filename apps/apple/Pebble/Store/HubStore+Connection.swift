@@ -208,7 +208,8 @@ extension HubStore {
                     try? await self.loadMessages(bid, force: true)
                 }
             }
-            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+            applyBotPreviews(from: list)
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
             if !ephemeralPrefs {
                 PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }
                 PushManager.shared.configureConnection(base: url, token: tok)
@@ -226,9 +227,9 @@ extension HubStore {
         }
     }
 
-    private func refreshSecondaryState(bots list: [BotStatus], seq: Int, skipPreviewFor: String? = nil) {
+    private func refreshSecondaryState(bots list: [BotStatus], seq: Int, skipPreviewFor: String? = nil, previewsIncluded: Bool = false) {
         for b in list {
-            if b.id != skipPreviewFor {
+            if !previewsIncluded && b.id != skipPreviewFor {
                 Task {
                     guard seq == self.connSeq else { return }
                     if let r: MessagesResp = try? await self.callAPI("/api/bots/\(enc(b.id))/messages?limit=10"),
@@ -346,6 +347,7 @@ extension HubStore {
             serverInfo = d.server
             let list = d.bots ?? []
             bots = list
+            applyBotPreviews(from: list)
             syncLiveTurns(from: list)
             LiveActivityManager.shared.syncBots(list)
             sseGen += 1
@@ -355,7 +357,7 @@ extension HubStore {
                 try await loadMessages(bid, force: true)
                 guard seq == connSeq else { return }
             }
-            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
         } catch {
             guard seq == connSeq else { return }
             await reconnect()
@@ -382,6 +384,7 @@ extension HubStore {
             serverInfo = d.server
             let list = d.bots ?? []
             bots = list
+            applyBotPreviews(from: list)
             syncLiveTurns(from: list)
             LiveActivityManager.shared.syncBots(list)
             sseGen += 1
@@ -390,7 +393,7 @@ extension HubStore {
                 try? await loadMessages(bid, force: true)
                 guard seq == connSeq else { break }
             }
-            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
         } while resyncPending && connState == .connected && !baseURL.isEmpty
     }
 
@@ -642,7 +645,8 @@ extension HubStore {
                     try? await self.loadMessages(bid, force: true)
                 }
             }
-            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat)
+            applyBotPreviews(from: list)
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
             if !ephemeralPrefs {
                 PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }
                 PushManager.shared.configureConnection(base: cleanURL, token: token)

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BotStatus, ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun, SettingsData } from '../../types';
-import { api, fetchAllRoutines } from '../../lib/api';
+import { ackAllRoutineErrors, ackRoutineError, api, fetchAllRoutines } from '../../lib/api';
 import { harnessDisplayLabel } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { formatDurationMs, formatStamp } from '../../lib/theme';
@@ -27,6 +27,7 @@ export interface RoutinesTabProps {
 
 function isRoutineFailing(rt: RoutineItem): boolean {
   if (rt.running) return false;
+  if (typeof rt.hasActiveError === 'boolean') return rt.hasActiveError;
   if (rt.lastRun?.status === 'error') return true;
   return Boolean(rt.watchCommand?.trim() && (rt.watchState?.lastExitCode ?? 0) !== 0);
 }
@@ -80,6 +81,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
   const [rtWebhookUrl, setRtWebhookUrl] = useState('');
   const [rtDelivery, setRtDelivery] = useState('receipt');
   const [rtPermMode, setRtPermMode] = useState('');
+  const [rtOnError, setRtOnError] = useState('notify');
   const [rtHarness, setRtHarness] = useState('');
   const [rtModel, setRtModel] = useState('');
   const [rtPrompt, setRtPrompt] = useState('');
@@ -262,6 +264,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
     setRtWebhookUrl(rt?.webhookUrl || '');
     setRtDelivery(rt?.mainDelivery || 'receipt');
     setRtPermMode(rt?.permissionMode === 'auto' || rt?.permissionMode === 'plan' ? rt.permissionMode : '');
+    setRtOnError(rt?.onError || 'notify');
     setRtHarness(rt?.harness || '');
     setRtModel(rt?.model || '');
     setRtPrompt(rt?.prompt || '');
@@ -310,6 +313,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
       webhookUrl: rtWebhookUrl.trim(),
       mainDelivery: rtDelivery,
       permissionMode: rtPermMode,
+      onError: rtOnError,
       harness: rtHarness.trim(),
       model: rtModel.trim(),
       prompt,
@@ -622,6 +626,14 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 </select>
               </div>
             </div>
+            <div className="fld">
+              <label htmlFor="setRtOnError">{t('rtOnErrorLabel')}</label>
+              <select id="setRtOnError" value={rtOnError} onChange={(e) => setRtOnError(e.target.value)}>
+                <option value="notify">{t('rtOnErrorNotify')}</option>
+                <option value="triage">{t('rtOnErrorTriage')}</option>
+                <option value="auto_heal">{t('rtOnErrorAutoHeal')}</option>
+              </select>
+            </div>
             <RoutineModelFields
               idPrefix="setRt"
               botHarness={selectedBot?.harness || ''}
@@ -773,13 +785,32 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 <span className="rt-set-bot-name">{group.botName}</span>
                 <span className="rt-set-bot-count">{t('rtCount', { n: group.items.length })}</span>
               </div>
-              <button
-                type="button"
-                className="mp"
-                onClick={() => openEditor(group.botId)}
-              >
-                {t('addShort')}
-              </button>
+              <div className="row-inline-sm">
+                {group.items.some((rt) => isRoutineFailing(rt)) && (
+                  <button
+                    type="button"
+                    className="mp"
+                    onClick={async () => {
+                      setLoadErr('');
+                      try {
+                        await ackAllRoutineErrors(group.botId);
+                        await loadAll(true);
+                      } catch (e) {
+                        if (e instanceof Error && e.message !== 'unauthorized') setLoadErr(e.message);
+                      }
+                    }}
+                  >
+                    {t('rtAckAllErrors')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mp"
+                  onClick={() => openEditor(group.botId)}
+                >
+                  {t('addShort')}
+                </button>
+              </div>
             </div>
             <section className="set-card set-card-rows">
               {group.items.map((rt) => {
@@ -824,17 +855,23 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 const runsOpen = expandedRunsKey === rowKey;
                 const runsList = runsByKey[rowKey] || [];
                 const lastErr = (rt.lastRun?.error || '').trim() || watchFailTxt;
+                const rawErr = !rt.running && (rt.lastRun?.status === 'error' || Boolean(watchFailTxt));
+                const isActiveError = !rt.running && (typeof rt.hasActiveError === 'boolean' ? rt.hasActiveError : rawErr);
+                const isErrorAcked = rawErr && !isActiveError && Boolean(rt.errorAcked);
+                const latestTaskId = rt.lastRun?.id && rt.lastRun.id.startsWith('tsk_') ? rt.lastRun.id : '';
                 const statusInfo = rt.running
                   ? { label: t('rtStatusRunning'), tone: 'ok', dot: true, pulse: true }
-                  : rt.lastRun?.status === 'error' || Boolean(watchFailTxt)
+                  : isActiveError
                     ? { label: t('rtStatusError'), tone: 'bad', dot: true, pulse: false }
-                    : !rt.enabled
-                      ? { label: t('rtDisabled'), tone: 'mute', dot: false, pulse: false }
-                      : rt.lastRun?.status === 'ok'
-                        ? { label: t('rtStatusOk'), tone: 'ok', dot: true, pulse: false }
-                        : rt.lastRun?.status === 'silent'
-                          ? { label: t('rtStatusSilent'), tone: 'mute', dot: false, pulse: false }
-                          : null;
+                    : isErrorAcked
+                      ? { label: t('rtErrorAcked'), tone: 'mute', dot: false, pulse: false }
+                      : !rt.enabled
+                        ? { label: t('rtDisabled'), tone: 'mute', dot: false, pulse: false }
+                        : rt.lastRun?.status === 'ok'
+                          ? { label: t('rtStatusOk'), tone: 'ok', dot: true, pulse: false }
+                          : rt.lastRun?.status === 'silent'
+                            ? { label: t('rtStatusSilent'), tone: 'mute', dot: false, pulse: false }
+                            : null;
 
                 return (
                   <div key={rowKey} className="set-row-block">
@@ -881,6 +918,49 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         >
                           {rt.running ? t('rtRunningBtn') : t('rtRunBtn')}
                         </button>
+                        {onInspectTask && latestTaskId && (
+                          <button
+                            type="button"
+                            className="mem-act"
+                            onClick={() => onInspectTask(bid, latestTaskId)}
+                          >
+                            {t('rtViewLatestRun')}
+                          </button>
+                        )}
+                        {isActiveError && (
+                          <button
+                            type="button"
+                            className="mem-act"
+                            onClick={async () => {
+                              setLoadErr('');
+                              try {
+                                await ackRoutineError(bid, rt.id, false);
+                                await loadAll(true);
+                              } catch (e) {
+                                if (e instanceof Error && e.message !== 'unauthorized') setLoadErr(e.message);
+                              }
+                            }}
+                          >
+                            {t('rtAckError')}
+                          </button>
+                        )}
+                        {isErrorAcked && (
+                          <button
+                            type="button"
+                            className="mem-act"
+                            onClick={async () => {
+                              setLoadErr('');
+                              try {
+                                await ackRoutineError(bid, rt.id, true);
+                                await loadAll(true);
+                              } catch (e) {
+                                if (e instanceof Error && e.message !== 'unauthorized') setLoadErr(e.message);
+                              }
+                            }}
+                          >
+                            {t('rtUnackError')}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className={`mem-act${runsOpen ? ' on' : ''}`}
@@ -946,7 +1026,18 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         {meta && <span className="rt-meta-txt">{meta}</span>}
                       </div>
                     )}
-                    {lastErr && <div className="rt-set-err">{lastErr}</div>}
+                    {lastErr &&
+                      (onInspectTask && latestTaskId ? (
+                        <button
+                          type="button"
+                          className={`rt-set-err rt-err-btn${isErrorAcked ? ' acked' : ''}`}
+                          onClick={() => onInspectTask(bid, latestTaskId)}
+                        >
+                          {lastErr}
+                        </button>
+                      ) : (
+                        <div className={`rt-set-err${isErrorAcked ? ' acked' : ''}`}>{lastErr}</div>
+                      ))}
                     {runsOpen && (
                       <div className="rt-set-runs">
                         {runsErr && <div className="msg-err">{runsErr}</div>}
@@ -988,7 +1079,6 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                                     ) : (
                                       <span className="mp">{run.status}</span>
                                     )}
-                                    <span className="mem-time">{runMeta}</span>
                                   </div>
                                   {canTrace && run.id && (
                                     <button
@@ -1000,6 +1090,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                                     </button>
                                   )}
                                 </div>
+                                {runMeta && <div className="mem-time mt-4">{runMeta}</div>}
                                 {runErr && <div className="rt-set-err">{runErr}</div>}
                                 {runOut && <div className="mem-txt">{runOut}</div>}
                               </div>

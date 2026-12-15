@@ -279,6 +279,7 @@ export interface BotStatus {
   sessionContext?: SessionContextConfig;
   session?: BotSessionInfo;
   latestStage?: StageRef;
+  lastMessage?: ChatMessage;
   liveTurn?: BotLiveTurn;
   routineErrorCount?: number;
 }
@@ -1209,12 +1210,16 @@ export interface RoutineItem {
   harness?: string;
   model?: string;
   permissionMode?: string;
+  onError?: 'notify' | 'triage' | 'auto_heal' | string;
   mainDelivery: 'receipt' | 'notify' | 'none' | string;
   enabled: boolean;
   running?: boolean;
   nextRunAt?: string;
   lastRun?: RoutineRun;
   watchState?: RoutineWatchState;
+  hasActiveError?: boolean;
+  errorAcked?: boolean;
+  errorAckedAt?: string;
 }
 
 export interface ScreenState {
