@@ -25,7 +25,7 @@ struct HubSelectableMarkdownProse<Fallback: View>: View {
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
-        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let built = buildMacMarkdownAttributedString(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache); let renderKey = MacSelectableRenderKey(id: "\(p.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(blocks.hashValue)", textLength: built.length)
+        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let built = buildMacMarkdownAttributedString(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache); let renderKey = MacSelectableRenderKey(id: "\(p.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
         HubMacSelectableTextView(attributedText: built, renderKey: renderKey, quoteBarColor: NSColor(p.s3), actions: messageActions, onOpenURL: { url in handleMarkdownURL(url) })
         #else
         if messageActions != nil { fallback().textSelection(.disabled) } else { fallback().textSelection(.enabled) }
@@ -61,7 +61,7 @@ struct HubSelectablePlainText: View {
             let para = NSMutableParagraphStyle(); para.lineSpacing = 3
             return NSAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor(fg), .paragraphStyle: para])
         }()
-        let keyStr = attributed.map { "\($0.hashValue)" } ?? text; let renderKey = MacSelectableRenderKey(id: "plain|\(p.dark ? 1 : 0)|\(monospaced ? 1 : 0)|\(keyStr.hashValue)", textLength: nsAttr.length)
+        let keyStr = attributed.map { "\($0.hashValue)" } ?? text; let renderKey = MacSelectableRenderKey(id: "plain|\(p.dark ? 1 : 0)|\(fontRole)|\(monospaced ? 1 : 0)|\(keyStr.hashValue)", textLength: nsAttr.length)
         HubMacSelectableTextView(
             attributedText: nsAttr,
             renderKey: renderKey,
@@ -104,7 +104,7 @@ struct HubFreeSelectTextView: View {
 }
 #if os(macOS)
 private let pebbleQuoteLevelAttrKey = NSAttributedString.Key("pebble.quoteLevel"); internal let pebbleInlineBackgroundColorAttrKey = NSAttributedString.Key("pebble.inlineBackgroundColor")
-private struct MacSelectableRenderKey: Equatable { var id: String; var textLength: Int }
+internal struct MacSelectableRenderKey: Equatable { var id: String; var textLength: Int }
 private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont { let converted = NSFontManager.shared.convert(font, toHaveTrait: traits); return converted }
 private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NSFont, baseColor: NSColor, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) -> NSMutableAttributedString {
     let out = NSMutableAttributedString()
@@ -164,6 +164,17 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
 internal final class HubSelectableNSTextView: NSTextView {
     private static weak var activeSelectionOwner: HubSelectableNSTextView?
     static func makeTextKit1() -> HubSelectableNSTextView { let storage = NSTextStorage(); let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); let tv = HubSelectableNSTextView(frame: .zero, textContainer: tc); tv.isEditable = false; tv.isSelectable = true; tv.isRichText = true; tv.drawsBackground = false; tv.isVerticallyResizable = false; tv.isHorizontallyResizable = false; tv.textContainerInset = .zero; tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]; tv.usesAdaptiveColorMappingForDarkAppearance = false; return tv }
+    private(set) var appliedRenderKey: MacSelectableRenderKey?
+    @discardableResult
+    func applyAttributedTextIfNeeded(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey, invalidateIntrinsic: Bool) -> Bool {
+        guard appliedRenderKey != renderKey else { return false }
+        let prevRange = selectedRange()
+        textStorage?.setAttributedString(attributedText)
+        if prevRange.length > 0, prevRange.location + prevRange.length <= attributedText.length { setSelectedRange(prevRange) } else if prevRange.length > 0 { setSelectedRange(NSRange(location: 0, length: 0)) }
+        appliedRenderKey = renderKey
+        if invalidateIntrinsic { invalidateIntrinsicContentSize() }
+        return true
+    }
     func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let lm = layoutManager, let tc = textContainer else { return .zero }; if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }; let maxW: CGFloat = (proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 10_000; tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude); lm.ensureLayout(for: tc); let used = lm.usedRect(for: tc); let rawW = ceil(used.maxX) + 2; let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW; return CGSize(width: max(1, width), height: max(1, ceil(used.height))) }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
@@ -222,13 +233,13 @@ internal final class HubSelectableNSTextView: NSTextView {
 private struct HubMacSelectableTextView: NSViewRepresentable {
     var attributedText: NSAttributedString; var renderKey: MacSelectableRenderKey; var quoteBarColor: NSColor; var actions: MessageActionCallbacks?; var onOpenURL: (URL) -> Void
     final class Coordinator: NSObject, NSTextViewDelegate {
-    var lastRenderKey: MacSelectableRenderKey?; var onOpenURL: ((URL) -> Void)?
+    var onOpenURL: ((URL) -> Void)?
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool { if let url = link as? URL { onOpenURL?(url); return true }; if let str = link as? String, let url = URL(string: str) { onOpenURL?(url); return true }; return false }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.textStorage?.setAttributedString(attributedText); context.coordinator.lastRenderKey = renderKey; return tv }
-    func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; if context.coordinator.lastRenderKey != renderKey { let prevRange = tv.selectedRange(); tv.textStorage?.setAttributedString(attributedText); if prevRange.length > 0, prevRange.location + prevRange.length <= attributedText.length { tv.setSelectedRange(prevRange) }; context.coordinator.lastRenderKey = renderKey; tv.invalidateIntrinsicContentSize() } }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { nsView.measureSize(proposedWidth: proposal.width) }
+    func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
+    func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { nsView.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return nsView.measureSize(proposedWidth: proposal.width) }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     var text: String; var textColor: NSColor; @Binding var selectedText: String

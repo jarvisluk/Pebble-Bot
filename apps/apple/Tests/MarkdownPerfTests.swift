@@ -127,6 +127,22 @@ enum MarkdownPerfTests {
         expect(paraSegs.count >= 3, "paragraph with wrapped and second inline code produces >= 3 segments (\(paraSegs.count))")
         if paraSegs.count >= 2 { expect(paraSegs[0].rect.maxX < paraWidth - 2, "paragraph wrapped first line does not stretch to container edge (\(paraSegs[0].rect.maxX))"); expect(paraSegs[1].rect.minY > paraSegs[0].rect.maxY + 1, "paragraph wrapped lines have vertical breathing gap") }
         if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: max(1, Int(ceil(listSize.width))), pixelsHigh: max(1, Int(ceil(listSize.height))), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let ctx = NSGraphicsContext(bitmapImageRep: rep) { NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx; listTv.setSelectedRange(NSRange(location: 0, length: min(12, listAttr.length))); listTv.drawBackground(in: NSRect(origin: .zero, size: listSize)); NSGraphicsContext.restoreGraphicsState(); expect(true, "drawBackground executes cleanly with selection and inline code backgrounds") }
+        let streamChunk1 = "TG 语音已开录，每 10 分钟滚"; let streamChunk2 = "TG 语音已开录，每 10 分钟滚动摘要已开启"
+        let streamAttr1 = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(streamChunk1, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let streamAttr2 = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(streamChunk2, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false)
+        let streamKey1 = MacSelectableRenderKey(id: "stream-1", textLength: streamAttr1.length); let streamKey2 = MacSelectableRenderKey(id: "stream-2", textLength: streamAttr2.length)
+        let streamTv = HubSelectableNSTextView.makeTextKit1()
+        expect(streamTv.applyAttributedTextIfNeeded(streamAttr1, renderKey: streamKey1, invalidateIntrinsic: false), "initial streaming chunk applies to textStorage")
+        let size1 = streamTv.measureSize(proposedWidth: 760); streamTv.frame = NSRect(origin: .zero, size: size1); streamTv.layout()
+        expect(streamTv.applyAttributedTextIfNeeded(streamAttr2, renderKey: streamKey2, invalidateIntrinsic: false), "sizeThatFits syncs updated streaming chunk before measuring")
+        let size2 = streamTv.measureSize(proposedWidth: 760)
+        expect(size2.width > size1.width + 20, "measured width grows for appended streaming text (\(size1.width) -> \(size2.width))")
+        streamTv.frame = NSRect(origin: .zero, size: size2); streamTv.layout()
+        if let lm = streamTv.layoutManager, let tc = streamTv.textContainer { let used2 = lm.usedRect(for: tc); expect(used2.height <= size2.height + 1, "laid-out height does not overflow measured frame (\(used2.height) vs \(size2.height))") }
+        expect(!streamTv.applyAttributedTextIfNeeded(streamAttr2, renderKey: streamKey2, invalidateIntrinsic: true), "subsequent updateNSView skips redundant textStorage update for same renderKey")
+        streamTv.setSelectedRange(NSRange(location: 0, length: streamAttr2.length))
+        expect(streamTv.applyAttributedTextIfNeeded(streamAttr1, renderKey: streamKey1, invalidateIntrinsic: false), "shrinking text applies new renderKey")
+        expectEqual(streamTv.selectedRange().length, 0, "out-of-bounds selection is cleared when text shrinks")
         if failed > 0 { fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }
         print("MarkdownPerfTests: \(passed) passed, 0 failed " + "(10x 21KB inline: \(String(format: "%.1f", inlineElapsedMs))ms, 10k RFC3339: \(String(format: "%.2f", isoElapsedMs))ms)")
     }
