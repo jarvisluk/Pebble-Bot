@@ -1544,19 +1544,24 @@ func tryThreeWayLand(ctx context.Context, diffRepo, baseRef, checkpointRef, dest
 	if serr != nil {
 		return false, nil, "", serr
 	}
-	var targetTree string
+	var targetTree, targetRef string
 	if strings.TrimSpace(statusOut) == "" {
 		headTree, herr := runGit(ctx, destDir, nil, "rev-parse", "--verify", "HEAD^{tree}")
 		if herr != nil || headTree == "" {
 			return false, nil, "", herr
 		}
-		targetTree = headTree
+		targetTree, targetRef = headTree, "HEAD"
 	} else {
 		snapTree, terr := snapshotWorkingTreeTree(ctx, destDir, "")
 		if terr != nil || snapTree == "" {
 			return false, nil, "", terr
 		}
-		targetTree = snapTree
+		commitEnv := []string{"GIT_AUTHOR_NAME=pebble", "GIT_AUTHOR_EMAIL=pebble@local", "GIT_COMMITTER_NAME=pebble", "GIT_COMMITTER_EMAIL=pebble@local"}
+		snapCommit, cerr := runGit(ctx, destDir, commitEnv, "commit-tree", snapTree, "-m", "pebble merge-tree snapshot")
+		if cerr != nil || snapCommit == "" {
+			return false, nil, "", cerr
+		}
+		targetTree, targetRef = snapTree, snapCommit
 	}
 	mtCtx := ctx
 	if _, hasDeadline := mtCtx.Deadline(); !hasDeadline {
@@ -1564,7 +1569,7 @@ func tryThreeWayLand(ctx context.Context, diffRepo, baseRef, checkpointRef, dest
 		mtCtx, cancel = context.WithTimeout(mtCtx, defaultGitTimeout)
 		defer cancel()
 	}
-	cmd := newGitCmd(mtCtx, destDir, nil, "merge-tree", "--write-tree", "--name-only", "-z", "--merge-base="+baseRef, targetTree, checkpointRef)
+	cmd := newGitCmd(mtCtx, destDir, nil, "merge-tree", "--write-tree", "--name-only", "-z", "--merge-base="+baseRef, targetRef, checkpointRef)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr, outBytes := cmd.Run(), stdout.Bytes()

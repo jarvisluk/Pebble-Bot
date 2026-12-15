@@ -257,7 +257,13 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 	tbFailIf(t, !strings.Contains(string(diskRaw), `"enabled": false`), "expected enabled:false persisted to bots.json:\n%s", diskRaw)
 	en := true
 	tbMust(t, tbDrop1(h.UpdateRoutine("ops", "once-catchup", hub.RoutinePatch{Enabled: &en})))
-	time.Sleep(50 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if list, _ = h.ListRoutines("ops"); len(list) == 1 && !list[0].IsEnabled() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if fh.callCount() != 1 {
 		t.Fatalf("completed one-shot routine must not re-fire after restart, got %d calls", fh.callCount())
 	}

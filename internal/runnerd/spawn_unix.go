@@ -67,12 +67,14 @@ func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 			_ = logFile.Close()
 		}
 	}()
-	if runtime.GOOS == "linux" && (os.Getenv("INVOCATION_ID") != "" || os.Getenv("XDG_RUNTIME_DIR") != "") {
-		if sdRun, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
-			unit := systemdRunnerScopeUnit(stateDir)
-			sdArgs := append([]string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit, "--", binaryPath}, args...)
-			if err := startCmd(sdRun, sdArgs); err == nil {
-				return nil
+	if xdgDir := os.Getenv("XDG_RUNTIME_DIR"); runtime.GOOS == "linux" && xdgDir != "" {
+		if _, statErr := os.Stat(filepath.Join(xdgDir, "systemd", "private")); statErr == nil {
+			if sdRun, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
+				unit := systemdRunnerScopeUnit(stateDir)
+				sdArgs := append([]string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit, "--", binaryPath}, args...)
+				if err := startCmd(sdRun, sdArgs); err == nil {
+					return nil
+				}
 			}
 		}
 	}
