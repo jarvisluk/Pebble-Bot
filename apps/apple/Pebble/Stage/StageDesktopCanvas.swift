@@ -352,8 +352,8 @@ struct StageDesktopCanvas: View {
                         Button("Esc") { send(["kind": "key", "key": "Escape", "code": "Escape"]) }
                         Button("Tab") { send(["kind": "key", "key": "Tab", "code": "Tab"]) }
                         Divider()
-                        Button(hub.t("keyScrollUp")) { send(["kind": "wheel", "dx": 0, "dy": 8]) }
-                        Button(hub.t("keyScrollDown")) { send(["kind": "wheel", "dx": 0, "dy": -8]) }
+                        Button(hub.t("keyScrollUp")) { send(["kind": "wheel", "dx": 0, "dy": -48]) }
+                        Button(hub.t("keyScrollDown")) { send(["kind": "wheel", "dx": 0, "dy": 48]) }
                     } label: { Image(systemName: "keyboard").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(showText ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(showText ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(hub.t("aaInput")).help(hub.t("aaInput"))
                 }
             }

@@ -1,7 +1,7 @@
 import Foundation; @main
 enum DesktopV2ConformanceTests {
     private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ condition: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(condition, true, label, file: file, line: line) }; private static func expectThrows(_ expectedError: DesktopV2ParseError? = nil, _ label: String, file: StaticString = #file, line: UInt = #line, _ block: () throws -> Void) { do { try block(); failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected throw, but succeeded\n", stderr) } catch let err as DesktopV2ParseError { if let expectedError { expectEqual(err, expectedError, label, file: file, line: line) } else { passed += 1 } } catch { if expectedError == nil { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(String(describing: expectedError))\n  actual:   \(error)\n", stderr) } } }
-    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
+    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
     private static func runGoldenCodecConfigTests() {
         let goldenHex =
             "02010102" +
@@ -72,5 +72,31 @@ enum DesktopV2ConformanceTests {
                 }
             }
         }
+    }
+    private static func runMacScrollAccumulatorTests() {
+        var acc = DesktopMacScrollAccumulator()
+        let down = acc.consume(scrollingDeltaX: -4.0, scrollingDeltaY: -12.0, hasPreciseDeltas: true)
+        expectEqual(down?.dx, 4, "precise scrollingDeltaX negative (swipe left -> scroll right) maps to positive dx")
+        expectEqual(down?.dy, 12, "precise scrollingDeltaY negative (swipe up -> scroll down) maps to positive dy")
+        let up = acc.consume(scrollingDeltaX: 6.0, scrollingDeltaY: 15.0, hasPreciseDeltas: true)
+        expectEqual(up?.dx, -6, "precise scrollingDeltaX positive (swipe right -> scroll left) maps to negative dx")
+        expectEqual(up?.dy, -15, "precise scrollingDeltaY positive (swipe down -> scroll up) maps to negative dy")
+        let sub1 = acc.consume(scrollingDeltaX: 0, scrollingDeltaY: -0.4, hasPreciseDeltas: true)
+        expectTrue(sub1 == nil, "sub-pixel delta below 1px is buffered instead of dropped")
+        let sub2 = acc.consume(scrollingDeltaX: 0, scrollingDeltaY: -0.4, hasPreciseDeltas: true)
+        expectTrue(sub2 == nil, "accumulated 0.8px remains buffered")
+        let sub3 = acc.consume(scrollingDeltaX: 0, scrollingDeltaY: -0.4, hasPreciseDeltas: true)
+        expectEqual(sub3?.dy, 1, "accumulated 1.2px emits +1px step and preserves remainder")
+        acc.reset()
+        let afterReset = acc.consume(scrollingDeltaX: 0, scrollingDeltaY: -0.9, hasPreciseDeltas: true)
+        expectTrue(afterReset == nil, "reset clears buffered fractional remainder")
+        acc.reset()
+        let wheelDown = acc.consume(scrollingDeltaX: 0, scrollingDeltaY: -1.0, hasPreciseDeltas: false)
+        expectEqual(wheelDown?.dy, 16, "discrete mouse wheel line down (-1) scales to +16px")
+        let wheelUp = acc.consume(scrollingDeltaX: 1.0, scrollingDeltaY: 2.0, hasPreciseDeltas: false)
+        expectEqual(wheelUp?.dx, -16, "discrete horizontal line (+1) scales to -16px")
+        expectEqual(wheelUp?.dy, -32, "discrete mouse wheel line up (+2) scales to -32px")
+        let nonFinite = acc.consume(scrollingDeltaX: .nan, scrollingDeltaY: .infinity, hasPreciseDeltas: true)
+        expectTrue(nonFinite == nil, "non-finite scroll deltas are ignored")
     }
 }
