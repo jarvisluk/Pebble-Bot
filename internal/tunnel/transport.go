@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
 
 type TransportClass string
@@ -101,10 +102,19 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 		return nil, fmt.Errorf("unsupported link scheme %q", scheme)
 	}
 }
+func isPrivateNonLoopbackAddr(raw string) bool {
+	h, _, err := net.SplitHostPort(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(h, "[]"))
+	return ip != nil && ip.IsPrivate() && !ip.IsLoopback()
+}
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
 	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
-	if _, perr := ParseMeshLinkFull(cleanLink); perr != nil {
+	parsed, perr := ParseMeshLinkFull(cleanLink)
+	if perr != nil {
 		return nil, nil, perr
 	}
 	zzIf(opts.StreamKind == 0, func() { opts.StreamKind = mesh.StreamHTTP })
@@ -113,8 +123,25 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 		return nil, nil, merr
 	}
 	if _, derr := tr.Node().DialTarget(ctx, cleanLink); derr != nil {
-		_ = tr.Close()
-		return nil, nil, derr
+		recovered := false
+		if ctx.Err() == nil && parsed.Peer != nil && !parsed.Peer.IsZero() && isPrivateNonLoopbackAddr(parsed.Addr) {
+			if lanPeers, berr := mesh.BrowseLANPeers(ctx, 600*time.Millisecond, tr.PeerID().String()); berr == nil {
+				want := parsed.Peer.String()
+				for _, lp := range lanPeers {
+					if strings.EqualFold(strings.TrimSpace(lp.PeerID), want) && len(lp.Addrs) > 0 {
+						tr.Node().AddPeer(*parsed.Peer, lp.Addrs...)
+						if _, rerr := tr.Node().DialPeer(ctx, *parsed.Peer); rerr == nil {
+							recovered = true
+						}
+						break
+					}
+				}
+			}
+		}
+		if !recovered {
+			_ = tr.Close()
+			return nil, nil, derr
+		}
 	}
 	return tr.DialFunc(cleanLink), tr.Close, nil
 }

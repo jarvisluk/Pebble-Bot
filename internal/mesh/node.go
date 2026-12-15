@@ -156,6 +156,7 @@ type Node struct {
 	dialing                        map[PeerID]*dialCall
 	handlers                       map[StreamKind]StreamHandler
 	dgramHandler                   map[DatagramKind]DatagramHandler
+	onPeerConnected                func(PeerID, net.Addr)
 }
 
 func NewNode(cfg NodeConfig) (*Node, error) {
@@ -325,6 +326,19 @@ func (n *Node) HandleDatagram(kind DatagramKind, fn DatagramHandler) {
 	}
 	n.mu.Unlock()
 }
+func (n *Node) SetOnPeerConnected(fn func(PeerID, net.Addr)) {
+	n.mu.Lock()
+	n.onPeerConnected = fn
+	n.mu.Unlock()
+}
+func (n *Node) notifyPeerConnected(peer PeerID, remote net.Addr) {
+	n.mu.RLock()
+	cb := n.onPeerConnected
+	n.mu.RUnlock()
+	if cb != nil {
+		go cb(peer, remote)
+	}
+}
 func (n *Node) AddPeer(peer PeerID, addrs ...string) {
 	if peer.IsZero() {
 		return
@@ -364,6 +378,48 @@ func (n *Node) AddPeer(peer PeerID, addrs ...string) {
 			}
 		}
 		merged = append(merged, old)
+	}
+	n.peerAddrs[peer] = merged
+}
+func (n *Node) AddPeerHint(peer PeerID, addrs ...string) {
+	if peer.IsZero() {
+		return
+	}
+	hints := make([]string, 0, len(addrs))
+	hintSeen := make(map[string]struct{}, len(addrs))
+	for _, raw := range addrs {
+		a := strings.TrimSpace(raw)
+		if a == "" {
+			continue
+		}
+		if _, ok := hintSeen[a]; ok {
+			continue
+		}
+		hintSeen[a] = struct{}{}
+		hints = append(hints, a)
+	}
+	if len(hints) == 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	existing := n.peerAddrs[peer]
+	if len(existing) == 0 {
+		n.peerAddrs[peer] = hints
+		return
+	}
+	seen := make(map[string]struct{}, len(existing))
+	for _, old := range existing {
+		seen[old] = struct{}{}
+	}
+	merged := make([]string, 0, len(existing)+len(hints))
+	merged = append(merged, existing...)
+	for _, h := range hints {
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		merged = append(merged, h)
 	}
 	n.peerAddrs[peer] = merged
 }
@@ -574,7 +630,7 @@ func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
 	}
 	if parsed.Peer != nil && !parsed.Peer.IsZero() {
 		if parsed.Addr != "" {
-			n.AddPeer(*parsed.Peer, parsed.Addr)
+			n.AddPeerHint(*parsed.Peer, parsed.Addr)
 		}
 		if parsed.TailcatAddr != "" {
 			n.AddPeerUnderlay(*parsed.Peer, "tailcat", parsed.TailcatAddr)
@@ -770,6 +826,9 @@ func (n *Node) dialAndAttest(ctx context.Context, addr net.Addr, tlsCfg *tls.Con
 	return peerID, conn, nil
 }
 func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, underlays []peerUnderlayRef) (*quic.Conn, error) {
+	if n.ctx.Err() != nil {
+		return nil, ErrNodeClosed
+	}
 	relay := n.magic.Relay()
 	hasFallback := len(underlays) > 0 || relay != nil
 	if len(addrs) == 0 && !hasFallback {
@@ -787,71 +846,247 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		dctx, cancel = context.WithTimeout(ctx, dialTimeout)
 		defer cancel()
 	}
-	var lastErr error
-	resolvedUDP := make([]*net.UDPAddr, 0, len(addrs))
+	raceCtx, raceCancel := context.WithCancel(dctx)
+	stopAfter := context.AfterFunc(n.ctx, raceCancel)
+	defer func() {
+		stopAfter()
+		raceCancel()
+	}()
+
+	type dialOutcome struct {
+		conn       *quic.Conn
+		directAddr string
+		underlay   *UnderlayAddr
+		err        error
+	}
+
+	directTargets := make([]*net.UDPAddr, 0, len(addrs))
+	directRaws := make([]string, 0, len(addrs))
+	allDirectLAN := len(addrs) > 0
+	var resolveErr error
 	for _, rawAddr := range addrs {
 		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
 		if rerr != nil {
-			lastErr = rerr
+			resolveErr = rerr
 			continue
 		}
-		resolvedUDP = append(resolvedUDP, udpAddr)
+		if udpAddr == nil || udpAddr.IP == nil || !IsPrivateOrLoopbackIP(udpAddr.IP) {
+			allDirectLAN = false
+		}
+		directTargets = append(directTargets, udpAddr)
+		directRaws = append(directRaws, rawAddr)
 	}
-	if len(resolvedUDP) > 0 {
-		attemptCtx := dctx
-		var attemptCancel context.CancelFunc
-		if hasFallback {
-			directWindow := n.directDialTimeout
-			if directWindow > 1500*time.Millisecond {
-				directWindow = 1500 * time.Millisecond
+
+	totalWorkers := len(directTargets)
+	if hasFallback {
+		totalWorkers++
+	}
+	if totalWorkers == 0 {
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
+	}
+
+	resCh := make(chan dialOutcome, totalWorkers)
+	directDone := make(chan struct{})
+	if len(directTargets) > 0 {
+		var directRem sync.WaitGroup
+		directRem.Add(len(directTargets))
+		go func() {
+			directRem.Wait()
+			close(directDone)
+		}()
+		for i, udpAddr := range directTargets {
+			idx, target, rawAddr := i, udpAddr, directRaws[i]
+			isLAN := target != nil && target.IP != nil && IsPrivateOrLoopbackIP(target.IP)
+			go func() {
+				defer directRem.Done()
+				if idx > 0 {
+					stagger := time.Duration(idx) * 120 * time.Millisecond
+					if n.directDialTimeout > 0 && stagger > n.directDialTimeout/2 {
+						stagger = n.directDialTimeout / 2
+					}
+					t := time.NewTimer(stagger)
+					select {
+					case <-t.C:
+					case <-raceCtx.Done():
+						t.Stop()
+						resCh <- dialOutcome{err: raceCtx.Err()}
+						return
+					}
+				}
+				attemptCtx := raceCtx
+				var attemptCancel context.CancelFunc
+				var attemptLimit time.Duration
+				if hasFallback {
+					attemptLimit = n.directDialTimeout
+					if isLAN && attemptLimit > 1200*time.Millisecond {
+						attemptLimit = 1200 * time.Millisecond
+					}
+				} else if allDirectLAN && len(directTargets) > 0 {
+					attemptLimit = 2500 * time.Millisecond
+					if n.directDialTimeout > 0 && n.directDialTimeout < attemptLimit {
+						attemptLimit = n.directDialTimeout
+					}
+				}
+				if attemptLimit > 0 {
+					attemptCtx, attemptCancel = context.WithTimeout(raceCtx, attemptLimit)
+				}
+				_, conn, derr := n.dialAndAttest(attemptCtx, target, clientTLS, &peer)
+				if attemptCancel != nil {
+					attemptCancel()
+				}
+				if derr == nil && raceCtx.Err() != nil {
+					_ = conn.CloseWithError(errCodeNodeClosing, "superseded by faster path")
+					resCh <- dialOutcome{err: raceCtx.Err()}
+					return
+				}
+				resCh <- dialOutcome{conn: conn, directAddr: rawAddr, err: derr}
+			}()
+		}
+	} else {
+		close(directDone)
+	}
+
+	if hasFallback {
+		go func() {
+			if len(directTargets) > 0 {
+				delay := 450 * time.Millisecond
+				if !allDirectLAN {
+					delay = 800 * time.Millisecond
+				}
+				if n.directDialTimeout > 0 && delay > n.directDialTimeout/2 {
+					delay = n.directDialTimeout / 2
+				}
+				if delay < 25*time.Millisecond {
+					delay = 25 * time.Millisecond
+				}
+				t := time.NewTimer(delay)
+				select {
+				case <-t.C:
+				case <-directDone:
+					t.Stop()
+				case <-raceCtx.Done():
+					t.Stop()
+					resCh <- dialOutcome{err: raceCtx.Err()}
+					return
+				}
 			}
-			attemptCtx, attemptCancel = context.WithTimeout(dctx, directWindow)
-		}
-		conn, derr := n.raceDirectUDPAddrs(attemptCtx, peer, resolvedUDP, clientTLS)
-		if attemptCancel != nil {
-			attemptCancel()
-		}
-		if derr == nil && conn != nil {
-			n.registerConn(peer, conn)
-			return conn, nil
-		}
-		if lastErr = derr; isFatalSecurityDialErr(derr) || ctx.Err() != nil {
-			return nil, derr
-		}
-	}
-	for _, u := range underlays {
-		n.mu.RLock()
-		dialer := n.underlayDialers[u.kind]
-		n.mu.RUnlock()
-		if dialer == nil {
-			lastErr = fmt.Errorf("no underlay dialer registered for %q", u.kind)
-			continue
-		}
-		uaddr, uerr := dialer(dctx, n, peer, u.kind, u.target)
-		if uerr != nil {
-			if lastErr = uerr; ctx.Err() != nil {
-				return nil, uerr
+			var fbErr error
+			for _, u := range underlays {
+				if raceCtx.Err() != nil {
+					resCh <- dialOutcome{err: raceCtx.Err()}
+					return
+				}
+				n.mu.RLock()
+				dialer := n.underlayDialers[u.kind]
+				n.mu.RUnlock()
+				if dialer == nil {
+					fbErr = fmt.Errorf("no underlay dialer registered for %q", u.kind)
+					continue
+				}
+				uaddr, uerr := dialer(raceCtx, n, peer, u.kind, u.target)
+				if uerr != nil {
+					fbErr = uerr
+					if raceCtx.Err() != nil {
+						resCh <- dialOutcome{err: uerr}
+						return
+					}
+					continue
+				}
+				_, conn, derr := n.dialAndAttest(raceCtx, uaddr, clientTLS, &peer)
+				if derr == nil {
+					if raceCtx.Err() != nil {
+						_ = conn.CloseWithError(errCodeNodeClosing, "superseded by faster path")
+						n.magic.ReleaseUnderlayAddr(uaddr)
+						resCh <- dialOutcome{err: raceCtx.Err()}
+						return
+					}
+					uaCopy := uaddr
+					resCh <- dialOutcome{conn: conn, underlay: &uaCopy}
+					return
+				}
+				n.magic.ReleaseUnderlayAddr(uaddr)
+				fbErr = derr
+				if isFatalSecurityDialErr(derr) || raceCtx.Err() != nil {
+					resCh <- dialOutcome{err: derr}
+					return
+				}
 			}
-			continue
+			if relay != nil && raceCtx.Err() == nil {
+				raddr := RelayAddr{Peer: peer, RelayURL: relay.URL()}
+				_, conn, derr := n.dialAndAttest(raceCtx, raddr, clientTLS, &peer)
+				if derr == nil {
+					if raceCtx.Err() != nil {
+						_ = conn.CloseWithError(errCodeNodeClosing, "superseded by faster path")
+						resCh <- dialOutcome{err: raceCtx.Err()}
+						return
+					}
+					resCh <- dialOutcome{conn: conn}
+					return
+				}
+				fbErr = derr
+			}
+			resCh <- dialOutcome{err: fbErr}
+		}()
+	}
+
+	var lastErr = resolveErr
+	var fatalErr error
+	for completed := 0; completed < totalWorkers; completed++ {
+		out := <-resCh
+		if out.err == nil && out.conn != nil {
+			raceCancel()
+			if out.directAddr != "" {
+				n.AddPeer(peer, out.directAddr)
+			}
+			n.registerConn(peer, out.conn)
+			remaining := totalWorkers - completed - 1
+			if remaining > 0 {
+				go func(rem int) {
+					for i := 0; i < rem; i++ {
+						extra := <-resCh
+						if extra.conn != nil {
+							_ = extra.conn.CloseWithError(errCodeNodeClosing, "superseded by faster path")
+						}
+						if extra.underlay != nil {
+							n.magic.ReleaseUnderlayAddr(*extra.underlay)
+						}
+					}
+				}(remaining)
+			}
+			return out.conn, nil
 		}
-		_, conn, derr := n.dialAndAttest(dctx, uaddr, clientTLS, &peer)
-		if derr == nil {
-			n.registerConn(peer, conn)
-			return conn, nil
-		}
-		n.magic.ReleaseUnderlayAddr(uaddr)
-		if lastErr = derr; isFatalSecurityDialErr(derr) || ctx.Err() != nil {
-			return nil, derr
+		if out.err != nil {
+			if isFatalSecurityDialErr(out.err) {
+				fatalErr = out.err
+				raceCancel()
+				remaining := totalWorkers - completed - 1
+				if remaining > 0 {
+					go func(rem int) {
+						for i := 0; i < rem; i++ {
+							extra := <-resCh
+							if extra.conn != nil {
+								_ = extra.conn.CloseWithError(errCodeNodeClosing, "superseded by faster path")
+							}
+							if extra.underlay != nil {
+								n.magic.ReleaseUnderlayAddr(*extra.underlay)
+							}
+						}
+					}(remaining)
+				}
+				return nil, fatalErr
+			}
+			if lastErr == nil || (!errors.Is(out.err, context.Canceled) && !errors.Is(out.err, context.DeadlineExceeded)) {
+				lastErr = out.err
+			} else if lastErr == nil {
+				lastErr = out.err
+			}
 		}
 	}
-	if relay != nil {
-		raddr := RelayAddr{Peer: peer, RelayURL: relay.URL()}
-		_, conn, derr := n.dialAndAttest(dctx, raddr, clientTLS, &peer)
-		if derr == nil {
-			n.registerConn(peer, conn)
-			return conn, nil
-		}
-		lastErr = derr
+	if fatalErr != nil {
+		return nil, fatalErr
 	}
 	if lastErr == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
@@ -985,6 +1220,7 @@ func (n *Node) admitInboundConn(peer PeerID, conn *quic.Conn) {
 	}
 	_ = st.SetDeadline(time.Time{})
 	_ = st.Close()
+	n.notifyPeerConnected(peer, conn.RemoteAddr())
 }
 func (n *Node) acceptStreamsLoop(peer PeerID, conn *quic.Conn) {
 	defer n.wg.Done()

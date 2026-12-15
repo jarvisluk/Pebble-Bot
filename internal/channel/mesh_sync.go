@@ -186,10 +186,21 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 				mn.AddPeerUnderlay(pid, tunnel.TailcatUnderlayKind, tailcatAddr)
 			}
 		}
+		updatedByMerge := false
 		if strings.TrimSpace(p.ID) != "" {
 			s.hub.RegisterDeviceMeshPeer(p.ID, pid, addrs...)
 			if updatedURL := mergeDiscoveredMeshPeerURL(p.URL, pid, addrs, tailcatAddr); updatedURL != "" {
-				s.hub.UpdateClusterPeerURL(p.ID, updatedURL)
+				updatedByMerge = s.hub.UpdateClusterPeerURL(p.ID, updatedURL)
+			}
+		}
+		if !updatedByMerge && len(addrs) > 0 {
+			for _, a := range addrs {
+				if h, _, herr := net.SplitHostPort(a); herr == nil {
+					if ip := net.ParseIP(strings.Trim(h, "[]")); ip == nil || !ip.IsLoopback() {
+						s.hub.RefreshPeerMeshEndpoint(p.ID, pid, a)
+						break
+					}
+				}
 			}
 		}
 	}
@@ -242,7 +253,7 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
 					if parsed.Addr != "" {
-						mn.AddPeer(*parsed.Peer, parsed.Addr)
+						mn.AddPeerHint(*parsed.Peer, parsed.Addr)
 					}
 					if parsed.TailcatAddr != "" {
 						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)

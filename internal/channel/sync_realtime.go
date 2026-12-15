@@ -243,7 +243,7 @@ func (s *HTTPServer) resolveKnownPeerMeshID(p config.SyncPeerConfig) (mesh.PeerI
 			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
 					if parsed.Addr != "" {
-						mn.AddPeer(*parsed.Peer, parsed.Addr)
+						mn.AddPeerHint(*parsed.Peer, parsed.Addr)
 					}
 					if parsed.TailcatAddr != "" {
 						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)

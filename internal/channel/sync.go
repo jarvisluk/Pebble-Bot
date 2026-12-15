@@ -508,7 +508,7 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
 		if pid, addr, perr := tunnel.ParseMeshLink(cleanLink); perr == nil && pid != nil && !pid.IsZero() {
 			if addr != "" && s.hub.MeshNode() != nil {
-				s.hub.MeshNode().AddPeer(*pid, addr)
+				s.hub.MeshNode().AddPeerHint(*pid, addr)
 			}
 			if mres, merr := s.syncPeerViaMesh(r.Context(), "mesh-peer", *pid); merr == nil {
 				meshSyncRes = mres

@@ -185,7 +185,7 @@ func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
 		return
 	}
 	s.meshOnboard.mu.Unlock()
-	adv, err := mesh.StartLANDiscoveryAdvertiser(func() (mesh.LANServiceInfo, bool) {
+	adv, err := mesh.StartLANDiscoveryAdvertiserWithObserver(func() (mesh.LANServiceInfo, bool) {
 		if s.hub == nil {
 			return mesh.LANServiceInfo{}, false
 		}
@@ -202,7 +202,7 @@ func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
 		hport := s.cfg.Port
 		s.cfgMu.RUnlock()
 		return mesh.LANServiceInfo{PeerID: curNode.PeerID().String(), MeshID: s.meshFingerprint(), HostID: s.selfHostID(), Name: s.localDeviceDisplayName(), PriorityTier: ns.PriorityTier, MeshPort: mport, HTTPPort: hport, Version: protocol.AppVersion}, true
-	})
+	}, s.onLANDiscoveredPeer)
 	if err != nil {
 		return
 	}

@@ -759,6 +759,7 @@ func listenMDNSPacketConn() (*net.UDPConn, error) {
 
 type LANDiscoveryAdvertiser struct {
 	infoFn func() (LANServiceInfo, bool)
+	onPeer func(LANDiscoveredPeer)
 	mu     sync.Mutex
 	conn   *net.UDPConn
 	mcast  *net.UDPAddr
@@ -768,6 +769,9 @@ type LANDiscoveryAdvertiser struct {
 }
 
 func StartLANDiscoveryAdvertiser(infoFn func() (LANServiceInfo, bool)) (*LANDiscoveryAdvertiser, error) {
+	return StartLANDiscoveryAdvertiserWithObserver(infoFn, nil)
+}
+func StartLANDiscoveryAdvertiserWithObserver(infoFn func() (LANServiceInfo, bool), onPeer func(LANDiscoveredPeer)) (*LANDiscoveryAdvertiser, error) {
 	if infoFn == nil {
 		return nil, errors.New("info provider is required")
 	}
@@ -777,7 +781,7 @@ func StartLANDiscoveryAdvertiser(infoFn func() (LANServiceInfo, bool)) (*LANDisc
 	}
 	mcast := &net.UDPAddr{IP: net.ParseIP(MDNSMulticastIP4), Port: MDNSPort}
 	ctx, cancel := context.WithCancel(context.Background())
-	adv := &LANDiscoveryAdvertiser{infoFn: infoFn, conn: conn, mcast: mcast, cancel: cancel, done: make(chan struct{})}
+	adv := &LANDiscoveryAdvertiser{infoFn: infoFn, onPeer: onPeer, conn: conn, mcast: mcast, cancel: cancel, done: make(chan struct{})}
 	go adv.loop(ctx)
 	return adv, nil
 }
@@ -815,6 +819,16 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 	ticker := time.NewTicker(45 * time.Second)
 	defer ticker.Stop()
 	go func() {
+		for _, delay := range []time.Duration{300 * time.Millisecond, 700 * time.Millisecond} {
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+				a.announce(mdnsDefaultTTL)
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -842,6 +856,23 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 				a.announce(mdnsDefaultTTL)
 				if src != nil && (wantsUnicast || src.Port != MDNSPort) {
 					a.replyUnicast(src, txID)
+				}
+			} else if a.onPeer != nil {
+				var srcIP net.IP
+				if src != nil {
+					srcIP = src.IP
+				}
+				if peers, ok := ParseMDNSResponsePacket(buf[:n], srcIP); ok {
+					selfPeerID := ""
+					if info, okInfo := a.infoFn(); okInfo {
+						selfPeerID = strings.TrimSpace(info.PeerID)
+					}
+					for _, p := range peers {
+						if selfPeerID != "" && strings.EqualFold(strings.TrimSpace(p.PeerID), selfPeerID) {
+							continue
+						}
+						a.onPeer(p)
+					}
 				}
 			}
 		}

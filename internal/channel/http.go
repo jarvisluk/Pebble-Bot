@@ -71,6 +71,9 @@ type HTTPServer struct {
 	fleetRt                                             *cluster.FleetRuntime
 	fleetObsMu                                          sync.Mutex
 	fleetPeerObs                                        map[string]cluster.PeerObservation
+	fleetWakeMu                                         sync.Mutex
+	fleetWakeCh                                         chan struct{}
+	fleetLastWake                                       time.Time
 	clusterMu                                           sync.Mutex
 	hostIdentity                                        *cluster.HostIdentity
 	manifestState                                       *cluster.ClusterManifest
@@ -578,6 +581,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.OnMeshReady(s.attachMeshHTTPServer)
 		h.OnMeshReady(s.attachTailcatMeshUnderlay)
 		h.OnMeshReady(s.attachLANDiscoveryAdvertiser)
+		h.OnMeshReady(s.attachMeshPeerLifecycleHooks)
 	}
 	s.initIntranet()
 	return s

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -114,6 +115,131 @@ func (s *HTTPServer) fleetRuntime() *cluster.FleetRuntime {
 	})
 	return s.fleetRt
 }
+func (s *HTTPServer) ensureFleetWakeCh() chan struct{} {
+	s.fleetWakeMu.Lock()
+	defer s.fleetWakeMu.Unlock()
+	if s.fleetWakeCh == nil {
+		s.fleetWakeCh = make(chan struct{}, 1)
+	}
+	return s.fleetWakeCh
+}
+func (s *HTTPServer) wakeFleetHeartbeat() {
+	if s == nil {
+		return
+	}
+	now := time.Now()
+	s.fleetWakeMu.Lock()
+	if !s.fleetLastWake.IsZero() && now.Sub(s.fleetLastWake) < 200*time.Millisecond {
+		s.fleetWakeMu.Unlock()
+		return
+	}
+	s.fleetLastWake = now
+	if s.fleetWakeCh == nil {
+		s.fleetWakeCh = make(chan struct{}, 1)
+	}
+	ch := s.fleetWakeCh
+	s.fleetWakeMu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+func (s *HTTPServer) findConfiguredPeerByMeshID(pid mesh.PeerID) (config.SyncPeerConfig, bool) {
+	if s == nil || pid.IsZero() {
+		return config.SyncPeerConfig{}, false
+	}
+	selfHostID := s.selfHostID()
+	for _, p := range s.configuredPeerHosts() {
+		if p.ID == "" || p.ID == selfHostID {
+			continue
+		}
+		cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
+		cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
+		if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+			if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && *parsed.Peer == pid {
+				return p, true
+			}
+		}
+		if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
+			s.peerMeshMu.Lock()
+			ep, ok := s.peerMeshEndpoints[key]
+			s.peerMeshMu.Unlock()
+			if ok && ep.PeerID == pid {
+				return p, true
+			}
+			if s.hub != nil {
+				if resolved, ok := s.hub.ResolveDeviceMeshPeer(key); ok && resolved == pid {
+					return p, true
+				}
+			}
+		}
+	}
+	return config.SyncPeerConfig{}, false
+}
+func (s *HTTPServer) attachMeshPeerLifecycleHooks(mn *mesh.Node) {
+	if s == nil || mn == nil {
+		return
+	}
+	mn.SetOnPeerConnected(s.onMeshPeerConnected)
+}
+func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
+	if s == nil || s.hub == nil || pid.IsZero() {
+		return
+	}
+	peerCfg, ok := s.findConfiguredPeerByMeshID(pid)
+	if !ok {
+		return
+	}
+	endpointChanged := false
+	if ua, isUDP := remote.(*net.UDPAddr); isUDP && ua != nil && ua.IP != nil && ua.Port > 0 && !ua.IP.IsUnspecified() {
+		if !ua.IP.IsLoopback() {
+			endpointChanged = s.hub.RefreshPeerMeshEndpoint(peerCfg.ID, pid, ua.String())
+		}
+	}
+	s.fleetObsMu.Lock()
+	obs := s.fleetPeerObs[peerCfg.ID]
+	s.fleetObsMu.Unlock()
+	if !obs.Online || endpointChanged {
+		s.peerPool().evictMeshPeer(pid)
+		s.wakeFleetHeartbeat()
+	}
+}
+func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
+	if s == nil || s.hub == nil || len(discovered.Addrs) == 0 {
+		return
+	}
+	mn := s.hub.MeshNode()
+	if mn == nil {
+		return
+	}
+	pid, err := mesh.ParsePeerID(strings.TrimSpace(discovered.PeerID))
+	if err != nil || pid.IsZero() || pid == mn.PeerID() {
+		return
+	}
+	peerCfg, ok := s.findConfiguredPeerByMeshID(pid)
+	if !ok {
+		return
+	}
+	prevAddrs := mn.PeerAddrs(pid)
+	addrChanged := len(prevAddrs) == 0 || !strings.EqualFold(prevAddrs[0], discovered.Addrs[0])
+	mn.AddPeer(pid, discovered.Addrs...)
+	s.fleetObsMu.Lock()
+	obs := s.fleetPeerObs[peerCfg.ID]
+	s.fleetObsMu.Unlock()
+	curRemote := mn.PeerRemoteAddr(pid)
+	needsDirectUpgrade := curRemote != nil && tunnel.ClassifyMeshRemoteAddr(curRemote) != tunnel.ClassLAN && tunnel.ClassifyMeshRemoteAddr(curRemote) != tunnel.ClassLoopback
+	if !obs.Online || addrChanged {
+		s.peerPool().evictMeshPeer(pid)
+		s.wakeFleetHeartbeat()
+	}
+	if needsDirectUpgrade {
+		go func(nodeRef *mesh.Node, targetPeer mesh.PeerID) {
+			uctx, ucancel := context.WithTimeout(s.serverBaseContext(), 2*time.Second)
+			defer ucancel()
+			nodeRef.UpgradePeerToDirectLAN(uctx, targetPeer)
+		}(mn, pid)
+	}
+}
 func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 	if ctx == nil {
 		return
@@ -121,6 +247,7 @@ func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 	if len(s.configuredPeerHosts()) > 0 {
 		s.evaluateFleetOwnership(ctx)
 	}
+	wakeCh := s.ensureFleetWakeCh()
 	ticker := time.NewTicker(fleetHeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -129,6 +256,16 @@ func (s *HTTPServer) runFleetHeartbeatLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.evaluateFleetOwnership(ctx)
+		case <-wakeCh:
+			t := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			s.evaluateFleetOwnership(ctx)
+			ticker.Reset(fleetHeartbeatInterval)
 		}
 	}
 }
@@ -434,10 +571,11 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleanURL)), "mesh://") {
 				if parsed, perr := tunnel.ParseMeshLinkFull(strings.TrimSpace(cleanURL)); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+					s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer)
 					if parsed.Addr != "" {
-						s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer, parsed.Addr)
-					} else {
-						s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer)
+						if mn := s.hub.MeshNode(); mn != nil && *parsed.Peer != mn.PeerID() {
+							mn.AddPeerHint(*parsed.Peer, parsed.Addr)
+						}
 					}
 				}
 			}

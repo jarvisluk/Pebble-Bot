@@ -337,28 +337,47 @@ func (h *Hub) StartMesh() error {
 		}
 		relay = rc
 	}
-	listenAddr := meshCfg.EffectiveListenAddr()
-	var mn *mesh.Node
-	if listenAddr == ":0" && stateDir != "" && h.store != nil {
-		if savedPort := strings.TrimSpace(h.store.GetMeta("mesh_listen_port")); savedPort != "" {
-			if pnum, perr := strconv.Atoi(savedPort); perr == nil && pnum >= 1024 && pnum <= 65535 && pnum != 3789 {
-				if reused, rerr := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: ":" + savedPort, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked}); rerr == nil {
-					mn = reused
+	explicitListenAddr := ""
+	if meshCfg != nil {
+		explicitListenAddr = strings.TrimSpace(meshCfg.ListenAddr)
+	}
+	var (
+		udpConn    net.PacketConn
+		listenAddr string
+	)
+	if explicitListenAddr == "" && stateDir != "" {
+		preferredPort := 0
+		if h.store != nil {
+			if savedPort := strings.TrimSpace(h.store.GetMeta("mesh_listen_port")); savedPort != "" {
+				if pnum, perr := strconv.Atoi(savedPort); perr == nil && pnum >= 1024 && pnum <= 65535 && pnum != 3789 {
+					preferredPort = pnum
 				}
 			}
 		}
-	}
-	if mn == nil {
-		mn, err = mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked})
-		if err != nil {
+		pc, lerr := mesh.ListenPersistentUDPPreferred(stateDir, "", preferredPort)
+		if lerr != nil {
 			if relay != nil {
 				_ = relay.Close()
 			}
-			h.setMeshStartError(err)
-			return fmt.Errorf("start mesh node: %w", err)
+			h.setMeshStartError(lerr)
+			return fmt.Errorf("start mesh node: %w", lerr)
 		}
+		udpConn = pc
+	} else {
+		listenAddr = meshCfg.EffectiveListenAddr()
 	}
-	if listenAddr == ":0" && stateDir != "" && h.store != nil {
+	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked})
+	if err != nil {
+		if udpConn != nil {
+			_ = udpConn.Close()
+		}
+		if relay != nil {
+			_ = relay.Close()
+		}
+		h.setMeshStartError(err)
+		return fmt.Errorf("start mesh node: %w", err)
+	}
+	if explicitListenAddr == "" && stateDir != "" && h.store != nil {
 		if la := mn.LocalAddr(); la != nil {
 			if _, port, perr := net.SplitHostPort(la.String()); perr == nil && port != "" && port != "0" && port != "3789" {
 				_ = h.store.SetMeta("mesh_listen_port", port)

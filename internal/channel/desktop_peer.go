@@ -97,6 +97,7 @@ type peerTunnelPoolOptions struct {
 }
 type peerTunnelEntry struct {
 	key, baseURL    string
+	meshPeerID      mesh.PeerID
 	transport       *http.Transport
 	closeFn         func() error
 	active          int
@@ -113,9 +114,11 @@ func (e *peerTunnelEntry) closeNow() {
 }
 
 type peerDialCall struct {
-	done  chan struct{}
-	entry *peerTunnelEntry
-	err   error
+	done       chan struct{}
+	entry      *peerTunnelEntry
+	err        error
+	meshPeerID mesh.PeerID
+	cancel     context.CancelFunc
 }
 type peerTunnelPool struct {
 	ctx                                 context.Context
@@ -149,40 +152,45 @@ func newPeerTunnelPool(opts peerTunnelPoolOptions) *peerTunnelPool {
 	zzIf(nowFn == nil, func() { nowFn = time.Now })
 	return &peerTunnelPool{ctx: ctx, cancel: cancel, idleTTL: idleTTL, sweepInterval: sweepInterval, dialTimeout: dialTimeout, tailcatConnect: tailcatConnect, tailscaleDial: opts.tailscaleDial, meshNode: opts.meshNode, now: nowFn, entries: make(map[string]*peerTunnelEntry), inflight: make(map[string]*peerDialCall)}
 }
-func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, baseURL, token string, err error) {
+func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, baseURL, token string, meshPeerID mesh.PeerID, err error) {
 	rawURL := strings.TrimSpace(peer.URL)
 	if rawURL == "" {
-		return "", "", "", "", "", errors.New("peer url is empty")
+		return "", "", "", "", "", mesh.ZeroPeerID, errors.New("peer url is empty")
 	}
 	cleanLink, linkTok := tunnel.ExtractTokenFromLink(rawURL)
 	cleanLink, token = strings.TrimRight(strings.TrimSpace(cleanLink), "/"), strings.TrimSpace(peer.Token)
 	zzIf(token == "", func() { token = strings.TrimSpace(linkTok) })
 	lower := strings.ToLower(cleanLink)
 	if strings.HasPrefix(lower, "mesh://") {
-		if _, _, merr := tunnel.ParseMeshLink(cleanLink); merr != nil {
-			return "", "", "", "", "", merr
+		pid, _, merr := tunnel.ParseMeshLink(cleanLink)
+		if merr != nil {
+			return "", "", "", "", "", mesh.ZeroPeerID, merr
 		}
-		return cleanLink, "mesh", cleanLink, "http://mesh.local", token, nil
+		var parsedPID mesh.PeerID
+		if pid != nil {
+			parsedPID = *pid
+		}
+		return cleanLink, "mesh", cleanLink, "http://mesh.local", token, parsedPID, nil
 	}
 	if strings.HasPrefix(lower, "tailcat://") {
-		return cleanLink, "tailcat", cleanLink, "http://tailcat.local", token, nil
+		return cleanLink, "tailcat", cleanLink, "http://tailcat.local", token, mesh.ZeroPeerID, nil
 	}
 	if strings.HasPrefix(lower, "tailscale://") {
 		addr, perr := tunnel.ParseTailscaleLink(cleanLink)
 		if perr != nil {
-			return "", "", "", "", "", perr
+			return "", "", "", "", "", mesh.ZeroPeerID, perr
 		}
-		return "tailscale://" + strings.ToLower(addr), "tailscale", addr, "http://" + addr, token, nil
+		return "tailscale://" + strings.ToLower(addr), "tailscale", addr, "http://" + addr, token, mesh.ZeroPeerID, nil
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
 		u, uerr := url.Parse(cleanLink)
 		if uerr != nil || u.Host == "" {
-			return "", "", "", "", "", fmt.Errorf("invalid peer url: %s", cleanLink)
+			return "", "", "", "", "", mesh.ZeroPeerID, fmt.Errorf("invalid peer url: %s", cleanLink)
 		}
 		canon := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
-		return canon, "http", "", cleanLink, token, nil
+		return canon, "http", "", cleanLink, token, mesh.ZeroPeerID, nil
 	}
-	return cleanLink, "http", "", cleanLink, token, nil
+	return cleanLink, "http", "", cleanLink, token, mesh.ZeroPeerID, nil
 }
 func (p *peerTunnelPool) ensureSweepTimerLocked() {
 	if p.closed || len(p.entries) == 0 || p.sweepTimer != nil {
@@ -215,8 +223,11 @@ func (p *peerTunnelPool) sweepIdle() {
 		e.closeNow()
 	}
 }
-func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peerTunnelEntry, error) {
-	dialCtx, cancel := context.WithTimeout(p.ctx, p.dialTimeout)
+func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTarget, baseURL string, meshPeerID mesh.PeerID) (*peerTunnelEntry, error) {
+	if parentCtx == nil {
+		parentCtx = p.ctx
+	}
+	dialCtx, cancel := context.WithTimeout(parentCtx, p.dialTimeout)
 	defer cancel()
 	switch kind {
 	case "mesh":
@@ -227,10 +238,13 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			if mn := p.meshNode(); mn != nil {
 				var mtr *tunnel.MeshTransport
 				if mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: mn, OwnsNode: false, StreamKind: mesh.StreamHTTP}); err == nil {
-					if _, derr := mtr.Node().DialTarget(dialCtx, dialTarget); derr != nil {
+					if pid, derr := mtr.Node().DialTarget(dialCtx, dialTarget); derr != nil {
 						_ = mtr.Close()
 						err = derr
 					} else {
+						if meshPeerID.IsZero() {
+							meshPeerID = pid
+						}
 						dial = mtr.DialFunc(dialTarget)
 						closeFn = mtr.Close
 					}
@@ -244,7 +258,7 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			return nil, err
 		}
 		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
-		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
+		return &peerTunnelEntry{key: key, baseURL: baseURL, meshPeerID: meshPeerID, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
@@ -265,7 +279,7 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 	}
 }
 func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig) (*peerTunnelEntry, string, error) {
-	key, kind, dialTarget, baseURL, token, err := normalizePeerTarget(peer)
+	key, kind, dialTarget, baseURL, token, meshPeerID, err := normalizePeerTarget(peer)
 	if err != nil {
 		return nil, "", err
 	}
@@ -289,8 +303,11 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 			return e, token, nil
 		}
 		call, leader := p.inflight[key], false
+		var dialCtx context.Context
 		if call == nil {
-			call = &peerDialCall{done: make(chan struct{})}
+			var dialCancel context.CancelFunc
+			dialCtx, dialCancel = context.WithCancel(p.ctx)
+			call = &peerDialCall{done: make(chan struct{}), meshPeerID: meshPeerID, cancel: dialCancel}
 			p.inflight[key], leader = call, true
 		}
 		p.mu.Unlock()
@@ -299,17 +316,20 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 		}
 		if leader {
 			go func() {
-				entry, derr := p.dialEntry(kind, key, dialTarget, baseURL)
+				defer call.cancel()
+				entry, derr := p.dialEntry(dialCtx, kind, key, dialTarget, baseURL, meshPeerID)
 				var closeAfterUnlock *peerTunnelEntry
 				p.mu.Lock()
-				delete(p.inflight, key)
+				if p.inflight[key] == call {
+					delete(p.inflight, key)
+				}
 				if derr != nil {
 					call.err = derr
-				} else if p.closed {
+				} else if p.closed || dialCtx.Err() != nil {
 					entry.evicted = true
 					entry.closed = true
 					closeAfterUnlock = entry
-					call.err = errors.New("peer tunnel pool is closed")
+					call.err = errors.New("peer tunnel pool dial invalidated")
 				} else {
 					entry.lastUsed = p.now()
 					p.entries[key] = entry
@@ -360,6 +380,43 @@ func (p *peerTunnelPool) evict(entry *peerTunnelEntry) {
 	}
 	p.mu.Unlock()
 	zzIf(shouldClose, func() { entry.closeNow() })
+}
+func (p *peerTunnelPool) evictMeshPeer(pid mesh.PeerID) {
+	if p == nil || pid.IsZero() {
+		return
+	}
+	var toClose []*peerTunnelEntry
+	var toCancel []context.CancelFunc
+	p.mu.Lock()
+	for k, e := range p.entries {
+		if e != nil && e.meshPeerID == pid {
+			delete(p.entries, k)
+			e.evicted = true
+			if e.active == 0 && !e.closed {
+				e.closed = true
+				toClose = append(toClose, e)
+			}
+		}
+	}
+	for k, call := range p.inflight {
+		if call != nil && call.meshPeerID == pid {
+			delete(p.inflight, k)
+			if call.cancel != nil {
+				toCancel = append(toCancel, call.cancel)
+			}
+		}
+	}
+	if len(p.entries) == 0 && p.sweepTimer != nil {
+		p.sweepTimer.Stop()
+		p.sweepTimer = nil
+	}
+	p.mu.Unlock()
+	for _, cancelFn := range toCancel {
+		cancelFn()
+	}
+	for _, e := range toClose {
+		e.closeNow()
+	}
 }
 func (p *peerTunnelPool) Close() {
 	if p == nil {

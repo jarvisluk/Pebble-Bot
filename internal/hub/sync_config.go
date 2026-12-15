@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bytes"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -800,6 +802,98 @@ func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	}
 	h.lanesMu.Unlock()
 	return nil
+}
+func rewriteMeshPeerURLAddr(rawURL string, peerID mesh.PeerID, newAddr string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return rawURL, false
+	}
+	clean, frag, hasFrag := strings.Cut(trimmed, "#")
+	clean = strings.TrimRight(strings.TrimSpace(clean), "/")
+	if !strings.HasPrefix(strings.ToLower(clean), "mesh://") {
+		return rawURL, false
+	}
+	parsed, err := mesh.ParsePeerTargetFull(clean)
+	if err != nil || parsed.Peer == nil || *parsed.Peer != peerID {
+		return rawURL, false
+	}
+	if strings.EqualFold(strings.TrimSpace(parsed.Addr), newAddr) {
+		return rawURL, false
+	}
+	newHost, _, err := net.SplitHostPort(newAddr)
+	if err != nil {
+		return rawURL, false
+	}
+	newIP := net.ParseIP(strings.Trim(newHost, "[]"))
+	if newIP != nil && newIP.IsUnspecified() {
+		return rawURL, false
+	}
+	if oldHost, _, oerr := net.SplitHostPort(parsed.Addr); oerr == nil {
+		oldIP := net.ParseIP(strings.Trim(oldHost, "[]"))
+		if newIP != nil && newIP.IsLoopback() && (oldIP == nil || !oldIP.IsLoopback()) {
+			return rawURL, false
+		}
+	}
+	rebuilt := mesh.FormatPeerLinkWithOptions(*parsed.Peer, newAddr, mesh.PeerLinkOptions{Relay: parsed.Relay, TailcatAddr: parsed.TailcatAddr})
+	if hasFrag {
+		rebuilt += "#" + frag
+	}
+	if rebuilt == trimmed {
+		return rawURL, false
+	}
+	return rebuilt, true
+}
+func (h *Hub) RefreshPeerMeshEndpoint(hostID string, peerID mesh.PeerID, newAddr string) bool {
+	if h == nil || h.cfg == nil || peerID.IsZero() {
+		return false
+	}
+	addr := strings.TrimSpace(newAddr)
+	if host, port, err := net.SplitHostPort(addr); err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+		return false
+	}
+	wantHostID := strings.TrimSpace(hostID)
+	apply := func(sc *config.SyncConfig) bool {
+		if sc == nil {
+			return false
+		}
+		changed := false
+		for i := range sc.Peers {
+			if wantHostID != "" {
+				curID := strings.TrimSpace(sc.Peers[i].ID)
+				if curID != "" && !strings.EqualFold(curID, wantHostID) {
+					if _, ok := rewriteMeshPeerURLAddr(sc.Peers[i].URL, peerID, addr); !ok {
+						continue
+					}
+				}
+			}
+			if nextURL, ok := rewriteMeshPeerURLAddr(sc.Peers[i].URL, peerID, addr); ok {
+				sc.Peers[i].URL = nextURL
+				changed = true
+			}
+		}
+		if nextURL, ok := rewriteMeshPeerURLAddr(sc.PeerURL, peerID, addr); ok {
+			sc.PeerURL = nextURL
+			changed = true
+		}
+		return changed
+	}
+	h.lanesMu.Lock()
+	if h.cfg == nil || h.cfg.Sync == nil {
+		h.lanesMu.Unlock()
+		return false
+	}
+	prevSync := cloneSyncConfig(h.cfg.Sync)
+	if !apply(h.cfg.Sync) {
+		h.lanesMu.Unlock()
+		return false
+	}
+	if err := persistSyncConfigLocked(h.cfg, func(sc *config.SyncConfig) { _ = apply(sc) }); err != nil {
+		h.cfg.Sync = prevSync
+		h.lanesMu.Unlock()
+		return false
+	}
+	h.lanesMu.Unlock()
+	return true
 }
 func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	if h == nil || h.cfg == nil {
