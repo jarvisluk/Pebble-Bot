@@ -59,13 +59,14 @@
   flex-direction: column;
   gap: 6px;
   text-align: left;
-  padding: 2px 0;
+  padding: 6px 8px;
+  margin: -6px -8px;
   border-radius: var(--r-row);
+  transition: background-color var(--dur-fast);
 }
 
-.prj-list-main:hover .prj-list-name {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+.prj-list-main:hover {
+  background: var(--s1);
 }
 
 .prj-list-top {

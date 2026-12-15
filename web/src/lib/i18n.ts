@@ -36,9 +36,18 @@ export function setLangPref(val: LangPref): ResolvedLang {
   return resolved;
 }
 
+const PLURAL_TOKEN_RE = /\{([A-Za-z0-9_]+)\|([^|{}]*)\|([^|{}]*)\}/g;
+
 export function translate(lang: ResolvedLang, key: string, vars?: Record<string, string | number>): string {
   let s = I18N[lang]?.[key] ?? I18N['zh-CN'][key] ?? key;
   if (vars) {
+    if (s.includes('|')) {
+      s = s.replace(PLURAL_TOKEN_RE, (full, name: string, one: string, other: string) => {
+        if (!(name in vars)) return full;
+        const n = Number(vars[name]);
+        return n === 1 ? one : other;
+      });
+    }
     for (const [k, v] of Object.entries(vars)) {
       s = s.replaceAll(`{${k}}`, String(v ?? ''));
     }

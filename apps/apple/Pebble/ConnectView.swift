@@ -22,6 +22,7 @@ struct ConnectView: View {
     @State private var manualOpen = false
     @State private var manualAdvOpen = false
     @State private var lanBrowser = LANDiscoveryBrowser()
+    @State private var lanShowAll = false
     @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String)? = nil
     @State private var lanPollTask: Task<Void, Never>? = nil
 
@@ -300,7 +301,9 @@ struct ConnectView: View {
     }
 
     private var lanNearbyHeroCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let groups = lanBrowser.groups
+        let visibleGroups = lanShowAll ? groups : Array(groups.prefix(3))
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "wifi")
                     .font(AppFont.font(.caption, weight: .semibold))
@@ -310,7 +313,7 @@ struct ConnectView: View {
                     .foregroundStyle(p.text2)
                 Spacer()
             }
-            ForEach(lanBrowser.groups) { group in
+            ForEach(visibleGroups) { group in
                 let peer = group.primaryPeer
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -319,7 +322,7 @@ struct ConnectView: View {
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                         if group.peers.count > 1 {
-                            Text("\(group.peers.count) peers")
+                            Text(hub.t("lanPeerCount", ["n": group.peers.count]))
                                 .font(AppFont.font(.caption))
                                 .foregroundStyle(p.text2)
                         }
@@ -334,6 +337,17 @@ struct ConnectView: View {
                     .controlSize(platformControlSize)
                     .disabled(submitting)
                 }
+            }
+            if groups.count > 3 {
+                Button(lanShowAll ? hub.t("lanDiscoverShowLess") : hub.t("lanDiscoverShowAll", ["n": groups.count])) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        lanShowAll.toggle()
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.text2)
+                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .center)
             }
         }
         .padding(14)

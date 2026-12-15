@@ -275,6 +275,7 @@ fun ModelsSettingsTab(
                             .clickable(enabled = installedHarnesses.isNotEmpty()) { defHarnessOpen = true }
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(store.t("defaultHarness"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                         Text(
@@ -350,6 +351,7 @@ fun ModelsSettingsTab(
                         .clickable { defPermOpen = true }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(store.t("permDefaultMode"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
                     Text(store.t("permMode_$defaultPermMode"), color = p.text2, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium)

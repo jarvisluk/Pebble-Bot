@@ -186,7 +186,7 @@ struct StageRippleView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(pal.accent)
-                    .foregroundStyle(pal.text)
+                    .hubProminentForeground(disabled: posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, activeForeground: pal.text)
                     .controlSize(platformControlSize)
                     .accessibilityLabel(hub.t("ripplePostSend"))
                     .help(hub.t("ripplePostSend"))

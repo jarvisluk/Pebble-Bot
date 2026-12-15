@@ -148,9 +148,8 @@ struct HubMenuPicker<Selection: Hashable>: View {
                     .truncationMode(.middle)
             } label: {
                 Text(title)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
             .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
         } else {
@@ -187,9 +186,8 @@ struct HubMenuPicker<Selection: Hashable>: View {
                 .accessibilityValue(currentLabel)
             } label: {
                 Text(title)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
         }
     }

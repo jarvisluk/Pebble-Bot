@@ -478,6 +478,7 @@ struct SettingsMemoryTab: View {
         do {
             mem = try await hub.fetchMemories(scope: sc, query: q, kind: kd, status: st, limit: 50)
         } catch {
+            guard !isCancellationError(error) else { return }
             self.error = errText(error, hub.t("opFailed"))
         }
     }

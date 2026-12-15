@@ -267,7 +267,7 @@ struct StageDesktopGridView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.stageText)
-                    .foregroundStyle(p.stage)
+                    .hubProminentForeground(disabled: waking.contains(sc.id), activeForeground: p.stage)
                     .controlSize(platformControlSize)
                     .disabled(waking.contains(sc.id))
                 }

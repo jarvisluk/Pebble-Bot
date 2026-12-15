@@ -885,7 +885,7 @@ struct StageDesktopCanvas: View {
         .buttonStyle(.borderedProminent)
         .controlSize(platformControlSize)
         .tint(p.stageText)
-        .foregroundStyle(p.stage)
+        .hubProminentForeground(activeForeground: p.stage)
 
         let relaunchBtn = Button(hub.t("deskRestartToApplyPerm")) {
             feedbackCount += 1
@@ -1135,7 +1135,7 @@ struct StageDesktopCanvas: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(platformControlSize)
                 .tint(p.stageText)
-                .foregroundStyle(p.stage)
+                .hubProminentForeground(activeForeground: p.stage)
             }
             .padding(20)
             .background(p.stagePill.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1165,7 +1165,7 @@ struct StageDesktopCanvas: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(platformControlSize)
                     .tint(p.stageText)
-                    .foregroundStyle(p.stage)
+                    .hubProminentForeground(activeForeground: p.stage)
 
                     if platformSupportsAppRelaunch {
                         Button(hub.t("deskRestartToApplyPerm")) {
@@ -1215,7 +1215,7 @@ struct StageDesktopCanvas: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(platformControlSize)
                     .tint(p.stageText)
-                    .foregroundStyle(p.stage)
+                    .hubProminentForeground(activeForeground: p.stage)
 
                     if isAsleep {
                         Button(hub.t("stageScreenWake")) {

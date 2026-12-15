@@ -40,6 +40,14 @@ test('translate resolves locale entries, interpolates variables, and falls back 
   assert.equal(translate('en', 'dateFmt', { m: 6, d: 15, t: '09:05' }), '6/15 09:05');
   assert.equal(translate('en', 'collabTitle', { bot: 'Alpha', peer: 'Beta' }), 'Alpha \u2194 Beta Collaboration');
   assert.equal(translate('en', 'enginesMoreAvailable', { n: 0 }), 'More available (0)');
+  assert.equal(translate('en', 'projectCount', { n: 0 }), '0 projects');
+  assert.equal(translate('en', 'projectCount', { n: 1 }), '1 project');
+  assert.equal(translate('en', 'projectCount', { n: 2 }), '2 projects');
+  assert.equal(translate('en', 'projectMountsCount', { n: 1 }), '1 mount');
+  assert.equal(translate('en', 'projectMountsCount', { n: 3 }), '3 mounts');
+  assert.equal(translate('en', 'rtCount', { n: 1 }), '1 routine');
+  assert.equal(translate('en', 'rtCount', { n: 2 }), '2 routines');
+  assert.equal(translate('zh-CN', 'projectCount', { n: 1 }), '1 个项目');
 
   assert.equal(translate('en', '__missing_key_for_test__'), '__missing_key_for_test__');
   assert.equal(translate('fr', 'settings'), I18N['zh-CN'].settings);

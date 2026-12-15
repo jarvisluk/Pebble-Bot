@@ -216,7 +216,9 @@ struct QuestionCardView: View {
         Button(hub.t("questionCancel")) { submit(cancelled: true) }
             .buttonStyle(.bordered).disabled(submitting)
         Button(hub.t("questionSubmit")) { submit(cancelled: false) }
-            .buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text)
+            .buttonStyle(.borderedProminent)
+            .tint(pal.accent)
+            .hubProminentForeground(disabled: submitting || !canSubmit, activeForeground: pal.text)
             .disabled(submitting || !canSubmit)
     }
 
@@ -496,7 +498,7 @@ struct ApprovalCardView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(pal.accent)
-        .foregroundStyle(pal.text)
+        .hubProminentForeground(disabled: submitting, activeForeground: pal.text)
         .disabled(submitting)
     }
 

@@ -511,6 +511,7 @@ struct SettingsRoutinesTab: View {
             _ = try await hub.fetchAllRoutines()
             error = ""
         } catch {
+            guard !isCancellationError(error) else { return }
             self.error = errText(error, hub.t("connFailed"))
         }
     }

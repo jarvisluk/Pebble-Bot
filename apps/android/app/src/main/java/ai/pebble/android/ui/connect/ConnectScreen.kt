@@ -920,6 +920,8 @@ private fun LanNearbyHeroCard(
     onJoin: (LANDiscoveredPeer) -> Unit,
 ) {
     val p = LocalPalette.current
+    var showAll by remember { mutableStateOf(false) }
+    val visibleGroups = if (showAll) groups else groups.take(3)
     SectionCard {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -937,7 +939,7 @@ private fun LanNearbyHeroCard(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            groups.forEachIndexed { idx, group ->
+            visibleGroups.forEachIndexed { idx, group ->
                 if (idx > 0) CardDivider()
                 val peer = group.primaryPeer
                 Row(
@@ -956,7 +958,7 @@ private fun LanNearbyHeroCard(
                         )
                         if (group.peers.size > 1) {
                             Text(
-                                text = "${group.peers.size} peers",
+                                text = store.t("lanPeerCount", mapOf("n" to group.peers.size)),
                                 color = p.text2,
                                 fontSize = PebbleFont.caption,
                             )
@@ -969,6 +971,23 @@ private fun LanNearbyHeroCard(
                     ) {
                         Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary)
                     }
+                }
+            }
+            if (groups.size > 3) {
+                TextButton(
+                    onClick = { showAll = !showAll },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (showAll) {
+                            store.t("lanDiscoverShowLess")
+                        } else {
+                            store.t("lanDiscoverShowAll", mapOf("n" to groups.size))
+                        },
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

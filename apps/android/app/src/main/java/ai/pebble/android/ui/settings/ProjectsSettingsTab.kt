@@ -56,6 +56,7 @@ import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -232,6 +233,8 @@ fun ProjectsSettingsTab(
             val projJob = async {
                 try {
                     store.refreshProjects()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     if (showError) onError(store.projectErrorText(e))
                 }
@@ -383,10 +386,10 @@ fun ProjectsSettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (store.projects.isNotEmpty()) {
-                        TagPill(
+                        Text(
                             text = store.t("projectCount", mapOf("n" to store.projects.size)),
-                            bg = p.s1,
-                            fg = p.text2,
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
                         )
                     }
                     IconButton(
@@ -692,15 +695,12 @@ private fun ProjectListRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(14.dp),
+            .clickable(onClick = onOpenDetail)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(PebbleDimens.rowShape)
-                .clickable(onClick = onOpenDetail)
-                .padding(vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
