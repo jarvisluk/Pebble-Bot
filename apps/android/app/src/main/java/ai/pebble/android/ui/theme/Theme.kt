@@ -167,8 +167,7 @@ data class PebblePalette(
     val stageDangerInk: Color,
     val dustMoteText: Color,
     val dustMoteSurface: Color,
-) {
-    fun bot(id: String, index: Int, custom: String? = null): BotAccent {
+) { fun bot(id: String, index: Int, custom: String? = null): BotAccent {
         val hex = botColorHex(id, index, custom)
         return BotAccent(
             accent = colorFromHex(hex),
@@ -306,8 +305,7 @@ val MonoFont = FontFamily.Monospace
 fun PebbleTheme(
     dark: Boolean,
     content: @Composable () -> Unit,
-) {
-    val context = LocalContext.current
+) { val context = LocalContext.current
     val reduceMotion = remember(context) {
         runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
@@ -390,7 +388,7 @@ fun PebbleTheme(
         LocalPalette provides pal,
         LocalReduceMotion provides reduceMotion,
         LocalIsLifecycleStarted provides isLifecycleStarted,
-    ) {
+    ) { Unit;
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),

@@ -1,6 +1,10 @@
 package scheduler
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"context"
 	"errors"
 	"fmt"
@@ -14,38 +18,25 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/harness"
-	"bot-hub/internal/hub"
-	"bot-hub/internal/state"
 )
 
 type controllableRoutineHarness struct {
-	mu            sync.Mutex
-	reply         string
-	failEphemeral error
-	failMain      error
-	blockCh       chan struct{}
-	started       chan struct{}
-	calls         []harness.RunOptions
+	mu                      sync.Mutex
+	reply                   string
+	failEphemeral, failMain error
+	blockCh, started        chan struct{}
+	calls                   []harness.RunOptions
 }
 
 func (f *controllableRoutineHarness) Kind() string                             { return "rtctrl" }
 func (f *controllableRoutineHarness) Label() string                            { return "RTCtrl" }
 func (f *controllableRoutineHarness) Models(context.Context) ([]string, error) { return nil, nil }
 func (f *controllableRoutineHarness) Close()                                   {}
-
 func (f *controllableRoutineHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, opts)
-	reply := f.reply
-	failEph := f.failEphemeral
-	failMain := f.failMain
-	block := f.blockCh
-	started := f.started
+	reply, failEph, failMain, block, started := f.reply, f.failEphemeral, f.failMain, f.blockCh, f.started
 	f.mu.Unlock()
-
 	if opts.Ephemeral && started != nil {
 		select {
 		case <-started:
@@ -67,396 +58,182 @@ func (f *controllableRoutineHarness) RunTurn(ctx context.Context, opts harness.R
 		return nil, failMain
 	}
 	sid := "eph"
-	if !opts.Ephemeral {
-		sid = "main_1"
-		reply = "main-ack:" + opts.Prompt
-	}
-	return &harness.TurnResult{
-		BotID:      opts.Bot.ID,
-		SessionID:  sid,
-		Text:       reply,
-		DurationMs: 10,
-		Usage:      harness.Usage{CostUSD: 0.001, InputTokens: 50, OutputTokens: 10},
-	}, nil
+	tbIf(!opts.Ephemeral, func() { sid, reply = "main_1", "main-ack:"+opts.Prompt })
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: sid, Text: reply, DurationMs: 10, Usage: harness.Usage{CostUSD: 0.001, InputTokens: 50, OutputTokens: 10}}, nil
 }
-
 func (f *controllableRoutineHarness) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
 }
-
 func (f *controllableRoutineHarness) lastCall() harness.RunOptions {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[len(f.calls)-1]
 }
-
 func newControllableTestHub(t *testing.T, fh *controllableRoutineHarness, env map[string]string, apiToken string, withConfigFile bool) (*hub.Hub, *state.Store, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspaces", "ops")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := harness.NewRegistry()
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
 	reg.Register(fh)
-
 	cfgPath := ""
 	if withConfigFile {
 		cfgDir := filepath.Join(tmp, "config")
-		if err := os.MkdirAll(cfgDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.MkdirAll(cfgDir, 0o755))
 		cfgPath = filepath.Join(cfgDir, "bots.json")
-		if err := os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"ops","name":"Ops","harness":"rtctrl"}]}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"ops","name":"Ops","harness":"rtctrl"}]}`), 0o600))
 	}
-
-	cfg := &config.HubConfig{
-		ConfigPath:  cfgPath,
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: apiToken},
-		Bots: []config.BotConfig{
-			{ID: "ops", Name: "Ops", Workspace: ws, Harness: "rtctrl", Env: env},
-		},
-	}
+	cfg := &config.HubConfig{ConfigPath: cfgPath, ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), HTTP: config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: apiToken}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: ws, Harness: "rtctrl", Env: env}}}
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(h.Close)
 	return h, store, cfgPath
 }
-
 func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell test uses POSIX sh commands")
-	}
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
 	t.Parallel()
-
 	fh := &controllableRoutineHarness{reply: "handled alert"}
 	h, store, _ := newControllableTestHub(t, fh, map[string]string{"MY_BOT_FLAG": "green"}, "master-secret-xyz", false)
-	s := New(h)
-
-	ws := h.Config().Bots[0].Workspace
-	probeFile := filepath.Join(ws, "probe.txt")
-	modeFile := filepath.Join(ws, "mode.txt")
-	watchCmd := `mode=$(cat mode.txt 2>/dev/null || echo ok); if [ "$mode" = "err" ]; then echo "disk fail stderr" >&2; cat probe.txt 2>/dev/null; exit 2; fi; cat probe.txt 2>/dev/null || true`
-
-	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:              "disk-watch",
-		Name:            "Disk Watch",
-		EveryMinutes:    5,
-		WatchCommand:    watchCmd,
-		WatchTimeoutSec: 10,
-		Prompt:          "Investigate probe output.",
-		MainDelivery:    config.RoutineDeliveryReceipt,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	s, ws := New(h), h.Config().Bots[0].Workspace
+	probeFile, modeFile, watchCmd := filepath.Join(ws, "probe.txt"), filepath.Join(ws, "mode.txt"), `mode=$(cat mode.txt 2>/dev/null || echo ok); if [ "$mode" = "err" ]; then echo "disk fail stderr" >&2; cat probe.txt 2>/dev/null; exit 2; fi; cat probe.txt 2>/dev/null || true`
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "disk-watch", Name: "Disk Watch", EveryMinutes: 5, WatchCommand: watchCmd, WatchTimeoutSec: 10, Prompt: "Investigate probe output.", MainDelivery: config.RoutineDeliveryReceipt})
+	tbMust(t, err)
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	slot := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
-
-	if err := os.WriteFile(probeFile, []byte("   \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(probeFile, []byte("   \n"), 0o644))
 	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(0), "interval")
-	if err != nil || run != nil {
-		t.Fatalf("expected zero-token skip on empty stdout, got run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 0 {
-		t.Fatalf("expected 0 LLM calls on empty watch stdout, got %d", fh.callCount())
-	}
+	tbFailIf(t, err != nil || run != nil, "expected zero-token skip on empty stdout, got run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 0, "expected 0 LLM calls on empty watch stdout, got %d", func() []any { return []any{fh.callCount()} })
 	wsState, ok := store.GetRoutineWatchState("ops", "disk-watch")
-	if !ok || wsState.LastHash != sha256Hex("") || wsState.LastExitCode != 0 || wsState.LastCheckedAt == "" || wsState.LastTriggeredAt != "" {
-		t.Fatalf("unexpected watch state after empty skip: ok=%v state=%+v", ok, wsState)
-	}
+	tbFailIf(t, !ok || wsState.LastHash != sha256Hex("") || wsState.LastExitCode != 0 || wsState.LastCheckedAt == "" || wsState.LastTriggeredAt != "", "unexpected watch state after empty skip: ok=%v state=%+v", ok, wsState)
 	if runs, _ := store.ListRoutineRuns("ops", "disk-watch", 10); len(runs) != 0 {
 		t.Fatalf("expected 0 routine runs on zero-token skip, got %d", len(runs))
 	}
-
-	if err := os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644))
 	fh.mu.Lock()
 	fh.failEphemeral = errors.New("llm upstream 503")
 	fh.mu.Unlock()
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(5), "interval")
-	if err == nil || run == nil || run.Status != "error" {
-		t.Fatalf("expected error run on transient LLM failure, got run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 1 {
-		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
-	}
-	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 95%") {
-		t.Fatalf("expected watch probe output in prompt, got:\n%s", fh.lastCall().Prompt)
-	}
+	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected error run on transient LLM failure, got run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 1, "expected 1 LLM call, got %d", func() []any { return []any{fh.callCount()} })
+	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 95%"), "expected watch probe output in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
-	if wsState.LastHash != sha256Hex("") {
-		t.Fatalf("transient LLM failure must preserve previous hash, got %q", wsState.LastHash)
-	}
-
+	tbFailIf(t, wsState.LastHash != sha256Hex(""), "transient LLM failure must preserve previous hash, got %q", wsState.LastHash)
 	fh.mu.Lock()
 	fh.failEphemeral = nil
 	fh.mu.Unlock()
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(10), "interval")
-	if err != nil || run == nil || run.Status != "ok" {
-		t.Fatalf("expected retry run to succeed, got run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected 2 LLM calls after recovery retry, got %d", fh.callCount())
-	}
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected retry run to succeed, got run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 2, "expected 2 LLM calls after recovery retry, got %d", func() []any { return []any{fh.callCount()} })
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
-	if wsState.LastHash != sha256Hex("ALERT: /var 95%") || wsState.LastExitCode != 0 || wsState.LastTriggeredAt == "" {
-		t.Fatalf("expected committed watch hash after successful LLM run, got %+v", wsState)
-	}
-
+	tbFailIf(t, wsState.LastHash != sha256Hex("ALERT: /var 95%") || wsState.LastExitCode != 0 || wsState.LastTriggeredAt == "", "expected committed watch hash after successful LLM run, got %+v", wsState)
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(15), "interval")
-	if err != nil || run != nil {
-		t.Fatalf("expected zero-token skip on unchanged output, got run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected LLM call count unchanged (2), got %d", fh.callCount())
-	}
-
+	tbFailIf(t, err != nil || run != nil, "expected zero-token skip on unchanged output, got run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 2, "expected LLM call count unchanged (2), got %d", func() []any { return []any{fh.callCount()} })
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" {
-		t.Fatalf("manual RunNow on unchanged output should skip LLM silently, got run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected manual RunNow on unchanged watch output to make 0 LLM calls (stay 2), got %d", fh.callCount())
-	}
-
-	if err := os.WriteFile(probeFile, []byte("ALERT: /var 98%"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual", "manual RunNow on unchanged output should skip LLM silently, got run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 2, "expected manual RunNow on unchanged watch output to make 0 LLM calls (stay 2), got %d", func() []any { return []any{fh.callCount()} })
+	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 98%"), 0o644))
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "ok" {
-		t.Fatalf("manual RunNow on changed output failed: run=%+v err=%v", run, err)
-	}
-	if fh.callCount() != 3 {
-		t.Fatalf("expected manual RunNow on changed watch output to wake LLM (3 calls), got %d", fh.callCount())
-	}
-	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 98%") {
-		t.Fatalf("expected manual RunNow prompt to include changed probe output, got:\n%s", fh.lastCall().Prompt)
-	}
-
-	if err := os.WriteFile(probeFile, []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "manual RunNow on changed output failed: run=%+v err=%v", run, err)
+	tbLazyF(t, fh.callCount() != 3, "expected manual RunNow on changed watch output to wake LLM (3 calls), got %d", func() []any { return []any{fh.callCount()} })
+	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Output]\nALERT: /var 98%"), "expected manual RunNow prompt to include changed probe output, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
+	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(20), "interval")
-	if err != nil || run != nil || fh.callCount() != 3 {
-		t.Fatalf("expected zero-token skip on cleared output, run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
-	if err := os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbLazyF(t, err != nil || run != nil || fh.callCount() != 3, "expected zero-token skip on cleared output, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: /var 95%"), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(25), "interval")
-	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4 {
-		t.Fatalf("expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
-
-	if err := os.WriteFile(modeFile, []byte("err"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbLazyF(t, err != nil || run == nil || run.Status != "ok" || fh.callCount() != 4, "expected re-appearing alert to wake LLM again, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	tbMust(t, os.WriteFile(modeFile, []byte("err"), 0o644))
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(30), "interval")
-	if err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5 {
-		t.Fatalf("expected non-zero watch error to wake LLM, run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
-	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=2)]\ndisk fail stderr\nALERT: /var 95%") {
-		t.Fatalf("expected Watch Probe Error in prompt, got:\n%s", fh.lastCall().Prompt)
-	}
+	tbLazyF(t, err != nil || run == nil || run.Status != "ok" || fh.callCount() != 5, "expected non-zero watch error to wake LLM, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=2)]\ndisk fail stderr\nALERT: /var 95%"), "expected Watch Probe Error in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
-	if wsState.LastExitCode != 2 {
-		t.Fatalf("expected LastExitCode=2, got %+v", wsState)
-	}
+	tbFailIf(t, wsState.LastExitCode != 2, "expected LastExitCode=2, got %+v", wsState)
 	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", slot(35), "interval")
-	if err != nil || run != nil || fh.callCount() != 5 {
-		t.Fatalf("expected unchanged watch error to skip, run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
+	tbLazyF(t, err != nil || run != nil || fh.callCount() != 5, "expected unchanged watch error to skip, run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
-		t.Fatalf("expected manual RunNow on unchanged watch error to skip LLM silently (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
-
-	if err := os.WriteFile(modeFile, []byte("ok"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(probeFile, []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbLazyF(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5, "expected manual RunNow on unchanged watch error to skip LLM silently (calls=5), run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
+	tbMust(t, os.WriteFile(modeFile, []byte("ok"), 0o644))
+	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
-		t.Fatalf("expected manual RunNow with empty probe to skip LLM silently (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
-	}
+	tbLazyF(t, err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5, "expected manual RunNow with empty probe to skip LLM silently (calls=5), run=%+v err=%v calls=%d", func() []any { return []any{run, err, fh.callCount()} })
 	wsState, _ = store.GetRoutineWatchState("ops", "disk-watch")
-	if wsState.LastExitCode != 0 || wsState.LastHash != sha256Hex("") {
-		t.Fatalf("expected manual RunNow empty probe to reset watch state to clean exit=0, got %+v", wsState)
-	}
+	tbFailIf(t, wsState.LastExitCode != 0 || wsState.LastHash != sha256Hex(""), "expected manual RunNow empty probe to reset watch state to clean exit=0, got %+v", wsState)
 }
-
 func TestWatchCommandSafeEnvTimeoutAndTruncation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell test uses POSIX sh commands")
-	}
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
 	t.Setenv("PEBBLE_API_TOKEN", "leaked-host-master-token")
 	t.Setenv("BOT_HUB_API_TOKEN", "leaked-legacy-token")
 	t.Setenv("PEBBLE_WEBHOOK_SECRET", "leaked-webhook-secret")
 	t.Setenv("CUSTOM_MASTER_ALIAS", "cfg-master-token")
-
 	fh := &controllableRoutineHarness{reply: "ok"}
 	h, _, _ := newControllableTestHub(t, fh, map[string]string{"CUSTOM_BOT_VAR": "hello-bot"}, "cfg-master-token", false)
-	s := New(h)
-
-	envSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:           "env-watch",
-		Name:         "Env Watch",
-		EveryMinutes: 5,
-		WatchCommand: `printf "bot=%s url=%s custom=%s tok=%s legacy=%s hook=%s alias=%s pwd=%s" "$PEBBLE_BOT_ID" "$PEBBLE_URL" "$CUSTOM_BOT_VAR" "$PEBBLE_API_TOKEN" "$BOT_HUB_API_TOKEN" "$PEBBLE_WEBHOOK_SECRET" "$CUSTOM_MASTER_ALIAS" "$(pwd)"`,
-		Prompt:       "check env",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.RunNow(context.Background(), "ops", envSched.ID); err != nil {
-		t.Fatalf("RunNow env-watch failed: %v", err)
-	}
+	s, envSched := New(h), tbVal(h.CreateRoutine("ops", config.ScheduleConfig{ID: "env-watch", Name: "Env Watch", EveryMinutes: 5, WatchCommand: `printf "bot=%s url=%s custom=%s tok=%s legacy=%s hook=%s alias=%s pwd=%s" "$PEBBLE_BOT_ID" "$PEBBLE_URL" "$CUSTOM_BOT_VAR" "$PEBBLE_API_TOKEN" "$BOT_HUB_API_TOKEN" "$PEBBLE_WEBHOOK_SECRET" "$CUSTOM_MASTER_ALIAS" "$(pwd)"`, Prompt: "check env"}))(t)
+	tbMustf(t, tbDrop1(s.RunNow(context.Background(), "ops", envSched.ID)), "RunNow env-watch failed: %v")
 	prompt := fh.lastCall().Prompt
-	if !strings.Contains(prompt, "bot=ops url=http://127.0.0.1:3789 custom=hello-bot tok="+hub.ScopedTokenPrefix) {
-		t.Fatalf("expected bot-scoped PEBBLE_API_TOKEN in watch env output:\n%s", prompt)
-	}
-	if !strings.Contains(prompt, " legacy= hook= alias=") {
-		t.Fatalf("unexpected leaked env vars in watch output:\n%s", prompt)
-	}
+	tbFailIf(t, !strings.Contains(prompt, "bot=ops url=http://127.0.0.1:3789 custom=hello-bot tok="+hub.ScopedTokenPrefix), "expected bot-scoped PEBBLE_API_TOKEN in watch env output:\n%s", prompt)
+	tbFailIf(t, !strings.Contains(prompt, " legacy= hook= alias="), "unexpected leaked env vars in watch output:\n%s", prompt)
 	if _, rest, ok := strings.Cut(prompt, "tok="); ok {
 		tok := strings.Fields(rest)[0]
 		if _, alive := h.LookupScopedToken(tok); alive {
 			t.Fatalf("expected watch probe scoped token %q to be revoked after probe", tok)
 		}
 	}
-	if strings.Contains(prompt, "leaked-") || strings.Contains(prompt, "cfg-master-token") {
-		t.Fatalf("master token leaked into watch command prompt:\n%s", prompt)
-	}
-
-	toSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:              "timeout-watch",
-		Name:            "Timeout Watch",
-		EveryMinutes:    5,
-		WatchCommand:    "sleep 10",
-		WatchTimeoutSec: 1,
-		Prompt:          "check timeout",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	if _, err := s.RunNow(context.Background(), "ops", toSched.ID); err != nil {
-		t.Fatalf("RunNow timeout-watch failed: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Fatalf("watch timeout took too long: %v", elapsed)
-	}
-	if !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=124)]") || !strings.Contains(fh.lastCall().Prompt, "timed out after 1s") {
-		t.Fatalf("expected timeout error in prompt, got:\n%s", fh.lastCall().Prompt)
-	}
-
+	tbFailIf(t, strings.Contains(prompt, "leaked-") || strings.Contains(prompt, "cfg-master-token"), "master token leaked into watch command prompt:\n%s", prompt)
+	toSched, start := tbVal(h.CreateRoutine("ops", config.ScheduleConfig{ID: "timeout-watch", Name: "Timeout Watch", EveryMinutes: 5, WatchCommand: "sleep 10", WatchTimeoutSec: 1, Prompt: "check timeout"}))(t), time.Now()
+	tbMustf(t, tbDrop1(s.RunNow(context.Background(), "ops", toSched.ID)), "RunNow timeout-watch failed: %v")
+	tbDurLe(t, time.Since(start), 5*time.Second, "watch timeout took too long: %v")
+	tbLazyF(t, !strings.Contains(fh.lastCall().Prompt, "[Watch Probe Error (exit=124)]") || !strings.Contains(fh.lastCall().Prompt, "timed out after 1s"), "expected timeout error in prompt, got:\n%s", func() []any { return []any{fh.lastCall().Prompt} })
 	big := strings.Repeat("a", maxWatchPromptBytes+4096)
-	trunc := truncateWatchOutput(big, maxWatchPromptBytes)
-	if len(trunc) > maxWatchPromptBytes+32 || !strings.HasSuffix(trunc, "... (truncated)") {
+	if trunc := truncateWatchOutput(big, maxWatchPromptBytes); len(trunc) > maxWatchPromptBytes+32 || !strings.HasSuffix(trunc, "... (truncated)") {
 		t.Fatalf("unexpected truncation result: len=%d suffix=%q", len(trunc), trunc[len(trunc)-20:])
 	}
 }
-
 func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 	t.Parallel()
-
 	fh := &controllableRoutineHarness{reply: "reminder delivered"}
 	h, store, cfgPath := newControllableTestHub(t, fh, nil, "", true)
 	s := New(h)
 	h.SetOnSchedulesChanged(s.Sync)
-
 	now := time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
 	s.nowFn = func() time.Time { return now }
-
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:       "once-catchup",
-		Name:     "Once Catchup",
-		RunAt:    "2026-12-13T02:30:00Z",
-		Timezone: "UTC",
-		Prompt:   "send reminder",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "once-catchup", Name: "Once Catchup", RunAt: "2026-12-13T02:30:00Z", Timezone: "UTC", Prompt: "send reminder"})))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		s.Wait()
 	}()
 	s.Start(ctx)
-
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		list, _ := h.ListRoutines("ops")
-		if len(list) == 1 && !list[0].IsEnabled() {
+		if list, _ := h.ListRoutines("ops"); len(list) == 1 && !list[0].IsEnabled() {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	list, _ := h.ListRoutines("ops")
-	if len(list) != 1 || list[0].IsEnabled() {
-		t.Fatalf("expected one-shot routine auto-disabled after ok run, got %+v", list)
-	}
-	if fh.callCount() != 1 {
-		t.Fatalf("expected exactly 1 LLM call for one-shot routine, got %d", fh.callCount())
-	}
-	diskRaw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(diskRaw), `"enabled": false`) {
-		t.Fatalf("expected enabled:false persisted to bots.json:\n%s", diskRaw)
-	}
-
+	tbFailIf(t, len(list) != 1 || list[0].IsEnabled(), "expected one-shot routine auto-disabled after ok run, got %+v", list)
+	tbLazyF(t, fh.callCount() != 1, "expected exactly 1 LLM call for one-shot routine, got %d", func() []any { return []any{fh.callCount()} })
+	diskRaw := tbVal(os.ReadFile(cfgPath))(t)
+	tbFailIf(t, !strings.Contains(string(diskRaw), `"enabled": false`), "expected enabled:false persisted to bots.json:\n%s", diskRaw)
 	en := true
-	if _, err := h.UpdateRoutine("ops", "once-catchup", hub.RoutinePatch{Enabled: &en}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.UpdateRoutine("ops", "once-catchup", hub.RoutinePatch{Enabled: &en})))
 	time.Sleep(50 * time.Millisecond)
-	if fh.callCount() != 1 {
-		t.Fatalf("completed one-shot routine must not re-fire after restart, got %d calls", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 1, "completed one-shot routine must not re-fire after restart, got %d calls", func() []any { return []any{fh.callCount()} })
 	list, _ = h.ListRoutines("ops")
-	if list[0].IsEnabled() {
-		t.Fatalf("expected already-completed one-shot routine re-disabled on Sync, got %+v", list[0])
-	}
-
+	tbLazyF(t, list[0].IsEnabled(), "expected already-completed one-shot routine re-disabled on Sync, got %+v", func() []any { return []any{list[0]} })
 	fh.mu.Lock()
 	fh.reply = "NO_REPLY"
 	fh.mu.Unlock()
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:     "once-silent",
-		Name:   "Once Silent",
-		RunAt:  "2026-12-13T02:45:00Z",
-		Prompt: "quiet check",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "once-silent", Name: "Once Silent", RunAt: "2026-12-13T02:45:00Z", Prompt: "quiet check"})))
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		list, _ := h.ListRoutines("ops")
 		var disabled bool
 		for _, r := range list {
-			if r.ID == "once-silent" && !r.IsEnabled() {
-				disabled = true
-			}
+			tbIf(r.ID == "once-silent" && !r.IsEnabled(), func() { disabled = true })
 		}
 		if disabled {
 			break
@@ -464,254 +241,118 @@ func TestRunAtOneShotFireAutoDisableCatchUpAndErrorPreservation(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	runs, _ := store.ListRoutineRuns("ops", "once-silent", 5)
-	if len(runs) != 1 || runs[0].Status != "silent" {
-		t.Fatalf("expected 1 silent run for once-silent, got %+v", runs)
-	}
+	tbFailIf(t, len(runs) != 1 || runs[0].Status != "silent", "expected 1 silent run for once-silent, got %+v", runs)
 	list, _ = h.ListRoutines("ops")
 	for _, r := range list {
-		if r.ID == "once-silent" && r.IsEnabled() {
-			t.Fatalf("expected silent one-shot routine to auto-disable, got %+v", r)
-		}
+		tbFailIf(t, r.ID == "once-silent" && r.IsEnabled(), "expected silent one-shot routine to auto-disable, got %+v", r)
 	}
-
 	fh.mu.Lock()
-	fh.failEphemeral = errors.New("boom")
-	fh.reply = "ok"
+	fh.failEphemeral, fh.reply = errors.New("boom"), "ok"
 	fh.mu.Unlock()
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:     "once-fail",
-		Name:   "Once Fail",
-		RunAt:  "2026-12-13T02:50:00Z",
-		Prompt: "will fail first",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "once-fail", Name: "Once Fail", RunAt: "2026-12-13T02:50:00Z", Prompt: "will fail first"})))
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		runs, _ := store.ListRoutineRuns("ops", "once-fail", 5)
-		if len(runs) >= 1 {
+		if runs, _ := store.ListRoutineRuns("ops", "once-fail", 5); len(runs) >= 1 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	runs, _ = store.ListRoutineRuns("ops", "once-fail", 5)
-	if len(runs) != 1 || runs[0].Status != "error" || runs[0].SlotKey != "" {
-		t.Fatalf("expected error run without poisoned slotKey, got %+v", runs)
-	}
+	tbFailIf(t, len(runs) != 1 || runs[0].Status != "error" || runs[0].SlotKey != "", "expected error run without poisoned slotKey, got %+v", runs)
 	list, _ = h.ListRoutines("ops")
 	for _, r := range list {
-		if r.ID == "once-fail" && !r.IsEnabled() {
-			t.Fatalf("failed one-shot routine must remain enabled, got %+v", r)
-		}
+		tbFailIf(t, r.ID == "once-fail" && !r.IsEnabled(), "failed one-shot routine must remain enabled, got %+v", r)
 	}
-
 	fh.mu.Lock()
-	fh.failEphemeral = nil
-	fh.reply = "manual test ok"
+	fh.failEphemeral, fh.reply = nil, "manual test ok"
 	fh.mu.Unlock()
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:     "once-future",
-		Name:   "Once Future",
-		RunAt:  "2026-12-14T09:00:00Z",
-		Prompt: "future reminder",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "once-future", Name: "Once Future", RunAt: "2026-12-14T09:00:00Z", Prompt: "future reminder"})))
 	if st := s.Status("ops")["once-future"]; st.NextRunAt != "2026-12-14T09:00:00Z" {
 		t.Fatalf("expected NextRunAt=2026-12-14T09:00:00Z, got %+v", st)
 	}
-	if _, err := s.RunNow(ctx, "ops", "once-future"); err != nil {
-		t.Fatalf("manual RunNow on future one-shot failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(s.RunNow(ctx, "ops", "once-future")), "manual RunNow on future one-shot failed: %v")
 	list, _ = h.ListRoutines("ops")
 	for _, r := range list {
-		if r.ID == "once-future" && !r.IsEnabled() {
-			t.Fatalf("manual RunNow must NOT auto-disable future one-shot routine, got %+v", r)
-		}
+		tbFailIf(t, r.ID == "once-future" && !r.IsEnabled(), "manual RunNow must NOT auto-disable future one-shot routine, got %+v", r)
 	}
 }
-
 func TestScheduleTimezoneDailyCronAndRunAt(t *testing.T) {
 	t.Parallel()
 	fh := &controllableRoutineHarness{reply: "ok"}
 	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
-	s := New(h)
-
-	shLoc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	nyLoc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Date(2026, 12, 12, 0, 30, 0, 0, time.UTC)
-
-	dailySpec := config.ScheduleConfig{
-		ID:       "sh-daily",
-		Name:     "Shanghai Daily",
-		DailyAt:  "09:00",
-		Timezone: "Asia/Shanghai",
-		Prompt:   "morning",
-	}
+	s, shLoc, nyLoc, now, dailySpec := New(h), tbVal(time.LoadLocation("Asia/Shanghai"))(t), tbVal(time.LoadLocation("America/New_York"))(t), time.Date(2026, 12, 12, 0, 30, 0, 0, time.UTC), config.ScheduleConfig{ID: "sh-daily", Name: "Shanghai Daily", DailyAt: "09:00", Timezone: "Asia/Shanghai", Prompt: "morning"}
 	_, dailyNext, _, _, _ := s.computeNext("ops", dailySpec, now)
-	wantDaily := time.Date(2026, 12, 12, 9, 0, 0, 0, shLoc)
-	if !dailyNext.Equal(wantDaily) {
+	if wantDaily := time.Date(2026, 12, 12, 9, 0, 0, 0, shLoc); !dailyNext.Equal(wantDaily) {
 		t.Fatalf("DailyAt in Asia/Shanghai = %v (UTC %v), want %v (UTC %v)", dailyNext, dailyNext.UTC(), wantDaily, wantDaily.UTC())
 	}
-
-	if _, err := store.RecordRoutineRun(state.RoutineRun{
-		BotID:     "ops",
-		RoutineID: "sh-daily",
-		Trigger:   "schedule",
-		Status:    "ok",
-		StartedAt: "2026-12-12T00:15:00Z",
-		SlotKey:   "ops:sh-daily:daily:2026-12-12T00:15",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(store.RecordRoutineRun(state.RoutineRun{BotID: "ops", RoutineID: "sh-daily", Trigger: "schedule", Status: "ok", StartedAt: "2026-12-12T00:15:00Z", SlotKey: "ops:sh-daily:daily:2026-12-12T00:15"})))
 	_, dailyNext2, _, _, _ := s.computeNext("ops", dailySpec, now)
 	wantTomorrow := time.Date(2026, 12, 13, 9, 0, 0, 0, shLoc)
-	if !dailyNext2.Equal(wantTomorrow) {
-		t.Fatalf("DailyAt after today's run in Asia/Shanghai = %v, want %v", dailyNext2, wantTomorrow)
-	}
-
-	cronSpec := config.ScheduleConfig{
-		ID:       "ny-cron",
-		Name:     "NY Cron",
-		Cron:     "0 20 * * *",
-		Timezone: "America/New_York",
-		Prompt:   "evening",
-	}
+	tbFailIf(t, !dailyNext2.Equal(wantTomorrow), "DailyAt after today's run in Asia/Shanghai = %v, want %v", dailyNext2, wantTomorrow)
+	cronSpec := config.ScheduleConfig{ID: "ny-cron", Name: "NY Cron", Cron: "0 20 * * *", Timezone: "America/New_York", Prompt: "evening"}
 	_, _, cronNext, _, _ := s.computeNext("ops", cronSpec, now)
-	wantCron := time.Date(2026, 12, 11, 20, 0, 0, 0, nyLoc)
-	if !cronNext.Equal(wantCron) {
+	if wantCron := time.Date(2026, 12, 11, 20, 0, 0, 0, nyLoc); !cronNext.Equal(wantCron) {
 		t.Fatalf("Cron in America/New_York = %v (UTC %v), want %v (UTC %v)", cronNext, cronNext.UTC(), wantCron, wantCron.UTC())
 	}
-
-	onceSpec := config.ScheduleConfig{
-		ID:       "sh-once",
-		Name:     "SH Once",
-		RunAt:    "2026-12-13 02:30",
-		Timezone: "Asia/Shanghai",
-		Prompt:   "once",
-	}
+	onceSpec := config.ScheduleConfig{ID: "sh-once", Name: "SH Once", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "once"}
 	_, _, _, onceNext, _ := s.computeNext("ops", onceSpec, now)
-	wantOnce := time.Date(2026, 12, 13, 2, 30, 0, 0, shLoc)
-	if !onceNext.Equal(wantOnce) {
+	if wantOnce := time.Date(2026, 12, 13, 2, 30, 0, 0, shLoc); !onceNext.Equal(wantOnce) {
 		t.Fatalf("RunAt in Asia/Shanghai = %v (UTC %v), want %v (UTC %v)", onceNext, onceNext.UTC(), wantOnce, wantOnce.UTC())
 	}
 }
-
 func TestSchedulerSyncDoesNotCancelInFlightRun(t *testing.T) {
 	t.Parallel()
-	fh := &controllableRoutineHarness{
-		reply:   "finished cleanly",
-		blockCh: make(chan struct{}),
-		started: make(chan struct{}),
-	}
+	fh := &controllableRoutineHarness{reply: "finished cleanly", blockCh: make(chan struct{}), started: make(chan struct{})}
 	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
 	s := New(h)
 	h.SetOnSchedulesChanged(s.Sync)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
 		s.Wait()
 	}()
 	s.Start(ctx)
-
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:     "inflight",
-		Name:   "In-Flight Routine",
-		Cron:   "@every 1s",
-		Prompt: "initial prompt",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "inflight", Name: "In-Flight Routine", Cron: "@every 1s", Prompt: "initial prompt"})))
 	select {
 	case <-fh.started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for scheduled routine to start")
 	}
-
-	if _, err := h.UpdateRoutine("ops", "inflight", hub.RoutinePatch{
-		Prompt: strPtr("updated prompt while running"),
-		Cron:   strPtr("@every 1h"),
-	}); err != nil {
-		t.Fatalf("UpdateRoutine failed: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.UpdateRoutine("ops", "inflight", hub.RoutinePatch{Prompt: strPtr("updated prompt while running"), Cron: strPtr("@every 1h")})), "UpdateRoutine failed: %v")
 	time.Sleep(50 * time.Millisecond)
 	close(fh.blockCh)
-
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		runs, _ := store.ListRoutineRuns("ops", "inflight", 5)
-		if len(runs) >= 1 {
-			if runs[0].Status != "ok" || runs[0].Output != "finished cleanly" {
-				t.Fatalf("expected in-flight run to complete with status=ok after Sync(), got %+v", runs[0])
-			}
+		if runs, _ := store.ListRoutineRuns("ops", "inflight", 5); len(runs) >= 1 {
+			tbFailIf(t, runs[0].Status != "ok" || runs[0].Output != "finished cleanly", "expected in-flight run to complete with status=ok after Sync(), got %+v", runs[0])
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting for in-flight routine run to be recorded")
 }
-
 func TestNotifyDeliveryFallsBackToReceiptOnMainSendFailure(t *testing.T) {
 	t.Parallel()
-	fh := &controllableRoutineHarness{
-		reply:    "CRITICAL: service down",
-		failMain: errors.New("main session busy/unavailable"),
-	}
+	fh := &controllableRoutineHarness{reply: "CRITICAL: service down", failMain: errors.New("main session busy/unavailable")}
 	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
 	s := New(h)
-
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:           "notify-job",
-		Name:         "Notify Job",
-		EveryMinutes: 10,
-		Prompt:       "check service",
-		MainDelivery: config.RoutineDeliveryNotify,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "notify-job", Name: "Notify Job", EveryMinutes: 10, Prompt: "check service", MainDelivery: config.RoutineDeliveryNotify})))
 	run, err := s.RunNow(context.Background(), "ops", "notify-job")
-	if err != nil || run == nil {
-		t.Fatalf("expected notify fallback run to succeed, got run=%+v err=%v", run, err)
-	}
-	if run.Status != "ok" || run.Delivery != config.RoutineDeliveryReceipt || run.InjectedAt != "" {
-		t.Fatalf("expected fallback run delivery=receipt with empty injectedAt, got %+v", run)
-	}
-
+	tbFailIf(t, err != nil || run == nil, "expected notify fallback run to succeed, got run=%+v err=%v", run, err)
+	tbFailIf(t, run.Status != "ok" || run.Delivery != config.RoutineDeliveryReceipt || run.InjectedAt != "", "expected fallback run delivery=receipt with empty injectedAt, got %+v", run)
 	pending, err := store.ListPendingReceipts("ops", 5)
-	if err != nil || len(pending) != 1 || pending[0].ID != run.ID || pending[0].Output != "CRITICAL: service down" {
-		t.Fatalf("expected 1 pending receipt after notify fallback, got %+v err=%v", pending, err)
-	}
-
-	msgs, err := h.Messages("ops", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	foundReceipt := false
+	tbFailIf(t, err != nil || len(pending) != 1 || pending[0].ID != run.ID || pending[0].Output != "CRITICAL: service down", "expected 1 pending receipt after notify fallback, got %+v err=%v", pending, err)
+	msgs, foundReceipt := tbVal(h.Messages("ops", 10))(t), false
 	for _, m := range msgs {
 		if m.From == "routine:Notify Job" && m.Text == "CRITICAL: service down" {
 			foundReceipt = true
 			break
 		}
 	}
-	if !foundReceipt {
-		t.Fatalf("expected fallback receipt message on main timeline, got %+v", msgs)
-	}
+	tbFailIf(t, !foundReceipt, "expected fallback receipt message on main timeline, got %+v", msgs)
 }
-
 func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	t.Parallel()
-
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
@@ -726,19 +367,9 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-
-	bot := config.BotConfig{ID: "ops", Name: "Ops"}
-	sched := config.ScheduleConfig{ID: "hook", Name: "Hook", WebhookURL: srv.URL}
-	run := state.RoutineRun{Trigger: "schedule", Output: "alert", DurationMs: 5, FinishedAt: "2026-12-12T00:00:00Z"}
-
-	fastBackoffs := []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
-	if err := postWebhookWithBackoffs(context.Background(), bot, sched, run, fastBackoffs); err != nil {
-		t.Fatalf("expected webhook retry to succeed on 3rd attempt, got %v", err)
-	}
-	if got := attempts.Load(); got != 3 {
-		t.Fatalf("expected 3 attempts, got %d", got)
-	}
-
+	bot, sched, run, fastBackoffs := config.BotConfig{ID: "ops", Name: "Ops"}, config.ScheduleConfig{ID: "hook", Name: "Hook", WebhookURL: srv.URL}, state.RoutineRun{Trigger: "schedule", Output: "alert", DurationMs: 5, FinishedAt: "2026-12-12T00:00:00Z"}, []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+	tbMustf(t, postWebhookWithBackoffs(context.Background(), bot, sched, run, fastBackoffs), "expected webhook retry to succeed on 3rd attempt, got %v")
+	tbGotEq(t, attempts.Load(), 3, "expected 3 attempts, got %d")
 	var permAttempts atomic.Int32
 	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		permAttempts.Add(1)
@@ -746,13 +377,8 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	}))
 	defer srv500.Close()
 	sched500 := config.ScheduleConfig{ID: "hook", Name: "Hook", WebhookURL: srv500.URL}
-	if err := postWebhookWithBackoffs(context.Background(), bot, sched500, run, fastBackoffs); err == nil {
-		t.Fatal("expected error after 3 failed 502 attempts")
-	}
-	if got := permAttempts.Load(); got != 3 {
-		t.Fatalf("expected bounded 3 attempts on persistent 502, got %d", got)
-	}
-
+	tbFailNowIf(t, postWebhookWithBackoffs(context.Background(), bot, sched500, run, fastBackoffs) == nil, "expected error after 3 failed 502 attempts")
+	tbGotEq(t, permAttempts.Load(), 3, "expected bounded 3 attempts on persistent 502, got %d")
 	var badReqAttempts atomic.Int32
 	srv400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		badReqAttempts.Add(1)
@@ -760,13 +386,8 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	}))
 	defer srv400.Close()
 	sched400 := config.ScheduleConfig{ID: "hook", Name: "Hook", WebhookURL: srv400.URL}
-	if err := postWebhookWithBackoffs(context.Background(), bot, sched400, run, fastBackoffs); err == nil {
-		t.Fatal("expected error on HTTP 400")
-	}
-	if got := badReqAttempts.Load(); got != 1 {
-		t.Fatalf("expected fail-fast 1 attempt on HTTP 400, got %d", got)
-	}
-
+	tbFailNowIf(t, postWebhookWithBackoffs(context.Background(), bot, sched400, run, fastBackoffs) == nil, "expected error on HTTP 400")
+	tbGotEq(t, badReqAttempts.Load(), 1, "expected fail-fast 1 attempt on HTTP 400, got %d")
 	var cancelAttempts atomic.Int32
 	srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cancelAttempts.Add(1)
@@ -774,41 +395,21 @@ func TestOutboundWebhookBoundedRetryAndContextCancel(t *testing.T) {
 	}))
 	defer srvCancel.Close()
 	schedCancel := config.ScheduleConfig{ID: "hook", Name: "Hook", WebhookURL: srvCancel.URL}
-
 	cctx, ccancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer ccancel()
-	start := time.Now()
-	err := postWebhookWithBackoffs(cctx, bot, schedCancel, run, []time.Duration{5 * time.Second, 5 * time.Second})
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected context deadline error during backoff, got %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("backoff did not respect context cancellation (took %v)", elapsed)
-	}
-	if got := cancelAttempts.Load(); got != 1 {
-		t.Fatalf("expected 1 attempt before cancelled backoff, got %d", got)
-	}
-
+	start, err := time.Now(), postWebhookWithBackoffs(cctx, bot, schedCancel, run, []time.Duration{5 * time.Second, 5 * time.Second})
+	tbFailIf(t, err == nil || !errors.Is(err, context.DeadlineExceeded), "expected context deadline error during backoff, got %v", err)
+	tbDurLe(t, time.Since(start), time.Second, "backoff did not respect context cancellation (took %v)")
+	tbGotEq(t, cancelAttempts.Load(), 1, "expected 1 attempt before cancelled backoff, got %d")
 	_ = fmt.Sprintf("%d", len(defaultWebhookRetryBackoff))
-	if len(defaultWebhookRetryBackoff) != 2 || defaultWebhookRetryBackoff[0] != time.Second || defaultWebhookRetryBackoff[1] != 3*time.Second {
-		t.Fatalf("unexpected default webhook retry backoff: %v", defaultWebhookRetryBackoff)
-	}
+	tbFailIf(t, len(defaultWebhookRetryBackoff) != 2 || defaultWebhookRetryBackoff[0] != time.Second || defaultWebhookRetryBackoff[1] != 3*time.Second, "unexpected default webhook retry backoff: %v", defaultWebhookRetryBackoff)
 }
-
 func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell test uses POSIX sh commands")
-	}
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell test uses POSIX sh commands") })
 	t.Parallel()
-
-	fh := &controllableRoutineHarness{
-		reply:         "handled",
-		failEphemeral: errors.New("acp initialize timeout"),
-	}
+	fh := &controllableRoutineHarness{reply: "handled", failEphemeral: errors.New("acp initialize timeout")}
 	h, store, _ := newControllableTestHub(t, fh, nil, "", false)
-	s := New(h)
-
-	now := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
+	s, now := New(h), time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
 	s.nowFn = func() time.Time {
 		nowMu.Lock()
@@ -822,116 +423,71 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 		return now
 	}
 	s.watchFailBackoffs = []time.Duration{0, 15 * time.Minute, 30 * time.Minute}
-
 	ws := h.Config().Bots[0].Workspace
 	probeFile := filepath.Join(ws, "probe.txt")
-	if err := os.WriteFile(probeFile, []byte("ALERT: dns unreachable"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:              "dns-watch",
-		Name:            "DNS Watch",
-		EveryMinutes:    5,
-		WatchCommand:    `cat probe.txt 2>/dev/null || true`,
-		WatchTimeoutSec: 10,
-		Prompt:          "Investigate alert.",
-		MainDelivery:    config.RoutineDeliveryReceipt,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: dns unreachable"), 0o644))
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{ID: "dns-watch", Name: "DNS Watch", EveryMinutes: 5, WatchCommand: `cat probe.txt 2>/dev/null || true`, WatchTimeoutSec: 10, Prompt: "Investigate alert.", MainDelivery: config.RoutineDeliveryReceipt})
+	tbMust(t, err)
 	countErrorCards := func() []state.ChatMessage {
-		msgs, err := h.Messages("ops", 50)
-		if err != nil {
-			t.Fatal(err)
-		}
+		msgs := tbVal(h.Messages("ops", 50))(t)
 		var out []state.ChatMessage
 		for _, m := range msgs {
-			if m.Role == "system" && m.From == "error" {
-				out = append(out, m)
-			}
+			tbIf(m.Role == "system" && m.From == "error", func() { out = append(out, m) })
 		}
 		return out
 	}
-
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #1 error run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 1 {
-		t.Fatalf("expected 1 LLM call, got %d", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 1, "expected 1 LLM call, got %d", func() []any { return []any{fh.callCount()} })
 	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "DNS Watch" failed:`) || !strings.Contains(errs[0].Text, "acp initialize timeout") {
 		t.Fatalf("expected 1 routine error card in chat, got %+v", errs)
 	}
 	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
 		t.Fatalf("expected RoutineErrorCount=1 after failure, got %+v err=%v", sts, err)
 	}
-
 	t5 := advance(5 * time.Minute)
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t5, "interval"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected failure #2 error run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected 2 LLM calls after confirmation retry, got %d", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 2, "expected 2 LLM calls after confirmation retry, got %d", func() []any { return []any{fh.callCount()} })
 	if errs := countErrorCards(); len(errs) != 1 {
 		t.Fatalf("identical consecutive error must be deduplicated in chat, got %d cards", len(errs))
 	}
-
 	t10 := advance(5 * time.Minute)
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval"); err != nil || run != nil {
 		t.Fatalf("expected backoff skip at +10m, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 2 {
-		t.Fatalf("expected 0 extra LLM calls during backoff, got %d", fh.callCount())
-	}
-
+	tbLazyF(t, fh.callCount() != 2, "expected 0 extra LLM calls during backoff, got %d", func() []any { return []any{fh.callCount()} })
 	if run, err := s.RunNow(context.Background(), "ops", "dns-watch"); err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected manual RunNow to execute and fail, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 3 {
-		t.Fatalf("expected manual RunNow to bypass backoff (3 calls), got %d", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 3, "expected manual RunNow to bypass backoff (3 calls), got %d", func() []any { return []any{fh.callCount()} })
 	if errs := countErrorCards(); len(errs) != 2 {
 		t.Fatalf("manual failure should post a fresh error card, got %d", len(errs))
 	}
-
-	if err := os.WriteFile(probeFile, []byte("ALERT: secondary endpoint down"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(probeFile, []byte("ALERT: secondary endpoint down"), 0o644))
 	fh.mu.Lock()
 	fh.failEphemeral = errors.New("acp auth rejected")
 	fh.mu.Unlock()
 	t15 := advance(5 * time.Minute)
 	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t15, "interval")
-	if err == nil || run == nil || run.Status != "error" {
-		t.Fatalf("expected new probe output to bypass backoff, got run=%+v err=%v", run, err)
-	}
+	tbFailIf(t, err == nil || run == nil || run.Status != "error", "expected new probe output to bypass backoff, got run=%+v err=%v", run, err)
 	if wantTS := t15.UTC().Format(state.FixedWidthUTCFormat); run.StartedAt != wantTS {
 		t.Fatalf("expected error run StartedAt=%q (scheduler clock), got %q", wantTS, run.StartedAt)
 	}
-	if fh.callCount() != 4 {
-		t.Fatalf("expected 4 LLM calls on new probe hash, got %d", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 4, "expected 4 LLM calls on new probe hash, got %d", func() []any { return []any{fh.callCount()} })
 	if errs := countErrorCards(); len(errs) != 3 || !strings.Contains(errs[2].Text, "acp auth rejected") {
 		t.Fatalf("expected new error message card in chat, got %+v", errs)
 	}
-
-	if err := os.WriteFile(probeFile, []byte(""), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(probeFile, []byte(""), 0o644))
 	t20 := advance(5 * time.Minute)
 	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval"); err != nil || run == nil || run.Status != "silent" {
 		t.Fatalf("expected watch recovery silent run, got run=%+v err=%v", run, err)
 	}
-	if fh.callCount() != 4 {
-		t.Fatalf("expected 0 extra LLM calls on recovery, got %d", fh.callCount())
-	}
+	tbLazyF(t, fh.callCount() != 4, "expected 0 extra LLM calls on recovery, got %d", func() []any { return []any{fh.callCount()} })
 	lastRun, ok := store.LatestRoutineRun("ops", "dns-watch")
-	if !ok || lastRun.Status != "silent" {
-		t.Fatalf("expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
-	}
+	tbFailIf(t, !ok || lastRun.Status != "silent", "expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
 	if wantTS := t20.UTC().Format(state.FixedWidthUTCFormat); lastRun.StartedAt != wantTS {
 		t.Fatalf("expected silent recovery run StartedAt=%q, got %q", wantTS, lastRun.StartedAt)
 	}

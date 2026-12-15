@@ -19,134 +19,58 @@ import (
 func TestWorkerTaskPassesNoPoolAndScopedToken(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
 	defer store.Close()
-
-	capH := &envCaptureHarness{}
-	reg := harness.NewRegistry()
+	capH, reg := &envCaptureHarness{}, harness.NewRegistry()
 	reg.Register(capH)
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-secret"},
-		Bots: []config.BotConfig{
-			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), HTTP: config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-secret"}, Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-
-	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "alpha",
-		Kind:     state.TaskKindWorker,
-		Prompt:   "run isolated worker",
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask failed: %v", err)
-	}
-	finished, err := h.WaitTask(context.Background(), task.ID)
-	if err != nil {
-		t.Fatalf("WaitTask failed: %v", err)
-	}
-	if finished.Status != state.TaskStatusCompleted {
-		t.Fatalf("status = %q, want completed (err=%q)", finished.Status, finished.Error)
-	}
-
+	task := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Kind: state.TaskKindWorker, Prompt: "run isolated worker", Delivery: state.TaskDeliverySilent}))(t, "SpawnTask failed: %v")
+	finished := tbVal(h.WaitTask(context.Background(), task.ID))(t, "WaitTask failed: %v")
+	tbFailIf(t, finished.Status != state.TaskStatusCompleted, "status = %q, want completed (err=%q)", finished.Status, finished.Error)
 	capH.mu.Lock()
 	opts := capH.lastOpts
 	capH.mu.Unlock()
-
-	if !opts.NoPool {
-		t.Fatal("expected TaskKindWorker RunOptions.NoPool to be true")
-	}
+	tbFailNowIf(t, !opts.NoPool, "expected TaskKindWorker RunOptions.NoPool to be true")
 	tok := opts.ExtraEnv["PEBBLE_API_TOKEN"]
-	if tok == "" || tok == "master-secret" || !strings.HasPrefix(tok, ScopedTokenPrefix) {
-		t.Fatalf("expected ephemeral scoped token, got %q", tok)
-	}
-	if opts.MCPEnv["PEBBLE_API_TOKEN"] != tok {
-		t.Fatalf("expected MCPEnv token %q to match ExtraEnv %q", opts.MCPEnv["PEBBLE_API_TOKEN"], tok)
-	}
+	tbFailIf(t, tok == "" || tok == "master-secret" || !strings.HasPrefix(tok, ScopedTokenPrefix), "expected ephemeral scoped token, got %q", tok)
+	tbFailIf(t, opts.MCPEnv["PEBBLE_API_TOKEN"] != tok, "expected MCPEnv token %q to match ExtraEnv %q", opts.MCPEnv["PEBBLE_API_TOKEN"], tok)
 	if _, stillValid := h.LookupScopedToken(tok); stillValid {
 		t.Fatal("expected ephemeral task token to be revoked after task completion")
 	}
 }
-
 func TestSaveOutboundAttachmentWorkspaceContainment(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "workspaces", "alpha")
-	if err := os.MkdirAll(filepath.Join(ws, "_remote"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(ws, ".pebble"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(ws, "_remote"), 0o755))
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".pebble"), 0o755))
 	outsideFile := filepath.Join(tmp, "host-secret.txt")
-	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("API_KEY=secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".pebble", "context.json"), []byte(`{"token":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, "ok.txt"), []byte("hello"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(outsideFile, []byte("secret"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".env"), []byte("API_KEY=secret"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".pebble", "context.json"), []byte(`{"token":"x"}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(ws, "ok.txt"), []byte("hello"), 0o644))
 	remoteImg := filepath.Join(ws, "_remote", "shot.txt")
-	if err := os.WriteFile(remoteImg, []byte("shot"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideFile, filepath.Join(ws, "escape-link.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(ws, ".pebble", "context.json"), filepath.Join(ws, "pebble-link.txt")); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(remoteImg, []byte("shot"), 0o644))
+	tbMust(t, os.Symlink(outsideFile, filepath.Join(ws, "escape-link.txt")))
+	tbMust(t, os.Symlink(filepath.Join(ws, ".pebble", "context.json"), filepath.Join(ws, "pebble-link.txt")))
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-	h := New(&config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "fake"}},
-	}, store, nil, harness.NewRegistry())
+	h := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "fake"}}}, store, nil, harness.NewRegistry())
 	defer h.Close()
-
-	blocked := []string{
-		outsideFile,
-		"../../host-secret.txt",
-		"escape-link.txt",
-		"pebble-link.txt",
-		".env",
-		".pebble/context.json",
-		filepath.Join(ws, ".env"),
-	}
+	blocked := []string{outsideFile, "../../host-secret.txt", "escape-link.txt", "pebble-link.txt", ".env", ".pebble/context.json", filepath.Join(ws, ".env")}
 	for _, p := range blocked {
 		if _, err := h.SaveOutboundAttachment(ws, OutboundAttachment{Path: p}, false); !errors.Is(err, ErrWorkspacePathBlocked) {
 			t.Fatalf("SaveOutboundAttachment(%q) err = %v, want ErrWorkspacePathBlocked", p, err)
 		}
 	}
-
 	for _, allowed := range []string{"ok.txt", remoteImg} {
 		att, err := h.SaveOutboundAttachment(ws, OutboundAttachment{Path: allowed}, false)
-		if err != nil || att.ID == "" {
-			t.Fatalf("SaveOutboundAttachment(%q) failed: att=%+v err=%v", allowed, att, err)
-		}
+		tbFailIf(t, err != nil || att.ID == "", "SaveOutboundAttachment(%q) failed: att=%+v err=%v", allowed, att, err)
 	}
 }
-
 func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
@@ -154,14 +78,9 @@ func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 	mustWrite := func(rel, content string) {
 		t.Helper()
 		full := filepath.Join(ws, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		tbMust(t, os.WriteFile(full, []byte(content), 0o600))
 	}
-
 	mustWrite("opencode.json", `{"mcp":{}}`)
 	mustWrite(".agents/mcp_config.json", `{"mcp":{}}`)
 	mustWrite(".agents/skills/demo/SKILL.md", "# Demo Skill\n")
@@ -169,72 +88,34 @@ func TestWorkspaceSensitivePathsAndUTF8Truncation(t *testing.T) {
 	mustWrite(".ENV", "TOKEN=1")
 	mustWrite(".PEBBLE/context.json", `{"token":"1"}`)
 	mustWrite(".GIT/config", "[core]\n")
-	if err := os.Symlink(filepath.Join(ws, "opencode.json"), filepath.Join(ws, "public-link.json")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(ws, ".agents", "mcp_config.json"), filepath.Join(ws, "agents-link.json")); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.Symlink(filepath.Join(ws, "opencode.json"), filepath.Join(ws, "public-link.json")))
+	tbMust(t, os.Symlink(filepath.Join(ws, ".agents", "mcp_config.json"), filepath.Join(ws, "agents-link.json")))
 	cjkUnit := string([]rune{0x4e2d, 0x6587})
 	mustWrite("notes.txt", "a"+strings.Repeat(cjkUnit, 30))
-
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-	h := New(&config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "fake"}},
-	}, store, nil, harness.NewRegistry())
+	h := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "fake"}}}, store, nil, harness.NewRegistry())
 	defer h.Close()
-
-	blockedPaths := []string{
-		"opencode.json",
-		"OpenCode.JSON",
-		".agents/mcp_config.json",
-		".AGENTS/MCP_CONFIG.JSON",
-		".pi/mcp.json",
-		".ENV",
-		".PEBBLE/context.json",
-		".GIT/config",
-		"public-link.json",
-		"agents-link.json",
-	}
+	blockedPaths := []string{"opencode.json", "OpenCode.JSON", ".agents/mcp_config.json", ".AGENTS/MCP_CONFIG.JSON", ".pi/mcp.json", ".ENV", ".PEBBLE/context.json", ".GIT/config", "public-link.json", "agents-link.json"}
 	for _, rel := range blockedPaths {
 		if _, _, _, err := h.ResolveWorkspacePath("alpha", rel); !errors.Is(err, ErrWorkspacePathBlocked) {
 			t.Fatalf("ResolveWorkspacePath(%q) err = %v, want ErrWorkspacePathBlocked", rel, err)
 		}
 	}
-
 	if _, _, _, err := h.ResolveWorkspacePath("alpha", ".agents/skills/demo/SKILL.md"); err != nil {
 		t.Fatalf("expected .agents/skills/demo/SKILL.md to be allowed, got %v", err)
 	}
-
-	listing, err := h.ListWorkspaceFiles("alpha", "", true)
-	if err != nil {
-		t.Fatalf("ListWorkspaceFiles failed: %v", err)
-	}
+	listing := tbVal(h.ListWorkspaceFiles("alpha", "", true))(t, "ListWorkspaceFiles failed: %v")
 	for _, entry := range listing.Entries {
 		switch strings.ToLower(entry.Name) {
 		case "opencode.json", ".env", ".pebble", ".git", "public-link.json", "agents-link.json":
 			t.Fatalf("sensitive entry %q leaked in workspace listing", entry.Name)
 		}
 	}
-
-	fileRes, err := h.ReadWorkspaceFile("alpha", "notes.txt", 100)
-	if err != nil {
-		t.Fatalf("ReadWorkspaceFile failed: %v", err)
-	}
-	if fileRes.Kind != "text" || !fileRes.Truncated {
-		t.Fatalf("expected truncated text file, got kind=%q truncated=%v", fileRes.Kind, fileRes.Truncated)
-	}
-	if !utf8.ValidString(fileRes.Content) {
-		t.Fatal("truncated UTF-8 content is invalid UTF-8")
-	}
+	fileRes := tbVal(h.ReadWorkspaceFile("alpha", "notes.txt", 100))(t, "ReadWorkspaceFile failed: %v")
+	tbFailIf(t, fileRes.Kind != "text" || !fileRes.Truncated, "expected truncated text file, got kind=%q truncated=%v", fileRes.Kind, fileRes.Truncated)
+	tbFailNowIf(t, !utf8.ValidString(fileRes.Content), "truncated UTF-8 content is invalid UTF-8")
 }
 
 type blockingLifecycleHarness struct {
@@ -258,35 +139,16 @@ func (b *blockingLifecycleHarness) RunTurn(ctx context.Context, opts harness.Run
 		return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 	}
 }
-
 func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
-	bh := &blockingLifecycleHarness{
-		started: make(chan string, 8),
-		release: make(chan struct{}),
-	}
-	reg := harness.NewRegistry()
+	bh, reg := &blockingLifecycleHarness{started: make(chan string, 8), release: make(chan struct{})}, harness.NewRegistry()
 	reg.Register(bh)
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "block"},
-			{ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "block"},
-		},
-	}
-	h := New(cfg, store, nil, reg)
-
-	send1Err := make(chan error, 1)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "block"}, {ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "block"}}}
+	h, send1Err := New(cfg, store, nil, reg), make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "beta", "turn-1", SendOptions{})
 		send1Err <- err
@@ -302,28 +164,20 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 		send2Err <- err
 	}()
 	time.Sleep(40 * time.Millisecond)
-
 	delDone := make(chan error, 1)
-	go func() {
-		delDone <- h.DeleteBot("beta")
-	}()
+	go func() { delDone <- h.DeleteBot("beta") }()
 	select {
 	case err := <-delDone:
-		if err != nil {
-			t.Fatalf("DeleteBot failed: %v", err)
-		}
+		tbFailIf(t, err != nil, "DeleteBot failed: %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("DeleteBot deadlocked with active+queued turns")
 	}
 	select {
 	case err := <-send2Err:
-		if err == nil {
-			t.Fatal("expected queued Send on deleted bot to fail")
-		}
+		tbFailNowIf(t, err == nil, "expected queued Send on deleted bot to fail")
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued Send did not unblock on DeleteBot")
 	}
-
 	alphaSend1 := make(chan error, 1)
 	go func() {
 		_, err := h.Send(context.Background(), "alpha", "turn-1", SendOptions{})
@@ -342,14 +196,10 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 	qDone := make(chan error, 1)
 	go func() {
 		bot, _ := h.GetBot("alpha")
-		_, err := h.AskQuestion(context.Background(), bot, harness.QuestionRequest{
-			Title:  "Q",
-			Fields: []harness.QuestionField{{Key: "ok", Title: "Continue?", Type: "text"}},
-		})
+		_, err := h.AskQuestion(context.Background(), bot, harness.QuestionRequest{Title: "Q", Fields: []harness.QuestionField{{Key: "ok", Title: "Continue?", Type: "text"}}})
 		qDone <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
-
 	closeDone := make(chan struct{})
 	go func() {
 		h.Close()
@@ -367,16 +217,11 @@ func TestHubCloseAndDeleteBotNoDeadlock(t *testing.T) {
 	}
 	select {
 	case err := <-alphaSend2:
-		if !errors.Is(err, ErrHubClosed) {
-			t.Fatalf("queued Send err = %v, want ErrHubClosed", err)
-		}
+		tbFailIf(t, !errors.Is(err, ErrHubClosed), "queued Send err = %v, want ErrHubClosed", err)
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued Send did not unblock on Hub.Close()")
 	}
-
-	if h.GoBackground(func() {}) {
-		t.Fatal("expected GoBackground to return false after Close")
-	}
+	tbFailNowIf(t, h.GoBackground(func() {}), "expected GoBackground to return false after Close")
 	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Prompt: "x"}); !errors.Is(err, ErrHubClosed) {
 		t.Fatalf("SpawnTask after Close err = %v, want ErrHubClosed", err)
 	}
@@ -398,20 +243,16 @@ func (c *cycleCollabHarness) Models(context.Context) ([]string, error) { return 
 func (c *cycleCollabHarness) Close()                                   {}
 func (c *cycleCollabHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	c.hubMu.Lock()
-	h := c.h
-	mode := c.mode
+	h, mode := c.h, c.mode
 	c.hubMu.Unlock()
-
 	switch mode {
 	case "cycle2":
 		if opts.Bot.ID == "a" {
-			_, err := h.MessageBot(ctx, "a", "b", "ping", 0)
-			if err != nil {
+			if _, err := h.MessageBot(ctx, "a", "b", "ping", 0); err != nil {
 				return nil, err
 			}
 		} else if opts.Bot.ID == "b" {
-			_, err := h.MessageBot(ctx, "b", "a", "pong", 0)
-			if err != nil {
+			if _, err := h.MessageBot(ctx, "b", "a", "pong", 0); err != nil {
 				return nil, err
 			}
 		}
@@ -423,9 +264,7 @@ func (c *cycleCollabHarness) RunTurn(ctx context.Context, opts harness.RunOption
 	case "async_pingpong":
 		c.count.Add(1)
 		next := "b"
-		if opts.Bot.ID == "b" {
-			next = "a"
-		}
+		tbIf(opts.Bot.ID == "b", func() { next = "a" })
 		taskCtx := WithCallerTaskID(ctx, opts.ExtraEnv["PEBBLE_TASK_ID"])
 		task, err := h.MessageBotAsync(taskCtx, opts.Bot.ID, next, "ping", 0)
 		if err != nil {
@@ -435,42 +274,25 @@ func (c *cycleCollabHarness) RunTurn(ctx context.Context, opts harness.RunOption
 	}
 	return &harness.TurnResult{BotID: opts.Bot.ID, Text: "done"}, nil
 }
-
 func TestMessageBotCycleDetectionAndAsyncHopLimit(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
-	ch := &cycleCollabHarness{mode: "cycle2"}
-	reg := harness.NewRegistry()
+	ch, reg := &cycleCollabHarness{mode: "cycle2"}, harness.NewRegistry()
 	reg.Register(ch)
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "a", Name: "A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "collab"},
-			{ID: "b", Name: "B", Workspace: filepath.Join(tmp, "workspaces", "b"), Harness: "collab"},
-			{ID: "c", Name: "C", Workspace: filepath.Join(tmp, "workspaces", "c"), Harness: "collab"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "a", Name: "A", Workspace: filepath.Join(tmp, "workspaces", "a"), Harness: "collab"}, {ID: "b", Name: "B", Workspace: filepath.Join(tmp, "workspaces", "b"), Harness: "collab"}, {ID: "c", Name: "C", Workspace: filepath.Join(tmp, "workspaces", "c"), Harness: "collab"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 	ch.hubMu.Lock()
 	ch.h = h
 	ch.hubMu.Unlock()
-
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel2()
 	if _, err := h.MessageBot(ctx2, "a", "b", "start", 0); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected AB-BA cycle error, got %v", err)
 	}
-
 	ch.hubMu.Lock()
 	ch.mode = "cycle3"
 	ch.hubMu.Unlock()
@@ -479,31 +301,22 @@ func TestMessageBotCycleDetectionAndAsyncHopLimit(t *testing.T) {
 	if _, err := h.MessageBot(ctx3, "a", "b", "start3", 0); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Fatalf("expected A->B->C->A cycle error, got %v", err)
 	}
-
 	ch.hubMu.Lock()
 	ch.mode = "async_pingpong"
 	ch.hubMu.Unlock()
 	ch.count.Store(0)
 	ctxA, cancelA := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelA()
-	firstTask, err := h.MessageBotAsync(ctxA, "a", "b", "ping0", 0)
-	if err != nil {
-		t.Fatalf("MessageBotAsync initial failed: %v", err)
-	}
-	if _, err := h.WaitTask(ctxA, firstTask.ID); err != nil {
-		t.Fatalf("WaitTask failed: %v", err)
-	}
+	firstTask := tbVal(h.MessageBotAsync(ctxA, "a", "b", "ping0", 0))(t, "MessageBotAsync initial failed: %v")
+	tbMustf(t, tbDrop1(h.WaitTask(ctxA, firstTask.ID)), "WaitTask failed: %v")
 	if got := ch.count.Load(); got > MaxBotHopDepth {
 		t.Fatalf("async ping-pong ran %d turns, exceeded MaxBotHopDepth=%d", got, MaxBotHopDepth)
 	}
 }
 
 type atomicTaskHarness struct {
-	running    atomic.Int32
-	maxRunning atomic.Int32
-	calls      atomic.Int32
-	started    chan struct{}
-	release    chan struct{}
+	running, maxRunning, calls atomic.Int32
+	started, release           chan struct{}
 }
 
 func (a *atomicTaskHarness) Kind() string                             { return "atomtask" }
@@ -514,13 +327,11 @@ func (a *atomicTaskHarness) RunTurn(ctx context.Context, opts harness.RunOptions
 	a.calls.Add(1)
 	cur := a.running.Add(1)
 	for {
-		prev := a.maxRunning.Load()
-		if cur <= prev || a.maxRunning.CompareAndSwap(prev, cur) {
+		if prev := a.maxRunning.Load(); cur <= prev || a.maxRunning.CompareAndSwap(prev, cur) {
 			break
 		}
 	}
 	defer a.running.Add(-1)
-
 	if a.started != nil {
 		select {
 		case a.started <- struct{}{}:
@@ -538,40 +349,17 @@ func (a *atomicTaskHarness) RunTurn(ctx context.Context, opts harness.RunOptions
 	}
 	return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok", SessionID: "ses_1"}, nil
 }
-
 func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
 	defer store.Close()
-
-	ah := &atomicTaskHarness{}
-	reg := harness.NewRegistry()
+	ah, reg := &atomicTaskHarness{}, harness.NewRegistry()
 	reg.Register(ah)
-
-	h := New(&config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "atomtask"}},
-	}, store, nil, reg)
+	h := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "atomtask"}}}, store, nil, reg)
 	defer h.Close()
-
-	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Prompt:   "initial",
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.WaitTask(context.Background(), task.ID); err != nil {
-		t.Fatal(err)
-	}
-
+	task := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "initial", Delivery: state.TaskDeliverySilent}))(t)
+	tbMust(t, tbDrop1(h.WaitTask(context.Background(), task.ID)))
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
@@ -581,69 +369,31 @@ func TestSendToTaskAtomicAndCancelStateTransitions(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if _, err := h.WaitTask(context.Background(), task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if ah.maxRunning.Load() > 1 {
-		t.Fatalf("SendToTask allowed %d concurrent runs on the same task", ah.maxRunning.Load())
-	}
-
-	bh := &atomicTaskHarness{
-		started: make(chan struct{}, 2),
-		release: make(chan struct{}),
-	}
+	tbMust(t, tbDrop1(h.WaitTask(context.Background(), task.ID)))
+	tbLazyF(t, ah.maxRunning.Load() > 1, "SendToTask allowed %d concurrent runs on the same task", func() []any { return []any{ah.maxRunning.Load()} })
+	bh := &atomicTaskHarness{started: make(chan struct{}, 2), release: make(chan struct{})}
 	reg.Register(&namedWrapHarness{kind: "blockdep", inner: bh})
-	if _, err := h.UpdateBot("ops", BotUpdate{Harness: strPtr("blockdep")}); err != nil {
-		t.Fatal(err)
-	}
-	depTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Prompt:   "dep-blocking",
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.UpdateBot("ops", BotUpdate{Harness: strPtr("blockdep")})))
+	depTask := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "dep-blocking", Delivery: state.TaskDeliverySilent}))(t)
 	select {
 	case <-bh.started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("depTask did not start")
 	}
-
 	onFinCh := make(chan state.BotTask, 2)
-	child, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:      "ops",
-		Prompt:     "waits on dep",
-		DependsOn:  []string{depTask.ID},
-		Delivery:   state.TaskDeliverySilent,
-		OnFinished: func(bt state.BotTask) { onFinCh <- bt },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	child := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "waits on dep", DependsOn: []string{depTask.ID}, Delivery: state.TaskDeliverySilent, OnFinished: func(bt state.BotTask) { onFinCh <- bt }}))(t)
 	time.Sleep(30 * time.Millisecond)
-
-	if _, err := h.CancelTask(child.ID); err != nil {
-		t.Fatalf("CancelTask(child) failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(h.CancelTask(child.ID)), "CancelTask(child) failed: %v")
 	select {
 	case fin := <-onFinCh:
-		if fin.Status != state.TaskStatusCancelled {
-			t.Fatalf("OnFinished status = %q, want cancelled", fin.Status)
-		}
+		tbFailIf(t, fin.Status != state.TaskStatusCancelled, "OnFinished status = %q, want cancelled", fin.Status)
 	case <-time.After(2 * time.Second):
 		t.Fatal("OnFinished was not invoked on pre-start cancellation")
 	}
-
 	close(bh.release)
 	_, _ = h.WaitTask(context.Background(), depTask.ID)
-	gotChild, err := h.GetTask(child.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotChild.Status != state.TaskStatusCancelled {
-		t.Fatalf("cancelled child resurrected to status %q", gotChild.Status)
-	}
+	gotChild := tbVal(h.GetTask(child.ID))(t)
+	tbFailIf(t, gotChild.Status != state.TaskStatusCancelled, "cancelled child resurrected to status %q", gotChild.Status)
 }
 
 type namedWrapHarness struct {
@@ -658,16 +408,12 @@ func (n *namedWrapHarness) Close()                                   {}
 func (n *namedWrapHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return n.inner.RunTurn(ctx, opts)
 }
-
 func strPtr(s string) *string { return &s }
-
 func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	cfgPath := filepath.Join(tmp, "config", "bots.json")
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
 	if err := os.WriteFile(cfgPath, []byte(`{
   "bots": [{"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "fake"}],
   "sync": {"priority": 10, "peers": [{"id": "peer-1", "label": "Peer 1", "url": "http://peer1.local:3789", "priority": 20}]}
@@ -675,42 +421,17 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
 	reg := harness.NewRegistry()
 	reg.Register(&envCaptureHarness{})
-
-	cfg := &config.HubConfig{
-		ProjectRoot:    tmp,
-		ConfigPath:     cfgPath,
-		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:      filepath.Join(tmp, "sessions.json"),
-		DefaultHarness: "fake",
-		Bots:           []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"}},
-		Sync: &config.SyncConfig{
-			Priority: 10,
-			Peers:    []config.SyncPeerConfig{{ID: "peer-1", Label: "Peer 1", URL: "http://peer1.local:3789", Priority: 20}},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, ConfigPath: cfgPath, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DefaultHarness: "fake", Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"}}, Sync: &config.SyncConfig{Priority: 10, Peers: []config.SyncPeerConfig{{ID: "peer-1", Label: "Peer 1", URL: "http://peer1.local:3789", Priority: 20}}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-
 	subID, subCh := h.Subscribe()
 	defer h.Unsubscribe(subID)
-	if _, err := h.CreateRoutine("alpha", config.ScheduleConfig{
-		ID:             "deploy",
-		Name:           "Deploy",
-		Prompt:         "deploy",
-		WebhookTrigger: true,
-		WebhookSecret:  "super-secret-hook-value",
-	}); err != nil {
-		t.Fatalf("CreateRoutine failed: %v", err)
-	}
-	sawRoutineEvt := false
-	deadline := time.After(2 * time.Second)
+	tbMustf(t, tbDrop1(h.CreateRoutine("alpha", config.ScheduleConfig{ID: "deploy", Name: "Deploy", Prompt: "deploy", WebhookTrigger: true, WebhookSecret: "super-secret-hook-value"})), "CreateRoutine failed: %v")
+	sawRoutineEvt, deadline := false, time.After(2*time.Second)
 	for !sawRoutineEvt {
 		select {
 		case evt := <-subCh:
@@ -718,9 +439,7 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 				sawRoutineEvt = true
 				m, _ := evt.Payload.(map[string]any)
 				if r, ok := m["routine"].(config.ScheduleConfig); ok {
-					if r.WebhookSecret != "" {
-						t.Fatalf("routine_updated leaked WebhookSecret: %q", r.WebhookSecret)
-					}
+					tbFailIf(t, r.WebhookSecret != "", "routine_updated leaked WebhookSecret: %q", r.WebhookSecret)
 				}
 				if set, _ := m["webhookSecretSet"].(bool); !set {
 					t.Fatalf("expected webhookSecretSet=true in routine_updated payload, got %+v", m)
@@ -730,21 +449,11 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 			t.Fatal("timed out waiting for routine_updated event")
 		}
 	}
-
-	changed, added, _, cfgSnap, err := h.ApplyPortableBundle(config.PortableBundle{
-		Version: 1,
-		Bots: []config.PortableBotConfig{
-			{ID: "alpha", Name: "Alpha Updated"},
-			{ID: "gamma", Name: "Gamma"},
-		},
-	})
-	if err != nil || !changed || len(added) != 1 || added[0] != "gamma" || cfgSnap == nil {
-		t.Fatalf("ApplyPortableBundle failed: changed=%v added=%v snap=%v err=%v", changed, added, cfgSnap, err)
-	}
+	changed, added, _, cfgSnap, err := h.ApplyPortableBundle(config.PortableBundle{Version: 1, Bots: []config.PortableBotConfig{{ID: "alpha", Name: "Alpha Updated"}, {ID: "gamma", Name: "Gamma"}}})
+	tbFailIf(t, err != nil || !changed || len(added) != 1 || added[0] != "gamma" || cfgSnap == nil, "ApplyPortableBundle failed: changed=%v added=%v snap=%v err=%v", changed, added, cfgSnap, err)
 	if _, ok := h.GetBot("gamma"); !ok {
 		t.Fatal("expected ApplyPortableBundle to start lane for added bot gamma")
 	}
-
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -761,16 +470,9 @@ func TestPortableSyncClusterConfigLockedAndRoutineSSERedaction(t *testing.T) {
 		}
 	}()
 	wg.Wait()
-
 	prio, peers, _, _ := h.ClusterSyncSnapshot()
-	if prio != 20 || len(peers) != 1 || peers[0].Priority != 10 {
-		t.Fatalf("unexpected cluster priorities after reorder: self=%d peers=%+v", prio, peers)
-	}
-	if err := h.RemoveClusterHost("peer-1"); err != nil {
-		t.Fatalf("RemoveClusterHost failed: %v", err)
-	}
+	tbFailIf(t, prio != 20 || len(peers) != 1 || peers[0].Priority != 10, "unexpected cluster priorities after reorder: self=%d peers=%+v", prio, peers)
+	tbMustf(t, h.RemoveClusterHost("peer-1"), "RemoveClusterHost failed: %v")
 	_, peers, _, _ = h.ClusterSyncSnapshot()
-	if len(peers) != 0 {
-		t.Fatalf("expected peer-1 removed, got %+v", peers)
-	}
+	tbFailIf(t, len(peers) != 0, "expected peer-1 removed, got %+v", peers)
 }

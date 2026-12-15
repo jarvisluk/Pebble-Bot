@@ -9,48 +9,9 @@ import (
 	"time"
 )
 
-const (
-	TaskKindWorker  = "worker"
-	TaskKindRoutine = "routine"
-	TaskKindDesktop = "desktop"
-
-	TaskIsolationCurrent  = "current"
-	TaskIsolationWorktree = "worktree"
-	TaskIsolationTempDir  = "temp_dir"
-
-	TaskStatusQueued          = "queued"
-	TaskStatusRunning         = "running"
-	TaskStatusWaiting         = "waiting"
-	TaskStatusPausedQuota     = "paused_quota"
-	TaskStatusWaitingApproval = "waiting_approval"
-	TaskStatusWaitingQuestion = "waiting_question"
-	TaskStatusWaitingSecret   = "waiting_secret"
-	TaskStatusWaitingTakeover = "waiting_takeover"
-	TaskStatusCompleted       = "completed"
-	TaskStatusFailed          = "failed"
-	TaskStatusCancelled       = "cancelled"
-
-	TaskRoleWorker   = "worker"
-	TaskRoleVerifier = "verifier"
-	TaskRoleReviewer = "reviewer"
-
-	TaskDeliveryWake    = "wake"
-	TaskDeliveryReceipt = "receipt"
-	TaskDeliverySilent  = "silent"
-
-	TaskReplyDeliveryRecord = "record"
-	TaskReplyDeliveryWake   = "wake"
-
-	TaskEventStatus   = "status"
-	TaskEventChunk    = "chunk"
-	TaskEventToolUse  = "tool_use"
-	TaskEventMessage  = "message"
-	TaskEventApproval = "approval"
-	TaskEventQuestion = "question"
-	TaskEventSecret   = "secret"
-	TaskEventTakeover = "takeover"
-	TaskEventError    = "error"
-)
+const TaskKindWorker, TaskKindRoutine, TaskKindDesktop, TaskIsolationCurrent, TaskIsolationWorktree, TaskIsolationTempDir, TaskStatusQueued, TaskStatusRunning, TaskStatusWaiting, TaskStatusPausedQuota, TaskStatusWaitingApproval, TaskStatusWaitingQuestion = "worker", "routine", "desktop", "current", "worktree", "temp_dir", "queued", "running", "waiting", "paused_quota", "waiting_approval", "waiting_question"
+const TaskStatusWaitingSecret, TaskStatusWaitingTakeover, TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled, TaskRoleWorker, TaskRoleVerifier, TaskRoleReviewer, TaskDeliveryWake, TaskDeliveryReceipt, TaskDeliverySilent, TaskReplyDeliveryRecord = "waiting_secret", "waiting_takeover", "completed", "failed", "cancelled", "worker", "verifier", "reviewer", "wake", "receipt", "silent", "record"
+const TaskReplyDeliveryWake, TaskEventStatus, TaskEventChunk, TaskEventToolUse, TaskEventMessage, TaskEventApproval, TaskEventQuestion, TaskEventSecret, TaskEventTakeover, TaskEventError = "wake", "status", "chunk", "tool_use", "message", "approval", "question", "secret", "takeover", "error"
 
 var ErrTaskNotFound = errors.New("task not found")
 
@@ -62,64 +23,62 @@ type TaskPlacementView struct {
 	TargetDeviceName string `json:"targetDeviceName,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 }
-
 type BotTask struct {
-	ID               string             `json:"id"`
-	BotID            string             `json:"botId"`
-	Kind             string             `json:"kind"`
-	Title            string             `json:"title,omitempty"`
-	Prompt           string             `json:"prompt"`
-	Status           string             `json:"status"`
-	DeviceID         string             `json:"deviceId"`
-	Placement        *TaskPlacementView `json:"placement,omitempty"`
-	Harness          string   `json:"harness,omitempty"`
-	Model            string   `json:"model,omitempty"`
-	PermissionMode   string   `json:"permissionMode,omitempty"`
-	Workdir                 string   `json:"workdir,omitempty"`
-	WorkspaceID             string   `json:"workspaceId,omitempty"`
-	ProjectID               string   `json:"projectId,omitempty"`
-	Isolation               string   `json:"isolation,omitempty"`
-	WorktreeBranch   string   `json:"worktreeBranch,omitempty"`
-	WorktreePath     string   `json:"worktreePath,omitempty"`
-	CheckpointRef    string   `json:"checkpointRef,omitempty"`
-	BaseRef          string   `json:"baseRef,omitempty"`
-	RippleID         string   `json:"rippleId,omitempty"`
-	Alias            string   `json:"alias,omitempty"`
-	Role             string   `json:"role,omitempty"`
-	GroupName        string   `json:"groupName,omitempty"`
-	LastReadSeq      int64    `json:"lastReadSeq,omitempty"`
-	ForkedFrom       string   `json:"forkedFrom,omitempty"`
-	DispatchSeq      int64    `json:"dispatchSeq,omitempty"`
-	Delivery         string   `json:"delivery"`
-	ReplyToBotID     string   `json:"replyToBotId,omitempty"`
-	ReplyDelivery    string   `json:"replyDelivery,omitempty"`
-	DependsOn        []string `json:"dependsOn,omitempty"`
-	ParentTaskID     string   `json:"parentTaskId,omitempty"`
-	RoutineID        string   `json:"routineId,omitempty"`
-	RoutineName      string   `json:"routineName,omitempty"`
-	Trigger          string   `json:"trigger,omitempty"`
-	SlotKey          string   `json:"slotKey,omitempty"`
-	RuntimeSessionID string   `json:"runtimeSessionId,omitempty"`
-	Output           string       `json:"output,omitempty"`
-	LiveText         string       `json:"liveText,omitempty"`
-	SupportsSteer    bool         `json:"supportsSteer,omitempty"`
-	Queued           int          `json:"queued,omitempty"`
-	QueueHeld        bool         `json:"queueHeld,omitempty"`
-	QueuedItems      []QueuedItem `json:"queuedItems,omitempty"`
-	Error            string       `json:"error,omitempty"`
-	Tools            []string `json:"tools,omitempty"`
-	DurationMs       int64    `json:"durationMs,omitempty"`
-	CostUSD          float64  `json:"costUsd,omitempty"`
-	InputTokens             int      `json:"inputTokens,omitempty"`
-	OutputTokens            int      `json:"outputTokens,omitempty"`
-	LastContextTokens       int      `json:"lastContextTokens,omitempty"`
-	LastContextWindowTokens int      `json:"lastContextWindowTokens,omitempty"`
-	CreatedAt               string   `json:"createdAt"`
-	StartedAt        string   `json:"startedAt,omitempty"`
-	FinishedAt       string   `json:"finishedAt,omitempty"`
-	InjectedAt       string   `json:"injectedAt,omitempty"`
+	ID                      string             `json:"id"`
+	BotID                   string             `json:"botId"`
+	Kind                    string             `json:"kind"`
+	Title                   string             `json:"title,omitempty"`
+	Prompt                  string             `json:"prompt"`
+	Status                  string             `json:"status"`
+	DeviceID                string             `json:"deviceId"`
+	Placement               *TaskPlacementView `json:"placement,omitempty"`
+	Harness                 string             `json:"harness,omitempty"`
+	Model                   string             `json:"model,omitempty"`
+	PermissionMode          string             `json:"permissionMode,omitempty"`
+	Workdir                 string             `json:"workdir,omitempty"`
+	WorkspaceID             string             `json:"workspaceId,omitempty"`
+	ProjectID               string             `json:"projectId,omitempty"`
+	Isolation               string             `json:"isolation,omitempty"`
+	WorktreeBranch          string             `json:"worktreeBranch,omitempty"`
+	WorktreePath            string             `json:"worktreePath,omitempty"`
+	CheckpointRef           string             `json:"checkpointRef,omitempty"`
+	BaseRef                 string             `json:"baseRef,omitempty"`
+	RippleID                string             `json:"rippleId,omitempty"`
+	Alias                   string             `json:"alias,omitempty"`
+	Role                    string             `json:"role,omitempty"`
+	GroupName               string             `json:"groupName,omitempty"`
+	LastReadSeq             int64              `json:"lastReadSeq,omitempty"`
+	ForkedFrom              string             `json:"forkedFrom,omitempty"`
+	DispatchSeq             int64              `json:"dispatchSeq,omitempty"`
+	Delivery                string             `json:"delivery"`
+	ReplyToBotID            string             `json:"replyToBotId,omitempty"`
+	ReplyDelivery           string             `json:"replyDelivery,omitempty"`
+	DependsOn               []string           `json:"dependsOn,omitempty"`
+	ParentTaskID            string             `json:"parentTaskId,omitempty"`
+	RoutineID               string             `json:"routineId,omitempty"`
+	RoutineName             string             `json:"routineName,omitempty"`
+	Trigger                 string             `json:"trigger,omitempty"`
+	SlotKey                 string             `json:"slotKey,omitempty"`
+	RuntimeSessionID        string             `json:"runtimeSessionId,omitempty"`
+	Output                  string             `json:"output,omitempty"`
+	LiveText                string             `json:"liveText,omitempty"`
+	SupportsSteer           bool               `json:"supportsSteer,omitempty"`
+	Queued                  int                `json:"queued,omitempty"`
+	QueueHeld               bool               `json:"queueHeld,omitempty"`
+	QueuedItems             []QueuedItem       `json:"queuedItems,omitempty"`
+	Error                   string             `json:"error,omitempty"`
+	Tools                   []string           `json:"tools,omitempty"`
+	DurationMs              int64              `json:"durationMs,omitempty"`
+	CostUSD                 float64            `json:"costUsd,omitempty"`
+	InputTokens             int                `json:"inputTokens,omitempty"`
+	OutputTokens            int                `json:"outputTokens,omitempty"`
+	LastContextTokens       int                `json:"lastContextTokens,omitempty"`
+	LastContextWindowTokens int                `json:"lastContextWindowTokens,omitempty"`
+	CreatedAt               string             `json:"createdAt"`
+	StartedAt               string             `json:"startedAt,omitempty"`
+	FinishedAt              string             `json:"finishedAt,omitempty"`
+	InjectedAt              string             `json:"injectedAt,omitempty"`
 }
-
 type BotTaskEvent struct {
 	Seq       int64  `json:"seq"`
 	TaskID    string `json:"taskId"`
@@ -128,12 +87,33 @@ type BotTaskEvent struct {
 	Payload   any    `json:"payload,omitempty"`
 	CreatedAt string `json:"createdAt"`
 }
-
 type TaskListFilter struct {
-	Kind     string
-	Status   string
-	RippleID string
-	Limit    int
+	Kind, Status, RippleID string
+	Limit                  int
+}
+type taskListCacheKey struct {
+	botID, kind, status, rippleID string
+	limit                         int
+}
+type taskListCacheEntry struct {
+	ver   uint64
+	tasks []BotTask
+}
+
+func (s *Store) bumpTaskVersion() { zzIf(s != nil, func() { s.taskVer.Add(1) }) }
+func cloneBotTasks(in []BotTask) []BotTask {
+	out := make([]BotTask, len(in))
+	for i, t := range in {
+		zzIf(len(t.DependsOn) > 0, func() { t.DependsOn = append([]string(nil), t.DependsOn...) })
+		zzIf(len(t.Tools) > 0, func() { t.Tools = append([]string(nil), t.Tools...) })
+		zzIf(len(t.QueuedItems) > 0, func() { t.QueuedItems = append([]QueuedItem(nil), t.QueuedItems...) })
+		if t.Placement != nil {
+			cp := *t.Placement
+			t.Placement = &cp
+		}
+		out[i] = t
+	}
+	return out
 }
 
 const botTaskSelectCols = `
@@ -145,7 +125,6 @@ const botTaskSelectCols = `
   input_tokens, output_tokens, last_context_tokens, last_context_window_tokens,
   created_at, started_at, finished_at, injected_at
 `
-
 const botTaskUpdateSetSQL = `
 	title = ?, prompt = ?, status = ?, device_id = ?, harness = ?, model = ?,
 	permission_mode = ?, workdir = ?, workspace_id = ?, project_id = ?, isolation = ?,
@@ -158,18 +137,8 @@ const botTaskUpdateSetSQL = `
 `
 
 func botTaskUpdateArgs(t BotTask) []any {
-	return []any{
-		t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model,
-		t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation,
-		t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef,
-		t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom,
-		t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID,
-		t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD,
-		t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens,
-		t.StartedAt, t.FinishedAt, t.InjectedAt,
-	}
+	return []any{t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt}
 }
-
 func IsTaskTerminalStatus(status string) bool {
 	switch status {
 	case TaskStatusCompleted, TaskStatusFailed, TaskStatusCancelled:
@@ -178,7 +147,6 @@ func IsTaskTerminalStatus(status string) bool {
 		return false
 	}
 }
-
 func encodeStringSliceJSON(items []string) string {
 	if len(items) == 0 {
 		return "[]"
@@ -189,7 +157,6 @@ func encodeStringSliceJSON(items []string) string {
 	}
 	return string(b)
 }
-
 func decodeStringSliceJSON(raw string) []string {
 	if raw == "" || raw == "[]" || raw == "null" {
 		return nil
@@ -200,60 +167,10 @@ func decodeStringSliceJSON(raw string) []string {
 	}
 	return out
 }
-
 func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 	var t BotTask
 	var depsJSON, toolsJSON string
-	err := scanner.Scan(
-		&t.ID,
-		&t.BotID,
-		&t.Kind,
-		&t.Title,
-		&t.Prompt,
-		&t.Status,
-		&t.DeviceID,
-		&t.Harness,
-		&t.Model,
-		&t.PermissionMode,
-		&t.Workdir,
-		&t.WorkspaceID,
-		&t.ProjectID,
-		&t.Isolation,
-		&t.WorktreeBranch,
-		&t.WorktreePath,
-		&t.CheckpointRef,
-		&t.BaseRef,
-		&t.RippleID,
-		&t.Alias,
-		&t.Role,
-		&t.GroupName,
-		&t.LastReadSeq,
-		&t.ForkedFrom,
-		&t.DispatchSeq,
-		&t.Delivery,
-		&t.ReplyToBotID,
-		&t.ReplyDelivery,
-		&depsJSON,
-		&t.ParentTaskID,
-		&t.RoutineID,
-		&t.RoutineName,
-		&t.Trigger,
-		&t.SlotKey,
-		&t.RuntimeSessionID,
-		&t.Output,
-		&t.Error,
-		&toolsJSON,
-		&t.DurationMs,
-		&t.CostUSD,
-		&t.InputTokens,
-		&t.OutputTokens,
-		&t.LastContextTokens,
-		&t.LastContextWindowTokens,
-		&t.CreatedAt,
-		&t.StartedAt,
-		&t.FinishedAt,
-		&t.InjectedAt,
-	)
+	err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt)
 	if err != nil {
 		return BotTask{}, err
 	}
@@ -261,7 +178,6 @@ func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
 	t.Tools = decodeStringSliceJSON(toolsJSON)
 	return t, nil
 }
-
 func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	if s == nil || s.db == nil {
 		return t, errors.New("state store unavailable")
@@ -269,40 +185,27 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 	if strings.TrimSpace(t.ID) == "" {
 		t.ID = fmt.Sprintf("tsk_%d_%d_%s", time.Now().UTC().UnixMilli(), s.seq.Add(1), randomIDSuffix(4))
 	}
-	if strings.TrimSpace(t.Kind) == "" {
-		t.Kind = TaskKindWorker
-	}
-	if strings.TrimSpace(t.Status) == "" {
-		t.Status = TaskStatusQueued
-	}
-	if strings.TrimSpace(t.DeviceID) == "" {
-		t.DeviceID = "local"
-	}
-	if strings.TrimSpace(t.Delivery) == "" {
-		t.Delivery = TaskDeliveryReceipt
-	}
+	zzIf(strings.TrimSpace(t.Kind) == "", func() { t.Kind = TaskKindWorker })
+	zzIf(strings.TrimSpace(t.Status) == "", func() { t.Status = TaskStatusQueued })
+	zzIf(strings.TrimSpace(t.DeviceID) == "", func() { t.DeviceID = "local" })
+	zzIf(strings.TrimSpace(t.Delivery) == "", func() { t.Delivery = TaskDeliveryReceipt })
 	if strings.TrimSpace(t.CreatedAt) == "" {
 		t.CreatedAt = formatFixedUTC(time.Now())
 	} else {
 		t.CreatedAt = NormalizeTimestampUTC(t.CreatedAt)
 	}
 	t.CostUSD = roundCost(t.CostUSD)
-
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(
+		`
 		INSERT INTO bot_tasks(`+botTaskSelectCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode,
-		t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef,
-		t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq,
-		t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger,
-		t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD,
-		t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens,
-		t.CreatedAt, t.StartedAt, t.FinishedAt, t.InjectedAt,
+		t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
+		t.StartedAt, t.FinishedAt, t.InjectedAt,
 	)
+	zzIf(err == nil, func() { s.bumpTaskVersion() })
 	return t, err
 }
-
 func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 	if s == nil || s.reader() == nil {
 		return BotTask{}, false, errors.New("state store unavailable")
@@ -317,97 +220,109 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 	}
 	return t, true, nil
 }
-
 func (s *Store) UpdateBotTask(t BotTask) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
 	t.CostUSD = roundCost(t.CostUSD)
 	args := append(botTaskUpdateArgs(t), t.ID)
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET `+botTaskUpdateSetSQL+`
 		WHERE id = ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrTaskNotFound
 	}
+	s.bumpTaskVersion()
 	return nil
 }
-
 func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, baseRef, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET worktree_path = ?, worktree_branch = ?, base_ref = ?, checkpoint_ref = ?
 		WHERE id = ?
-	`, worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID))
+	`,
+		worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID),
+	)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrTaskNotFound
 	}
+	s.bumpTaskVersion()
 	return nil
 }
-
 func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET checkpoint_ref = ?
 		WHERE id = ?
-	`, checkpointRef, strings.TrimSpace(taskID))
+	`,
+		checkpointRef, strings.TrimSpace(taskID),
+	)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrTaskNotFound
 	}
+	s.bumpTaskVersion()
 	return nil
 }
-
 func (s *Store) UpdateBotTaskLastReadSeq(taskID string, seq int64) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET last_read_seq = MAX(last_read_seq, ?)
 		WHERE id = ?
-	`, seq, strings.TrimSpace(taskID))
+	`,
+		seq, strings.TrimSpace(taskID),
+	)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrTaskNotFound
 	}
+	s.bumpTaskVersion()
 	return nil
 }
-
 func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	var rows *sql.Rows
+	var err error
 	if b := strings.TrimSpace(botID); b != "" {
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+botTaskSelectCols+`
 			FROM bot_tasks
 			WHERE bot_id = ?
 			  AND (worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != '' OR base_ref != '')
 			ORDER BY created_at DESC, rowid DESC
-		`, b)
+		`,
+			b,
+		)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT ` + botTaskSelectCols + `
@@ -420,7 +335,6 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []BotTask{}
 	for rows.Next() {
 		t, err := scanBotTaskRow(rows)
@@ -431,15 +345,13 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 	if s == nil || s.reader() == nil {
 		return []string{}, nil
 	}
-	if limit <= 0 {
-		limit = 200
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0, func() { limit = 200 })
+	rows, err := s.reader().Query(
+		`
 		SELECT dir FROM (
 			SELECT repo_root AS dir FROM ripples WHERE repo_root != ''
 			UNION
@@ -448,12 +360,13 @@ func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 			SELECT workdir AS dir FROM bot_tasks WHERE workdir != '' AND (device_id = '' OR device_id = 'local')
 		)
 		LIMIT ?
-	`, limit)
+	`,
+		limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []string{}
 	for rows.Next() {
 		var dir string
@@ -466,7 +379,6 @@ func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
@@ -480,7 +392,6 @@ func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	res, err := tx.Exec(`UPDATE bot_tasks SET dispatch_seq = dispatch_seq + 1 WHERE id = ?`, id)
 	if err != nil {
 		return 0, err
@@ -498,20 +409,23 @@ func (s *Store) BumpBotTaskDispatchSeq(taskID string) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.bumpTaskVersion()
 	return next, nil
 }
-
 func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errors.New("state store unavailable")
 	}
 	t.CostUSD = roundCost(t.CostUSD)
 	args := append(botTaskUpdateArgs(t), t.ID, expectedDispatchSeq)
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET `+botTaskUpdateSetSQL+`
 		WHERE id = ? AND dispatch_seq = ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return false, err
 	}
@@ -519,55 +433,49 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 	if err != nil {
 		return false, err
 	}
+	zzIf(n > 0, func() { s.bumpTaskVersion() })
 	return n > 0, nil
 }
-
 func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, error) {
 	if s == nil || s.db == nil {
 		return []BotTask{}, nil
 	}
 	limit := filter.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
+	zzIf(limit <= 0, func() { limit = 50 })
+	limit = min(limit, 200)
+	b, k, st, rid := strings.TrimSpace(botID), strings.TrimSpace(filter.Kind), strings.TrimSpace(filter.Status), strings.TrimSpace(filter.RippleID)
+	ver, key := s.taskVer.Load(), taskListCacheKey{botID: b, kind: k, status: st, rippleID: rid, limit: limit}
+	if ver > 0 {
+		s.taskCacheMu.RLock()
+		ent, ok := s.taskListCache[key]
+		s.taskCacheMu.RUnlock()
+		if ok && ent.ver == ver {
+			return cloneBotTasks(ent.tasks), nil
+		}
 	}
 	var where []string
 	var args []any
-	if b := strings.TrimSpace(botID); b != "" {
-		where = append(where, "bot_id = ?")
-		args = append(args, b)
-	}
-	if k := strings.TrimSpace(filter.Kind); k != "" {
-		where = append(where, "kind = ?")
-		args = append(args, k)
-	}
-	if st := strings.TrimSpace(filter.Status); st != "" {
-		where = append(where, "status = ?")
-		args = append(args, st)
-	}
-	if rid := strings.TrimSpace(filter.RippleID); rid != "" {
-		where = append(where, "ripple_id = ?")
-		args = append(args, rid)
-	}
+	zzIf(b != "", func() { where, args = append(where, "bot_id = ?"), append(args, b) })
+	zzIf(k != "", func() { where, args = append(where, "kind = ?"), append(args, k) })
+	zzIf(st != "", func() { where, args = append(where, "status = ?"), append(args, st) })
+	zzIf(rid != "", func() { where, args = append(where, "ripple_id = ?"), append(args, rid) })
 	clause := ""
-	if len(where) > 0 {
-		clause = "WHERE " + strings.Join(where, " AND ")
-	}
+	zzIf(len(where) > 0, func() { clause = "WHERE " + strings.Join(where, " AND ") })
 	args = append(args, limit)
-	rows, err := s.reader().Query(`
+	rows, err := s.reader().Query(
+		`
 		SELECT `+botTaskSelectCols+`
 		FROM bot_tasks
 		`+clause+`
 		ORDER BY created_at DESC, rowid DESC
 		LIMIT ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []BotTask{}
 	for rows.Next() {
 		t, err := scanBotTaskRow(rows)
@@ -576,14 +484,22 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 		}
 		out = append(out, t)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if ver > 0 && s.taskVer.Load() == ver {
+		cached := cloneBotTasks(out)
+		s.taskCacheMu.Lock()
+		zzIf(s.taskListCache == nil || len(s.taskListCache) >= 64, func() { s.taskListCache = make(map[taskListCacheKey]taskListCacheEntry, 16) })
+		s.taskListCache[key] = taskListCacheEntry{ver: ver, tasks: cached}
+		s.taskCacheMu.Unlock()
+	}
+	return out, nil
 }
 
 type BotTaskEventInput struct {
-	TaskID    string
-	BotID     string
-	EventType string
-	Payload   any
+	TaskID, BotID, EventType string
+	Payload                  any
 }
 
 func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEvent, error) {
@@ -604,11 +520,7 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer func() { zzIf(tx != nil, func() { _ = tx.Rollback() }) }()
 	stmt, err := tx.Prepare(`
 		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
 		VALUES (?, ?, ?, ?, ?)
@@ -617,9 +529,7 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 		return nil, err
 	}
 	defer stmt.Close()
-
-	now := formatFixedUTC(time.Now())
-	out := make([]BotTaskEvent, 0, len(items))
+	now, out := formatFixedUTC(time.Now()), make([]BotTaskEvent, 0, len(items))
 	for _, it := range items {
 		payloadJSON := "{}"
 		if it.Payload != nil {
@@ -632,14 +542,7 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 			return nil, execErr
 		}
 		seq, _ := res.LastInsertId()
-		out = append(out, BotTaskEvent{
-			Seq:       seq,
-			TaskID:    it.TaskID,
-			BotID:     it.BotID,
-			EventType: it.EventType,
-			Payload:   it.Payload,
-			CreatedAt: now,
-		})
+		out = append(out, BotTaskEvent{Seq: seq, TaskID: it.TaskID, BotID: it.BotID, EventType: it.EventType, Payload: it.Payload, CreatedAt: now})
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -647,7 +550,6 @@ func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEv
 	tx = nil
 	return out, nil
 }
-
 func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any) (BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return BotTaskEvent{}, errors.New("state store unavailable")
@@ -667,16 +569,8 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 		return BotTaskEvent{}, err
 	}
 	seq, _ := res.LastInsertId()
-	return BotTaskEvent{
-		Seq:       seq,
-		TaskID:    taskID,
-		BotID:     botID,
-		EventType: eventType,
-		Payload:   payload,
-		CreatedAt: now,
-	}, nil
+	return BotTaskEvent{Seq: seq, TaskID: taskID, BotID: botID, EventType: eventType, Payload: payload, CreatedAt: now}, nil
 }
-
 func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt string) ([]BotTaskEvent, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || len(seqs) == 0 {
 		return nil, nil
@@ -688,32 +582,27 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 		readAt = NormalizeTimestampUTC(readAt)
 	}
 	taskID = strings.TrimSpace(taskID)
-	updated := make([]BotTaskEvent, 0, len(seqs))
-	seen := make(map[int64]bool, len(seqs))
+	updated, seen := make([]BotTaskEvent, 0, len(seqs)), make(map[int64]bool, len(seqs))
 	for _, seq := range seqs {
 		if seq <= 0 || seen[seq] {
 			continue
 		}
 		seen[seq] = true
-		var (
-			botID       string
-			eventType   string
-			payloadJSON string
-			createdAt   string
-		)
-		err := s.db.QueryRow(`
+		var botID, eventType, payloadJSON, createdAt string
+		err := s.db.QueryRow(
+			`
 			SELECT bot_id, event_type, payload_json, created_at
 			FROM bot_task_events
 			WHERE task_id = ? AND seq = ?
 			LIMIT 1
-		`, taskID, seq).Scan(&botID, &eventType, &payloadJSON, &createdAt)
+		`,
+			taskID, seq,
+		).Scan(&botID, &eventType, &payloadJSON, &createdAt)
 		if err != nil {
 			continue
 		}
 		payloadMap := map[string]any{}
-		if strings.TrimSpace(payloadJSON) != "" {
-			_ = json.Unmarshal([]byte(payloadJSON), &payloadMap)
-		}
+		zzIf(strings.TrimSpace(payloadJSON) != "", func() { _ = json.Unmarshal([]byte(payloadJSON), &payloadMap) })
 		if existing, _ := payloadMap["botReadAt"].(string); strings.TrimSpace(existing) != "" {
 			continue
 		}
@@ -725,32 +614,19 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 		if _, err := s.db.Exec(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`, string(b), taskID, seq); err != nil {
 			return updated, err
 		}
-		updated = append(updated, BotTaskEvent{
-			Seq:       seq,
-			TaskID:    taskID,
-			BotID:     botID,
-			EventType: eventType,
-			Payload:   payloadMap,
-			CreatedAt: createdAt,
-		})
+		updated = append(updated, BotTaskEvent{Seq: seq, TaskID: taskID, BotID: botID, EventType: eventType, Payload: payloadMap, CreatedAt: createdAt})
 	}
 	return updated, nil
 }
-
 func (s *Store) ListBotTaskEvents(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
 	return s.ListBotTaskEventsFiltered(taskID, afterSeq, limit, false)
 }
-
 func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return []BotTaskEvent{}, nil
 	}
-	if limit <= 0 {
-		limit = 200
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	zzIf(limit <= 0, func() { limit = 200 })
+	limit = min(limit, 1000)
 	query := `
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
@@ -768,7 +644,6 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []BotTaskEvent{}
 	for rows.Next() {
 		var ev BotTaskEvent
@@ -778,48 +653,39 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 		}
 		if payloadJSON != "" && payloadJSON != "{}" && payloadJSON != "null" {
 			var decoded any
-			if json.Unmarshal([]byte(payloadJSON), &decoded) == nil {
-				ev.Payload = decoded
-			} else {
-				ev.Payload = payloadJSON
-			}
+			ev.Payload = zzPick[any](json.Unmarshal([]byte(payloadJSON), &decoded) == nil, decoded, payloadJSON)
 		}
 		out = append(out, ev)
 	}
 	return out, rows.Err()
 }
-
 func decodeBotTaskEventPayload(payloadJSON string) any {
 	if payloadJSON == "" || payloadJSON == "{}" || payloadJSON == "null" {
 		return nil
 	}
 	var decoded any
-	if json.Unmarshal([]byte(payloadJSON), &decoded) == nil {
-		return decoded
-	}
-	return payloadJSON
+	return zzPick[any](json.Unmarshal([]byte(payloadJSON), &decoded) == nil, decoded, payloadJSON)
 }
-
 func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEvent, bool, error) {
 	if s == nil || s.reader() == nil {
 		return BotTaskEvent{}, false, nil
 	}
-	id := strings.TrimSpace(taskID)
-	et := strings.TrimSpace(eventType)
+	id, et := strings.TrimSpace(taskID), strings.TrimSpace(eventType)
 	if id == "" || et == "" {
 		return BotTaskEvent{}, false, nil
 	}
-	var (
-		ev          BotTaskEvent
-		payloadJSON string
-	)
-	err := s.reader().QueryRow(`
+	var ev BotTaskEvent
+	var payloadJSON string
+	err := s.reader().QueryRow(
+		`
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
 		WHERE task_id = ? AND event_type = ?
 		ORDER BY seq DESC
 		LIMIT 1
-	`, id, et).Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt)
+	`,
+		id, et,
+	).Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BotTaskEvent{}, false, nil
 	}
@@ -829,7 +695,6 @@ func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEv
 	ev.Payload = decodeBotTaskEventPayload(payloadJSON)
 	return ev, true, nil
 }
-
 func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string) (map[string]BotTaskEvent, error) {
 	out := make(map[string]BotTaskEvent)
 	if s == nil || s.reader() == nil || len(taskIDs) == 0 {
@@ -839,8 +704,7 @@ func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string)
 	if et == "" {
 		return out, nil
 	}
-	unique := make([]string, 0, len(taskIDs))
-	seen := make(map[string]struct{}, len(taskIDs))
+	unique, seen := make([]string, 0, len(taskIDs)), make(map[string]struct{}, len(taskIDs))
 	for _, raw := range taskIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {
@@ -849,24 +713,22 @@ func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string)
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
+		seen[id], unique = struct{}{}, append(unique, id)
 	}
 	if len(unique) == 0 {
 		return out, nil
 	}
-
 	const chunkSize = 500
 	for start := 0; start < len(unique); start += chunkSize {
 		end := min(start+chunkSize, len(unique))
 		chunk := unique[start:end]
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, 0, len(chunk)+1)
+		placeholders, args := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ","), make([]any, 0, len(chunk)+1)
 		args = append(args, et)
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := s.reader().Query(`
+		rows, err := s.reader().Query(
+			`
 			SELECT e.seq, e.task_id, e.bot_id, e.event_type, e.payload_json, e.created_at
 			FROM bot_task_events e
 			INNER JOIN (
@@ -875,15 +737,15 @@ func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string)
 				WHERE event_type = ? AND task_id IN (`+placeholders+`)
 				GROUP BY task_id
 			) latest ON e.seq = latest.max_seq
-		`, args...)
+		`,
+			args...,
+		)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var (
-				ev          BotTaskEvent
-				payloadJSON string
-			)
+			var ev BotTaskEvent
+			var payloadJSON string
 			if err := rows.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt); err != nil {
 				_ = rows.Close()
 				return nil, err
@@ -899,7 +761,6 @@ func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string)
 	}
 	return out, nil
 }
-
 func (s *Store) LatestBotTaskMessageEventSeq(taskID string) (int64, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
@@ -909,16 +770,18 @@ func (s *Store) LatestBotTaskMessageEventSeq(taskID string) (int64, error) {
 		return 0, nil
 	}
 	var seq int64
-	if err := s.reader().QueryRow(`
+	if err := s.reader().QueryRow(
+		`
 		SELECT COALESCE(MAX(seq), 0)
 		FROM bot_task_events
 		WHERE task_id = ? AND event_type = ?
-	`, id, TaskEventMessage).Scan(&seq); err != nil {
+	`,
+		id, TaskEventMessage,
+	).Scan(&seq); err != nil {
 		return 0, err
 	}
 	return seq, nil
 }
-
 func (s *Store) ListBotTaskMessageEventsAfter(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTaskEvent{}, nil
@@ -927,24 +790,22 @@ func (s *Store) ListBotTaskMessageEventsAfter(taskID string, afterSeq int64, lim
 	if id == "" {
 		return []BotTaskEvent{}, nil
 	}
-	if limit <= 0 {
-		limit = 200
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0, func() { limit = 200 })
+	limit = min(limit, 1000)
+	rows, err := s.reader().Query(
+		`
 		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
 		FROM bot_task_events
 		WHERE task_id = ? AND event_type = ? AND seq > ?
 		ORDER BY seq ASC
 		LIMIT ?
-	`, id, TaskEventMessage, afterSeq, limit)
+	`,
+		id, TaskEventMessage, afterSeq, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []BotTaskEvent{}
 	for rows.Next() {
 		var ev BotTaskEvent
@@ -954,17 +815,12 @@ func (s *Store) ListBotTaskMessageEventsAfter(taskID string, afterSeq int64, lim
 		}
 		if payloadJSON != "" && payloadJSON != "{}" && payloadJSON != "null" {
 			var decoded any
-			if json.Unmarshal([]byte(payloadJSON), &decoded) == nil {
-				ev.Payload = decoded
-			} else {
-				ev.Payload = payloadJSON
-			}
+			ev.Payload = zzPick[any](json.Unmarshal([]byte(payloadJSON), &decoded) == nil, decoded, payloadJSON)
 		}
 		out = append(out, ev)
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errors.New("state store unavailable")
@@ -974,11 +830,14 @@ func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 		return false, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE bot_tasks
 		SET injected_at = ?
 		WHERE id = ? AND injected_at = '' AND reply_to_bot_id != ''
-	`, now, id)
+	`,
+		now, id,
+	)
 	if err != nil {
 		return false, err
 	}
@@ -986,31 +845,26 @@ func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	zzIf(n > 0, func() { s.bumpTaskVersion() })
 	return n > 0, nil
 }
-
 func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 	return s.SettleInterruptedTasksExcept(nil, reason)
 }
-
 func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, reason string) (int, error) {
 	settled, err := s.SettleInterruptedTasksReturningExcept(excludeTaskIDs, reason)
 	return len(settled), err
 }
-
 func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]bool, reason string) ([]BotTask, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	if strings.TrimSpace(reason) == "" {
-		reason = "interrupted by hub restart"
-	}
+	zzIf(strings.TrimSpace(reason) == "", func() { reason = "interrupted by hub restart" })
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	rows, err := tx.Query(`
 		SELECT id, bot_id
 		FROM bot_tasks
@@ -1042,7 +896,6 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 	if len(pending) == 0 {
 		return nil, nil
 	}
-
 	now := formatFixedUTC(time.Now())
 	updStmt, err := tx.Prepare(`
 		UPDATE bot_tasks
@@ -1056,12 +909,8 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 		return nil, err
 	}
 	defer updStmt.Close()
-
 	payloadJSON := "{}"
-	if b, err := json.Marshal(map[string]any{
-		"status": TaskStatusFailed,
-		"error":  reason,
-	}); err == nil {
+	if b, err := json.Marshal(map[string]any{"status": TaskStatusFailed, "error": reason}); err == nil {
 		payloadJSON = string(b)
 	}
 	evtStmt, err := tx.Prepare(`
@@ -1072,7 +921,6 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 		return nil, err
 	}
 	defer evtStmt.Close()
-
 	settledIDs := make([]string, 0, len(pending))
 	for _, p := range pending {
 		res, err := updStmt.Exec(reason, now, p.id)
@@ -1089,6 +937,7 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	zzIf(len(settledIDs) > 0, func() { s.bumpTaskVersion() })
 	settledTasks := make([]BotTask, 0, len(settledIDs))
 	for _, id := range settledIDs {
 		if tk, ok, gErr := s.GetBotTask(id); gErr == nil && ok {
@@ -1097,15 +946,13 @@ func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]
 	}
 	return settledTasks, nil
 }
-
 func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	if limit <= 0 {
-		limit = 5
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0, func() { limit = 5 })
+	rows, err := s.reader().Query(
+		`
 		SELECT `+botTaskSelectCols+`
 		FROM (
 			SELECT `+botTaskSelectCols+`, rowid AS _rid
@@ -1120,12 +967,13 @@ func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, err
 			LIMIT ?
 		) sub
 		ORDER BY _rid ASC
-	`, botID, limit)
+	`,
+		botID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var out []BotTask
 	for rows.Next() {
 		t, err := scanBotTaskRow(rows)

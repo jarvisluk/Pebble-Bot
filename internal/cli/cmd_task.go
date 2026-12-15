@@ -1,48 +1,34 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble task <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "list":
 		fs := newSubFlagSet("task list", stderr, &co)
-		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
-		kind := fs.String("kind", "", "filter by kind (worker|routine|desktop)")
-		status := fs.String("status", "", "filter by status")
-		rippleID := fs.String("ripple", "", "filter by ripple ID")
-		limit := fs.Int("limit", 0, "max tasks to return")
+		botID, kind, status, rippleID, limit := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("kind", "", "filter by kind (worker|routine|desktop)"), fs.String("status", "", "filter by status"), fs.String("ripple", "", "filter by ripple ID"), fs.Int("limit", 0, "max tasks to return")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.ListTasks(ctx, pebbleapi.TaskListRequest{
-			BotID:    *botID,
-			Kind:     *kind,
-			Status:   *status,
-			RippleID: *rippleID,
-			Limit:    *limit,
-		})
+		body, err := c.ListTasks(ctx, pebbleapi.TaskListRequest{BotID: *botID, Kind: *kind, Status: *status, RippleID: *rippleID, Limit: *limit})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "get":
 		fs := newSubFlagSet("task get", stderr, &co)
 		id := fs.String("id", "", "task ID")
@@ -65,31 +51,14 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "spawn":
 		fs := newSubFlagSet("task spawn", stderr, &co)
-		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
-		title := fs.String("title", "", "optional task title")
-		prompt := fs.String("prompt", "", "task prompt")
-		promptFile := fs.String("prompt-file", "", "path to file containing prompt")
-		kind := fs.String("kind", "", "task kind (worker|desktop)")
-		device := fs.String("device", "", "target device ID (default local)")
-		workspaceID := fs.String("workspace-id", "", "optional authorized workspace ID on a remote node")
-		projectID := fs.String("project", "", "optional synced project ID")
-		fromRef := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)")
-		branch := fs.String("branch", "", "optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>)")
-		isolation := fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir; external Git repos default to worktree)")
-		includeDirty := fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into isolated worktree (default false: starts from clean HEAD)")
-		setupCmd := fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree")
-		harnessName := fs.String("harness", "", "optional harness override")
-		model := fs.String("model", "", "optional model override")
-		permMode := fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
-		workdir := fs.String("workdir", "", "optional working directory")
-		delivery := fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake for worker)")
+		botID, title, prompt, promptFile, kind, device, workspaceID, projectID := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("title", "", "optional task title"), fs.String("prompt", "", "task prompt"), fs.String("prompt-file", "", "path to file containing prompt"), fs.String("kind", "", "task kind (worker|desktop)"), fs.String("device", "", "target device ID (default local)"), fs.String("workspace-id", "", "optional authorized workspace ID on a remote node"), fs.String("project", "", "optional synced project ID")
+		fromRef, branch, isolation, includeDirty, setupCmd, harnessName, model, permMode := fs.String("from-ref", "", "optional starting Git ref for worktree handoff (e.g. refs/nodes/<node>/heads/<branch>)"), fs.String("branch", "", "optional custom Git branch name for isolated worktree (defaults to pebble/<slug>-<id>)"), fs.String("isolation", "", "optional code isolation mode (current|worktree|temp_dir; external Git repos default to worktree)"), fs.Bool("include-dirty", false, "copy uncommitted main workspace changes into isolated worktree (default false: starts from clean HEAD)"), fs.String("setup-cmd", "", "optional shell command to bootstrap a fresh isolated worktree"), fs.String("harness", "", "optional harness override"), fs.String("model", "", "optional model override"), fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
+		workdir, delivery := fs.String("workdir", "", "optional working directory"), fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake for worker)")
 		var dependsOn multiStringFlag
 		fs.Var(&dependsOn, "depends-on", "parent task ID dependency (repeatable or comma-separated)")
-		parentTask := fs.String("parent-task", "", "optional parent task ID")
-		timeout := fs.Int("timeout", 0, "optional timeout in seconds")
+		parentTask, timeout := fs.String("parent-task", "", "optional parent task ID"), fs.Int("timeout", 0, "optional timeout in seconds")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -126,38 +95,14 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 				}
 			}
 		}
-		body, err := c.SpawnTask(ctx, pebbleapi.TaskSpawnRequest{
-			BotID:          *botID,
-			Title:          *title,
-			Prompt:         pText,
-			Kind:           *kind,
-			DeviceID:       *device,
-			WorkspaceID:    *workspaceID,
-			ProjectID:      *projectID,
-			FromRef:        *fromRef,
-			Branch:         *branch,
-			Isolation:      *isolation,
-			IncludeDirty:   includeDirtyPtr,
-			SetupCmd:       *setupCmd,
-			Harness:        *harnessName,
-			Model:          *model,
-			PermissionMode: *permMode,
-			Workdir:        *workdir,
-			Delivery:       *delivery,
-			DependsOn:      deps,
-			ParentTaskID:   *parentTask,
-			TimeoutSec:     *timeout,
-		})
+		body, err := c.SpawnTask(ctx, pebbleapi.TaskSpawnRequest{BotID: *botID, Title: *title, Prompt: pText, Kind: *kind, DeviceID: *device, WorkspaceID: *workspaceID, ProjectID: *projectID, FromRef: *fromRef, Branch: *branch, Isolation: *isolation, IncludeDirty: includeDirtyPtr, SetupCmd: *setupCmd, Harness: *harnessName, Model: *model, PermissionMode: *permMode, Workdir: *workdir, Delivery: *delivery, DependsOn: deps, ParentTaskID: *parentTask, TimeoutSec: *timeout})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "read":
 		fs := newSubFlagSet("task read", stderr, &co)
-		id := fs.String("id", "", "task ID")
-		afterSeq := fs.Int64("after-seq", 0, "return events with seq > after-seq")
-		limit := fs.Int("limit", 200, "max events to return")
+		id, afterSeq, limit := fs.String("id", "", "task ID"), fs.Int64("after-seq", 0, "return events with seq > after-seq"), fs.Int("limit", 200, "max events to return")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -172,20 +117,14 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if tid == "" {
 			return errors.New("--id is required")
 		}
-		combined, err := c.ReadTask(ctx, pebbleapi.TaskReadRequest{
-			TaskID:   tid,
-			AfterSeq: *afterSeq,
-			Limit:    *limit,
-		})
+		combined, err := c.ReadTask(ctx, pebbleapi.TaskReadRequest{TaskID: tid, AfterSeq: *afterSeq, Limit: *limit})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, combined)
-
 	case "send":
 		fs := newSubFlagSet("task send", stderr, &co)
-		id := fs.String("id", "", "task ID")
-		msg := fs.String("message", "", "follow-up message")
+		id, msg := fs.String("id", "", "task ID"), fs.String("message", "", "follow-up message")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -210,7 +149,6 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "cancel":
 		fs := newSubFlagSet("task cancel", stderr, &co)
 		id := fs.String("id", "", "task ID")
@@ -233,13 +171,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "approve":
 		fs := newSubFlagSet("task approve", stderr, &co)
-		id := fs.String("id", "", "approval ID")
-		decision := fs.String("decision", "", "decision (allow_once|allow_always|reject)")
-		optionID := fs.String("option-id", "", "optional option ID")
-		reason := fs.String("reason", "", "optional reason")
+		id, decision, optionID, reason := fs.String("id", "", "approval ID"), fs.String("decision", "", "decision (allow_once|allow_always|reject)"), fs.String("option-id", "", "optional option ID"), fs.String("reason", "", "optional reason")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -254,17 +188,11 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if aid == "" || strings.TrimSpace(*decision) == "" {
 			return errors.New("--id and --decision are required")
 		}
-		body, err := c.ApproveTask(ctx, pebbleapi.TaskApproveRequest{
-			ApprovalID: aid,
-			Decision:   *decision,
-			OptionID:   *optionID,
-			Reason:     *reason,
-		})
+		body, err := c.ApproveTask(ctx, pebbleapi.TaskApproveRequest{ApprovalID: aid, Decision: *decision, OptionID: *optionID, Reason: *reason})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "diff":
 		fs := newSubFlagSet("task diff", stderr, &co)
 		id := fs.String("id", "", "task ID")
@@ -287,11 +215,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "rollback":
 		fs := newSubFlagSet("task rollback", stderr, &co)
-		id := fs.String("id", "", "task ID")
-		removeWorktree := fs.Bool("remove-worktree", false, "remove the isolated worktree and branch")
+		id, removeWorktree := fs.String("id", "", "task ID"), fs.Bool("remove-worktree", false, "remove the isolated worktree and branch")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -311,13 +237,9 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "land":
 		fs := newSubFlagSet("task land", stderr, &co)
-		id := fs.String("id", "", "task ID")
-		removeWorktree := fs.Bool("remove-worktree", false, "remove the temporary worktree directory after landing cleanly (preserves the delivered branch on standalone tasks)")
-		landToMain := fs.Bool("land-to-main", false, "apply changes onto the main project checkout instead of committing onto the task's preserved branch")
-		commitMessage := fs.String("commit-message", "", "optional commit message when committing changes on the task/target branch")
+		id, removeWorktree, landToMain, commitMessage := fs.String("id", "", "task ID"), fs.Bool("remove-worktree", false, "remove the temporary worktree directory after landing cleanly (preserves the delivered branch on standalone tasks)"), fs.Bool("land-to-main", false, "apply changes onto the main project checkout instead of committing onto the task's preserved branch"), fs.String("commit-message", "", "optional commit message when committing changes on the task/target branch")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -332,22 +254,14 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if tid == "" {
 			return errors.New("--id is required")
 		}
-		body, err := c.TaskLandWithOptions(ctx, tid, pebbleapi.TaskLandOptions{
-			RemoveWorktree: *removeWorktree,
-			LandToMain:     *landToMain,
-			CommitMessage:  *commitMessage,
-		})
+		body, err := c.TaskLandWithOptions(ctx, tid, pebbleapi.TaskLandOptions{RemoveWorktree: *removeWorktree, LandToMain: *landToMain, CommitMessage: *commitMessage})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "update":
 		fs := newSubFlagSet("task update", stderr, &co)
-		id := fs.String("id", "", "task ID")
-		harnessName := fs.String("harness", "", "optional new harness")
-		model := fs.String("model", "", "optional new model")
-		permMode := fs.String("permission-mode", "", "optional new permission mode (auto|ask|plan)")
+		id, harnessName, model, permMode := fs.String("id", "", "task ID"), fs.String("harness", "", "optional new harness"), fs.String("model", "", "optional new model"), fs.String("permission-mode", "", "optional new permission mode (auto|ask|plan)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -384,7 +298,6 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown task action %q (expected list|get|spawn|read|send|cancel|approve|diff|rollback|land|update)", action)
 	}

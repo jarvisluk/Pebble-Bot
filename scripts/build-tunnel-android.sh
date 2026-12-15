@@ -1,23 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_BASE="$ROOT/build/mobile/android/jniLibs"
 NATIVE_LIBS="$ROOT/apps/android/app/src/main/jniLibs"
 TAGS_FILE="$ROOT/scripts/go-build-tags.txt"
-
 if [ "${GO_TAGS+set}" != "set" ] && [ -f "$TAGS_FILE" ]; then
   GO_TAGS="$(grep -v '^#' "$TAGS_FILE" | grep -v '^$' | paste -sd, -)"
 else
   GO_TAGS="${GO_TAGS:-}"
 fi
-
 RAW_ABIS="${ANDROID_ABIS:-arm64-v8a,x86_64}"
 ABIS_NORM="$(printf '%s' "$RAW_ABIS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' | sort -u | paste -sd, -)"
 if [ -z "$ABIS_NORM" ]; then
   ABIS_NORM="arm64-v8a,x86_64"
 fi
-
 IFS=',' read -r -a ABIS <<< "$ABIS_NORM"
 for abi in "${ABIS[@]}"; do
   case "$abi" in
@@ -28,7 +24,6 @@ for abi in "${ABIS[@]}"; do
       ;;
   esac
 done
-
 ANDROID_SDK="${ANDROID_HOME:-}"
 if [ -z "$ANDROID_SDK" ]; then
   if [ -d "/opt/homebrew/share/android-commandlinetools" ]; then
@@ -37,7 +32,6 @@ if [ -z "$ANDROID_SDK" ]; then
     ANDROID_SDK="$HOME/Library/Android/sdk"
   fi
 fi
-
 NDK="${ANDROID_NDK_HOME:-}"
 if [ -z "$NDK" ] && [ -n "$ANDROID_SDK" ] && [ -d "$ANDROID_SDK/ndk" ]; then
   NDK="$(find "$ANDROID_SDK/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
@@ -46,14 +40,12 @@ if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "ANDROID_NDK_HOME (or ANDROID_HOME/ndk) is not set" >&2
   exit 1
 fi
-
 HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 HOST_ARCH="$(uname -m)"
 PREBUILT="$NDK/toolchains/llvm/prebuilt/${HOST_OS}-${HOST_ARCH}"
 if [ ! -d "$PREBUILT" ]; then
   PREBUILT="$NDK/toolchains/llvm/prebuilt/${HOST_OS}-x86_64"
 fi
-
 if command -v shasum >/dev/null 2>&1; then
   SHA256_CMD=(shasum -a 256)
 elif command -v sha256sum >/dev/null 2>&1; then
@@ -63,7 +55,6 @@ else
   exit 1
 fi
 GO_VERSION="$(go version)"
-
 compute_hash() {
   local abis_key="${1:-$ABIS_NORM}"
   (
@@ -85,7 +76,6 @@ compute_hash() {
     fi
   ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
-
 copy_tree() {
   local src="$1" dst="$2"
   if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
@@ -93,7 +83,6 @@ copy_tree() {
   fi
   cp -cR "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
 }
-
 sync_abi_dir() {
   local src_dir="$1" dst_dir="$2" abi_hash="${3:-}"
   mkdir -p "$dst_dir"
@@ -128,7 +117,6 @@ sync_abi_dir() {
     printf '%s\n' "$abi_hash" > "$stamp"
   fi
 }
-
 sync_all() {
   local abi abi_hash
   for abi in "${ABIS[@]}"; do
@@ -136,7 +124,6 @@ sync_all() {
     sync_abi_dir "$OUT_BASE/$abi" "$NATIVE_LIBS/$abi" "$abi_hash"
   done
 }
-
 abi_hash_for() {
   local abi="$1"
   local hfile="$OUT_BASE/$abi/.build-hash"
@@ -146,7 +133,6 @@ abi_hash_for() {
     printf '%s\n' "$BUILD_HASH:$abi"
   fi
 }
-
 have_all_outputs() {
   local base="$1" abi
   for abi in "${ABIS[@]}"; do
@@ -154,13 +140,11 @@ have_all_outputs() {
   done
   return 0
 }
-
 BASE_HASH="$(compute_hash "__base__")"
 BUILD_HASH="$(compute_hash "$ABIS_NORM")"
 HASH_FILE="$OUT_BASE/.build-hash"
 CACHE_ROOT="${PEBBLE_TUNNEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pebble-tunnel}/android"
 CACHE_DIR="$CACHE_ROOT/$BUILD_HASH"
-
 all_local_fresh=1
 if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
   for abi in "${ABIS[@]}"; do
@@ -174,13 +158,11 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
 else
   all_local_fresh=0
 fi
-
 if [ "$all_local_fresh" = "1" ]; then
   sync_all
   echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
   exit 0
 fi
-
 if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE")" = "$BUILD_HASH" ] \
   && have_all_outputs "$OUT_BASE"; then
   for abi in "${ABIS[@]}"; do
@@ -190,7 +172,6 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$
   echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
   exit 0
 fi
-
 MISSING_ABIS=()
 if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
   mkdir -p "$OUT_BASE"
@@ -222,7 +203,6 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
 else
   MISSING_ABIS=("${ABIS[@]}")
 fi
-
 build_abi() {
   local goarch="$1" triple="$2" abi="$3"
   local cc="$PREBUILT/bin/${triple}24-clang"
@@ -237,7 +217,6 @@ build_abi() {
     -o "$OUT_BASE/$abi/libbothub.so" "$ROOT/cmd/libbothub"
   printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
 }
-
 pids=()
 for abi in "${MISSING_ABIS[@]}"; do
   case "$abi" in
@@ -251,14 +230,11 @@ for abi in "${MISSING_ABIS[@]}"; do
       ;;
   esac
 done
-
 for pid in "${pids[@]}"; do
   wait "$pid"
 done
-
 printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
 sync_all
-
 TMP_CACHE=""
 LOCK_DIR=""
 cleanup() {
@@ -270,7 +246,6 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-
 publish_cache() {
   local tmp_cache="$1" cache_dir="$2" force="$3"
   local lock_path="${cache_dir}.lock"
@@ -303,7 +278,6 @@ publish_cache() {
     TMP_CACHE=""
   fi
 }
-
 mkdir -p "$CACHE_ROOT"
 for abi in "${ABIS[@]}"; do
   abi_cache="$CACHE_ROOT/abi-${abi}-${BASE_HASH}"
@@ -313,7 +287,6 @@ for abi in "${ABIS[@]}"; do
     publish_cache "$TMP_CACHE" "$abi_cache" "${FORCE_TUNNEL_REBUILD:-0}"
   fi
 done
-
 if command -v python3 >/dev/null 2>&1; then
   python3 - "$CACHE_ROOT" "${PEBBLE_TUNNEL_CACHE_MAX:-3}" <<'PY' 2>/dev/null || true
 import shutil, sys
@@ -338,5 +311,4 @@ for g, items in groups.items():
         shutil.rmtree(old, ignore_errors=True)
 PY
 fi
-
 echo "Built Android jniLibs under $OUT_BASE (abis ${ABIS_NORM}, synced to $NATIVE_LIBS)"

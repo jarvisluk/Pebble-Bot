@@ -15,36 +15,14 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	DefaultProjectContextMaxChars = 16000
-	MaxProjectContextMaxChars     = 64000
-	maxContextSingleFileBytes     = 64 * 1024
-	maxContextHeadBytes           = 4096
-	maxContextDirEntries          = 128
-)
-
-const (
-	ContextKindAgentsMD   = "agents_md"
-	ContextKindClaudeMD   = "claude_md"
-	ContextKindGeminiMD   = "gemini_md"
-	ContextKindCopilot    = "copilot"
-	ContextKindRule       = "rule"
-	ContextKindCursorRule = "cursor_rule"
-)
-
-const (
-	ContextSourceLocal  = "local"
-	ContextSourceNode   = "node"
-	ContextSourceMirror = "mirror"
-)
+const DefaultProjectContextMaxChars, MaxProjectContextMaxChars, maxContextSingleFileBytes, maxContextHeadBytes, maxContextDirEntries = 16000, 64000, 64 * 1024, 4096, 128
+const ContextKindAgentsMD, ContextKindClaudeMD, ContextKindGeminiMD, ContextKindCopilot, ContextKindRule, ContextKindCursorRule = "agents_md", "claude_md", "gemini_md", "copilot", "rule", "cursor_rule"
+const ContextSourceLocal, ContextSourceNode, ContextSourceMirror = "local", "node", "mirror"
 
 type ContextOptions struct {
-	ProjectID   string
-	NodeID      string
-	WorkspaceID string
-	MaxChars    int
+	ProjectID, NodeID, WorkspaceID string
+	MaxChars                       int
 }
-
 type ContextInstruction struct {
 	Path      string   `json:"path"`
 	Kind      string   `json:"kind"`
@@ -54,7 +32,6 @@ type ContextInstruction struct {
 	SHA256    string   `json:"sha256,omitempty"`
 	Aliases   []string `json:"aliases,omitempty"`
 }
-
 type ContextEntry struct {
 	Path        string   `json:"path"`
 	Name        string   `json:"name,omitempty"`
@@ -63,7 +40,6 @@ type ContextEntry struct {
 	Trigger     string   `json:"trigger,omitempty"`
 	Globs       []string `json:"globs,omitempty"`
 }
-
 type ProjectContext struct {
 	ProjectID     string               `json:"projectId,omitempty"`
 	NodeID        string               `json:"nodeId,omitempty"`
@@ -87,19 +63,13 @@ func (c *ProjectContext) IsEmpty() bool {
 	if c == nil {
 		return true
 	}
-	return len(c.Instructions) == 0 &&
-		len(c.Skills) == 0 &&
-		len(c.Rules) == 0 &&
-		len(c.Agents) == 0 &&
-		len(c.Commands) == 0 &&
-		len(c.Docs) == 0
+	return len(c.Instructions) == 0 && len(c.Skills) == 0 && len(c.Rules) == 0 && len(c.Agents) == 0 && len(c.Commands) == 0 && len(c.Docs) == 0
 }
 
 type contextFileSource interface {
 	readFile(ctx context.Context, rel string, maxBytes int) ([]byte, bool, bool)
 	listFiles(ctx context.Context, relDir string, maxDepth int) []string
 }
-
 type fsContextSource struct {
 	rootReal string
 }
@@ -118,7 +88,6 @@ func newFSContextSource(dir string) (*fsContextSource, error) {
 	}
 	return &fsContextSource{rootReal: evalCleanPath(cleaned)}, nil
 }
-
 func isSafeContextRelPath(rel string) (string, bool) {
 	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
 	p = path.Clean(p)
@@ -132,7 +101,6 @@ func isSafeContextRelPath(rel string) (string, bool) {
 	}
 	return p, true
 }
-
 func isWithinCleanRoot(rootReal, targetReal string) bool {
 	rel, err := filepath.Rel(rootReal, targetReal)
 	if err != nil {
@@ -140,7 +108,6 @@ func isWithinCleanRoot(rootReal, targetReal string) bool {
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
-
 func (s *fsContextSource) readFile(_ context.Context, rel string, maxBytes int) ([]byte, bool, bool) {
 	norm, ok := isSafeContextRelPath(rel)
 	if !ok {
@@ -180,7 +147,6 @@ func (s *fsContextSource) readFile(_ context.Context, rel string, maxBytes int) 
 	}
 	return data, truncated, true
 }
-
 func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth int) []string {
 	norm, ok := isSafeContextRelPath(relDir)
 	if !ok {
@@ -199,7 +165,6 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-
 	var out []string
 	var walk func(curAbs, curRel string, depth int)
 	walk = func(curAbs, curRel string, depth int) {
@@ -218,8 +183,7 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 			if strings.HasPrefix(name, ".") {
 				continue
 			}
-			childRel := curRel + "/" + name
-			childAbs := filepath.Join(curAbs, name)
+			childRel, childAbs := curRel+"/"+name, filepath.Join(curAbs, name)
 			resolved, rerr := filepath.EvalSymlinks(childAbs)
 			if rerr != nil {
 				continue
@@ -247,8 +211,7 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 }
 
 type mirrorContextSource struct {
-	mirrorPath string
-	ref        string
+	mirrorPath, ref string
 }
 
 func (s *mirrorContextSource) readFile(ctx context.Context, rel string, maxBytes int) ([]byte, bool, bool) {
@@ -260,15 +223,11 @@ func (s *mirrorContextSource) readFile(ctx context.Context, rel string, maxBytes
 		maxBytes = maxContextSingleFileBytes
 	}
 	raw, truncated, err := runGitRaw(ctx, s.mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "cat-file", "-p", s.ref+":"+norm)
-	if err != nil {
-		return nil, false, false
-	}
-	if isBinaryContextBytes(raw) {
+	if err != nil || isBinaryContextBytes(raw) {
 		return nil, false, false
 	}
 	return raw, truncated, true
 }
-
 func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxDepth int) []string {
 	norm, ok := isSafeContextRelPath(relDir)
 	if !ok {
@@ -286,8 +245,7 @@ func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxD
 			continue
 		}
 		tail := strings.TrimPrefix(p, prefix)
-		depth := strings.Count(tail, "/")
-		if depth > maxDepth {
+		if depth := strings.Count(tail, "/"); depth > maxDepth {
 			continue
 		}
 		skipHidden := false
@@ -308,7 +266,6 @@ func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxD
 	sort.Strings(out)
 	return out
 }
-
 func isBinaryContextBytes(b []byte) bool {
 	sample := b
 	if len(sample) > 512 {
@@ -316,32 +273,24 @@ func isBinaryContextBytes(b []byte) bool {
 	}
 	return bytes.IndexByte(sample, 0) >= 0
 }
-
 func effectiveContextMaxChars(raw int) int {
 	if raw <= 0 {
 		return DefaultProjectContextMaxChars
 	}
-	if raw > MaxProjectContextMaxChars {
-		return MaxProjectContextMaxChars
-	}
-	return raw
+	return zzPick(raw > MaxProjectContextMaxChars, MaxProjectContextMaxChars, raw)
 }
-
 func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions) (*ProjectContext, error) {
 	src, err := newFSContextSource(dir)
 	if err != nil {
 		return nil, err
 	}
 	res := collectProjectContextFromSource(ctx, src, opts)
-	res.RootPath = src.rootReal
-	res.Source = ContextSourceLocal
+	res.RootPath, res.Source = src.rootReal, ContextSourceLocal
 	if probe, perr := ProbeRepo(ctx, src.rootReal); perr == nil && probe != nil && probe.IsGit {
-		res.CurrentBranch = probe.CurrentBranch
-		res.Dirty = probe.Dirty
+		res.CurrentBranch, res.Dirty = probe.CurrentBranch, probe.Dirty
 	}
 	return res, nil
 }
-
 func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, projectID, ref string, opts ContextOptions) (*ProjectContext, error) {
 	if err := ValidateProjectID(projectID); err != nil {
 		return nil, err
@@ -368,35 +317,24 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 			return nil, rErr
 		}
 	}
-
 	src := &mirrorContextSource{mirrorPath: mirrorPath, ref: resolvedRef}
 	if opts.ProjectID == "" {
 		opts.ProjectID = projectID
 	}
 	res := collectProjectContextFromSource(ctx, src, opts)
-	res.Source = ContextSourceMirror
-	res.Ref = resolvedRef
+	res.Source, res.Ref = ContextSourceMirror, resolvedRef
 	if idx := strings.LastIndex(resolvedRef, "/heads/"); idx >= 0 {
 		res.CurrentBranch = resolvedRef[idx+len("/heads/"):]
 	}
 	return res, nil
 }
-
 func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, mirrorPath, preferredNodeID string) (string, error) {
 	preferredNodeID = strings.TrimSpace(preferredNodeID)
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/")
 	if err != nil {
 		return "", err
 	}
-	var (
-		nodePreferredMain string
-		nodePreferredAny  string
-		anyNodeMain       string
-		anyNodeRef        string
-		upstreamMain      string
-		upstreamAny       string
-		headAny           string
-	)
+	var nodePreferredMain, nodePreferredAny, anyNodeMain, anyNodeRef, upstreamMain, upstreamAny, headAny string
 	for _, rawLine := range strings.Split(out, "\n") {
 		ref := strings.TrimSpace(rawLine)
 		if ref == "" || strings.Contains(ref, "/tags/") {
@@ -429,15 +367,7 @@ func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, mirrorPath
 			headAny = ref
 		}
 	}
-	for _, cand := range []string{
-		nodePreferredMain,
-		nodePreferredAny,
-		anyNodeMain,
-		anyNodeRef,
-		upstreamMain,
-		upstreamAny,
-		headAny,
-	} {
+	for _, cand := range []string{nodePreferredMain, nodePreferredAny, anyNodeMain, anyNodeRef, upstreamMain, upstreamAny, headAny} {
 		if cand != "" {
 			return cand, nil
 		}
@@ -446,12 +376,10 @@ func (m *MirrorManager) resolveDefaultContextRef(ctx context.Context, mirrorPath
 }
 
 type parsedFrontmatter struct {
-	name        string
-	description string
-	trigger     string
-	alwaysApply *bool
-	globs       []string
-	body        string
+	name, description, trigger string
+	alwaysApply                *bool
+	globs                      []string
+	body                       string
 }
 
 func parseContextFrontmatter(content string) parsedFrontmatter {
@@ -472,13 +400,10 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 	if end < 0 {
 		return parsedFrontmatter{body: strings.TrimSpace(s)}
 	}
-	block := rest[:end]
-	after := rest[end+4:]
+	block, after := rest[:end], rest[end+4:]
 	after = strings.TrimPrefix(after, "\r")
 	after = strings.TrimPrefix(after, "\n")
-
-	fm := parsedFrontmatter{body: strings.TrimSpace(after)}
-	inListKey := ""
+	fm, inListKey := parsedFrontmatter{body: strings.TrimSpace(after)}, ""
 	for _, rawLine := range strings.Split(block, "\n") {
 		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -496,8 +421,7 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 			inListKey = ""
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.TrimSpace(v)
+		key, val := strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
 		inListKey = ""
 		switch key {
 		case "name":
@@ -531,7 +455,6 @@ func parseContextFrontmatter(content string) parsedFrontmatter {
 	}
 	return fm
 }
-
 func parseTOMLBasicMeta(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	for _, line := range strings.Split(s, "\n") {
@@ -546,8 +469,7 @@ func parseTOMLBasicMeta(content string) (name, desc string) {
 		if !ok {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.TrimSpace(v)
+		key, val := strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(v)
 		if i := strings.Index(val, "#"); i >= 0 && !strings.HasPrefix(val, `"`) && !strings.HasPrefix(val, `'`) {
 			val = strings.TrimSpace(val[:i])
 		}
@@ -561,20 +483,17 @@ func parseTOMLBasicMeta(content string) (name, desc string) {
 	}
 	return name, desc
 }
-
 func extractFirstHeading(content string) string {
 	for _, line := range strings.Split(content, "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "#") {
-			h := strings.TrimSpace(strings.TrimLeft(t, "#"))
-			if h != "" {
+			if h := strings.TrimSpace(strings.TrimLeft(t, "#")); h != "" {
 				return truncateContextRunes(h, 120)
 			}
 		}
 	}
 	return ""
 }
-
 func parseAtImports(content string) (imports []string, remaining string) {
 	var kept []string
 	seen := make(map[string]bool)
@@ -585,8 +504,7 @@ func parseAtImports(content string) (imports []string, remaining string) {
 			target = path.Clean(strings.ReplaceAll(target, "\\", "/"))
 			if target != "" && !strings.HasPrefix(target, "../") && !strings.HasPrefix(target, "/") {
 				if !seen[target] {
-					seen[target] = true
-					imports = append(imports, target)
+					seen[target], imports = true, append(imports, target)
 				}
 				continue
 			}
@@ -595,17 +513,12 @@ func parseAtImports(content string) (imports []string, remaining string) {
 	}
 	return imports, strings.TrimSpace(strings.Join(kept, "\n"))
 }
-
 func sha256ShortHex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
 }
-
 func truncateContextRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return s
-	}
-	if utf8.RuneCountInString(s) <= maxRunes {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
 	r := []rune(s)
@@ -614,38 +527,22 @@ func truncateContextRunes(s string, maxRunes int) string {
 	}
 	return strings.TrimRight(string(r[:maxRunes-1]), " \t\n\r") + "…"
 }
-
 func isPebbleManagedRepoFile(rel string) bool {
 	lower := strings.ToLower(path.Clean(strings.ReplaceAll(rel, "\\", "/")))
 	switch lower {
 	case ".agents/rules/pebble.md", ".agents/rules/bot-hub.md":
 		return true
 	}
-	for _, marker := range []string{
-		".agents/skills/pebble-setup/",
-		".agents/skills/pebble-ripple/",
-		".claude/skills/pebble-setup/",
-		".claude/skills/pebble-ripple/",
-	} {
+	for _, marker := range []string{".agents/skills/pebble-setup/", ".agents/skills/pebble-ripple/", ".claude/skills/pebble-setup/", ".claude/skills/pebble-ripple/"} {
 		if strings.HasPrefix(lower, marker) {
 			return true
 		}
 	}
 	return false
 }
-
 func collectProjectContextFromSource(ctx context.Context, src contextFileSource, opts ContextOptions) *ProjectContext {
-	maxChars := effectiveContextMaxChars(opts.MaxChars)
-	res := &ProjectContext{
-		ProjectID:   strings.TrimSpace(opts.ProjectID),
-		NodeID:      strings.TrimSpace(opts.NodeID),
-		WorkspaceID: strings.TrimSpace(opts.WorkspaceID),
-	}
-
-	remainingBudget := maxChars
-	instrIdxByPath := make(map[string]int)
-	instrIdxByHash := make(map[string]int)
-
+	maxChars, res := effectiveContextMaxChars(opts.MaxChars), &ProjectContext{ProjectID: strings.TrimSpace(opts.ProjectID), NodeID: strings.TrimSpace(opts.NodeID), WorkspaceID: strings.TrimSpace(opts.WorkspaceID)}
+	remainingBudget, instrIdxByPath, instrIdxByHash := maxChars, make(map[string]int), make(map[string]int)
 	addInstruction := func(relPath, kind, body string, rawBytes int, fileTruncated bool) int {
 		trimmed := strings.TrimSpace(body)
 		if trimmed == "" {
@@ -662,41 +559,21 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			res.Truncated = true
 			return -1
 		}
-		trunc := fileTruncated
-		kept := trimmed
+		trunc, kept := fileTruncated, trimmed
 		rc := utf8.RuneCountInString(kept)
 		if rc > remainingBudget {
 			kept = truncateContextRunes(kept, remainingBudget)
-			trunc = true
-			res.Truncated = true
-			remainingBudget = 0
+			trunc, res.Truncated, remainingBudget = true, true, 0
 		} else {
 			remainingBudget -= rc
 		}
 		idx := len(res.Instructions)
-		res.Instructions = append(res.Instructions, ContextInstruction{
-			Path:      relPath,
-			Kind:      kind,
-			Content:   kept,
-			Truncated: trunc,
-			Bytes:     rawBytes,
-			SHA256:    hash,
-		})
-		instrIdxByPath[relPath] = idx
-		instrIdxByHash[hash] = idx
+		res.Instructions, instrIdxByPath[relPath], instrIdxByHash[hash] = append(res.Instructions, ContextInstruction{Path: relPath, Kind: kind, Content: kept, Truncated: trunc, Bytes: rawBytes, SHA256: hash}), idx, idx
 		return idx
 	}
-
-	// 1. Root instruction files (deterministic order).
 	rootSpecs := []struct {
-		rel  string
-		kind string
-	}{
-		{"AGENTS.md", ContextKindAgentsMD},
-		{"CLAUDE.md", ContextKindClaudeMD},
-		{"GEMINI.md", ContextKindGeminiMD},
-		{".github/copilot-instructions.md", ContextKindCopilot},
-	}
+		rel, kind string
+	}{{"AGENTS.md", ContextKindAgentsMD}, {"CLAUDE.md", ContextKindClaudeMD}, {"GEMINI.md", ContextKindGeminiMD}, {".github/copilot-instructions.md", ContextKindCopilot}}
 	for _, sp := range rootSpecs {
 		raw, fileTrunc, ok := src.readFile(ctx, sp.rel, maxContextSingleFileBytes)
 		if !ok {
@@ -717,7 +594,6 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			}
 		}
 		if matchedImported {
-			// Skip pure alias files (e.g. CLAUDE.md containing only @AGENTS.md).
 			if stripped == "" {
 				continue
 			}
@@ -725,38 +601,28 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 		}
 		addInstruction(sp.rel, sp.kind, text, len(raw), fileTrunc)
 	}
-
-	// 2. Rules directories (.agents/rules, .claude/rules, .cursor/rules).
 	ruleDirs := []struct {
-		dir      string
-		kind     string
-		cursorFM bool
-	}{
-		{".agents/rules", ContextKindRule, false},
-		{".claude/rules", ContextKindRule, false},
-		{".cursor/rules", ContextKindCursorRule, true},
-	}
+		dir, kind string
+		cursorFM  bool
+	}{{".agents/rules", ContextKindRule, false}, {".claude/rules", ContextKindRule, false}, {".cursor/rules", ContextKindCursorRule, true}}
 	for _, rd := range ruleDirs {
 		for _, rel := range src.listFiles(ctx, rd.dir, 2) {
 			if isPebbleManagedRepoFile(rel) {
 				continue
 			}
-			ext := strings.ToLower(path.Ext(rel))
-			if ext != ".md" && ext != ".mdc" {
+			if ext := strings.ToLower(path.Ext(rel)); ext != ".md" && ext != ".mdc" {
 				continue
 			}
 			raw, fileTrunc, ok := src.readFile(ctx, rel, maxContextSingleFileBytes)
 			if !ok {
 				continue
 			}
-			fm := parseContextFrontmatter(string(raw))
-			alwaysOn := false
+			fm, alwaysOn := parseContextFrontmatter(string(raw)), false
 			if rd.cursorFM {
 				alwaysOn = fm.alwaysApply != nil && *fm.alwaysApply
 			} else if rd.dir == ".agents/rules" {
 				alwaysOn = fm.trigger == "always_on" || (fm.trigger == "" && len(fm.globs) == 0)
 			} else {
-				// .claude/rules: always on unless scoped by paths/globs.
 				alwaysOn = len(fm.globs) == 0 && (fm.trigger == "" || fm.trigger == "always_on")
 			}
 			if alwaysOn {
@@ -778,19 +644,10 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 				if trigger == "" && len(fm.globs) > 0 {
 					trigger = "glob"
 				}
-				res.Rules = append(res.Rules, ContextEntry{
-					Path:        rel,
-					Name:        name,
-					Description: truncateContextRunes(desc, 200),
-					Kind:        "rule",
-					Trigger:     trigger,
-					Globs:       fm.globs,
-				})
+				res.Rules = append(res.Rules, ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "rule", Trigger: trigger, Globs: fm.globs})
 			}
 		}
 	}
-
-	// 3. Skills index (frontmatter only — progressive disclosure).
 	seenSkills := make(map[string]bool)
 	for _, skillRoot := range []string{".agents/skills", ".claude/skills", ".codex/skills", ".pi/skills"} {
 		for _, rel := range src.listFiles(ctx, skillRoot, 2) {
@@ -815,16 +672,9 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			if desc == "" {
 				desc = extractFirstHeading(fm.body)
 			}
-			res.Skills = append(res.Skills, ContextEntry{
-				Path:        rel,
-				Name:        name,
-				Description: truncateContextRunes(desc, 200),
-				Kind:        "skill",
-			})
+			res.Skills = append(res.Skills, ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "skill"})
 		}
 	}
-
-	// 4. Custom subagents index.
 	seenAgents := make(map[string]bool)
 	for _, agentRoot := range []string{".agents/agents", ".claude/agents", ".codex/agents", ".pi/agents"} {
 		for _, rel := range src.listFiles(ctx, agentRoot, 1) {
@@ -854,16 +704,9 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 				continue
 			}
 			seenAgents[key] = true
-			res.Agents = append(res.Agents, ContextEntry{
-				Path:        rel,
-				Name:        name,
-				Description: truncateContextRunes(desc, 200),
-				Kind:        "agent",
-			})
+			res.Agents = append(res.Agents, ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "agent"})
 		}
 	}
-
-	// 5. Project commands / workflows index.
 	seenCmds := make(map[string]bool)
 	for _, cmdRoot := range []string{".claude/commands", ".agents/workflows", ".codex/prompts", ".pi/prompts"} {
 		for _, rel := range src.listFiles(ctx, cmdRoot, 1) {
@@ -888,24 +731,12 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			if desc == "" {
 				desc = extractFirstHeading(fm.body)
 			}
-			res.Commands = append(res.Commands, ContextEntry{
-				Path:        rel,
-				Name:        name,
-				Description: truncateContextRunes(desc, 200),
-				Kind:        "command",
-			})
+			res.Commands = append(res.Commands, ContextEntry{Path: rel, Name: name, Description: truncateContextRunes(desc, 200), Kind: "command"})
 		}
 	}
-
-	// 6. Key reference docs pointers (headers/paths only — never full bodies).
 	for _, docPath := range []string{"README.md", "DESIGN.md", "ARCHITECTURE.md", "CONTRIBUTING.md"} {
 		if raw, _, ok := src.readFile(ctx, docPath, maxContextHeadBytes); ok {
-			res.Docs = append(res.Docs, ContextEntry{
-				Path:        docPath,
-				Name:        docPath,
-				Description: extractFirstHeading(string(raw)),
-				Kind:        "doc",
-			})
+			res.Docs = append(res.Docs, ContextEntry{Path: docPath, Name: docPath, Description: extractFirstHeading(string(raw)), Kind: "doc"})
 		}
 	}
 	for _, rel := range src.listFiles(ctx, "docs/rules", 1) {
@@ -913,19 +744,12 @@ func collectProjectContextFromSource(ctx context.Context, src contextFileSource,
 			continue
 		}
 		if raw, _, ok := src.readFile(ctx, rel, maxContextHeadBytes); ok {
-			res.Docs = append(res.Docs, ContextEntry{
-				Path:        rel,
-				Name:        path.Base(rel),
-				Description: extractFirstHeading(string(raw)),
-				Kind:        "doc",
-			})
+			res.Docs = append(res.Docs, ContextEntry{Path: rel, Name: path.Base(rel), Description: extractFirstHeading(string(raw)), Kind: "doc"})
 		}
 	}
-
 	res.Digest = computeProjectContextDigest(res)
 	return res
 }
-
 func computeProjectContextDigest(c *ProjectContext) string {
 	h := sha256.New()
 	write := func(s string) {
@@ -952,7 +776,6 @@ func computeProjectContextDigest(c *ProjectContext) string {
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
-
 func containsString(list []string, target string) bool {
 	for _, item := range list {
 		if item == target {
@@ -961,7 +784,6 @@ func containsString(list []string, target string) bool {
 	}
 	return false
 }
-
 func hasPathPrefix(rel string, prefixes ...string) bool {
 	p := strings.ToLower(path.Clean(strings.ReplaceAll(rel, "\\", "/")))
 	for _, pref := range prefixes {
@@ -971,9 +793,6 @@ func hasPathPrefix(rel string, prefixes ...string) bool {
 	}
 	return false
 }
-
-// isInstructionNativelyLoaded reports whether harnessKind automatically loads
-// inst when launched with cwd == projectRoot (without Pebble mutating the repo).
 func isInstructionNativelyLoaded(harnessKind string, inst ContextInstruction, all []ContextInstruction) bool {
 	hk := strings.ToLower(strings.TrimSpace(harnessKind))
 	switch hk {
@@ -993,7 +812,6 @@ func isInstructionNativelyLoaded(harnessKind string, inst ContextInstruction, al
 		if inst.Kind == ContextKindAgentsMD {
 			return true
 		}
-		// OpenCode falls back to CLAUDE.md when AGENTS.md is absent.
 		if inst.Kind == ContextKindClaudeMD {
 			for _, other := range all {
 				if other.Kind == ContextKindAgentsMD {
@@ -1020,7 +838,6 @@ func isInstructionNativelyLoaded(harnessKind string, inst ContextInstruction, al
 		return false
 	}
 }
-
 func isEntryNativelyLoaded(harnessKind string, entry ContextEntry) bool {
 	hk := strings.ToLower(strings.TrimSpace(harnessKind))
 	switch hk {
@@ -1038,29 +855,18 @@ func isEntryNativelyLoaded(harnessKind string, entry ContextEntry) bool {
 		return false
 	}
 }
-
-// FormatForCoordinator renders full project instructions and progressive-disclosure
-// indexes for a Coordinator / Main Bot session whose cwd is NOT the target project.
 func (c *ProjectContext) FormatForCoordinator() string {
 	if c == nil || c.IsEmpty() {
 		return ""
 	}
 	return c.formatMarkdown(c.Instructions, c.Skills, c.Rules, c.Agents, c.Commands, c.Docs, "[Project Context]")
 }
-
-// FormatSupplementalForHarness renders ONLY project instructions and indexes that
-// harnessKind does NOT natively auto-load when launched with cwd == projectRoot.
-// Returns "" when the harness already loads everything natively.
 func (c *ProjectContext) FormatSupplementalForHarness(harnessKind string) string {
 	if c == nil || c.IsEmpty() {
 		return ""
 	}
-	var (
-		insts  []ContextInstruction
-		skills []ContextEntry
-		rules  []ContextEntry
-		agents []ContextEntry
-	)
+	var insts []ContextInstruction
+	var skills, rules, agents []ContextEntry
 	for _, inst := range c.Instructions {
 		if !isInstructionNativelyLoaded(harnessKind, inst, c.Instructions) {
 			insts = append(insts, inst)
@@ -1086,20 +892,10 @@ func (c *ProjectContext) FormatSupplementalForHarness(harnessKind string) string
 	}
 	return c.formatMarkdown(insts, skills, rules, agents, nil, nil, "[Supplemental Project Context]")
 }
-
-func (c *ProjectContext) formatMarkdown(
-	insts []ContextInstruction,
-	skills []ContextEntry,
-	rules []ContextEntry,
-	agents []ContextEntry,
-	commands []ContextEntry,
-	docs []ContextEntry,
-	title string,
-) string {
+func (c *ProjectContext) formatMarkdown(insts []ContextInstruction, skills, rules, agents, commands, docs []ContextEntry, title string) string {
 	var b strings.Builder
 	b.WriteString(title)
 	b.WriteByte('\n')
-
 	var meta []string
 	if c.ProjectID != "" {
 		meta = append(meta, "project="+c.ProjectID)
@@ -1128,7 +924,6 @@ func (c *ProjectContext) formatMarkdown(
 		b.WriteString(strings.Join(meta, " | "))
 		b.WriteByte('\n')
 	}
-
 	for _, inst := range insts {
 		b.WriteString("\n### ")
 		b.WriteString(inst.Path)
@@ -1144,7 +939,6 @@ func (c *ProjectContext) formatMarkdown(
 		b.WriteString(inst.Content)
 		b.WriteByte('\n')
 	}
-
 	writeEntries := func(heading string, entries []ContextEntry) {
 		if len(entries) == 0 {
 			return
@@ -1177,12 +971,10 @@ func (c *ProjectContext) formatMarkdown(
 			b.WriteByte('\n')
 		}
 	}
-
 	writeEntries("Project Skills (read SKILL.md on demand)", skills)
 	writeEntries("Conditional Project Rules (read when matching files/tasks)", rules)
 	writeEntries("Project Subagents", agents)
 	writeEntries("Project Commands / Workflows", commands)
 	writeEntries("Project Reference Docs (read on demand)", docs)
-
 	return strings.TrimSpace(b.String())
 }

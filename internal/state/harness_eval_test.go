@@ -9,489 +9,108 @@ import (
 func TestHarnessCacheEvaluationsAggregationAndHealth(t *testing.T) {
 	t.Parallel()
 	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+	tbFailIf(t, err != nil, "NewStore: %v", err)
 	defer store.Close()
-
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-
 	claudeSess, err := store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r85 := 0.85
-	r90 := 0.90
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "coder",
-		SessionID:     claudeSess.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:coder",
-		Text:          "first msg",
-		ContextTokens: 14000,
-		DurationMs:    1800,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	claudeSess2, err := store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "coder2",
-		SessionID:     claudeSess2.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:coder2",
-		Text:          "second cold start",
-		ContextTokens: 20000,
-		DurationMs:    2000,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "coder",
-		SessionID:     claudeSess.ID,
-		Turn:          1,
-		Role:          "agent_reply",
-		From:          "bot:coder",
-		Text:          "dup same turn",
-		ContextTokens: 14000,
-		DurationMs:    1800,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "coder",
-		SessionID:        claudeSess.ID,
-		Turn:             2,
-		Role:             "assistant",
-		From:             "bot:coder",
-		Text:             "warm 1",
-		ContextTokens:    20000,
-		CacheReadTokens:  17000,
-		CacheWriteTokens: 2000,
-		CacheHitRate:     &r85,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "coder",
-		SessionID:        claudeSess.ID,
-		Turn:             3,
-		Role:             "assistant",
-		From:             "bot:coder",
-		Text:             "warm 2",
-		ContextTokens:    22000,
-		CacheReadTokens:  19800,
-		CacheWriteTokens: 1200,
-		CacheHitRate:     &r90,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	ocSess, err := store.EnsureActiveSession("ops", "opencode", "gpt-5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r55 := 0.55
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "ops",
-		SessionID:     ocSess.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:ops",
-		Text:          "heavy cold start",
-		ContextTokens: 32000,
-		DurationMs:    4100,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "ops",
-		SessionID:        ocSess.ID,
-		Turn:             2,
-		Role:             "assistant",
-		From:             "bot:ops",
-		Text:             "low hit",
-		ContextTokens:    36000,
-		CacheReadTokens:  19800,
-		CacheWriteTokens: 16200,
-		CacheHitRate:     &r55,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.InsertContextRotation(ContextRotationRecord{
-		BotID:                        "ops",
-		OldSessionID:                 "old_oc",
-		NewSessionID:                 ocSess.ID,
-		Harness:                      "opencode",
-		Reason:                       "cache_expired",
-		PrevContextTokens:            90000,
-		SeedChars:                    9000,
-		MemorySnapshotChars:          3000,
-		ActualFirstTurnContextTokens: 32000,
-		SavedTokens:                  58000,
-		CreatedAt:                    now,
-		CompletedAt:                  now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	codexSess, err := store.EnsureActiveSession("lab", "codex", "o3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r20 := 0.20
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "lab",
-		SessionID:     codexSess.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:lab",
-		Text:          "very heavy cold start",
-		ContextTokens: 52000,
-		DurationMs:    6200,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "lab",
-		SessionID:        codexSess.ID,
-		Turn:             2,
-		Role:             "assistant",
-		From:             "bot:lab",
-		Text:             "critical low hit",
-		ContextTokens:    56000,
-		CacheReadTokens:  11200,
-		CacheWriteTokens: 44800,
-		CacheHitRate:     &r20,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	summary, err := store.GetContextStats("", 30, 20)
-	if err != nil {
-		t.Fatalf("GetContextStats: %v", err)
-	}
-	if len(summary.HarnessEvaluations) != 3 {
-		t.Fatalf("expected 3 harness evaluations, got %+v", summary.HarnessEvaluations)
-	}
-
-	if summary.HarnessEvaluations[0].Harness != "codex" ||
-		summary.HarnessEvaluations[0].OverallHealth != "critical" ||
-		summary.HarnessEvaluations[0].StartupHealth != "critical" ||
-		summary.HarnessEvaluations[0].CacheHealth != "critical" {
-		t.Fatalf("expected codex critical first, got %+v", summary.HarnessEvaluations[0])
-	}
-
+	tbMust(t, err)
+	r85, r90 := 0.85, 0.90
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "first msg", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
+	claudeSess2 := tbVal(store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5"))(t)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder2", SessionID: claudeSess2.ID, Turn: 1, Role: "assistant", From: "bot:coder2", Text: "second cold start", ContextTokens: 20000, DurationMs: 2000, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "agent_reply", From: "bot:coder", Text: "dup same turn", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "warm 1", ContextTokens: 20000, CacheReadTokens: 17000, CacheWriteTokens: 2000, CacheHitRate: &r85, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 3, Role: "assistant", From: "bot:coder", Text: "warm 2", ContextTokens: 22000, CacheReadTokens: 19800, CacheWriteTokens: 1200, CacheHitRate: &r90, CreatedAt: now})))
+	ocSess, r55 := tbVal(store.EnsureActiveSession("ops", "opencode", "gpt-5"))(t), 0.55
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "ops", SessionID: ocSess.ID, Turn: 1, Role: "assistant", From: "bot:ops", Text: "heavy cold start", ContextTokens: 32000, DurationMs: 4100, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "ops", SessionID: ocSess.ID, Turn: 2, Role: "assistant", From: "bot:ops", Text: "low hit", ContextTokens: 36000, CacheReadTokens: 19800, CacheWriteTokens: 16200, CacheHitRate: &r55, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{BotID: "ops", OldSessionID: "old_oc", NewSessionID: ocSess.ID, Harness: "opencode", Reason: "cache_expired", PrevContextTokens: 90000, SeedChars: 9000, MemorySnapshotChars: 3000, ActualFirstTurnContextTokens: 32000, SavedTokens: 58000, CreatedAt: now, CompletedAt: now})))
+	codexSess, r20 := tbVal(store.EnsureActiveSession("lab", "codex", "o3"))(t), 0.20
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "lab", SessionID: codexSess.ID, Turn: 1, Role: "assistant", From: "bot:lab", Text: "very heavy cold start", ContextTokens: 52000, DurationMs: 6200, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "lab", SessionID: codexSess.ID, Turn: 2, Role: "assistant", From: "bot:lab", Text: "critical low hit", ContextTokens: 56000, CacheReadTokens: 11200, CacheWriteTokens: 44800, CacheHitRate: &r20, CreatedAt: now})))
+	summary := tbVal(store.GetContextStats("", 30, 20))(t, "GetContextStats: %v")
+	tbLazyF(t, len(summary.HarnessEvaluations) != 3, "expected 3 harness evaluations, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
+	tbFailIf(t, summary.HarnessEvaluations[0].Harness != "codex" || summary.HarnessEvaluations[0].OverallHealth != "critical" || summary.HarnessEvaluations[0].StartupHealth != "critical" || summary.HarnessEvaluations[0].CacheHealth != "critical", "expected codex critical first, got %+v", summary.HarnessEvaluations[0])
 	oc := summary.HarnessEvaluations[1]
-	if oc.Harness != "opencode" || oc.OverallHealth != "warn" || oc.StartupHealth != "heavy" || oc.CacheHealth != "low" {
-		t.Fatalf("expected opencode warn second, got %+v", oc)
-	}
-	if oc.FirstTurnCount != 1 {
-		t.Fatalf("expected deduplicated first turn count=1 for opencode, got %d", oc.FirstTurnCount)
-	}
-	if oc.EstBasePromptTokens != 28000 {
-		t.Fatalf("expected opencode est base prompt tokens=28000, got %d", oc.EstBasePromptTokens)
-	}
-
+	tbFailIf(t, oc.Harness != "opencode" || oc.OverallHealth != "warn" || oc.StartupHealth != "heavy" || oc.CacheHealth != "low", "expected opencode warn second, got %+v", oc)
+	tbFailIf(t, oc.FirstTurnCount != 1, "expected deduplicated first turn count=1 for opencode, got %d", oc.FirstTurnCount)
+	tbFailIf(t, oc.EstBasePromptTokens != 28000, "expected opencode est base prompt tokens=28000, got %d", oc.EstBasePromptTokens)
 	cl := summary.HarnessEvaluations[2]
-	if cl.Harness != "claude" || cl.OverallHealth != "good" || cl.StartupHealth != "good" || cl.CacheHealth != "good" {
-		t.Fatalf("expected claude good third, got %+v", cl)
-	}
-	if cl.FirstTurnCount != 2 || cl.AvgFirstTurnTokens != 17000 || cl.P90FirstTurnTokens != 20000 || cl.WarmTurnCount != 2 {
-		t.Fatalf("unexpected claude metrics: %+v", cl)
-	}
-	if cl.AvgCacheHitRate < 0.87 || cl.AvgCacheHitRate > 0.88 {
-		t.Fatalf("expected claude avgCacheHitRate ~0.875, got %v", cl.AvgCacheHitRate)
-	}
-
-	botOnly, err := store.GetContextStats("coder", 30, 20)
-	if err != nil {
-		t.Fatalf("GetContextStats(coder): %v", err)
-	}
-	if len(botOnly.HarnessEvaluations) != 1 || botOnly.HarnessEvaluations[0].Harness != "claude" {
+	tbFailIf(t, cl.Harness != "claude" || cl.OverallHealth != "good" || cl.StartupHealth != "good" || cl.CacheHealth != "good", "expected claude good third, got %+v", cl)
+	tbFailIf(t, cl.FirstTurnCount != 2 || cl.AvgFirstTurnTokens != 17000 || cl.P90FirstTurnTokens != 20000 || cl.WarmTurnCount != 2, "unexpected claude metrics: %+v", cl)
+	tbFailIf(t, cl.AvgCacheHitRate < 0.87 || cl.AvgCacheHitRate > 0.88, "expected claude avgCacheHitRate ~0.875, got %v", cl.AvgCacheHitRate)
+	if botOnly := tbVal(store.GetContextStats("coder", 30, 20))(t, "GetContextStats(coder): %v"); len(botOnly.HarnessEvaluations) != 1 || botOnly.HarnessEvaluations[0].Harness != "claude" {
 		t.Fatalf("expected only claude for bot coder, got %+v", botOnly.HarnessEvaluations)
 	}
 }
-
 func TestHarnessCacheEvalUsesFirstStepContextAndExcludesLegacyToolBloat(t *testing.T) {
 	t.Parallel()
 	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+	tbFailIf(t, err != nil, "NewStore: %v", err)
 	defer store.Close()
-
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-
 	s1, err := store.EnsureActiveSession("agy-bot", "agy", "gemini-3-pro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:                  "agy-bot",
-		SessionID:              s1.ID,
-		Turn:                   1,
-		Role:                   "assistant",
-		From:                   "bot:agy-bot",
-		Text:                   "multi-step turn 1",
-		Tools:                  []string{"read_file", "grep"},
-		ContextTokens:          108000,
-		FirstStepContextTokens: 19500,
-		DurationMs:             2400,
-		CreatedAt:              now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-bot", SessionID: s1.ID, Turn: 1, Role: "assistant", From: "bot:agy-bot", Text: "multi-step turn 1", Tools: []string{"read_file", "grep"}, ContextTokens: 108000, FirstStepContextTokens: 19500, DurationMs: 2400, CreatedAt: now})))
 	s2, err := store.EnsureActiveSession("agy-bot-2", "agy", "gemini-3-pro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "agy-bot-2",
-		SessionID:     s2.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:agy-bot-2",
-		Text:          "legacy rotated multi-step turn 1",
-		Tools:         []string{"read_file"},
-		ContextTokens: 96000,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.InsertContextRotation(ContextRotationRecord{
-		BotID:                        "agy-bot-2",
-		OldSessionID:                 "old_agy",
-		NewSessionID:                 s2.ID,
-		Harness:                      "agy",
-		Reason:                       "cache_expired",
-		PrevContextTokens:            180000,
-		SeedChars:                    6000,
-		MemorySnapshotChars:          3000,
-		ActualFirstTurnContextTokens: 21500,
-		SavedTokens:                  158500,
-		CreatedAt:                    now,
-		CompletedAt:                  now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-bot-2", SessionID: s2.ID, Turn: 1, Role: "assistant", From: "bot:agy-bot-2", Text: "legacy rotated multi-step turn 1", Tools: []string{"read_file"}, ContextTokens: 96000, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.InsertContextRotation(ContextRotationRecord{BotID: "agy-bot-2", OldSessionID: "old_agy", NewSessionID: s2.ID, Harness: "agy", Reason: "cache_expired", PrevContextTokens: 180000, SeedChars: 6000, MemorySnapshotChars: 3000, ActualFirstTurnContextTokens: 21500, SavedTokens: 158500, CreatedAt: now, CompletedAt: now})))
 	s3, err := store.EnsureActiveSession("agy-bot-3", "agy", "gemini-3-pro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "agy-bot-3",
-		SessionID:     s3.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:agy-bot-3",
-		Text:          "legacy unrotated tool bloat turn 1",
-		Tools:         []string{"bash"},
-		ContextTokens: 120000,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-bot-3", SessionID: s3.ID, Turn: 1, Role: "assistant", From: "bot:agy-bot-3", Text: "legacy unrotated tool bloat turn 1", Tools: []string{"bash"}, ContextTokens: 120000, CreatedAt: now})))
 	s4, err := store.EnsureActiveSession("agy-bot-4", "agy", "gemini-3-pro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:         "agy-bot-4",
-		SessionID:     s4.ID,
-		Turn:          1,
-		Role:          "assistant",
-		From:          "bot:agy-bot-4",
-		Text:          "legacy single-step turn 1",
-		ContextTokens: 19000,
-		CreatedAt:     now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-bot-4", SessionID: s4.ID, Turn: 1, Role: "assistant", From: "bot:agy-bot-4", Text: "legacy single-step turn 1", ContextTokens: 19000, CreatedAt: now})))
 	summary, err := store.GetContextStats("", 30, 20)
-	if err != nil {
-		t.Fatalf("GetContextStats: %v", err)
-	}
-	if len(summary.HarnessEvaluations) != 1 {
-		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
-	}
+	tbFailIf(t, err != nil, "GetContextStats: %v", err)
+	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
 	ev := summary.HarnessEvaluations[0]
-	if ev.Harness != "agy" || ev.FirstTurnCount != 3 || ev.AvgFirstTurnTokens != 20000 || ev.P90FirstTurnTokens != 21500 || ev.StartupHealth != "good" {
-		t.Fatalf("expected agy cold start from first-step/rotation/single-step samples (count=3 avg=20000 p90=21500 good), got %+v", ev)
-	}
-
+	tbFailIf(t, ev.Harness != "agy" || ev.FirstTurnCount != 3 || ev.AvgFirstTurnTokens != 20000 || ev.P90FirstTurnTokens != 21500 || ev.StartupHealth != "good", "expected agy cold start from first-step/rotation/single-step samples (count=3 avg=20000 p90=21500 good), got %+v", ev)
 	exported, _, err := store.ExportMessagesSince(0, 20)
-	if err != nil {
-		t.Fatalf("ExportMessagesSince: %v", err)
-	}
+	tbFailIf(t, err != nil, "ExportMessagesSince: %v", err)
 	dst, err := NewStore(filepath.Join(t.TempDir(), "dst.db"))
-	if err != nil {
-		t.Fatalf("NewStore dst: %v", err)
-	}
+	tbFailIf(t, err != nil, "NewStore dst: %v", err)
 	defer dst.Close()
-	if _, err := dst.ImportMessages(exported); err != nil {
-		t.Fatalf("ImportMessages: %v", err)
-	}
+	tbMustf(t, tbDrop1(dst.ImportMessages(exported)), "ImportMessages: %v")
 	reloaded, err := dst.ListMessages("agy-bot", 10)
-	if err != nil || len(reloaded) != 1 {
-		t.Fatalf("ListMessages dst = %+v err=%v", reloaded, err)
-	}
-	if reloaded[0].FirstStepContextTokens != 19500 || reloaded[0].ContextTokens != 108000 {
-		t.Fatalf("expected synced message to preserve FirstStepContextTokens=19500 and ContextTokens=108000, got %+v", reloaded[0])
-	}
+	tbFailIf(t, err != nil || len(reloaded) != 1, "ListMessages dst = %+v err=%v", reloaded, err)
+	tbFailIf(t, reloaded[0].FirstStepContextTokens != 19500 || reloaded[0].ContextTokens != 108000, "expected synced message to preserve FirstStepContextTokens=19500 and ContextTokens=108000, got %+v", reloaded[0])
 }
-
 func TestHarnessCacheEvalSkipsInflatedAggregatedWarmHitFallback(t *testing.T) {
 	t.Parallel()
-	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t, "NewStore: %v")
 	defer store.Close()
-
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	sess, err := store.EnsureActiveSession("agy-warm", "agy", "gemini-3-pro")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r50 := 0.50
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "agy-warm",
-		SessionID:        sess.ID,
-		Turn:             2,
-		Role:             "assistant",
-		From:             "bot:agy-warm",
-		Text:             "exact warm turn",
-		ContextTokens:    20000,
-		CacheReadTokens:  10000,
-		CacheHitRate:     &r50,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "agy-warm",
-		SessionID:        sess.ID,
-		Turn:             3,
-		Role:             "assistant",
-		From:             "bot:agy-warm",
-		Text:             "aggregated multi-step miss with huge cumulative cache read",
-		Tools:            []string{"read_file", "grep"},
-		ContextTokens:    60000,
-		CacheReadTokens:  240000,
-		CacheHitRate:     nil,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:            "agy-warm",
-		SessionID:        sess.ID,
-		Turn:             4,
-		Role:             "assistant",
-		From:             "bot:agy-warm",
-		Text:             "legacy single-step without cache_hit_rate column",
-		ContextTokens:    20000,
-		CacheReadTokens:  16000,
-		CacheHitRate:     nil,
-		CreatedAt:        now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	summary, err := store.GetContextStats("agy-warm", 30, 20)
-	if err != nil {
-		t.Fatalf("GetContextStats: %v", err)
-	}
-	if len(summary.HarnessEvaluations) != 1 {
-		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
-	}
+	now, sess, r50 := time.Now().UTC().Format(time.RFC3339Nano), tbVal(store.EnsureActiveSession("agy-warm", "agy", "gemini-3-pro"))(t), 0.50
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-warm", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:agy-warm", Text: "exact warm turn", ContextTokens: 20000, CacheReadTokens: 10000, CacheHitRate: &r50, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-warm", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:agy-warm", Text: "aggregated multi-step miss with huge cumulative cache read", Tools: []string{"read_file", "grep"}, ContextTokens: 60000, CacheReadTokens: 240000, CacheHitRate: nil, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-warm", SessionID: sess.ID, Turn: 4, Role: "assistant", From: "bot:agy-warm", Text: "legacy single-step without cache_hit_rate column", ContextTokens: 20000, CacheReadTokens: 16000, CacheHitRate: nil, CreatedAt: now})))
+	summary := tbVal(store.GetContextStats("agy-warm", 30, 20))(t, "GetContextStats: %v")
+	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
 	ev := summary.HarnessEvaluations[0]
-	if ev.WarmTurnCount != 2 {
-		t.Fatalf("expected WarmTurnCount=2 (excluding tool-aggregated nil hit rate turn), got %+v", ev)
-	}
-	if ev.AvgCacheHitRate != 0.65 {
-		t.Fatalf("expected AvgCacheHitRate=0.65 (mean of 0.50 and 0.80), got %v", ev.AvgCacheHitRate)
-	}
-	if ev.TotalCacheReadTokens != 266000 {
-		t.Fatalf("expected TotalCacheReadTokens=266000 (still accumulating all turns), got %d", ev.TotalCacheReadTokens)
-	}
+	tbFailIf(t, ev.WarmTurnCount != 2, "expected WarmTurnCount=2 (excluding tool-aggregated nil hit rate turn), got %+v", ev)
+	tbFailIf(t, ev.AvgCacheHitRate != 0.65, "expected AvgCacheHitRate=0.65 (mean of 0.50 and 0.80), got %v", ev.AvgCacheHitRate)
+	tbFailIf(t, ev.TotalCacheReadTokens != 266000, "expected TotalCacheReadTokens=266000 (still accumulating all turns), got %d", ev.TotalCacheReadTokens)
 }
-
 func TestHarnessCacheEvalIgnoresNonModelZeroCacheHitRate(t *testing.T) {
 	t.Parallel()
 	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+	tbFailIf(t, err != nil, "NewStore: %v", err)
 	defer store.Close()
-
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sess, err := store.EnsureActiveSession("agy-guard", "agy", "gemini-4-neon-high")
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
 	r90 := 0.90
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:           "agy-guard",
-		SessionID:       sess.ID,
-		Turn:            2,
-		Role:            "assistant",
-		From:            "bot:agy-guard",
-		Text:            "warm hit",
-		ContextTokens:   50000,
-		CacheReadTokens: 45000,
-		CacheHitRate:    &r90,
-		CreatedAt:       now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := store.AppendMessage(ChatMessage{
-		BotID:     "agy-guard",
-		SessionID: sess.ID,
-		Turn:      3,
-		Role:      "assistant",
-		From:      "bot:agy-guard",
-		Text:      "no cache telemetry",
-		CreatedAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-guard", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:agy-guard", Text: "warm hit", ContextTokens: 50000, CacheReadTokens: 45000, CacheHitRate: &r90, CreatedAt: now})))
+	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "agy-guard", SessionID: sess.ID, Turn: 3, Role: "assistant", From: "bot:agy-guard", Text: "no cache telemetry", CreatedAt: now})))
 	if _, err := store.DB().Exec(`
 		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, cache_hit_rate, created_at)
 		VALUES ('m_corrupt_user_t3', ?, 'agy-guard', 3, 'user', 'prompt', 0.0, ?)
 	`, sess.ID, now); err != nil {
 		t.Fatal(err)
 	}
-
-	summary, err := store.GetContextStats("agy-guard", 30, 20)
-	if err != nil {
-		t.Fatalf("GetContextStats: %v", err)
-	}
-	if len(summary.HarnessEvaluations) != 1 {
-		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
-	}
+	summary := tbVal(store.GetContextStats("agy-guard", 30, 20))(t, "GetContextStats: %v")
+	tbLazyF(t, len(summary.HarnessEvaluations) != 1, "expected 1 harness evaluation, got %+v", func() []any { return []any{summary.HarnessEvaluations} })
 	ev := summary.HarnessEvaluations[0]
-	if ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.90 {
-		t.Fatalf("expected non-model 0.0 row ignored (WarmTurnCount=1, AvgCacheHitRate=0.90), got %+v", ev)
-	}
+	tbFailIf(t, ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.90, "expected non-model 0.0 row ignored (WarmTurnCount=1, AvgCacheHitRate=0.90), got %+v", ev)
 }

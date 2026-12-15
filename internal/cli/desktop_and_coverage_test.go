@@ -24,7 +24,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 	t.Setenv("BOT_HUB_MCP_ROLE", "")
 	t.Setenv("PEBBLE_URL", "")
 	t.Setenv("BOT_HUB_URL", "")
-
 	var localSetupCalls atomic.Int32
 	origLocalSetup := runLocalDesktopSetup
 	runLocalDesktopSetup = func(ctx context.Context, stdout io.Writer) error {
@@ -32,7 +31,6 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		return writeJSONOut(stdout, []byte(`{"ok":true,"mode":"local"}`))
 	}
 	t.Cleanup(func() { runLocalDesktopSetup = origLocalSetup })
-
 	var remoteTargets []string
 	var remoteStatus atomic.Int32
 	remoteStatus.Store(http.StatusOK)
@@ -60,113 +58,66 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	defer api.Close()
-
 	runIn := func(dir string, args ...string) (string, string, int) {
 		var out, errBuf bytes.Buffer
 		code := runCommand(context.Background(), args, dir, &out, &errBuf)
 		return out.String(), errBuf.String(), code
 	}
-
 	plainDir := t.TempDir()
-
 	t.Setenv("PEBBLE_URL", api.URL)
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_scoped")
 	t.Setenv("PEBBLE_BOT_ID", "ops")
 	_, errOut, code := runIn(plainDir, "desktop", "setup", "--node", "local")
-	if code == 0 || !strings.Contains(errOut, "scoped token") {
-		t.Fatalf("expected scoped token rejected on desktop setup --node local, code=%d err=%q", code, errOut)
-	}
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token"), "expected scoped token rejected on desktop setup --node local, code=%d err=%q", code, errOut)
 	_, errOut, code = runIn(plainDir, "desktop", "setup")
-	if code == 0 || !strings.Contains(errOut, "scoped token") {
-		t.Fatalf("expected scoped token rejected on desktop setup, code=%d err=%q", code, errOut)
-	}
-	if localSetupCalls.Load() != 0 || len(remoteTargets) != 0 {
-		t.Fatalf("scoped token bypassed guard: localCalls=%d remoteTargets=%v", localSetupCalls.Load(), remoteTargets)
-	}
-
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token"), "expected scoped token rejected on desktop setup, code=%d err=%q", code, errOut)
+	tbLazyF(t, localSetupCalls.Load() != 0 || len(remoteTargets) != 0, "scoped token bypassed guard: localCalls=%d remoteTargets=%v", func() []any { return []any{localSetupCalls.Load(), remoteTargets} })
 	t.Setenv("PEBBLE_API_TOKEN", "")
 	t.Setenv("PEBBLE_TASK_ID", "tsk_worker_1")
 	_, errOut, code = runIn(plainDir, "desktop", "setup", "--node", "local")
-	if code == 0 || !strings.Contains(errOut, "scoped token") {
-		t.Fatalf("expected PEBBLE_TASK_ID rejected on desktop setup --node local, code=%d err=%q", code, errOut)
-	}
-	if localSetupCalls.Load() != 0 {
-		t.Fatal("task worker must not run offline local desktop setup")
-	}
-
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token"), "expected PEBBLE_TASK_ID rejected on desktop setup --node local, code=%d err=%q", code, errOut)
+	tbFailNowIf(t, localSetupCalls.Load() != 0, "task worker must not run offline local desktop setup")
 	t.Setenv("PEBBLE_TASK_ID", "")
 	t.Setenv("PEBBLE_BOT_ID", "")
 	botWS := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(botWS, ".pebble"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(botWS, ".pebble"), 0o700))
 	ctxBytes, _ := json.Marshal(map[string]any{"version": 1, "hubUrl": api.URL, "botId": "ops"})
-	if err := os.WriteFile(filepath.Join(botWS, ".pebble", "context.json"), ctxBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(botWS, ".pebble", "context.json"), ctxBytes, 0o600))
 	remoteStatus.Store(http.StatusForbidden)
 	_, errOut, code = runIn(botWS, "desktop", "setup", "--node", "local")
-	if code == 0 || !strings.Contains(errOut, "admin credentials required") {
-		t.Fatalf("expected bot workspace desktop setup --node local to route to Hub 403, code=%d err=%q", code, errOut)
-	}
-	if localSetupCalls.Load() != 0 {
-		t.Fatal("bot workspace must never fall back to offline local desktop setup")
-	}
-	if len(remoteTargets) != 1 || remoteTargets[0] != "local" {
-		t.Fatalf("expected Hub /api/desktop/setup called with target=local, got %v", remoteTargets)
-	}
-
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "admin credentials required"), "expected bot workspace desktop setup --node local to route to Hub 403, code=%d err=%q", code, errOut)
+	tbFailNowIf(t, localSetupCalls.Load() != 0, "bot workspace must never fall back to offline local desktop setup")
+	tbFailIf(t, len(remoteTargets) != 1 || remoteTargets[0] != "local", "expected Hub /api/desktop/setup called with target=local, got %v", remoteTargets)
 	t.Setenv("PEBBLE_MCP_ROLE", "computer_use")
 	_, errOut, code = runIn(plainDir, "desktop", "setup", "--node", "local")
-	if code == 0 || !strings.Contains(errOut, "computer-use") {
-		t.Fatalf("expected computer_use rejected on desktop setup, code=%d err=%q", code, errOut)
-	}
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "computer-use"), "expected computer_use rejected on desktop setup, code=%d err=%q", code, errOut)
 	t.Setenv("PEBBLE_MCP_ROLE", "")
-
 	t.Setenv("PEBBLE_API_TOKEN", "master-admin-tok")
 	remoteStatus.Store(http.StatusOK)
 	out, errOut, code := runIn(plainDir, "desktop", "setup", "--node", "local")
-	if code != 0 || !strings.Contains(out, `"mode": "local"`) || localSetupCalls.Load() != 1 {
-		t.Fatalf("expected operator local setup to succeed: code=%d localCalls=%d out=%q err=%q", code, localSetupCalls.Load(), out, errOut)
-	}
+	tbLazyF(t, code != 0 || !strings.Contains(out, `"mode": "local"`) || localSetupCalls.Load() != 1, "expected operator local setup to succeed: code=%d localCalls=%d out=%q err=%q", func() []any { return []any{code, localSetupCalls.Load(), out, errOut} })
 	out, errOut, code = runIn(plainDir, "desktop", "setup", "--node", "mac-studio")
-	if code != 0 || !strings.Contains(out, `"target": "mac-studio"`) {
-		t.Fatalf("expected operator remote setup to succeed: code=%d out=%q err=%q", code, out, errOut)
-	}
-
+	tbFailIf(t, code != 0 || !strings.Contains(out, `"target": "mac-studio"`), "expected operator remote setup to succeed: code=%d out=%q err=%q", code, out, errOut)
 	out, errOut, code = runIn(plainDir, "desktop", "power", "--node", "mac-studio", "wake")
-	if code != 0 || !strings.Contains(out, `"action": "wake"`) {
-		t.Fatalf("expected desktop power positional action to succeed: code=%d out=%q err=%q", code, out, errOut)
-	}
-	for _, bad := range [][]string{
-		{"desktop"},
-		{"desktop", "unknown"},
-		{"desktop", "power"},
-		{"desktop", "task"},
-		{"desktop", "takeover"},
-	} {
+	tbFailIf(t, code != 0 || !strings.Contains(out, `"action": "wake"`), "expected desktop power positional action to succeed: code=%d out=%q err=%q", code, out, errOut)
+	for _, bad := range [][]string{{"desktop"}, {"desktop", "unknown"}, {"desktop", "power"}, {"desktop", "task"}, {"desktop", "takeover"}} {
 		if _, _, c := runIn(plainDir, bad...); c == 0 {
 			t.Fatalf("expected error for %v", bad)
 		}
 	}
 }
-
 func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("PEBBLE_API_TOKEN", "")
 	t.Setenv("PEBBLE_TASK_ID", "")
-
 	var canApprove atomic.Bool
 	var replyHits atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/coord":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":                    "coord",
-				"coordinatorCanApprove": canApprove.Load(),
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "coord", "coordinatorCanApprove": canApprove.Load()})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/approvals/apr_cli/reply":
 			replyHits.Add(1)
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -185,7 +136,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-
 	dir := t.TempDir()
 	t.Setenv("PEBBLE_URL", api.URL)
 	run := func(args ...string) (string, string, int) {
@@ -193,7 +143,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 		code := runCommand(context.Background(), args, dir, &out, &errBuf)
 		return out.String(), errBuf.String(), code
 	}
-
 	t.Setenv("PEBBLE_BOT_ID", "coord")
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_coord")
 	if _, _, code := run("task", "approve", "--id", "apr_cli", "--decision", "allow_once"); code == 0 || replyHits.Load() != 0 {
@@ -203,7 +152,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 	if out, errOut, code := run("task", "approve", "--decision", "allow_once", "--reason", "ok", "apr_cli"); code != 0 || replyHits.Load() != 1 {
 		t.Fatalf("expected task approve to succeed after Hub enables toggle: code=%d hits=%d out=%q err=%q", code, replyHits.Load(), out, errOut)
 	}
-
 	t.Setenv("PEBBLE_BOT_ID", "")
 	t.Setenv("PEBBLE_API_TOKEN", "admin-tok")
 	if out, errOut, code := run("update", "cancel"); code != 0 || !strings.Contains(out, "Update cancelled") {
@@ -215,23 +163,15 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 	if out, errOut, code := run("update", "status", "--json"); code != 0 || !strings.Contains(out, `"channel": "stable"`) {
 		t.Fatalf("update status --json failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-
 	var ints intSliceFlag
 	if err := ints.Set("42"); err != nil || ints.String() != "[42]" {
 		t.Fatalf("intSliceFlag valid failed: %v %q", err, ints.String())
 	}
-	if err := ints.Set("abc"); err == nil {
-		t.Fatal("expected intSliceFlag invalid int error")
-	}
+	tbFailNowIf(t, ints.Set("abc") == nil, "expected intSliceFlag invalid int error")
 	opts, err := parseMCPServerOptions([]string{"--hub-url", "http://127.0.0.1:9999", "--bot-id", "b1", "--config", "/tmp/c.json", "--token", "t1", "--toolset", "full"}, dir, &bytes.Buffer{})
-	if err != nil || opts.HubURL != "http://127.0.0.1:9999" || opts.SelfBotID != "b1" || opts.Toolset != "full" {
-		t.Fatalf("parseMCPServerOptions failed: opts=%+v err=%v", opts, err)
-	}
-
+	tbFailIf(t, err != nil || opts.HubURL != "http://127.0.0.1:9999" || opts.SelfBotID != "b1" || opts.Toolset != "full", "parseMCPServerOptions failed: opts=%+v err=%v", opts, err)
 	contentFile := filepath.Join(dir, "payload.txt")
-	if err := os.WriteFile(contentFile, []byte("hello-node"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(contentFile, []byte("hello-node"), 0o644))
 	if out, errOut, code := run("node", "list"); code != 0 || !strings.Contains(out, `"n1"`) {
 		t.Fatalf("node list failed: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -241,33 +181,12 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 	if out, errOut, code := run("node", "file", "--node", "n1", "--op", "write", "--path", "/tmp/x", "--content-file", "payload.txt"); code != 0 || !strings.Contains(out, "done") {
 		t.Fatalf("node file --content-file failed: code=%d out=%q err=%q", code, out, errOut)
 	}
-	for _, memCmd := range [][]string{
-		{"memory", "embed", "status"},
-		{"memory", "embed", "install", "--model", "bge", "--activate"},
-		{"memory", "embed", "cancel"},
-		{"memory", "embed", "uninstall", "--model", "bge", "--remove-runtime"},
-		{"memory", "embed", "stop"},
-		{"memory", "dream", "--force"},
-		{"memory", "reindex"},
-		{"memory", "import-magpie", "--dry-run"},
-	} {
+	for _, memCmd := range [][]string{{"memory", "embed", "status"}, {"memory", "embed", "install", "--model", "bge", "--activate"}, {"memory", "embed", "cancel"}, {"memory", "embed", "uninstall", "--model", "bge", "--remove-runtime"}, {"memory", "embed", "stop"}, {"memory", "dream", "--force"}, {"memory", "reindex"}, {"memory", "import-magpie", "--dry-run"}} {
 		if _, errOut, code := run(memCmd...); code != 0 {
 			t.Fatalf("%v failed: code=%d err=%q", memCmd, code, errOut)
 		}
 	}
-
-	for _, bad := range [][]string{
-		{"bot"}, {"bot", "nope"}, {"bot", "delete"}, {"bot", "message"}, {"bot", "send"},
-		{"cache"}, {"cache", "nope"}, {"cache", "probe"}, {"cache", "cancel"}, {"cache", "delete"},
-		{"memory"}, {"memory", "nope"}, {"memory", "read"}, {"memory", "save"}, {"memory", "forget"}, {"memory", "embed"}, {"memory", "embed", "nope"},
-		{"node"}, {"node", "nope"}, {"node", "exec"}, {"node", "file"},
-		{"routine"}, {"routine", "nope"}, {"routine", "delete"}, {"routine", "run"},
-		{"session"}, {"session", "nope"}, {"session", "search"},
-		{"settings"}, {"settings", "nope"},
-		{"stage"}, {"stage", "nope"}, {"stage", "open"},
-		{"task"}, {"task", "nope"}, {"task", "get"}, {"task", "spawn"}, {"task", "read"}, {"task", "send"}, {"task", "cancel"}, {"task", "approve"}, {"task", "diff"}, {"task", "rollback"},
-		{"update", "nope"},
-	} {
+	for _, bad := range [][]string{{"bot"}, {"bot", "nope"}, {"bot", "delete"}, {"bot", "message"}, {"bot", "send"}, {"cache"}, {"cache", "nope"}, {"cache", "probe"}, {"cache", "cancel"}, {"cache", "delete"}, {"memory"}, {"memory", "nope"}, {"memory", "read"}, {"memory", "save"}, {"memory", "forget"}, {"memory", "embed"}, {"memory", "embed", "nope"}, {"node"}, {"node", "nope"}, {"node", "exec"}, {"node", "file"}, {"routine"}, {"routine", "nope"}, {"routine", "delete"}, {"routine", "run"}, {"session"}, {"session", "nope"}, {"session", "search"}, {"settings"}, {"settings", "nope"}, {"stage"}, {"stage", "nope"}, {"stage", "open"}, {"task"}, {"task", "nope"}, {"task", "get"}, {"task", "spawn"}, {"task", "read"}, {"task", "send"}, {"task", "cancel"}, {"task", "approve"}, {"task", "diff"}, {"task", "rollback"}, {"update", "nope"}} {
 		if _, _, code := run(bad...); code == 0 {
 			t.Fatalf("expected non-zero exit code for %v", bad)
 		}

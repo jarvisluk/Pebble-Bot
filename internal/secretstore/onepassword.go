@@ -18,13 +18,10 @@ type ProviderMatch struct {
 	Username string `json:"username,omitempty"`
 	Vault    string `json:"vault,omitempty"`
 }
-
 type FieldMapping struct {
-	Name   string
-	Kind   string
-	Secret bool
+	Name, Kind string
+	Secret     bool
 }
-
 type opListItem struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -36,7 +33,6 @@ type opListItem struct {
 		Href string `json:"href"`
 	} `json:"urls"`
 }
-
 type opFullItem struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
@@ -55,16 +51,13 @@ func ExtractHost(rawURL string) string {
 	if rawURL == "" {
 		return ""
 	}
-	if !strings.Contains(rawURL, "://") {
-		rawURL = "https://" + rawURL
-	}
+	zzIf(!strings.Contains(rawURL, "://"), func() { rawURL = "https://" + rawURL })
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(u.Hostname()))
 }
-
 func hostsMatch(targetHost, candidateURL string) bool {
 	if targetHost == "" {
 		return false
@@ -76,14 +69,12 @@ func hostsMatch(targetHost, candidateURL string) bool {
 	if candHost == targetHost {
 		return true
 	}
-	t := strings.TrimPrefix(targetHost, "www.")
-	c := strings.TrimPrefix(candHost, "www.")
+	t, c := strings.TrimPrefix(targetHost, "www."), strings.TrimPrefix(candHost, "www.")
 	if t == c {
 		return true
 	}
 	return strings.HasSuffix(t, "."+c) || strings.HasSuffix(c, "."+t)
 }
-
 func FindOnePasswordMatches(ctx context.Context, rawURL string) []ProviderMatch {
 	targetHost := ExtractHost(rawURL)
 	if targetHost == "" {
@@ -102,7 +93,6 @@ func FindOnePasswordMatches(ctx context.Context, rawURL string) []ProviderMatch 
 	}
 	return matchOPItemsJSON(out, targetHost)
 }
-
 func matchOPItemsJSON(raw []byte, targetHost string) []ProviderMatch {
 	var items []opListItem
 	if err := json.Unmarshal(raw, &items); err != nil {
@@ -120,20 +110,13 @@ func matchOPItemsJSON(raw []byte, targetHost string) []ProviderMatch {
 		if !matched {
 			continue
 		}
-		matches = append(matches, ProviderMatch{
-			Provider: "onepassword",
-			ItemID:   strings.TrimSpace(item.ID),
-			Title:    strings.TrimSpace(item.Title),
-			Username: strings.TrimSpace(item.AdditionalInfo),
-			Vault:    strings.TrimSpace(item.Vault.Name),
-		})
+		matches = append(matches, ProviderMatch{Provider: "onepassword", ItemID: strings.TrimSpace(item.ID), Title: strings.TrimSpace(item.Title), Username: strings.TrimSpace(item.AdditionalInfo), Vault: strings.TrimSpace(item.Vault.Name)})
 		if len(matches) >= 5 {
 			break
 		}
 	}
 	return matches
 }
-
 func ReadOnePasswordItem(ctx context.Context, itemID string, fields []FieldMapping) (map[string]string, error) {
 	itemID = strings.TrimSpace(itemID)
 	if itemID == "" {
@@ -152,7 +135,6 @@ func ReadOnePasswordItem(ctx context.Context, itemID string, fields []FieldMappi
 	}
 	return extractOPFields(out, fields)
 }
-
 func extractOPFields(raw []byte, requested []FieldMapping) (map[string]string, error) {
 	var item opFullItem
 	if err := json.Unmarshal(raw, &item); err != nil {
@@ -161,12 +143,8 @@ func extractOPFields(raw []byte, requested []FieldMapping) (map[string]string, e
 	var username, password, otp string
 	byLabel := make(map[string]string, len(item.Fields))
 	for _, f := range item.Fields {
-		purpose := strings.ToUpper(strings.TrimSpace(f.Purpose))
-		ftype := strings.ToUpper(strings.TrimSpace(f.Type))
-		lbl := strings.ToLower(strings.TrimSpace(f.Label))
-		if lbl != "" && f.Value != "" {
-			byLabel[lbl] = f.Value
-		}
+		purpose, ftype, lbl := strings.ToUpper(strings.TrimSpace(f.Purpose)), strings.ToUpper(strings.TrimSpace(f.Type)), strings.ToLower(strings.TrimSpace(f.Label))
+		zzIf(lbl != "" && f.Value != "", func() { byLabel[lbl] = f.Value })
 		switch {
 		case purpose == "USERNAME" && username == "":
 			username = f.Value
@@ -180,18 +158,15 @@ func extractOPFields(raw []byte, requested []FieldMapping) (map[string]string, e
 			}
 		}
 	}
-
 	if len(requested) == 0 {
 		if password == "" {
 			return nil, errors.New("1Password item has no password field")
 		}
 		return map[string]string{"": password}, nil
 	}
-
 	out := make(map[string]string, len(requested))
 	for _, req := range requested {
-		kind := strings.ToLower(strings.TrimSpace(req.Kind))
-		nameLower := strings.ToLower(strings.TrimSpace(req.Name))
+		kind, nameLower := strings.ToLower(strings.TrimSpace(req.Kind)), strings.ToLower(strings.TrimSpace(req.Name))
 		var val string
 		switch {
 		case kind == "username" || kind == "email" || (!req.Secret && (nameLower == "username" || nameLower == "email" || nameLower == "user" || nameLower == "account")):

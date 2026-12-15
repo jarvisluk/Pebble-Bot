@@ -12,33 +12,18 @@ import (
 	"time"
 )
 
-const (
-	RelDir       = "state/secrets"
-	RefPrefix    = "pbl_sec_"
-	DefaultTTL   = 30 * time.Minute
-	MaxTTL       = 24 * time.Hour
-	MinTTL       = 1 * time.Minute
-	sweepEvery   = 5 * time.Minute
-)
+const RelDir, RefPrefix, DefaultTTL, MaxTTL, MinTTL, sweepEvery = "state/secrets", "pbl_sec_", 30 * time.Minute, 24 * time.Hour, 1 * time.Minute, 5 * time.Minute
 
-var (
-	ErrRefNotFound = errors.New("secret ref not found or expired")
-	ErrRefMismatch = errors.New("secret ref does not belong to this bot")
-	ErrStoreClosed = errors.New("secret store is closed")
-)
+var ErrRefNotFound, ErrRefMismatch, ErrStoreClosed = errors.New("secret ref not found or expired"), errors.New("secret ref does not belong to this bot"), errors.New("secret store is closed")
 
 type trackedFile struct {
 	path      string
 	expiresAt time.Time
 }
-
 type trackedRef struct {
-	secretID  string
-	botID     string
-	value     string
-	expiresAt time.Time
+	secretID, botID, value string
+	expiresAt              time.Time
 }
-
 type Store struct {
 	dir     string
 	mu      sync.Mutex
@@ -57,25 +42,18 @@ func New(dir string) (*Store, error) {
 	if err := ensurePrivateDir(dir); err != nil {
 		return nil, err
 	}
-	s := &Store{
-		dir:    dir,
-		byID:   make(map[string][]trackedFile),
-		refs:   make(map[string]trackedRef),
-		stopCh: make(chan struct{}),
-	}
+	s := &Store{dir: dir, byID: make(map[string][]trackedFile), refs: make(map[string]trackedRef), stopCh: make(chan struct{})}
 	s.sweepOrphansOnStart()
 	s.closeWG.Add(1)
 	go s.sweepLoop()
 	return s, nil
 }
-
 func (s *Store) Dir() string {
 	if s == nil {
 		return ""
 	}
 	return s.dir
 }
-
 func NormalizeTTL(ttl time.Duration) time.Duration {
 	if ttl <= 0 {
 		return DefaultTTL
@@ -83,12 +61,8 @@ func NormalizeTTL(ttl time.Duration) time.Duration {
 	if ttl < MinTTL {
 		return MinTTL
 	}
-	if ttl > MaxTTL {
-		return MaxTTL
-	}
-	return ttl
+	return zzPick(ttl > MaxTTL, MaxTTL, ttl)
 }
-
 func ensurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create secret dir: %w", err)
@@ -98,13 +72,11 @@ func ensurePrivateDir(dir string) error {
 	}
 	return nil
 }
-
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
 func writePrivateAtomic(dir, value string) (string, error) {
 	if err := ensurePrivateDir(dir); err != nil {
 		return "", err
@@ -136,20 +108,16 @@ func writePrivateAtomic(dir, value string) (string, error) {
 	}
 	return finalPath, nil
 }
-
 func wipeAndRemove(path string) {
 	if path == "" {
 		return
 	}
 	if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 		if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
-			zeros := make([]byte, min(st.Size(), 64*1024))
-			rem := st.Size()
+			zeros, rem := make([]byte, min(st.Size(), 64*1024)), st.Size()
 			for rem > 0 {
 				chunk := zeros
-				if int64(len(chunk)) > rem {
-					chunk = zeros[:rem]
-				}
+				zzIf(int64(len(chunk)) > rem, func() { chunk = zeros[:rem] })
 				n, wErr := f.Write(chunk)
 				if wErr != nil || n <= 0 {
 					break
@@ -161,30 +129,24 @@ func wipeAndRemove(path string) {
 	}
 	_ = os.Remove(path)
 }
-
 func (s *Store) WriteFile(secretID, value string, ttl time.Duration) (string, time.Time, error) {
 	if s == nil {
 		return "", time.Time{}, ErrStoreClosed
 	}
 	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
-		secretID = "sec_" + randomHex(8)
-	}
+	zzIf(secretID == "", func() { secretID = "sec_" + randomHex(8) })
 	ttl = NormalizeTTL(ttl)
 	expiresAt := time.Now().UTC().Add(ttl)
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return "", time.Time{}, ErrStoreClosed
 	}
 	s.mu.Unlock()
-
 	path, err := writePrivateAtomic(s.dir, value)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -195,27 +157,21 @@ func (s *Store) WriteFile(secretID, value string, ttl time.Duration) (string, ti
 	s.mu.Unlock()
 	return path, expiresAt, nil
 }
-
 func (s *Store) WriteFiles(secretID string, values map[string]string, ttl time.Duration) (map[string]string, time.Time, error) {
 	if s == nil {
 		return nil, time.Time{}, ErrStoreClosed
 	}
 	secretID = strings.TrimSpace(secretID)
-	if secretID == "" {
-		secretID = "sec_" + randomHex(8)
-	}
+	zzIf(secretID == "", func() { secretID = "sec_" + randomHex(8) })
 	ttl = NormalizeTTL(ttl)
 	expiresAt := time.Now().UTC().Add(ttl)
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return nil, time.Time{}, ErrStoreClosed
 	}
 	s.mu.Unlock()
-
-	out := make(map[string]string, len(values))
-	created := make([]trackedFile, 0, len(values))
+	out, created := make(map[string]string, len(values)), make([]trackedFile, 0, len(values))
 	for k, v := range values {
 		p, err := writePrivateAtomic(s.dir, v)
 		if err != nil {
@@ -224,10 +180,8 @@ func (s *Store) WriteFiles(secretID string, values map[string]string, ttl time.D
 			}
 			return nil, time.Time{}, err
 		}
-		out[k] = p
-		created = append(created, trackedFile{path: p, expiresAt: expiresAt})
+		out[k], created = p, append(created, trackedFile{path: p, expiresAt: expiresAt})
 	}
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -240,35 +194,25 @@ func (s *Store) WriteFiles(secretID string, values map[string]string, ttl time.D
 	s.mu.Unlock()
 	return out, expiresAt, nil
 }
-
 func (s *Store) SaveRef(secretID, botID, value string, ttl time.Duration) (string, time.Time, error) {
 	if s == nil {
 		return "", time.Time{}, ErrStoreClosed
 	}
 	ttl = NormalizeTTL(ttl)
-	expiresAt := time.Now().UTC().Add(ttl)
-	ref := RefPrefix + randomHex(20)
-
+	expiresAt, ref := time.Now().UTC().Add(ttl), RefPrefix+randomHex(20)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return "", time.Time{}, ErrStoreClosed
 	}
-	s.refs[ref] = trackedRef{
-		secretID:  strings.TrimSpace(secretID),
-		botID:     strings.TrimSpace(botID),
-		value:     value,
-		expiresAt: expiresAt,
-	}
+	s.refs[ref] = trackedRef{secretID: strings.TrimSpace(secretID), botID: strings.TrimSpace(botID), value: value, expiresAt: expiresAt}
 	return ref, expiresAt, nil
 }
-
 func (s *Store) ConsumeRef(ref, botID string) (string, error) {
 	if s == nil {
 		return "", ErrStoreClosed
 	}
-	ref = strings.TrimSpace(ref)
-	botID = strings.TrimSpace(botID)
+	ref, botID = strings.TrimSpace(ref), strings.TrimSpace(botID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.refs[ref]
@@ -285,7 +229,6 @@ func (s *Store) ConsumeRef(ref, botID string) (string, error) {
 	delete(s.refs, ref)
 	return entry.value, nil
 }
-
 func (s *Store) Revoke(secretID string) int {
 	if s == nil {
 		return 0
@@ -305,13 +248,11 @@ func (s *Store) Revoke(secretID string) int {
 		}
 	}
 	s.mu.Unlock()
-
 	for _, tf := range files {
 		wipeAndRemove(tf.path)
 	}
 	return removed
 }
-
 func (s *Store) SweepExpired() int {
 	if s == nil {
 		return 0
@@ -319,7 +260,6 @@ func (s *Store) SweepExpired() int {
 	now := time.Now().UTC()
 	var toDelete []string
 	removed := 0
-
 	s.mu.Lock()
 	for id, files := range s.byID {
 		kept := files[:0]
@@ -343,14 +283,12 @@ func (s *Store) SweepExpired() int {
 		}
 	}
 	s.mu.Unlock()
-
 	for _, p := range toDelete {
 		wipeAndRemove(p)
 		removed++
 	}
 	return removed
 }
-
 func (s *Store) sweepOrphansOnStart() {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -358,12 +296,9 @@ func (s *Store) sweepOrphansOnStart() {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, "s_") {
-			wipeAndRemove(filepath.Join(s.dir, name))
-		}
+		zzIf(strings.HasPrefix(name, "s_"), func() { wipeAndRemove(filepath.Join(s.dir, name)) })
 	}
 }
-
 func (s *Store) sweepLoop() {
 	defer s.closeWG.Done()
 	ticker := time.NewTicker(sweepEvery)
@@ -377,7 +312,6 @@ func (s *Store) sweepLoop() {
 		}
 	}
 }
-
 func (s *Store) Close() {
 	if s == nil {
 		return
@@ -394,11 +328,9 @@ func (s *Store) Close() {
 			toDelete = append(toDelete, tf.path)
 		}
 	}
-	s.byID = make(map[string][]trackedFile)
-	s.refs = make(map[string]trackedRef)
+	s.byID, s.refs = make(map[string][]trackedFile), make(map[string]trackedRef)
 	close(s.stopCh)
 	s.mu.Unlock()
-
 	s.closeWG.Wait()
 	for _, p := range toDelete {
 		wipeAndRemove(p)

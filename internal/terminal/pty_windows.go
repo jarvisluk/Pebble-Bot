@@ -17,15 +17,10 @@ func defaultShellBinary() string {
 	}
 	return "cmd.exe"
 }
-
 func startShellPTY(shellPath, cwd string, env []string, cols, rows uint16) (*exec.Cmd, *os.File, error) {
 	return nil, nil, errors.New("interactive PTY terminal is not supported on Windows yet")
 }
-
-func resizeShellPTY(_ *os.File, _, _ uint16) error {
-	return nil
-}
-
+func resizeShellPTY(_ *os.File, _, _ uint16) error { return nil }
 func terminateProcessTree(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return

@@ -28,39 +28,29 @@ import (
 	"unicode/utf8"
 )
 
-var (
-	errTurnUserStopped = errors.New("stopped by user")
-	errTurnHubShutdown = errors.New("hub shutting down")
-)
+var errTurnUserStopped, errTurnHubShutdown = errors.New("stopped by user"), errors.New("hub shutting down")
 
 type turnRecoveryMeta struct {
-	overridePrompt          string
-	attachRunID             string
-	inFlightRunID           string
-	recoveryCount           int
-	restoredScopedTokenHash string
+	overridePrompt, attachRunID, inFlightRunID string
+	recoveryCount                              int
+	restoredScopedTokenHash                    string
 }
-
 type turnJob struct {
-	ctx                     context.Context
-	prompt                  string
-	overridePrompt          string
-	attachments             []harness.Attachment
-	opts                    SendOptions
-	userMsgID               string
-	queuedSessionID         string
-	queuedTurn              int
-	countsAsUserQueued      bool
-	queuedHarness           string
-	autoCompactBeforeTokens int
-	attachRunID             string
-	inFlightRunID           string
-	recoveryCount           int
-	restoredScopedTokenHash string
-	onTurnDone              func()
-	respCh                  chan turnResponse
+	ctx                        context.Context
+	prompt, overridePrompt     string
+	attachments                []harness.Attachment
+	opts                       SendOptions
+	userMsgID, queuedSessionID string
+	queuedTurn                 int
+	countsAsUserQueued         bool
+	queuedHarness              string
+	autoCompactBeforeTokens    int
+	attachRunID, inFlightRunID string
+	recoveryCount              int
+	restoredScopedTokenHash    string
+	onTurnDone                 func()
+	respCh                     chan turnResponse
 }
-
 type turnResponse struct {
 	res *harness.TurnResult
 	err error
@@ -69,118 +59,83 @@ type turnResponse struct {
 const botLaneQueueCap = 64
 
 type botLane struct {
-	bot               config.BotConfig
-	slots             chan struct{}
-	enqueueMu         sync.Mutex
-	stopping          bool
-	queueMu           sync.Mutex
-	pendingJobs       []*queuedBotJob
-	nextMemSeq        int64
-	wakeCh            chan struct{}
-	queueHeld         atomic.Bool
-	stopRequested     atomic.Bool
-	steer             activeSteerHandle
-	steerReadMu       sync.Mutex
-	hasPendingSteers  atomic.Bool
-	pendingSteerIDs   []string
-	busy              atomic.Bool
-	directUserTurn    atomic.Bool
-	compacting        atomic.Bool
-	autoCompactQueued atomic.Bool
-	queued            atomic.Int64
-	queuedUser        atomic.Int64
-	statusEmitMu      sync.Mutex
-	stopCh            chan struct{}
-	stopped           chan struct{}
-	stopOnce          sync.Once
-
-	sessionGen atomic.Uint64
-
-	turnSentCount          atomic.Int64
-	turnSteeredByUser      atomic.Bool
-	turnSentAfterUserSteer atomic.Int64
-	turnMu          sync.Mutex
-	activeSessionID string
-	activeTurn      int
-	turnLastMsgID   string
-	turnSentTexts   []string
-
-	// Live in-flight turn state for direct user-visible turns.
-	liveMu         sync.Mutex
-	live           *LiveTurnStatus
-	liveChunk      []byte
-	liveChunkDirty bool
-	liveTimer      *time.Timer
-
-	rotateMu       sync.Mutex
-	pendingRotate  bool
-	pendingHandoff string
-
-	compactMu               sync.Mutex
-	lastCompactSessionID    string
-	lastCompactHarness      string
-	lastCompactTurn         int
-	lastCompactAt           time.Time
-	lastCompactAfterTokens  int
-	compactFailures         int
-	compactLowGain          bool
-	pendingCompactDividerID string
-	pendingCompactSessionID string
-	pendingCompactHarness   string
-	pendingCompactBeforeTok int
-	pendingCompactRecord    state.ContextRotationRecord
-
-	cancelMu         sync.Mutex
-	cancel           context.CancelCauseFunc
-	activePauseGroup *harness.TurnTimeoutPauseGroup
-
-	projCtxMu         sync.Mutex
-	projCtxKey        string
-	projCtxDigest     string
-	lastProjSessID    string
-	lastProjHarness   string
-	lastProjTarget    string
-	lastProjDigest    string
-	sessionProjTarget string
-	sessionProjSessID string
+	bot                                                                                                                              config.BotConfig
+	slots                                                                                                                            chan struct{}
+	enqueueMu                                                                                                                        sync.Mutex
+	stopping                                                                                                                         bool
+	queueMu                                                                                                                          sync.Mutex
+	pendingJobs                                                                                                                      []*queuedBotJob
+	nextMemSeq                                                                                                                       int64
+	wakeCh                                                                                                                           chan struct{}
+	queueHeld, stopRequested                                                                                                         atomic.Bool
+	steer                                                                                                                            activeSteerHandle
+	steerReadMu                                                                                                                      sync.Mutex
+	hasPendingSteers                                                                                                                 atomic.Bool
+	pendingSteerIDs                                                                                                                  []string
+	busy, directUserTurn, compacting, autoCompactQueued                                                                              atomic.Bool
+	queued, queuedUser                                                                                                               atomic.Int64
+	statusEmitMu                                                                                                                     sync.Mutex
+	stopCh, stopped                                                                                                                  chan struct{}
+	stopOnce                                                                                                                         sync.Once
+	sessionGen                                                                                                                       atomic.Uint64
+	turnSentCount                                                                                                                    atomic.Int64
+	turnSteeredByUser                                                                                                                atomic.Bool
+	turnSentAfterUserSteer                                                                                                           atomic.Int64
+	turnMu                                                                                                                           sync.Mutex
+	activeSessionID                                                                                                                  string
+	activeTurn                                                                                                                       int
+	turnLastMsgID                                                                                                                    string
+	turnSentTexts                                                                                                                    []string
+	liveMu                                                                                                                           sync.Mutex
+	live                                                                                                                             *LiveTurnStatus
+	liveChunk                                                                                                                        []byte
+	liveChunkDirty                                                                                                                   bool
+	liveTimer                                                                                                                        *time.Timer
+	rotateMu                                                                                                                         sync.Mutex
+	pendingRotate                                                                                                                    bool
+	pendingHandoff                                                                                                                   string
+	compactMu                                                                                                                        sync.Mutex
+	lastCompactSessionID, lastCompactHarness                                                                                         string
+	lastCompactTurn                                                                                                                  int
+	lastCompactAt                                                                                                                    time.Time
+	lastCompactAfterTokens, compactFailures                                                                                          int
+	compactLowGain                                                                                                                   bool
+	pendingCompactDividerID, pendingCompactSessionID, pendingCompactHarness                                                          string
+	pendingCompactBeforeTok                                                                                                          int
+	pendingCompactRecord                                                                                                             state.ContextRotationRecord
+	cancelMu                                                                                                                         sync.Mutex
+	cancel                                                                                                                           context.CancelCauseFunc
+	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
+	projCtxMu                                                                                                                        sync.Mutex
+	projCtxKey, projCtxDigest, lastProjSessID, lastProjHarness, lastProjTarget, lastProjDigest, sessionProjTarget, sessionProjSessID string
 }
 
 func (l *botLane) clearInjectedProjectContext() {
 	l.projCtxMu.Lock()
-	l.lastProjSessID = ""
-	l.lastProjHarness = ""
-	l.lastProjTarget = ""
-	l.lastProjDigest = ""
+	l.lastProjSessID, l.lastProjHarness, l.lastProjTarget, l.lastProjDigest = "", "", "", ""
 	l.projCtxMu.Unlock()
 }
-
 func projectsContextRuntimeKey(sessionID, harnessKind, runtimeSessionID string) string {
 	return strings.TrimSpace(sessionID) + "|" + strings.TrimSpace(harnessKind) + "|" + strings.TrimSpace(runtimeSessionID)
 }
-
 func projectsContextDigest(projCtx string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(projCtx)))
 	return hex.EncodeToString(sum[:])
 }
-
 func (l *botLane) recordProjectsContextInjected(sessionID, harnessKind, runtimeSessionID, projCtx string) {
 	if l == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(runtimeSessionID) == "" {
 		return
 	}
-	key := projectsContextRuntimeKey(sessionID, harnessKind, runtimeSessionID)
-	dig := projectsContextDigest(projCtx)
+	key, dig := projectsContextRuntimeKey(sessionID, harnessKind, runtimeSessionID), projectsContextDigest(projCtx)
 	l.projCtxMu.Lock()
-	l.projCtxKey = key
-	l.projCtxDigest = dig
+	l.projCtxKey, l.projCtxDigest = key, dig
 	l.projCtxMu.Unlock()
 }
-
 func (l *botLane) projectsContextDeltaNeeded(sessionID, harnessKind, runtimeSessionID, projCtx string) bool {
 	if l == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(runtimeSessionID) == "" {
 		return false
 	}
-	key := projectsContextRuntimeKey(sessionID, harnessKind, runtimeSessionID)
-	dig := projectsContextDigest(projCtx)
+	key, dig := projectsContextRuntimeKey(sessionID, harnessKind, runtimeSessionID), projectsContextDigest(projCtx)
 	l.projCtxMu.Lock()
 	defer l.projCtxMu.Unlock()
 	if l.projCtxKey != key || l.projCtxDigest == "" {
@@ -188,7 +143,6 @@ func (l *botLane) projectsContextDeltaNeeded(sessionID, harnessKind, runtimeSess
 	}
 	return l.projCtxDigest != dig
 }
-
 func (l *botLane) addPendingSteerRead(msgID string) {
 	msgID = strings.TrimSpace(msgID)
 	if l == nil || msgID == "" {
@@ -199,7 +153,6 @@ func (l *botLane) addPendingSteerRead(msgID string) {
 	l.hasPendingSteers.Store(true)
 	l.steerReadMu.Unlock()
 }
-
 func (l *botLane) takePendingSteerReads() []string {
 	if l == nil || !l.hasPendingSteers.Load() {
 		return nil
@@ -215,7 +168,6 @@ func (l *botLane) takePendingSteerReads() []string {
 	l.hasPendingSteers.Store(false)
 	return out
 }
-
 func (l *botLane) clearPendingSteerReads() {
 	if l == nil || !l.hasPendingSteers.Load() {
 		return
@@ -225,7 +177,6 @@ func (l *botLane) clearPendingSteerReads() {
 	l.hasPendingSteers.Store(false)
 	l.steerReadMu.Unlock()
 }
-
 func (h *Hub) markLaneSteeredRead(lane *botLane) {
 	if h == nil || lane == nil || !lane.hasPendingSteers.Load() {
 		return
@@ -240,14 +191,9 @@ func (h *Hub) markLaneSteeredRead(lane *botLane) {
 		return
 	}
 	for _, msg := range updated {
-		h.broadcast(Event{
-			Type:    "message_updated",
-			BotID:   msg.BotID,
-			Payload: msg,
-		})
+		h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: msg})
 	}
 }
-
 func (l *botLane) beginStop(cause error) {
 	l.enqueueMu.Lock()
 	l.stopping = true
@@ -261,31 +207,19 @@ func (l *botLane) beginStop(cause error) {
 		cancel(cause)
 	}
 }
-
-func (l *botLane) waitStopped() {
-	<-l.stopped
-}
-
+func (l *botLane) waitStopped() { <-l.stopped }
 func (l *botLane) stop() {
 	l.beginStop(errTurnHubShutdown)
 	l.waitStopped()
 }
-
 func (h *Hub) startLaneLocked(bot config.BotConfig) {
-	lane := &botLane{
-		bot:     bot,
-		slots:   make(chan struct{}, botLaneQueueCap),
-		wakeCh:  make(chan struct{}, 1),
-		stopCh:  make(chan struct{}),
-		stopped: make(chan struct{}),
-	}
+	lane := &botLane{bot: bot, slots: make(chan struct{}, botLaneQueueCap), wakeCh: make(chan struct{}, 1), stopCh: make(chan struct{}), stopped: make(chan struct{})}
 	h.hydrateLanePendingFromStore(lane)
 	h.lanes[bot.ID] = lane
 	h.order = append(h.order, bot.ID)
 	h.laneWG.Add(1)
 	go h.runLane(lane)
 }
-
 func (h *Hub) emitStatus(lane *botLane) {
 	lane.statusEmitMu.Lock()
 	defer lane.statusEmitMu.Unlock()
@@ -293,17 +227,9 @@ func (h *Hub) emitStatus(lane *botLane) {
 	snap := h.snapshotLaneLocked(lane)
 	h.lanesMu.RUnlock()
 	st := h.buildBotStatus(snap)
-	h.broadcast(Event{
-		Type:    "bot_status",
-		BotID:   st.ID,
-		Payload: st,
-	})
+	h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 }
-
-func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
-	h.drainQueuedLaneJobsWithErr(lane, ErrHubClosed)
-}
-
+func (h *Hub) drainQueuedLaneJobs(lane *botLane) { h.drainQueuedLaneJobsWithErr(lane, ErrHubClosed) }
 func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 	lane.queueMu.Lock()
 	rem := lane.pendingJobs
@@ -314,7 +240,6 @@ func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 	}
 	botID := lane.bot.ID
 	lane.queueMu.Unlock()
-
 	for _, qJob := range rem {
 		job := qJob.job
 		if !isAutoCompactSource(job.opts) && lane.slots != nil {
@@ -334,7 +259,6 @@ func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 		}
 	}
 }
-
 func (h *Hub) runLane(lane *botLane) {
 	defer func() {
 		h.drainQueuedLaneJobs(lane)
@@ -347,14 +271,12 @@ func (h *Hub) runLane(lane *botLane) {
 			return
 		default:
 		}
-
 		lane.queueMu.Lock()
 		var qJob *queuedBotJob
 		if len(lane.pendingJobs) > 0 && (!lane.queueHeld.Load() || lane.pendingJobs[0].job.attachRunID != "" || lane.pendingJobs[0].job.recoveryCount > 0) {
 			qJob = lane.popNextQueuedLocked()
 		}
 		lane.queueMu.Unlock()
-
 		if qJob == nil {
 			select {
 			case <-lane.stopCh:
@@ -363,7 +285,6 @@ func (h *Hub) runLane(lane *botLane) {
 				continue
 			}
 		}
-
 		job := qJob.job
 		if !isAutoCompactSource(job.opts) && lane.slots != nil {
 			select {
@@ -393,11 +314,9 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.cancel = cancel
 		}
 		lane.cancelMu.Unlock()
-
 		h.lanesMu.RLock()
 		bot := lane.bot
 		h.lanesMu.RUnlock()
-
 		if qJob.persisted && h.store != nil {
 			_, _, _ = h.store.ClaimDeliveryByID(state.DeliveryTargetBot, bot.ID, qJob.id, 1)
 		}
@@ -407,12 +326,10 @@ func (h *Hub) runLane(lane *botLane) {
 				job.queuedSessionID = sessID
 			}
 			if !internalWakeup {
-				job.userMsgID = userMsg.ID
-				job.queuedTurn = userMsg.Turn
+				job.userMsgID, job.queuedTurn = userMsg.ID, userMsg.Turn
 			}
 			qJob.msgPersisted = true
 		}
-
 		lane.stopRequested.Store(false)
 		if isAutoCompact {
 			lane.compacting.Store(true)
@@ -420,14 +337,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{
-			overridePrompt:          job.overridePrompt,
-			attachRunID:             job.attachRunID,
-			inFlightRunID:           job.inFlightRunID,
-			recoveryCount:           job.recoveryCount,
-			restoredScopedTokenHash: job.restoredScopedTokenHash,
-		})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -440,8 +350,7 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.compacting.Store(false)
 		}
 		if qJob.persisted && h.store != nil {
-			detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) ||
-				(errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount))
+			detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) || (errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount))
 			if detachedOrRecoverable {
 				_ = h.store.AckDeliveryByID(qJob.id)
 			} else if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
@@ -458,7 +367,6 @@ func (h *Hub) runLane(lane *botLane) {
 		}
 	}
 }
-
 func (h *Hub) platformInstructionsPath() string {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -468,16 +376,13 @@ func (h *Hub) platformInstructionsPath() string {
 	}
 	return filepath.Join(sharedDir, config.PlatformInstructionsFilename)
 }
-
 func (h *Hub) buildTurnPrompt(bot config.BotConfig, prompt string, isFirstTurn bool, platPath string, pendingReceipts []state.RoutineRun, memorySnapshot string) string {
 	return h.buildTurnPromptForSession(context.Background(), bot, prompt, isFirstTurn, "", platPath, pendingReceipts, nil, memorySnapshot)
 }
-
 func (h *Hub) buildTurnPromptWithTasks(bot config.BotConfig, prompt string, isFirstTurn bool, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
 	return h.buildTurnPromptForSession(context.Background(), bot, prompt, isFirstTurn, "", platPath, pendingReceipts, pendingTasks, memorySnapshot)
 }
-
-func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
+func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -493,7 +398,6 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 			h.lanesMu.RLock()
 			sc := bot.EffectiveSessionContext(h.cfg)
 			h.lanesMu.RUnlock()
-
 			recentLimit := sc.EffectiveRecentMessages()
 			prev, hasPrev := h.store.LatestArchivedSession(bot.ID)
 			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched"
@@ -501,7 +405,6 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 			if recentLimit > 0 && allowRecentSeed {
 				recentMsgs = h.loadRecentSeedMessages(bot.ID, recentLimit, excludeMsgID)
 			}
-
 			if hasPrev {
 				details := []string{fmt.Sprintf("%d turns", prev.TurnCount), "status=" + prev.Status}
 				if prev.LastError != "" {
@@ -509,10 +412,7 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 				}
 				handoffBlock := formatHandoffNoteBlock(prev.HandoffNote)
 				if len(recentMsgs) > 0 {
-					prefixParts = append(prefixParts, fmt.Sprintf(
-						"[System Note: New session started. Previous session %s (%s) is archived. Recent messages are seeded below; use search_history to search older history. Use recall_session if you need prior context.]",
-						prev.ID, strings.Join(details, ", "),
-					))
+					prefixParts = append(prefixParts, fmt.Sprintf("[System Note: New session started. Previous session %s (%s) is archived. Recent messages are seeded below; use search_history to search older history. Use recall_session if you need prior context.]", prev.ID, strings.Join(details, ", ")))
 					if handoffBlock != "" {
 						prefixParts = append(prefixParts, handoffBlock)
 					}
@@ -524,21 +424,11 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 						}
 						totalBefore, _ = h.store.CountSessionContextMessagesBefore(prev.ID, excludeMsgID)
 					}
-					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{
-						Header:      "[Recent conversation window]",
-						SessionID:   prev.ID,
-						AnchorFirst: anchorFirst,
-						Messages:    recentMsgs,
-						TotalBefore: totalBefore,
-						MaxChars:    sc.EffectiveSeedMaxChars(),
-					}); block != "" {
+					if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: prev.ID, AnchorFirst: anchorFirst, Messages: recentMsgs, TotalBefore: totalBefore, MaxChars: sc.EffectiveSeedMaxChars()}); block != "" {
 						prefixParts = append(prefixParts, block)
 					}
 				} else {
-					prefixParts = append(prefixParts, fmt.Sprintf(
-						"[System Note: New session started. Previous session %s (%s) is archived. Use search_history to search older history. Use recall_session if you need prior context.]",
-						prev.ID, strings.Join(details, ", "),
-					))
+					prefixParts = append(prefixParts, fmt.Sprintf("[System Note: New session started. Previous session %s (%s) is archived. Use search_history to search older history. Use recall_session if you need prior context.]", prev.ID, strings.Join(details, ", ")))
 					if handoffBlock != "" {
 						prefixParts = append(prefixParts, handoffBlock)
 					}
@@ -557,11 +447,7 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 				}
 			} else if len(recentMsgs) > 0 {
 				prefixParts = append(prefixParts, "[System Note: Cross-host session handoff — fresh runtime session seeded with recent conversation. Search older history with search_history and expand sessions with recall_session.]")
-				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{
-					Header:   "[Recent conversation window]",
-					Messages: recentMsgs,
-					MaxChars: sc.EffectiveSeedMaxChars(),
-				}); block != "" {
+				if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", Messages: recentMsgs, MaxChars: sc.EffectiveSeedMaxChars()}); block != "" {
 					prefixParts = append(prefixParts, block)
 				}
 			}
@@ -583,7 +469,6 @@ func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfi
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
-
 func (h *Hub) buildSemanticPreRecallBlock(ctx context.Context, botID, prompt string, recentMsgs []state.ChatMessage) string {
 	if h == nil || h.memory == nil || !h.memory.EmbeddingReady() {
 		return ""
@@ -600,13 +485,7 @@ func (h *Hub) buildSemanticPreRecallBlock(ctx context.Context, botID, prompt str
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, 120*time.Millisecond)
 	defer cancel()
-	hits, err := h.memory.SearchHistoryVector(searchCtx, memory.SessionVectorSearchOpts{
-		Query:         trimmed,
-		BotID:         botID,
-		ExcludeMsgIDs: excludeIDs,
-		Limit:         3,
-		MinScore:      memory.PreRecallMinScore(),
-	})
+	hits, err := h.memory.SearchHistoryVector(searchCtx, memory.SessionVectorSearchOpts{Query: trimmed, BotID: botID, ExcludeMsgIDs: excludeIDs, Limit: 3, MinScore: memory.PreRecallMinScore()})
 	if err != nil || len(hits) == 0 {
 		return ""
 	}
@@ -621,7 +500,6 @@ func (h *Hub) buildSemanticPreRecallBlock(ctx context.Context, botID, prompt str
 	}
 	return strings.Join(lines, "\n")
 }
-
 func isShortFollowUpPrompt(prompt string) bool {
 	trimmed := strings.TrimSpace(prompt)
 	if trimmed == "" || strings.HasPrefix(trimmed, "/") {
@@ -630,24 +508,19 @@ func isShortFollowUpPrompt(prompt string) bool {
 	return utf8.RuneCountInString(trimmed) <= 24
 }
 
-const (
-	seedMessageMaxRunes     = 2500
-	maxHandoffNoteSeedRunes = 4000
-)
+const seedMessageMaxRunes, maxHandoffNoteSeedRunes = 2500, 4000
 
 func formatHandoffNoteBlock(note string) string {
 	note = strings.TrimSpace(note)
 	if note == "" {
 		return ""
 	}
-	truncated := utf8.RuneCountInString(note) > maxHandoffNoteSeedRunes
-	body := truncateRunes(note, maxHandoffNoteSeedRunes)
+	truncated, body := utf8.RuneCountInString(note) > maxHandoffNoteSeedRunes, truncateRunes(note, maxHandoffNoteSeedRunes)
 	if truncated {
 		body += "\n[Handoff note truncated; use recall_session if you need full prior context.]"
 	}
 	return "[Previous session handoff note]\n" + body
 }
-
 func (h *Hub) loadRecentSeedMessages(botID string, limit int, excludeMsgID string) []state.ChatMessage {
 	if h.store == nil || limit <= 0 {
 		return nil
@@ -668,7 +541,6 @@ func (h *Hub) loadRecentSeedMessages(botID string, limit int, excludeMsgID strin
 	}
 	return out
 }
-
 func formatSeedMessageLine(m state.ChatMessage) string {
 	var ts string
 	if parsed, ok := parseTimestamp(m.CreatedAt); ok {
@@ -697,16 +569,13 @@ func formatSeedMessageLine(m state.ChatMessage) string {
 	}
 	return fmt.Sprintf("- %s%s: %s", speaker, toolsSuffix, text)
 }
-
 func formatRecentSeedMessages(msgs []state.ChatMessage, maxChars int) string {
 	block, _ := formatRecentSeedMessagesWithCount(msgs, maxChars)
 	return block
 }
-
 func formatRecentSeedMessagesWithCount(msgs []state.ChatMessage, maxChars int) (string, int) {
 	return formatSeedWindowWithCount("[Recent conversation window]", msgs, maxChars)
 }
-
 func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars int) (string, int) {
 	if len(msgs) == 0 {
 		return "", 0
@@ -718,7 +587,6 @@ func formatSeedWindowWithCount(header string, msgs []state.ChatMessage, maxChars
 	if budget <= 0 {
 		return "", 0
 	}
-
 	var keptRev []string
 	used := 0
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -754,29 +622,9 @@ const (
 	handoffDelta
 	handoffSeed
 )
+const workspaceGitStatusTimeout, workspaceModifiedMaxFiles, workspaceWalkMaxDepth, workspaceWalkMaxEntries = 2 * time.Second, 30, 4, 500
 
-const (
-	workspaceGitStatusTimeout = 2 * time.Second
-	workspaceModifiedMaxFiles = 30
-	workspaceWalkMaxDepth     = 4
-	workspaceWalkMaxEntries   = 500
-)
-
-var workspaceMtimeSkipDirs = map[string]bool{
-	".git":         true,
-	".claude":      true,
-	".opencode":    true,
-	".pebble":      true,
-	".venv":        true,
-	".cache":       true,
-	"venv":         true,
-	"vendor":       true,
-	"node_modules": true,
-	"dist":         true,
-	"build":        true,
-	"target":       true,
-	"__pycache__":  true,
-}
+var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
 
 func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []string, paths []string) {
 	if ctx == nil {
@@ -784,7 +632,6 @@ func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []
 	}
 	gitCtx, cancel := context.WithTimeout(ctx, workspaceGitStatusTimeout)
 	defer cancel()
-
 	cmd := exec.CommandContext(gitCtx, "git", "-C", workspace, "-c", "status.relativePaths=true", "status", "--short", "--untracked-files=normal", "--", ".")
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
@@ -796,8 +643,7 @@ func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []
 		if len(line) < 4 {
 			continue
 		}
-		status := strings.TrimSpace(line[:2])
-		pathPart := strings.TrimSpace(line[3:])
+		status, pathPart := strings.TrimSpace(line[:2]), strings.TrimSpace(line[3:])
 		if idx := strings.LastIndex(pathPart, " -> "); idx >= 0 {
 			pathPart = strings.TrimSpace(pathPart[idx+4:])
 		}
@@ -810,12 +656,10 @@ func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []
 		if status != "" {
 			entry = status + " " + pathPart
 		}
-		entries = append(entries, entry)
-		paths = append(paths, pathPart)
+		entries, paths = append(entries, entry), append(paths, pathPart)
 	}
 	return entries, paths
 }
-
 func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 	if since.IsZero() {
 		return nil
@@ -823,10 +667,7 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 	var modified []string
 	inspected := 0
 	_ = filepath.WalkDir(workspace, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if p == workspace {
+		if err != nil || p == workspace {
 			return nil
 		}
 		inspected++
@@ -839,10 +680,7 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 		}
 		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if workspaceMtimeSkipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			if strings.Count(relSlash, "/") >= workspaceWalkMaxDepth {
+			if workspaceMtimeSkipDirs[d.Name()] || strings.Count(relSlash, "/") >= workspaceWalkMaxDepth {
 				return filepath.SkipDir
 			}
 			return nil
@@ -862,20 +700,16 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 	sort.Strings(modified)
 	return modified
 }
-
 func workspaceChangedFilesNote(ctx context.Context, workspace string, since time.Time, forResume bool) string {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {
 		return ""
 	}
-	info, err := os.Stat(workspace)
-	if err != nil || !info.IsDir() {
+	if info, err := os.Stat(workspace); err != nil || !info.IsDir() {
 		return ""
 	}
-
 	var entries []string
 	seenPaths := make(map[string]struct{})
-
 	if gitEntries, gitPaths := gitChangedWorkspaceFiles(ctx, workspace); len(gitEntries) > 0 {
 		for i, entry := range gitEntries {
 			entries = append(entries, entry)
@@ -884,31 +718,22 @@ func workspaceChangedFilesNote(ctx context.Context, workspace string, since time
 			}
 		}
 	}
-
 	if !since.IsZero() {
 		for _, rel := range mtimeModifiedWorkspaceFiles(workspace, since) {
 			if _, dup := seenPaths[rel]; dup {
 				continue
 			}
-			seenPaths[rel] = struct{}{}
-			entries = append(entries, rel)
+			seenPaths[rel], entries = struct{}{}, append(entries, rel)
 		}
 	}
-
 	if len(entries) == 0 {
 		return ""
 	}
 	omitted := 0
 	if len(entries) > workspaceModifiedMaxFiles {
-		omitted = len(entries) - workspaceModifiedMaxFiles
-		entries = entries[:workspaceModifiedMaxFiles]
+		omitted, entries = len(entries)-workspaceModifiedMaxFiles, entries[:workspaceModifiedMaxFiles]
 	}
-
-	header := "[Workspace modified files]"
-	if forResume {
-		header = "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]"
-	}
-	lines := make([]string, 0, len(entries)+2)
+	header, lines := zzPick(forResume, "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]", "[Workspace modified files]"), make([]string, 0, len(entries)+2)
 	lines = append(lines, header)
 	for _, e := range entries {
 		lines = append(lines, "- "+e)
@@ -918,13 +743,9 @@ func workspaceChangedFilesNote(ctx context.Context, workspace string, since time
 	}
 	return strings.Join(lines, "\n")
 }
-
 func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, since time.Time, forResume bool) string {
 	var entries []string
-	seenPaths := make(map[string]struct{})
-	seenDirs := make(map[string]struct{})
-
-	workspace := strings.TrimSpace(bot.Workspace)
+	seenPaths, seenDirs, workspace := make(map[string]struct{}), make(map[string]struct{}), strings.TrimSpace(bot.Workspace)
 	if workspace != "" {
 		if abs, err := filepath.Abs(workspace); err == nil {
 			seenDirs[abs] = struct{}{}
@@ -943,13 +764,11 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 					if _, dup := seenPaths[rel]; dup {
 						continue
 					}
-					seenPaths[rel] = struct{}{}
-					entries = append(entries, rel)
+					seenPaths[rel], entries = struct{}{}, append(entries, rel)
 				}
 			}
 		}
 	}
-
 	if h != nil {
 		localWorkspaces := h.snapshotLocalWorkspaces()
 		sort.Slice(localWorkspaces, func(i, j int) bool {
@@ -959,8 +778,7 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 			return localWorkspaces[i].Path < localWorkspaces[j].Path
 		})
 		for _, ws := range localWorkspaces {
-			projID := strings.TrimSpace(ws.ProjectID)
-			dir := strings.TrimSpace(ws.Path)
+			projID, dir := strings.TrimSpace(ws.ProjectID), strings.TrimSpace(ws.Path)
 			if projID == "" || dir == "" || !bot.CanAccessProject(projID) {
 				continue
 			}
@@ -972,8 +790,7 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 				continue
 			}
 			seenDirs[absDir] = struct{}{}
-			info, err := os.Stat(absDir)
-			if err != nil || !info.IsDir() {
+			if info, err := os.Stat(absDir); err != nil || !info.IsDir() {
 				continue
 			}
 			if gitEntries, _ := gitChangedWorkspaceFiles(ctx, absDir); len(gitEntries) > 0 {
@@ -983,21 +800,14 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 			}
 		}
 	}
-
 	if len(entries) == 0 {
 		return ""
 	}
 	omitted := 0
 	if len(entries) > workspaceModifiedMaxFiles {
-		omitted = len(entries) - workspaceModifiedMaxFiles
-		entries = entries[:workspaceModifiedMaxFiles]
+		omitted, entries = len(entries)-workspaceModifiedMaxFiles, entries[:workspaceModifiedMaxFiles]
 	}
-
-	header := "[Workspace modified files]"
-	if forResume {
-		header = "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]"
-	}
-	lines := make([]string, 0, len(entries)+2)
+	header, lines := zzPick(forResume, "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]", "[Workspace modified files]"), make([]string, 0, len(entries)+2)
 	lines = append(lines, header)
 	for _, e := range entries {
 		lines = append(lines, "- "+e)
@@ -1007,31 +817,13 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 	}
 	return strings.Join(lines, "\n")
 }
-
-func (h *Hub) buildDeltaHandoffPrompt(
-	bot config.BotConfig,
-	sessionID string,
-	prompt string,
-	deltaMsgs []state.ChatMessage,
-	maxChars int,
-	workspaceNote string,
-	pendingReceipts []state.RoutineRun,
-	pendingTasks []state.BotTask,
-) string {
+func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID, prompt string, deltaMsgs []state.ChatMessage, maxChars int, workspaceNote string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
 	var prefixParts []string
-	prefixParts = append(prefixParts, fmt.Sprintf(
-		"[System Note: Resuming your %s session on continuous logical session %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]",
-		bot.Harness, sessionID,
-	))
-	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{
-		Header:    "[Delta conversation since your last turn]",
-		SessionID: sessionID,
-		Messages:  deltaMsgs,
-		MaxChars:  maxChars,
-	}); block != "" {
+	prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Resuming your %s session on continuous logical session %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]", bot.Harness, sessionID))
+	if block, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Delta conversation since your last turn]", SessionID: sessionID, Messages: deltaMsgs, MaxChars: maxChars}); block != "" {
 		prefixParts = append(prefixParts, block)
 	}
 	if strings.TrimSpace(workspaceNote) != "" {
@@ -1045,22 +837,7 @@ func (h *Hub) buildDeltaHandoffPrompt(
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
-
-func (h *Hub) buildCrossHarnessSeedPrompt(
-	bot config.BotConfig,
-	sessionID string,
-	prompt string,
-	anchorFirst *state.ChatMessage,
-	seedMsgs []state.ChatMessage,
-	totalBefore int,
-	maxChars int,
-	workspaceNote string,
-	platPath string,
-	pendingReceipts []state.RoutineRun,
-	pendingTasks []state.BotTask,
-	memorySnapshot string,
-	isModelSwitchOnly bool,
-) string {
+func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore, maxChars int, workspaceNote, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -1071,42 +848,23 @@ func (h *Hub) buildCrossHarnessSeedPrompt(
 	if projCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)); projCtx != "" {
 		prefixParts = append(prefixParts, projCtx)
 	}
-	seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{
-		Header:      "[Recent conversation window]",
-		SessionID:   sessionID,
-		AnchorFirst: anchorFirst,
-		Messages:    seedMsgs,
-		TotalBefore: totalBefore,
-		MaxChars:    maxChars,
-	})
+	seedBlock, _ := selectAndFormatHandoffWindow(handoffWindowOpts{Header: "[Recent conversation window]", SessionID: sessionID, AnchorFirst: anchorFirst, Messages: seedMsgs, TotalBefore: totalBefore, MaxChars: maxChars})
 	if isModelSwitchOnly {
 		modelLabel := strings.TrimSpace(bot.Model)
 		if modelLabel == "" {
 			modelLabel = "default"
 		}
 		if seedBlock != "" {
-			prefixParts = append(prefixParts, fmt.Sprintf(
-				"[System Note: Model switch handoff — continuing logical session %s on %s (model %s) in a fresh native session. Recent messages from this session are seeded below; use search_history or recall_session if you need earlier context.]",
-				sessionID, bot.Harness, modelLabel,
-			))
+			prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Model switch handoff — continuing logical session %s on %s (model %s) in a fresh native session. Recent messages from this session are seeded below; use search_history or recall_session if you need earlier context.]", sessionID, bot.Harness, modelLabel))
 			prefixParts = append(prefixParts, seedBlock)
 		} else {
-			prefixParts = append(prefixParts, fmt.Sprintf(
-				"[System Note: Model switch handoff — continuing logical session %s on %s (model %s) in a fresh native session. Use search_history or recall_session if you need earlier context.]",
-				sessionID, bot.Harness, modelLabel,
-			))
+			prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Model switch handoff — continuing logical session %s on %s (model %s) in a fresh native session. Use search_history or recall_session if you need earlier context.]", sessionID, bot.Harness, modelLabel))
 		}
 	} else if seedBlock != "" {
-		prefixParts = append(prefixParts, fmt.Sprintf(
-			"[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Recent messages from this session are seeded below; use search_history or recall_session if you need earlier context.]",
-			sessionID, bot.Harness,
-		))
+		prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Recent messages from this session are seeded below; use search_history or recall_session if you need earlier context.]", sessionID, bot.Harness))
 		prefixParts = append(prefixParts, seedBlock)
 	} else {
-		prefixParts = append(prefixParts, fmt.Sprintf(
-			"[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Use search_history or recall_session if you need earlier context.]",
-			sessionID, bot.Harness,
-		))
+		prefixParts = append(prefixParts, fmt.Sprintf("[System Note: Cross-harness handoff — continuing logical session %s on %s in a fresh native session. Use search_history or recall_session if you need earlier context.]", sessionID, bot.Harness))
 	}
 	if strings.TrimSpace(workspaceNote) != "" {
 		prefixParts = append(prefixParts, strings.TrimSpace(workspaceNote))
@@ -1124,7 +882,6 @@ func (h *Hub) buildCrossHarnessSeedPrompt(
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
-
 func estimateTextTokens(s string) int {
 	if s == "" {
 		return 0
@@ -1140,7 +897,6 @@ func estimateTextTokens(s string) int {
 	est := float64(asciiCount)/3.6 + float64(nonASCIICount)*1.3
 	return int(math.Ceil(est))
 }
-
 func harnessColdStartTokens(harnessKind string) int {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
 	case "pi", "dsh":
@@ -1159,17 +915,7 @@ func harnessColdStartTokens(harnessKind string) int {
 		return 10000
 	}
 }
-
-func (h *Hub) estimateSeedTokens(
-	bot config.BotConfig,
-	sc *config.SessionContextConfig,
-	memorySnapshot string,
-	excludeMsgID string,
-	currentPrompt string,
-	platPath string,
-	pendingReceipts []state.RoutineRun,
-	pendingTasks []state.BotTask,
-) (estTokens, seedMsgs, seedChars, memChars int) {
+func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContextConfig, memorySnapshot, excludeMsgID, currentPrompt, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) (estTokens, seedMsgs, seedChars, memChars int) {
 	base := 0
 	if h.store != nil {
 		base = h.store.EmpiricalColdStartBaseTokens(bot.ID, bot.Harness)
@@ -1191,7 +937,6 @@ func (h *Hub) estimateSeedTokens(
 		}
 	}
 	estTokens = base
-
 	trimmedMem := strings.TrimSpace(memorySnapshot)
 	memChars = utf8.RuneCountInString(trimmedMem)
 	estTokens += estimateTextTokens(trimmedMem)
@@ -1205,7 +950,6 @@ func (h *Hub) estimateSeedTokens(
 	if len(pendingTasks) > 0 {
 		estTokens += estimateTextTokens(formatTaskReceiptsPrefix(pendingTasks))
 	}
-
 	if h.store == nil || sc == nil {
 		return estTokens, 0, 0, memChars
 	}
@@ -1223,7 +967,6 @@ func (h *Hub) estimateSeedTokens(
 	estTokens += estimateTextTokens(preview)
 	return estTokens, seedMsgs, seedChars, memChars
 }
-
 func formatRoutineReceiptsPrefix(receipts []state.RoutineRun) string {
 	var lines []string
 	lines = append(lines, "[Background routine receipt — results from earlier background checks, for context only; no need to repeat]")
@@ -1243,7 +986,6 @@ func formatRoutineReceiptsPrefix(receipts []state.RoutineRun) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
 func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 	var lines []string
 	lines = append(lines, "[Background task receipt — results from earlier background tasks, for context only; no need to repeat]")
@@ -1263,7 +1005,6 @@ func formatTaskReceiptsPrefix(tasks []state.BotTask) string {
 	}
 	return strings.Join(lines, "\n")
 }
-
 func truncateRunes(s string, max int) string {
 	if max <= 0 {
 		return s
@@ -1277,7 +1018,6 @@ func truncateRunes(s string, max int) string {
 	}
 	return string(r[:max-1]) + "…"
 }
-
 func formatToolCounts(order []string, counts map[string]int) []string {
 	if len(order) == 0 {
 		return nil
@@ -1292,7 +1032,6 @@ func formatToolCounts(order []string, counts map[string]int) []string {
 	}
 	return out
 }
-
 func isMissingRuntimeSessionError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -1305,23 +1044,13 @@ func isMissingRuntimeSessionError(err error) bool {
 	case harness.ErrorKindAuthRequired, harness.ErrorKindUsageLimit, harness.ErrorKindTransient, harness.ErrorKindTimeout, harness.ErrorKindCancelled:
 		return false
 	}
-	for _, p := range []string{
-		"session not found",
-		"no conversation found",
-		"conversation not found",
-		"invalid session",
-		"failed to resume",
-		"unable to resume",
-		"no rollout found",
-		"failed to read session",
-	} {
+	for _, p := range []string{"session not found", "no conversation found", "conversation not found", "invalid session", "failed to resume", "unable to resume", "no rollout found", "failed to read session"} {
 		if strings.Contains(s, p) {
 			return true
 		}
 	}
 	return false
 }
-
 func isFatalSessionError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
@@ -1333,24 +1062,13 @@ func isFatalSessionError(err error) bool {
 	if strings.Contains(s, "timed out") || strings.Contains(s, "interrupted") {
 		return false
 	}
-	patterns := []string{
-		"context_length_exceeded",
-		"context length exceeded",
-		"maximum context length",
-		"context window",
-		"prompt is too long",
-		"input is too long",
-		"too many tokens",
-	}
+	patterns := []string{"context_length_exceeded", "context length exceeded", "maximum context length", "context window", "prompt is too long", "input is too long", "too many tokens"}
 	for _, p := range patterns {
 		if strings.Contains(s, p) {
 			return true
 		}
 	}
-	if strings.Contains(s, "tool_use") && strings.Contains(s, "tool_result") {
-		return true
-	}
-	return false
+	return zzPick(strings.Contains(s, "tool_use") && strings.Contains(s, "tool_result"), true, false)
 }
 
 const maxTransientTurnRetries = 2
@@ -1376,7 +1094,6 @@ func defaultTurnRetryBackoff(retryIdx int) time.Duration {
 	jitter := time.Duration((n * int64(maxJitter)) / 65536)
 	return base + jitter
 }
-
 func (h *Hub) setTurnRetryBackoff(fn func(retryIdx int) time.Duration) {
 	if h == nil {
 		return
@@ -1387,7 +1104,6 @@ func (h *Hub) setTurnRetryBackoff(fn func(retryIdx int) time.Duration) {
 	}
 	h.turnRetryBackoff.Store(&fn)
 }
-
 func (h *Hub) retryBackoffDuration(retryIdx int) time.Duration {
 	if h != nil {
 		if fn := h.turnRetryBackoff.Load(); fn != nil && *fn != nil {
@@ -1396,7 +1112,6 @@ func (h *Hub) retryBackoffDuration(retryIdx int) time.Duration {
 	}
 	return defaultTurnRetryBackoff(retryIdx)
 }
-
 func sleepWithContext(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		select {
@@ -1415,23 +1130,12 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 		return ctx.Err()
 	}
 }
-
 func shouldRetryTransientTurn(ctx context.Context, err error, toolCount int, sentCount int64) bool {
-	if err == nil || toolCount > 0 || sentCount > 0 {
-		return false
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	if isFatalSessionError(err) {
+	if err == nil || toolCount > 0 || sentCount > 0 || ctx != nil && ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isFatalSessionError(err) {
 		return false
 	}
 	return harness.ClassifyError(err, "").IsTransientRetryable()
 }
-
 func formatCancelReason(ctx context.Context, err error) string {
 	if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
 		return "interrupted by hub shutdown"
@@ -1444,7 +1148,6 @@ func formatCancelReason(ctx context.Context, err error) string {
 	}
 	return "request canceled"
 }
-
 func firstLineSummary(s string, max int) string {
 	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 	r := []rune(s)
@@ -1456,7 +1159,6 @@ func firstLineSummary(s string, max int) string {
 	}
 	return string(r[:max-1]) + "…"
 }
-
 func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn int) {
 	if h.store == nil || msgID == "" || sessionID == "" {
 		return
@@ -1466,20 +1168,14 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 	h.InvalidateBotStatusCache(botID)
 	if updated, ok, err := h.store.GetMessageByUID(msgID); err == nil && ok {
-		h.broadcast(Event{
-			Type:    "message_updated",
-			BotID:   botID,
-			Payload: updated,
-		})
+		h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updated})
 	}
 }
-
 func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, queuedHarness string, autoCompactBeforeTokens int, rec turnRecoveryMeta) (*harness.TurnResult, error) {
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
 	}
-
 	if isAutoCompactSource(opts) {
 		if queuedHarness != "" && bot.Harness != queuedHarness {
 			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
@@ -1494,26 +1190,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			return nil, fmt.Errorf("auto-compact skipped: disabled for harness %s", bot.Harness)
 		}
 	}
-
 	h.lanesMu.RLock()
-	hubURL := h.cfg.HTTP.BaseURL()
-	cfgPath := h.cfg.ConfigPath
-	mcpCmd := config.MCPCommand(h.cfg, bot.ID)
-	cfgCopy := *h.cfg
+	hubURL, cfgPath, mcpCmd, cfgCopy := h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID), *h.cfg
 	h.lanesMu.RUnlock()
-
 	scopedTok := h.GetOrIssueBotToken(bot.ID)
 	if bot.Harness == "opencode" && bot.Workspace != "" && scopedTok != "" {
 		if info, statErr := os.Stat(bot.Workspace); statErr == nil && info.IsDir() {
 			_ = config.EnsureOpenCodeMCPConfig(&bot, &cfgCopy, scopedTok)
 		}
 	}
-	platPath := h.platformInstructionsPath()
-	extraEnv := map[string]string{
-		"PEBBLE_URL":    hubURL,
-		"PEBBLE_BOT_ID": bot.ID,
-		"PEBBLE_HOP":    strconv.Itoa(opts.Hop),
-	}
+	platPath, extraEnv := h.platformInstructionsPath(), map[string]string{"PEBBLE_URL": hubURL, "PEBBLE_BOT_ID": bot.ID, "PEBBLE_HOP": strconv.Itoa(opts.Hop)}
 	if cfgPath != "" {
 		extraEnv["PEBBLE_CONFIG"] = cfgPath
 	}
@@ -1533,7 +1219,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			extraEnv[k] = v
 		}
 	}
-
 	h.hopsMu.Lock()
 	h.hops[bot.ID] = opts.Hop
 	h.hopsMu.Unlock()
@@ -1544,7 +1229,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		delete(h.hops, bot.ID)
 		h.hopsMu.Unlock()
 	}()
-
 	var mcpEnv map[string]string
 	if scopedTok != "" {
 		mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
@@ -1556,14 +1240,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		mcpEnv["PEBBLE_COORDINATOR_CAN_APPROVE"] = "1"
 	}
-
-	isAutoCompact := isAutoCompactSource(opts)
-	fatalSessionRetried := false
-	transientRetries := 0
-	maxTotalAttempts := maxTransientTurnRetries + 2
+	isAutoCompact, fatalSessionRetried, transientRetries, maxTotalAttempts := isAutoCompactSource(opts), false, 0, maxTransientTurnRetries+2
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
-		gen := lane.sessionGen.Load()
-		isSlashCmd := strings.HasPrefix(strings.TrimSpace(prompt), "/")
+		gen, isSlashCmd := lane.sessionGen.Load(), strings.HasPrefix(strings.TrimSpace(prompt), "/")
 		var sess state.SessionRecord
 		if h.store != nil {
 			var sErr error
@@ -1580,35 +1259,28 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if userMsgID != "" && (sess.ID != queuedSessionID || queuedTurn != sess.TurnCount+1) {
 				targetTurn := sess.TurnCount + 1
 				h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
-				queuedSessionID = sess.ID
-				queuedTurn = targetTurn
+				queuedSessionID, queuedTurn = sess.ID, targetTurn
 			}
 		} else if isAutoCompact {
 			return &harness.TurnResult{BotID: bot.ID}, nil
 		}
-
 		turnStart := h.now()
 		var prebuiltMemSnapshot string
 		var hasPrebuiltMemSnapshot bool
 		var rotatedPrevSessionID string
 		var rotatedPrevTurns int
-
 		var pendingReceipts []state.RoutineRun
 		var pendingTasks []state.BotTask
 		if h.store != nil && !isAutoCompact {
 			pendingReceipts, _ = h.store.ListPendingReceipts(bot.ID, 5)
 			pendingTasks, _ = h.store.ListPendingTaskReceipts(bot.ID, 5)
 		}
-
 		h.lanesMu.RLock()
 		sc := bot.EffectiveSessionContext(h.cfg)
 		h.lanesMu.RUnlock()
-
-		var (
-			binding                   state.HarnessBinding
-			hasBinding                bool
-			effectiveRuntimeSessionID string
-		)
+		var binding state.HarnessBinding
+		var hasBinding bool
+		var effectiveRuntimeSessionID string
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
 			if hasBinding {
@@ -1619,10 +1291,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else {
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
-
 		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
-			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff",
-				effectiveRuntimeSessionID, bot.ID, bot.Harness)
+			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
 				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
 				h.InvalidateBotStatusCache(bot.ID)
@@ -1631,14 +1301,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					sess = refreshed
 				}
 			} else {
-				sess.RuntimeSessionID = ""
-				sess.LastContextTokens = 0
-				sess.LastContextWindowTokens = 0
-				sess.LastCacheTouchAt = ""
+				sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
 			}
 			effectiveRuntimeSessionID = ""
 		}
-
 		prevExecutedTarget, hasPrevExecuted := resolveLastExecutedTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
 		prevContextTokensForSwitch := sess.LastContextTokens
 		if prevContextTokensForSwitch == 0 && hasBinding {
@@ -1648,20 +1314,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if prevContextWindowForSwitch == 0 && hasBinding {
 			prevContextWindowForSwitch = binding.LastContextWindowTokens
 		}
-		modelSwitch := evaluateModelSwitch(
-			bot.Harness,
-			prevExecutedTarget,
-			hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "",
-			bot.Model,
-			prevContextTokensForSwitch,
-			sc,
-		)
-
-		if sc.IsAutoRotate() && !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil &&
-			sess.TurnCount >= 1 && sess.RuntimeSessionID != "" && sess.LastCacheTouchAt != "" {
+		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc)
+		if sc.IsAutoRotate() && !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && sess.RuntimeSessionID != "" && sess.LastCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
-				idleSec := int(turnStart.Sub(lastTouch).Seconds())
-				target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+				idleSec, target := int(turnStart.Sub(lastTouch).Seconds()), cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
 				var prof cachewindow.Profile
 				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
 					prof = stateProfileToCacheWindow(sp)
@@ -1671,9 +1327,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
 					hasPrebuiltMemSnapshot = true
 				}
-				estSeedTokens, seedMsgs, seedChars, memChars := h.estimateSeedTokens(
-					bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks,
-				)
+				estSeedTokens, seedMsgs, seedChars, memChars := h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
 				sessionTTL := sess.LastCacheTTLSec
 				if sessionTTL <= 0 && hasBinding {
 					sessionTTL = binding.LastCacheTTLSec
@@ -1682,106 +1336,44 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				laneCompactLowGain := lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == bot.Harness && (lane.compactLowGain || lane.compactFailures > 0)
 				lane.compactMu.Unlock()
 				supportsCompact := h.HarnessSupportsCompact(bot.Harness) && sc.ShouldAutoCompactHarness(bot.Harness)
-				dec := cachewindow.DecideRotation(cachewindow.RotationInput{
-					Target:               target,
-					Profile:              prof,
-					IdleSec:              idleSec,
-					CurrentContextTokens: curCtx,
-					ContextWindowTokens:  effectiveContextWindowTokens(sc, prevContextWindowForSwitch),
-					EstSeedTokens:        estSeedTokens,
-					MinRotateTokens:      sc.EffectiveMinRotateTokens(),
-					SessionCacheTTLSec:   sessionTTL,
-					ManualTTLSec:         sc.EffectiveManualTTLForHarness(bot.Harness),
-					FallbackTTLSec:       sc.EffectiveFallbackTTLSec(),
-					AutoRotateEnabled:    true,
-					WarmBloatRotate:      sc.IsWarmBloatRotate(),
-					SupportsCompact:      supportsCompact,
-					CompactLowGain:       laneCompactLowGain,
-					ExplorationDue:       h.shouldExploreCacheWindow(target.Key(), prof),
-					ShortFollowUpGuard:   isShortFollowUpPrompt(prompt),
-					ActiveSubtasks:       h.hasActiveBotSubtasks(bot.ID),
-				})
+				dec := cachewindow.DecideRotation(cachewindow.RotationInput{Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effectiveContextWindowTokens(sc, prevContextWindowForSwitch), EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true, WarmBloatRotate: sc.IsWarmBloatRotate(), SupportsCompact: supportsCompact, CompactLowGain: laneCompactLowGain, ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID)})
 				if dec.ShouldRotate {
 					prevSess := sess
 					if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
 						h.InvalidateBotStatusCache(bot.ID)
-						rotatedPrevSessionID = prevSess.ID
-						rotatedPrevTurns = prevSess.TurnCount
+						rotatedPrevSessionID, rotatedPrevTurns = prevSess.ID, prevSess.TurnCount
 						h.clearSessionAllow(bot.ID)
 						newSess, sErr := h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
 						if sErr != nil {
 							return nil, sErr
 						}
 						h.InvalidateBotStatusCache(bot.ID)
-						sess = newSess
-						binding = state.HarnessBinding{}
-						hasBinding = false
-						effectiveRuntimeSessionID = ""
-						hasPrevExecuted = false
+						sess, binding, hasBinding, effectiveRuntimeSessionID, hasPrevExecuted = newSess, state.HarnessBinding{}, false, "", false
 						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model)}
 						if userMsgID != "" {
 							targetTurn := sess.TurnCount + 1
 							h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
-							queuedSessionID = sess.ID
-							queuedTurn = targetTurn
+							queuedSessionID, queuedTurn = sess.ID, targetTurn
 						}
-						rotRec := state.ContextRotationRecord{
-							ID:                  state.NewContextRotationID(),
-							BotID:               bot.ID,
-							OldSessionID:        prevSess.ID,
-							NewSessionID:        newSess.ID,
-							Harness:             target.Harness,
-							Provider:            target.Provider,
-							Model:               target.Model,
-							Reason:              dec.Reason,
-							TTLSource:           dec.TTLSource,
-							IdleSec:             dec.IdleSec,
-							EffectiveTTLSec:     dec.EffectiveTTLSec,
-							HitProb:             dec.HitProb,
-							PrevContextTokens:   curCtx,
-							SeedMessages:        seedMsgs,
-							SeedChars:           seedChars,
-							MemorySnapshotChars: memChars,
-							EstSeedTokens:       estSeedTokens,
-							CreatedAt:           turnStart.UTC().Format(time.RFC3339Nano),
-						}
+						rotRec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: prevSess.ID, NewSessionID: newSess.ID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Reason: dec.Reason, TTLSource: dec.TTLSource, IdleSec: dec.IdleSec, EffectiveTTLSec: dec.EffectiveTTLSec, HitProb: dec.HitProb, PrevContextTokens: curCtx, SeedMessages: seedMsgs, SeedChars: seedChars, MemorySnapshotChars: memChars, EstSeedTokens: estSeedTokens, CreatedAt: turnStart.UTC().Format(time.RFC3339Nano)}
 						rotCopy := rotRec
-						dividerMsg := h.appendMessage(state.ChatMessage{
-							BotID:     bot.ID,
-							SessionID: newSess.ID,
-							Turn:      0,
-							Role:      "context_rotation",
-							From:      "system",
-							Text:      "",
-							Rotation:  &rotCopy,
-						})
+						dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
 						rotRec.DividerMsgUID = dividerMsg.ID
 						_, _ = h.store.InsertContextRotation(rotRec)
 					}
 				}
 			}
 		}
-
-		prevTurnCount := sess.TurnCount
-		prevContextTokens := sess.LastContextTokens
-		prevCacheTouchAt := sess.LastCacheTouchAt
-
-		turnNum := sess.TurnCount + 1
-
-		var (
-			handoffKind          = handoffNone
-			isModelSwitchHandoff bool
-			deferHandoffSync     bool
-			deltaMsgs            []state.ChatMessage
-			seedMsgs             []state.ChatMessage
-			anchorFirst          *state.ChatMessage
-			totalBefore          int
-			workspaceNote        string
-		)
+		prevTurnCount, prevContextTokens, prevCacheTouchAt, turnNum := sess.TurnCount, sess.LastContextTokens, sess.LastCacheTouchAt, sess.TurnCount+1
+		var handoffKind = handoffNone
+		var isModelSwitchHandoff, deferHandoffSync bool
+		var deltaMsgs, seedMsgs []state.ChatMessage
+		var anchorFirst *state.ChatMessage
+		var totalBefore int
+		var workspaceNote string
 		if isAutoCompact && effectiveRuntimeSessionID == "" {
 			return &harness.TurnResult{BotID: bot.ID}, nil
 		}
-
 		if h.store != nil && isSlashCmd && !isAutoCompact && sess.ID != "" {
 			if hasBinding && effectiveRuntimeSessionID != "" {
 				if unseen, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(unseen) > 0 {
@@ -1791,7 +1383,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				deferHandoffSync = true
 			}
 		}
-
 		if h.store != nil && !isSlashCmd && !isAutoCompact && sess.ID != "" {
 			if effectiveRuntimeSessionID != "" && sess.TurnCount > 0 && modelSwitch.ForceFreshRuntime {
 				hasUnseenDelta := false
@@ -1800,17 +1391,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						hasUnseenDelta = true
 					}
 				}
-				effectiveRuntimeSessionID = ""
-				isModelSwitchHandoff = !hasUnseenDelta
+				effectiveRuntimeSessionID, isModelSwitchHandoff = "", !hasUnseenDelta
 			}
-
 			if hasBinding && effectiveRuntimeSessionID != "" {
 				if msgs, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(msgs) > 0 {
 					if exceedsResumeContextSafety(sc, prevContextTokensForSwitch, prevContextWindowForSwitch) {
 						effectiveRuntimeSessionID = ""
 					} else {
-						handoffKind = handoffDelta
-						deltaMsgs = msgs
+						handoffKind, deltaMsgs = handoffDelta, msgs
 						var since time.Time
 						if t, ok := parseTimestamp(binding.UpdatedAt); ok {
 							since = t
@@ -1841,7 +1429,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
-
 		isFreshSession := sess.TurnCount == 0 && effectiveRuntimeSessionID == ""
 		var memSnapshot string
 		if (isFreshSession || handoffKind == handoffSeed) && !isSlashCmd && !isAutoCompact {
@@ -1851,10 +1438,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				memSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
 			}
 		}
-
-		currentProjCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID))
-
-		promptForModel := prompt
+		currentProjCtx, promptForModel := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID)), prompt
 		if strings.TrimSpace(rec.overridePrompt) != "" {
 			promptForModel = rec.overridePrompt
 		}
@@ -1867,7 +1451,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		default:
 			effectivePrompt = h.buildTurnPromptForSession(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
 		}
-
 		var terminalCursors map[string]int64
 		if !isSlashCmd && !isAutoCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
 			var termBlock string
@@ -1876,8 +1459,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				effectivePrompt = termBlock + "\n\n" + effectivePrompt
 			}
 		}
-
-		// Append-only mid-session projects delta (preserves Turn-1 prefix cache).
 		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isAutoCompact && effectiveRuntimeSessionID != "" {
 			if lane.projectsContextDeltaNeeded(sess.ID, bot.Harness, effectiveRuntimeSessionID, currentProjCtx) {
 				var projDelta string
@@ -1889,62 +1470,39 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				effectivePrompt = projDelta + "\n\n" + effectivePrompt
 			}
 		}
-
-		// Prompt-cache-friendly focused project context injection for the Main Bot:
-		// inject only on fresh session/seed handoff, target change, or digest change.
-		var (
-			projCtxTracked bool
-			projCtxTarget  string
-			projCtxDigest  string
-			projCtxCleared bool
-		)
+		var projCtxTracked bool
+		var projCtxTarget, projCtxDigest string
+		var projCtxCleared bool
 		if !isSlashCmd && !isAutoCompact {
 			curTarget, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sess.ID)
 			lane.projCtxMu.Lock()
-			prevSessID := lane.lastProjSessID
-			prevHarness := lane.lastProjHarness
-			prevTarget := lane.lastProjTarget
-			prevDigest := lane.lastProjDigest
+			prevSessID, prevHarness, prevTarget, prevDigest := lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest
 			lane.projCtxMu.Unlock()
-
 			if curTarget != "" {
 				projID, nodeID := config.ParseProjectTarget(curTarget)
 				pctxCtx, pctxCancel := context.WithTimeout(ctx, 5*time.Second)
-				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{
-					ProjectID: projID,
-					NodeID:    nodeID,
-				})
+				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: projID, NodeID: nodeID})
 				pctxCancel()
-
-				sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed &&
-					prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget
+				sameSessionAndTarget := !isFreshSession && handoffKind != handoffSeed && prevSessID == sess.ID && prevHarness == bot.Harness && prevTarget == curTarget
 				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
 					if !sameSessionAndTarget || (pctx.Digest != "" && prevDigest != pctx.Digest) {
 						if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
 							effectivePrompt = block + "\n\n" + effectivePrompt
 						}
-						projCtxTracked = true
-						projCtxTarget = curTarget
-						projCtxDigest = pctx.Digest
+						projCtxTracked, projCtxTarget, projCtxDigest = true, curTarget, pctx.Digest
 					}
 				} else if pErr != nil && !sameSessionAndTarget {
 					note := fmt.Sprintf("[Focused Project: %s — context currently unavailable: %v]", curTarget, pErr)
-					effectivePrompt = note + "\n\n" + effectivePrompt
-					projCtxTracked = true
-					projCtxTarget = curTarget
-					projCtxDigest = ""
+					effectivePrompt, projCtxTracked, projCtxTarget, projCtxDigest = note+"\n\n"+effectivePrompt, true, curTarget, ""
 				}
 			} else if prevTarget != "" && prevSessID == sess.ID && prevHarness == bot.Harness && !isFreshSession {
 				note := fmt.Sprintf("[Focused Project cleared — no longer bound to %s]", prevTarget)
-				effectivePrompt = note + "\n\n" + effectivePrompt
-				projCtxCleared = true
+				effectivePrompt, projCtxCleared = note+"\n\n"+effectivePrompt, true
 			}
 		}
-
 		var toolMu sync.Mutex
 		var toolOrder []string
 		toolCounts := make(map[string]int)
-
 		turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
 		lane.cancelMu.Lock()
 		lane.activePauseGroup = pauseGroup
@@ -1956,7 +1514,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			lane.cancelMu.Unlock()
 		}
-
 		var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 		var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 		if isInteractiveQuestionSource(opts) {
@@ -1969,23 +1526,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return h.RequestApproval(pCtx, bot, bot.EffectivePermissionMode(), req)
 			}
 		}
-
 		lane.turnSentCount.Store(0)
 		lane.turnSteeredByUser.Store(false)
 		lane.turnSentAfterUserSteer.Store(0)
 		lane.turnMu.Lock()
-		lane.activeSessionID = sess.ID
-		lane.activeTurn = turnNum
-		lane.turnLastMsgID = ""
-		lane.turnSentTexts = nil
+		lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = sess.ID, turnNum, "", nil
 		lane.turnMu.Unlock()
-
 		liveStart := h.now()
 		if !isAutoCompact && isUserDirectSource(opts) {
 			h.startLiveTurn(lane, sess.ID, turnNum, liveStart)
 			h.emitStatus(lane)
 		}
-
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 		lane.clearPendingSteerReads()
 		if !isAutoCompact && userMsgID != "" && opts.FromBotID == "" && !isInternalSystemWakeupSource(opts) {
@@ -1993,10 +1544,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
-
-		attachMode := rec.attachRunID != ""
-		runID := ""
-		trackInFlight := !isAutoCompact && !isSlashCmd && h.store != nil
+		attachMode, runID, trackInFlight := rec.attachRunID != "", "", !isAutoCompact && !isSlashCmd && h.store != nil
 		var progressTracker *inFlightProgressTracker
 		if attachMode {
 			runID = rec.attachRunID
@@ -2010,31 +1558,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if attachMode && strings.TrimSpace(rec.restoredScopedTokenHash) != "" {
 				inFlightTokHash = strings.TrimSpace(rec.restoredScopedTokenHash)
 			}
-			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(
-				runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID,
-				prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightTokHash,
-			))
+			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID, prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightTokHash))
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
-
 		runBot := bot
 		if !isAutoCompact {
 			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
 		}
-
 		runOpts := harness.RunOptions{
-			Bot:                      runBot,
-			Prompt:                   effectivePrompt,
-			Attachments:              turnAttachments,
-			SessionID:                effectiveRuntimeSessionID,
-			WorkspaceSandbox:         bot.WorkspaceSandbox,
-			ReadOnlyPaths:            readOnlyPaths,
-			PermissionMode:           bot.EffectivePermissionMode(),
-			PlatformInstructionsPath: platPath,
-			MCPCommand:               mcpCmd,
-			MCPEnv:                   mcpEnv,
-			ExtraEnv:                 extraEnv,
-			SteerCh:                  steerCh,
+			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					h.markLaneSteeredRead(lane)
@@ -2044,20 +1576,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnText(chunk)
 				}
 			},
-			OnTextBreak: func() {
-				h.liveSealProse(lane)
-			},
+			OnTextBreak: func() { h.liveSealProse(lane) },
 			OnThought: func(chunk string) {
 				if chunk != "" {
 					h.markLaneSteeredRead(lane)
 					h.liveAppendThought(lane, chunk)
 				}
 			},
-			OnPlan: func(plan harness.PlanProgress) {
-				h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
-			},
-			OnQuestion:   onQuestion,
-			OnPermission: onPermission,
+			OnPlan:     func(plan harness.PlanProgress) { h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current) },
+			OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
 					h.markLaneSteeredRead(lane)
@@ -2074,9 +1601,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			},
 		}
-		res, usedRunnerd, err := h.executeViaRunnerOrLocal(
-			turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, bot.Harness, runner, runOpts, 0, progressTracker,
-		)
+		res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, bot.Harness, runner, runOpts, 0, progressTracker)
 		lane.steer.end()
 		if err == nil {
 			h.markLaneSteeredRead(lane)
@@ -2084,18 +1609,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lane.clearPendingSteerReads()
 		}
 		clearPauseGroup()
-
 		lane.turnMu.Lock()
-		lane.activeSessionID = ""
-		lane.activeTurn = 0
+		lane.activeSessionID, lane.activeTurn = "", 0
 		lane.turnMu.Unlock()
-
 		liveSnap := h.endLiveTurn(lane)
-
 		toolMu.Lock()
 		tools := formatToolCounts(toolOrder, toolCounts)
 		toolMu.Unlock()
-
 		if errors.Is(err, runnerd.ErrRunDetached) {
 			progressTracker.flush(effectiveRuntimeSessionID)
 			return nil, runnerd.ErrRunDetached
@@ -2117,7 +1637,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				continue
 			}
 		}
-
 		if err != nil {
 			if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashCmd, rec.recoveryCount) {
 				rtID := effectiveRuntimeSessionID
@@ -2137,174 +1656,100 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
 					h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
 					if res != nil && strings.TrimSpace(res.Text) != "" {
-						h.appendInternalMessage(state.ChatMessage{
-							BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools,
-							From: "bot:" + bot.ID, Text: res.Text,
-						})
+						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 					}
 				}
 				return nil, err
 			}
 			userStopped := errors.Is(context.Cause(ctx), errTurnUserStopped)
-			resetMidFlight := gen != lane.sessionGen.Load()
-			if resetMidFlight {
+			if resetMidFlight := gen != lane.sessionGen.Load(); resetMidFlight {
 				if res != nil && res.SessionID != "" && h.store != nil {
 					switchedMidFlight := false
 					if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
 						switchedMidFlight = true
 					}
 					if !switchedMidFlight {
-						_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
-							RuntimeSessionID: res.SessionID,
-							Harness:          bot.Harness,
-							Model:            bot.Model,
-							PromptTitle:      prompt,
-						})
+						_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
 					}
 					if sess.ID != "" && bot.Harness != "" {
 						seq := binding.LastSyncedSeq
 						if effectiveRuntimeSessionID == "" {
 							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
 						}
-						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-							OwnerKind:        state.HarnessBindingOwnerSession,
-							OwnerID:          sess.ID,
-							Harness:          bot.Harness,
-							RuntimeSessionID: res.SessionID,
-							LastSyncedSeq:    seq,
-							LastModel:        bot.Model,
-							LastCacheTouchAt: binding.LastCacheTouchAt,
-							UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
-						})
+						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastModel: bot.Model, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 					}
 					h.InvalidateBotStatusCache(bot.ID)
 				}
 				if userStopped {
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "system", Text: "Stopped",
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
 				} else if errors.Is(ctx.Err(), context.Canceled) {
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)),
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
 				}
 				clearCurrentInFlight()
 				return nil, err
 			}
-
 			if errors.Is(ctx.Err(), context.Canceled) {
 				if res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
-					_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
-						RuntimeSessionID: res.SessionID,
-						Harness:          bot.Harness,
-						Model:            bot.Model,
-						PromptTitle:      prompt,
-					})
+					_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
 					if sess.ID != "" && bot.Harness != "" {
 						seq := binding.LastSyncedSeq
 						if effectiveRuntimeSessionID == "" {
 							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
 						}
-						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-							OwnerKind:        state.HarnessBindingOwnerSession,
-							OwnerID:          sess.ID,
-							Harness:          bot.Harness,
-							RuntimeSessionID: res.SessionID,
-							LastSyncedSeq:    seq,
-							LastModel:        bot.Model,
-							LastCacheTouchAt: binding.LastCacheTouchAt,
-							UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
-						})
+						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastModel: bot.Model, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 					}
 					h.InvalidateBotStatusCache(bot.ID)
 				}
 				if res != nil && strings.TrimSpace(res.Text) != "" {
-					h.appendInternalMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						From: "bot:" + bot.ID, Text: res.Text,
-					})
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
 				if userStopped {
 					var iae *harness.InterruptedAfterError
 					if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
-						h.appendMessage(state.ChatMessage{
-							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-							Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause),
-						})
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause)})
 					}
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "system", Text: "Stopped",
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
 				} else {
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)),
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
 				}
 				clearCurrentInFlight()
 				return nil, err
 			}
-
 			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
-					h.appendInternalMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						From: "bot:" + bot.ID, Text: res.Text,
-					})
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
 				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
 				h.InvalidateBotStatusCache(bot.ID)
-				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
-					effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
+				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
 				clearCurrentInFlight()
-				rec.attachRunID = ""
-				rec.inFlightRunID = ""
+				rec.attachRunID, rec.inFlightRunID = "", ""
 				h.emitStatus(lane)
 				continue
 			}
-
 			if !fatalSessionRetried && h.store != nil && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
 				if res != nil && strings.TrimSpace(res.Text) != "" {
-					h.appendInternalMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						From: "bot:" + bot.ID, Text: res.Text,
-					})
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
-				h.appendMessage(state.ChatMessage{
-					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-					Role: "system", From: "error",
-					Text: fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(prompt, 80), err),
-				})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(prompt, 80), err)})
 				_, _, _ = h.store.ArchiveSessionByID(sess.ID, "error", err.Error(), "")
 				h.InvalidateBotStatusCache(bot.ID)
 				h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_overflow")
-				h.appendMessage(state.ChatMessage{
-					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum,
-					Role: "system", From: "system",
-					Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", sess.ID),
-				})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", sess.ID)})
 				clearCurrentInFlight()
-				rec.attachRunID = ""
-				rec.inFlightRunID = ""
+				rec.attachRunID, rec.inFlightRunID = "", ""
 				h.emitStatus(lane)
 				continue
 			}
-
 			toolCount := len(tools)
 			if res != nil && len(res.Tools) > toolCount {
 				toolCount = len(res.Tools)
 			}
-			sentCount := lane.turnSentCount.Load()
-			if transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(ctx, err, toolCount, sentCount) {
-				delay := h.retryBackoffDuration(transientRetries)
-				classified := harness.ClassifyError(err, "")
-				log.Printf("[hub] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s",
-					bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+			if sentCount := lane.turnSentCount.Load(); transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(ctx, err, toolCount, sentCount) {
+				delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
+				log.Printf("[hub] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 				transientRetries++
 				h.emitStatus(lane)
 				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
@@ -2312,88 +1757,48 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						return nil, sleepErr
 					}
 					if errors.Is(context.Cause(ctx), errTurnUserStopped) {
-						h.appendMessage(state.ChatMessage{
-							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-							Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
-						})
-						h.appendMessage(state.ChatMessage{
-							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-							Role: "system", From: "system", Text: "Stopped",
-						})
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
 						clearCurrentInFlight()
 						return nil, sleepErr
 					}
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr)),
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr))})
 					clearCurrentInFlight()
 					return nil, sleepErr
 				}
 				if gen != lane.sessionGen.Load() {
-					h.appendMessage(state.ChatMessage{
-						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
-					})
+					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
 					clearCurrentInFlight()
 					return nil, err
 				}
 				clearCurrentInFlight()
-				rec.attachRunID = ""
-				rec.inFlightRunID = ""
+				rec.attachRunID, rec.inFlightRunID = "", ""
 				continue
 			}
-
 			if !modelSwitch.ModelChanged && res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
-				_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{
-					RuntimeSessionID: res.SessionID,
-					Harness:          bot.Harness,
-					Model:            bot.Model,
-					PromptTitle:      prompt,
-				})
+				_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
 				if sess.ID != "" && bot.Harness != "" {
 					seq := binding.LastSyncedSeq
 					if effectiveRuntimeSessionID == "" {
 						seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
 					}
-					_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-						OwnerKind:               state.HarnessBindingOwnerSession,
-						OwnerID:                 sess.ID,
-						Harness:                 bot.Harness,
-						RuntimeSessionID:        res.SessionID,
-						LastSyncedSeq:           seq,
-						LastProvider:            binding.LastProvider,
-						LastModel:               bot.Model,
-						LastContextTokens:       binding.LastContextTokens,
-						LastContextWindowTokens: binding.LastContextWindowTokens,
-						LastCacheTouchAt:        binding.LastCacheTouchAt,
-						UpdatedAt:               h.now().UTC().Format(state.FixedWidthUTCFormat),
-					})
+					_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastProvider: binding.LastProvider, LastModel: bot.Model, LastContextTokens: binding.LastContextTokens, LastContextWindowTokens: binding.LastContextWindowTokens, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 				}
 				h.InvalidateBotStatusCache(bot.ID)
 			}
 			if res != nil && strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{
-					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-					From: "bot:" + bot.ID, Text: res.Text,
-				})
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 			}
-			h.appendMessage(state.ChatMessage{
-				BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
-				Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
-			})
+			h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
 			clearCurrentInFlight()
 			return nil, err
 		}
-
 		genChanged := gen != lane.sessionGen.Load()
 		if isAutoCompact && genChanged {
 			h.InvalidateBotStatusCache(bot.ID)
 			return res, nil
 		}
-
-		isCompactTurn := isAutoCompact || harness.IsCompactCommand(prompt)
-		target := cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
+		isCompactTurn, target := isAutoCompact || harness.IsCompactCommand(prompt), cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
 		if (target.Provider == "" || target.Provider == "default") && target.Model != "" && target.Model != "default" {
 			if p := inferProviderForModelSwitch(bot.Harness, target.Model); p != "" {
 				target.Provider = p
@@ -2412,17 +1817,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if isCompactTurn {
 			firstStepContextTokens = 0
 		}
-		contextUnknown := !firstExact && actualContextTokens == 0
-		modelToSave := strings.TrimSpace(res.Model)
+		contextUnknown, modelToSave := !firstExact && actualContextTokens == 0, strings.TrimSpace(res.Model)
 		if modelToSave == "" {
 			modelToSave = bot.Model
 		}
 		touchAtTime := h.now().UTC()
-		touchAtRFC3339 := touchAtTime.Format(time.RFC3339)
-		hasLLMUsage := actualContextTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0
-
-		harnessSwitchedMidFlight := false
-		modelSwitchedMidFlight := false
+		touchAtRFC3339, hasLLMUsage, harnessSwitchedMidFlight, modelSwitchedMidFlight := touchAtTime.Format(time.RFC3339), actualContextTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0, false, false
 		if genChanged {
 			h.lanesMu.RLock()
 			curLaneBot := lane.bot
@@ -2438,53 +1838,31 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
-
-		bindingCacheTouchAt := binding.LastCacheTouchAt
-		bindingCacheTTLSec := binding.LastCacheTTLSec
-		detectedCacheTTLSec := 0
+		bindingCacheTouchAt, bindingCacheTTLSec, detectedCacheTTLSec := binding.LastCacheTouchAt, binding.LastCacheTTLSec, 0
 		if res.Usage.EffectiveCacheWrite1hTokens() >= cachewindow.MinCacheWrite1hTokens {
 			detectedCacheTTLSec = 3600
 		}
 		if isCompactTurn || modelSwitchedMidFlight {
-			bindingCacheTouchAt = ""
-			bindingCacheTTLSec = 0
+			bindingCacheTouchAt, bindingCacheTTLSec = "", 0
 		} else if hasLLMUsage {
 			bindingCacheTouchAt = touchAtRFC3339
 			if detectedCacheTTLSec > 0 {
 				bindingCacheTTLSec = detectedCacheTTLSec
 			}
 		}
-
 		if h.store != nil && sess.ID != "" {
-			turnUpd := state.TurnRecordUpdate{
-				PromptTitle:   prompt,
-				CostUSD:       res.Usage.CostUSD,
-				TouchAt:       touchAtRFC3339,
-				IncrementTurn: !isAutoCompact,
-			}
+			turnUpd := state.TurnRecordUpdate{PromptTitle: prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: !isAutoCompact}
 			if !harnessSwitchedMidFlight {
-				turnUpd.RuntimeSessionID = res.SessionID
-				turnUpd.Harness = bot.Harness
-				turnUpd.Provider = target.Provider
-				turnUpd.Model = modelToSave
-				turnUpd.InputTokens = res.Usage.InputTokens
-				turnUpd.CacheReadTokens = res.Usage.CacheReadTokens
-				turnUpd.CacheWriteTokens = res.Usage.CacheWriteTokens
-				turnUpd.ContextTokens = actualContextTokens
-				turnUpd.ContextWindowTokens = res.Usage.ContextWindowTokens
-				turnUpd.ContextUnknown = contextUnknown
-				turnUpd.CacheTTLSec = detectedCacheTTLSec
+				turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens
+				turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
 				if modelSwitch.ModelChanged && res.Usage.ContextWindowTokens <= 0 {
 					turnUpd.ClearContextWindow = true
 				}
 				if modelSwitchedMidFlight {
-					turnUpd.ContextWindowTokens = 0
-					turnUpd.ClearContextWindow = true
-					turnUpd.ClearCacheTouchAt = true
+					turnUpd.ContextWindowTokens, turnUpd.ClearContextWindow, turnUpd.ClearCacheTouchAt = 0, true, true
 				}
 				if isCompactTurn {
-					turnUpd.ClearContextTokens = true
-					turnUpd.ClearCacheTouchAt = true
+					turnUpd.ClearContextTokens, turnUpd.ClearCacheTouchAt = true, true
 				}
 			}
 			updatedSess, saveErr := h.store.RecordTurnDetail(sess.ID, turnUpd)
@@ -2496,8 +1874,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else {
 				h.updateCachedBotSession(bot.ID, updatedSess, bot.Harness, bot.Model)
 				if isCompactTurn {
-					bindingCacheTouchAt = ""
-					bindingCacheTTLSec = 0
+					bindingCacheTouchAt, bindingCacheTTLSec = "", 0
 				} else {
 					if updatedSess.LastCacheTouchAt != "" {
 						bindingCacheTouchAt = updatedSess.LastCacheTouchAt
@@ -2508,25 +1885,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
-
 		if isAutoCompact {
 			res.Tools = tools
 			if strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{
-					BotID:            bot.ID,
-					SessionID:        sess.ID,
-					Turn:             sess.TurnCount,
-					From:             "bot:" + bot.ID,
-					Text:             res.Text,
-					Tools:            tools,
-					DurationMs:       res.DurationMs,
-					CostUSD:          res.Usage.CostUSD,
-					InputTokens:      res.Usage.InputTokens,
-					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:  res.Usage.CacheReadTokens,
-					CacheWriteTokens: res.Usage.CacheWriteTokens,
-					ContextTokens:    actualContextTokens,
-				})
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens})
 			}
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
 				boundRuntimeID := strings.TrimSpace(res.SessionID)
@@ -2541,24 +1903,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if compactWindow <= 0 {
 					compactWindow = prevContextWindowForSwitch
 				}
-				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-					OwnerKind:               state.HarnessBindingOwnerSession,
-					OwnerID:                 sess.ID,
-					Harness:                 bot.Harness,
-					RuntimeSessionID:        boundRuntimeID,
-					LastSyncedSeq:           latestSeq,
-					LastProvider:            target.Provider,
-					LastModel:               modelToSave,
-					LastContextTokens:       actualContextTokens,
-					LastContextWindowTokens: compactWindow,
-					LastCacheTouchAt:        bindingCacheTouchAt,
-					LastCacheTTLSec:         bindingCacheTTLSec,
-					UpdatedAt:               h.now().UTC().Format(state.FixedWidthUTCFormat),
-				})
+				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: boundRuntimeID, LastSyncedSeq: latestSeq, LastProvider: target.Provider, LastModel: modelToSave, LastContextTokens: actualContextTokens, LastContextWindowTokens: compactWindow, LastCacheTouchAt: bindingCacheTouchAt, LastCacheTTLSec: bindingCacheTTLSec, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 			}
 			var compactWarmHit *bool
-			compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 ||
-				(firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
+			compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 			if firstExact && compactTelemetry && firstTotal > 0 {
 				hit := firstCacheRead >= cachewindow.MinClassifyCacheRead
 				compactWarmHit = &hit
@@ -2566,48 +1914,34 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.finishAutoCompact(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, actualContextTokens, compactWarmHit)
 			return res, nil
 		}
-
 		if rotatedPrevSessionID != "" {
 			h.indexSessionTurnsAsync(bot.ID, rotatedPrevSessionID)
 			if rotatedPrevTurns >= 3 {
 				h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
 			}
 		}
-
 		if projCtxTracked {
 			lane.projCtxMu.Lock()
 			if lane.lastProjTarget == "" || lane.lastProjTarget == projCtxTarget {
-				lane.lastProjSessID = sess.ID
-				lane.lastProjHarness = bot.Harness
-				lane.lastProjTarget = projCtxTarget
-				lane.lastProjDigest = projCtxDigest
+				lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest = sess.ID, bot.Harness, projCtxTarget, projCtxDigest
 			}
 			lane.projCtxMu.Unlock()
 		} else if projCtxCleared {
 			lane.clearInjectedProjectContext()
 		}
-
 		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
 			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstStepContextTokens); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(completed.DividerMsgUID, *completed); uErr == nil && ok {
-					h.broadcast(Event{
-						Type:    "message_updated",
-						BotID:   bot.ID,
-						Payload: updatedMsg,
-					})
+					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
 				}
 			}
 		}
-
 		if !isCompactTurn {
 			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
 		}
-
-		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 ||
-			(firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
+		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 		var cacheHitRate *float64
-		if !isCompactTurn && firstExact && telemetryPresent && firstTotal > 0 &&
-			(firstTotal >= cachewindow.MinClassifyContextTokens || turnNum > 1 || firstCacheRead > 0) {
+		if !isCompactTurn && firstExact && telemetryPresent && firstTotal > 0 && (firstTotal >= cachewindow.MinClassifyContextTokens || turnNum > 1 || firstCacheRead > 0) {
 			rate := float64(firstCacheRead) / float64(firstTotal)
 			if rate < 0 {
 				rate = 0
@@ -2617,7 +1951,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			rounded := math.Round(rate*10000) / 10000
 			cacheHitRate = &rounded
 		}
-
 		sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key()
 		if !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
 			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
@@ -2629,7 +1962,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
-
 		if h.store != nil && (len(pendingReceipts) > 0 || len(pendingTasks) > 0) {
 			receiptIDs := make([]string, 0, len(pendingReceipts)+len(pendingTasks))
 			for _, pr := range pendingReceipts {
@@ -2641,82 +1973,30 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			_ = h.store.MarkReceiptsInjected(receiptIDs)
 		}
 		h.commitTerminalContext(terminalCursors)
-
 		res.Tools = tools
 		if opts.FromBotID != "" {
 			if strings.TrimSpace(res.Text) != "" {
-				h.appendMessage(state.ChatMessage{
-					BotID:            bot.ID,
-					SessionID:        sess.ID,
-					Turn:             turnNum,
-					Role:             "bot_out",
-					From:             "bot:" + bot.ID,
-					To:               "bot:" + opts.FromBotID,
-					Text:             res.Text,
-					Tools:            tools,
-					DurationMs:       res.DurationMs,
-					CostUSD:          res.Usage.CostUSD,
-					InputTokens:      res.Usage.InputTokens,
-					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:        res.Usage.CacheReadTokens,
-					CacheWriteTokens:       res.Usage.CacheWriteTokens,
-					ContextTokens:          actualContextTokens,
-					FirstStepContextTokens: firstStepContextTokens,
-					CacheHitRate:           cacheHitRate,
-				})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 			}
 		} else {
-			sentCount := lane.turnSentCount.Load()
-			steeredByUser := lane.turnSteeredByUser.Load()
-			userVisibleTurn := isUserDirectSource(opts) || steeredByUser
-			sentForReply := sentCount
+			sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
+			userVisibleTurn, sentForReply := isUserDirectSource(opts) || steeredByUser, sentCount
 			if steeredByUser {
 				sentForReply = lane.turnSentAfterUserSteer.Load()
 			}
 			lane.turnMu.Lock()
-			lastMsgID := lane.turnLastMsgID
-			sentTexts := append([]string(nil), lane.turnSentTexts...)
+			lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
 			lane.turnMu.Unlock()
-
 			trimmedText := strings.TrimSpace(res.Text)
 			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
-				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{
-					Tools:            tools,
-					DurationMs:       res.DurationMs,
-					CostUSD:          res.Usage.CostUSD,
-					InputTokens:      res.Usage.InputTokens,
-					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:        res.Usage.CacheReadTokens,
-					CacheWriteTokens:       res.Usage.CacheWriteTokens,
-					ContextTokens:          actualContextTokens,
-					FirstStepContextTokens: firstStepContextTokens,
-					CacheHitRate:           cacheHitRate,
-					Stage:            opts.Stage,
-				})
+				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage})
 			}
-
 			if trimmedText != "" {
 				quietMarker := isNoReplyMarker(trimmedText)
 				if userVisibleTurn {
 					if sentForReply > 0 {
 						if quietMarker {
-							h.appendInternalMessage(state.ChatMessage{
-								BotID:            bot.ID,
-								SessionID:        sess.ID,
-								Turn:             turnNum,
-								From:             "bot:" + bot.ID,
-								Text:             res.Text,
-								Tools:            tools,
-								DurationMs:       res.DurationMs,
-								CostUSD:          res.Usage.CostUSD,
-								InputTokens:      res.Usage.InputTokens,
-								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:        res.Usage.CacheReadTokens,
-								CacheWriteTokens:       res.Usage.CacheWriteTokens,
-								ContextTokens:          actualContextTokens,
-								FirstStepContextTokens: firstStepContextTokens,
-								CacheHitRate:           cacheHitRate,
-							})
+							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 						} else {
 							dupOfOutbound := false
 							for _, st := range sentTexts {
@@ -2726,154 +2006,34 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								}
 							}
 							if !dupOfOutbound {
-								h.appendMessage(state.ChatMessage{
-									BotID:            bot.ID,
-									SessionID:        sess.ID,
-									Turn:             turnNum,
-									Role:             "agent_reply",
-									From:             "bot:" + bot.ID,
-									Text:             res.Text,
-									Tools:            tools,
-									DurationMs:       res.DurationMs,
-									CostUSD:          res.Usage.CostUSD,
-									InputTokens:      res.Usage.InputTokens,
-									OutputTokens:     res.Usage.OutputTokens,
-									CacheReadTokens:        res.Usage.CacheReadTokens,
-									CacheWriteTokens:       res.Usage.CacheWriteTokens,
-									ContextTokens:          actualContextTokens,
-									FirstStepContextTokens: firstStepContextTokens,
-									CacheHitRate:           cacheHitRate,
-								})
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							}
 						}
 					} else {
 						finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text)
 						if isNoReplyMarker(finalText) {
-							h.appendInternalMessage(state.ChatMessage{
-								BotID:            bot.ID,
-								SessionID:        sess.ID,
-								Turn:             turnNum,
-								From:             "bot:" + bot.ID,
-								Text:             res.Text,
-								Tools:            tools,
-								DurationMs:       res.DurationMs,
-								CostUSD:          res.Usage.CostUSD,
-								InputTokens:      res.Usage.InputTokens,
-								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:        res.Usage.CacheReadTokens,
-								CacheWriteTokens:       res.Usage.CacheWriteTokens,
-								ContextTokens:          actualContextTokens,
-								FirstStepContextTokens: firstStepContextTokens,
-								CacheHitRate:           cacheHitRate,
-							})
+							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							if (len(tools) > 0 || processTrace != "") && !isSlashCmd {
-								h.appendMessage(state.ChatMessage{
-									BotID:      bot.ID,
-									SessionID:  sess.ID,
-									Turn:       turnNum,
-									Role:       "agent_reply",
-									From:       "bot:" + bot.ID,
-									Text:       processTrace,
-									Tools:      tools,
-									DurationMs: res.DurationMs,
-								})
-								h.appendMessage(state.ChatMessage{
-									BotID:            bot.ID,
-									SessionID:        sess.ID,
-									Turn:             turnNum,
-									Role:             "system",
-									From:             "system",
-									Text:             "No response returned.",
-									Tools:            tools,
-									DurationMs:       res.DurationMs,
-									CostUSD:          res.Usage.CostUSD,
-									InputTokens:      res.Usage.InputTokens,
-									OutputTokens:     res.Usage.OutputTokens,
-									CacheReadTokens:        res.Usage.CacheReadTokens,
-									CacheWriteTokens:       res.Usage.CacheWriteTokens,
-									ContextTokens:          actualContextTokens,
-									FirstStepContextTokens: firstStepContextTokens,
-									CacheHitRate:           cacheHitRate,
-								})
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: tools, DurationMs: res.DurationMs})
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							}
 						} else {
 							if quietMarker {
 								res.Text = finalText
 							}
 							if len(tools) > 0 || processTrace != "" {
-								h.appendMessage(state.ChatMessage{
-									BotID:      bot.ID,
-									SessionID:  sess.ID,
-									Turn:       turnNum,
-									Role:       "agent_reply",
-									From:       "bot:" + bot.ID,
-									Text:       processTrace,
-									Tools:      tools,
-									DurationMs: res.DurationMs,
-								})
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: tools, DurationMs: res.DurationMs})
 							}
-							h.appendMessage(state.ChatMessage{
-								BotID:            bot.ID,
-								SessionID:        sess.ID,
-								Turn:             turnNum,
-								Role:             "assistant",
-								From:             "bot:" + bot.ID,
-								Text:             finalText,
-								Stage:            opts.Stage,
-								Tools:            tools,
-								DurationMs:       res.DurationMs,
-								CostUSD:          res.Usage.CostUSD,
-								InputTokens:      res.Usage.InputTokens,
-								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:        res.Usage.CacheReadTokens,
-								CacheWriteTokens:       res.Usage.CacheWriteTokens,
-								ContextTokens:          actualContextTokens,
-								FirstStepContextTokens: firstStepContextTokens,
-								CacheHitRate:           cacheHitRate,
-							})
+							h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 						}
 					}
 				} else {
-					h.appendInternalMessage(state.ChatMessage{
-						BotID:            bot.ID,
-						SessionID:        sess.ID,
-						Turn:             turnNum,
-						From:             "bot:" + bot.ID,
-						Text:             res.Text,
-						Tools:            tools,
-						DurationMs:       res.DurationMs,
-						CostUSD:          res.Usage.CostUSD,
-						InputTokens:      res.Usage.InputTokens,
-						OutputTokens:     res.Usage.OutputTokens,
-						CacheReadTokens:        res.Usage.CacheReadTokens,
-						CacheWriteTokens:       res.Usage.CacheWriteTokens,
-						ContextTokens:          actualContextTokens,
-						FirstStepContextTokens: firstStepContextTokens,
-						CacheHitRate:           cacheHitRate,
-					})
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 				}
 			} else if sentForReply == 0 && userVisibleTurn && !isSlashCmd {
-				h.appendMessage(state.ChatMessage{
-					BotID:            bot.ID,
-					SessionID:        sess.ID,
-					Turn:             turnNum,
-					Role:             "system",
-					From:             "system",
-					Text:             "No response returned.",
-					Tools:            tools,
-					DurationMs:       res.DurationMs,
-					CostUSD:          res.Usage.CostUSD,
-					InputTokens:      res.Usage.InputTokens,
-					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:        res.Usage.CacheReadTokens,
-					CacheWriteTokens:       res.Usage.CacheWriteTokens,
-					ContextTokens:          actualContextTokens,
-					FirstStepContextTokens: firstStepContextTokens,
-					CacheHitRate:           cacheHitRate,
-				})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 			}
 		}
-
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			boundRuntimeID := strings.TrimSpace(res.SessionID)
 			if boundRuntimeID == "" {
@@ -2895,20 +2055,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if savedCtx == 0 && !isCompactTurn && contextUnknown && !modelSwitch.ForceFreshRuntime {
 				savedCtx = prevContextTokensForSwitch
 			}
-			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-				OwnerKind:               state.HarnessBindingOwnerSession,
-				OwnerID:                 sess.ID,
-				Harness:                 bot.Harness,
-				RuntimeSessionID:        boundRuntimeID,
-				LastSyncedSeq:           syncedSeq,
-				LastProvider:            target.Provider,
-				LastModel:               modelToSave,
-				LastContextTokens:       savedCtx,
-				LastContextWindowTokens: savedWindow,
-				LastCacheTouchAt:        bindingCacheTouchAt,
-				LastCacheTTLSec:         bindingCacheTTLSec,
-				UpdatedAt:               h.now().UTC().Format(state.FixedWidthUTCFormat),
-			})
+			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: boundRuntimeID, LastSyncedSeq: syncedSeq, LastProvider: target.Provider, LastModel: modelToSave, LastContextTokens: savedCtx, LastContextWindowTokens: savedWindow, LastCacheTouchAt: bindingCacheTouchAt, LastCacheTTLSec: bindingCacheTTLSec, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 			if !isSlashCmd && !isAutoCompact && boundRuntimeID != "" {
 				lane.recordProjectsContextInjected(sess.ID, bot.Harness, boundRuntimeID, currentProjCtx)
 			}
@@ -2916,24 +2063,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if !isSlashCmd && !isAutoCompact && sess.ID != "" {
 			h.indexSessionTurnsAsync(bot.ID, sess.ID)
 		}
-
 		lane.rotateMu.Lock()
-		doRotate := lane.pendingRotate
-		handoff := lane.pendingHandoff
-		lane.pendingRotate = false
-		lane.pendingHandoff = ""
+		doRotate, handoff := lane.pendingRotate, lane.pendingHandoff
+		lane.pendingRotate, lane.pendingHandoff = false, ""
 		lane.rotateMu.Unlock()
-
 		if doRotate && h.store != nil && gen == lane.sessionGen.Load() {
 			if _, archived, _ := h.store.ArchiveSessionByID(sess.ID, "reset", "", handoff); archived {
 				h.InvalidateBotStatusCache(bot.ID)
 				h.clearSessionAllow(bot.ID)
 				_ = h.store.DismissPendingReceipts(bot.ID)
-				h.appendMessage(state.ChatMessage{
-					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum,
-					Role: "system", From: "system",
-					Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID),
-				})
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
 				if handoff == "" && turnNum >= 3 {
 					h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_rotate")
 				}
@@ -2947,10 +2086,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
-			h.maybeEnqueueAutoCompact(
-				lane, bot, sc, sess.ID, effectiveRuntimeID, turnNum,
-				actualContextTokens, reportedWindow, doRotate, isSlashCmd,
-			)
+			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, effectiveRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
 		}
 		if trackInFlight {
 			h.clearInFlightRun(runID, usedRunnerd)
@@ -2959,7 +2095,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	}
 	return nil, fmt.Errorf("bot %q exhausted retries", bot.ID)
 }
-
 func effectiveBotTurnTimeoutSec(timeoutSec int) int {
 	if timeoutSec <= 0 || timeoutSec == config.LegacyDefaultBotTimeoutSec {
 		return config.DefaultBotTimeoutSec

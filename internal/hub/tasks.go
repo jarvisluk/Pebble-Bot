@@ -25,64 +25,60 @@ import (
 )
 
 type TaskSpawnRequest struct {
-	BotID           string                `json:"botId"`
-	CallerBotID     string                `json:"callerBotId,omitempty"`
-	Kind            string                `json:"kind,omitempty"`
-	Title           string                `json:"title,omitempty"`
-	Prompt          string                `json:"prompt"`
-	DeviceID             string                `json:"deviceId,omitempty"`
-	WorkspaceID          string                `json:"workspaceId,omitempty"`
-	ProjectID            string                `json:"projectId,omitempty"`
-	PlacementTaskKind    string                `json:"placementTaskKind,omitempty"`
-	RequireTargetEnv     bool                  `json:"requireTargetEnv,omitempty"`
-	AllowHarnessFallback bool                  `json:"allowHarnessFallback,omitempty"`
-	FromRef         string                `json:"fromRef,omitempty"`
-	Branch          string                `json:"branch,omitempty"`
-	Isolation       string                `json:"isolation,omitempty"`
-	IncludeDirty    bool                  `json:"includeDirty,omitempty"`
-	SetupCmd        string                `json:"setupCmd,omitempty"`
-	RippleID        string                `json:"rippleId,omitempty"`
-	Alias           string                `json:"alias,omitempty"`
-	Role            string                `json:"role,omitempty"`
-	GroupName       string                `json:"groupName,omitempty"`
-	LastReadSeq     int64                 `json:"lastReadSeq,omitempty"`
-	ForkedFrom      string                `json:"forkedFrom,omitempty"`
-	Harness         string                `json:"harness,omitempty"`
-	Model           string                `json:"model,omitempty"`
-	PermissionMode  string                `json:"permissionMode,omitempty"`
-	Workdir         string                `json:"workdir,omitempty"`
-	Delivery        string                `json:"delivery,omitempty"`
-	ReplyToBotID    string                `json:"replyToBotId,omitempty"`
-	ReplyDelivery   string                `json:"replyDelivery,omitempty"`
-	DependsOn       []string              `json:"dependsOn,omitempty"`
-	ParentTaskID    string                `json:"parentTaskId,omitempty"`
-	RoutineID       string                `json:"routineId,omitempty"`
-	RoutineName     string                `json:"routineName,omitempty"`
-	Trigger         string                `json:"trigger,omitempty"`
-	SlotKey         string                `json:"slotKey,omitempty"`
-	MCPRole         string                `json:"mcpRole,omitempty"`
-	TimeoutSec      int                   `json:"timeoutSec,omitempty"`
-	ExtraEnv        map[string]string     `json:"-"`
-	Attachments     []harness.Attachment  `json:"-"`
-	Hop             int                   `json:"hop,omitempty"`
-	ManagedDelivery bool                  `json:"-"`
-	OnFinished      func(state.BotTask)   `json:"-"`
-	OnToolUse       func(toolName string) `json:"-"`
-	OnText          func(chunk string)    `json:"-"`
-	AttachRunID             string                `json:"-"`
-	InFlightRunID           string                `json:"-"`
-	RecoveryCount           int                   `json:"-"`
-	OverridePrompt          string                `json:"-"`
-	RestoredScopedTokenHash string                `json:"-"`
+	BotID                                   string                `json:"botId"`
+	CallerBotID                             string                `json:"callerBotId,omitempty"`
+	Kind                                    string                `json:"kind,omitempty"`
+	Title                                   string                `json:"title,omitempty"`
+	Prompt                                  string                `json:"prompt"`
+	DeviceID                                string                `json:"deviceId,omitempty"`
+	WorkspaceID                             string                `json:"workspaceId,omitempty"`
+	ProjectID                               string                `json:"projectId,omitempty"`
+	PlacementTaskKind                       string                `json:"placementTaskKind,omitempty"`
+	RequireTargetEnv                        bool                  `json:"requireTargetEnv,omitempty"`
+	AllowHarnessFallback                    bool                  `json:"allowHarnessFallback,omitempty"`
+	FromRef                                 string                `json:"fromRef,omitempty"`
+	Branch                                  string                `json:"branch,omitempty"`
+	Isolation                               string                `json:"isolation,omitempty"`
+	IncludeDirty                            bool                  `json:"includeDirty,omitempty"`
+	SetupCmd                                string                `json:"setupCmd,omitempty"`
+	RippleID                                string                `json:"rippleId,omitempty"`
+	Alias                                   string                `json:"alias,omitempty"`
+	Role                                    string                `json:"role,omitempty"`
+	GroupName                               string                `json:"groupName,omitempty"`
+	LastReadSeq                             int64                 `json:"lastReadSeq,omitempty"`
+	ForkedFrom                              string                `json:"forkedFrom,omitempty"`
+	Harness                                 string                `json:"harness,omitempty"`
+	Model                                   string                `json:"model,omitempty"`
+	PermissionMode                          string                `json:"permissionMode,omitempty"`
+	Workdir                                 string                `json:"workdir,omitempty"`
+	Delivery                                string                `json:"delivery,omitempty"`
+	ReplyToBotID                            string                `json:"replyToBotId,omitempty"`
+	ReplyDelivery                           string                `json:"replyDelivery,omitempty"`
+	DependsOn                               []string              `json:"dependsOn,omitempty"`
+	ParentTaskID                            string                `json:"parentTaskId,omitempty"`
+	RoutineID                               string                `json:"routineId,omitempty"`
+	RoutineName                             string                `json:"routineName,omitempty"`
+	Trigger                                 string                `json:"trigger,omitempty"`
+	SlotKey                                 string                `json:"slotKey,omitempty"`
+	MCPRole                                 string                `json:"mcpRole,omitempty"`
+	TimeoutSec                              int                   `json:"timeoutSec,omitempty"`
+	ExtraEnv                                map[string]string     `json:"-"`
+	Attachments                             []harness.Attachment  `json:"-"`
+	Hop                                     int                   `json:"hop,omitempty"`
+	ManagedDelivery                         bool                  `json:"-"`
+	OnFinished                              func(state.BotTask)   `json:"-"`
+	OnToolUse                               func(toolName string) `json:"-"`
+	OnText                                  func(chunk string)    `json:"-"`
+	AttachRunID, InFlightRunID              string                `json:"-"`
+	RecoveryCount                           int                   `json:"-"`
+	OverridePrompt, RestoredScopedTokenHash string                `json:"-"`
 }
-
 type TaskSendOptions struct {
 	MediaIDs []string
 	Source   string
 	BoardSeq int64
 	Mode     string
 }
-
 type taskDeliveryPayload struct {
 	Text        string               `json:"text,omitempty"`
 	Media       []state.MessageMedia `json:"media,omitempty"`
@@ -97,7 +93,6 @@ func encodeTaskDeliveryPayload(p taskDeliveryPayload) string {
 	}
 	return string(b)
 }
-
 func decodeTaskDeliveryPayload(raw string) taskDeliveryPayload {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "{}" || raw == "null" {
@@ -111,37 +106,28 @@ func decodeTaskDeliveryPayload(raw string) taskDeliveryPayload {
 }
 
 type TaskUpdate struct {
-	Harness        *string
-	Model          *string
-	PermissionMode *string
+	Harness, Model, PermissionMode *string
 }
-
 type taskFollowUp struct {
 	Text        string
 	Attachments []harness.Attachment
 }
-
 type activeTaskRun struct {
-	taskID     string
-	botID      string
-	kind       string
-	deviceID   string
-	hop        int
-	cancel     context.CancelFunc
-	done       chan struct{}
-	mu         sync.Mutex
-	cancelled  bool
-	finishing  bool
-	followUps  []taskFollowUp
-	liveText         string
-	liveTools        []string
-	req              TaskSpawnRequest
-	finishOnce       sync.Once
-	deliverOnce      sync.Once
-	activePauseGroup *harness.TurnTimeoutPauseGroup
-	pendingTakeover       *desktop.TakeoverHandle
-	steer                 activeSteerHandle
-	pendingSteerEventSeqs []int64
+	taskID, botID, kind, deviceID string
+	hop                           int
+	cancel                        context.CancelFunc
+	done                          chan struct{}
+	mu                            sync.Mutex
+	cancelled, finishing          bool
+	followUps                     []taskFollowUp
+	liveText                      string
+	liveTools                     []string
+	req                           TaskSpawnRequest
+	finishOnce, deliverOnce       sync.Once
+	activePauseGroup              *harness.TurnTimeoutPauseGroup
+	pendingTakeover               *desktop.TakeoverHandle
+	steer                         activeSteerHandle
+	pendingSteerEventSeqs         []int64
 }
 
 func (r *activeTaskRun) addPendingSteerEvent(seq int64) {
@@ -152,7 +138,6 @@ func (r *activeTaskRun) addPendingSteerEvent(seq int64) {
 	r.pendingSteerEventSeqs = append(r.pendingSteerEventSeqs, seq)
 	r.mu.Unlock()
 }
-
 func (r *activeTaskRun) takePendingSteerEvents() []int64 {
 	if r == nil {
 		return nil
@@ -167,7 +152,6 @@ func (r *activeTaskRun) takePendingSteerEvents() []int64 {
 	r.mu.Unlock()
 	return out
 }
-
 func (r *activeTaskRun) clearPendingSteerEvents() {
 	if r == nil {
 		return
@@ -176,7 +160,6 @@ func (r *activeTaskRun) clearPendingSteerEvents() {
 	r.pendingSteerEventSeqs = nil
 	r.mu.Unlock()
 }
-
 func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
 	if h == nil || task == nil || run == nil || h.store == nil {
 		return
@@ -191,14 +174,9 @@ func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
 		return
 	}
 	for _, ev := range updated {
-		h.broadcast(Event{
-			Type:    "task_event",
-			BotID:   ev.BotID,
-			Payload: ev,
-		})
+		h.broadcast(Event{Type: "task_event", BotID: ev.BotID, Payload: ev})
 	}
 }
-
 func (r *activeTaskRun) setLiveState(text string, tools []string) {
 	if r == nil {
 		return
@@ -212,17 +190,14 @@ func (r *activeTaskRun) setLiveState(text string, tools []string) {
 	}
 	r.mu.Unlock()
 }
-
 func (r *activeTaskRun) clearLiveState() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	r.liveText = ""
-	r.liveTools = nil
+	r.liveText, r.liveTools = "", nil
 	r.mu.Unlock()
 }
-
 func (r *activeTaskRun) liveSnapshot() (string, []string) {
 	if r == nil {
 		return "", nil
@@ -236,7 +211,6 @@ func (r *activeTaskRun) liveSnapshot() (string, []string) {
 	r.mu.Unlock()
 	return text, tools
 }
-
 func (h *Hub) lookupTaskRun(taskID string) *activeTaskRun {
 	if taskID == "" {
 		return nil
@@ -246,7 +220,6 @@ func (h *Hub) lookupTaskRun(taskID string) *activeTaskRun {
 	h.tasksMu.Unlock()
 	return run
 }
-
 func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 	if t == nil || run == nil {
 		return
@@ -266,7 +239,6 @@ func applyTaskLiveSnapshot(t *state.BotTask, run *activeTaskRun) {
 		}
 	}
 }
-
 func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 	if t == nil {
 		return
@@ -280,7 +252,6 @@ func (h *Hub) hydrateTaskLiveState(t *state.BotTask) {
 		applyTaskLiveSnapshot(t, run)
 	}
 }
-
 func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	if len(tasks) == 0 {
 		return
@@ -295,13 +266,11 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	var runs []*activeTaskRun
 	var idxs []int
 	for i := range tasks {
-		st := tasks[i].Status
-		if state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
+		if st := tasks[i].Status; state.IsTaskTerminalStatus(st) || st == state.TaskStatusWaiting {
 			continue
 		}
 		if r := h.taskRuns[tasks[i].ID]; r != nil {
-			runs = append(runs, r)
-			idxs = append(idxs, i)
+			runs, idxs = append(runs, r), append(idxs, i)
 		}
 	}
 	h.tasksMu.Unlock()
@@ -309,13 +278,11 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 		applyTaskLiveSnapshot(&tasks[idxs[j]], r)
 	}
 }
-
 func (r *activeTaskRun) isCancelled() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.cancelled
 }
-
 func (r *activeTaskRun) markFinishing() []taskFollowUp {
 	r.mu.Lock()
 	r.finishing = true
@@ -324,16 +291,12 @@ func (r *activeTaskRun) markFinishing() []taskFollowUp {
 	r.mu.Unlock()
 	return dropped
 }
-
 func (r *activeTaskRun) invokeOnFinished(task state.BotTask) {
 	if r == nil || r.req.OnFinished == nil {
 		return
 	}
-	r.finishOnce.Do(func() {
-		r.req.OnFinished(task)
-	})
+	r.finishOnce.Do(func() { r.req.OnFinished(task) })
 }
-
 func (h *Hub) notifyTaskWaiters(taskID string) {
 	h.tasksMu.Lock()
 	waiters := h.taskWaiters[taskID]
@@ -343,7 +306,6 @@ func (h *Hub) notifyTaskWaiters(taskID string) {
 		close(ch)
 	}
 }
-
 func (h *Hub) removeTaskWaiter(taskID string, target chan struct{}) {
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
@@ -360,7 +322,6 @@ func (h *Hub) removeTaskWaiter(taskID string, target chan struct{}) {
 		}
 	}
 }
-
 func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -383,17 +344,13 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if prompt == "" {
 		return nil, errors.New("prompt is required")
 	}
-
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
-	if kind == "" {
-		kind = state.TaskKindWorker
-	}
+	zzSet(kind == "", &kind, state.TaskKindWorker)
 	switch kind {
 	case state.TaskKindWorker, state.TaskKindRoutine, state.TaskKindDesktop:
 	default:
 		return nil, fmt.Errorf("invalid task kind %q (expected worker, routine, or desktop)", req.Kind)
 	}
-
 	delivery := strings.ToLower(strings.TrimSpace(req.Delivery))
 	if delivery == "" {
 		if kind == state.TaskKindWorker && strings.TrimSpace(req.RippleID) == "" && strings.TrimSpace(req.ReplyToBotID) == "" {
@@ -407,18 +364,13 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	default:
 		return nil, fmt.Errorf("invalid delivery %q (expected wake, receipt, or silent)", req.Delivery)
 	}
-
-	replyToBotID := strings.TrimSpace(req.ReplyToBotID)
-	replyDelivery := strings.ToLower(strings.TrimSpace(req.ReplyDelivery))
-	if replyToBotID != "" && replyDelivery == "" {
-		replyDelivery = state.TaskReplyDeliveryRecord
-	}
+	replyToBotID, replyDelivery := strings.TrimSpace(req.ReplyToBotID), strings.ToLower(strings.TrimSpace(req.ReplyDelivery))
+	zzSet(replyToBotID != "" && replyDelivery == "", &replyDelivery, state.TaskReplyDeliveryRecord)
 	switch replyDelivery {
 	case "", state.TaskReplyDeliveryRecord, state.TaskReplyDeliveryWake:
 	default:
 		return nil, fmt.Errorf("invalid replyDelivery %q (expected record or wake)", req.ReplyDelivery)
 	}
-
 	isolation, err := normalizeTaskIsolation(req.Isolation)
 	if err != nil {
 		return nil, err
@@ -428,11 +380,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		if isolation == state.TaskIsolationCurrent || isolation == state.TaskIsolationTempDir {
 			return nil, fmt.Errorf("branch %q requires worktree isolation", explicitBranch)
 		}
-		if isolation == "" {
-			isolation = state.TaskIsolationWorktree
-		}
+		zzSet(isolation == "", &isolation, state.TaskIsolationWorktree)
 	}
-
 	permMode := strings.TrimSpace(req.PermissionMode)
 	if permMode != "" {
 		norm, err := config.NormalizePermissionMode(permMode)
@@ -443,47 +392,29 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	} else {
 		permMode = bot.EffectivePermissionMode()
 	}
-
-	rawDeviceID := strings.TrimSpace(req.DeviceID)
-	rawProjectID := strings.TrimSpace(req.ProjectID)
-	rawWorkdir := strings.TrimSpace(req.Workdir)
-	rawWorkspaceID := strings.TrimSpace(req.WorkspaceID)
-
-	if kind == state.TaskKindWorker &&
-		rawProjectID == "" &&
-		rawWorkdir == "" &&
-		rawWorkspaceID == "" &&
-		rawDeviceID == "" &&
-		strings.TrimSpace(req.RippleID) == "" &&
-		strings.TrimSpace(req.ReplyToBotID) == "" {
+	rawDeviceID, rawProjectID, rawWorkdir, rawWorkspaceID := strings.TrimSpace(req.DeviceID), strings.TrimSpace(req.ProjectID), strings.TrimSpace(req.Workdir), strings.TrimSpace(req.WorkspaceID)
+	if kind == state.TaskKindWorker && rawProjectID == "" && rawWorkdir == "" && rawWorkspaceID == "" && rawDeviceID == "" && strings.TrimSpace(req.RippleID) == "" && strings.TrimSpace(req.ReplyToBotID) == "" {
 		if effTarget := h.EffectiveBotProjectTarget(bot.ID); effTarget != "" {
 			inheritedProj, inheritedNode := config.ParseProjectTarget(effTarget)
 			if inheritedProj != "" && h.ProjectExists(inheritedProj) {
-				rawProjectID = inheritedProj
-				req.ProjectID = inheritedProj
+				rawProjectID, req.ProjectID = inheritedProj, inheritedProj
 				if inheritedNode != "" {
-					rawDeviceID = inheritedNode
-					req.DeviceID = inheritedNode
+					rawDeviceID, req.DeviceID = inheritedNode, inheritedNode
 				}
 			}
 		}
 	}
-
 	if kind == state.TaskKindWorker && rawProjectID != "" && rawDeviceID == "" {
 		autoDev, autoErr := h.resolveProjectAutoDevice(rawProjectID, "")
 		if autoErr != nil {
 			return nil, autoErr
 		}
 		if autoDev != "" {
-			rawDeviceID = autoDev
-			req.DeviceID = autoDev
+			rawDeviceID, req.DeviceID = autoDev, autoDev
 		}
 	}
-
 	targetHarness := strings.TrimSpace(req.Harness)
-	if targetHarness == "" {
-		targetHarness = bot.Harness
-	}
+	zzSet(targetHarness == "", &targetHarness, bot.Harness)
 	targetModel := strings.TrimSpace(req.Model)
 	if targetModel == "" {
 		if targetHarness == bot.Harness {
@@ -494,55 +425,24 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			h.lanesMu.RUnlock()
 		}
 	}
-
-	placementTarget := h.resolvePlacementTargetDevice(kind, rawDeviceID)
-	placementTaskKind := h.inferPlacementTaskKind(req, kind)
+	placementTarget, placementTaskKind := h.resolvePlacementTargetDevice(kind, rawDeviceID), h.inferPlacementTaskKind(req, kind)
 	projectGitSynced := h.isProjectGitSyncedForTask(rawProjectID, placementTarget, rawWorkspaceID)
-	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{
-		RequestedHarness:     targetHarness,
-		RequestedModel:       targetModel,
-		ExplicitDeviceID:     placementTarget,
-		TargetWorkspaceID:    rawWorkspaceID,
-		ProjectID:            rawProjectID,
-		ProjectGitSynced:     projectGitSynced,
-		TaskKind:             placementTaskKind,
-		RequireTargetEnv:     req.RequireTargetEnv,
-		AllowHarnessFallback: req.AllowHarnessFallback,
-	})
+	decision, placeErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: placementTarget, TargetWorkspaceID: rawWorkspaceID, ProjectID: rawProjectID, ProjectGitSynced: projectGitSynced, TaskKind: placementTaskKind, RequireTargetEnv: req.RequireTargetEnv, AllowHarnessFallback: req.AllowHarnessFallback})
 	if placeErr != nil {
-		// Desktop tasks may pass a logical/unregistered target label (e.g. direct SpawnTask
-		// tests or pre-validated desktop targets); place the Brain peer while preserving the
-		// logical Hands target.
 		var pe *execplane.PlacementError
 		if kind == state.TaskKindDesktop && errors.As(placeErr, &pe) && pe.Code == execplane.ErrCodeTargetPeerNotFound {
-			brainDecision, brainErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{
-				RequestedHarness:     targetHarness,
-				RequestedModel:       targetModel,
-				ExplicitDeviceID:     "local",
-				TaskKind:             execplane.TaskKindGeneral,
-				AllowHarnessFallback: req.AllowHarnessFallback,
-			})
+			brainDecision, brainErr := h.DecideTaskPlacement(ctx, execplane.PlacementRequest{RequestedHarness: targetHarness, RequestedModel: targetModel, ExplicitDeviceID: "local", TaskKind: execplane.TaskKindGeneral, AllowHarnessFallback: req.AllowHarnessFallback})
 			if brainErr != nil {
 				return nil, brainErr
 			}
 			decision = brainDecision
-			decision.Mode = execplane.ModeSplitRemoteTools
-			decision.HandsPeerID = placementTarget
-			decision.HandsPeerName = placementTarget
-			decision.HandsIsLocal = false
-			decision.Reason = fmt.Sprintf("brain-hands split (%s): desktop target %q delegated to brain %s", execplane.ModeSplitRemoteTools, placementTarget, brainDecision.BrainPeerID)
-			placeErr = nil
+			decision.Mode, decision.HandsPeerID, decision.HandsPeerName, decision.HandsIsLocal, decision.Reason, placeErr = execplane.ModeSplitRemoteTools, placementTarget, placementTarget, false, fmt.Sprintf("brain-hands split (%s): desktop target %q delegated to brain %s", execplane.ModeSplitRemoteTools, placementTarget, brainDecision.BrainPeerID), nil
 		}
 	}
 	if placeErr != nil {
 		return nil, placeErr
 	}
-	if decision.HarnessFallback && decision.SelectedHarness != "" {
-		targetHarness = decision.SelectedHarness
-	}
-
-	// If ModeSplitGitSync selected a Brain peer that does not have the synced project
-	// mounted yet, fall back cleanly to ModeSplitRemoteShell when Hands supports shell.
+	zzSet(decision.HarnessFallback && decision.SelectedHarness != "", &targetHarness, decision.SelectedHarness)
 	if decision.Mode == execplane.ModeSplitGitSync && rawProjectID != "" && !h.peerHasProjectMount(decision.BrainPeerID, rawProjectID) {
 		canFetchViaMesh := decision.BrainIsLocal && h.MeshSync() != nil && h.HasRemoteMeshPeer(decision.HandsPeerID) && !req.RequireTargetEnv
 		if !canFetchViaMesh {
@@ -560,34 +460,21 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			}
 		}
 	}
-
-	placementRec := taskPlacementRecord{
-		Decision:          decision,
-		ProjectID:         rawProjectID,
-		TargetDeviceID:    rawDeviceID,
-		TargetWorkspaceID: rawWorkspaceID,
-		TargetWorkdir:     rawWorkdir,
-	}
+	placementRec := taskPlacementRecord{Decision: decision, ProjectID: rawProjectID, TargetDeviceID: rawDeviceID, TargetWorkspaceID: rawWorkspaceID, TargetWorkdir: rawWorkdir}
 	if placementRec.TargetDeviceID == "" {
 		placementRec.TargetDeviceID = decision.HandsPeerID
 	}
-
 	var deviceID string
 	var remote bool
 	if kind == state.TaskKindDesktop && decision.BrainIsLocal {
 		deviceID = rawDeviceID
-		if deviceID == "" || strings.EqualFold(deviceID, "local") {
-			deviceID = "local"
-		}
+		zzSet(deviceID == "" || strings.EqualFold(deviceID, "local"), &deviceID, "local")
 		remote = false
 	} else if decision.BrainIsLocal {
-		deviceID = "local"
-		remote = false
+		deviceID, remote = "local", false
 	} else {
-		deviceID = decision.BrainPeerID
-		remote = true
+		deviceID, remote = decision.BrainPeerID, true
 	}
-
 	if remote {
 		if _, err := h.validateRemoteAgentNode(deviceID); err != nil {
 			return nil, err
@@ -597,42 +484,26 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			return nil, err
 		}
 	}
-
 	callerBotID := strings.TrimSpace(req.CallerBotID)
 	if callerBotID == "" {
 		callerBotID = callerBotIDFromContext(ctx)
 	}
-
-	explicitWorkdir := strings.TrimSpace(req.Workdir) != ""
-	workdir := strings.TrimSpace(req.Workdir)
-	resolvedProjectID := strings.TrimSpace(req.ProjectID)
-	var (
-		splitSnapshotUsed bool
-		splitBaseRef      string
-	)
+	explicitWorkdir, workdir, resolvedProjectID := strings.TrimSpace(req.Workdir) != "", strings.TrimSpace(req.Workdir), strings.TrimSpace(req.ProjectID)
+	var splitSnapshotUsed bool
+	var splitBaseRef string
 	switch decision.Mode {
 	case execplane.ModeSplitRemoteShell:
-		req.WorkspaceID = ""
-		workdir = ""
-		explicitWorkdir = false
-		if !remote && isolation == "" {
-			isolation = state.TaskIsolationTempDir
-		}
+		req.WorkspaceID, workdir, explicitWorkdir = "", "", false
+		zzSet(!remote && isolation == "", &isolation, state.TaskIsolationTempDir)
 	case execplane.ModeSplitRemoteTools:
 		if remote {
-			req.WorkspaceID = ""
-			workdir = ""
-			explicitWorkdir = false
+			req.WorkspaceID, workdir, explicitWorkdir = "", "", false
 		}
 	case execplane.ModeSplitGitSync:
-		req.WorkspaceID = ""
-		workdir = ""
-		explicitWorkdir = false
+		req.WorkspaceID, workdir, explicitWorkdir = "", "", false
 		if !remote {
 			if snapDir, snap, ok, snapErr := h.prepareSplitGitSyncSnapshot(ctx, placementRec, resolvedProjectID); ok {
-				workdir = snapDir
-				splitBaseRef = snap.CommitSHA
-				splitSnapshotUsed = true
+				workdir, splitBaseRef, splitSnapshotUsed = snapDir, snap.CommitSHA, true
 			} else if snapErr != nil {
 				log.Printf("[execplane] split git snapshot fetch failed project=%s hands=%s err=%v", resolvedProjectID, placementRec.TargetDeviceID, snapErr)
 			}
@@ -642,8 +513,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			if projErr != nil {
 				return nil, projErr
 			}
-			req.WorkspaceID = resolvedWSID
-			workdir = resolvedWorkdir
+			req.WorkspaceID, workdir = resolvedWSID, resolvedWorkdir
 		}
 	default:
 		if resolvedProjectID != "" {
@@ -651,8 +521,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			if projErr != nil {
 				return nil, projErr
 			}
-			req.WorkspaceID = resolvedWSID
-			workdir = resolvedWorkdir
+			req.WorkspaceID, workdir = resolvedWSID, resolvedWorkdir
 		}
 	}
 	cleanupSplitSnapshot := func() {
@@ -660,8 +529,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			_ = os.RemoveAll(workdir)
 		}
 	}
-	isComputerUseReq := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop
-	hasTargetRepoRef := rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
+	isComputerUseReq, hasTargetRepoRef := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop, rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
 	autoWorktree := !splitSnapshotUsed && kind == state.TaskKindWorker && !isComputerUseReq && decision.Mode != execplane.ModeSplitRemoteShell && isolation == "" && replyToBotID == "" && hasTargetRepoRef
 	if !remote {
 		if workdir == "" {
@@ -688,10 +556,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			resolvedProjectID = proj.ID
 		}
 	}
-	if placementRec.ProjectID == "" && resolvedProjectID != "" {
-		placementRec.ProjectID = resolvedProjectID
-	}
-
+	zzSet(placementRec.ProjectID == "" && resolvedProjectID != "", &placementRec.ProjectID, resolvedProjectID)
 	var deps []string
 	seenDeps := make(map[string]bool, len(req.DependsOn))
 	for _, rawDep := range req.DependsOn {
@@ -706,10 +571,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			cleanupSplitSnapshot()
 			return nil, fmt.Errorf("dependency task %q not found: %w", depID, state.ErrTaskNotFound)
 		}
-		seenDeps[depID] = true
-		deps = append(deps, depID)
+		seenDeps[depID], deps = true, append(deps, depID)
 	}
-
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		if strings.TrimSpace(req.RoutineName) != "" {
@@ -718,15 +581,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			title = firstLineSummary(prompt, 80)
 		}
 	}
-
 	parentID := strings.TrimSpace(req.ParentTaskID)
 	if parentID == "" {
 		parentID = callerTaskIDFromContext(ctx)
 	}
 	hopBotID := callerBotID
-	if hopBotID == "" {
-		hopBotID = botID
-	}
+	zzSet(hopBotID == "", &hopBotID, botID)
 	hop := h.effectiveCallerHop(hopBotID, parentID, req.Hop)
 	if parentID != "" {
 		parentHop := h.effectiveCallerHop(hopBotID, parentID, 0)
@@ -735,52 +595,18 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			parentHop = pr.hop
 		}
 		h.tasksMu.Unlock()
-		if parentHop+1 > hop {
-			hop = parentHop + 1
-		}
+		zzSet(parentHop+1 > hop, &hop, parentHop+1)
 		if hop > MaxBotHopDepth {
 			cleanupSplitSnapshot()
 			return nil, fmt.Errorf("task spawn hop depth limit (%d) exceeded", MaxBotHopDepth)
 		}
 	}
-
 	if !h.tryAddTask() {
 		cleanupSplitSnapshot()
 		return nil, ErrHubClosed
 	}
-
 	h.tasksMu.Lock()
-	task, err := h.store.CreateBotTask(state.BotTask{
-		BotID:          botID,
-		Kind:           kind,
-		Title:          title,
-		Prompt:         prompt,
-		Status:         state.TaskStatusQueued,
-		DeviceID:       deviceID,
-		Harness:        targetHarness,
-		Model:          targetModel,
-		PermissionMode: permMode,
-		Workdir:        workdir,
-		WorkspaceID:    strings.TrimSpace(req.WorkspaceID),
-		ProjectID:      resolvedProjectID,
-		Isolation:      isolation,
-		BaseRef:        splitBaseRef,
-		RippleID:       strings.TrimSpace(req.RippleID),
-		Alias:          strings.TrimSpace(req.Alias),
-		Role:           strings.TrimSpace(req.Role),
-		GroupName:      strings.TrimSpace(req.GroupName),
-		LastReadSeq:    req.LastReadSeq,
-		ForkedFrom:     strings.TrimSpace(req.ForkedFrom),
-		Delivery:       delivery,
-		ReplyToBotID:   replyToBotID,
-		ReplyDelivery:  replyDelivery,
-		DependsOn:      deps,
-		ParentTaskID:   parentID,
-		RoutineID:      strings.TrimSpace(req.RoutineID),
-		RoutineName:    strings.TrimSpace(req.RoutineName),
-		Trigger:        strings.TrimSpace(req.Trigger),
-		SlotKey:        strings.TrimSpace(req.SlotKey),
-	})
+	task, err := h.store.CreateBotTask(state.BotTask{BotID: botID, Kind: kind, Title: title, Prompt: prompt, Status: state.TaskStatusQueued, DeviceID: deviceID, Harness: targetHarness, Model: targetModel, PermissionMode: permMode, Workdir: workdir, WorkspaceID: strings.TrimSpace(req.WorkspaceID), ProjectID: resolvedProjectID, Isolation: isolation, BaseRef: splitBaseRef, RippleID: strings.TrimSpace(req.RippleID), Alias: strings.TrimSpace(req.Alias), Role: strings.TrimSpace(req.Role), GroupName: strings.TrimSpace(req.GroupName), LastReadSeq: req.LastReadSeq, ForkedFrom: strings.TrimSpace(req.ForkedFrom), Delivery: delivery, ReplyToBotID: replyToBotID, ReplyDelivery: replyDelivery, DependsOn: deps, ParentTaskID: parentID, RoutineID: strings.TrimSpace(req.RoutineID), RoutineName: strings.TrimSpace(req.RoutineName), Trigger: strings.TrimSpace(req.Trigger), SlotKey: strings.TrimSpace(req.SlotKey)})
 	if err != nil {
 		h.tasksMu.Unlock()
 		cleanupSplitSnapshot()
@@ -790,14 +616,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	run := h.registerTaskRunLocked(task, hop, req)
 	h.tasksMu.Unlock()
 	h.notifyDrainState()
-
 	setupCmd := strings.TrimSpace(req.SetupCmd)
 	if setupCmd == "" && strings.TrimSpace(req.RippleID) != "" {
 		if r, rOk, _ := h.store.GetRipple(strings.TrimSpace(req.RippleID)); rOk {
 			setupCmd = strings.TrimSpace(r.SetupCmd)
 		}
 	}
-
 	if err := h.prepareTaskIsolation(ctx, &task, autoWorktree, req.IncludeDirty, setupCmd, req.ProjectID, req.FromRef, explicitBranch); err != nil {
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
@@ -805,11 +629,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 		cur, hasCur, _ := h.store.GetBotTask(task.ID)
 		if !hasCur || cur.Status != state.TaskStatusCancelled {
-			if hasCur {
-				task = cur
-			}
-			task.Status = state.TaskStatusFailed
-			task.Error = err.Error()
+			zzSet(hasCur, &task, cur)
+			task.Status, task.Error = state.TaskStatusFailed, err.Error()
 			task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			_ = h.store.UpdateBotTask(task)
 		}
@@ -821,16 +642,13 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		cleanupSplitSnapshot()
 		return nil, err
 	}
-
 	h.tasksMu.Lock()
 	cur, hasCur, gErr := h.store.GetBotTask(task.ID)
-	wasCancelled := run.isCancelled() || (gErr == nil && hasCur && cur.Status == state.TaskStatusCancelled)
-	if wasCancelled {
+	if wasCancelled := run.isCancelled() || (gErr == nil && hasCur && cur.Status == state.TaskStatusCancelled); wasCancelled {
 		if activeRun, ok := h.taskRuns[task.ID]; ok && activeRun == run {
 			delete(h.taskRuns, task.ID)
 		}
 		h.tasksMu.Unlock()
-
 		h.cleanupTaskIsolation(ctx, task)
 		cleanupSplitSnapshot()
 		_ = h.store.UpdateBotTaskWorktree(task.ID, "", "", "", "")
@@ -839,96 +657,47 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		h.notifyDrainState()
 		h.taskWg.Done()
 		if hasCur {
-			cur.WorktreePath = ""
-			cur.WorktreeBranch = ""
-			cur.BaseRef = ""
-			cur.CheckpointRef = ""
+			cur.WorktreePath, cur.WorktreeBranch, cur.BaseRef, cur.CheckpointRef = "", "", "", ""
 			return &cur, nil
 		}
 		return nil, context.Canceled
 	}
-	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" ||
-		(gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir)) {
+	if task.WorktreePath != "" || task.WorktreeBranch != "" || task.BaseRef != "" || (gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir)) {
 		if gErr == nil && hasCur && (task.Isolation != cur.Isolation || task.Workdir != cur.Workdir) {
-			cur.Isolation = task.Isolation
-			cur.Workdir = task.Workdir
-			cur.WorktreePath = task.WorktreePath
-			cur.WorktreeBranch = task.WorktreeBranch
-			cur.BaseRef = task.BaseRef
-			cur.CheckpointRef = task.CheckpointRef
+			cur.Isolation, cur.Workdir, cur.WorktreePath, cur.WorktreeBranch, cur.BaseRef, cur.CheckpointRef = task.Isolation, task.Workdir, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef
 			_ = h.store.UpdateBotTask(cur)
 			task = cur
 		} else {
 			_ = h.store.UpdateBotTaskWorktree(task.ID, task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef)
 			if gErr == nil && hasCur {
-				cur.WorktreePath = task.WorktreePath
-				cur.WorktreeBranch = task.WorktreeBranch
-				cur.BaseRef = task.BaseRef
-				cur.CheckpointRef = task.CheckpointRef
+				cur.WorktreePath, cur.WorktreeBranch, cur.BaseRef, cur.CheckpointRef = task.WorktreePath, task.WorktreeBranch, task.BaseRef, task.CheckpointRef
 				task = cur
 			}
 		}
 	}
 	h.tasksMu.Unlock()
-
 	h.cacheTaskPlacement(task.ID, placementRec)
 	h.HydrateTaskPlacement(&task)
 	h.recordDurableTaskCreatedAndPlaced(task, placementRec)
-
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusQueued,
-	})
-
-	h.broadcast(Event{
-		Type:    "task_created",
-		BotID:   task.BotID,
-		Payload: task,
-	})
-
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusQueued})
+	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
 	}
-
 	go h.runBotTask(run, task, prompt, req, false, false, 0)
 	return &task, nil
 }
-
 func shouldEmitTaskStageCard(task state.BotTask, managedDelivery bool) bool {
-	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.BotID) == "" {
-		return false
-	}
-	if managedDelivery {
-		return false
-	}
-	if strings.TrimSpace(task.RippleID) != "" || strings.TrimSpace(task.ReplyToBotID) != "" {
-		return false
-	}
-	if task.Kind != state.TaskKindWorker && task.Kind != state.TaskKindDesktop {
-		return false
-	}
-	if task.Delivery == state.TaskDeliverySilent {
-		return false
-	}
-	return true
+	return zzPick(strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.BotID) == "" || managedDelivery || strings.TrimSpace(task.RippleID) != "" || strings.TrimSpace(task.ReplyToBotID) != "" || task.Kind != state.TaskKindWorker && task.Kind != state.TaskKindDesktop || task.Delivery == state.TaskDeliverySilent, false, true)
 }
-
 func (h *Hub) appendTaskStageCard(task state.BotTask) {
 	ref := TaskStageRef(task)
 	if ref == nil {
 		return
 	}
 	sessID, turn := h.currentMessageTurnContext(task.BotID)
-	h.appendMessage(state.ChatMessage{
-		BotID:     task.BotID,
-		SessionID: sessID,
-		Turn:      turn,
-		Role:      "stage",
-		From:      "stage",
-		Text:      ref.Title,
-		Stage:     ref,
-	})
+	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: ref.Title, Stage: ref})
 }
-
 func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {
 	taskID = strings.TrimSpace(taskID)
 	h.tasksMu.Lock()
@@ -949,10 +718,8 @@ func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), 
 		h.taskOpDone = make(map[string]chan struct{})
 	}
 	doneCh := make(chan struct{})
-	h.taskOps[taskID] = op
-	h.taskOpDone[taskID] = doneCh
+	h.taskOps[taskID], h.taskOpDone[taskID] = op, doneCh
 	h.tasksMu.Unlock()
-
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -968,7 +735,6 @@ func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), 
 		})
 	}, nil
 }
-
 func (h *Hub) checkPrivateBotWorkdirAccess(callerBotID, workdir string) error {
 	cleanDir := evalCleanPath(workdir)
 	if cleanDir == "" {
@@ -989,66 +755,42 @@ func (h *Hub) checkPrivateBotWorkdirAccess(callerBotID, workdir string) error {
 	}
 	return nil
 }
-
 func mergeExternalTaskFields(dst *state.BotTask, cur state.BotTask) {
-	if cur.LastReadSeq > dst.LastReadSeq {
-		dst.LastReadSeq = cur.LastReadSeq
-	}
+	zzSet(cur.LastReadSeq > dst.LastReadSeq, &dst.LastReadSeq, cur.LastReadSeq)
 	if cur.Harness != "" && cur.Harness != dst.Harness {
-		dst.Harness = cur.Harness
-		dst.RuntimeSessionID = cur.RuntimeSessionID
-		dst.LastContextWindowTokens = cur.LastContextWindowTokens
+		dst.Harness, dst.RuntimeSessionID, dst.LastContextWindowTokens = cur.Harness, cur.RuntimeSessionID, cur.LastContextWindowTokens
 	} else if dst.RuntimeSessionID == "" {
 		dst.RuntimeSessionID = cur.RuntimeSessionID
 	}
-	if cur.Model != dst.Model {
-		dst.LastContextWindowTokens = cur.LastContextWindowTokens
-	}
+	zzSet(cur.Model != dst.Model, &dst.LastContextWindowTokens, cur.LastContextWindowTokens)
 	if cur.ProjectID != "" && dst.ProjectID == "" {
 		dst.ProjectID = cur.ProjectID
 	}
-	dst.Model = cur.Model
-	dst.PermissionMode = cur.PermissionMode
-	dst.WorktreePath = cur.WorktreePath
-	dst.WorktreeBranch = cur.WorktreeBranch
-	dst.BaseRef = cur.BaseRef
+	dst.Model, dst.PermissionMode, dst.WorktreePath, dst.WorktreeBranch, dst.BaseRef = cur.Model, cur.PermissionMode, cur.WorktreePath, cur.WorktreeBranch, cur.BaseRef
 	if dst.CheckpointRef == "" {
 		dst.CheckpointRef = cur.CheckpointRef
 	}
 }
-
 func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRequest) *activeTaskRun {
 	baseCtx := h.taskBaseCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
 	_, cancel := context.WithCancel(baseCtx)
-	run := &activeTaskRun{
-		taskID:   task.ID,
-		botID:    task.BotID,
-		kind:     task.Kind,
-		deviceID: task.DeviceID,
-		hop:      hop,
-		cancel: cancel,
-		done:   make(chan struct{}),
-		req:    req,
-	}
+	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: hop, cancel: cancel, done: make(chan struct{}), req: req}
 	if h.taskRuns == nil {
 		h.taskRuns = make(map[string]*activeTaskRun)
 	}
 	h.taskRuns[task.ID] = run
 	return run
 }
-
 func (h *Hub) SendToTask(ctx context.Context, taskID, message string) (*state.BotTask, error) {
 	return h.SendToTaskWithOptions(ctx, taskID, message, TaskSendOptions{})
 }
-
 func (h *Hub) SendToTaskWithOptions(ctx context.Context, taskID, message string, opts TaskSendOptions) (*state.BotTask, error) {
 	tk, _, err := h.SendToTaskWithReceipt(ctx, taskID, message, opts)
 	return tk, err
 }
-
 func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string, opts TaskSendOptions) (*state.BotTask, SendReceipt, error) {
 	if h.isClosed() {
 		return nil, SendReceipt{}, ErrHubClosed
@@ -1059,21 +801,17 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	taskID = strings.TrimSpace(taskID)
-	message = strings.TrimSpace(message)
+	taskID, message = strings.TrimSpace(taskID), strings.TrimSpace(message)
 	if taskID == "" {
 		return nil, SendReceipt{}, state.ErrTaskNotFound
 	}
-
 	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
 	if len(opts.MediaIDs) > 0 && len(atts) > 0 {
 		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
-
 	if message == "" && len(atts) == 0 {
 		return nil, SendReceipt{}, errors.New("message or attachments is required")
 	}
-
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
 		return nil, SendReceipt{}, err
@@ -1095,20 +833,12 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 			return nil, SendReceipt{}, err
 		}
 	}
-
-	callerTaskID := callerTaskIDFromContext(ctx)
-	callerBotID := callerBotIDFromContext(ctx)
+	callerTaskID, callerBotID := callerTaskIDFromContext(ctx), callerBotIDFromContext(ctx)
 	hopBotID := callerBotID
-	if hopBotID == "" {
-		hopBotID = task.BotID
-	}
+	zzSet(hopBotID == "", &hopBotID, task.BotID)
 	hop := h.effectiveCallerHop(hopBotID, callerTaskID, 0)
-
 	userEventPayload := func(intent string) map[string]any {
-		ev := map[string]any{
-			"role": "user",
-			"text": message,
-		}
+		ev := map[string]any{"role": "user", "text": message}
 		if len(media) > 0 {
 			ev["media"] = media
 		}
@@ -1118,9 +848,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		return ev
 	}
 	source := strings.TrimSpace(opts.Source)
-	if source == "" {
-		source = "followup"
-	}
+	zzSet(source == "", &source, "followup")
 	reqMode := normalizeDeliveryMode(opts.Mode)
 	if reqMode == DeliveryModeAuto {
 		if callerBotID != "" || callerTaskID != "" || source == "ripple" || strings.HasPrefix(source, "bot:") {
@@ -1130,9 +858,7 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		}
 	}
 	slash := isSlashPrompt(message)
-	wantsSteer := !slash && reqMode == DeliveryModeSteer
-
-	checkedWTPath := ""
+	wantsSteer, checkedWTPath := !slash && reqMode == DeliveryModeSteer, ""
 	if !isRemoteAgentTask(task.Kind, task.DeviceID) && (task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir) {
 		if strings.TrimSpace(task.WorktreePath) == "" {
 			return nil, SendReceipt{}, errors.New("cannot send follow-up message to task whose isolated workspace was removed")
@@ -1142,7 +868,6 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		}
 		checkedWTPath = task.WorktreePath
 	}
-
 	for {
 		h.tasksMu.Lock()
 		if op := h.taskOps[taskID]; op != "" {
@@ -1166,53 +891,22 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 							run.addPendingSteerEvent(ev.Seq)
 						}
 						h.hydrateTaskLiveState(&task)
-						h.broadcast(Event{
-							Type:    "task_event",
-							BotID:   task.BotID,
-							Payload: ev,
-						})
-						h.broadcast(Event{
-							Type:  "turn_steered",
-							BotID: task.BotID,
-							Payload: map[string]any{
-								"botId":  task.BotID,
-								"taskId": task.ID,
-								"text":   message,
-							},
-						})
-						h.broadcast(Event{
-							Type:    "task_updated",
-							BotID:   task.BotID,
-							Payload: task,
-						})
+						h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
+						h.broadcast(Event{Type: "turn_steered", BotID: task.BotID, Payload: map[string]any{"botId": task.BotID, "taskId": task.ID, "text": message}})
+						h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 						return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
 					}
 					wantsSteer = false
 					continue
 				}
-
-				deliveryMode := state.DeliveryModeQueue
-				appliedMode := AppliedDeliveryQueued
+				deliveryMode, appliedMode := state.DeliveryModeQueue, AppliedDeliveryQueued
 				if reqMode == DeliveryModeSteer && !slash {
-					deliveryMode = state.DeliveryModeQueuedFront
-					appliedMode = AppliedDeliveryQueuedFront
+					deliveryMode, appliedMode = state.DeliveryModeQueuedFront, AppliedDeliveryQueuedFront
 				}
 				priority := deliveryPriorityForTask(source, deliveryMode)
 				var queueItemID int64
 				if h.store != nil {
-					d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
-						TargetKind: state.DeliveryTargetTask,
-						TargetID:   task.ID,
-						Source:     source,
-						BoardSeq:   opts.BoardSeq,
-						Priority:   priority,
-						Mode:       deliveryMode,
-						PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{
-							Text:        message,
-							Media:       media,
-							Attachments: atts,
-						}),
-					})
+					d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: task.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts})})
 					if enqErr != nil {
 						run.mu.Unlock()
 						h.tasksMu.Unlock()
@@ -1225,17 +919,12 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 				run.mu.Unlock()
 				h.tasksMu.Unlock()
 				h.hydrateTaskLiveState(&task)
-				h.broadcast(Event{
-					Type:    "task_updated",
-					BotID:   task.BotID,
-					Payload: task,
-				})
+				h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 				return &task, SendReceipt{AppliedMode: appliedMode, QueueItemID: queueItemID}, nil
 			}
 			waitDone := run.done
 			run.mu.Unlock()
 			h.tasksMu.Unlock()
-
 			select {
 			case <-waitDone:
 				continue
@@ -1243,7 +932,6 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 				return nil, SendReceipt{}, ctx.Err()
 			}
 		}
-
 		latest, found, gerr := h.store.GetBotTask(taskID)
 		if gerr != nil {
 			h.tasksMu.Unlock()
@@ -1287,29 +975,14 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 			h.tasksMu.Unlock()
 			return nil, SendReceipt{}, ErrHubClosed
 		}
-
 		if latest.CheckpointRef != "" {
 			_ = h.store.UpdateBotTaskCheckpoint(latest.ID, "")
 			latest.CheckpointRef = ""
 		}
-
 		priorPending, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, latest.ID, 1000)
 		priorCount := len(priorPending)
 		userEv, _ := h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventMessage, userEventPayload(""))
-		if _, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
-			TargetKind: state.DeliveryTargetTask,
-			TargetID:   latest.ID,
-			Source:     source,
-			BoardSeq:   opts.BoardSeq,
-			Priority:   deliveryPriorityForTask(source, state.DeliveryModeQueue),
-			Mode:       state.DeliveryModeQueue,
-			PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{
-				Text:        message,
-				Media:       media,
-				Attachments: atts,
-				EventSeq:    userEv.Seq,
-			}),
-		}); enqErr != nil {
+		if _, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: latest.ID, Source: source, BoardSeq: opts.BoardSeq, Priority: deliveryPriorityForTask(source, state.DeliveryModeQueue), Mode: state.DeliveryModeQueue, PayloadJSON: encodeTaskDeliveryPayload(taskDeliveryPayload{Text: message, Media: media, Attachments: atts, EventSeq: userEv.Seq})}); enqErr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
 			return nil, SendReceipt{}, enqErr
@@ -1317,61 +990,26 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		if h.taskQueueHeld != nil {
 			delete(h.taskQueueHeld, latest.ID)
 		}
-		latest.Status = state.TaskStatusQueued
-		latest.Error = ""
-		latest.FinishedAt = ""
-		latest.InjectedAt = ""
+		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt = state.TaskStatusQueued, "", "", ""
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
 			return nil, SendReceipt{}, uerr
 		}
-
-		req := TaskSpawnRequest{
-			BotID:          latest.BotID,
-			Kind:           latest.Kind,
-			Title:          latest.Title,
-			Prompt:         message,
-			DeviceID:       latest.DeviceID,
-			WorkspaceID:    latest.WorkspaceID,
-			Isolation:      latest.Isolation,
-			RippleID:       latest.RippleID,
-			Alias:          latest.Alias,
-			Role:           latest.Role,
-			GroupName:      latest.GroupName,
-			Harness:        latest.Harness,
-			Model:          latest.Model,
-			PermissionMode: latest.PermissionMode,
-			Workdir:        latest.Workdir,
-			Delivery:       latest.Delivery,
-			ReplyToBotID:   latest.ReplyToBotID,
-			ReplyDelivery:  latest.ReplyDelivery,
-		}
+		req := TaskSpawnRequest{BotID: latest.BotID, Kind: latest.Kind, Title: latest.Title, Prompt: message, DeviceID: latest.DeviceID, WorkspaceID: latest.WorkspaceID, Isolation: latest.Isolation, RippleID: latest.RippleID, Alias: latest.Alias, Role: latest.Role, GroupName: latest.GroupName, Harness: latest.Harness, Model: latest.Model, PermissionMode: latest.PermissionMode, Workdir: latest.Workdir, Delivery: latest.Delivery, ReplyToBotID: latest.ReplyToBotID, ReplyDelivery: latest.ReplyDelivery}
 		run := h.registerTaskRunLocked(latest, hop, req)
 		h.tasksMu.Unlock()
-
-		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
-			"status": state.TaskStatusQueued,
-		})
+		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusQueued})
 		if userEv.Seq > 0 {
-			h.broadcast(Event{
-				Type:    "task_event",
-				BotID:   latest.BotID,
-				Payload: userEv,
-			})
+			h.broadcast(Event{Type: "task_event", BotID: latest.BotID, Payload: userEv})
 		}
 		h.notifyDrainState()
 		h.hydrateTaskLiveState(&latest)
-		h.broadcast(Event{
-			Type:    "task_updated",
-			BotID:   latest.BotID,
-			Payload: latest,
-		})
+		h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
 		go h.runBotTask(run, latest, "", req, true, true, priorCount)
 		return &latest, SendReceipt{AppliedMode: AppliedDeliveryStarted}, nil
 	}
 }
-
 func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, rippleID string, boardSeq int64) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
@@ -1388,19 +1026,12 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 		if enqueued {
 			return nil
 		}
-		if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{
-			TargetKind:  state.DeliveryTargetTask,
-			TargetID:    targetID,
-			Source:      "ripple:" + strings.TrimSpace(rippleID),
-			BoardSeq:    boardSeq,
-			PayloadJSON: "{}",
-		}); err != nil {
+		if _, err := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetTask, TargetID: targetID, Source: "ripple:" + strings.TrimSpace(rippleID), BoardSeq: boardSeq, PayloadJSON: "{}"}); err != nil {
 			return err
 		}
 		enqueued = true
 		return nil
 	}
-
 	triedSteer := false
 	for {
 		h.tasksMu.Lock()
@@ -1428,9 +1059,7 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 					if task, ok, _ := h.store.GetBotTask(taskID); ok && h.taskSupportsSteer(task) {
 						if r, rok, _ := h.store.GetRipple(rippleID); rok {
 							afterSeq := task.LastReadSeq
-							if boardSeq > 0 && afterSeq >= boardSeq {
-								afterSeq = boardSeq - 1
-							}
+							zzSet(boardSeq > 0 && afterSeq >= boardSeq, &afterSeq, boardSeq-1)
 							digest, deliveredSeq := h.buildRippleUnreadDigestForMember(r, afterSeq, boardSeq, task.ID)
 							if strings.TrimSpace(digest) != "" {
 								if steered, _, _, _ := run.steer.trySteer(ctx, digest, nil); steered {
@@ -1439,22 +1068,8 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 										task.LastReadSeq = deliveredSeq
 									}
 									h.hydrateTaskLiveState(&task)
-									h.broadcast(Event{
-										Type:  "turn_steered",
-										BotID: task.BotID,
-										Payload: map[string]any{
-											"botId":    task.BotID,
-											"taskId":   task.ID,
-											"rippleId": rippleID,
-											"boardSeq": boardSeq,
-											"text":     fmt.Sprintf("Board update #%d", boardSeq),
-										},
-									})
-									h.broadcast(Event{
-										Type:    "task_updated",
-										BotID:   task.BotID,
-										Payload: task,
-									})
+									h.broadcast(Event{Type: "turn_steered", BotID: task.BotID, Payload: map[string]any{"botId": task.BotID, "taskId": task.ID, "rippleId": rippleID, "boardSeq": boardSeq, "text": fmt.Sprintf("Board update #%d", boardSeq)}})
+									h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 									return nil
 								}
 							}
@@ -1476,7 +1091,6 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 			waitDone := run.done
 			run.mu.Unlock()
 			h.tasksMu.Unlock()
-
 			select {
 			case <-waitDone:
 				continue
@@ -1484,15 +1098,12 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 				return ctx.Err()
 			}
 		}
-
 		latest, found, gerr := h.store.GetBotTask(taskID)
 		if gerr != nil {
 			h.tasksMu.Unlock()
 			return gerr
 		}
-		if !found || latest.Kind != state.TaskKindWorker ||
-			latest.Status == state.TaskStatusCancelled ||
-			latest.Status == state.TaskStatusFailed {
+		if !found || latest.Kind != state.TaskKindWorker || latest.Status == state.TaskStatusCancelled || latest.Status == state.TaskStatusFailed {
 			h.tasksMu.Unlock()
 			return nil
 		}
@@ -1528,54 +1139,22 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 			h.tasksMu.Unlock()
 			return ErrHubClosed
 		}
-
-		latest.Status = state.TaskStatusQueued
-		latest.Error = ""
-		latest.FinishedAt = ""
-		latest.InjectedAt = ""
-		latest.CheckpointRef = ""
+		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt, latest.CheckpointRef = state.TaskStatusQueued, "", "", "", ""
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
 			return uerr
 		}
-
-		req := TaskSpawnRequest{
-			BotID:          latest.BotID,
-			Kind:           latest.Kind,
-			Title:          latest.Title,
-			DeviceID:       latest.DeviceID,
-			WorkspaceID:    latest.WorkspaceID,
-			Isolation:      latest.Isolation,
-			RippleID:       latest.RippleID,
-			Alias:          latest.Alias,
-			Role:           latest.Role,
-			GroupName:      latest.GroupName,
-			Harness:        latest.Harness,
-			Model:          latest.Model,
-			PermissionMode: latest.PermissionMode,
-			Workdir:        latest.Workdir,
-			Delivery:       latest.Delivery,
-			ReplyToBotID:   latest.ReplyToBotID,
-			ReplyDelivery:  latest.ReplyDelivery,
-		}
+		req := TaskSpawnRequest{BotID: latest.BotID, Kind: latest.Kind, Title: latest.Title, DeviceID: latest.DeviceID, WorkspaceID: latest.WorkspaceID, Isolation: latest.Isolation, RippleID: latest.RippleID, Alias: latest.Alias, Role: latest.Role, GroupName: latest.GroupName, Harness: latest.Harness, Model: latest.Model, PermissionMode: latest.PermissionMode, Workdir: latest.Workdir, Delivery: latest.Delivery, ReplyToBotID: latest.ReplyToBotID, ReplyDelivery: latest.ReplyDelivery}
 		run := h.registerTaskRunLocked(latest, 0, req)
 		h.tasksMu.Unlock()
-
-		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
-			"status": state.TaskStatusQueued,
-		})
+		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusQueued})
 		h.notifyDrainState()
-		h.broadcast(Event{
-			Type:    "task_updated",
-			BotID:   latest.BotID,
-			Payload: latest,
-		})
+		h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
 		go h.runBotTask(run, latest, "", req, true, true, 0)
 		return nil
 	}
 }
-
 func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.BotTask, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1624,7 +1203,6 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 				return nil, ctx.Err()
 			}
 		}
-
 		latest, found, gerr := h.store.GetBotTask(taskID)
 		if gerr != nil {
 			h.tasksMu.Unlock()
@@ -1671,71 +1249,33 @@ func (h *Hub) wakeTaskForDeliveries(ctx context.Context, taskID string) (*state.
 			h.tasksMu.Unlock()
 			return nil, ErrHubClosed
 		}
-
-		latest.Status = state.TaskStatusQueued
-		latest.Error = ""
-		latest.FinishedAt = ""
-		latest.InjectedAt = ""
-		latest.CheckpointRef = ""
+		latest.Status, latest.Error, latest.FinishedAt, latest.InjectedAt, latest.CheckpointRef = state.TaskStatusQueued, "", "", "", ""
 		if uerr := h.store.UpdateBotTask(latest); uerr != nil {
 			h.tasksMu.Unlock()
 			h.taskWg.Done()
 			return nil, uerr
 		}
-		req := TaskSpawnRequest{
-			BotID:          latest.BotID,
-			Kind:           latest.Kind,
-			Title:          latest.Title,
-			DeviceID:       latest.DeviceID,
-			WorkspaceID:    latest.WorkspaceID,
-			Isolation:      latest.Isolation,
-			RippleID:       latest.RippleID,
-			Alias:          latest.Alias,
-			Role:           latest.Role,
-			GroupName:      latest.GroupName,
-			Harness:        latest.Harness,
-			Model:          latest.Model,
-			PermissionMode: latest.PermissionMode,
-			Workdir:        latest.Workdir,
-			Delivery:       latest.Delivery,
-			ReplyToBotID:   latest.ReplyToBotID,
-			ReplyDelivery:  latest.ReplyDelivery,
-		}
+		req := TaskSpawnRequest{BotID: latest.BotID, Kind: latest.Kind, Title: latest.Title, DeviceID: latest.DeviceID, WorkspaceID: latest.WorkspaceID, Isolation: latest.Isolation, RippleID: latest.RippleID, Alias: latest.Alias, Role: latest.Role, GroupName: latest.GroupName, Harness: latest.Harness, Model: latest.Model, PermissionMode: latest.PermissionMode, Workdir: latest.Workdir, Delivery: latest.Delivery, ReplyToBotID: latest.ReplyToBotID, ReplyDelivery: latest.ReplyDelivery}
 		run := h.registerTaskRunLocked(latest, 0, req)
 		h.tasksMu.Unlock()
-
-		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
-			"status": state.TaskStatusQueued,
-		})
+		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusQueued})
 		h.notifyDrainState()
-		h.broadcast(Event{
-			Type:    "task_updated",
-			BotID:   latest.BotID,
-			Payload: latest,
-		})
+		h.broadcast(Event{Type: "task_updated", BotID: latest.BotID, Payload: latest})
 		go h.runBotTask(run, latest, "", req, true, true, 0)
 		return &latest, nil
 	}
 }
-
 func (h *Hub) startPendingDeliveryRecovery() {
 	if h.store == nil {
 		return
 	}
-	h.GoBackground(func() {
-		h.recoverPendingTaskDeliveries()
-	})
+	h.GoBackground(func() { h.recoverPendingTaskDeliveries() })
 }
-
 func (h *Hub) recoverPendingTaskDeliveries() {
 	if h.store == nil || h.isClosed() || h.IsDraining() {
 		return
 	}
-	tasks, err := h.store.ListBotTasks("", state.TaskListFilter{
-		Kind:   state.TaskKindWorker,
-		Status: state.TaskStatusWaiting,
-		Limit:  200,
-	})
+	tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Kind: state.TaskKindWorker, Status: state.TaskStatusWaiting, Limit: 200})
 	if err != nil || len(tasks) == 0 {
 		return
 	}
@@ -1747,13 +1287,11 @@ func (h *Hub) recoverPendingTaskDeliveries() {
 			continue
 		}
 		if t.RippleID != "" {
-			r, found, rErr := h.store.GetRipple(t.RippleID)
-			if rErr != nil || !found || r.Status != state.RippleStatusActive {
+			if r, found, rErr := h.store.GetRipple(t.RippleID); rErr != nil || !found || r.Status != state.RippleStatusActive {
 				continue
 			}
 		}
-		pending, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 1)
-		if pErr != nil || len(pending) == 0 {
+		if pending, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 1); pErr != nil || len(pending) == 0 {
 			continue
 		}
 		if _, wErr := h.wakeTaskForDeliveries(h.bgCtx, t.ID); wErr != nil && !errors.Is(wErr, ErrHubClosed) && !errors.Is(wErr, context.Canceled) {
@@ -1761,27 +1299,22 @@ func (h *Hub) recoverPendingTaskDeliveries() {
 		}
 	}
 }
-
 func (h *Hub) switchTaskHarnessBinding(task *state.BotTask, prevHarness, prevModel, newHarness string) {
 	if h.store == nil || task == nil {
 		return
 	}
-	prevHarness = strings.TrimSpace(prevHarness)
-	newHarness = strings.TrimSpace(newHarness)
+	prevHarness, newHarness = strings.TrimSpace(prevHarness), strings.TrimSpace(newHarness)
 	if newHarness == "" || newHarness == prevHarness {
 		return
 	}
 	if prevHarness != "" {
 		existingPrev, hasPrev, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, prevHarness)
 		rtID := strings.TrimSpace(task.RuntimeSessionID)
-		if rtID == "" && hasPrev {
-			rtID = strings.TrimSpace(existingPrev.RuntimeSessionID)
-		}
+		zzSet(rtID == "" && hasPrev, &rtID, strings.TrimSpace(existingPrev.RuntimeSessionID))
 		allBindings, _ := h.store.ListHarnessBindings(state.HarnessBindingOwnerTask, task.ID)
 		isInitialHarness := len(allBindings) == 0
 		if rtID != "" || hasPrev || isInitialHarness {
-			syncedSeq := existingPrev.LastSyncedSeq
-			updatedAt := existingPrev.UpdatedAt
+			syncedSeq, updatedAt := existingPrev.LastSyncedSeq, existingPrev.UpdatedAt
 			if rtID != "" && (!hasPrev || strings.TrimSpace(existingPrev.RuntimeSessionID) != rtID) {
 				if latestSeq, err := h.store.LatestBotTaskMessageEventSeq(task.ID); err == nil && latestSeq > syncedSeq {
 					syncedSeq = latestSeq
@@ -1792,55 +1325,27 @@ func (h *Hub) switchTaskHarnessBinding(task *state.BotTask, prevHarness, prevMod
 				updatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 			}
 			modelToSave := strings.TrimSpace(prevModel)
-			if modelToSave == "" {
-				modelToSave = existingPrev.LastModel
-			}
+			zzSet(modelToSave == "", &modelToSave, existingPrev.LastModel)
 			savedCtx := task.LastContextTokens
-			if savedCtx == 0 && hasPrev {
-				savedCtx = existingPrev.LastContextTokens
-			}
+			zzSet(savedCtx == 0 && hasPrev, &savedCtx, existingPrev.LastContextTokens)
 			savedWin := task.LastContextWindowTokens
-			if savedWin == 0 && hasPrev {
-				savedWin = existingPrev.LastContextWindowTokens
-			}
-			prevTarget := resolveDesiredModelTarget(prevHarness, modelToSave)
-			savedProvider := existingPrev.LastProvider
-			if savedProvider == "" && prevTarget.Provider != "" && prevTarget.Provider != "default" {
-				savedProvider = prevTarget.Provider
-			}
-			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-				OwnerKind:               state.HarnessBindingOwnerTask,
-				OwnerID:                 task.ID,
-				Harness:                 prevHarness,
-				RuntimeSessionID:        rtID,
-				LastSyncedSeq:           syncedSeq,
-				LastProvider:            savedProvider,
-				LastModel:               modelToSave,
-				LastContextTokens:       savedCtx,
-				LastContextWindowTokens: savedWin,
-				LastCacheTouchAt:        existingPrev.LastCacheTouchAt,
-				UpdatedAt:               updatedAt,
-			})
+			zzSet(savedWin == 0 && hasPrev, &savedWin, existingPrev.LastContextWindowTokens)
+			prevTarget, savedProvider := resolveDesiredModelTarget(prevHarness, modelToSave), existingPrev.LastProvider
+			zzSet(savedProvider == "" && prevTarget.Provider != "" && prevTarget.Provider != "default", &savedProvider, prevTarget.Provider)
+			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: prevHarness, RuntimeSessionID: rtID, LastSyncedSeq: syncedSeq, LastProvider: savedProvider, LastModel: modelToSave, LastContextTokens: savedCtx, LastContextWindowTokens: savedWin, LastCacheTouchAt: existingPrev.LastCacheTouchAt, UpdatedAt: updatedAt})
 		}
 	}
-	task.Harness = newHarness
-	task.RuntimeSessionID = ""
-	task.LastContextTokens = 0
-	task.LastContextWindowTokens = 0
+	task.Harness, task.RuntimeSessionID, task.LastContextTokens, task.LastContextWindowTokens = newHarness, "", 0, 0
 	if incoming, found, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, newHarness); err == nil && found {
-		task.RuntimeSessionID = strings.TrimSpace(incoming.RuntimeSessionID)
-		task.LastContextTokens = incoming.LastContextTokens
-		task.LastContextWindowTokens = incoming.LastContextWindowTokens
+		task.RuntimeSessionID, task.LastContextTokens, task.LastContextWindowTokens = strings.TrimSpace(incoming.RuntimeSessionID), incoming.LastContextTokens, incoming.LastContextWindowTokens
 	}
 }
-
 func firstNonEmptyTrimmed(a, b string) string {
 	if s := strings.TrimSpace(a); s != "" {
 		return s
 	}
 	return strings.TrimSpace(b)
 }
-
 func (h *Hub) applyTaskSameHarnessModelSwitch(task *state.BotTask, prevModel, newModel string) {
 	if task == nil || strings.TrimSpace(newModel) == strings.TrimSpace(prevModel) {
 		return
@@ -1859,9 +1364,7 @@ func (h *Hub) applyTaskSameHarnessModelSwitch(task *state.BotTask, prevModel, ne
 	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, harnessKind)
 	prevTarget, hasPrev := resolveLastExecutedTarget(harnessKind, harnessKind, binding.LastProvider, prevModel, binding, hasBinding)
 	prevCtx := task.LastContextTokens
-	if prevCtx == 0 && hasBinding {
-		prevCtx = binding.LastContextTokens
-	}
+	zzSet(prevCtx == 0 && hasBinding, &prevCtx, binding.LastContextTokens)
 	var sc *config.SessionContextConfig
 	if bot, ok := h.GetBot(task.BotID); ok {
 		h.lanesMu.RLock()
@@ -1870,20 +1373,14 @@ func (h *Hub) applyTaskSameHarnessModelSwitch(task *state.BotTask, prevModel, ne
 	}
 	dec := evaluateModelSwitch(harnessKind, prevTarget, hasPrev, newModel, prevCtx, sc)
 	if dec.ForceFreshRuntime {
-		task.RuntimeSessionID = ""
-		task.LastContextTokens = 0
+		task.RuntimeSessionID, task.LastContextTokens = "", 0
 		if hasBinding {
-			binding.RuntimeSessionID = ""
-			binding.LastSyncedSeq = 0
-			binding.LastContextTokens = 0
-			binding.LastContextWindowTokens = 0
-			binding.LastCacheTouchAt = ""
+			binding.RuntimeSessionID, binding.LastSyncedSeq, binding.LastContextTokens, binding.LastContextWindowTokens, binding.LastCacheTouchAt = "", 0, 0, 0, ""
 			binding.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 			_ = h.store.UpsertHarnessBinding(binding)
 		}
 	}
 }
-
 func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -1907,7 +1404,6 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 			validatedPermMode = norm
 		}
 	}
-
 	h.tasksMu.Lock()
 	if op := h.taskOps[taskID]; op != "" {
 		h.tasksMu.Unlock()
@@ -1926,9 +1422,7 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		h.tasksMu.Unlock()
 		return nil, errors.New("cannot update cancelled task")
 	}
-
-	remote := isRemoteAgentTask(task.Kind, task.DeviceID)
-	validatedHarness := ""
+	remote, validatedHarness := isRemoteAgentTask(task.Kind, task.DeviceID), ""
 	if requestedHarness != "" {
 		if !remote {
 			if _, err := h.registry.Get(requestedHarness); err != nil {
@@ -1938,16 +1432,10 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 		}
 		validatedHarness = requestedHarness
 	}
-
-	prevHarness := strings.TrimSpace(task.Harness)
-	prevModel := strings.TrimSpace(task.Model)
-	changedModelOrHarness := false
-
-	harnessChanged := false
+	prevHarness, prevModel, changedModelOrHarness, harnessChanged := strings.TrimSpace(task.Harness), strings.TrimSpace(task.Model), false, false
 	if validatedHarness != "" && validatedHarness != prevHarness {
 		h.switchTaskHarnessBinding(&task, prevHarness, prevModel, validatedHarness)
-		harnessChanged = true
-		changedModelOrHarness = true
+		harnessChanged, changedModelOrHarness = true, true
 	}
 	if patch.Model != nil {
 		m := strings.TrimSpace(*patch.Model)
@@ -1957,60 +1445,41 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 			} else {
 				task.LastContextWindowTokens = 0
 			}
-			task.Model = m
-			changedModelOrHarness = true
+			task.Model, changedModelOrHarness = m, true
 		}
 	}
 	if validatedPermMode != "" {
 		task.PermissionMode = validatedPermMode
 	}
 	if changedModelOrHarness && task.Status == state.TaskStatusPausedQuota {
-		task.Status = state.TaskStatusWaiting
-		task.Error = ""
+		task.Status, task.Error = state.TaskStatusWaiting, ""
 	}
 	if err := h.store.UpdateBotTask(task); err != nil {
 		h.tasksMu.Unlock()
 		return nil, err
 	}
 	h.tasksMu.Unlock()
-
 	if remote && changedModelOrHarness {
 		h.evictRemoteBridge(task.ID)
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status":         task.Status,
-		"harness":        task.Harness,
-		"model":          task.Model,
-		"permissionMode": task.PermissionMode,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": task.Status, "harness": task.Harness, "model": task.Model, "permissionMode": task.PermissionMode})
 	h.HydrateTaskPlacement(&task)
-	h.broadcast(Event{
-		Type:    "task_updated",
-		BotID:   task.BotID,
-		Payload: task,
-	})
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
 	return &task, nil
 }
-
-func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
-	return h.cancelTask(taskID, false)
-}
-
+func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) { return h.cancelTask(taskID, false) }
 func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
 	taskID = strings.TrimSpace(taskID)
-
-	var (
-		cancelFn        context.CancelFunc
-		run             *activeTaskRun
-		managedDelivery bool
-		hop             int
-	)
+	var cancelFn context.CancelFunc
+	var run *activeTaskRun
+	var managedDelivery bool
+	var hop int
 	h.tasksMu.Lock()
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
@@ -2036,13 +1505,10 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	task.Status = state.TaskStatusCancelled
-	if task.FinishedAt == "" {
-		task.FinishedAt = now
-	}
+	zzSet(task.FinishedAt == "", &task.FinishedAt, now)
 	_ = h.store.UpdateBotTask(task)
 	_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, taskID)
 	h.tasksMu.Unlock()
-
 	if cancelFn != nil {
 		cancelFn()
 	}
@@ -2070,21 +1536,10 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	if h.desktop != nil {
 		h.desktop.CancelTakeoversByTask(taskID)
 	}
-
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusCancelled,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
 	h.HydrateTaskPlacement(&task)
-	h.broadcast(Event{
-		Type:    "task_updated",
-		BotID:   task.BotID,
-		Payload: task,
-	})
-	h.broadcast(Event{
-		Type:    "task_completed",
-		BotID:   task.BotID,
-		Payload: task,
-	})
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
@@ -2094,7 +1549,6 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	}
 	return &task, nil
 }
-
 func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -2109,7 +1563,6 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 	h.hydrateTaskLiveState(&t)
 	return &t, nil
 }
-
 func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotTask, error) {
 	if strings.TrimSpace(botID) != "" {
 		if _, ok := h.GetBot(botID); !ok {
@@ -2126,11 +1579,9 @@ func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotT
 	h.hydrateTasksLiveState(tasks)
 	return tasks, nil
 }
-
 func (h *Hub) ListTaskEvents(taskID string, afterSeq int64, limit int) ([]state.BotTaskEvent, error) {
 	return h.ListTaskEventsFiltered(taskID, afterSeq, limit, false)
 }
-
 func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, excludeChunks bool) ([]state.BotTaskEvent, error) {
 	if h.store == nil {
 		return []state.BotTaskEvent{}, nil
@@ -2142,7 +1593,6 @@ func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, e
 	}
 	return h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 }
-
 func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
@@ -2168,7 +1618,6 @@ func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, erro
 		}
 		h.taskWaiters[taskID] = append(h.taskWaiters[taskID], ch)
 		h.tasksMu.Unlock()
-
 		select {
 		case <-ch:
 		case <-ctx.Done():
@@ -2177,7 +1626,6 @@ func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, erro
 		}
 	}
 }
-
 func (h *Hub) cancelTasksByBot(botID string) int {
 	h.tasksMu.Lock()
 	var ids []string
@@ -2192,7 +1640,6 @@ func (h *Hub) cancelTasksByBot(botID string) int {
 	}
 	return len(ids)
 }
-
 func (h *Hub) cancelDesktopTasksByBot(botID string) int {
 	h.tasksMu.Lock()
 	var ids []string
@@ -2207,7 +1654,6 @@ func (h *Hub) cancelDesktopTasksByBot(botID string) int {
 	}
 	return len(ids)
 }
-
 func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string, payload any) {
 	if h.store == nil || taskID == "" {
 		return
@@ -2228,16 +1674,9 @@ func (h *Hub) setTaskWaitingState(taskID, botID, waitingStatus, eventType string
 	if eventType != "" {
 		_, _ = h.store.AppendBotTaskEvent(taskID, botID, eventType, payload)
 	}
-	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{
-		"status": waitingStatus,
-	})
-	h.broadcast(Event{
-		Type:    "task_updated",
-		BotID:   botID,
-		Payload: t,
-	})
+	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": waitingStatus})
+	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
-
 func (h *Hub) waitTaskRunStopped(taskID string, timeout time.Duration) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -2260,7 +1699,6 @@ func (h *Hub) waitTaskRunStopped(taskID string, timeout time.Duration) {
 	case <-timer.C:
 	}
 }
-
 func (h *Hub) hasPendingTakeoverForTask(taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || h.desktop == nil {
@@ -2273,7 +1711,6 @@ func (h *Hub) hasPendingTakeoverForTask(taskID string) bool {
 	}
 	return false
 }
-
 func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	if h.store == nil || taskID == "" {
 		return
@@ -2289,7 +1726,6 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	case h.hasPendingTakeoverForTask(taskID):
 		nextStatus = state.TaskStatusWaitingTakeover
 	}
-
 	h.tasksMu.Lock()
 	if run, ok := h.taskRuns[taskID]; ok && run.isCancelled() {
 		h.tasksMu.Unlock()
@@ -2303,28 +1739,17 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	t.Status = nextStatus
 	_ = h.store.UpdateBotTask(t)
 	h.tasksMu.Unlock()
-	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{
-		"status": nextStatus,
-	})
-	h.broadcast(Event{
-		Type:    "task_updated",
-		BotID:   botID,
-		Payload: t,
-	})
+	_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventStatus, map[string]any{"status": nextStatus})
+	h.broadcast(Event{Type: "task_updated", BotID: botID, Payload: t})
 }
-
 func (h *Hub) NotifyTaskTakeoverStarted(taskID, target string) {
 	if h.store == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
 	if t, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
-		h.setTaskWaitingState(taskID, t.BotID, state.TaskStatusWaitingTakeover, state.TaskEventTakeover, map[string]any{
-			"target": target,
-			"state":  "requested",
-		})
+		h.setTaskWaitingState(taskID, t.BotID, state.TaskStatusWaitingTakeover, state.TaskEventTakeover, map[string]any{"target": target, "state": "requested"})
 	}
 }
-
 func (h *Hub) NotifyTaskTakeoverEnded(taskID string) {
 	if h.store == nil || strings.TrimSpace(taskID) == "" {
 		return
@@ -2333,7 +1758,6 @@ func (h *Hub) NotifyTaskTakeoverEnded(taskID string) {
 		h.restoreTaskRunningState(taskID, t.BotID, state.TaskStatusWaitingTakeover)
 	}
 }
-
 func (h *Hub) waitForTaskDependencies(ctx context.Context, task state.BotTask) error {
 	for _, depID := range task.DependsOn {
 		for {
@@ -2361,7 +1785,6 @@ func (h *Hub) waitForTaskDependencies(ctx context.Context, task state.BotTask) e
 			}
 			h.taskWaiters[depID] = append(h.taskWaiters[depID], ch)
 			h.tasksMu.Unlock()
-
 			select {
 			case <-ch:
 			case <-ctx.Done():
@@ -2373,28 +1796,20 @@ func (h *Hub) waitForTaskDependencies(ctx context.Context, task state.BotTask) e
 	}
 	return nil
 }
-
 func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDelivery) (prompt string, attachments []harness.Attachment, deliveredRippleSeq int64, excludeEventSeqs map[int64]bool) {
 	if len(claimed) == 0 {
 		return "", nil, 0, nil
 	}
-	var (
-		rippleID          = strings.TrimSpace(task.RippleID)
-		minRippleBoardSeq int64
-		maxRippleBoardSeq int64
-		followUpTexts     []string
-	)
+	var rippleID = strings.TrimSpace(task.RippleID)
+	var minRippleBoardSeq, maxRippleBoardSeq int64
+	var followUpTexts []string
 	for _, d := range claimed {
 		if strings.HasPrefix(d.Source, "ripple:") && d.BoardSeq > 0 {
 			if rid := strings.TrimSpace(strings.TrimPrefix(d.Source, "ripple:")); rid != "" && rippleID == "" {
 				rippleID = rid
 			}
-			if minRippleBoardSeq == 0 || d.BoardSeq < minRippleBoardSeq {
-				minRippleBoardSeq = d.BoardSeq
-			}
-			if d.BoardSeq > maxRippleBoardSeq {
-				maxRippleBoardSeq = d.BoardSeq
-			}
+			zzSet(minRippleBoardSeq == 0 || d.BoardSeq < minRippleBoardSeq, &minRippleBoardSeq, d.BoardSeq)
+			zzSet(d.BoardSeq > maxRippleBoardSeq, &maxRippleBoardSeq, d.BoardSeq)
 		}
 		p := decodeTaskDeliveryPayload(d.PayloadJSON)
 		if p.EventSeq > 0 {
@@ -2410,21 +1825,16 @@ func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDe
 			attachments = append(attachments, p.Attachments...)
 		}
 	}
-
 	var parts []string
 	if maxRippleBoardSeq > 0 && rippleID != "" && h.store != nil {
 		if r, ok, err := h.store.GetRipple(rippleID); err == nil && ok {
 			afterSeq := task.LastReadSeq
-			if minRippleBoardSeq > 0 && afterSeq >= minRippleBoardSeq {
-				afterSeq = minRippleBoardSeq - 1
-			}
+			zzSet(minRippleBoardSeq > 0 && afterSeq >= minRippleBoardSeq, &afterSeq, minRippleBoardSeq-1)
 			digest, seq := h.buildRippleUnreadDigestForMember(r, afterSeq, maxRippleBoardSeq, task.ID)
 			if strings.TrimSpace(digest) != "" {
 				parts = append(parts, digest)
 			}
-			if seq > deliveredRippleSeq {
-				deliveredRippleSeq = seq
-			}
+			zzSet(seq > deliveredRippleSeq, &deliveredRippleSeq, seq)
 		}
 	}
 	if len(followUpTexts) == 1 {
@@ -2439,7 +1849,6 @@ func (h *Hub) coalesceTaskDeliveries(task state.BotTask, claimed []state.AgentDe
 	}
 	return strings.Join(parts, "\n\n"), attachments, deliveredRippleSeq, excludeEventSeqs
 }
-
 func (h *Hub) resolveTaskHarness(task state.BotTask) string {
 	if hk := strings.TrimSpace(task.Harness); hk != "" {
 		return hk
@@ -2449,7 +1858,6 @@ func (h *Hub) resolveTaskHarness(task state.BotTask) string {
 	}
 	return ""
 }
-
 func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider, model, runtimeSessionID string, contextTokens, contextWindowTokens int) {
 	if h.store == nil || task.Kind != state.TaskKindWorker {
 		return
@@ -2463,20 +1871,14 @@ func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider
 	}
 	existing, hasExisting, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, harnessKind)
 	rtID := strings.TrimSpace(runtimeSessionID)
-	if rtID == "" && hasExisting {
-		rtID = strings.TrimSpace(existing.RuntimeSessionID)
-	}
+	zzSet(rtID == "" && hasExisting, &rtID, strings.TrimSpace(existing.RuntimeSessionID))
 	latestSeq, _ := h.store.LatestBotTaskMessageEventSeq(task.ID)
 	if hasExisting && existing.LastSyncedSeq > latestSeq {
 		latestSeq = existing.LastSyncedSeq
 	}
 	modelToSave := strings.TrimSpace(model)
-	if modelToSave == "" {
-		modelToSave = strings.TrimSpace(task.Model)
-	}
-	if modelToSave == "" && hasExisting {
-		modelToSave = existing.LastModel
-	}
+	zzSet(modelToSave == "", &modelToSave, strings.TrimSpace(task.Model))
+	zzSet(modelToSave == "" && hasExisting, &modelToSave, existing.LastModel)
 	target := cachewindow.NormalizeTarget(harnessKind, provider, modelToSave, task.Model)
 	if (target.Provider == "" || target.Provider == "default") && target.Model != "" && target.Model != "default" {
 		if p := inferProviderForModelSwitch(harnessKind, target.Model); p != "" {
@@ -2484,32 +1886,13 @@ func (h *Hub) recordTaskHarnessBinding(task state.BotTask, harnessKind, provider
 		}
 	}
 	savedProvider := target.Provider
-	if savedProvider == "default" {
-		savedProvider = ""
-	}
+	zzSet(savedProvider == "default", &savedProvider, "")
 	savedCtx := contextTokens
-	if savedCtx <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID) {
-		savedCtx = existing.LastContextTokens
-	}
+	zzSet(savedCtx <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID), &savedCtx, existing.LastContextTokens)
 	savedWin := contextWindowTokens
-	if savedWin <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID) && strings.EqualFold(modelToSave, existing.LastModel) {
-		savedWin = existing.LastContextWindowTokens
-	}
-	_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-		OwnerKind:               state.HarnessBindingOwnerTask,
-		OwnerID:                 task.ID,
-		Harness:                 harnessKind,
-		RuntimeSessionID:        rtID,
-		LastSyncedSeq:           latestSeq,
-		LastProvider:            savedProvider,
-		LastModel:               modelToSave,
-		LastContextTokens:       savedCtx,
-		LastContextWindowTokens: savedWin,
-		LastCacheTouchAt:        existing.LastCacheTouchAt,
-		UpdatedAt:               h.now().UTC().Format(state.FixedWidthUTCFormat),
-	})
+	zzSet(savedWin <= 0 && hasExisting && rtID != "" && rtID == strings.TrimSpace(existing.RuntimeSessionID) && strings.EqualFold(modelToSave, existing.LastModel), &savedWin, existing.LastContextWindowTokens)
+	_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: harnessKind, RuntimeSessionID: rtID, LastSyncedSeq: latestSeq, LastProvider: savedProvider, LastModel: modelToSave, LastContextTokens: savedCtx, LastContextWindowTokens: savedWin, LastCacheTouchAt: existing.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 }
-
 func (h *Hub) collectPendingDeliveryEventSeqs(taskID string, base map[int64]bool) map[int64]bool {
 	out := make(map[int64]bool, len(base))
 	for k, v := range base {
@@ -2529,13 +1912,9 @@ func (h *Hub) collectPendingDeliveryEventSeqs(taskID string, base map[int64]bool
 	}
 	return out
 }
-
 func (h *Hub) buildTaskDeltaHandoff(ctx context.Context, task state.BotTask, harnessKind string, binding state.HarnessBinding, deltaEvents []state.BotTaskEvent, workdir string) string {
 	var parts []string
-	parts = append(parts, fmt.Sprintf(
-		"[System Note: Resuming your %s session on task %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]",
-		harnessKind, task.ID,
-	))
+	parts = append(parts, fmt.Sprintf("[System Note: Resuming your %s session on task %s. Another harness handled the following turns since your last turn; catch up from this delta without repeating completed work.]", harnessKind, task.ID))
 	var msgLines []string
 	for _, ev := range deltaEvents {
 		m, ok := ev.Payload.(map[string]any)
@@ -2548,9 +1927,7 @@ func (h *Hub) buildTaskDeltaHandoff(ctx context.Context, task state.BotTask, har
 		if text == "" {
 			continue
 		}
-		if role == "" {
-			role = "message"
-		}
+		zzSet(role == "", &role, "message")
 		msgLines = append(msgLines, fmt.Sprintf("- %s: %s", role, truncateRunes(text, 1000)))
 	}
 	if len(msgLines) > 0 {
@@ -2567,15 +1944,7 @@ func (h *Hub) buildTaskDeltaHandoff(ctx context.Context, task state.BotTask, har
 	}
 	return strings.Join(parts, "\n\n")
 }
-
-func (h *Hub) prepareTaskHarnessTurn(
-	ctx context.Context,
-	task *state.BotTask,
-	bot config.BotConfig,
-	prompt string,
-	workdir string,
-	excludeEventSeqs map[int64]bool,
-) (effectiveSessionID string, handoffKind harnessHandoffKind, effectivePrompt string) {
+func (h *Hub) prepareTaskHarnessTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, prompt, workdir string, excludeEventSeqs map[int64]bool) (effectiveSessionID string, handoffKind harnessHandoffKind, effectivePrompt string) {
 	effectivePrompt = prompt
 	if task.Kind != state.TaskKindWorker {
 		return "", handoffNone, prompt
@@ -2584,7 +1953,6 @@ func (h *Hub) prepareTaskHarnessTurn(
 	if h.store == nil || harnessKind == "" {
 		return strings.TrimSpace(task.RuntimeSessionID), handoffNone, prompt
 	}
-
 	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, harnessKind)
 	if hasBinding {
 		effectiveSessionID = strings.TrimSpace(binding.RuntimeSessionID)
@@ -2593,43 +1961,22 @@ func (h *Hub) prepareTaskHarnessTurn(
 	}
 	if effectiveSessionID != "" && !h.isRemoteBrainTask(task) && h.registry != nil {
 		if rn, rErr := h.registry.Get(harnessKind); rErr == nil && !harness.HasRuntimeSession(rn, bot, effectiveSessionID) {
-			log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s not found locally; clearing stale binding for fresh handoff",
-				effectiveSessionID, task.ID, bot.ID, harnessKind)
-			cleared := state.HarnessBinding{
-				OwnerKind:        state.HarnessBindingOwnerTask,
-				OwnerID:          task.ID,
-				Harness:          harnessKind,
-				RuntimeSessionID: "",
-				LastSyncedSeq:    0,
-				LastModel:        bot.Model,
-				UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
-			}
+			log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveSessionID, task.ID, bot.ID, harnessKind)
+			cleared := state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: harnessKind, RuntimeSessionID: "", LastSyncedSeq: 0, LastModel: bot.Model, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)}
 			_ = h.store.UpsertHarnessBinding(cleared)
-			binding = cleared
-			hasBinding = true
-			task.RuntimeSessionID = ""
-			effectiveSessionID = ""
+			binding, hasBinding, task.RuntimeSessionID, effectiveSessionID = cleared, true, "", ""
 		}
 	}
-
 	h.lanesMu.RLock()
 	sc := bot.EffectiveSessionContext(h.cfg)
 	h.lanesMu.RUnlock()
-
 	prevCtx := task.LastContextTokens
-	if prevCtx == 0 && hasBinding {
-		prevCtx = binding.LastContextTokens
-	}
+	zzSet(prevCtx == 0 && hasBinding, &prevCtx, binding.LastContextTokens)
 	prevWin := task.LastContextWindowTokens
-	if prevWin == 0 && hasBinding {
-		prevWin = binding.LastContextWindowTokens
-	}
+	zzSet(prevWin == 0 && hasBinding, &prevWin, binding.LastContextWindowTokens)
 	prevTarget, hasPrev := resolveLastExecutedTarget(harnessKind, harnessKind, binding.LastProvider, binding.LastModel, binding, hasBinding)
 	modelSwitch := evaluateModelSwitch(harnessKind, prevTarget, hasPrev && effectiveSessionID != "", bot.Model, prevCtx, sc)
-	if effectiveSessionID != "" && modelSwitch.ForceFreshRuntime {
-		effectiveSessionID = ""
-	}
-
+	zzSet(effectiveSessionID != "" && modelSwitch.ForceFreshRuntime, &effectiveSessionID, "")
 	exclude := h.collectPendingDeliveryEventSeqs(task.ID, excludeEventSeqs)
 	filterEvents := func(events []state.BotTaskEvent) []state.BotTaskEvent {
 		if len(events) == 0 {
@@ -2644,7 +1991,6 @@ func (h *Hub) prepareTaskHarnessTurn(
 		}
 		return out
 	}
-
 	if hasBinding && effectiveSessionID != "" {
 		rawDelta, _ := h.store.ListBotTaskMessageEventsAfter(task.ID, binding.LastSyncedSeq, 200)
 		deltaEvents := filterEvents(rawDelta)
@@ -2660,7 +2006,6 @@ func (h *Hub) prepareTaskHarnessTurn(
 			return effectiveSessionID, handoffNone, prompt
 		}
 	}
-
 	if effectiveSessionID == "" {
 		allBindings, _ := h.store.ListHarnessBindings(state.HarnessBindingOwnerTask, task.ID)
 		var prevBinding state.HarnessBinding
@@ -2668,16 +2013,12 @@ func (h *Hub) prepareTaskHarnessTurn(
 		for _, b := range allBindings {
 			if b.Harness != harnessKind {
 				if !hasOtherBinding || b.UpdatedAt > prevBinding.UpdatedAt {
-					prevBinding = b
-					hasOtherBinding = true
+					prevBinding, hasOtherBinding = b, true
 				}
 			}
 		}
-
 		rawPrior, _ := h.store.ListBotTaskMessageEventsAfter(task.ID, 0, 200)
-		priorEvents := filterEvents(rawPrior)
-
-		needsSeed := modelSwitch.ForceFreshRuntime || exceedsResumeContextSafety(sc, prevCtx, prevWin)
+		priorEvents, needsSeed := filterEvents(rawPrior), modelSwitch.ForceFreshRuntime || exceedsResumeContextSafety(sc, prevCtx, prevWin)
 		if !needsSeed {
 			if !hasBinding {
 				needsSeed = hasOtherBinding || len(priorEvents) > 0 || strings.TrimSpace(task.Output) != ""
@@ -2688,7 +2029,6 @@ func (h *Hub) prepareTaskHarnessTurn(
 				needsSeed = len(filterEvents(rawUnseen)) > 0
 			}
 		}
-
 		if needsSeed {
 			header := fmt.Sprintf("Continued on harness %s (model=%s)", harnessKind, strings.TrimSpace(bot.Model))
 			if hasOtherBinding {
@@ -2701,11 +2041,9 @@ func (h *Hub) prepareTaskHarnessTurn(
 			return "", handoffSeed, summary + "\n\n" + prompt
 		}
 	}
-
 	return effectiveSessionID, handoffNone, prompt
 }
-
-func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt string, req TaskSpawnRequest, isFollowUp bool, startFromMailbox bool, firstClaimLimit int) {
+func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt string, req TaskSpawnRequest, isFollowUp, startFromMailbox bool, firstClaimLimit int) {
 	var postCleanup []func()
 	defer func() {
 		for _, fn := range postCleanup {
@@ -2726,7 +2064,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)
 	}()
-
 	baseCtx := h.taskBaseCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -2738,8 +2075,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	taskCtx, cancel := context.WithCancel(baseCtx)
 	run.mu.Lock()
 	if run.cancelled {
-		run.finishing = true
-		run.followUps = nil
+		run.finishing, run.followUps = true, nil
 		run.mu.Unlock()
 		cancel()
 		h.tasksMu.Lock()
@@ -2768,10 +2104,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		oldCancel()
 	}
 	defer cancel()
-
 	durableRun := h.beginDurableTaskRun(taskCtx, task, isFollowUp)
 	defer durableRun.close()
-
 	if !isFollowUp && len(task.DependsOn) > 0 {
 		if err := h.waitForTaskDependencies(taskCtx, task); err != nil {
 			dropped := run.markFinishing()
@@ -2816,22 +2150,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 	}
-
-	prompt := initialPrompt
-	turnAttachments := req.Attachments
-	turnFollowUp := isFollowUp
-	useMailbox := startFromMailbox
+	prompt, turnAttachments, turnFollowUp, useMailbox := initialPrompt, req.Attachments, isFollowUp, startFromMailbox
 	if useMailbox {
-		prompt = ""
-		turnAttachments = nil
+		prompt, turnAttachments = "", nil
 	}
 	for {
-		var (
-			claimed            []state.AgentDelivery
-			deliveredRippleSeq int64
-			excludeEventSeqs   map[int64]bool
-		)
-
+		var claimed []state.AgentDelivery
+		var deliveredRippleSeq int64
+		var excludeEventSeqs map[int64]bool
 		h.tasksMu.Lock()
 		latest, hasLatest, _ := h.store.GetBotTask(task.ID)
 		if hasLatest && latest.DispatchSeq != dispatchSeq {
@@ -2840,8 +2166,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_ = run.markFinishing()
 			return
 		}
-		alreadyCancelled := (hasLatest && latest.Status == state.TaskStatusCancelled)
-		if run.isCancelled() || taskCtx.Err() != nil || alreadyCancelled {
+		if alreadyCancelled := (hasLatest && latest.Status == state.TaskStatusCancelled); run.isCancelled() || taskCtx.Err() != nil || alreadyCancelled {
 			if !run.isCancelled() && !alreadyCancelled && (h.isClosed() || h.isDetaching()) {
 				h.tasksMu.Unlock()
 				_ = run.markFinishing()
@@ -2862,28 +2187,18 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
 			return
 		}
-
 		if hasLatest {
-			if latest.LastReadSeq > task.LastReadSeq {
-				task.LastReadSeq = latest.LastReadSeq
-			}
+			zzSet(latest.LastReadSeq > task.LastReadSeq, &task.LastReadSeq, latest.LastReadSeq)
 			if latest.Harness != task.Harness && latest.Harness != "" {
-				task.Harness = latest.Harness
-				task.RuntimeSessionID = latest.RuntimeSessionID
+				task.Harness, task.RuntimeSessionID = latest.Harness, latest.RuntimeSessionID
 			} else if task.RuntimeSessionID == "" && latest.RuntimeSessionID != "" {
 				task.RuntimeSessionID = latest.RuntimeSessionID
 			}
-			task.Model = latest.Model
-			task.PermissionMode = latest.PermissionMode
-			task.BaseRef = latest.BaseRef
-			task.ReplyToBotID = latest.ReplyToBotID
-			task.ReplyDelivery = latest.ReplyDelivery
+			task.Model, task.PermissionMode, task.BaseRef, task.ReplyToBotID, task.ReplyDelivery = latest.Model, latest.PermissionMode, latest.BaseRef, latest.ReplyToBotID, latest.ReplyDelivery
 		}
-
 		fromMailbox := useMailbox
 		if fromMailbox && h.store != nil {
-			peek, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, task.ID, 1)
-			if len(peek) == 0 {
+			if peek, _ := h.store.ListPendingDeliveries(state.DeliveryTargetTask, task.ID, 1); len(peek) == 0 {
 				run.mu.Lock()
 				run.finishing = true
 				run.mu.Unlock()
@@ -2891,7 +2206,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				break
 			}
 		}
-
 		nextSeq, bumpErr := h.store.BumpBotTaskDispatchSeq(task.ID)
 		if bumpErr != nil {
 			h.tasksMu.Unlock()
@@ -2901,12 +2215,10 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		dispatchSeq = nextSeq
 		task.DispatchSeq = dispatchSeq
-
 		if fromMailbox && h.store != nil {
 			claimLimit := 100
 			if firstClaimLimit > 0 {
-				claimLimit = firstClaimLimit
-				firstClaimLimit = 0
+				claimLimit, firstClaimLimit = firstClaimLimit, 0
 			}
 			var cErr error
 			claimed, cErr = h.store.ClaimPendingDeliveries(state.DeliveryTargetTask, task.ID, dispatchSeq, claimLimit)
@@ -2924,15 +2236,12 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				break
 			}
 		}
-
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if hasLatest {
 			mergeExternalTaskFields(&task, latest)
 		}
 		task.Status = state.TaskStatusRunning
-		if task.StartedAt == "" {
-			task.StartedAt = now
-		}
+		zzSet(task.StartedAt == "", &task.StartedAt, now)
 		task.CheckpointRef = ""
 		updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
@@ -2944,15 +2253,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_ = run.markFinishing()
 			return
 		}
-
 		if len(claimed) > 0 {
 			for _, d := range claimed {
 				p := decodeTaskDeliveryPayload(d.PayloadJSON)
 				if p.EventSeq == 0 && (strings.TrimSpace(p.Text) != "" || len(p.Media) > 0) && h.store != nil {
-					evPayload := map[string]any{
-						"role": "user",
-						"text": strings.TrimSpace(p.Text),
-					}
+					evPayload := map[string]any{"role": "user", "text": strings.TrimSpace(p.Text)}
 					if len(p.Media) > 0 {
 						evPayload["media"] = p.Media
 					}
@@ -2961,11 +2266,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 							excludeEventSeqs = make(map[int64]bool)
 						}
 						excludeEventSeqs[ev.Seq] = true
-						h.broadcast(Event{
-							Type:    "task_event",
-							BotID:   task.BotID,
-							Payload: ev,
-						})
+						h.broadcast(Event{Type: "task_event", BotID: task.BotID, Payload: ev})
 					}
 				}
 			}
@@ -2979,52 +2280,32 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			}
 			if strings.TrimSpace(prompt) == "" && len(turnAttachments) == 0 {
 				_, _ = h.store.AckDeliveriesByDispatch(state.DeliveryTargetTask, task.ID, dispatchSeq)
-				prompt = ""
-				turnAttachments = nil
+				prompt, turnAttachments = "", nil
 				continue
 			}
 			if task.Kind == state.TaskKindDesktop {
 				prompt = buildDesktopFollowUpPrompt(task, prompt, len(turnAttachments) > 0)
 			}
 		}
-
-		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-			"status": state.TaskStatusRunning,
-		})
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusRunning})
 		h.hydrateTaskLiveState(&task)
-		h.broadcast(Event{
-			Type:    "task_updated",
-			BotID:   task.BotID,
-			Payload: task,
-		})
-
-		executedHarness := h.resolveTaskHarness(task)
-		executedModel := strings.TrimSpace(task.Model)
+		h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
+		executedHarness, executedModel := h.resolveTaskHarness(task), strings.TrimSpace(task.Model)
 		var turnStartBoardSeq int64
 		if task.RippleID != "" && h.store != nil {
 			if latestPost, lErr := h.store.LatestRipplePost(task.RippleID); lErr == nil && latestPost != nil {
 				turnStartBoardSeq = latestPost.Seq
 			}
 		}
-		turnStartedAt := time.Now().UTC()
-		started := time.Now()
-		durableStepSeq := durableRun.beginTurnStep("harness_turn", durableTurnStepInput{
-			Harness:  executedHarness,
-			Model:    executedModel,
-			DeviceID: task.DeviceID,
-			FollowUp: turnFollowUp,
-		})
+		turnStartedAt, started, durableStepSeq := time.Now().UTC(), time.Now(), durableRun.beginTurnStep("harness_turn", durableTurnStepInput{Harness: executedHarness, Model: executedModel, DeviceID: task.DeviceID, FollowUp: turnFollowUp})
 		res, err := h.executeBotTaskTurn(taskCtx, &task, prompt, turnAttachments, req, run.hop, turnFollowUp, dispatchSeq, excludeEventSeqs)
-		req.AttachRunID = ""
-		req.InFlightRunID = ""
-		req.OverridePrompt = ""
+		req.AttachRunID, req.InFlightRunID, req.OverridePrompt = "", "", ""
 		if errors.Is(err, runnerd.ErrRunDetached) || errors.Is(err, errTaskShutdownRecoverable) {
 			_ = run.markFinishing()
 			return
 		}
 		elapsedMs := time.Since(started).Milliseconds()
 		durableRun.completeTurnStep(durableStepSeq, res, err)
-
 		var turnCost float64
 		var executedProvider string
 		var turnContextTokens, turnContextWindowTokens int
@@ -3036,37 +2317,27 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				task.Tools = append(task.Tools, res.Tools...)
 			}
 			dur := res.DurationMs
-			if dur <= 0 {
-				dur = elapsedMs
-			}
+			zzSet(dur <= 0, &dur, elapsedMs)
 			task.DurationMs += dur
 			turnCost = res.Usage.CostUSD
 			task.CostUSD = roundCost(task.CostUSD + turnCost)
 			task.InputTokens += res.Usage.InputTokens
 			task.OutputTokens += res.Usage.OutputTokens
 			if ctxTok := res.Usage.ContextTokens(); ctxTok > 0 {
-				task.LastContextTokens = ctxTok
-				turnContextTokens = ctxTok
+				task.LastContextTokens, turnContextTokens = ctxTok, ctxTok
 			}
 			if res.Usage.ContextWindowTokens > 0 {
-				task.LastContextWindowTokens = res.Usage.ContextWindowTokens
-				turnContextWindowTokens = res.Usage.ContextWindowTokens
+				task.LastContextWindowTokens, turnContextWindowTokens = res.Usage.ContextWindowTokens, res.Usage.ContextWindowTokens
 			}
 			if strings.TrimSpace(res.Text) != "" || err == nil {
 				task.Output = res.Text
 			}
-			if p := strings.TrimSpace(res.Provider); p != "" {
-				executedProvider = p
-			}
-			if m := strings.TrimSpace(res.Model); m != "" {
-				executedModel = m
-			}
+			zzSet((strings.TrimSpace(res.Provider)) != "", &executedProvider, strings.TrimSpace(res.Provider))
+			zzSet((strings.TrimSpace(res.Model)) != "", &executedModel, strings.TrimSpace(res.Model))
 		} else if err != nil {
 			task.DurationMs += elapsedMs
 		}
-
 		turnRuntimeSessionID := strings.TrimSpace(task.RuntimeSessionID)
-
 		h.tasksMu.Lock()
 		latestAfter, hasLatestAfter, _ := h.store.GetBotTask(task.ID)
 		if hasLatestAfter && latestAfter.DispatchSeq != dispatchSeq {
@@ -3078,8 +2349,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_ = run.markFinishing()
 			return
 		}
-		dbCancelled := hasLatestAfter && latestAfter.Status == state.TaskStatusCancelled
-		if run.isCancelled() || errors.Is(taskCtx.Err(), context.Canceled) || dbCancelled {
+		if dbCancelled := hasLatestAfter && latestAfter.Status == state.TaskStatusCancelled; run.isCancelled() || errors.Is(taskCtx.Err(), context.Canceled) || dbCancelled {
 			if !run.isCancelled() && !dbCancelled && (h.isClosed() || h.isDetaching()) {
 				h.tasksMu.Unlock()
 				_ = run.markFinishing()
@@ -3129,11 +2399,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 		h.tasksMu.Unlock()
-
 		if task.RippleID != "" && h.store != nil {
 			_ = h.store.IncrementRippleStats(task.RippleID, 1, turnCost)
 		}
-
 		if err != nil {
 			if run.takePendingTakeover() != nil && h.desktop != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
@@ -3169,14 +2437,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				durableRun.finishFailed(errMsg)
 				if task.RippleID != "" {
 					failedTask := task
-					postCleanup = append(postCleanup, func() {
-						h.notifyRippleWorkerFailed(failedTask, errMsg)
-					})
+					postCleanup = append(postCleanup, func() { h.notifyRippleWorkerFailed(failedTask, errMsg) })
 				}
 			}
 			return
 		}
-
 		h.tasksMu.Lock()
 		curAfter, hasCurAfter, _ := h.store.GetBotTask(task.ID)
 		if hasCurAfter && curAfter.DispatchSeq != dispatchSeq {
@@ -3200,24 +2465,15 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			return
 		}
 		if hasCurAfter {
-			if curAfter.LastReadSeq > task.LastReadSeq {
-				task.LastReadSeq = curAfter.LastReadSeq
-			}
+			zzSet(curAfter.LastReadSeq > task.LastReadSeq, &task.LastReadSeq, curAfter.LastReadSeq)
 			if curAfter.Harness != executedHarness && curAfter.Harness != "" {
-				task.Harness = curAfter.Harness
-				task.RuntimeSessionID = curAfter.RuntimeSessionID
+				task.Harness, task.RuntimeSessionID = curAfter.Harness, curAfter.RuntimeSessionID
 			} else if task.RuntimeSessionID == "" && curAfter.RuntimeSessionID != "" {
 				task.RuntimeSessionID = curAfter.RuntimeSessionID
 			}
-			task.Model = curAfter.Model
-			task.PermissionMode = curAfter.PermissionMode
-			task.BaseRef = curAfter.BaseRef
-			task.ReplyToBotID = curAfter.ReplyToBotID
-			task.ReplyDelivery = curAfter.ReplyDelivery
+			task.Model, task.PermissionMode, task.BaseRef, task.ReplyToBotID, task.ReplyDelivery = curAfter.Model, curAfter.PermissionMode, curAfter.BaseRef, curAfter.ReplyToBotID, curAfter.ReplyDelivery
 		}
-		if deliveredRippleSeq > task.LastReadSeq {
-			task.LastReadSeq = deliveredRippleSeq
-		}
+		zzSet(deliveredRippleSeq > task.LastReadSeq, &task.LastReadSeq, deliveredRippleSeq)
 		if run.hasPendingTakeover() {
 			task.Status = state.TaskStatusWaitingTakeover
 		}
@@ -3231,17 +2487,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			_ = run.markFinishing()
 			return
 		}
-
 		if len(claimed) > 0 && h.store != nil {
 			_, _ = h.store.AckDeliveriesByDispatch(state.DeliveryTargetTask, task.ID, dispatchSeq)
 		}
-
 		if res != nil {
-			_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, map[string]any{
-				"role":             "assistant",
-				"text":             res.Text,
-				"runtimeSessionId": turnRuntimeSessionID,
-			})
+			_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, map[string]any{"role": "assistant", "text": res.Text, "runtimeSessionId": turnRuntimeSessionID})
 		}
 		if task.Kind == state.TaskKindWorker && h.store != nil {
 			h.recordTaskHarnessBinding(task, executedHarness, executedProvider, executedModel, turnRuntimeSessionID, turnContextTokens, turnContextWindowTokens)
@@ -3249,7 +2499,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if res != nil && task.RippleID != "" {
 			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt, turnStartBoardSeq)
 		}
-
 		if pending := run.takePendingTakeover(); pending != nil {
 			note, target, reason, resumed := h.waitTaskTakeoverResume(taskCtx, run, &task, pending)
 			if !resumed {
@@ -3279,12 +2528,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				return
 			}
 			prompt = buildTaskTakeoverResumePrompt(task, target, reason, note)
-			turnAttachments = nil
-			turnFollowUp = true
-			useMailbox = false
+			turnAttachments, turnFollowUp, useMailbox = nil, true, false
 			continue
 		}
-
 		h.tasksMu.Lock()
 		run.mu.Lock()
 		hasMore := false
@@ -3295,24 +2541,18 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				}
 			} else if len(run.followUps) > 0 {
 				nextFU := run.followUps[0]
-				run.followUps = run.followUps[1:]
-				prompt = nextFU.Text
+				run.followUps, prompt = run.followUps[1:], nextFU.Text
 				if task.Kind == state.TaskKindDesktop {
 					prompt = buildDesktopFollowUpPrompt(task, nextFU.Text, len(nextFU.Attachments) > 0)
 				}
-				turnAttachments = nextFU.Attachments
-				turnFollowUp = true
-				hasMore = true
+				turnAttachments, turnFollowUp, hasMore = nextFU.Attachments, true, true
 			}
 		}
 		if hasMore {
 			run.mu.Unlock()
 			h.tasksMu.Unlock()
 			if h.store != nil {
-				prompt = ""
-				turnAttachments = nil
-				turnFollowUp = true
-				useMailbox = true
+				prompt, turnAttachments, turnFollowUp, useMailbox = "", nil, true, true
 			}
 			continue
 		}
@@ -3321,7 +2561,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		h.tasksMu.Unlock()
 		break
 	}
-
 	h.tasksMu.Lock()
 	cur, hasCur, _ := h.store.GetBotTask(task.ID)
 	if (hasCur && cur.Status == state.TaskStatusCancelled) || run.isCancelled() {
@@ -3354,19 +2593,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	if hasCur {
 		mergeExternalTaskFields(&task, cur)
 		if cur.Harness != "" && cur.Harness != task.Harness {
-			task.Harness = cur.Harness
-			task.RuntimeSessionID = cur.RuntimeSessionID
+			task.Harness, task.RuntimeSessionID = cur.Harness, cur.RuntimeSessionID
 		} else if task.RuntimeSessionID == "" && cur.RuntimeSessionID != "" {
 			task.RuntimeSessionID = cur.RuntimeSessionID
 		}
-		task.Model = cur.Model
-		task.PermissionMode = cur.PermissionMode
-		task.ReplyToBotID = cur.ReplyToBotID
-		task.ReplyDelivery = cur.ReplyDelivery
+		task.Model, task.PermissionMode, task.ReplyToBotID, task.ReplyDelivery = cur.Model, cur.PermissionMode, cur.ReplyToBotID, cur.ReplyDelivery
 	}
 	if task.RippleID != "" && h.shouldRippleMemberWait(task.RippleID) {
-		task.Status = state.TaskStatusWaiting
-		task.Error = ""
+		task.Status, task.Error = state.TaskStatusWaiting, ""
 		updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
 		if uErr != nil || !updated {
@@ -3376,21 +2610,14 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if isRemoteAgentTask(task.Kind, task.DeviceID) {
 			h.markRemoteBridgeIdle(task.ID)
 		}
-		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-			"status": state.TaskStatusWaiting,
-		})
-		h.broadcast(Event{
-			Type:    "task_updated",
-			BotID:   task.BotID,
-			Payload: task,
-		})
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusWaiting})
+		h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: task})
 		h.broadcastRippleUpdated(task.RippleID)
 		h.triggerBestEffortProjectPush(firstNonEmptyTrimmed(task.ProjectID, req.ProjectID), task.DeviceID, task.WorkspaceID, task.Workdir)
 		run.invokeOnFinished(task)
 		return
 	}
-	task.Status = state.TaskStatusCompleted
-	task.Error = ""
+	task.Status, task.Error = state.TaskStatusCompleted, ""
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	updated, uErr := h.store.UpdateBotTaskFenced(task, dispatchSeq)
 	h.tasksMu.Unlock()
@@ -3399,7 +2626,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		return
 	}
 	durableRun.finishCompleted(task.Output)
-
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		if task.Kind != state.TaskKindWorker {
 			h.removeRemoteBridge(task.ID)
@@ -3407,15 +2633,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			h.markRemoteBridgeIdle(task.ID)
 		}
 	}
-
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusCompleted,
-	})
-	h.broadcast(Event{
-		Type:    "task_completed",
-		BotID:   task.BotID,
-		Payload: task,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCompleted})
+	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
@@ -3423,7 +2642,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	h.triggerBestEffortProjectPush(firstNonEmptyTrimmed(task.ProjectID, req.ProjectID), task.DeviceID, task.WorkspaceID, task.Workdir)
 	run.invokeOnFinished(task)
 }
-
 func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req TaskSpawnRequest, dispatchSeq int64) {
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
@@ -3445,19 +2663,9 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	h.removeRemoteBridge(task.ID)
 	h.cancelDurableTask(task.ID, "task cancelled")
 	harness.CleanupOpenCodeTaskConfig(task.ID)
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusCancelled,
-	})
-	h.broadcast(Event{
-		Type:    "task_updated",
-		BotID:   task.BotID,
-		Payload: *task,
-	})
-	h.broadcast(Event{
-		Type:    "task_completed",
-		BotID:   task.BotID,
-		Payload: *task,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusCancelled})
+	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
+	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
@@ -3474,7 +2682,6 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 		req.OnFinished(*task)
 	}
 }
-
 func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispatchSeq int64, preservedFollowUps int) func() {
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
@@ -3489,8 +2696,7 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		}
 		mergeExternalTaskFields(task, cur)
 	}
-	task.Status = state.TaskStatusPausedQuota
-	task.Error = errMsg
+	task.Status, task.Error = state.TaskStatusPausedQuota, errMsg
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
 	if uErr != nil || !updated {
@@ -3498,33 +2704,16 @@ func (h *Hub) finalizeTaskPausedQuota(task *state.BotTask, errMsg string, dispat
 		return nil
 	}
 	if preservedFollowUps > 0 {
-		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-			"error":              errMsg,
-			"preservedFollowUps": preservedFollowUps,
-		})
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-		"error": errMsg,
-		"code":  "quota_paused",
-	})
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusPausedQuota,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "code": "quota_paused"})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusPausedQuota})
 	h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: *task})
 	pausedTask := *task
 	return func() {
-		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{
-			AuthorKind:           state.RippleAuthorSystem,
-			AuthorID:             "system",
-			AuthorAlias:          "system",
-			Kind:                 state.RipplePostKindSystem,
-			Mentions:             []string{"coordinator"},
-			ExplicitMentionsOnly: true,
-			Body:                 fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias),
-		})
+		_, _ = h.PostRippleBoard(context.Background(), pausedTask.RippleID, RipplePostRequest{AuthorKind: state.RippleAuthorSystem, AuthorID: "system", AuthorAlias: "system", Kind: state.RipplePostKindSystem, Mentions: []string{"coordinator"}, ExplicitMentionsOnly: true, Body: fmt.Sprintf("@coordinator Member @%s paused due to model quota/rate limit (`%s/%s`): %s\nSwitch its model or harness (`pebble ripple model --id %s --alias %s --model <model>`) to resume.", pausedTask.Alias, pausedTask.Harness, pausedTask.Model, firstLineSummary(errMsg, 180), pausedTask.RippleID, pausedTask.Alias)})
 	}
 }
-
 func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *activeTaskRun, req TaskSpawnRequest, hop int, dispatchSeq int64, preservedFollowUps int) bool {
 	h.tasksMu.Lock()
 	if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
@@ -3545,8 +2734,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 		}
 		mergeExternalTaskFields(task, cur)
 	}
-	task.Status = state.TaskStatusFailed
-	task.Error = errMsg
+	task.Status, task.Error = state.TaskStatusFailed, errMsg
 	task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	updated, uErr := h.store.UpdateBotTaskFenced(*task, dispatchSeq)
 	h.tasksMu.Unlock()
@@ -3557,23 +2745,11 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	h.removeRemoteBridge(task.ID)
 	harness.CleanupOpenCodeTaskConfig(task.ID)
 	if preservedFollowUps > 0 {
-		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-			"error":              errMsg,
-			"preservedFollowUps": preservedFollowUps,
-		})
+		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg, "preservedFollowUps": preservedFollowUps})
 	}
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{
-		"error": errMsg,
-	})
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusFailed,
-		"error":  errMsg,
-	})
-	h.broadcast(Event{
-		Type:    "task_completed",
-		BotID:   task.BotID,
-		Payload: *task,
-	})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventError, map[string]any{"error": errMsg})
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
+	h.broadcast(Event{Type: "task_completed", BotID: task.BotID, Payload: *task})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
@@ -3585,14 +2761,12 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	}
 	return true
 }
-
 func isRemoteBrainPlacement(task *state.BotTask, placementRec taskPlacementRecord, hasPlacement bool) bool {
 	if task == nil {
 		return false
 	}
 	return isRemoteAgentTask(task.Kind, task.DeviceID) || (hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" && !strings.EqualFold(placementRec.Decision.BrainPeerID, "local"))
 }
-
 func (h *Hub) isRemoteBrainTask(task *state.BotTask) bool {
 	if task == nil {
 		return false
@@ -3610,13 +2784,11 @@ func (h *Hub) isRemoteBrainTask(task *state.BotTask) bool {
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	return isRemoteBrainPlacement(task, placementRec, hasPlacement)
 }
-
 func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, hop int, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[task.BotID]
 	var bot config.BotConfig
-	var hubURL string
-	var cfgPath string
+	var hubURL, cfgPath string
 	var mcpCmd []string
 	if ok {
 		bot = lane.bot
@@ -3628,7 +2800,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", task.BotID, ErrBotNotFound)
 	}
-
 	if hk := strings.TrimSpace(task.Harness); hk != "" && hk != bot.Harness {
 		bot.Harness = hk
 		if strings.TrimSpace(task.Model) == "" {
@@ -3639,35 +2810,24 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 	if m := strings.TrimSpace(task.Model); m != "" {
-		bot.Model = m
-		bot.ModelInherited = false
+		bot.Model, bot.ModelInherited = m, false
 	}
 	if req.TimeoutSec > 0 {
 		bot.TimeoutSec = req.TimeoutSec
 	} else if task.Kind == state.TaskKindDesktop || task.Kind == state.TaskKindWorker {
-		if bot.TimeoutSec <= 0 || bot.TimeoutSec == config.LegacyDefaultBotTimeoutSec || bot.TimeoutSec == config.DefaultBotTimeoutSec {
-			bot.TimeoutSec = 0
-		}
+		zzSet(bot.TimeoutSec <= 0 || bot.TimeoutSec == config.LegacyDefaultBotTimeoutSec || bot.TimeoutSec == config.DefaultBotTimeoutSec, &bot.TimeoutSec, 0)
 	} else {
 		bot.TimeoutSec = effectiveBotTurnTimeoutSec(bot.TimeoutSec)
 	}
 	permMode := bot.EffectivePermissionMode()
 	if norm, err := config.NormalizePermissionMode(task.PermissionMode); err == nil && norm != "" {
-		permMode = norm
-		bot.PermissionMode = norm
-		bot.AutoApprove = nil
+		permMode, bot.PermissionMode, bot.AutoApprove = norm, norm, nil
 	}
-
 	h.recordTaskHop(bot.ID, task.ID, hop)
 	defer h.clearTaskHop(bot.ID, task.ID)
-
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
-	isRemoteBrain := isRemoteBrainPlacement(task, placementRec, hasPlacement)
-
-	role := strings.TrimSpace(req.MCPRole)
-	isComputerUse := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop
-	canApprove := false
-	scopedDeviceID := strings.TrimSpace(task.DeviceID)
+	isRemoteBrain, role := isRemoteBrainPlacement(task, placementRec, hasPlacement), strings.TrimSpace(req.MCPRole)
+	isComputerUse, canApprove, scopedDeviceID := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop, false, strings.TrimSpace(task.DeviceID)
 	if hasPlacement && placementRec.Decision.IsSplit() {
 		if tid := strings.TrimSpace(placementRec.TargetDeviceID); tid != "" {
 			scopedDeviceID = tid
@@ -3675,15 +2835,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			scopedDeviceID = hid
 		}
 	}
-	scopedTok := h.IssueScopedToken(ScopedTokenClaims{
-		BotID:      bot.ID,
-		TaskID:     task.ID,
-		DeviceID:   scopedDeviceID,
-		Role:       role,
-		CanApprove: canApprove,
-	})
+	scopedTok := h.IssueScopedToken(ScopedTokenClaims{BotID: bot.ID, TaskID: task.ID, DeviceID: scopedDeviceID, Role: role, CanApprove: canApprove})
 	defer h.RevokeScopedToken(scopedTok)
-
 	if isRemoteBrain {
 		remoteSessionID, _, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
 		task.RuntimeSessionID = remoteSessionID
@@ -3741,15 +2894,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
 		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
 	}
-
 	origWorkspace := bot.Workspace
 	bot.Workspace = h.effectiveTaskExecDir(*task, origWorkspace)
 	inBotWorkspace := origWorkspace != "" && evalCleanPath(bot.Workspace) == evalCleanPath(origWorkspace)
-	skipWorkspaceWrites := isComputerUse ||
-		task.Isolation == state.TaskIsolationWorktree ||
-		task.Isolation == state.TaskIsolationTempDir ||
-		!inBotWorkspace
-
+	skipWorkspaceWrites := isComputerUse || task.Isolation == state.TaskIsolationWorktree || task.Isolation == state.TaskIsolationTempDir || !inBotWorkspace
 	turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForTask(task.ID, attachments)
 	if !inBotWorkspace && len(turnAttachments) > 0 {
 		for i := range turnAttachments {
@@ -3758,7 +2906,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			}
 		}
 	}
-
 	localExec, hasLocalExec := h.ExecPlane().Get("local")
 	if !hasLocalExec {
 		return nil, errors.New("local executor unavailable")
@@ -3767,7 +2914,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	if err != nil {
 		return nil, err
 	}
-
 	h.activeEphemeralMu.Lock()
 	h.activeEphemeral[bot.Harness]++
 	h.activeEphemeralMu.Unlock()
@@ -3779,7 +2925,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		h.activeEphemeralMu.Unlock()
 		h.flushPendingReload(bot.Harness)
 	}()
-
 	var sysPromptAppend string
 	if !isComputerUse {
 		var appendParts []string
@@ -3810,9 +2955,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		sysPromptAppend = strings.Join(appendParts, "\n\n")
 	}
-
-	skipBotProfile := isComputerUse && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) != ""
-	extraEnv := make(map[string]string, len(req.ExtraEnv)+22)
+	skipBotProfile, extraEnv := isComputerUse && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) != "", make(map[string]string, len(req.ExtraEnv)+22)
 	for k, v := range h.botBrowserEnv(bot) {
 		if skipBotProfile && k == "AGENT_BROWSER_PROFILE" {
 			continue
@@ -3827,18 +2970,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 	if (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {
-		if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" &&
-			strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) == "" {
+		if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) == "" {
 			extraEnv["AGENT_BROWSER_SESSION"] = "task-" + sanitizeTaskPathSegment(task.ID)
 		}
 	}
 	effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID)
-	extraEnv["PEBBLE_URL"] = hubURL
-	extraEnv["PEBBLE_BOT_ID"] = bot.ID
-	extraEnv["PEBBLE_HOP"] = strconv.Itoa(hop)
-	extraEnv["PEBBLE_TASK_ID"] = task.ID
-	extraEnv["PEBBLE_TASK_KIND"] = task.Kind
-	extraEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
+	extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"], extraEnv["PEBBLE_TASK_ID"], extraEnv["PEBBLE_TASK_KIND"], extraEnv["PEBBLE_DEVICE_ID"] = hubURL, bot.ID, strconv.Itoa(hop), task.ID, task.Kind, scopedDeviceID
 	if hasPlacement {
 		applySplitPlacementEnv(extraEnv, placementRec)
 	}
@@ -3868,8 +3005,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	var mcpEnv map[string]string
 	if scopedTok != "" {
-		extraEnv["PEBBLE_API_TOKEN"] = scopedTok
-		mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
+		extraEnv["PEBBLE_API_TOKEN"], mcpEnv = scopedTok, map[string]string{"PEBBLE_API_TOKEN": scopedTok}
 	}
 	if role != "" {
 		extraEnv["PEBBLE_MCP_ROLE"] = role
@@ -3881,8 +3017,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	if mcpEnv == nil {
 		mcpEnv = make(map[string]string, 4)
 	}
-	mcpEnv["PEBBLE_TASK_ID"] = task.ID
-	mcpEnv["PEBBLE_TASK_KIND"] = task.Kind
+	mcpEnv["PEBBLE_TASK_ID"], mcpEnv["PEBBLE_TASK_KIND"] = task.ID, task.Kind
 	if scopedDeviceID != "" {
 		mcpEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
 	} else {
@@ -3901,9 +3036,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 	delete(extraEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
-
 	ephemeral := task.Kind != state.TaskKindWorker
-
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
@@ -3918,7 +3051,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		run.setActivePauseGroup(pauseGroup)
 		defer run.setActivePauseGroup(nil)
 	}
-
 	if task.Kind != state.TaskKindRoutine {
 		onQuestion = func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
 			defer harness.PauseTurnTimeout(turnCtx)()
@@ -3929,59 +3061,31 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			return h.RequestApprovalForTask(pCtx, bot, task.ID, task.DeviceID, permMode, pReq)
 		}
 	}
-
-	var (
-		res                    *harness.TurnResult
-		fatalSessionRetried    bool
-		workerGuardrailChecked bool
-		transientRetries       int
-	)
+	var res *harness.TurnResult
+	var fatalSessionRetried, workerGuardrailChecked bool
+	var transientRetries int
 	maxTotalAttempts := maxTransientTurnRetries + 2
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		promptForTurn := prompt
-		if strings.TrimSpace(req.OverridePrompt) != "" {
-			promptForTurn = req.OverridePrompt
-		}
+		zzSet(strings.TrimSpace(req.OverridePrompt) != "", &promptForTurn, req.OverridePrompt)
 		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, promptForTurn, bot.Workspace, excludeEventSeqs)
-		if ephemeral {
-			sessionID = ""
-		}
-		// Deterministic worker context guardrail (75% window): compact or cleanly restart on same model.
+		zzSet(ephemeral, &sessionID, "")
 		if !ephemeral && !isComputerUse && !workerGuardrailChecked && sessionID != "" && handoffKind != handoffSeed {
 			workerGuardrailChecked = true
 			h.lanesMu.RLock()
 			sc := bot.EffectiveSessionContext(h.cfg)
 			h.lanesMu.RUnlock()
-			wCtx := task.LastContextTokens
-			wWin := task.LastContextWindowTokens
+			wCtx, wWin := task.LastContextTokens, task.LastContextWindowTokens
 			if h.store != nil && (wCtx == 0 || wWin == 0) {
 				if b, ok, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness); ok {
-					if wCtx == 0 {
-						wCtx = b.LastContextTokens
-					}
-					if wWin == 0 {
-						wWin = b.LastContextWindowTokens
-					}
+					zzSet(wCtx == 0, &wCtx, b.LastContextTokens)
+					zzSet(wWin == 0, &wWin, b.LastContextWindowTokens)
 				}
 			}
 			if exceedsResumeContextSafety(sc, wCtx, wWin) {
 				compacted := false
 				if harness.SupportsCompact(runner) {
-					compactRes, cErr := runner.RunTurn(turnCtx, harness.RunOptions{
-						Bot:                 bot,
-						Prompt:              "/compact",
-						SessionID:           sessionID,
-						Ephemeral:           false,
-						NoPool:              true,
-						SkipWorkspaceWrites: skipWorkspaceWrites,
-						WorkspaceSandbox:    bot.WorkspaceSandbox,
-						PermissionMode:      permMode,
-						ConfigWorkspace:     origWorkspace,
-						SystemPromptAppend:  sysPromptAppend,
-						MCPCommand:          mcpCmd,
-						MCPEnv:              mcpEnv,
-						ExtraEnv:            extraEnv,
-					})
+					compactRes, cErr := runner.RunTurn(turnCtx, harness.RunOptions{Bot: bot, Prompt: "/compact", SessionID: sessionID, Ephemeral: false, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv})
 					if cErr == nil {
 						compacted = true
 						afterCtx := 0
@@ -3990,13 +3094,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						}
 						task.LastContextTokens = afterCtx
 						if compactRes != nil && compactRes.SessionID != "" {
-							sessionID = compactRes.SessionID
-							task.RuntimeSessionID = compactRes.SessionID
+							sessionID, task.RuntimeSessionID = compactRes.SessionID, compactRes.SessionID
 						}
 						if h.store != nil {
 							if b, ok, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness); ok {
-								b.RuntimeSessionID = sessionID
-								b.LastContextTokens = afterCtx
+								b.RuntimeSessionID, b.LastContextTokens = sessionID, afterCtx
 								b.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 								_ = h.store.UpsertHarnessBinding(b)
 							}
@@ -4004,13 +3106,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					}
 				}
 				if !compacted {
-					task.RuntimeSessionID = ""
-					task.LastContextTokens = 0
+					task.RuntimeSessionID, task.LastContextTokens = "", 0
 					if h.store != nil {
 						if b, ok, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness); ok {
-							b.RuntimeSessionID = ""
-							b.LastSyncedSeq = 0
-							b.LastContextTokens = 0
+							b.RuntimeSessionID, b.LastSyncedSeq, b.LastContextTokens = "", 0, 0
 							b.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
 							_ = h.store.UpsertHarnessBinding(b)
 						}
@@ -4019,14 +3118,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				}
 			}
 		}
-
-		if !isComputerUse && task.Kind == state.TaskKindWorker && effectiveProjectID != "" &&
-			((sessionID == "" && !isFollowUp) || handoffKind == handoffSeed) {
+		if !isComputerUse && task.Kind == state.TaskKindWorker && effectiveProjectID != "" && ((sessionID == "" && !isFollowUp) || handoffKind == handoffSeed) {
 			if projMemSnap := h.buildProjectMemorySnapshot(turnCtx, bot, effectiveProjectID, 0); projMemSnap != "" {
 				effectivePrompt = projMemSnap + "\n\n" + effectivePrompt
 			}
 		}
-
 		streamer := h.newTaskLiveStreamer(task, "")
 		var taskSteerCh <-chan harness.SteerRequest
 		activeRun := h.lookupTaskRun(task.ID)
@@ -4039,10 +3135,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
 			defer activeRun.steer.end()
 		}
-
-		attachMode := strings.TrimSpace(req.AttachRunID) != ""
-		trackInFlight := h.store != nil && (task.Kind == state.TaskKindWorker || (task.Kind == state.TaskKindDesktop && !req.ManagedDelivery))
-		runID := ""
+		attachMode, trackInFlight, runID := strings.TrimSpace(req.AttachRunID) != "", h.store != nil && (task.Kind == state.TaskKindWorker || (task.Kind == state.TaskKindDesktop && !req.ManagedDelivery)), ""
 		var progressTracker *inFlightProgressTracker
 		if attachMode {
 			runID = strings.TrimSpace(req.AttachRunID)
@@ -4056,18 +3149,13 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			if attachMode && strings.TrimSpace(req.RestoredScopedTokenHash) != "" {
 				inFlightTokHash = strings.TrimSpace(req.RestoredScopedTokenHash)
 			}
-			_ = h.store.UpsertInFlightRun(serializeTaskInFlightRun(
-				runID, *task, bot, sessionID, dispatchSeq, prompt, attachments, req, hop, isFollowUp, h.RunnerClient() != nil, req.RecoveryCount, inFlightTokHash, scopedDeviceID,
-			))
+			_ = h.store.UpsertInFlightRun(serializeTaskInFlightRun(runID, *task, bot, sessionID, dispatchSeq, prompt, attachments, req, hop, isFollowUp, h.RunnerClient() != nil, req.RecoveryCount, inFlightTokHash, scopedDeviceID))
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
-
 		var usedRunnerd bool
 		if h.RunnerClient() != nil || attachMode {
 			taskTimeoutSec := 0
-			if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
-				taskTimeoutSec = req.TimeoutSec
-			}
+			zzSet(req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine), &taskTimeoutSec, req.TimeoutSec)
 			res, usedRunnerd, err = h.executeViaRunnerOrLocal(
 				turnCtx,
 				runID,
@@ -4077,22 +3165,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				bot.Harness,
 				runner,
 				harness.RunOptions{
-					Bot:                 bot,
-					Prompt:              effectivePrompt,
-					Attachments:         turnAttachments,
-					SessionID:           sessionID,
-					Ephemeral:           ephemeral,
-					NoPool:              true,
-					SkipWorkspaceWrites: skipWorkspaceWrites,
-					WorkspaceSandbox:    bot.WorkspaceSandbox,
-					ReadOnlyPaths:       readOnlyPaths,
-					PermissionMode:      permMode,
-					ConfigWorkspace:     origWorkspace,
-					SystemPromptAppend:  sysPromptAppend,
-					MCPCommand:          mcpCmd,
-					MCPEnv:              mcpEnv,
-					ExtraEnv:            extraEnv,
-					SteerCh:             taskSteerCh,
+					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
 							h.markTaskSteeredRead(task, activeRun)
@@ -4102,8 +3175,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 							req.OnText(chunk)
 						}
 					},
-					OnQuestion:   onQuestion,
-					OnPermission: onPermission,
+					OnQuestion: onQuestion, OnPermission: onPermission,
 					OnToolUse: func(toolName string) {
 						if toolName != "" {
 							h.markTaskSteeredRead(task, activeRun)
@@ -4119,24 +3191,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			)
 		} else {
 			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
-				TaskID:              task.ID,
-				DispatchSeq:         dispatchSeq,
-				Bot:                 bot,
-				Prompt:              effectivePrompt,
-				Attachments:         turnAttachments,
-				SessionID:           sessionID,
-				Ephemeral:           ephemeral,
-				NoPool:              true,
-				SkipWorkspaceWrites: skipWorkspaceWrites,
-				WorkspaceSandbox:    bot.WorkspaceSandbox,
-				ReadOnlyPaths:       readOnlyPaths,
-				PermissionMode:      permMode,
-				ConfigWorkspace:     origWorkspace,
-				SystemPromptAppend:  sysPromptAppend,
-				MCPCommand:          mcpCmd,
-				MCPEnv:              mcpEnv,
-				ExtraEnv:            extraEnv,
-				SteerCh:             taskSteerCh,
+				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
 				OnText: func(chunk string) {
 					if progressTracker != nil {
 						progressTracker.onText(chunk)
@@ -4149,8 +3204,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						req.OnText(chunk)
 					}
 				},
-				OnQuestion:   onQuestion,
-				OnPermission: onPermission,
+				OnQuestion: onQuestion, OnPermission: onPermission,
 				OnToolUse: func(toolName string) {
 					if progressTracker != nil {
 						progressTracker.onTool(toolName)
@@ -4177,7 +3231,6 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
 			res.Tools = tools
 		}
-
 		if errors.Is(err, runnerd.ErrRunDetached) {
 			progressTracker.flush(sessionID)
 			return nil, runnerd.ErrRunDetached
@@ -4197,8 +3250,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		if err != nil && trackInFlight && h.isClosed() && errors.Is(turnCtx.Err(), context.Canceled) {
 			activeRun := h.lookupTaskRun(task.ID)
-			explicitCancel := activeRun != nil && activeRun.isCancelled()
-			if !explicitCancel && h.shouldAutoRecoverShutdown(false, false, req.RecoveryCount) {
+			if explicitCancel := activeRun != nil && activeRun.isCancelled(); !explicitCancel && h.shouldAutoRecoverShutdown(false, false, req.RecoveryCount) {
 				rtID := sessionID
 				if res != nil && strings.TrimSpace(res.SessionID) != "" {
 					rtID = strings.TrimSpace(res.SessionID)
@@ -4210,39 +3262,24 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if trackInFlight {
 			h.clearInFlightRun(runID, usedRunnerd)
 		}
-		req.AttachRunID = ""
-		req.InFlightRunID = ""
-
+		req.AttachRunID, req.InFlightRunID = "", ""
 		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && sessionID != "" && isFatalSessionError(err) {
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
-			pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB)
-			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {
-				log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
-					sessionID, task.ID, bot.ID, bot.Harness, err)
+			if pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB); !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {
+				log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", sessionID, task.ID, bot.ID, bot.Harness, err)
 				fatalSessionRetried = true
-				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
-					OwnerKind:        state.HarnessBindingOwnerTask,
-					OwnerID:          task.ID,
-					Harness:          bot.Harness,
-					RuntimeSessionID: "",
-					LastSyncedSeq:    0,
-					LastModel:        bot.Model,
-					UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
-				})
+				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerTask, OwnerID: task.ID, Harness: bot.Harness, RuntimeSessionID: "", LastSyncedSeq: 0, LastModel: bot.Model, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 				task.RuntimeSessionID = ""
 				continue
 			}
 		}
-
 		toolCount := len(tools)
 		if res != nil && len(res.Tools) > toolCount {
 			toolCount = len(res.Tools)
 		}
 		if err != nil && transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(turnCtx, err, toolCount, 0) {
-			delay := h.retryBackoffDuration(transientRetries)
-			classified := harness.ClassifyError(err, "")
-			log.Printf("[tasks] transient error on task=%s bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s",
-				task.ID, bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
+			delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
+			log.Printf("[tasks] transient error on task=%s bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", task.ID, bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 			transientRetries++
 			if sleepErr := sleepWithContext(turnCtx, delay); sleepErr != nil {
 				err = sleepErr
@@ -4253,9 +3290,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		break
 	}
 	ckptTimeout := 10 * time.Second
-	if h.isClosed() {
-		ckptTimeout = 2 * time.Second
-	}
+	zzSet(h.isClosed(), &ckptTimeout, 2*time.Second)
 	ckptCtx, ckptCancel := detachedGitContext(ctx, ckptTimeout)
 	_ = h.captureTaskCheckpoint(ckptCtx, task)
 	ckptCancel()
@@ -4270,15 +3305,8 @@ func boundWakeOutput(text, taskID string) string {
 	if total <= maxWakeOutputRunes {
 		return trimmed
 	}
-	return fmt.Sprintf(
-		"%s\n[Output truncated to %d of %d chars; use `pebble task read %s` (`task_read`) or `recall_session` to inspect full output.]",
-		truncateRunes(trimmed, maxWakeOutputRunes),
-		maxWakeOutputRunes,
-		total,
-		taskID,
-	)
+	return fmt.Sprintf("%s\n[Output truncated to %d of %d chars; use `pebble task read %s` (`task_read`) or `recall_session` to inspect full output.]", truncateRunes(trimmed, maxWakeOutputRunes), maxWakeOutputRunes, total, taskID)
 }
-
 func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	replyBotID := strings.TrimSpace(task.ReplyToBotID)
 	if replyBotID == "" {
@@ -4288,56 +3316,32 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 		return
 	}
 	replyText := strings.TrimSpace(task.Output)
-	if replyText == "" && strings.TrimSpace(task.Error) != "" {
-		replyText = "Error: " + strings.TrimSpace(task.Error)
-	}
-	if replyText == "" && task.Status == state.TaskStatusCancelled {
-		replyText = "Task cancelled"
-	}
+	zzSet(replyText == "" && strings.TrimSpace(task.Error) != "", &replyText, "Error: "+strings.TrimSpace(task.Error))
+	zzSet(replyText == "" && task.Status == state.TaskStatusCancelled, &replyText, "Task cancelled")
 	if replyText == "" {
 		return
 	}
 	if h.store != nil {
-		claimed, err := h.store.ClaimTaskReplyDelivery(task.ID)
-		if err != nil || !claimed {
+		if claimed, err := h.store.ClaimTaskReplyDelivery(task.ID); err != nil || !claimed {
 			return
 		}
 	}
-
 	if taskBotID := strings.TrimSpace(task.BotID); taskBotID != "" && taskBotID != replyBotID {
 		var taskSessID string
 		var taskTurn int
 		if h.store != nil {
 			if rec, ok := h.store.Get(taskBotID); ok {
-				taskSessID = rec.ID
-				taskTurn = rec.TurnCount
+				taskSessID, taskTurn = rec.ID, rec.TurnCount
 			}
 		}
-		h.appendMessage(state.ChatMessage{
-			BotID:      taskBotID,
-			SessionID:  taskSessID,
-			Turn:       taskTurn,
-			Role:       "bot_out",
-			From:       "bot:" + taskBotID,
-			To:         "bot:" + replyBotID,
-			Text:       replyText,
-			DurationMs: task.DurationMs,
-			CostUSD:    task.CostUSD,
-		})
+		h.appendMessage(state.ChatMessage{BotID: taskBotID, SessionID: taskSessID, Turn: taskTurn, Role: "bot_out", From: "bot:" + taskBotID, To: "bot:" + replyBotID, Text: replyText, DurationMs: task.DurationMs, CostUSD: task.CostUSD})
 	}
-
 	replyDelivery := strings.ToLower(strings.TrimSpace(task.ReplyDelivery))
-	if replyDelivery == "" {
-		replyDelivery = state.TaskReplyDeliveryRecord
-	}
+	zzSet(replyDelivery == "", &replyDelivery, state.TaskReplyDeliveryRecord)
 	if replyDelivery == state.TaskReplyDeliveryWake {
 		if hop < MaxBotHopDepth && !h.IsDraining() && !h.isClosed() {
 			wakePrompt := fmt.Sprintf("[Async reply from bot:%s (task=%s)]\n%s", task.BotID, task.ID, boundWakeOutput(replyText, task.ID))
-			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{
-				Source:    "bot_reply:" + task.ID,
-				FromBotID: task.BotID,
-				Hop:       hop + 1,
-			}); err == nil {
+			if msgID, err := h.SendAsync(replyBotID, wakePrompt, SendOptions{Source: "bot_reply:" + task.ID, FromBotID: task.BotID, Hop: hop + 1}); err == nil {
 				if msgID != "" && (task.DurationMs > 0 || task.CostUSD > 0) {
 					h.updateMessageMeta(msgID, nil, task.DurationMs, task.CostUSD, 0, 0)
 				}
@@ -4349,28 +3353,15 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 			log.Printf("[tasks] hop limit reached (%d) waking reply bot=%s for task=%s; recording bot_in instead", MaxBotHopDepth, replyBotID, task.ID)
 		}
 	}
-
 	var replySessID string
 	var replyTurn int
 	if h.store != nil {
 		if rec, ok := h.store.Get(replyBotID); ok {
-			replySessID = rec.ID
-			replyTurn = rec.TurnCount
+			replySessID, replyTurn = rec.ID, rec.TurnCount
 		}
 	}
-	h.appendMessage(state.ChatMessage{
-		BotID:      replyBotID,
-		SessionID:  replySessID,
-		Turn:       replyTurn,
-		Role:       "bot_in",
-		From:       "bot:" + task.BotID,
-		To:         "bot:" + replyBotID,
-		Text:       replyText,
-		DurationMs: task.DurationMs,
-		CostUSD:    task.CostUSD,
-	})
+	h.appendMessage(state.ChatMessage{BotID: replyBotID, SessionID: replySessID, Turn: replyTurn, Role: "bot_in", From: "bot:" + task.BotID, To: "bot:" + replyBotID, Text: replyText, DurationMs: task.DurationMs, CostUSD: task.CostUSD})
 }
-
 func TaskStageRef(task state.BotTask) *state.StageRef {
 	id := strings.TrimSpace(task.ID)
 	if id == "" {
@@ -4384,15 +3375,8 @@ func TaskStageRef(task state.BotTask) *state.StageRef {
 			title = id
 		}
 	}
-	return &state.StageRef{
-		ID:       "task:" + id,
-		Kind:     "task",
-		TaskID:   id,
-		Title:    title,
-		Subtitle: string(task.Status),
-	}
+	return &state.StageRef{ID: "task:" + id, Kind: "task", TaskID: id, Title: title, Subtitle: string(task.Status)}
 }
-
 func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop int, managedDelivery bool) {
 	deliver := func() {
 		if !managedDelivery {
@@ -4406,17 +3390,12 @@ func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop
 	}
 	deliver()
 }
-
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
-	if label == "" {
-		label = task.ID
-	}
-
+	zzSet(label == "", &label, task.ID)
 	switch task.Delivery {
 	case state.TaskDeliverySilent:
 		return
-
 	case state.TaskDeliveryReceipt:
 		var text string
 		switch task.Status {
@@ -4438,33 +3417,16 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 		var turn int
 		if h.store != nil {
 			if rec, ok := h.store.Get(task.BotID); ok {
-				sessID = rec.ID
-				turn = rec.TurnCount
+				sessID, turn = rec.ID, rec.TurnCount
 			}
 		}
-		h.appendMessage(state.ChatMessage{
-			BotID:        task.BotID,
-			SessionID:    sessID,
-			Turn:         turn,
-			Role:         "assistant",
-			From:         "task:" + label,
-			Text:         text,
-			Stage:        TaskStageRef(task),
-			Tools:        task.Tools,
-			DurationMs:   task.DurationMs,
-			CostUSD:      task.CostUSD,
-			InputTokens:  task.InputTokens,
-			OutputTokens: task.OutputTokens,
-		})
-
+		h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
 	case state.TaskDeliveryWake:
 		var summary string
 		switch task.Status {
 		case state.TaskStatusCompleted:
 			body := boundWakeOutput(task.Output, task.ID)
-			if body == "" {
-				body = "(no output)"
-			}
+			zzSet(body == "", &body, "(no output)")
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
 			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
 		case state.TaskStatusCancelled:
@@ -4483,28 +3445,18 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			}
 			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
 		}
-
 		if hop >= MaxBotHopDepth {
 			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
 			var sessID string
 			var turn int
 			if h.store != nil {
 				if rec, ok := h.store.Get(task.BotID); ok {
-					sessID = rec.ID
-					turn = rec.TurnCount
+					sessID, turn = rec.ID, rec.TurnCount
 				}
 			}
-			h.appendMessage(state.ChatMessage{
-				BotID:     task.BotID,
-				SessionID: sessID,
-				Turn:      turn,
-				Role:      "system",
-				From:      "system",
-				Text:      summary,
-			})
+			h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: summary})
 			return
 		}
-
 		if h.IsDraining() {
 			task.Delivery = state.TaskDeliveryReceipt
 			if h.store != nil {
@@ -4512,39 +3464,17 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			}
 			return
 		}
-
 		h.enqueueTaskWakeCoalesced(task, summary, hop+1)
 	}
 }
-
 func subtaskPlatformInstructions(task state.BotTask) string {
 	switch {
 	case task.Kind == state.TaskKindRoutine:
-		return strings.Join([]string{
-			"# Pebble Routine Task Guide",
-			"- You are running an isolated background routine (`PEBBLE_TASK_KIND=routine`).",
-			"- Execute the scheduled check concisely and return a factual summary.",
-			"- Call `send_message` only when user notification is genuinely warranted; otherwise end cleanly without calling `send_message`.",
-			"- Use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, etc.) when needed.",
-		}, "\n")
+		return strings.Join([]string{"# Pebble Routine Task Guide", "- You are running an isolated background routine (`PEBBLE_TASK_KIND=routine`).", "- Execute the scheduled check concisely and return a factual summary.", "- Call `send_message` only when user notification is genuinely warranted; otherwise end cleanly without calling `send_message`.", "- Use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, etc.) when needed."}, "\n")
 	case task.RippleID != "":
-		return strings.Join([]string{
-			"# Pebble Ripple Member Guide",
-			"- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.",
-			"- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).",
-			"- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.",
-			"- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed.",
-		}, "\n")
+		return strings.Join([]string{"# Pebble Ripple Member Guide", "- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.", "- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).", "- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.", "- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed."}, "\n")
 	default:
-		return strings.Join([]string{
-			"# Pebble Sub-bot Worker Guide",
-			"- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.",
-			"- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.",
-			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, etc.) when needed. Whenever credentials, logins, OTP codes, API tokens, or `sudo` are needed, call `request_secret` directly (0600 file, `revoke` after use) instead of asking in text.",
-		}, "\n")
+		return strings.Join([]string{"# Pebble Sub-bot Worker Guide", "- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.", "- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.", "- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, etc.) when needed. Whenever credentials, logins, OTP codes, API tokens, or `sudo` are needed, call `request_secret` directly (0600 file, `revoke` after use) instead of asking in text."}, "\n")
 	}
 }
-
-func roundCost(v float64) float64 {
-	return float64(int64(v*1e6+0.5)) / 1e6
-}
+func roundCost(v float64) float64 { return float64(int64(v*1e6+0.5)) / 1e6 }

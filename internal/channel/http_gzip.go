@@ -20,11 +20,8 @@ var gzipWriterPool = sync.Pool{
 		return w
 	},
 }
-
 var gzipResponseWriterPool = sync.Pool{
-	New: func() any {
-		return &gzipResponseWriter{}
-	},
+	New: func() any { return &gzipResponseWriter{} },
 }
 
 func acceptsGzip(header string) bool {
@@ -61,15 +58,8 @@ func acceptsGzip(header string) bool {
 	}
 	return false
 }
-
 func shouldSkipGzipRequest(r *http.Request) bool {
-	if r.Method == http.MethodHead {
-		return true
-	}
-	if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		return true
-	}
-	if r.Header.Get("Upgrade") != "" {
+	if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) || r.Header.Get("Upgrade") != "" {
 		return true
 	}
 	if conn := r.Header.Get("Connection"); conn != "" && strings.Contains(strings.ToLower(conn), "upgrade") {
@@ -77,25 +67,11 @@ func shouldSkipGzipRequest(r *http.Request) bool {
 	}
 	p := r.URL.Path
 	switch {
-	case p == "/api/events",
-		p == "/api/update/self-bundle",
-		p == "/api/sync/file",
-		p == "/api/tailcat/qr.png",
-		p == "/api/tailscale/qr.png",
-		p == "/api/nodes/ws",
-		strings.HasPrefix(p, "/api/media/"),
-		strings.HasPrefix(p, "/api/desktop/"),
-		strings.HasPrefix(p, "/api/peer/desktop/"),
-		strings.HasPrefix(p, "/api/nodes/desktop/"),
-		strings.HasPrefix(p, "/api/git/"),
-		strings.HasPrefix(p, "/dav/"),
-		strings.HasSuffix(p, "/files/raw"),
-		strings.HasSuffix(p, "/ws"):
+	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/sync/file", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
 		return true
 	}
 	return false
 }
-
 func isCompressibleContentType(ct string) bool {
 	if ct == "" {
 		return false
@@ -112,24 +88,17 @@ func isCompressibleContentType(ct string) bool {
 		return true
 	}
 	switch mediaType {
-	case "application/json",
-		"application/javascript",
-		"application/x-javascript",
-		"application/xml",
-		"application/wasm",
-		"image/svg+xml":
+	case "application/json", "application/javascript", "application/x-javascript", "application/xml", "application/wasm", "image/svg+xml":
 		return true
 	}
 	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
 }
-
 func statusAllowsBody(code int) bool {
 	if code >= 100 && code < 200 {
 		return false
 	}
 	return code != http.StatusNoContent && code != http.StatusNotModified
 }
-
 func addVaryAcceptEncoding(h http.Header) {
 	for _, existing := range h.Values("Vary") {
 		for part := range strings.SplitSeq(existing, ",") {
@@ -143,25 +112,19 @@ func addVaryAcceptEncoding(h http.Header) {
 
 type gzipResponseWriter struct {
 	http.ResponseWriter
-	status      int
-	wroteHeader bool
-	decided     bool
-	compressing bool
-	buf         []byte
-	inlineBuf   [gzipMinBytes]byte
-	gz          *gzip.Writer
+	status                            int
+	wroteHeader, decided, compressing bool
+	buf                               []byte
+	inlineBuf                         [gzipMinBytes]byte
+	gz                                *gzip.Writer
 }
 
-func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
-	return w.ResponseWriter
-}
-
+func (w *gzipResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w *gzipResponseWriter) WriteHeader(code int) {
 	if w.wroteHeader {
 		return
 	}
-	w.status = code
-	w.wroteHeader = true
+	w.status, w.wroteHeader = code, true
 	if !statusAllowsBody(code) || w.Header().Get("Content-Encoding") != "" {
 		w.decided = true
 		w.ResponseWriter.WriteHeader(code)
@@ -172,10 +135,8 @@ func (w *gzipResponseWriter) WriteHeader(code int) {
 		w.ResponseWriter.WriteHeader(code)
 	}
 }
-
 func (w *gzipResponseWriter) enableGzip() {
-	w.decided = true
-	w.compressing = true
+	w.decided, w.compressing = true, true
 	h := w.Header()
 	addVaryAcceptEncoding(h)
 	h.Set("Content-Encoding", "gzip")
@@ -184,35 +145,25 @@ func (w *gzipResponseWriter) enableGzip() {
 		h.Set("ETag", "W/"+etag)
 	}
 	status := w.status
-	if status == 0 {
-		status = http.StatusOK
-	}
+	zzIf(status == 0, func() { status = http.StatusOK })
 	w.ResponseWriter.WriteHeader(status)
 	gz := gzipWriterPool.Get().(*gzip.Writer)
 	gz.Reset(w.ResponseWriter)
 	w.gz = gz
 }
-
 func (w *gzipResponseWriter) switchToRaw() {
 	if w.decided {
 		return
 	}
-	w.decided = true
-	w.compressing = false
-	if w.wroteHeader {
-		w.ResponseWriter.WriteHeader(w.status)
-	}
+	w.decided, w.compressing = true, false
+	zzIf(w.wroteHeader, func() { w.ResponseWriter.WriteHeader(w.status) })
 	if len(w.buf) > 0 {
 		_, _ = w.ResponseWriter.Write(w.buf)
 		w.buf = nil
 	}
 }
-
 func (w *gzipResponseWriter) Write(p []byte) (int, error) {
-	if !w.wroteHeader {
-		w.status = http.StatusOK
-		w.wroteHeader = true
-	}
+	zzIf(!w.wroteHeader, func() { w.status, w.wroteHeader = http.StatusOK, true })
 	if w.decided {
 		if w.compressing {
 			return w.gz.Write(p)
@@ -226,9 +177,7 @@ func (w *gzipResponseWriter) Write(p []byte) (int, error) {
 	ct := w.Header().Get("Content-Type")
 	if ct == "" {
 		sample := p
-		if len(w.buf) > 0 {
-			sample = w.buf
-		}
+		zzIf(len(w.buf) > 0, func() { sample = w.buf })
 		ct = http.DetectContentType(sample)
 		w.Header().Set("Content-Type", ct)
 	}
@@ -250,26 +199,19 @@ func (w *gzipResponseWriter) Write(p []byte) (int, error) {
 	}
 	return w.gz.Write(p)
 }
-
 func (w *gzipResponseWriter) Flush() {
-	if !w.decided {
-		w.switchToRaw()
-	}
-	if w.compressing && w.gz != nil {
-		_ = w.gz.Flush()
-	}
+	zzIf(!w.decided, func() { w.switchToRaw() })
+	zzIf(w.compressing && w.gz != nil, func() { _ = w.gz.Flush() })
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
 }
-
 func (w *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
 		return h.Hijack()
 	}
 	return nil, nil, errors.New("hijacking not supported")
 }
-
 func (w *gzipResponseWriter) close() {
 	if w.compressing && w.gz != nil {
 		_ = w.gz.Close()
@@ -277,21 +219,11 @@ func (w *gzipResponseWriter) close() {
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil
 	} else if !w.decided {
-		if w.wroteHeader {
-			w.ResponseWriter.WriteHeader(w.status)
-		}
-		if len(w.buf) > 0 {
-			_, _ = w.ResponseWriter.Write(w.buf)
-		}
+		zzIf(w.wroteHeader, func() { w.ResponseWriter.WriteHeader(w.status) })
+		zzIf(len(w.buf) > 0, func() { _, _ = w.ResponseWriter.Write(w.buf) })
 	}
-	w.ResponseWriter = nil
-	w.buf = nil
-	w.status = 0
-	w.wroteHeader = false
-	w.decided = false
-	w.compressing = false
+	w.ResponseWriter, w.buf, w.status, w.wroteHeader, w.decided, w.compressing = nil, nil, 0, false, false, false
 }
-
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shouldSkipGzipRequest(r) {

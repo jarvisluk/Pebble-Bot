@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -8,8 +9,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"bot-hub/internal/config"
 )
 
 func TestGuardTailscaleRequiresToken(t *testing.T) {
@@ -19,9 +18,7 @@ func TestGuardTailscaleRequiresToken(t *testing.T) {
 	do := func(host, token string) int {
 		r := httptest.NewRequest("GET", "/api/bots", nil)
 		r.Host = host
-		if token != "" {
-			r.Header.Set("Authorization", "Bearer "+token)
-		}
+		tbIf(token != "", func() { r.Header.Set("Authorization", "Bearer "+token) })
 		r = r.WithContext(context.WithValue(r.Context(), viaTailscaleKey, true))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -34,21 +31,16 @@ func TestGuardTailscaleRequiresToken(t *testing.T) {
 		t.Fatalf("tailscale with token (any Host): %d", got)
 	}
 }
-
 func TestTailscaleStartRefusesWithoutToken(t *testing.T) {
 	t.Parallel()
-	s := &HTTPServer{cfg: config.HTTPConfig{
-		Host:      "127.0.0.1",
-		Tailscale: &config.TailscaleConfig{Enabled: true},
-	}}
-	if err := s.Start(); err == nil {
-		t.Fatal("expected Start to fail when tailscale enabled without apiToken")
-	}
+	s := &HTTPServer{cfg: config.HTTPConfig{Host: "127.0.0.1", Tailscale: &config.TailscaleConfig{Enabled: true}}}
+	tbFailNowIf(t, s.Start() == nil, "expected Start to fail when tailscale enabled without apiToken")
 }
-
 func TestTailscaleStatusAndConfigRedaction(t *testing.T) {
 	t.Setenv("TS_TEST_AUTHKEY", "tskey-auth-secret")
-	srv, h := newTestServer(t, `{
+	srv, h := newTestServer(
+		t,
+		`{
 		"http": {
 			"apiToken": "tok-123",
 			"tailscale": {
@@ -59,95 +51,60 @@ func TestTailscaleStatusAndConfigRedaction(t *testing.T) {
 			}
 		},
 		"bots": [{"id": "a", "name": "A"}]
-	}`)
-
+	}`,
+	)
 	req := httptest.NewRequest("GET", "/api/tailscale", nil)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/tailscale status %d: %s", rec.Code, rec.Body.String())
-	}
+	tbLazyF(t, rec.Code != http.StatusOK, "GET /api/tailscale status %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
 	var got map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	if _, leaked := got["apiToken"]; leaked {
 		t.Fatalf("passive GET leaked apiToken: %v", got)
 	}
 	if _, leaked := got["authKey"]; leaked {
 		t.Fatalf("GET leaked authKey: %v", got)
 	}
-	if got["authKeyEnvRef"] != "${TS_TEST_AUTHKEY}" {
-		t.Fatalf("expected authKeyEnvRef, got %v", got["authKeyEnvRef"])
-	}
-	if got["controlUrl"] != "https://headscale.example.com" {
-		t.Fatalf("expected controlUrl, got %v", got["controlUrl"])
-	}
-
+	tbFailIf(t, got["authKeyEnvRef"] != "${TS_TEST_AUTHKEY}", "expected authKeyEnvRef, got %v", got["authKeyEnvRef"])
+	tbFailIf(t, got["controlUrl"] != "https://headscale.example.com", "expected controlUrl, got %v", got["controlUrl"])
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"authKey":"tskey-other"}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
 	rec = httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when overwriting env authKey, got %d: %s", rec.Code, rec.Body.String())
-	}
-
+	tbLazyF(t, rec.Code != http.StatusBadRequest, "expected 400 when overwriting env authKey, got %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"logout":true}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer tok-123")
 	rec = httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/tailscale logout status %d: %s", rec.Code, rec.Body.String())
-	}
-	rawCfg, err := os.ReadFile(h.Config().ConfigPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(rawCfg), "${TS_TEST_AUTHKEY}") {
-		t.Fatalf("expected env ref preserved in config: %s", string(rawCfg))
-	}
+	tbLazyF(t, rec.Code != http.StatusOK, "POST /api/tailscale logout status %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	rawCfg := tbVal(os.ReadFile(h.Config().ConfigPath))(t)
+	tbFailIf(t, !strings.Contains(string(rawCfg), "${TS_TEST_AUTHKEY}"), "expected env ref preserved in config: %s", string(rawCfg))
 }
-
 func TestTailscaleTokenChangeCallback(t *testing.T) {
 	srv, h := newTestServer(t, `{"http":{"apiToken":"initial-tok"},"bots":[{"id":"a","name":"A"}]}`)
-
 	var got []string
-	OnAPITokenChanged = func(tok string) {
-		got = append(got, tok)
-	}
+	OnAPITokenChanged = func(tok string) { got = append(got, tok) }
 	t.Cleanup(func() { OnAPITokenChanged = nil })
-
 	req := httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"apiToken":"custom-ts-tok"}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer initial-tok")
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/tailscale custom apiToken status %d: %s", rec.Code, rec.Body.String())
-	}
-	if len(got) != 1 || got[0] != "custom-ts-tok" {
-		t.Fatalf("expected callback [custom-ts-tok], got %v", got)
-	}
-
+	tbLazyF(t, rec.Code != http.StatusOK, "POST /api/tailscale custom apiToken status %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+	tbFailIf(t, len(got) != 1 || got[0] != "custom-ts-tok", "expected callback [custom-ts-tok], got %v", got)
 	req = httptest.NewRequest("POST", "/api/tailscale", strings.NewReader(`{"resetToken":true}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer custom-ts-tok")
 	rec = httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/tailscale resetToken status %d: %s", rec.Code, rec.Body.String())
-	}
+	tbLazyF(t, rec.Code != http.StatusOK, "POST /api/tailscale resetToken status %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
 	var resp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	rotated, _ := resp["apiToken"].(string)
-	if rotated == "" || rotated == "custom-ts-tok" || len(got) != 2 || got[1] != rotated {
-		t.Fatalf("expected rotated token callback (%q), got %v", rotated, got)
-	}
-	if h.Config().HTTP.APIToken != rotated {
-		t.Fatalf("hub APIToken = %q, want %q", h.Config().HTTP.APIToken, rotated)
-	}
+	tbFailIf(t, rotated == "" || rotated == "custom-ts-tok" || len(got) != 2 || got[1] != rotated, "expected rotated token callback (%q), got %v", rotated, got)
+	tbLazyF(t, h.Config().HTTP.APIToken != rotated, "hub APIToken = %q, want %q", func() []any { return []any{h.Config().HTTP.APIToken, rotated} })
 }

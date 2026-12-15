@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -40,12 +41,10 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	if !info.IsDir() {
 		return &RepoProbe{IsGit: false}, nil
 	}
-
 	inside, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(inside) != "true" {
 		return &RepoProbe{IsGit: false}, nil
 	}
-
 	out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir")
 	if err != nil {
 		return &RepoProbe{IsGit: false}, nil
@@ -54,37 +53,23 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	if len(lines) < 3 {
 		return &RepoProbe{IsGit: false}, nil
 	}
-
-	repoRoot := evalCleanPath(strings.TrimSpace(lines[0]))
-	commonDir := resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1]))
-	gitDir := resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[2]))
-
-	probe := &RepoProbe{
-		IsGit:     true,
-		RepoRoot:  repoRoot,
-		CommonDir: commonDir,
-		GitDir:    gitDir,
-	}
-
+	repoRoot, commonDir, gitDir := evalCleanPath(strings.TrimSpace(lines[0])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[2]))
+	probe := &RepoProbe{IsGit: true, RepoRoot: repoRoot, CommonDir: commonDir, GitDir: gitDir}
 	if _, busyOp := isGitDirBusy(gitDir, commonDir); busyOp != "" {
 		probe.BusyOp = busyOp
 	}
-
 	if originURL, err := runGitReadOnly(ctx, repoRoot, "config", "--get", "remote.origin.url"); err == nil && strings.TrimSpace(originURL) != "" {
 		rawOrigin := strings.TrimSpace(originURL)
 		probe.OriginURL = SanitizeURL(rawOrigin)
 		probe.CanonicalOrigin = CanonicalOriginURL(rawOrigin)
 	}
-
 	if headSHA, err := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); err == nil {
 		probe.HeadSHA = strings.TrimSpace(headSHA)
 	}
 	if branch, err := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
 		probe.CurrentBranch = strings.TrimSpace(branch)
 	}
-
 	probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch)
-
 	if probe.HeadSHA != "" {
 		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); err == nil {
 			probe.RootCommit = lastNonEmptyLine(roots)
@@ -95,24 +80,18 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 			}
 		}
 	}
-
 	if st, err := runGitReadOnly(ctx, repoRoot, "status", "--porcelain", "--untracked-files=normal"); err == nil {
 		probe.Dirty = strings.TrimSpace(st) != ""
 	}
-
 	return probe, nil
 }
-
 func resolveRelativeGitPath(baseDir, raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if !filepath.IsAbs(raw) {
-		raw = filepath.Join(baseDir, raw)
-	}
+	zzIf(!filepath.IsAbs(raw), func() { raw = filepath.Join(baseDir, raw) })
 	return evalCleanPath(raw)
 }
-
 func detectLocalDefaultBranch(ctx context.Context, repoRoot, currentBranch string) string {
 	if sym, err := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"); err == nil {
 		if b := strings.TrimPrefix(strings.TrimSpace(sym), "origin/"); b != "" {
@@ -131,7 +110,6 @@ func detectLocalDefaultBranch(ctx context.Context, repoRoot, currentBranch strin
 	}
 	return currentBranch
 }
-
 func ComputeRefsDigest(ctx context.Context, dir string) (string, error) {
 	if digest, ok := computeRefsDigestFast(dir, []string{"refs/heads", "refs/tags"}); ok {
 		return digest, nil
@@ -150,7 +128,6 @@ func ComputeRefsDigest(ctx context.Context, dir string) (string, error) {
 	sum := sha256.Sum256([]byte(trimmed))
 	return hex.EncodeToString(sum[:]), nil
 }
-
 func IsRepoBusy(dir string) (bool, string) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
@@ -167,30 +144,17 @@ func IsRepoBusy(dir string) (bool, string) {
 	if len(lines) < 2 {
 		return false, ""
 	}
-	gitDir := resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[0]))
-	commonDir := resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1]))
+	gitDir, commonDir := resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[0])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1]))
 	return isGitDirBusy(gitDir, commonDir)
 }
-
 func isGitDirBusy(gitDir, commonDir string) (bool, string) {
-	checks := [][2]string{
-		{"index.lock", "index_lock"},
-		{"rebase-merge", "rebase"},
-		{"rebase-apply", "rebase"},
-		{"MERGE_HEAD", "merge"},
-		{"CHERRY_PICK_HEAD", "cherry_pick"},
-		{"REVERT_HEAD", "revert"},
-		{"BISECT_LOG", "bisect"},
-	}
+	checks := [][2]string{{"index.lock", "index_lock"}, {"rebase-merge", "rebase"}, {"rebase-apply", "rebase"}, {"MERGE_HEAD", "merge"}, {"CHERRY_PICK_HEAD", "cherry_pick"}, {"REVERT_HEAD", "revert"}, {"BISECT_LOG", "bisect"}}
 	for _, chk := range checks {
 		if _, err := os.Stat(filepath.Join(gitDir, chk[0])); err == nil {
 			return true, chk[1]
 		}
 	}
-	commonChecks := [][2]string{
-		{"packed-refs.lock", "packed_refs_lock"},
-		{"shallow.lock", "shallow_lock"},
-	}
+	commonChecks := [][2]string{{"packed-refs.lock", "packed_refs_lock"}, {"shallow.lock", "shallow_lock"}}
 	if commonDir != "" {
 		for _, chk := range commonChecks {
 			if _, err := os.Stat(filepath.Join(commonDir, chk[0])); err == nil {
@@ -200,12 +164,8 @@ func isGitDirBusy(gitDir, commonDir string) (bool, string) {
 	}
 	return false, ""
 }
-
 func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) error {
-	name := strings.TrimSpace(remoteName)
-	if name == "" {
-		name = DefaultRemoteName
-	}
+	name := cmp.Or(strings.TrimSpace(remoteName), DefaultRemoteName)
 	if err := ValidateRemoteName(name); err != nil {
 		return err
 	}
@@ -221,7 +181,6 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 			return newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", dir), ErrNotGitRepo)
 		}
 	}
-
 	cur, err := runGitReadOnly(ctx, dir, "config", "--get", "remote."+name+".url")
 	if err != nil {
 		_, err = runGit(ctx, dir, nil, nil, "remote", "add", name, remoteURL)
@@ -235,17 +194,10 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 }
 
 type PushOptions struct {
-	Dir          string
-	NodeID       string
-	RemoteName   string
-	RemoteURL    string
-	RefNamespace string
-	BearerToken  string
-	CredEnvVar   string
-	ShadowWIP    bool
-	ExpectedRoot string
+	Dir, NodeID, RemoteName, RemoteURL, RefNamespace, BearerToken, CredEnvVar string
+	ShadowWIP                                                                 bool
+	ExpectedRoot                                                              string
 }
-
 type PushResult struct {
 	Pushed     bool     `json:"pushed"`
 	Deferred   bool     `json:"deferred,omitempty"`
@@ -265,10 +217,7 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	remoteName := strings.TrimSpace(opts.RemoteName)
-	if remoteName == "" {
-		remoteName = DefaultRemoteName
-	}
+	remoteName := cmp.Or(strings.TrimSpace(opts.RemoteName), DefaultRemoteName)
 	if err := ValidateRemoteName(remoteName); err != nil {
 		return nil, err
 	}
@@ -280,27 +229,19 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 			return nil, err
 		}
 	}
-
 	if _, _, ok := resolveGitDirsFast(opts.Dir); !ok {
 		if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
 			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
 		}
 	}
-
 	if busy, op := IsRepoBusy(opts.Dir); busy {
-		return &PushResult{
-			Pushed:   false,
-			Deferred: true,
-			BusyOp:   op,
-		}, nil
+		return &PushResult{Pushed: false, Deferred: true, BusyOp: op}, nil
 	}
-
 	if opts.ExpectedRoot != "" {
 		if err := verifyLocalRootCommit(ctx, opts.Dir, opts.ExpectedRoot); err != nil {
 			return nil, err
 		}
 	}
-
 	digest, err := ComputeRefsDigest(ctx, opts.Dir)
 	if err != nil {
 		return nil, err
@@ -308,57 +249,38 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	if digest == "" {
 		return &PushResult{Pushed: false}, nil
 	}
-
 	if strings.TrimSpace(opts.RemoteURL) != "" {
 		if err := EnsureSyncRemote(ctx, opts.Dir, remoteName, opts.RemoteURL); err != nil {
 			return nil, err
 		}
 	}
-
-	refspecs := []string{
-		fmt.Sprintf("+refs/heads/*:%s/%s/heads/*", ns, opts.NodeID),
-		fmt.Sprintf("+refs/tags/*:%s/%s/tags/*", ns, opts.NodeID),
-	}
-
-	res := &PushResult{
-		RefsDigest: digest,
-	}
+	refspecs, res := []string{fmt.Sprintf("+refs/heads/*:%s/%s/heads/*", ns, opts.NodeID), fmt.Sprintf("+refs/tags/*:%s/%s/tags/*", ns, opts.NodeID)}, &PushResult{RefsDigest: digest}
 	if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); rErr == nil {
 		res.RootCommit = lastNonEmptyLine(roots)
 	}
-
 	if opts.ShadowWIP {
 		wipRef, skipped, created, wipErr := captureShadowWIP(ctx, opts.Dir, opts.NodeID)
 		if wipErr != nil {
 			return nil, wipErr
 		}
 		res.WIPSkipped = skipped
-		if created {
-			res.WIPRef = wipRef
-		}
+		zzIf(created, func() { res.WIPRef = wipRef })
 		refspecs = append(refspecs, fmt.Sprintf("+%s/*:%s/%s/wip/*", LocalWIPRefPrefix, ns, opts.NodeID))
 	}
-
-	authEnv, err := prepareGitAuth(gitAuthConfig{
-		BearerToken: opts.BearerToken,
-		CredEnvVar:  opts.CredEnvVar,
-	})
+	authEnv, err := prepareGitAuth(gitAuthConfig{BearerToken: opts.BearerToken, CredEnvVar: opts.CredEnvVar})
 	if err != nil {
 		return nil, err
 	}
 	defer authEnv.cleanup()
-
 	pushArgs := append([]string{"push", "--prune", remoteName}, refspecs...)
 	if _, err := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, pushArgs...); err != nil {
 		return nil, err
 	}
-
 	res.Pushed = true
 	res.PushedRefs = collectLocalNodePushTargets(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP)
 	snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	return res, nil
 }
-
 func verifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error {
 	out, err := runGitReadOnly(ctx, dir, "rev-list", "--max-parents=0", "--all")
 	if err != nil {
@@ -373,13 +295,8 @@ func verifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error 
 			return nil
 		}
 	}
-	return newError(
-		ErrCodeRootCommitMismatch,
-		fmt.Sprintf("local repository root commit does not match expected %s", expectedRoot),
-		ErrRootCommitMismatch,
-	)
+	return newError(ErrCodeRootCommitMismatch, fmt.Sprintf("local repository root commit does not match expected %s", expectedRoot), ErrRootCommitMismatch)
 }
-
 func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, includeWIP bool) []string {
 	var targets []string
 	if out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"); err == nil {
@@ -406,52 +323,35 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 	}
 	return targets
 }
-
 func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, skippedSensitive int, created bool, err error) {
 	repoRoot, err := runGitReadOnly(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(repoRoot) == "" {
 		return "", 0, false, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not inside a git work tree", dir), ErrNotGitRepo)
 	}
 	repoRoot = evalCleanPath(strings.TrimSpace(repoRoot))
-
 	headSHA, headErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD")
 	if headErr != nil || strings.TrimSpace(headSHA) == "" {
 		return "", 0, false, nil
 	}
 	headSHA = strings.TrimSpace(headSHA)
-
 	branch, bErr := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD")
 	branch = strings.TrimSpace(branch)
-	if bErr != nil || branch == "" || ValidateRefName(LocalWIPRefPrefix+"/"+branch) != nil {
-		branch = "detached"
-	}
+	zzIf(bErr != nil || branch == "" || ValidateRefName(LocalWIPRefPrefix+"/"+branch) != nil, func() { branch = "detached" })
 	wipRef = LocalWIPRefPrefix + "/" + branch
-
 	pruneStaleAndConflictingWIPRefs(ctx, repoRoot, branch)
-
 	tmpDir, err := os.MkdirTemp("", "pebble-wip-*")
 	if err != nil {
 		return "", 0, false, err
 	}
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o700)
-
-	gitEnv := []string{
-		"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index"),
-		"GIT_LITERAL_PATHSPECS=1",
-		"GIT_AUTHOR_NAME=Pebble WIP",
-		"GIT_AUTHOR_EMAIL=pebble@local",
-		"GIT_COMMITTER_NAME=Pebble WIP",
-		"GIT_COMMITTER_EMAIL=pebble@local",
-	}
-
+	gitEnv := []string{"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index"), "GIT_LITERAL_PATHSPECS=1", "GIT_AUTHOR_NAME=Pebble WIP", "GIT_AUTHOR_EMAIL=pebble@local", "GIT_COMMITTER_NAME=Pebble WIP", "GIT_COMMITTER_EMAIL=pebble@local"}
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "read-tree", headSHA); err != nil {
 		return "", 0, false, err
 	}
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "add", "-u"); err != nil {
 		return "", 0, false, err
 	}
-
 	diffOut, truncated, err := runGitRaw(ctx, repoRoot, gitEnv, 4<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", "-z", headSHA)
 	if err != nil {
 		return "", 0, false, err
@@ -465,9 +365,7 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 			continue
 		}
 		rel := string(raw)
-		if IsSensitiveGitPath(rel) {
-			blocked = append(blocked, rel)
-		}
+		zzIf(IsSensitiveGitPath(rel), func() { blocked = append(blocked, rel) })
 	}
 	if len(blocked) > 0 {
 		skippedSensitive = len(blocked)
@@ -476,7 +374,6 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 			return "", skippedSensitive, false, err
 		}
 	}
-
 	remOut, _, err := runGitRaw(ctx, repoRoot, gitEnv, 1<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", headSHA)
 	if err != nil {
 		return "", skippedSensitive, false, err
@@ -485,7 +382,6 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", wipRef)
 		return wipRef, skippedSensitive, false, nil
 	}
-
 	treeSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "write-tree")
 	if err != nil {
 		return "", skippedSensitive, false, err
@@ -500,11 +396,9 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 	}
 	return wipRef, skippedSensitive, true, nil
 }
-
 func pruneStaleAndConflictingWIPRefs(ctx context.Context, repoRoot, activeBranch string) {
 	activeBranches := listAllCheckedOutWorktreeBranches(ctx, repoRoot)
 	activeBranches[activeBranch] = true
-
 	out, err := runGitReadOnly(ctx, repoRoot, "for-each-ref", "--format=%(refname)", LocalWIPRefPrefix)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return
@@ -520,12 +414,9 @@ func pruneStaleAndConflictingWIPRefs(ctx context.Context, repoRoot, activeBranch
 			continue
 		}
 		dfConflict := strings.HasPrefix(b, activeBranch+"/") || strings.HasPrefix(activeBranch, b+"/")
-		if dfConflict || !activeBranches[b] {
-			_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", ref)
-		}
+		zzIf(dfConflict || !activeBranches[b], func() { _, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", ref) })
 	}
 }
-
 func listAllCheckedOutWorktreeBranches(ctx context.Context, dir string) map[string]bool {
 	res := make(map[string]bool)
 	out, err := runGitReadOnly(ctx, dir, "worktree", "list", "--porcelain")
@@ -547,25 +438,16 @@ func listAllCheckedOutWorktreeBranches(ctx context.Context, dir string) map[stri
 }
 
 type FetchOptions struct {
-	Dir             string
-	SelfNodeID      string
-	RemoteName      string
-	RemoteURL       string
-	RefNamespace    string
-	BearerToken     string
-	CredEnvVar      string
-	SkipUpstream    bool
-	AutoFastForward string
-	AutoFFSource    string
+	Dir, SelfNodeID, RemoteName, RemoteURL, RefNamespace, BearerToken, CredEnvVar string
+	SkipUpstream                                                                  bool
+	AutoFastForward, AutoFFSource                                                 string
 }
-
 type FastForwardAction struct {
 	Branch  string `json:"branch"`
 	FromSHA string `json:"fromSha"`
 	ToSHA   string `json:"toSha"`
 	Source  string `json:"source"`
 }
-
 type FetchResult struct {
 	Fetched       bool                `json:"fetched"`
 	Deferred      bool                `json:"deferred,omitempty"`
@@ -585,10 +467,7 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 	if err != nil {
 		return nil, err
 	}
-	remoteName := strings.TrimSpace(opts.RemoteName)
-	if remoteName == "" {
-		remoteName = DefaultRemoteName
-	}
+	remoteName := cmp.Or(strings.TrimSpace(opts.RemoteName), DefaultRemoteName)
 	if err := ValidateRemoteName(remoteName); err != nil {
 		return nil, err
 	}
@@ -598,57 +477,34 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 	if err := ValidateCredEnvVar(opts.CredEnvVar); err != nil {
 		return nil, err
 	}
-
 	if _, _, ok := resolveGitDirsFast(opts.Dir); !ok {
 		if _, err := runGitReadOnly(ctx, opts.Dir, "rev-parse", "--git-dir"); err != nil {
 			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", opts.Dir), ErrNotGitRepo)
 		}
 	}
-
 	if busy, op := IsRepoBusy(opts.Dir); busy {
-		return &FetchResult{
-			Fetched:  false,
-			Deferred: true,
-			BusyOp:   op,
-		}, nil
+		return &FetchResult{Fetched: false, Deferred: true, BusyOp: op}, nil
 	}
-
 	if strings.TrimSpace(opts.RemoteURL) != "" {
 		if err := EnsureSyncRemote(ctx, opts.Dir, remoteName, opts.RemoteURL); err != nil {
 			return nil, err
 		}
 	}
-
 	beforeRefs := snapshotTrackingRefs(ctx, opts.Dir)
-
-	authEnv, err := prepareGitAuth(gitAuthConfig{
-		BearerToken: opts.BearerToken,
-		CredEnvVar:  opts.CredEnvVar,
-	})
+	authEnv, err := prepareGitAuth(gitAuthConfig{BearerToken: opts.BearerToken, CredEnvVar: opts.CredEnvVar})
 	if err != nil {
 		return nil, err
 	}
 	defer authEnv.cleanup()
-
-	fetchArgs := []string{
-		"fetch", "--prune", "--no-tags", remoteName,
-		fmt.Sprintf("+%s/*:%s/*", ns, LocalNodeTrackingBase),
-	}
-	if opts.SelfNodeID != "" {
-		fetchArgs = append(fetchArgs, fmt.Sprintf("^%s/%s/*", ns, opts.SelfNodeID))
-	}
+	fetchArgs := []string{"fetch", "--prune", "--no-tags", remoteName, fmt.Sprintf("+%s/*:%s/*", ns, LocalNodeTrackingBase)}
+	zzIf(opts.SelfNodeID != "", func() { fetchArgs = append(fetchArgs, fmt.Sprintf("^%s/%s/*", ns, opts.SelfNodeID)) })
 	if !opts.SkipUpstream {
 		fetchArgs = append(fetchArgs, fmt.Sprintf("+%s/*:%s/*", UpstreamRefsPrefix, LocalUpstreamTrackingBase))
 	}
-
 	if _, err := runGit(ctx, opts.Dir, authEnv.extraEnv, authEnv.secrets, fetchArgs...); err != nil {
 		return nil, err
 	}
-
-	if opts.SelfNodeID != "" {
-		pruneLocalRefPrefix(ctx, opts.Dir, LocalNodeTrackingBase+"/"+opts.SelfNodeID)
-	}
-
+	zzIf(opts.SelfNodeID != "", func() { pruneLocalRefPrefix(ctx, opts.Dir, LocalNodeTrackingBase+"/"+opts.SelfNodeID) })
 	afterRefs := snapshotTrackingRefs(ctx, opts.Dir)
 	var updated []string
 	for ref, sha := range afterRefs {
@@ -657,40 +513,27 @@ func FetchNodeRefs(ctx context.Context, opts FetchOptions) (*FetchResult, error)
 		}
 	}
 	sort.Strings(updated)
-
-	res := &FetchResult{
-		Fetched:     true,
-		UpdatedRefs: updated,
-	}
-
-	ffMode := strings.ToLower(strings.TrimSpace(opts.AutoFastForward))
+	res, ffMode := &FetchResult{Fetched: true, UpdatedRefs: updated}, strings.ToLower(strings.TrimSpace(opts.AutoFastForward))
 	if ffMode == AutoFFNonCurrent || ffMode == AutoFFCleanCurrent {
 		ff, skipped := applyAutoFastForward(ctx, opts.Dir, ffMode, strings.TrimSpace(opts.AutoFFSource))
-		res.FastForwarded = ff
-		res.SkippedFF = skipped
+		res.FastForwarded, res.SkippedFF = ff, skipped
 	} else {
 		snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	}
-
 	return res, nil
 }
-
 func snapshotTrackingRefs(ctx context.Context, dir string) map[string]string {
-	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)",
-		LocalNodeTrackingBase, LocalUpstreamTrackingBase)
+	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalNodeTrackingBase, LocalUpstreamTrackingBase)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return nil
 	}
 	m := make(map[string]string)
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 {
-			m[fields[0]] = fields[1]
-		}
+		zzIf(len(fields) == 2, func() { m[fields[0]] = fields[1] })
 	}
 	return m
 }
-
 func pruneLocalRefPrefix(ctx context.Context, dir, prefix string) {
 	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || strings.TrimSpace(out) == "" {
@@ -704,37 +547,26 @@ func pruneLocalRefPrefix(ctx context.Context, dir, prefix string) {
 }
 
 type ffCandidate struct {
-	ref string
-	sha string
+	ref, sha string
 }
 
 func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) ([]FastForwardAction, []string) {
 	currentBranch, _ := runGitReadOnly(ctx, dir, "symbolic-ref", "--short", "-q", "HEAD")
 	currentBranch = strings.TrimSpace(currentBranch)
-	checkedOutElsewhere := listWorktreeBranches(ctx, dir, currentBranch)
-
-	localBranches := readLocalHeadBranches(ctx, dir)
+	checkedOutElsewhere, localBranches := listWorktreeBranches(ctx, dir, currentBranch), readLocalHeadBranches(ctx, dir)
 	branchState, branchStatePath := loadLocalBranchSyncState(ctx, dir)
-	stateDirty := reconcileLocalBranchState(branchState, localBranches)
-
-	candidatesByBranch := collectFFCandidates(ctx, dir, sourcePrefix)
-
-	names := make([]string, 0, len(localBranches))
+	stateDirty, candidatesByBranch, names := reconcileLocalBranchState(branchState, localBranches), collectFFCandidates(ctx, dir, sourcePrefix), make([]string, 0, len(localBranches))
 	for b := range localBranches {
 		names = append(names, b)
 	}
 	sort.Strings(names)
-
 	var actions []FastForwardAction
 	var skipped []string
-
 	for _, b := range names {
-		localSHA := localBranches[b]
-		cands := candidatesByBranch[b]
+		localSHA, cands := localBranches[b], candidatesByBranch[b]
 		if len(cands) == 0 {
 			continue
 		}
-
 		best, hasCandidate, diverged := pickUniqueFFTarget(ctx, dir, localSHA, cands)
 		if diverged {
 			skipped = append(skipped, b)
@@ -743,7 +575,6 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 		if !hasCandidate {
 			continue
 		}
-
 		if b == currentBranch {
 			if mode != AutoFFCleanCurrent {
 				skipped = append(skipped, b)
@@ -753,8 +584,7 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 				skipped = append(skipped, b)
 				continue
 			}
-			st, stErr := runGitReadOnly(ctx, dir, "status", "--porcelain")
-			if stErr != nil || strings.TrimSpace(st) != "" {
+			if st, stErr := runGitReadOnly(ctx, dir, "status", "--porcelain"); stErr != nil || strings.TrimSpace(st) != "" {
 				skipped = append(skipped, b)
 				continue
 			}
@@ -762,38 +592,23 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 				skipped = append(skipped, b)
 				continue
 			}
-			actions = append(actions, FastForwardAction{
-				Branch:  b,
-				FromSHA: localSHA,
-				ToSHA:   best.sha,
-				Source:  best.ref,
-			})
-			branchState.KnownBranches[b] = best.sha
+			actions, branchState.KnownBranches[b] = append(actions, FastForwardAction{Branch: b, FromSHA: localSHA, ToSHA: best.sha, Source: best.ref}), best.sha
 			delete(branchState.DeletedBranches, b)
 			stateDirty = true
 			continue
 		}
-
 		if checkedOutElsewhere[b] {
 			skipped = append(skipped, b)
 			continue
 		}
-
 		if _, err := runGit(ctx, dir, nil, nil, "update-ref", "refs/heads/"+b, best.sha, localSHA); err != nil {
 			skipped = append(skipped, b)
 			continue
 		}
-		actions = append(actions, FastForwardAction{
-			Branch:  b,
-			FromSHA: localSHA,
-			ToSHA:   best.sha,
-			Source:  best.ref,
-		})
-		branchState.KnownBranches[b] = best.sha
+		actions, branchState.KnownBranches[b] = append(actions, FastForwardAction{Branch: b, FromSHA: localSHA, ToSHA: best.sha, Source: best.ref}), best.sha
 		delete(branchState.DeletedBranches, b)
 		stateDirty = true
 	}
-
 	if len(candidatesByBranch) > 0 {
 		newNames := make([]string, 0, len(candidatesByBranch))
 		for b := range candidatesByBranch {
@@ -802,7 +617,6 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 			}
 		}
 		sort.Strings(newNames)
-
 		const zeroOID = "0000000000000000000000000000000000000000"
 		for _, b := range newNames {
 			if b == "" || b == currentBranch || checkedOutElsewhere[b] {
@@ -827,24 +641,14 @@ func applyAutoFastForward(ctx context.Context, dir, mode, sourcePrefix string) (
 				skipped = append(skipped, b)
 				continue
 			}
-			actions = append(actions, FastForwardAction{
-				Branch:  b,
-				FromSHA: "",
-				ToSHA:   best.sha,
-				Source:  best.ref,
-			})
-			branchState.KnownBranches[b] = best.sha
+			actions, branchState.KnownBranches[b] = append(actions, FastForwardAction{Branch: b, FromSHA: "", ToSHA: best.sha, Source: best.ref}), best.sha
 			delete(branchState.DeletedBranches, b)
 			stateDirty = true
 		}
 	}
-
-	if stateDirty {
-		saveLocalBranchSyncState(branchStatePath, branchState)
-	}
+	zzIf(stateDirty, func() { saveLocalBranchSyncState(branchStatePath, branchState) })
 	return actions, skipped
 }
-
 func listWorktreeBranches(ctx context.Context, dir, currentBranch string) map[string]bool {
 	out, err := runGitReadOnly(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {
@@ -855,22 +659,17 @@ func listWorktreeBranches(ctx context.Context, dir, currentBranch string) map[st
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "branch refs/heads/") {
 			b := strings.TrimPrefix(line, "branch refs/heads/")
-			if b != "" && b != currentBranch {
-				res[b] = true
-			}
+			zzIf(b != "" && b != currentBranch, func() { res[b] = true })
 		}
 	}
 	return res
 }
-
 func collectFFCandidates(ctx context.Context, dir, sourcePrefix string) map[string][]ffCandidate {
-	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)",
-		LocalUpstreamTrackingBase+"/heads", LocalNodeTrackingBase)
+	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalUpstreamTrackingBase+"/heads", LocalNodeTrackingBase)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return nil
 	}
-	normSource := strings.TrimRight(sourcePrefix, "/")
-	res := make(map[string][]ffCandidate)
+	normSource, res := strings.TrimRight(sourcePrefix, "/"), make(map[string][]ffCandidate)
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
@@ -887,32 +686,23 @@ func collectFFCandidates(ctx context.Context, dir, sourcePrefix string) map[stri
 		case strings.HasPrefix(ref, LocalNodeTrackingBase+"/"):
 			rest := strings.TrimPrefix(ref, LocalNodeTrackingBase+"/")
 			_, sub, ok := strings.Cut(rest, "/")
-			if ok && strings.HasPrefix(sub, "heads/") {
-				branch = strings.TrimPrefix(sub, "heads/")
-			}
+			zzIf(ok && strings.HasPrefix(sub, "heads/"), func() { branch = strings.TrimPrefix(sub, "heads/") })
 		}
-		if branch != "" {
-			res[branch] = append(res[branch], ffCandidate{ref: ref, sha: sha})
-		}
+		zzIf(branch != "", func() { res[branch] = append(res[branch], ffCandidate{ref: ref, sha: sha}) })
 	}
 	return res
 }
-
 func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCandidate) (best ffCandidate, ok bool, diverged bool) {
 	bySHA := make(map[string]ffCandidate, len(cands))
 	for _, c := range cands {
 		prev, exists := bySHA[c.sha]
-		if !exists || (strings.HasPrefix(c.ref, LocalUpstreamTrackingBase+"/") && !strings.HasPrefix(prev.ref, LocalUpstreamTrackingBase+"/")) {
-			bySHA[c.sha] = c
-		}
+		zzIf(!exists || (strings.HasPrefix(c.ref, LocalUpstreamTrackingBase+"/") && !strings.HasPrefix(prev.ref, LocalUpstreamTrackingBase+"/")), func() { bySHA[c.sha] = c })
 	}
-
 	unique := make([]ffCandidate, 0, len(bySHA))
 	for _, c := range bySHA {
 		unique = append(unique, c)
 	}
 	sort.Slice(unique, func(i, j int) bool { return unique[i].ref < unique[j].ref })
-
 	var dominator *ffCandidate
 	for i := range unique {
 		cand := unique[i]
@@ -940,7 +730,6 @@ func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCan
 	if dominator != nil {
 		return *dominator, true, false
 	}
-
 	for _, c := range unique {
 		if c.sha == localSHA {
 			continue
@@ -951,14 +740,11 @@ func pickUniqueFFTarget(ctx context.Context, dir, localSHA string, cands []ffCan
 	}
 	return ffCandidate{}, false, false
 }
-
 func pickUniqueCreateTarget(ctx context.Context, dir string, cands []ffCandidate) (best ffCandidate, ok bool, diverged bool) {
 	bySHA := make(map[string]ffCandidate, len(cands))
 	for _, c := range cands {
 		prev, exists := bySHA[c.sha]
-		if !exists || (strings.HasPrefix(c.ref, LocalUpstreamTrackingBase+"/") && !strings.HasPrefix(prev.ref, LocalUpstreamTrackingBase+"/")) {
-			bySHA[c.sha] = c
-		}
+		zzIf(!exists || (strings.HasPrefix(c.ref, LocalUpstreamTrackingBase+"/") && !strings.HasPrefix(prev.ref, LocalUpstreamTrackingBase+"/")), func() { bySHA[c.sha] = c })
 	}
 	if len(bySHA) == 0 {
 		return ffCandidate{}, false, false
@@ -973,10 +759,8 @@ func pickUniqueCreateTarget(ctx context.Context, dir string, cands []ffCandidate
 		unique = append(unique, c)
 	}
 	sort.Slice(unique, func(i, j int) bool { return unique[i].ref < unique[j].ref })
-
 	for i := range unique {
-		cand := unique[i]
-		dominatesAll := true
+		cand, dominatesAll := unique[i], true
 		for j := range unique {
 			if i == j {
 				continue
@@ -992,7 +776,6 @@ func pickUniqueCreateTarget(ctx context.Context, dir string, cands []ffCandidate
 	}
 	return ffCandidate{}, false, true
 }
-
 func isAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 	if ancestor == descendant {
 		return true
@@ -1002,21 +785,10 @@ func isAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 }
 
 type CheckoutOptions struct {
-	TargetDir       string
-	UpstreamURL     string
-	UpstreamCredEnv string
-	AllowUpstream   *bool
-	RelayURL        string
-	RemoteName      string
-	RefNamespace    string
-	SelfNodeID      string
-	BearerToken     string
-	RelayCredEnv    string
-	FromRef         string
-	Branch          string
-	ExpectedRoot    string
+	TargetDir, UpstreamURL, UpstreamCredEnv                                                                  string
+	AllowUpstream                                                                                            *bool
+	RelayURL, RemoteName, RefNamespace, SelfNodeID, BearerToken, RelayCredEnv, FromRef, Branch, ExpectedRoot string
 }
-
 type CheckoutResult struct {
 	TargetDir     string `json:"targetDir"`
 	ClonedFrom    string `json:"clonedFrom"`
@@ -1032,8 +804,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 	if targetDir == "" {
 		return nil, newError(ErrCodeCheckoutFailed, "targetDir is required", nil)
 	}
-	upstreamURL := strings.TrimSpace(opts.UpstreamURL)
-	relayURL := strings.TrimSpace(opts.RelayURL)
+	upstreamURL, relayURL := strings.TrimSpace(opts.UpstreamURL), strings.TrimSpace(opts.RelayURL)
 	if upstreamURL == "" && relayURL == "" {
 		return nil, newError(ErrCodeCheckoutFailed, "at least one of upstreamUrl or relayUrl is required", nil)
 	}
@@ -1047,10 +818,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			return nil, err
 		}
 	}
-	remoteName := strings.TrimSpace(opts.RemoteName)
-	if remoteName == "" {
-		remoteName = DefaultRemoteName
-	}
+	remoteName := cmp.Or(strings.TrimSpace(opts.RemoteName), DefaultRemoteName)
 	if err := ValidateRemoteName(remoteName); err != nil {
 		return nil, err
 	}
@@ -1084,7 +852,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			return nil, err
 		}
 	}
-
 	createdTarget := false
 	if st, statErr := os.Stat(targetDir); statErr == nil {
 		if !st.IsDir() {
@@ -1102,7 +869,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 	} else {
 		createdTarget = true
 	}
-
 	cleanupTarget := func() {
 		if createdTarget {
 			_ = os.RemoveAll(targetDir)
@@ -1114,10 +880,7 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			}
 		}
 	}
-
-	allowUpstream := opts.AllowUpstream == nil || *opts.AllowUpstream
-	clonedFrom := ""
-
+	allowUpstream, clonedFrom := opts.AllowUpstream == nil || *opts.AllowUpstream, ""
 	if upstreamURL != "" && allowUpstream {
 		upEnv, err := prepareGitAuth(gitAuthConfig{CredEnvVar: opts.UpstreamCredEnv})
 		if err != nil {
@@ -1138,7 +901,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			}
 		}
 	}
-
 	if clonedFrom == "" {
 		if err := os.MkdirAll(targetDir, 0o755); err != nil {
 			return nil, err
@@ -1157,7 +919,6 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		}
 		clonedFrom = "relay"
 	}
-
 	fetchedIncludingSelf := false
 	if relayURL != "" {
 		if err := EnsureSyncRemote(ctx, targetDir, remoteName, relayURL); err != nil {
@@ -1165,18 +926,8 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 			return nil, err
 		}
 		fetchSelfID := opts.SelfNodeID
-		if fromRefTargetsNode(strings.TrimSpace(opts.FromRef), ns, opts.SelfNodeID) {
-			fetchSelfID = ""
-			fetchedIncludingSelf = true
-		}
-		if _, err := FetchNodeRefs(ctx, FetchOptions{
-			Dir:          targetDir,
-			SelfNodeID:   fetchSelfID,
-			RemoteName:   remoteName,
-			RefNamespace: ns,
-			BearerToken:  opts.BearerToken,
-			CredEnvVar:   opts.RelayCredEnv,
-		}); err != nil {
+		zzIf(fromRefTargetsNode(strings.TrimSpace(opts.FromRef), ns, opts.SelfNodeID), func() { fetchSelfID, fetchedIncludingSelf = "", true })
+		if _, err := FetchNodeRefs(ctx, FetchOptions{Dir: targetDir, SelfNodeID: fetchSelfID, RemoteName: remoteName, RefNamespace: ns, BearerToken: opts.BearerToken, CredEnvVar: opts.RelayCredEnv}); err != nil {
 			if clonedFrom == "relay" {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("fetch from relay failed: %s", err.Error()), err)
@@ -1184,37 +935,25 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		}
 		if clonedFrom == "relay" && strings.TrimSpace(opts.FromRef) == "" && fetchSelfID != "" {
 			if _, _, ok := pickDefaultRelayCheckout(ctx, targetDir); !ok {
-				if _, err := FetchNodeRefs(ctx, FetchOptions{
-					Dir:          targetDir,
-					SelfNodeID:   "",
-					RemoteName:   remoteName,
-					RefNamespace: ns,
-					BearerToken:  opts.BearerToken,
-					CredEnvVar:   opts.RelayCredEnv,
-				}); err == nil {
+				if _, err := FetchNodeRefs(ctx, FetchOptions{Dir: targetDir, SelfNodeID: "", RemoteName: remoteName, RefNamespace: ns, BearerToken: opts.BearerToken, CredEnvVar: opts.RelayCredEnv}); err == nil {
 					fetchedIncludingSelf = true
 				}
 			}
 		}
 	}
-
 	if opts.ExpectedRoot != "" {
 		if err := verifyLocalRootCommit(ctx, targetDir, opts.ExpectedRoot); err != nil {
 			cleanupTarget()
 			return nil, err
 		}
 	}
-
 	if fromRef := strings.TrimSpace(opts.FromRef); fromRef != "" {
 		resolvedSHA, inferredBranch, err := resolveCheckoutRef(ctx, targetDir, fromRef, ns)
 		if err != nil {
 			cleanupTarget()
 			return nil, err
 		}
-		targetBranch := strings.TrimSpace(opts.Branch)
-		if targetBranch == "" {
-			targetBranch = inferredBranch
-		}
+		targetBranch := cmp.Or(strings.TrimSpace(opts.Branch), inferredBranch)
 		if targetBranch != "" {
 			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", targetBranch, resolvedSHA, "--"); err != nil {
 				cleanupTarget()
@@ -1228,43 +967,24 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 		}
 	} else if clonedFrom == "relay" {
 		if branch, ref, ok := pickDefaultRelayCheckout(ctx, targetDir); ok {
-			if opts.Branch != "" {
-				branch = strings.TrimSpace(opts.Branch)
-			}
+			zzIf(opts.Branch != "", func() { branch = strings.TrimSpace(opts.Branch) })
 			if _, err := runGit(ctx, targetDir, nil, nil, "checkout", "-B", branch, ref, "--"); err != nil {
 				cleanupTarget()
 				return nil, newError(ErrCodeCheckoutFailed, fmt.Sprintf("initial relay checkout failed: %s", err.Error()), err)
 			}
 		}
 	}
-
-	if fetchedIncludingSelf && opts.SelfNodeID != "" {
-		pruneLocalRefPrefix(ctx, targetDir, LocalNodeTrackingBase+"/"+opts.SelfNodeID)
-	}
-
+	zzIf(fetchedIncludingSelf && opts.SelfNodeID != "", func() { pruneLocalRefPrefix(ctx, targetDir, LocalNodeTrackingBase+"/"+opts.SelfNodeID) })
 	probe, err := ProbeRepo(ctx, targetDir)
 	if err != nil {
 		return nil, err
 	}
-	res := &CheckoutResult{
-		TargetDir:     probe.RepoRoot,
-		ClonedFrom:    clonedFrom,
-		OriginURL:     probe.OriginURL,
-		RelayURL:      SanitizeURL(relayURL),
-		CurrentBranch: probe.CurrentBranch,
-		HeadSHA:       probe.HeadSHA,
-		RootCommit:    probe.RootCommit,
-	}
-	if res.TargetDir == "" {
-		res.TargetDir = evalCleanPath(targetDir)
-	}
+	res := &CheckoutResult{TargetDir: probe.RepoRoot, ClonedFrom: clonedFrom, OriginURL: probe.OriginURL, RelayURL: SanitizeURL(relayURL), CurrentBranch: probe.CurrentBranch, HeadSHA: probe.HeadSHA, RootCommit: probe.RootCommit}
+	zzIf(res.TargetDir == "", func() { res.TargetDir = evalCleanPath(targetDir) })
 	return res, nil
 }
-
 func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha string, inferredBranch string, err error) {
-	candidates := []string{fromRef}
-
-	nsPrefix := ns + "/"
+	candidates, nsPrefix := []string{fromRef}, ns+"/"
 	if strings.HasPrefix(fromRef, nsPrefix) {
 		mapped := LocalNodeTrackingBase + "/" + strings.TrimPrefix(fromRef, nsPrefix)
 		candidates = append([]string{mapped}, candidates...)
@@ -1280,19 +1000,13 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 		candidates = append(candidates, LocalUpstreamTrackingBase+"/"+strings.TrimPrefix(fromRef, "pebble-upstream/"))
 	}
 	if !strings.HasPrefix(fromRef, "refs/") {
-		candidates = append(candidates,
-			"refs/heads/"+fromRef,
-			"refs/remotes/origin/"+fromRef,
-			LocalUpstreamTrackingBase+"/heads/"+fromRef,
-		)
+		candidates = append(candidates, "refs/heads/"+fromRef, "refs/remotes/origin/"+fromRef, LocalUpstreamTrackingBase+"/heads/"+fromRef)
 	}
-
 	for _, cand := range candidates {
 		if out, rErr := runGitReadOnly(ctx, dir, "rev-parse", "--verify", cand+"^{commit}"); rErr == nil && strings.TrimSpace(out) != "" {
 			return strings.TrimSpace(out), inferBranchFromRef(cand), nil
 		}
 	}
-
 	if !strings.HasPrefix(fromRef, "refs/") {
 		if out, rErr := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", LocalNodeTrackingBase); rErr == nil {
 			var matchSHA string
@@ -1311,19 +1025,14 @@ func resolveCheckoutRef(ctx context.Context, dir, fromRef, ns string) (sha strin
 			}
 		}
 	}
-
 	return "", "", newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q could not be resolved", fromRef), errors.New("ref not found"))
 }
-
 func fromRefTargetsNode(fromRef, ns, nodeID string) bool {
 	if fromRef == "" || nodeID == "" {
 		return false
 	}
-	return strings.HasPrefix(fromRef, ns+"/"+nodeID+"/") ||
-		strings.HasPrefix(fromRef, LocalNodeTrackingBase+"/"+nodeID+"/") ||
-		strings.HasPrefix(fromRef, "pebble/"+nodeID+"/")
+	return strings.HasPrefix(fromRef, ns+"/"+nodeID+"/") || strings.HasPrefix(fromRef, LocalNodeTrackingBase+"/"+nodeID+"/") || strings.HasPrefix(fromRef, "pebble/"+nodeID+"/")
 }
-
 func inferBranchFromRef(ref string) string {
 	switch {
 	case strings.HasPrefix(ref, "refs/heads/"):
@@ -1340,7 +1049,6 @@ func inferBranchFromRef(ref string) string {
 	}
 	return ""
 }
-
 func pickDefaultRelayCheckout(ctx context.Context, dir string) (branch, ref string, ok bool) {
 	if sym, err := runGitReadOnly(ctx, dir, "symbolic-ref", "-q", LocalUpstreamTrackingBase+"/HEAD"); err == nil {
 		target := strings.TrimSpace(sym)
@@ -1356,7 +1064,6 @@ func pickDefaultRelayCheckout(ctx context.Context, dir string) (branch, ref stri
 			return want, cand, true
 		}
 	}
-
 	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--sort=-creatordate", "--format=%(refname)", LocalNodeTrackingBase)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return "", "", false
@@ -1371,10 +1078,7 @@ func pickDefaultRelayCheckout(ctx context.Context, dir string) (branch, ref stri
 		if b == "main" || b == "master" {
 			return b, r, true
 		}
-		if firstRef == "" {
-			firstBranch = b
-			firstRef = r
-		}
+		zzIf(firstRef == "", func() { firstBranch, firstRef = b, r })
 	}
 	if firstRef != "" {
 		return firstBranch, firstRef, true

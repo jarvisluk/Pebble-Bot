@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"runtime"
@@ -17,7 +18,6 @@ type PermissionItem struct {
 	CanOpenSettings bool   `json:"canOpenSettings"`
 	NeedsRestart    bool   `json:"needsRestart,omitempty"`
 }
-
 type PermissionsResponse struct {
 	Target       string           `json:"target,omitempty"`
 	Platform     string           `json:"platform"`
@@ -26,13 +26,10 @@ type PermissionsResponse struct {
 	Translocated bool             `json:"translocated,omitempty"`
 	BundlePath   string           `json:"bundlePath,omitempty"`
 }
-
 type PermissionRequestOptions struct {
-	ID           string
-	OpenSettings bool
-	Reset        bool
+	ID                  string
+	OpenSettings, Reset bool
 }
-
 type PermissionRequestResult struct {
 	OK             bool             `json:"ok"`
 	Prompted       bool             `json:"prompted,omitempty"`
@@ -50,23 +47,15 @@ func (e *Engine) resetPermissionCache() {
 		return
 	}
 	e.permMu.Lock()
-	e.srDenied = false
-	e.srChecked = time.Time{}
+	e.srDenied, e.srChecked = false, time.Time{}
 	e.permMu.Unlock()
 }
-
 func ListPermissions(ctx context.Context) (*PermissionsResponse, error) {
 	invalidateAccessibilityCache()
 	resp := platformPermissionsResponse(ctx)
-	if resp == nil {
-		resp = &PermissionsResponse{}
-	}
-	if resp.Platform == "" {
-		resp.Platform = runtime.GOOS
-	}
-	if resp.Items == nil {
-		resp.Items = []PermissionItem{}
-	}
+	zzIf(resp == nil, func() { resp = &PermissionsResponse{} })
+	resp.Platform = cmp.Or(resp.Platform, runtime.GOOS)
+	zzIf(resp.Items == nil, func() { resp.Items = []PermissionItem{} })
 	for _, it := range resp.Items {
 		if it.NeedsRestart {
 			resp.NeedsRestart = true
@@ -75,14 +64,9 @@ func ListPermissions(ctx context.Context) (*PermissionsResponse, error) {
 	}
 	return resp, nil
 }
-
 func RequestSystemPermission(ctx context.Context, id string, openSettings bool) (*PermissionRequestResult, error) {
-	return RequestSystemPermissionWithOptions(ctx, PermissionRequestOptions{
-		ID:           id,
-		OpenSettings: openSettings,
-	})
+	return RequestSystemPermissionWithOptions(ctx, PermissionRequestOptions{ID: id, OpenSettings: openSettings})
 }
-
 func RequestSystemPermissionWithOptions(ctx context.Context, opts PermissionRequestOptions) (*PermissionRequestResult, error) {
 	invalidateAccessibilityCache()
 	invalidatePermissionProbeCache()
@@ -94,9 +78,7 @@ func RequestSystemPermissionWithOptions(ctx context.Context, opts PermissionRequ
 		return nil, err
 	}
 	if res != nil {
-		if res.Items == nil {
-			res.Items = []PermissionItem{}
-		}
+		zzIf(res.Items == nil, func() { res.Items = []PermissionItem{} })
 		for _, it := range res.Items {
 			if it.NeedsRestart {
 				res.NeedsRestart = true
@@ -106,35 +88,20 @@ func RequestSystemPermissionWithOptions(ctx context.Context, opts PermissionRequ
 	}
 	return res, nil
 }
-
-func RunPermissionProbe(out io.Writer) int {
-	return runPlatformPermissionProbe(out)
-}
-
+func RunPermissionProbe(out io.Writer) int { return runPlatformPermissionProbe(out) }
 func (e *Engine) Permissions(ctx context.Context) (*PermissionsResponse, error) {
-	if e != nil {
-		e.resetPermissionCache()
-	}
+	zzIf(e != nil, func() { e.resetPermissionCache() })
 	return ListPermissions(ctx)
 }
-
 func (e *Engine) RequestPermission(ctx context.Context, id string, openSettings bool) (*PermissionRequestResult, error) {
-	return e.RequestPermissionWithOptions(ctx, PermissionRequestOptions{
-		ID:           id,
-		OpenSettings: openSettings,
-	})
+	return e.RequestPermissionWithOptions(ctx, PermissionRequestOptions{ID: id, OpenSettings: openSettings})
 }
-
 func (e *Engine) RequestPermissionWithOptions(ctx context.Context, opts PermissionRequestOptions) (*PermissionRequestResult, error) {
-	if e != nil {
-		e.resetPermissionCache()
-	}
+	zzIf(e != nil, func() { e.resetPermissionCache() })
 	res, err := RequestSystemPermissionWithOptions(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	if e != nil {
-		e.resetPermissionCache()
-	}
+	zzIf(e != nil, func() { e.resetPermissionCache() })
 	return res, nil
 }

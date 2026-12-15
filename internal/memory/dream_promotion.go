@@ -10,37 +10,19 @@ import (
 	"time"
 )
 
-const (
-	DreamBotPromoteMinSessions    = 2
-	DreamGlobalPromoteMinBots     = 2
-	DreamGlobalPromoteMinSessions = 3
-	DreamGlobalPromoteMinDays     = 2
-	DreamCandidateExpireDays      = 30
-	DreamEpisodeDecayDays         = 45
-	DreamArchivedPruneDays        = 90
-	DreamDailyRetainDays          = 60
-	DreamDiaryRetainDays          = 30
-	DreamMaxCandidatesPerScope    = 50
-	DreamMaxActivePerBot          = 120
-	DreamMaxActiveGlobal          = 80
-	DreamReinforceConfidenceStep  = 0.15
-	DreamMaxConfidence            = 0.95
-	DreamMaxEvidenceEntries       = 20
-)
+const DreamBotPromoteMinSessions, DreamGlobalPromoteMinBots, DreamGlobalPromoteMinSessions, DreamGlobalPromoteMinDays, DreamCandidateExpireDays, DreamEpisodeDecayDays, DreamArchivedPruneDays, DreamDailyRetainDays, DreamDiaryRetainDays, DreamMaxCandidatesPerScope, DreamMaxActivePerBot, DreamMaxActiveGlobal = 2, 2, 3, 2, 30, 45, 90, 60, 30, 50, 120, 80
+const DreamReinforceConfidenceStep, DreamMaxConfidence, DreamMaxEvidenceEntries = 0.15, 0.95, 20
 
 type DreamApplyContext struct {
 	SourceBotID     string
 	SessionIDs      []string
 	PrivateSessions bool
 }
-
 type dreamDedupIndex struct {
-	activeFPs        map[string]bool
-	candidateByFP    map[string]string
-	candidateByTitle map[string]string
-	ambiguousTitles  map[string]bool
+	activeFPs                       map[string]bool
+	candidateByFP, candidateByTitle map[string]string
+	ambiguousTitles                 map[string]bool
 }
-
 type dreamDocAccess struct {
 	count      int
 	lastAccess time.Time
@@ -50,32 +32,27 @@ func dedupeTrimmed(in []string, limit int) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
+	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
 	for _, raw := range in {
 		v := strings.TrimSpace(raw)
 		if v == "" || seen[v] {
 			continue
 		}
-		seen[v] = true
-		out = append(out, v)
+		seen[v], out = true, append(out, v)
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
 	return out
 }
-
 func mergeUniqueStrings(base, extra []string, limit int) ([]string, bool) {
-	seen := make(map[string]bool, len(base)+len(extra))
-	out := make([]string, 0, len(base)+len(extra))
+	seen, out := make(map[string]bool, len(base)+len(extra)), make([]string, 0, len(base)+len(extra))
 	for _, raw := range base {
 		v := strings.TrimSpace(raw)
 		if v == "" || seen[v] {
 			continue
 		}
-		seen[v] = true
-		out = append(out, v)
+		seen[v], out = true, append(out, v)
 	}
 	added := false
 	for _, raw := range extra {
@@ -83,16 +60,13 @@ func mergeUniqueStrings(base, extra []string, limit int) ([]string, bool) {
 		if v == "" || seen[v] {
 			continue
 		}
-		seen[v] = true
-		out = append(out, v)
-		added = true
+		seen[v], out, added = true, append(out, v), true
 	}
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
 	}
 	return out, added
 }
-
 func isGlobalAutoPromotableKind(kind string) bool {
 	switch NormalizeKind(kind) {
 	case KindRule, KindEpisode:
@@ -101,27 +75,18 @@ func isGlobalAutoPromotableKind(kind string) bool {
 		return true
 	}
 }
-
 func dreamNewItemStatus(scope, kind string, confidence float64, explicit bool) string {
-	normKind := NormalizeKind(kind)
-	if scope == ScopeGlobal {
+	if normKind := NormalizeKind(kind); scope == ScopeGlobal {
 		if !isGlobalAutoPromotableKind(normKind) {
 			return StatusCandidate
 		}
-		if explicit && (confidence <= 0 || confidence >= 0.6) {
-			return StatusActive
-		}
-		return StatusCandidate
+		return zzPick(explicit && (confidence <= 0 || confidence >= 0.6), StatusActive, StatusCandidate)
 	}
 	if explicit {
 		return StatusActive
 	}
-	if confidence > 0 && confidence < 0.6 {
-		return StatusCandidate
-	}
-	return StatusActive
+	return zzPick(confidence > 0 && confidence < 0.6, StatusCandidate, StatusActive)
 }
-
 func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 	if NormalizeStatus(fm.Status) != StatusCandidate {
 		return false, ""
@@ -136,8 +101,7 @@ func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 		if len(dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinBots {
 			return true, "reinforced across bots"
 		}
-		if len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinSessions &&
-			len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinDays {
+		if len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinSessions && len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamGlobalPromoteMinDays {
 			return true, "reinforced across sessions and days"
 		}
 		return false, ""
@@ -148,13 +112,11 @@ func shouldAutoPromoteCandidate(fm Frontmatter) (bool, string) {
 	if len(dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)) >= DreamBotPromoteMinSessions {
 		return true, "reinforced across sessions"
 	}
-	if fm.EvidenceCount >= DreamBotPromoteMinSessions &&
-		len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamBotPromoteMinSessions {
+	if fm.EvidenceCount >= DreamBotPromoteMinSessions && len(dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)) >= DreamBotPromoteMinSessions {
 		return true, "reinforced across days"
 	}
 	return false, ""
 }
-
 func candidateTitleKey(scope, botID, title string) string {
 	norm := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(title)), " "))
 	if len([]rune(norm)) < 6 {
@@ -162,14 +124,8 @@ func candidateTitleKey(scope, botID, title string) string {
 	}
 	return strings.ToLower(strings.TrimSpace(scope)) + "|" + strings.ToLower(strings.TrimSpace(botID)) + "|" + norm
 }
-
 func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
-	idx := &dreamDedupIndex{
-		activeFPs:        map[string]bool{},
-		candidateByFP:    map[string]string{},
-		candidateByTitle: map[string]string{},
-		ambiguousTitles:  map[string]bool{},
-	}
+	idx := &dreamDedupIndex{activeFPs: map[string]bool{}, candidateByFP: map[string]string{}, candidateByTitle: map[string]string{}, ambiguousTitles: map[string]bool{}}
 	if s.db == nil {
 		return idx
 	}
@@ -204,7 +160,6 @@ func (s *Store) loadDreamDedupIndex(ctx context.Context) *dreamDedupIndex {
 	}
 	return idx
 }
-
 func (idx *dreamDedupIndex) lookupCandidate(scope, botID, title, text string) string {
 	if idx == nil {
 		return ""
@@ -218,7 +173,6 @@ func (idx *dreamDedupIndex) lookupCandidate(scope, botID, title, text string) st
 	}
 	return ""
 }
-
 func (idx *dreamDedupIndex) recordAdded(id, scope, botID, status, title, text string) {
 	if idx == nil {
 		return
@@ -234,71 +188,41 @@ func (idx *dreamDedupIndex) recordAdded(id, scope, botID, status, title, text st
 		idx.candidateByTitle[tk] = id
 	}
 }
-
-func (s *Store) reinforceOrPromoteCandidate(
-	ctx context.Context,
-	candidateID string,
-	op DreamOp,
-	applyCtx DreamApplyContext,
-	now time.Time,
-) (promoted bool, reinforced bool, reason string, updatedFM Frontmatter, err error) {
+func (s *Store) reinforceOrPromoteCandidate(ctx context.Context, candidateID string, op DreamOp, applyCtx DreamApplyContext, now time.Time) (promoted bool, reinforced bool, reason string, updatedFM Frontmatter, err error) {
 	absPath, _, fm, body, loadErr := s.loadItemByID(ctx, candidateID)
 	if loadErr != nil {
 		return false, false, "", Frontmatter{}, loadErr
 	}
-	if NormalizeStatus(fm.Status) != StatusCandidate {
+	if NormalizeStatus(fm.Status) != StatusCandidate || s.IsDismissed(ctx, fm.Scope, fm.BotID, fm.Title, body) {
 		return false, false, "", fm, nil
 	}
-	if s.IsDismissed(ctx, fm.Scope, fm.BotID, fm.Title, body) {
-		return false, false, "", fm, nil
-	}
-
 	var botExtra []string
 	if b := strings.TrimSpace(applyCtx.SourceBotID); b != "" {
 		botExtra = []string{b}
 	}
-	sessExtra := dedupeTrimmed(applyCtx.SessionIDs, DreamMaxEvidenceEntries)
-	dateStr := now.UTC().Format("2006-01-02")
-
+	sessExtra, dateStr := dedupeTrimmed(applyCtx.SessionIDs, DreamMaxEvidenceEntries), now.UTC().Format("2006-01-02")
 	nextBots, botAdded := mergeUniqueStrings(fm.EvidenceBots, botExtra, DreamMaxEvidenceEntries)
 	nextSessions, sessAdded := mergeUniqueStrings(fm.EvidenceSessions, sessExtra, DreamMaxEvidenceEntries)
 	nextDates, dateAdded := mergeUniqueStrings(fm.EvidenceDates, []string{dateStr}, DreamMaxEvidenceEntries)
-	explicitAdded := op.Explicit && !fm.Explicit
-
-	if !botAdded && !sessAdded && !dateAdded && !explicitAdded {
+	if explicitAdded := op.Explicit && !fm.Explicit; !botAdded && !sessAdded && !dateAdded && !explicitAdded {
 		return false, false, "", fm, nil
 	}
-
 	fm.EvidenceBots = nextBots
 	fm.EvidenceSessions = nextSessions
 	fm.EvidenceDates = nextDates
-	if fm.EvidenceCount < 1 {
-		fm.EvidenceCount = 1
-	}
+	fm.EvidenceCount = max(fm.EvidenceCount, 1)
 	fm.EvidenceCount++
-	if len(nextSessions) > fm.EvidenceCount {
-		fm.EvidenceCount = len(nextSessions)
-	}
-	if len(nextBots) > fm.EvidenceCount {
-		fm.EvidenceCount = len(nextBots)
-	}
+	zzSet(len(nextSessions) > fm.EvidenceCount, &fm.EvidenceCount, len(nextSessions))
+	zzSet(len(nextBots) > fm.EvidenceCount, &fm.EvidenceCount, len(nextBots))
 	if op.Explicit {
 		fm.Explicit = true
 	}
-
 	conf := fm.Confidence
-	if conf <= 0 {
-		conf = DefaultConfidence
-	}
-	if op.Confidence > conf {
-		conf = op.Confidence
-	}
+	zzSet(conf <= 0, &conf, DefaultConfidence)
+	zzSet(op.Confidence > conf, &conf, op.Confidence)
 	conf += DreamReinforceConfidenceStep
-	if conf > DreamMaxConfidence {
-		conf = DreamMaxConfidence
-	}
+	conf = min(conf, DreamMaxConfidence)
 	fm.Confidence = conf
-
 	if fm.Why == "" {
 		fm.Why = strings.TrimSpace(firstNonEmpty(op.Why, op.Reason))
 	}
@@ -306,23 +230,17 @@ func (s *Store) reinforceOrPromoteCandidate(
 		fm.Tags = mergeTags(fm.Tags, op.Tags)
 	}
 	nowISO := now.UTC().Format(time.RFC3339)
-	fm.LastConfirmedAt = nowISO
-	fm.UpdatedAt = nowISO
-
+	fm.LastConfirmedAt, fm.UpdatedAt = nowISO, nowISO
 	if ok, whyPromote := shouldAutoPromoteCandidate(fm); ok {
-		fm.Status = StatusActive
-		promoted = true
-		reason = whyPromote
+		fm.Status, promoted, reason = StatusActive, true, whyPromote
 	} else {
 		reinforced = true
 	}
-
 	if err := s.writeAndSyncItem(ctx, absPath, RenderMarkdownItem(fm, body)); err != nil {
 		return false, false, "", fm, err
 	}
 	return promoted, reinforced, reason, fm, nil
 }
-
 func parseMemoryTimestamp(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -335,7 +253,6 @@ func parseMemoryTimestamp(raw string) time.Time {
 	}
 	return time.Time{}
 }
-
 func itemLastActivity(fm Frontmatter) time.Time {
 	var latest time.Time
 	for _, raw := range []string{fm.LastConfirmedAt, fm.UpdatedAt, fm.CreatedAt} {
@@ -345,7 +262,6 @@ func itemLastActivity(fm Frontmatter) time.Time {
 	}
 	return latest
 }
-
 func kindRetentionRank(kind string) int {
 	switch NormalizeKind(kind) {
 	case KindRule:
@@ -366,22 +282,16 @@ func kindRetentionRank(kind string) int {
 		return 1
 	}
 }
-
 func (s *Store) loadDocAccessStats(ctx context.Context, ids []string) map[string]dreamDocAccess {
 	out := make(map[string]dreamDocAccess, len(ids))
 	if s.readerDB() == nil || len(ids) == 0 {
 		return out
 	}
-	placeholders := make([]string, len(ids))
-	args := make([]any, len(ids))
+	placeholders, args := make([]string, len(ids)), make([]any, len(ids))
 	for i, id := range ids {
-		placeholders[i] = "?"
-		args[i] = id
+		placeholders[i], args[i] = "?", id
 	}
-	rows, err := s.readerDB().QueryContext(ctx,
-		`SELECT doc_id, access_count, last_accessed_at FROM memory_stats WHERE doc_id IN (`+strings.Join(placeholders, ",")+`)`,
-		args...,
-	)
+	rows, err := s.readerDB().QueryContext(ctx, `SELECT doc_id, access_count, last_accessed_at FROM memory_stats WHERE doc_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return out
 	}
@@ -395,16 +305,13 @@ func (s *Store) loadDocAccessStats(ctx context.Context, ids []string) map[string
 	}
 	return out
 }
-
 func (s *Store) listScopeItemIDsByStatuses(ctx context.Context, scope, botID string, statuses []string) []string {
 	if s.readerDB() == nil || len(statuses) == 0 {
 		return nil
 	}
-	stPH := make([]string, len(statuses))
-	args := []any{DocTypeItem, scope}
+	stPH, args := make([]string, len(statuses)), []any{DocTypeItem, scope}
 	for i, st := range statuses {
-		stPH[i] = "?"
-		args = append(args, st)
+		stPH[i], args = "?", append(args, st)
 	}
 	where := "doc_type = ? AND scope = ? AND status IN (" + strings.Join(stPH, ",") + ")"
 	if scope == ScopeBot {
@@ -432,15 +339,8 @@ type loadedCandidate struct {
 	lastActivity time.Time
 }
 
-func (s *Store) maintainScopeHygiene(
-	ctx context.Context,
-	scope, botID string,
-	now time.Time,
-	res *DreamApplyResult,
-	diaryOps *[]string,
-) (activeChanged bool) {
-	candIDs := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusCandidate})
-	expireCutoff := now.Add(-time.Duration(DreamCandidateExpireDays) * 24 * time.Hour)
+func (s *Store) maintainScopeHygiene(ctx context.Context, scope, botID string, now time.Time, res *DreamApplyResult, diaryOps *[]string) (activeChanged bool) {
+	candIDs, expireCutoff := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusCandidate}), now.Add(-time.Duration(DreamCandidateExpireDays)*24*time.Hour)
 	var remainingCands []loadedCandidate
 	for _, id := range candIDs {
 		_, _, fm, _, err := s.loadItemByID(ctx, id)
@@ -477,10 +377,8 @@ func (s *Store) maintainScopeHygiene(
 			}
 		}
 	}
-
 	activeIDs := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusActive})
-	accessMap := s.loadDocAccessStats(ctx, activeIDs)
-	episodeCutoff := now.Add(-time.Duration(DreamEpisodeDecayDays) * 24 * time.Hour)
+	accessMap, episodeCutoff := s.loadDocAccessStats(ctx, activeIDs), now.Add(-time.Duration(DreamEpisodeDecayDays)*24*time.Hour)
 	type activeEntry struct {
 		id      string
 		fm      Frontmatter
@@ -501,8 +399,7 @@ func (s *Store) maintainScopeHygiene(
 			}
 			continue
 		}
-		recency := itemLastActivity(fm)
-		stat := accessMap[id]
+		recency, stat := itemLastActivity(fm), accessMap[id]
 		if stat.lastAccess.After(recency) {
 			recency = stat.lastAccess
 		}
@@ -514,22 +411,12 @@ func (s *Store) maintainScopeHygiene(
 			}
 			continue
 		}
-		unpinnedActive = append(unpinnedActive, activeEntry{
-			id:      id,
-			fm:      fm,
-			access:  stat.count,
-			recency: recency,
-		})
+		unpinnedActive = append(unpinnedActive, activeEntry{id: id, fm: fm, access: stat.count, recency: recency})
 	}
-
-	maxActive := DreamMaxActivePerBot
-	if scope == ScopeGlobal {
-		maxActive = DreamMaxActiveGlobal
-	}
+	maxActive := zzPick(scope == ScopeGlobal, DreamMaxActiveGlobal, DreamMaxActivePerBot)
 	if len(unpinnedActive) > maxActive {
 		sort.Slice(unpinnedActive, func(i, j int) bool {
-			ri, rj := kindRetentionRank(unpinnedActive[i].fm.Kind), kindRetentionRank(unpinnedActive[j].fm.Kind)
-			if ri != rj {
+			if ri, rj := kindRetentionRank(unpinnedActive[i].fm.Kind), kindRetentionRank(unpinnedActive[j].fm.Kind); ri != rj {
 				return ri > rj
 			}
 			if unpinnedActive[i].access != unpinnedActive[j].access {
@@ -551,9 +438,7 @@ func (s *Store) maintainScopeHygiene(
 			}
 		}
 	}
-
-	pruneCutoff := now.Add(-time.Duration(DreamArchivedPruneDays) * 24 * time.Hour)
-	staleIDs := s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusArchived, StatusSuperseded})
+	pruneCutoff, staleIDs := now.Add(-time.Duration(DreamArchivedPruneDays)*24*time.Hour), s.listScopeItemIDsByStatuses(ctx, scope, botID, []string{StatusArchived, StatusSuperseded})
 	for _, id := range staleIDs {
 		_, _, fm, _, err := s.loadItemByID(ctx, id)
 		if err != nil || fm.Pin {
@@ -566,12 +451,10 @@ func (s *Store) maintainScopeHygiene(
 			}
 		}
 	}
-
 	res.Pruned += s.pruneOldDatedFiles(ctx, scope, botID, "daily", DreamDailyRetainDays, now)
 	res.Pruned += s.pruneOldDatedFiles(ctx, scope, botID, "dreams", DreamDiaryRetainDays, now)
 	return activeChanged
 }
-
 func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir string, retainDays int, now time.Time) int {
 	if retainDays <= 0 {
 		return 0
@@ -589,8 +472,7 @@ func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir str
 	if err != nil {
 		return 0
 	}
-	cutoffDate := now.UTC().Add(-time.Duration(retainDays) * 24 * time.Hour).Format("2006-01-02")
-	pruned := 0
+	cutoffDate, pruned := now.UTC().Add(-time.Duration(retainDays)*24*time.Hour).Format("2006-01-02"), 0
 	for _, ent := range entries {
 		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
 			continue
@@ -599,8 +481,7 @@ func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir str
 		if !strings.HasSuffix(name, ".md") {
 			continue
 		}
-		datePart := strings.TrimSuffix(name, ".md")
-		if !isSafeDateString(datePart) || datePart >= cutoffDate {
+		if datePart := strings.TrimSuffix(name, ".md"); !isSafeDateString(datePart) || datePart >= cutoffDate {
 			continue
 		}
 		absPath := filepath.Join(dir, name)

@@ -14,54 +14,17 @@ import (
 
 func (n NodeInfo) ToPeerCapability() execplane.PeerCapability {
 	tier := protocol.EffectivePriorityTier(n.PriorityTier)
-	weight := protocol.EffectivePriorityWeight(tier, n.PriorityWeight)
-	isClientOnly := tier == protocol.PeerPriorityClientOnly
-	wsCapable := n.Transport == "" || n.Transport == "ws" || n.Transport == "mesh" || strings.TrimSpace(n.MeshPeerID) != ""
-
-	harnesses := make([]execplane.HarnessCap, 0, len(n.Harnesses))
+	weight, isClientOnly, wsCapable, harnesses := protocol.EffectivePriorityWeight(tier, n.PriorityWeight), tier == protocol.PeerPriorityClientOnly, n.Transport == "" || n.Transport == "ws" || n.Transport == "mesh" || strings.TrimSpace(n.MeshPeerID) != "", make([]execplane.HarnessCap, 0, len(n.Harnesses))
 	for _, h := range n.Harnesses {
-		harnesses = append(harnesses, execplane.HarnessCap{
-			Kind:       h.Kind,
-			Label:      h.Label,
-			Installed:  h.Installed,
-			AuthStatus: h.AuthStatus,
-			AuthDetail: h.AuthDetail,
-		})
+		harnesses = append(harnesses, execplane.HarnessCap{Kind: h.Kind, Label: h.Label, Installed: h.Installed, AuthStatus: h.AuthStatus, AuthDetail: h.AuthDetail})
 	}
 	workspaces := make([]execplane.WorkspaceCap, 0, len(n.Workspaces))
 	for _, ws := range n.Workspaces {
-		workspaces = append(workspaces, execplane.WorkspaceCap{
-			ID:          ws.ID,
-			Name:        ws.Name,
-			Path:        ws.Path,
-			ProjectID:   ws.ProjectID,
-			IsGit:       ws.IsGit,
-			SyncEnabled: ws.IsSyncEnabled(),
-		})
+		workspaces = append(workspaces, execplane.WorkspaceCap{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: ws.ProjectID, IsGit: ws.IsGit, SyncEnabled: ws.IsSyncEnabled()})
 	}
 	activeTasks := n.ActiveTaskCount
-	if len(n.ActiveTaskIDs) > activeTasks {
-		activeTasks = len(n.ActiveTaskIDs)
-	}
-	return execplane.PeerCapability{
-		PeerID:         n.ID,
-		Name:           n.Name,
-		IsLocal:        false,
-		Online:         n.Connected && !n.Reconnecting,
-		PriorityTier:   tier,
-		PriorityWeight: weight,
-		OnBattery:      n.OnBattery,
-		ActiveTasks:    activeTasks,
-		RTTMs:          n.RTTMs,
-		Harnesses:      harnesses,
-		Workspaces:     workspaces,
-		HasDesktop:      slices.Contains(n.Permissions, PermDesktop),
-		HasShell:        !isClientOnly && slices.Contains(n.Permissions, PermExec),
-		HasAgent:        !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent),
-		HasEmbedding:    !isClientOnly && len(n.EmbeddingModels) > 0,
-		EmbeddingModels: append([]string(nil), n.EmbeddingModels...),
-		EmbeddingWarm:   n.EmbeddingWarm,
-	}
+	zzIf(len(n.ActiveTaskIDs) > activeTasks, func() { activeTasks = len(n.ActiveTaskIDs) })
+	return execplane.PeerCapability{PeerID: n.ID, Name: n.Name, IsLocal: false, Online: n.Connected && !n.Reconnecting, PriorityTier: tier, PriorityWeight: weight, OnBattery: n.OnBattery, ActiveTasks: activeTasks, RTTMs: n.RTTMs, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: slices.Contains(n.Permissions, PermDesktop), HasShell: !isClientOnly && slices.Contains(n.Permissions, PermExec), HasAgent: !isClientOnly && wsCapable && slices.Contains(n.Permissions, PermAgent), HasEmbedding: !isClientOnly && len(n.EmbeddingModels) > 0, EmbeddingModels: append([]string(nil), n.EmbeddingModels...), EmbeddingWarm: n.EmbeddingWarm}
 }
 
 type RegistryBridge struct {
@@ -70,14 +33,10 @@ type RegistryBridge struct {
 
 var _ execplane.RemoteNodeBridge = (*RegistryBridge)(nil)
 
-func NewRegistryBridge(reg *Registry) *RegistryBridge {
-	return &RegistryBridge{reg: reg}
-}
-
+func NewRegistryBridge(reg *Registry) *RegistryBridge { return &RegistryBridge{reg: reg} }
 func NewRemoteExecutor(reg *Registry, nodeID string) *execplane.RemoteNodeExecutor {
 	return execplane.NewRemoteNodeExecutor(nodeID, NewRegistryBridge(reg))
 }
-
 func (b *RegistryBridge) InspectPeer(_ context.Context, peerID string) (execplane.PeerCapability, bool) {
 	if b == nil || b.reg == nil {
 		return execplane.PeerCapability{}, false
@@ -88,7 +47,6 @@ func (b *RegistryBridge) InspectPeer(_ context.Context, peerID string) (execplan
 	}
 	return info.ToPeerCapability(), true
 }
-
 func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execplane.TurnRequest, cb execplane.RemoteTurnCallbacks) error {
 	if b == nil || b.reg == nil {
 		return fmt.Errorf("remote device %q is unavailable", peerID)
@@ -98,21 +56,7 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 			if cb.OnEvent == nil {
 				return
 			}
-			cb.OnEvent(execplane.RemoteTurnEvent{
-				TaskID:        evt.TaskID,
-				DispatchSeq:   evt.DispatchSeq,
-				Type:          evt.Type,
-				Chunk:         evt.Chunk,
-				ToolName:      evt.ToolName,
-				Status:        evt.Status,
-				Text:          evt.Text,
-				SessionID:     evt.SessionID,
-				Tools:         append([]string(nil), evt.Tools...),
-				DurationMs:    evt.DurationMs,
-				Usage:         evt.Usage,
-				CheckpointRef: evt.CheckpointRef,
-				Error:         evt.Error,
-			})
+			cb.OnEvent(execplane.RemoteTurnEvent{TaskID: evt.TaskID, DispatchSeq: evt.DispatchSeq, Type: evt.Type, Chunk: evt.Chunk, ToolName: evt.ToolName, Status: evt.Status, Text: evt.Text, SessionID: evt.SessionID, Tools: append([]string(nil), evt.Tools...), DurationMs: evt.DurationMs, Usage: evt.Usage, CheckpointRef: evt.CheckpointRef, Error: evt.Error})
 		},
 		OnApproval: func(pCtx context.Context, pReq AgentApprovalRequest) (harness.PermissionResponse, error) {
 			if cb.OnApproval == nil {
@@ -128,60 +72,23 @@ func (b *RegistryBridge) StartTurn(ctx context.Context, peerID string, req execp
 		},
 	}
 	timeoutSec := req.TimeoutSec
-	if timeoutSec <= 0 {
-		timeoutSec = req.Bot.TimeoutSec
-	}
-	return b.reg.StartAgentTask(ctx, peerID, AgentStartRequest{
-		TaskID:             req.TaskID,
-		DispatchSeq:        req.DispatchSeq,
-		BotID:              req.Bot.ID,
-		BotName:            req.Bot.Name,
-		Harness:            req.Bot.Harness,
-		Model:              req.Bot.Model,
-		Agent:              req.Bot.Agent,
-		PermissionMode:     req.PermissionMode,
-		WorkspaceSandbox:   req.WorkspaceSandbox || req.Bot.WorkspaceSandbox,
-		SessionID:          req.SessionID,
-		Workdir:            req.Workdir,
-		WorkspaceID:        req.WorkspaceID,
-		Isolation:          req.Isolation,
-		WorktreePath:       req.WorktreePath,
-		WorktreeBranch:     req.WorktreeBranch,
-		BaseRef:            req.BaseRef,
-		Prompt:             req.Prompt,
-		ContextSummary:     req.ContextSummary,
-		SystemPromptAppend: req.SystemPromptAppend,
-		MCPHubURL:          req.MCPHubURL,
-		TimeoutSec:         timeoutSec,
-		ExtraEnv:           req.ExtraEnv,
-	}, nodeCB)
+	zzIf(timeoutSec <= 0, func() { timeoutSec = req.Bot.TimeoutSec })
+	return b.reg.StartAgentTask(ctx, peerID, AgentStartRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, BotID: req.Bot.ID, BotName: req.Bot.Name, Harness: req.Bot.Harness, Model: req.Bot.Model, Agent: req.Bot.Agent, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, SessionID: req.SessionID, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, Prompt: req.Prompt, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv}, nodeCB)
 }
-
 func (b *RegistryBridge) SendTurn(ctx context.Context, peerID string, req execplane.TurnRequest) error {
 	if b == nil || b.reg == nil {
 		return fmt.Errorf("remote device %q is unavailable", peerID)
 	}
 	timeoutSec := req.TimeoutSec
-	if timeoutSec <= 0 {
-		timeoutSec = req.Bot.TimeoutSec
-	}
-	return b.reg.SendAgentTask(ctx, peerID, AgentSendRequest{
-		TaskID:         req.TaskID,
-		DispatchSeq:    req.DispatchSeq,
-		Prompt:         req.Prompt,
-		PermissionMode: req.PermissionMode,
-		TimeoutSec:     timeoutSec,
-		ExtraEnv:       req.ExtraEnv,
-	})
+	zzIf(timeoutSec <= 0, func() { timeoutSec = req.Bot.TimeoutSec })
+	return b.reg.SendAgentTask(ctx, peerID, AgentSendRequest{TaskID: req.TaskID, DispatchSeq: req.DispatchSeq, Prompt: req.Prompt, PermissionMode: req.PermissionMode, TimeoutSec: timeoutSec, ExtraEnv: req.ExtraEnv})
 }
-
 func (b *RegistryBridge) CancelTurn(ctx context.Context, peerID, taskID string, dispatchSeq int64, reason string) error {
 	if b == nil || b.reg == nil {
 		return nil
 	}
 	return b.reg.CancelAgentTaskWithDispatch(ctx, peerID, taskID, dispatchSeq, reason)
 }
-
 func (b *RegistryBridge) RunShell(ctx context.Context, peerID string, req execplane.ShellRequest) (*execplane.ShellResult, error) {
 	if b == nil || b.reg == nil {
 		return nil, fmt.Errorf("remote device %q is unavailable", peerID)
@@ -190,18 +97,12 @@ func (b *RegistryBridge) RunShell(ctx context.Context, peerID string, req execpl
 		return &execplane.ShellResult{OK: false, ExitCode: 1, Error: "command is required"}, errors.New("command is required")
 	}
 	timeout := time.Duration(req.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	args := map[string]any{
-		"command": req.Command,
-	}
+	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
+	args := map[string]any{"command": req.Command}
 	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
 		args["cwd"] = cwd
 	}
-	if len(req.Env) > 0 {
-		args["env"] = req.Env
-	}
+	zzIf(len(req.Env) > 0, func() { args["env"] = req.Env })
 	res, _, err := b.reg.Call(ctx, peerID, "exec", args, timeout)
 	if err != nil {
 		return nil, err
@@ -209,10 +110,5 @@ func (b *RegistryBridge) RunShell(ctx context.Context, peerID string, req execpl
 	if res == nil {
 		return &execplane.ShellResult{OK: false, ExitCode: 1, Error: "empty remote shell response"}, errors.New("empty remote shell response")
 	}
-	return &execplane.ShellResult{
-		OK:       res.OK,
-		ExitCode: res.ExitCode,
-		Output:   res.Output,
-		Error:    res.Error,
-	}, nil
+	return &execplane.ShellResult{OK: res.OK, ExitCode: res.ExitCode, Output: res.Output, Error: res.Error}, nil
 }

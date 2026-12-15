@@ -23,11 +23,7 @@ type HarnessInstallInfo struct {
 	Summary        string   `json:"summary,omitempty"`
 }
 
-var (
-	lookPathFunc     = exec.LookPath
-	runAuthCheckFunc = defaultRunAuthCheck
-	extraBinDirsFunc = defaultExtraBinDirs
-)
+var lookPathFunc, runAuthCheckFunc, extraBinDirsFunc = exec.LookPath, defaultRunAuthCheck, defaultExtraBinDirs
 
 func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -48,96 +44,16 @@ func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, 
 }
 
 var harnessInstallMeta = map[string]HarnessInstallInfo{
-	"opencode": {
-		Binary:         "opencode",
-		Command:        "curl -fsSL https://opencode.ai/install | bash",
-		URL:            "https://opencode.ai",
-		CanAutoInstall: true,
-		RequiresLogin:  false,
-		Category:       "recommended",
-		Summary:        "No login · Built-in free models",
-	},
-	"codebuddy": {
-		Binary:         "codebuddy",
-		Command:        "npm install -g @tencent-ai/codebuddy-code",
-		URL:            "https://www.codebuddy.ai",
-		CanAutoInstall: true,
-		RequiresLogin:  true,
-		Category:       "recommended",
-		Summary:        "WeChat QR · Direct in China",
-	},
-	"qoder": {
-		Binary:         "qoderclicn",
-		Binaries:       []string{"qoderclicn", "qoder"},
-		Command:        "curl -fsSL https://qoder.com.cn/install | bash",
-		URL:            "https://qoder.com",
-		CanAutoInstall: true,
-		RequiresLogin:  true,
-		Category:       "recommended",
-		Summary:        "Direct in China · No Node required",
-	},
-	"codex": {
-		Binary:         "codex",
-		Command:        "npm install -g @openai/codex",
-		URL:            "https://developers.openai.com/codex/cli",
-		CanAutoInstall: true,
-		RequiresLogin:  true,
-		Category:       "recommended",
-		Summary:        "ChatGPT subscription",
-	},
-	"claude": {
-		Binary:         "claude",
-		Command:        "curl -fsSL https://claude.ai/install.sh | bash",
-		URL:            "https://docs.anthropic.com/en/docs/claude-code",
-		CanAutoInstall: true,
-		RequiresLogin:  true,
-		Category:       "recommended",
-		Summary:        "Claude subscription",
-	},
-	"grok": {
-		Binary:         "grok",
-		Command:        "curl -fsSL https://x.ai/cli/install.sh | bash",
-		URL:            "https://x.ai",
-		CanAutoInstall: true,
-		RequiresLogin:  true,
-		Category:       "recommended",
-		Summary:        "SuperGrok / X subscription",
-	},
-	"trae": {
-		Binary:         "traecli",
-		Command:        "",
-		URL:            "https://www.trae.cn",
-		CanAutoInstall: false,
-		RequiresLogin:  false,
-		Category:       "advanced",
-		Summary:        "ByteDance Trae ACP",
-	},
-	"pi": {
-		Binary:         "pi",
-		Command:        "npm install -g @mariozechner/pi-coding-agent",
-		URL:            "https://github.com/badlogic/pi-mono",
-		CanAutoInstall: true,
-		RequiresLogin:  false,
-		Category:       "advanced",
-		Summary:        "Lightweight CLI agent",
-	},
-	"dsh": {
-		Binary:         "dsh",
-		Command:        "",
-		URL:            "https://github.com/deepseek-ai/deepseek-harness",
-		CanAutoInstall: false,
-		RequiresLogin:  false,
-		Category:       "advanced",
-		Summary:        "DeepSeek CLI",
-	},
-	"agy": {
-		Binary:         "agy",
-		Command:        "",
-		CanAutoInstall: false,
-		RequiresLogin:  false,
-		Category:       "advanced",
-		Summary:        "Antigravity CLI",
-	},
+	"opencode":  {Binary: "opencode", Command: "curl -fsSL https://opencode.ai/install | bash", URL: "https://opencode.ai", CanAutoInstall: true, RequiresLogin: false, Category: "recommended", Summary: "No login · Built-in free models"},
+	"codebuddy": {Binary: "codebuddy", Command: "npm install -g @tencent-ai/codebuddy-code", URL: "https://www.codebuddy.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "WeChat QR · Direct in China"},
+	"qoder":     {Binary: "qoderclicn", Binaries: []string{"qoderclicn", "qoder"}, Command: "curl -fsSL https://qoder.com.cn/install | bash", URL: "https://qoder.com", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Direct in China · No Node required"},
+	"codex":     {Binary: "codex", Command: "npm install -g @openai/codex", URL: "https://developers.openai.com/codex/cli", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "ChatGPT subscription"},
+	"claude":    {Binary: "claude", Command: "curl -fsSL https://claude.ai/install.sh | bash", URL: "https://docs.anthropic.com/en/docs/claude-code", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Claude subscription"},
+	"grok":      {Binary: "grok", Command: "curl -fsSL https://x.ai/cli/install.sh | bash", URL: "https://x.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "SuperGrok / X subscription"},
+	"trae":      {Binary: "traecli", Command: "", URL: "https://www.trae.cn", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "ByteDance Trae ACP"},
+	"pi":        {Binary: "pi", Command: "npm install -g @mariozechner/pi-coding-agent", URL: "https://github.com/badlogic/pi-mono", CanAutoInstall: true, RequiresLogin: false, Category: "advanced", Summary: "Lightweight CLI agent"},
+	"dsh":       {Binary: "dsh", Command: "", URL: "https://github.com/deepseek-ai/deepseek-harness", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "DeepSeek CLI"},
+	"agy":       {Binary: "agy", Command: "", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "Antigravity CLI"},
 }
 
 func HarnessInstallMeta(kind string) HarnessInstallInfo {
@@ -146,22 +62,14 @@ func HarnessInstallMeta(kind string) HarnessInstallInfo {
 	}
 	return HarnessInstallInfo{Binary: kind, Category: "advanced"}
 }
-
 func defaultExtraBinDirs() []string {
 	var dirs []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dirs = append(dirs,
-			filepath.Join(home, ".opencode", "bin"),
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".npm-global", "bin"),
-			filepath.Join(home, ".qoder", "bin"),
-			filepath.Join(home, ".grok", "bin"),
-		)
+		dirs = append(dirs, filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".qoder", "bin"), filepath.Join(home, ".grok", "bin"))
 	}
 	dirs = append(dirs, platformExtraBinDirs()...)
 	return dirs
 }
-
 func findBinary(bin string) (string, bool) {
 	if bin == "" {
 		return "", false
@@ -180,7 +88,6 @@ func findBinary(bin string) (string, bool) {
 	}
 	return "", false
 }
-
 func resolveBinaryFor(envKey, defaultName, configured string) (string, bool) {
 	if envKey != "" {
 		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
@@ -205,7 +112,6 @@ func resolveBinaryFor(envKey, defaultName, configured string) (string, bool) {
 	}
 	return findBinary(defaultName)
 }
-
 func harnessBinEnvKey(kind string) string {
 	switch kind {
 	case "opencode":
@@ -234,55 +140,39 @@ func harnessBinEnvKey(kind string) string {
 }
 
 type detectCacheEntry struct {
-	installed bool
-	binPath   string
-	envSig    string
-	fetched   time.Time
+	installed                         bool
+	binPath, envVal, pathEnv, homeEnv string
+	fetched                           time.Time
 }
 
 const detectCacheTTL = 30 * time.Second
 
-var (
-	detectCacheMu sync.Mutex
-	detectCache   = make(map[string]detectCacheEntry)
-)
+var detectCacheMu sync.RWMutex
+var detectCache = make(map[string]detectCacheEntry)
 
 func InvalidateDetectCache() {
 	detectCacheMu.Lock()
 	clear(detectCache)
 	detectCacheMu.Unlock()
 }
-
-func detectCacheEnvSig(kind string) string {
+func DetectHarnessCached(kind string) (installed bool, binPath string) {
 	envVal := ""
 	if envKey := harnessBinEnvKey(kind); envKey != "" {
 		envVal = strings.TrimSpace(os.Getenv(envKey))
 	}
-	return envVal + "\x00" + os.Getenv("PATH") + "\x00" + os.Getenv("HOME")
-}
-
-func DetectHarnessCached(kind string) (installed bool, binPath string) {
-	sig := detectCacheEnvSig(kind)
-	detectCacheMu.Lock()
-	if ent, ok := detectCache[kind]; ok && ent.envSig == sig && time.Since(ent.fetched) < detectCacheTTL {
-		detectCacheMu.Unlock()
+	pathEnv, homeEnv := os.Getenv("PATH"), os.Getenv("HOME")
+	detectCacheMu.RLock()
+	ent, ok := detectCache[kind]
+	detectCacheMu.RUnlock()
+	if ok && ent.envVal == envVal && ent.pathEnv == pathEnv && ent.homeEnv == homeEnv && time.Since(ent.fetched) < detectCacheTTL {
 		return ent.installed, ent.binPath
 	}
-	detectCacheMu.Unlock()
-
 	installed, binPath = DetectHarness(kind)
-
 	detectCacheMu.Lock()
-	detectCache[kind] = detectCacheEntry{
-		installed: installed,
-		binPath:   binPath,
-		envSig:    sig,
-		fetched:   time.Now(),
-	}
+	detectCache[kind] = detectCacheEntry{installed: installed, binPath: binPath, envVal: envVal, pathEnv: pathEnv, homeEnv: homeEnv, fetched: time.Now()}
 	detectCacheMu.Unlock()
 	return installed, binPath
 }
-
 func DetectHarness(kind string) (installed bool, binPath string) {
 	if envKey := harnessBinEnvKey(kind); envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != "" {
 		if p, ok := resolveBinaryFor(envKey, "", ""); ok {
@@ -302,7 +192,6 @@ func DetectHarness(kind string) (installed bool, binPath string) {
 	}
 	return false, ""
 }
-
 func PreferredInstalledHarness() string {
 	for _, kind := range []string{"opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy"} {
 		if ok, _ := DetectHarness(kind); ok {
@@ -313,28 +202,19 @@ func PreferredInstalledHarness() string {
 }
 
 type authCacheEntry struct {
-	status  string
-	detail  string
-	fetched time.Time
-	ttl     time.Duration
+	status, detail string
+	fetched        time.Time
+	ttl            time.Duration
 }
-
 type authInflightCall struct {
-	done   chan struct{}
-	status string
-	detail string
+	done           chan struct{}
+	status, detail string
 }
 
-var (
-	authCacheMu  sync.Mutex
-	authCache    = make(map[string]authCacheEntry)
-	authInflight = make(map[string]*authInflightCall)
-)
+var authCacheMu sync.Mutex
+var authCache, authInflight = make(map[string]authCacheEntry), make(map[string]*authInflightCall)
 
-const (
-	authCacheTTL        = 30 * time.Second
-	authUnknownCacheTTL = 15 * time.Second
-)
+const authCacheTTL, authUnknownCacheTTL = 30 * time.Second, 15 * time.Second
 
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
@@ -342,14 +222,12 @@ func InvalidateAuthCache() {
 	authCacheMu.Unlock()
 	InvalidateDetectCache()
 }
-
 func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 	if ctx != nil && ctx.Err() != nil {
 		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
-
 func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) {
 	authCacheMu.Lock()
 	if ent, ok := authCache[kind]; ok && time.Since(ent.fetched) < ent.ttl {
@@ -372,7 +250,6 @@ func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) 
 	call := &authInflightCall{done: make(chan struct{})}
 	authInflight[kind] = call
 	authCacheMu.Unlock()
-
 	probeCtx := context.Background()
 	if ctx != nil {
 		if deadline, ok := ctx.Deadline(); ok {
@@ -381,35 +258,26 @@ func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) 
 			defer cancel()
 		}
 	}
-
 	status, detail := DetectHarnessAuth(probeCtx, kind)
-	call.status = status
-	call.detail = detail
-
+	call.status, call.detail = status, detail
 	authCacheMu.Lock()
 	delete(authInflight, kind)
 	if ctx == nil || ctx.Err() == nil {
-		ttl := authCacheTTL
-		if status == "unknown" {
-			ttl = authUnknownCacheTTL
-		}
+		ttl := zzPick(status == "unknown", authUnknownCacheTTL, authCacheTTL)
 		authCache[kind] = authCacheEntry{status: status, detail: detail, fetched: time.Now(), ttl: ttl}
 	}
 	close(call.done)
 	authCacheMu.Unlock()
 	return status, detail
 }
-
 func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail string) {
-	meta := HarnessInstallMeta(kind)
-	if !meta.RequiresLogin {
+	if meta := HarnessInstallMeta(kind); !meta.RequiresLogin {
 		return "ready", ""
 	}
 	installed, binPath := DetectHarness(kind)
 	if !installed {
 		return "unknown", "not installed"
 	}
-
 	home, _ := os.UserHomeDir()
 	switch kind {
 	case "claude":
@@ -427,7 +295,6 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "unknown", "Auth check timed out"
 		}
 		return "needs_login", "Sign in to Claude account"
-
 	case "codex":
 		if strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
 			return "ready", "API Key"
@@ -436,15 +303,13 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "ready", "Signed in"
 		}
 		if code, out, err := runAuthCheckFunc(ctx, binPath, "login", "status"); err == nil && code == 0 {
-			low := strings.ToLower(out)
-			if !strings.Contains(low, "not logged in") {
+			if low := strings.ToLower(out); !strings.Contains(low, "not logged in") {
 				return "ready", "Signed in"
 			}
 		} else if isTransientAuthCheckErr(ctx, err) {
 			return "unknown", "Auth check timed out"
 		}
 		return "needs_login", "Sign in to ChatGPT account"
-
 	case "codebuddy":
 		if strings.TrimSpace(os.Getenv("CODEBUDDY_API_KEY")) != "" {
 			return "ready", "API Key"
@@ -453,7 +318,6 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "ready", "Signed in"
 		}
 		return "needs_login", "Sign in with WeChat or account"
-
 	case "qoder":
 		if strings.TrimSpace(os.Getenv("QODER_API_KEY")) != "" {
 			return "ready", "API Key"
@@ -462,15 +326,13 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "ready", "Signed in"
 		}
 		if code, out, err := runAuthCheckFunc(ctx, binPath, "auth", "status"); err == nil && code == 0 {
-			low := strings.ToLower(out)
-			if !strings.Contains(low, "not logged in") && !strings.Contains(low, "unauthenticated") {
+			if low := strings.ToLower(out); !strings.Contains(low, "not logged in") && !strings.Contains(low, "unauthenticated") {
 				return "ready", "Signed in"
 			}
 		} else if isTransientAuthCheckErr(ctx, err) {
 			return "unknown", "Auth check timed out"
 		}
 		return "needs_login", "Sign in to Qoder account"
-
 	case "grok":
 		if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" {
 			return "ready", "API Key"
@@ -479,12 +341,10 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "ready", "Signed in"
 		}
 		return "needs_login", "Sign in to xAI / X account"
-
 	default:
 		return "ready", ""
 	}
 }
-
 func claudeAuthOutputLoggedIn(out string) bool {
 	trimmed := strings.TrimSpace(out)
 	if strings.HasPrefix(trimmed, "{") {
@@ -495,20 +355,15 @@ func claudeAuthOutputLoggedIn(out string) bool {
 			return *parsed.LoggedIn
 		}
 	}
-	low := strings.ToLower(out)
-	if strings.Contains(low, "not logged in") ||
-		strings.Contains(low, `"loggedin":false`) ||
-		strings.Contains(low, `"loggedin": false`) {
+	if low := strings.ToLower(out); strings.Contains(low, "not logged in") || strings.Contains(low, `"loggedin":false`) || strings.Contains(low, `"loggedin": false`) {
 		return false
 	}
 	return true
 }
-
 func nonEmptyFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && info.Size() > 2
 }
-
 func dirHasAuthFile(dir string) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

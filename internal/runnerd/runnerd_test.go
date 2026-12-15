@@ -17,109 +17,62 @@ type mockHarness struct {
 	fn   func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
 }
 
-func (m *mockHarness) Kind() string                                 { return m.kind }
-func (m *mockHarness) Label() string                                { return m.kind }
-func (m *mockHarness) Models(context.Context) ([]string, error)     { return []string{"m1"}, nil }
-func (m *mockHarness) Close()                                       {}
-func (m *mockHarness) SupportsSteer() bool                          { return true }
+func (m *mockHarness) Kind() string                             { return m.kind }
+func (m *mockHarness) Label() string                            { return m.kind }
+func (m *mockHarness) Models(context.Context) ([]string, error) { return []string{"m1"}, nil }
+func (m *mockHarness) Close()                                   {}
+func (m *mockHarness) SupportsSteer() bool                      { return true }
 func (m *mockHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return m.fn(ctx, opts)
 }
-
 func startTestServer(t *testing.T, stateDir, version, commit string, h harness.Harness) (*Server, func()) {
 	t.Helper()
 	reg := harness.NewRegistry()
 	reg.Register(h)
-	srv, err := NewServer(ServerOptions{
-		StateDir: stateDir,
-		Version:  version,
-		Commit:   commit,
-		Registry: reg,
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
+	srv := tbVal(NewServer(ServerOptions{StateDir: stateDir, Version: version, Commit: commit, Registry: reg}))(t, "NewServer: %v")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- srv.Serve(ctx)
-	}()
+	go func() { done <- srv.Serve(ctx) }()
 	return srv, func() {
 		cancel()
 		srv.Close()
 		<-done
 	}
 }
-
 func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-
-	step1Sent := make(chan struct{})
-	allowStep2 := make(chan struct{})
+	stateDir, step1Sent, allowStep2 := t.TempDir(), make(chan struct{}), make(chan struct{})
 	var canceledCount atomic.Int32
-
 	mh := &mockHarness{
 		kind: "fake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			if opts.OnText != nil {
-				opts.OnText("part1-")
-			}
-			if opts.OnToolUse != nil {
-				opts.OnToolUse("read_file")
-			}
+			tbIf(opts.OnText != nil, func() { opts.OnText("part1-") })
+			tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("read_file") })
 			close(step1Sent)
-
 			select {
 			case <-allowStep2:
 			case <-ctx.Done():
 				canceledCount.Add(1)
 				return nil, ctx.Err()
 			}
-
-			if opts.OnThought != nil {
-				opts.OnThought("thinking")
-			}
-			if opts.OnText != nil {
-				opts.OnText("part2")
-			}
-			return &harness.TurnResult{
-				BotID:     opts.Bot.ID,
-				SessionID: "rt-123",
-				Text:      "part1-part2",
-			}, nil
+			tbIf(opts.OnThought != nil, func() { opts.OnThought("thinking") })
+			tbIf(opts.OnText != nil, func() { opts.OnText("part2") })
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-123", Text: "part1-part2"}, nil
 		},
 	}
-
 	srv, stop := startTestServer(t, stateDir, "0.2.52", "aaa111", mh)
 	defer stop()
-
 	meta := srv.Meta()
-	c1 := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
-
-	detach1 := make(chan struct{})
-	var (
-		seenMu   sync.Mutex
-		seenText strings.Builder
-		lastSeq  int64
-	)
+	c1, detach1 := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta}), make(chan struct{})
+	var seenMu sync.Mutex
+	var seenText strings.Builder
+	var lastSeq int64
 	startErrCh := make(chan error, 1)
 	go func() {
-		_, err := c1.StartRun(context.Background(), detach1, StartRunRequest{
-			RunID:       "run-1",
-			OwnerKind:   "bot",
-			OwnerID:     "forge",
-			HarnessKind: "fake",
-			Options: SerializableRunOptions{
-				Bot:    config.BotConfig{ID: "forge", Harness: "fake"},
-				Prompt: "hello",
-			},
-		}, RunCallbacks{
+		_, err := c1.StartRun(context.Background(), detach1, StartRunRequest{RunID: "run-1", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "hello"}}, RunCallbacks{
 			OnSeq: func(seq int64) {
 				seenMu.Lock()
-				if seq > lastSeq {
-					lastSeq = seq
-				}
+				tbIf(seq > lastSeq, func() { lastSeq = seq })
 				seenMu.Unlock()
 			},
 			OnText: func(chunk string) {
@@ -130,67 +83,34 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 		})
 		startErrCh <- err
 	}()
-
 	<-step1Sent
 	time.Sleep(30 * time.Millisecond)
 	close(detach1)
-
 	select {
 	case err := <-startErrCh:
-		if !errors.Is(err, ErrRunDetached) {
-			t.Fatalf("expected ErrRunDetached, got %v", err)
-		}
+		tbFailIf(t, !errors.Is(err, ErrRunDetached), "expected ErrRunDetached, got %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for client 1 detach")
 	}
-
-	if canceledCount.Load() != 0 {
-		t.Fatalf("detach must not cancel running harness")
-	}
-
+	tbFailIf(t, canceledCount.Load() != 0, "detach must not cancel running harness")
 	close(allowStep2)
 	time.Sleep(50 * time.Millisecond)
-
-	c2 := NewClient(ClientOptions{
-		StateDir:     stateDir,
-		Version:      "0.2.53",
-		Commit:       "bbb222",
-		AutoSpawn:    true,
-		MetaOverride: &meta,
-	})
+	c2 := NewClient(ClientOptions{StateDir: stateDir, Version: "0.2.53", Commit: "bbb222", AutoSpawn: true, MetaOverride: &meta})
 	runs, err := c2.ListRuns(context.Background())
-	if err != nil || len(runs) != 1 || runs[0].RunID != "run-1" {
-		t.Fatalf("ListRuns after detach: runs=%+v err=%v", runs, err)
-	}
-
+	tbFailIf(t, err != nil || len(runs) != 1 || runs[0].RunID != "run-1", "ListRuns after detach: runs=%+v err=%v", runs, err)
 	seenMu.Lock()
 	resumeFrom := lastSeq
 	seenMu.Unlock()
-
 	var replayedText strings.Builder
 	var replayedThought string
 	res, err := c2.AttachRun(context.Background(), nil, "run-1", resumeFrom, RunCallbacks{
-		OnText: func(chunk string) {
-			replayedText.WriteString(chunk)
-		},
-		OnThought: func(chunk string) {
-			replayedThought += chunk
-		},
+		OnText:    func(chunk string) { replayedText.WriteString(chunk) },
+		OnThought: func(chunk string) { replayedThought += chunk },
 	})
-	if err != nil {
-		t.Fatalf("AttachRun: %v", err)
-	}
-	if res == nil || res.Text != "part1-part2" || res.SessionID != "rt-123" {
-		t.Fatalf("unexpected TurnResult: %+v", res)
-	}
-	if replayedText.String() != "part2" || replayedThought != "thinking" {
-		t.Fatalf("unexpected replay: text=%q thought=%q", replayedText.String(), replayedThought)
-	}
-
-	if err := c2.AckRun(context.Background(), "run-1"); err != nil {
-		t.Fatalf("AckRun: %v", err)
-	}
-
+	tbFailIf(t, err != nil, "AttachRun: %v", err)
+	tbFailIf(t, res == nil || res.Text != "part1-part2" || res.SessionID != "rt-123", "unexpected TurnResult: %+v", res)
+	tbLazyF(t, replayedText.String() != "part2" || replayedThought != "thinking", "unexpected replay: text=%q thought=%q", func() []any { return []any{replayedText.String(), replayedThought} })
+	tbMustf(t, c2.AckRun(context.Background(), "run-1"), "AckRun: %v")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, _, alive := c2.tryExisting(context.Background()); !alive {
@@ -200,14 +120,10 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 	}
 	t.Fatal("expected outdated runnerd to exit cleanly after last run acked")
 }
-
 func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-
-	questionAsked := make(chan struct{})
+	stateDir, questionAsked := t.TempDir(), make(chan struct{})
 	var steeredPrompt atomic.Value
-
 	mh := &mockHarness{
 		kind: "fake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -215,19 +131,14 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 				return nil, errors.New("expected OnQuestion")
 			}
 			close(questionAsked)
-			qResp, err := opts.OnQuestion(ctx, harness.QuestionRequest{
-				ID:    "q-1",
-				Title: "Confirm deploy?",
-			})
+			qResp, err := opts.OnQuestion(ctx, harness.QuestionRequest{ID: "q-1", Title: "Confirm deploy?"})
 			if err != nil {
 				return nil, err
 			}
 			select {
 			case sr := <-opts.SteerCh:
 				steeredPrompt.Store(sr.Prompt)
-				if sr.ResultCh != nil {
-					sr.ResultCh <- nil
-				}
+				tbIf(sr.ResultCh != nil, func() { sr.ResultCh <- nil })
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -235,47 +146,31 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 			return &harness.TurnResult{Text: "answered:" + ans + "|steered:" + steeredPrompt.Load().(string)}, nil
 		},
 	}
-
 	srv, stop := startTestServer(t, stateDir, "0.2.52", "ccc333", mh)
 	defer stop()
-
 	meta := srv.Meta()
-	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
-
-	detach1 := make(chan struct{})
-	errCh := make(chan error, 1)
+	c, detach1, errCh := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		_, err := c.StartRun(context.Background(), detach1, StartRunRequest{
-			RunID:       "run-q",
-			OwnerKind:   "bot",
-			OwnerID:     "forge",
-			HarnessKind: "fake",
-			Options: SerializableRunOptions{
-				Bot:         config.BotConfig{ID: "forge", Harness: "fake"},
-				Prompt:      "go",
-				HasQuestion: true,
-				AllowSteer:  true,
+		_, err := c.StartRun(
+			context.Background(), detach1, StartRunRequest{RunID: "run-q", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "go", HasQuestion: true, AllowSteer: true}},
+			RunCallbacks{
+				OnQuestion: func(qCtx context.Context, _ harness.QuestionRequest) (harness.QuestionResponse, error) {
+					<-qCtx.Done()
+					return harness.QuestionResponse{}, qCtx.Err()
+				},
 			},
-		}, RunCallbacks{
-			OnQuestion: func(qCtx context.Context, _ harness.QuestionRequest) (harness.QuestionResponse, error) {
-				<-qCtx.Done()
-				return harness.QuestionResponse{}, qCtx.Err()
-			},
-		})
+		)
 		errCh <- err
 	}()
-
 	<-questionAsked
 	time.Sleep(40 * time.Millisecond)
 	close(detach1)
 	if err := <-errCh; !errors.Is(err, ErrRunDetached) {
 		t.Fatalf("expected ErrRunDetached, got %v", err)
 	}
-
 	steerCh := make(chan harness.SteerRequest, 1)
 	var gotQTitle string
-	resCh := make(chan *harness.TurnResult, 1)
-	attachErrCh := make(chan error, 1)
+	resCh, attachErrCh := make(chan *harness.TurnResult, 1), make(chan error, 1)
 	go func() {
 		res, err := c.AttachRun(context.Background(), nil, "run-q", 0, RunCallbacks{
 			SteerCh: steerCh,
@@ -287,29 +182,17 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 		resCh <- res
 		attachErrCh <- err
 	}()
-
 	time.Sleep(80 * time.Millisecond)
 	sRes := make(chan error, 1)
 	steerCh <- harness.SteerRequest{Prompt: "use fast path", ResultCh: sRes}
-	if err := <-sRes; err != nil {
-		t.Fatalf("SteerRun failed: %v", err)
-	}
-
-	if err := <-attachErrCh; err != nil {
-		t.Fatalf("AttachRun failed: %v", err)
-	}
+	tbMustf(t, <-sRes, "SteerRun failed: %v")
+	tbMustf(t, <-attachErrCh, "AttachRun failed: %v")
 	res := <-resCh
-	if gotQTitle != "Confirm deploy?" || res == nil || res.Text != "answered:yes|steered:use fast path" {
-		t.Fatalf("unexpected result: title=%q res=%+v", gotQTitle, res)
-	}
+	tbFailIf(t, gotQTitle != "Confirm deploy?" || res == nil || res.Text != "answered:yes|steered:use fast path", "unexpected result: title=%q res=%+v", gotQTitle, res)
 }
-
 func TestExplicitCancelStopsHarness(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-
-	started := make(chan struct{})
-	canceled := make(chan struct{})
+	stateDir, started, canceled := t.TempDir(), make(chan struct{}), make(chan struct{})
 	mh := &mockHarness{
 		kind: "fake",
 		fn: func(ctx context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
@@ -319,63 +202,42 @@ func TestExplicitCancelStopsHarness(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	}
-
 	srv, stop := startTestServer(t, stateDir, "0.2.52", "ddd444", mh)
 	defer stop()
-
 	meta := srv.Meta()
 	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
-
 	ctx, cancel := context.WithCancelCause(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := c.StartRun(ctx, nil, StartRunRequest{
-			RunID:       "run-cancel",
-			OwnerKind:   "bot",
-			OwnerID:     "forge",
-			HarnessKind: "fake",
-			Options: SerializableRunOptions{
-				Bot:    config.BotConfig{ID: "forge", Harness: "fake"},
-				Prompt: "wait forever",
-			},
-		}, RunCallbacks{})
+		_, err := c.StartRun(ctx, nil, StartRunRequest{RunID: "run-cancel", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "wait forever"}}, RunCallbacks{})
 		errCh <- err
 	}()
-
 	<-started
 	cancel(errors.New("stopped by user"))
-
 	select {
 	case <-canceled:
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected explicit cancel to stop harness")
 	}
-	if err := <-errCh; err == nil {
-		t.Fatal("expected cancel error")
-	}
+	tbFailNowIf(t, <-errCh == nil, "expected cancel error")
 }
-
 func TestManagedRunSliceEventsAfterTrim(t *testing.T) {
 	t.Parallel()
-	run := &managedRun{runID: "r-trim"}
-	total := maxBufferedEventsPerRun + 500
+	run, total := &managedRun{runID: "r-trim"}, maxBufferedEventsPerRun+500
 	for i := 0; i < total; i++ {
 		run.appendEventLocked(Frame{Kind: FrameText, Text: "a"})
 	}
-	all := run.sliceEventsAfterLocked(0)
-	if len(all) == 0 || all[0].Seq != run.baseSeq || all[len(all)-1].Seq != int64(total) {
+	if all := run.sliceEventsAfterLocked(0); len(all) == 0 || all[0].Seq != run.baseSeq || all[len(all)-1].Seq != int64(total) {
 		t.Fatalf("unexpected trimmed slice: len=%d baseSeq=%d first=%d last=%d", len(all), run.baseSeq, all[0].Seq, all[len(all)-1].Seq)
 	}
 	mid := run.lastSeq - 10
-	tail := run.sliceEventsAfterLocked(mid)
-	if len(tail) != 10 || tail[0].Seq != mid+1 || tail[len(tail)-1].Seq != run.lastSeq {
+	if tail := run.sliceEventsAfterLocked(mid); len(tail) != 10 || tail[0].Seq != mid+1 || tail[len(tail)-1].Seq != run.lastSeq {
 		t.Fatalf("unexpected tail slice: len=%d first=%d last=%d", len(tail), tail[0].Seq, tail[len(tail)-1].Seq)
 	}
 	if empty := run.sliceEventsAfterLocked(run.lastSeq); len(empty) != 0 {
 		t.Fatalf("expected empty slice at cursor=lastSeq, got %d", len(empty))
 	}
 }
-
 func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
@@ -395,50 +257,22 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 	}
 	srv, stop := startTestServer(t, stateDir, "0.2.57", "eee555", mh)
 	defer stop()
-
 	meta := srv.Meta()
 	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
-
-	var (
-		gotText    strings.Builder
-		gotThought strings.Builder
-		textCalls  int
-		toolCalls  int
-	)
-	res, err := c.StartRun(context.Background(), nil, StartRunRequest{
-		RunID:       "run-burst",
-		OwnerKind:   "bot",
-		OwnerID:     "forge",
-		HarnessKind: "fake",
-		Options: SerializableRunOptions{
-			Bot:    config.BotConfig{ID: "forge", Harness: "fake"},
-			Prompt: "burst",
-		},
-	}, RunCallbacks{
+	var gotText, gotThought strings.Builder
+	var textCalls, toolCalls int
+	res, err := c.StartRun(context.Background(), nil, StartRunRequest{RunID: "run-burst", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "burst"}}, RunCallbacks{
 		OnText: func(chunk string) {
 			textCalls++
 			gotText.WriteString(chunk)
 		},
-		OnThought: func(chunk string) {
-			gotThought.WriteString(chunk)
-		},
-		OnToolUse: func(toolName string) {
-			if toolName == "read" {
-				toolCalls++
-			}
-		},
+		OnThought: func(chunk string) { gotThought.WriteString(chunk) },
+		OnToolUse: func(toolName string) { tbIf(toolName == "read", func() { toolCalls++ }) },
 	})
-	if err != nil || res == nil || res.Text != "ok" {
-		t.Fatalf("StartRun burst failed: res=%+v err=%v", res, err)
-	}
-	want := strings.Repeat("ab", tokenCount) + "end"
-	if gotText.String() != want {
+	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "StartRun burst failed: res=%+v err=%v", res, err)
+	if want := strings.Repeat("ab", tokenCount) + "end"; gotText.String() != want {
 		t.Fatalf("streamed text length=%d, want %d", gotText.Len(), len(want))
 	}
-	if gotThought.String() != "t1t2" || toolCalls != 1 {
-		t.Fatalf("unexpected thought=%q toolCalls=%d", gotThought.String(), toolCalls)
-	}
-	if textCalls >= tokenCount/4 {
-		t.Fatalf("expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
-	}
+	tbLazyF(t, gotThought.String() != "t1t2" || toolCalls != 1, "unexpected thought=%q toolCalls=%d", func() []any { return []any{gotThought.String(), toolCalls} })
+	tbFailIf(t, textCalls >= tokenCount/4, "expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
 }

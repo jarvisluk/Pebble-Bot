@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,15 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
-const (
-	approvalTurnMinTimeoutSec = 900
-	idleExtendMinTimeoutSec   = 60
-	maxTurnTimeoutCapSec      = 7200
-)
+const approvalTurnMinTimeoutSec, idleExtendMinTimeoutSec, maxTurnTimeoutCapSec = 900, 60, 7200
 
 func EffectivePermissionMode(opts RunOptions) string {
 	if pm, err := config.NormalizePermissionMode(opts.PermissionMode); err == nil && pm != "" {
@@ -27,7 +23,6 @@ func EffectivePermissionMode(opts RunOptions) string {
 	}
 	return opts.Bot.EffectivePermissionMode()
 }
-
 func (c PermissionCapabilities) SupportsMode(mode string) bool {
 	for _, m := range c.Modes {
 		if m == mode {
@@ -36,36 +31,27 @@ func (c PermissionCapabilities) SupportsMode(mode string) bool {
 	}
 	return false
 }
-
 func StandardPermissionOptions(allowAlways bool) []PermissionOption {
-	opts := []PermissionOption{
-		{ID: "allow_once", Kind: "allow_once", Label: "Allow once"},
-	}
+	opts := []PermissionOption{{ID: "allow_once", Kind: "allow_once", Label: "Allow once"}}
 	if allowAlways {
 		opts = append(opts, PermissionOption{ID: "allow_always", Kind: "allow_always", Label: "Allow for session"})
 	}
 	opts = append(opts, PermissionOption{ID: "reject", Kind: "reject", Label: "Deny"})
 	return opts
 }
-
 func effectiveTurnTimeoutSec(timeoutSec int, opts RunOptions) int {
 	if timeoutSec <= 0 {
 		return 0
 	}
-	needsInteractiveFloor := opts.OnQuestion != nil ||
-		(opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto)
-	if needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec {
-		timeoutSec = approvalTurnMinTimeoutSec
-	}
+	needsInteractiveFloor := opts.OnQuestion != nil || (opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto)
+	zzIf(needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec, func() { timeoutSec = approvalTurnMinTimeoutSec })
 	return timeoutSec
 }
-
 func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
 	opts.Bot.TimeoutSec = timeoutSec
 	turnCtx, _, cancel := prepareTurnTimeout(ctx, opts)
 	return turnCtx, cancel
 }
-
 func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, RunOptions, context.CancelFunc) {
 	eff := effectiveTurnTimeoutSec(opts.Bot.TimeoutSec, opts)
 	if eff <= 0 {
@@ -82,42 +68,29 @@ func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, 
 		maxBudget = capDur
 	}
 	turnCtx, cancel := NewIdlePausableTimeout(ctx, idleBudget, maxBudget)
-	touch := func() { TouchTurnTimeout(turnCtx) }
-	origText := opts.OnText
+	touch, origText := func() { TouchTurnTimeout(turnCtx) }, opts.OnText
 	opts.OnText = func(chunk string) {
 		touch()
-		if origText != nil {
-			origText(chunk)
-		}
+		zzIf(origText != nil, func() { origText(chunk) })
 	}
 	origThought := opts.OnThought
 	opts.OnThought = func(chunk string) {
 		touch()
-		if origThought != nil {
-			origThought(chunk)
-		}
+		zzIf(origThought != nil, func() { origThought(chunk) })
 	}
 	origTool := opts.OnToolUse
 	opts.OnToolUse = func(toolName string) {
 		touch()
-		if origTool != nil {
-			origTool(toolName)
-		}
+		zzIf(origTool != nil, func() { origTool(toolName) })
 	}
 	origPlan := opts.OnPlan
 	opts.OnPlan = func(plan PlanProgress) {
 		touch()
-		if origPlan != nil {
-			origPlan(plan)
-		}
+		zzIf(origPlan != nil, func() { origPlan(plan) })
 	}
 	return turnCtx, opts, cancel
 }
-
-func isTransientPoolEnvKey(key string) bool {
-	return key == "PEBBLE_HOP"
-}
-
+func isTransientPoolEnvKey(key string) bool { return key == "PEBBLE_HOP" }
 func poolEnvDigest(opts RunOptions) string {
 	h := sha256.New()
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
@@ -157,18 +130,11 @@ func poolEnvDigest(opts RunOptions) string {
 	} else {
 		_, _ = io.WriteString(h, "0\x00")
 	}
-	// ReadOnlyPaths is intentionally excluded from the shared pool digest:
-	// only ClaudeHarness consumes it (via --add-dir), and ClaudeHarness tracks
-	// granted directories per process with subset reuse so attachment turns do
-	// not thrash pooled processes across harnesses.
 	return hex.EncodeToString(h.Sum(nil))
 }
-
 func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req PermissionRequest) PermissionResponse {
 	mode := EffectivePermissionMode(opts)
-	if req.Kind == "" {
-		req.Kind = ClassifyToolKind(req.ToolName)
-	}
+	zzIf(req.Kind == "", func() { req.Kind = ClassifyToolKind(req.ToolName) })
 	switch mode {
 	case config.PermissionModeAuto:
 		return PermissionResponse{Decision: "allow_once"}
@@ -177,40 +143,22 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 			return PermissionResponse{Decision: "allow_once"}
 		}
 		if !strings.EqualFold(req.ToolName, "ExitPlanMode") {
-			return PermissionResponse{
-				Decision: "reject",
-				Reason:   "Plan mode only allows read-only analysis",
-			}
+			return PermissionResponse{Decision: "reject", Reason: "Plan mode only allows read-only analysis"}
 		}
 	}
-
 	if opts.OnPermission == nil {
-		return PermissionResponse{
-			Decision: "reject",
-			Reason:   "Unattended run with non-auto permission mode; action auto-rejected",
-		}
+		return PermissionResponse{Decision: "reject", Reason: "Unattended run with non-auto permission mode; action auto-rejected"}
 	}
-
 	if req.Title == "" || req.Summary == "" {
 		t, s := SummarizeToolCall(req.ToolName, req.RawInput)
-		if req.Title == "" {
-			req.Title = t
-		}
-		if req.Summary == "" {
-			req.Summary = s
-		}
+		req.Title = cmp.Or(req.Title, t)
+		req.Summary = cmp.Or(req.Summary, s)
 	}
 	req.RawInput = SanitizePermissionInput(req.RawInput)
-	if len(req.Options) == 0 {
-		req.Options = StandardPermissionOptions(true)
-	}
-
+	zzIf(len(req.Options) == 0, func() { req.Options = StandardPermissionOptions(true) })
 	resp, err := opts.OnPermission(ctx, req)
 	if err != nil || ctx.Err() != nil {
-		return PermissionResponse{
-			Decision: "cancelled",
-			Reason:   "approval interrupted",
-		}
+		return PermissionResponse{Decision: "cancelled", Reason: "approval interrupted"}
 	}
 	switch resp.Decision {
 	case "allow_once", "allow_always", "reject", "cancelled":
@@ -219,7 +167,6 @@ func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req Permissio
 		return PermissionResponse{Decision: "reject", Reason: resp.Reason}
 	}
 }
-
 func NormalizeToolKind(rawKind, toolName string) string {
 	k := strings.ToLower(strings.TrimSpace(rawKind))
 	switch k {
@@ -236,7 +183,6 @@ func NormalizeToolKind(rawKind, toolName string) string {
 	}
 	return ClassifyToolKind(toolName)
 }
-
 func ClassifyToolKind(toolName string) string {
 	n := strings.ToLower(strings.TrimSpace(toolName))
 	if n == "" {
@@ -246,45 +192,28 @@ func ClassifyToolKind(toolName string) string {
 		return "mcp"
 	}
 	switch {
-	case n == "bash" || n == "shell" || n == "exec" || n == "execute" ||
-		n == "run_command" || n == "command_execution" || n == "terminal" ||
-		strings.Contains(n, "command") && !strings.Contains(n, "status"):
+	case n == "bash" || n == "shell" || n == "exec" || n == "execute" || n == "run_command" || n == "command_execution" || n == "terminal" || strings.Contains(n, "command") && !strings.Contains(n, "status"):
 		return "shell"
-	case n == "fetch" || n == "webfetch" || n == "web_fetch" || n == "websearch" || n == "web_search" ||
-		n == "read_url_content" || n == "search_web" || strings.HasPrefix(n, "browser"):
+	case n == "fetch" || n == "webfetch" || n == "web_fetch" || n == "websearch" || n == "web_search" || n == "read_url_content" || n == "search_web" || strings.HasPrefix(n, "browser"):
 		return "network"
-	case n == "read" || n == "read_file" || n == "view_file" || n == "view_file_outline" || n == "view_code_item" ||
-		n == "glob" || n == "grep" || n == "grep_search" || n == "find_by_name" || n == "list_dir" ||
-		n == "ls" || n == "command_status" || n == "read_terminal" || n == "recall_session" || n == "search_history" ||
-		n == "todoread" || n == "todo_read":
+	case n == "read" || n == "read_file" || n == "view_file" || n == "view_file_outline" || n == "view_code_item" || n == "glob" || n == "grep" || n == "grep_search" || n == "find_by_name" || n == "list_dir" || n == "ls" || n == "command_status" || n == "read_terminal" || n == "recall_session" || n == "search_history" || n == "todoread" || n == "todo_read":
 		return "read"
-	case n == "write" || n == "write_file" || n == "write_to_file" || n == "edit" || n == "edit_file" ||
-		n == "multi_edit" || n == "replace_file_content" || n == "multi_replace_file_content" ||
-		n == "apply_patch" || n == "notebook_edit" || n == "notebookedit" || n == "create_file" ||
-		n == "delete_file" || n == "remove_file" || n == "file_change" || n == "filechange" ||
-		n == "mkdir" || n == "patch":
+	case n == "write" || n == "write_file" || n == "write_to_file" || n == "edit" || n == "edit_file" || n == "multi_edit" || n == "replace_file_content" || n == "multi_replace_file_content" || n == "apply_patch" || n == "notebook_edit" || n == "notebookedit" || n == "create_file" || n == "delete_file" || n == "remove_file" || n == "file_change" || n == "filechange" || n == "mkdir" || n == "patch":
 		return "write"
 	default:
 		return "other"
 	}
 }
-
 func IsReadOnlyTool(kind, toolName string) bool {
-	if kind == "" {
-		kind = ClassifyToolKind(toolName)
-	}
+	zzIf(kind == "", func() { kind = ClassifyToolKind(toolName) })
 	return kind == "read"
 }
-
 func extractInputPaths(input map[string]any) []string {
 	if len(input) == 0 {
 		return nil
 	}
 	var out []string
-	for _, key := range []string{
-		"file_path", "filePath", "TargetFile", "target_file",
-		"path", "Path", "directory", "DirectoryPath", "SearchPath", "grantRoot",
-	} {
+	for _, key := range []string{"file_path", "filePath", "TargetFile", "target_file", "path", "Path", "directory", "DirectoryPath", "SearchPath", "grantRoot"} {
 		if v, ok := input[key]; ok {
 			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
 				out = append(out, s)
@@ -311,22 +240,12 @@ func extractInputPaths(input map[string]any) []string {
 	}
 	return out
 }
-
 func SummarizeToolCall(toolName string, input map[string]any) (title, summary string) {
-	title = strings.TrimSpace(toolName)
-	if title == "" {
-		title = "tool"
-	}
+	title = cmp.Or(strings.TrimSpace(toolName), "tool")
 	if len(input) == 0 {
 		return title, ""
 	}
-
-	for _, key := range []string{
-		"command", "CommandLine", "cmd", "script",
-		"file_path", "filePath", "TargetFile", "target_file", "path", "Path",
-		"url", "Url", "uri", "directory", "DirectoryPath",
-		"goal", "reason", "query", "Query", "pattern",
-	} {
+	for _, key := range []string{"command", "CommandLine", "cmd", "script", "file_path", "filePath", "TargetFile", "target_file", "path", "Path", "url", "Url", "uri", "directory", "DirectoryPath", "goal", "reason", "query", "Query", "pattern"} {
 		if v, ok := input[key]; ok {
 			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" && v != nil {
 				return title, truncatePermString(s, 1000)
@@ -337,21 +256,18 @@ func SummarizeToolCall(toolName string, input map[string]any) (title, summary st
 		return title, truncatePermString(strings.Join(paths, ", "), 1000)
 	}
 	if b, err := json.Marshal(SanitizePermissionInput(input)); err == nil {
-		s := strings.TrimSpace(string(b))
-		if s != "{}" {
+		if s := strings.TrimSpace(string(b)); s != "{}" {
 			return title, truncatePermString(s, 600)
 		}
 	}
 	return title, ""
 }
-
 func SanitizePermissionInput(raw map[string]any) map[string]any {
 	if len(raw) == 0 {
 		return nil
 	}
 	return sanitizeMap(raw, 0)
 }
-
 func sanitizeMap(m map[string]any, depth int) map[string]any {
 	if len(m) == 0 {
 		return nil
@@ -364,7 +280,6 @@ func sanitizeMap(m map[string]any, depth int) map[string]any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-
 	out := make(map[string]any, min(len(keys), 32))
 	for i, k := range keys {
 		if i >= 32 {
@@ -379,7 +294,6 @@ func sanitizeMap(m map[string]any, depth int) map[string]any {
 	}
 	return out
 }
-
 func sanitizeValue(v any, depth int) any {
 	switch val := v.(type) {
 	case nil, bool, int, int64, float64:
@@ -406,20 +320,15 @@ func sanitizeValue(v any, depth int) any {
 		return truncatePermString(fmt.Sprint(val), 1024)
 	}
 }
-
 func isSensitiveKey(key string) bool {
 	k := strings.ToLower(strings.TrimSpace(key))
-	for _, pat := range []string{
-		"token", "secret", "password", "passwd", "apikey", "api_key",
-		"authorization", "cookie", "credential", "private_key", "privatekey",
-	} {
+	for _, pat := range []string{"token", "secret", "password", "passwd", "apikey", "api_key", "authorization", "cookie", "credential", "private_key", "privatekey"} {
 		if strings.Contains(k, pat) {
 			return true
 		}
 	}
 	return false
 }
-
 func truncatePermString(s string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return s

@@ -1,8 +1,13 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"context"
 	"encoding/json"
+	"github.com/coder/websocket"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,39 +15,21 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/hub"
-	"bot-hub/internal/node"
-	"bot-hub/internal/protocol"
 )
 
 func TestWebUICSPAndScopedDesktopViewerAllowed(t *testing.T) {
 	t.Parallel()
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
-
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / status = %d", rec.Code)
-	}
+	tbFailIf(t, rec.Code != http.StatusOK, "GET / status = %d", rec.Code)
 	csp := rec.Header().Get("Content-Security-Policy")
-	if !strings.Contains(csp, "script-src 'self';") {
-		t.Fatalf("expected strict script-src 'self' without unsafe-inline, got: %q", csp)
-	}
-	if !strings.Contains(csp, "img-src 'self' data: blob: https:;") {
-		t.Fatalf("expected img-src to allow https:, got: %q", csp)
-	}
-	if !strings.Contains(csp, "connect-src 'self';") {
-		t.Fatalf("expected tightened connect-src 'self', got: %q", csp)
-	}
-
-	botTok := h.GetOrIssueBotToken("alpha")
-	vReq := httptest.NewRequest(http.MethodGet, "/api/desktop/viewer?botId=alpha", nil)
+	tbFailIf(t, !strings.Contains(csp, "script-src 'self';"), "expected strict script-src 'self' without unsafe-inline, got: %q", csp)
+	tbFailIf(t, !strings.Contains(csp, "img-src 'self' data: blob: https:;"), "expected img-src to allow https:, got: %q", csp)
+	tbFailIf(t, !strings.Contains(csp, "connect-src 'self';"), "expected tightened connect-src 'self', got: %q", csp)
+	botTok, vReq := h.GetOrIssueBotToken("alpha"), httptest.NewRequest(http.MethodGet, "/api/desktop/viewer?botId=alpha", nil)
 	vReq.Host = "127.0.0.1:3789"
 	vReq.Header.Set("Authorization", "Bearer "+botTok)
 	vRec := httptest.NewRecorder()
@@ -51,16 +38,17 @@ func TestWebUICSPAndScopedDesktopViewerAllowed(t *testing.T) {
 		t.Fatalf("bot scoped token GET /api/desktop/viewer = %d %s, want 200", vRec.Code, vRec.Body.String())
 	}
 }
-
 func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testing.T) {
 	t.Parallel()
-	srv, h := newTestServer(t, `{
+	srv, h := newTestServer(
+		t,
+		`{
 		"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},
 		"bots":[
 			{"id":"alpha","name":"Alpha","browserMode":"isolated","desktopTarget":"node-a:virtual:slot-alpha"}
 		]
-	}`)
-
+	}`,
+	)
 	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -69,33 +57,15 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 		h.Nodes().ServeWSWithAuth(r.Context(), conn, node.NodeAuth{})
 	}))
 	defer wsSrv.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer conn.CloseNow()
-
-	hello, _ := json.Marshal(node.WSFrame{
-		Type: node.FrameHello,
-		Payload: mustMarshalChannelJSON(node.WSHelloPayload{
-			ID:           "node-a",
-			OS:           "linux",
-			Permissions:  []string{node.PermExec, node.PermFiles, node.PermDesktop},
-			Capabilities: []string{protocol.CapNodeWS, protocol.CapNodeExecEnv, protocol.CapNodeBrowserProfile, protocol.CapNodeVirtualSlots},
-		}),
-	})
-	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = conn.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	hello, _ := json.Marshal(node.WSFrame{Type: node.FrameHello, Payload: mustMarshalChannelJSON(node.WSHelloPayload{ID: "node-a", OS: "linux", Permissions: []string{node.PermExec, node.PermFiles, node.PermDesktop}, Capabilities: []string{protocol.CapNodeWS, protocol.CapNodeExecEnv, protocol.CapNodeBrowserProfile, protocol.CapNodeVirtualSlots}})})
+	tbMust(t, conn.Write(ctx, websocket.MessageText, hello))
+	tbMust(t, tbDrop2(conn.Read(ctx)))
 	gotArgsCh := make(chan map[string]any, 2)
 	go func() {
 		for {
@@ -112,14 +82,10 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 			var m map[string]any
 			_ = json.Unmarshal(cmd.Args, &m)
 			gotArgsCh <- m
-			resFrame, _ := json.Marshal(node.WSFrame{
-				Type:    node.FrameRPCResult,
-				Payload: mustMarshalChannelJSON(node.Result{CallID: cmd.CallID, NodeID: "node-a", OK: true, Output: "ok"}),
-			})
+			resFrame, _ := json.Marshal(node.WSFrame{Type: node.FrameRPCResult, Payload: mustMarshalChannelJSON(node.Result{CallID: cmd.CallID, NodeID: "node-a", OK: true, Output: "ok"})})
 			_ = conn.Write(ctx, websocket.MessageText, resFrame)
 		}
 	}()
-
 	alphaTok := h.GetOrIssueBotToken("alpha")
 	spoofBody := `{
 		"action":"exec",
@@ -144,29 +110,17 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 	if rec.Code != http.StatusOK {
 		t.Fatalf("scoped node call status = %d: %s", rec.Code, rec.Body.String())
 	}
-
 	got := <-gotArgsCh
 	envMap, _ := got["env"].(map[string]any)
-	if envMap["PEBBLE_BOT_ID"] != "alpha" || envMap["AGENT_BROWSER_SESSION"] != "bot-alpha" {
-		t.Fatalf("expected overwritten PEBBLE_BOT_ID/AGENT_BROWSER_SESSION, got env=%#v", envMap)
-	}
+	tbFailIf(t, envMap["PEBBLE_BOT_ID"] != "alpha" || envMap["AGENT_BROWSER_SESSION"] != "bot-alpha", "expected overwritten PEBBLE_BOT_ID/AGENT_BROWSER_SESSION, got env=%#v", envMap)
 	if _, hasLegacy := envMap["BOT_HUB_BOT_ID"]; hasLegacy {
 		t.Fatalf("expected BOT_HUB_BOT_ID stripped, got env=%#v", envMap)
 	}
 	if _, hasProfile := envMap["AGENT_BROWSER_PROFILE"]; hasProfile {
 		t.Fatalf("expected caller-supplied AGENT_BROWSER_PROFILE stripped, got env=%#v", envMap)
 	}
-	if got["browserProfileBotId"] != "alpha" || got["desktopSlot"] != "slot-alpha" {
-		t.Fatalf("expected overwritten browserProfileBotId=alpha & desktopSlot=slot-alpha, got %#v", got)
-	}
-
-	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{
-		BotID:    "alpha",
-		TaskID:   "tsk-cu",
-		DeviceID: "node:node-a:virtual:slot-cu",
-		Role:     "computer_use",
-	})
-	cuReq := httptest.NewRequest(http.MethodPost, "/api/nodes/_default/call", strings.NewReader(`{"action":"exec","args":{"command":"id","desktopSlot":"other"}}`))
+	tbFailIf(t, got["browserProfileBotId"] != "alpha" || got["desktopSlot"] != "slot-alpha", "expected overwritten browserProfileBotId=alpha & desktopSlot=slot-alpha, got %#v", got)
+	cuTok, cuReq := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk-cu", DeviceID: "node:node-a:virtual:slot-cu", Role: "computer_use"}), httptest.NewRequest(http.MethodPost, "/api/nodes/_default/call", strings.NewReader(`{"action":"exec","args":{"command":"id","desktopSlot":"other"}}`))
 	cuReq.Host = "127.0.0.1:3789"
 	cuReq.Header.Set("Authorization", "Bearer "+cuTok)
 	cuRec := httptest.NewRecorder()
@@ -175,14 +129,13 @@ func TestScopedExecOverwritesIsolationFieldsAndComputerUseDeviceBinding(t *testi
 		t.Fatalf("computer_use _default call status = %d: %s", cuRec.Code, cuRec.Body.String())
 	}
 	gotCU := <-gotArgsCh
-	if gotCU["desktopSlot"] != "slot-cu" {
-		t.Fatalf("expected computer_use desktopSlot=slot-cu, got %#v", gotCU)
-	}
+	tbFailIf(t, gotCU["desktopSlot"] != "slot-cu", "expected computer_use desktopSlot=slot-cu, got %#v", gotCU)
 }
-
 func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 	t.Parallel()
-	srv, h := newTestServer(t, `{
+	srv, h := newTestServer(
+		t,
+		`{
 		"http":{
 			"host":"127.0.0.1",
 			"port":3789,
@@ -193,36 +146,21 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 			]
 		},
 		"bots":[{"id":"alpha","name":"Alpha"}]
-	}`)
-
+	}`,
+	)
 	reqA := httptest.NewRequest(http.MethodGet, "/api/nodes/ws", nil)
 	reqA.Header.Set("Authorization", "Bearer secret-a")
 	pA, _, ok := srv.authenticateRequest(reqA, true)
-	if !ok {
-		t.Fatal("expected secret-a to authenticate on /api/nodes/ws")
-	}
+	tbFailNowIf(t, !ok, "expected secret-a to authenticate on /api/nodes/ws")
 	naA := srv.nodeAuthForRequest(reqA.WithContext(withAuthPrincipal(reqA.Context(), pA)))
-	if naA.AllowedNodeID != "studio-a" {
-		t.Fatalf("expected AllowedNodeID=studio-a, got %+v", naA)
-	}
-
+	tbFailIf(t, naA.AllowedNodeID != "studio-a", "expected AllowedNodeID=studio-a, got %+v", naA)
 	reqB := httptest.NewRequest(http.MethodGet, "/api/nodes/ws", nil)
 	reqB.Header.Set("Authorization", "Bearer secret-b")
 	pB, _, ok := srv.authenticateRequest(reqB, true)
-	if !ok {
-		t.Fatal("expected secret-b to authenticate on /api/nodes/ws")
-	}
+	tbFailNowIf(t, !ok, "expected secret-b to authenticate on /api/nodes/ws")
 	naB := srv.nodeAuthForRequest(reqB.WithContext(withAuthPrincipal(reqB.Context(), pB)))
-	if !naB.ForbiddenNodeIDs["studio-a"] {
-		t.Fatalf("expected studio-a in tok-b ForbiddenNodeIDs, got %+v", naB.ForbiddenNodeIDs)
-	}
-
-	for _, tc := range []struct{ path, body string }{
-		{"/api/tailcat", `{"apiToken":"${MY_SECRET}"}`},
-		{"/api/tailscale", `{"apiToken":"${MY_SECRET}"}`},
-		{"/api/tailscale", `{"authKey":"${TS_AUTH_KEY}"}`},
-		{"/api/tailscale", `{"controlUrl":"${TS_CTRL_URL}"}`},
-	} {
+	tbFailIf(t, !naB.ForbiddenNodeIDs["studio-a"], "expected studio-a in tok-b ForbiddenNodeIDs, got %+v", naB.ForbiddenNodeIDs)
+	for _, tc := range []struct{ path, body string }{{"/api/tailcat", `{"apiToken":"${MY_SECRET}"}`}, {"/api/tailscale", `{"apiToken":"${MY_SECRET}"}`}, {"/api/tailscale", `{"authKey":"${TS_AUTH_KEY}"}`}, {"/api/tailscale", `{"controlUrl":"${TS_CTRL_URL}"}`}} {
 		r := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 		r.Host = "127.0.0.1:3789"
 		r.Header.Set("Authorization", "Bearer master-tok")
@@ -232,27 +170,17 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 			t.Fatalf("POST %s %s = %d %s, want 400", tc.path, tc.body, w.Code, w.Body.String())
 		}
 	}
-
 	cfgPath := h.Config().ConfigPath
-	rawCfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawCfg := tbVal(os.ReadFile(cfgPath))(t)
 	var doc map[string]any
 	_ = json.Unmarshal(rawCfg, &doc)
 	httpObj, _ := doc["http"].(map[string]any)
-	httpObj["tailscale"] = map[string]any{
-		"enabled":    false,
-		"controlUrl": "${TS_HEADSCALE_URL}",
-	}
+	httpObj["tailscale"] = map[string]any{"enabled": false, "controlUrl": "${TS_HEADSCALE_URL}"}
 	b, _ := json.MarshalIndent(doc, "", "  ")
-	if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(cfgPath, b, 0o600))
 	srv.cfgMu.Lock()
 	srv.cfg.Tailscale = &config.TailscaleConfig{Enabled: false, ControlURL: "https://hs.example.com"}
 	srv.cfgMu.Unlock()
-
 	rKeep := httptest.NewRequest(http.MethodPost, "/api/tailscale", strings.NewReader(`{"controlUrl":"https://hs.example.com","hostname":"my-box"}`))
 	rKeep.Host = "127.0.0.1:3789"
 	rKeep.Header.Set("Authorization", "Bearer master-tok")
@@ -262,26 +190,16 @@ func TestDeviceTokenNodeIDBindingAndTailscaleEnvRefRejection(t *testing.T) {
 		t.Fatalf("POST /api/tailscale status = %d: %s", wKeep.Code, wKeep.Body.String())
 	}
 	afterDisk, _ := os.ReadFile(cfgPath)
-	if !strings.Contains(string(afterDisk), "${TS_HEADSCALE_URL}") {
-		t.Fatalf("POST /api/tailscale clobbered ${TS_HEADSCALE_URL} on disk:\n%s", string(afterDisk))
-	}
+	tbFailIf(t, !strings.Contains(string(afterDisk), "${TS_HEADSCALE_URL}"), "POST /api/tailscale clobbered ${TS_HEADSCALE_URL} on disk:\n%s", string(afterDisk))
 }
-
 func TestSyncPeerPullRoutesThroughHubApplyPortableBundle(t *testing.T) {
 	t.Parallel()
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
-
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/sync/portable":
-			_ = json.NewEncoder(w).Encode(config.PortableBundle{
-				Version: 1,
-				Bots: []config.PortableBotConfig{
-					{ID: "alpha", Name: "Alpha"},
-					{ID: "beta", Name: "Beta"},
-				},
-			})
+			_ = json.NewEncoder(w).Encode(config.PortableBundle{Version: 1, Bots: []config.PortableBotConfig{{ID: "alpha", Name: "Alpha"}, {ID: "beta", Name: "Beta"}}})
 		case "/api/sync/manifest":
 			_ = json.NewEncoder(w).Encode(map[string]any{"hostId": "peer-host", "files": []any{}})
 		case "/api/sync/delta":
@@ -291,7 +209,6 @@ func TestSyncPeerPullRoutesThroughHubApplyPortableBundle(t *testing.T) {
 		}
 	}))
 	defer peer.Close()
-
 	req := httptest.NewRequest(http.MethodPost, "/api/sync/peer/pull", strings.NewReader(`{"peerUrl":"`+peer.URL+`"}`))
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("Authorization", "Bearer master-tok")
@@ -300,21 +217,15 @@ func TestSyncPeerPullRoutesThroughHubApplyPortableBundle(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sync/peer/pull status = %d: %s", rec.Code, rec.Body.String())
 	}
-
 	if _, ok := h.GetBot("beta"); !ok {
 		t.Fatal("expected POST /api/sync/peer/pull to start live lane for synced bot beta via Hub.ApplyPortableBundle")
 	}
-	if _, err := os.Stat(filepath.Join(h.Config().ProjectRoot, "workspaces", "beta")); err != nil {
-		t.Fatalf("expected workspace created for synced bot beta: %v", err)
-	}
+	tbMustf(t, tbDrop1(os.Stat(filepath.Join(h.Config().ProjectRoot, "workspaces", "beta"))), "expected workspace created for synced bot beta: %v")
 }
-
 func TestFetchGridThumbFallsBackOnUnsupportedNodeAction(t *testing.T) {
 	t.Parallel()
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
-
 	framePayload := `{"jpegBase64":"aGVsbG8="}`
-
 	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
@@ -323,28 +234,14 @@ func TestFetchGridThumbFallsBackOnUnsupportedNodeAction(t *testing.T) {
 		h.Nodes().ServeWSWithAuth(r.Context(), conn, node.NodeAuth{})
 	}))
 	defer wsSrv.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(wsSrv.URL, "http"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer conn.CloseNow()
-
-	hello, _ := json.Marshal(node.WSFrame{
-		Type: node.FrameHello,
-		Payload: mustMarshalChannelJSON(node.WSHelloPayload{
-			ID:          "old-node",
-			OS:          "linux",
-			Permissions: []string{node.PermDesktop},
-		}),
-	})
-	if err := conn.Write(ctx, websocket.MessageText, hello); err != nil {
-		t.Fatal(err)
-	}
+	hello, _ := json.Marshal(node.WSFrame{Type: node.FrameHello, Payload: mustMarshalChannelJSON(node.WSHelloPayload{ID: "old-node", OS: "linux", Permissions: []string{node.PermDesktop}})})
+	tbMust(t, conn.Write(ctx, websocket.MessageText, hello))
 	_, _, _ = conn.Read(ctx)
-
 	go func() {
 		for {
 			_, raw, rerr := conn.Read(ctx)
@@ -363,20 +260,13 @@ func TestFetchGridThumbFallsBackOnUnsupportedNodeAction(t *testing.T) {
 			} else if cmd.Action == "desktop_frame" {
 				res = node.Result{CallID: cmd.CallID, NodeID: "old-node", OK: true, Output: framePayload}
 			}
-			resFrame, _ := json.Marshal(node.WSFrame{
-				Type:    node.FrameRPCResult,
-				Payload: mustMarshalChannelJSON(res),
-			})
+			resFrame, _ := json.Marshal(node.WSFrame{Type: node.FrameRPCResult, Payload: mustMarshalChannelJSON(res)})
 			_ = conn.Write(ctx, websocket.MessageText, resFrame)
 		}
 	}()
-
 	rawBytes, _, stateStr, _, ferr := srv.fetchGridThumb(ctx, "", "node:old-node", 640, 60, "")
-	if ferr != nil || stateStr != "live" || string(rawBytes) != "hello" {
-		t.Fatalf("expected fallback to desktop_frame on unsupported action: bytes=%q state=%q err=%v", string(rawBytes), stateStr, ferr)
-	}
+	tbFailIf(t, ferr != nil || stateStr != "live" || string(rawBytes) != "hello", "expected fallback to desktop_frame on unsupported action: bytes=%q state=%q err=%v", string(rawBytes), stateStr, ferr)
 }
-
 func mustMarshalChannelJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b

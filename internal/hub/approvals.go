@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,12 +27,10 @@ type PendingQuestion struct {
 	Fields    []harness.QuestionField `json:"fields"`
 	CreatedAt string                  `json:"createdAt"`
 }
-
 type pendingQuestionEntry struct {
 	item PendingQuestion
 	ch   chan harness.QuestionResponse
 }
-
 type PendingApproval struct {
 	ID        string                     `json:"id"`
 	BotID     string                     `json:"botId"`
@@ -71,36 +70,25 @@ func isUserDirectSource(opts SendOptions) bool {
 	if opts.autoCompact || opts.FromBotID != "" {
 		return false
 	}
-	src := strings.TrimSpace(opts.Source)
-	if src == "webhook" || src == "auto_compact" ||
-		src == "routine" || strings.HasPrefix(src, "routine:") ||
-		src == "schedule" || strings.HasPrefix(src, "schedule:") ||
-		strings.HasPrefix(src, "bot:") ||
-		strings.HasPrefix(src, "bot_reply:") ||
-		src == "task" || strings.HasPrefix(src, "task:") ||
-		src == "ripple" || strings.HasPrefix(src, "ripple:") {
+	if src := strings.TrimSpace(opts.Source); src == "webhook" || src == "auto_compact" || src == "routine" || strings.HasPrefix(src, "routine:") || src == "schedule" || strings.HasPrefix(src, "schedule:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "task" || strings.HasPrefix(src, "task:") || src == "ripple" || strings.HasPrefix(src, "ripple:") {
 		return false
 	}
 	return true
 }
-
 func isInteractiveQuestionSource(opts SendOptions) bool {
 	if !isUserDirectSource(opts) {
 		return false
 	}
-	src := strings.TrimSpace(opts.Source)
-	if src == "desktop_task" || src == "cli" {
+	if src := strings.TrimSpace(opts.Source); src == "desktop_task" || src == "cli" {
 		return false
 	}
 	return true
 }
-
 func newQuestionID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "q_" + hex.EncodeToString(b)
 }
-
 func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 	items := make([]PendingQuestion, 0, len(h.questions))
 	for _, entry := range h.questions {
@@ -117,77 +105,39 @@ func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 	})
 	return items
 }
-
 func (h *Hub) ListQuestions(botID string) []PendingQuestion {
 	h.questionsMu.Lock()
 	defer h.questionsMu.Unlock()
 	return h.listQuestionsLocked(botID)
 }
-
 func (h *Hub) broadcastQuestions(items []PendingQuestion) {
-	h.broadcast(Event{
-		Type:    "questions",
-		Payload: map[string]any{"items": items},
-	})
+	h.broadcast(Event{Type: "questions", Payload: map[string]any{"items": items}})
 	h.notifyDrainState()
 }
-
 func (h *Hub) AskQuestion(ctx context.Context, bot config.BotConfig, req harness.QuestionRequest) (harness.QuestionResponse, error) {
 	return h.AskQuestionForTask(ctx, bot, "", "", req)
 }
-
 func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID string, req harness.QuestionRequest) (harness.QuestionResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	taskID = strings.TrimSpace(taskID)
-	deviceID = strings.TrimSpace(deviceID)
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	taskID, deviceID = strings.TrimSpace(taskID), strings.TrimSpace(deviceID)
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-	id := newQuestionID()
-	fields := make([]harness.QuestionField, len(req.Fields))
+	id, fields := newQuestionID(), make([]harness.QuestionField, len(req.Fields))
 	copy(fields, req.Fields)
-	entry := &pendingQuestionEntry{
-		item: PendingQuestion{
-			ID:        id,
-			BotID:     bot.ID,
-			BotName:   bot.Name,
-			TaskID:    taskID,
-			TaskAlias: taskAlias,
-			TaskTitle: taskTitle,
-			RippleID:  rippleID,
-			DeviceID:  deviceID,
-			Title:     req.Title,
-			Fields:    fields,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		},
-		ch: make(chan harness.QuestionResponse, 1),
-	}
-
+	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.QuestionResponse, 1)}
 	h.questionsMu.Lock()
 	h.questions[id] = entry
 	h.questionsMu.Unlock()
 	if taskID != "" {
-		evPayload := map[string]any{
-			"questionId": id,
-			"title":      req.Title,
-			"deviceId":   deviceID,
-		}
-		if taskAlias != "" {
-			evPayload["taskAlias"] = taskAlias
-		}
-		if taskTitle != "" {
-			evPayload["taskTitle"] = taskTitle
-		}
-		if rippleID != "" {
-			evPayload["rippleId"] = rippleID
-		}
+		evPayload := map[string]any{"questionId": id, "title": req.Title, "deviceId": deviceID}
+		zzIf(taskAlias != "", func() { evPayload["taskAlias"] = taskAlias })
+		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
+		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })
 		h.setTaskWaitingState(taskID, bot.ID, state.TaskStatusWaitingQuestion, state.TaskEventQuestion, evPayload)
 	}
 	h.questionsMu.Lock()
 	items := h.listQuestionsLocked("")
 	h.questionsMu.Unlock()
 	h.broadcastQuestions(items)
-
 	defer func() {
 		h.questionsMu.Lock()
 		_, existed := h.questions[id]
@@ -199,18 +149,14 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 		} else {
 			h.questionsMu.Unlock()
 		}
-		if taskID != "" {
-			h.restoreTaskRunningState(taskID, bot.ID, state.TaskStatusWaitingQuestion)
-		}
+		zzIf(taskID != "", func() { h.restoreTaskRunningState(taskID, bot.ID, state.TaskStatusWaitingQuestion) })
 	}()
-
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
 	if taskID != "" && h.isManagedDeliveryTask(taskID) {
 		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(bot.ID)
 		defer resumeLaneTimeout()
 	}
-
 	select {
 	case resp := <-entry.ch:
 		return resp, nil
@@ -218,7 +164,6 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 		return harness.QuestionResponse{Cancelled: true}, ctx.Err()
 	}
 }
-
 func (h *Hub) CancelQuestionsByBot(botID string) int {
 	botID = strings.TrimSpace(botID)
 	h.questionsMu.Lock()
@@ -237,12 +182,9 @@ func (h *Hub) CancelQuestionsByBot(botID string) int {
 		default:
 		}
 	}
-	if len(cancelled) > 0 {
-		h.broadcastQuestions(items)
-	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastQuestions(items) })
 	return len(cancelled)
 }
-
 func (h *Hub) CancelQuestionsByTask(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -264,12 +206,9 @@ func (h *Hub) CancelQuestionsByTask(taskID string) int {
 		default:
 		}
 	}
-	if len(cancelled) > 0 {
-		h.broadcastQuestions(items)
-	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastQuestions(items) })
 	return len(cancelled)
 }
-
 func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, message string) ([]PendingQuestion, error) {
 	h.questionsMu.Lock()
 	entry, ok := h.questions[id]
@@ -280,7 +219,6 @@ func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, 
 	delete(h.questions, id)
 	items := h.listQuestionsLocked("")
 	h.questionsMu.Unlock()
-
 	select {
 	case entry.ch <- harness.QuestionResponse{Answers: answers, Cancelled: cancelled, Message: message}:
 	default:
@@ -288,7 +226,6 @@ func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, 
 	h.broadcastQuestions(items)
 	return items, nil
 }
-
 func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -303,7 +240,6 @@ func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
 	}
 	return false
 }
-
 func (h *Hub) hasPendingApprovalForTask(taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -318,13 +254,11 @@ func (h *Hub) hasPendingApprovalForTask(taskID string) bool {
 	}
 	return false
 }
-
 func newApprovalID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "apr_" + hex.EncodeToString(b)
 }
-
 func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 	items := make([]PendingApproval, 0, len(h.approvals))
 	for _, entry := range h.approvals {
@@ -341,44 +275,29 @@ func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 	})
 	return items
 }
-
 func (h *Hub) ListApprovals(botID string) []PendingApproval {
 	h.approvalsMu.Lock()
 	defer h.approvalsMu.Unlock()
 	return h.listApprovalsLocked(botID)
 }
-
 func (h *Hub) broadcastApprovals(items []PendingApproval) {
-	h.broadcast(Event{
-		Type:    "approvals",
-		Payload: map[string]any{"items": items},
-	})
+	h.broadcast(Event{Type: "approvals", Payload: map[string]any{"items": items}})
 	h.notifyDrainState()
 }
-
 func approvalAllowKey(req harness.PermissionRequest) string {
 	name := strings.ToLower(strings.TrimSpace(req.ToolName))
-	if name == "" {
-		name = strings.ToLower(strings.TrimSpace(req.Kind))
-	}
-	if name == "" {
-		return "tool"
-	}
-	return name
+	zzIf(name == "", func() { name = strings.ToLower(strings.TrimSpace(req.Kind)) })
+	return cmp.Or(name, "tool")
 }
-
 func scopedApprovalAllowKey(taskID, deviceID string, req harness.PermissionRequest) string {
 	dev := strings.TrimSpace(deviceID)
-	if dev == "" || strings.EqualFold(dev, "local") {
-		dev = "local"
-	}
+	zzIf(dev == "" || strings.EqualFold(dev, "local"), func() { dev = "local" })
 	taskScope := "main"
 	if tid := strings.TrimSpace(taskID); tid != "" {
 		taskScope = "task:" + tid
 	}
 	return dev + "\x00" + taskScope + "\x00" + approvalAllowKey(req)
 }
-
 func (h *Hub) isSessionAllowed(botID, key string) bool {
 	if botID == "" || key == "" {
 		return false
@@ -387,15 +306,12 @@ func (h *Hub) isSessionAllowed(botID, key string) bool {
 	defer h.allowlistMu.Unlock()
 	return h.sessionAllow[botID][key]
 }
-
 func (h *Hub) addSessionAllow(botID, key string) {
 	if botID == "" || key == "" {
 		return
 	}
 	h.allowlistMu.Lock()
-	if h.sessionAllow == nil {
-		h.sessionAllow = make(map[string]map[string]bool)
-	}
+	zzIf(h.sessionAllow == nil, func() { h.sessionAllow = make(map[string]map[string]bool) })
 	m := h.sessionAllow[botID]
 	if m == nil {
 		m = make(map[string]bool)
@@ -404,7 +320,6 @@ func (h *Hub) addSessionAllow(botID, key string) {
 	m[key] = true
 	h.allowlistMu.Unlock()
 }
-
 func (h *Hub) clearSessionAllow(botID string) {
 	if botID == "" {
 		return
@@ -413,10 +328,8 @@ func (h *Hub) clearSessionAllow(botID string) {
 	delete(h.sessionAllow, botID)
 	h.allowlistMu.Unlock()
 }
-
 func (h *Hub) clearTaskSessionAllow(botID, taskID string) {
-	botID = strings.TrimSpace(botID)
-	taskID = strings.TrimSpace(taskID)
+	botID, taskID = strings.TrimSpace(botID), strings.TrimSpace(taskID)
 	if botID == "" || taskID == "" {
 		return
 	}
@@ -424,17 +337,12 @@ func (h *Hub) clearTaskSessionAllow(botID, taskID string) {
 	h.allowlistMu.Lock()
 	if m := h.sessionAllow[botID]; m != nil {
 		for k := range m {
-			if strings.Contains(k, marker) {
-				delete(m, k)
-			}
+			zzIf(strings.Contains(k, marker), func() { delete(m, k) })
 		}
-		if len(m) == 0 {
-			delete(h.sessionAllow, botID)
-		}
+		zzIf(len(m) == 0, func() { delete(h.sessionAllow, botID) })
 	}
 	h.allowlistMu.Unlock()
 }
-
 func (h *Hub) CancelApprovalsByTask(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -450,19 +358,15 @@ func (h *Hub) CancelApprovalsByTask(taskID string) int {
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-
 	for _, entry := range cancelled {
 		select {
 		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
 		default:
 		}
 	}
-	if len(cancelled) > 0 {
-		h.broadcastApprovals(items)
-	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
 	return len(cancelled)
 }
-
 func (h *Hub) CancelApprovalsByBot(botID string) int {
 	h.approvalsMu.Lock()
 	var cancelled []*pendingApprovalEntry
@@ -474,30 +378,21 @@ func (h *Hub) CancelApprovalsByBot(botID string) int {
 	}
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-
 	for _, entry := range cancelled {
 		select {
 		case entry.ch <- harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}:
 		default:
 		}
 	}
-	if len(cancelled) > 0 {
-		h.broadcastApprovals(items)
-	}
+	zzIf(len(cancelled) > 0, func() { h.broadcastApprovals(items) })
 	return len(cancelled)
 }
-
 func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest, resp harness.PermissionResponse) {
 	if h.store == nil && h.messages == nil {
 		return
 	}
-	tool := strings.TrimSpace(req.ToolName)
-	if tool == "" {
-		tool = req.Kind
-	}
-	if tool == "" {
-		tool = "tool"
-	}
+	tool := cmp.Or(strings.TrimSpace(req.ToolName), req.Kind)
+	tool = cmp.Or(tool, "tool")
 	summary := firstLineSummary(req.Summary, 80)
 	var text string
 	switch resp.Decision {
@@ -521,19 +416,12 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 	default:
 		return
 	}
-
 	if taskID != "" {
 		if h.store != nil {
-			_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventApproval, map[string]any{
-				"toolName": tool,
-				"decision": resp.Decision,
-				"reason":   resp.Reason,
-				"text":     text,
-			})
+			_, _ = h.store.AppendBotTaskEvent(taskID, botID, state.TaskEventApproval, map[string]any{"toolName": tool, "decision": resp.Decision, "reason": resp.Reason, "text": text})
 		}
 		return
 	}
-
 	var sessID string
 	var turn int
 	h.lanesMu.RLock()
@@ -541,36 +429,22 @@ func (h *Hub) auditApproval(botID, taskID string, req harness.PermissionRequest,
 	h.lanesMu.RUnlock()
 	if lane != nil {
 		lane.turnMu.Lock()
-		sessID = lane.activeSessionID
-		turn = lane.activeTurn
+		sessID, turn = lane.activeSessionID, lane.activeTurn
 		lane.turnMu.Unlock()
 	}
 	if sessID == "" && h.store != nil {
 		if rec, ok := h.store.Get(botID); ok {
-			sessID = rec.ID
-			turn = rec.TurnCount
+			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	h.appendMessage(state.ChatMessage{
-		BotID:     botID,
-		SessionID: sessID,
-		Turn:      turn,
-		Role:      "system",
-		From:      "system",
-		Text:      text,
-	})
+	h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "system", Text: text})
 }
-
 func (h *Hub) RequestApproval(ctx context.Context, bot config.BotConfig, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 	return h.RequestApprovalForTask(ctx, bot, "", "", mode, req)
 }
-
 func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	taskID = strings.TrimSpace(taskID)
-	deviceID = strings.TrimSpace(deviceID)
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	taskID, deviceID = strings.TrimSpace(taskID), strings.TrimSpace(deviceID)
 	allowKey := scopedApprovalAllowKey(taskID, deviceID, req)
 	if h.isSessionAllowed(bot.ID, allowKey) {
 		var allowAlwaysID, fallbackID string
@@ -578,80 +452,36 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 			if opt.Kind == "allow_once" && opt.ID != "session_allow" {
 				return harness.PermissionResponse{Decision: "allow_once", OptionID: opt.ID}, nil
 			}
-			if opt.Kind == "allow_always" && opt.ID != "session_allow" && allowAlwaysID == "" {
-				allowAlwaysID = opt.ID
-			}
-			if (opt.Kind == "allow_once" || opt.Kind == "allow_always") && fallbackID == "" {
-				fallbackID = opt.ID
-			}
+			zzIf(opt.Kind == "allow_always" && opt.ID != "session_allow" && allowAlwaysID == "", func() { allowAlwaysID = opt.ID })
+			zzIf((opt.Kind == "allow_once" || opt.Kind == "allow_always") && fallbackID == "", func() { fallbackID = opt.ID })
 		}
 		if allowAlwaysID != "" {
 			return harness.PermissionResponse{Decision: "allow_once", OptionID: allowAlwaysID}, nil
 		}
 		return harness.PermissionResponse{Decision: "allow_once", OptionID: fallbackID}, nil
 	}
-
 	id := newApprovalID()
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
 	opts := make([]harness.PermissionOption, len(req.Options))
 	copy(opts, req.Options)
-	if len(opts) == 0 {
-		opts = harness.StandardPermissionOptions(true)
-	}
+	zzIf(len(opts) == 0, func() { opts = harness.StandardPermissionOptions(true) })
 	kind := req.Kind
-	if kind == "" {
-		kind = harness.ClassifyToolKind(req.ToolName)
-	}
-	entry := &pendingApprovalEntry{
-		item: PendingApproval{
-			ID:        id,
-			BotID:     bot.ID,
-			BotName:   bot.Name,
-			TaskID:    taskID,
-			TaskAlias: taskAlias,
-			TaskTitle: taskTitle,
-			RippleID:  rippleID,
-			DeviceID:  deviceID,
-			ToolName:  req.ToolName,
-			Kind:      kind,
-			Title:     req.Title,
-			Summary:   req.Summary,
-			RawInput:  harness.SanitizePermissionInput(req.RawInput),
-			Options:   opts,
-			Mode:      mode,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-		},
-		ch: make(chan harness.PermissionResponse, 1),
-	}
-
+	zzIf(kind == "", func() { kind = harness.ClassifyToolKind(req.ToolName) })
+	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.PermissionResponse, 1)}
 	h.approvalsMu.Lock()
 	h.approvals[id] = entry
 	h.approvalsMu.Unlock()
 	if taskID != "" {
-		evPayload := map[string]any{
-			"approvalId": id,
-			"toolName":   req.ToolName,
-			"kind":       kind,
-			"title":      req.Title,
-			"summary":    req.Summary,
-			"deviceId":   deviceID,
-		}
-		if taskAlias != "" {
-			evPayload["taskAlias"] = taskAlias
-		}
-		if taskTitle != "" {
-			evPayload["taskTitle"] = taskTitle
-		}
-		if rippleID != "" {
-			evPayload["rippleId"] = rippleID
-		}
+		evPayload := map[string]any{"approvalId": id, "toolName": req.ToolName, "kind": kind, "title": req.Title, "summary": req.Summary, "deviceId": deviceID}
+		zzIf(taskAlias != "", func() { evPayload["taskAlias"] = taskAlias })
+		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
+		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })
 		h.setTaskWaitingState(taskID, bot.ID, state.TaskStatusWaitingApproval, state.TaskEventApproval, evPayload)
 	}
 	h.approvalsMu.Lock()
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
 	h.broadcastApprovals(items)
-
 	defer func() {
 		h.approvalsMu.Lock()
 		_, existed := h.approvals[id]
@@ -663,32 +493,23 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		} else {
 			h.approvalsMu.Unlock()
 		}
-		if taskID != "" {
-			h.restoreTaskRunningState(taskID, bot.ID, state.TaskStatusWaitingApproval)
-		}
+		zzIf(taskID != "", func() { h.restoreTaskRunningState(taskID, bot.ID, state.TaskStatusWaitingApproval) })
 	}()
-
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
 	if taskID != "" && h.isManagedDeliveryTask(taskID) {
 		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(bot.ID)
 		defer resumeLaneTimeout()
 	}
-
 	select {
 	case resp := <-entry.ch:
-		if resp.Decision == "allow_always" {
-			h.addSessionAllow(bot.ID, allowKey)
-		}
-		if resp.Decision != "cancelled" {
-			h.auditApproval(bot.ID, taskID, req, resp)
-		}
+		zzIf(resp.Decision == "allow_always", func() { h.addSessionAllow(bot.ID, allowKey) })
+		zzIf(resp.Decision != "cancelled", func() { h.auditApproval(bot.ID, taskID, req, resp) })
 		return resp, nil
 	case <-ctx.Done():
 		return harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()
 	}
 }
-
 func (h *Hub) canCoordinatorApprove(botID string) bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -700,10 +521,8 @@ func (h *Hub) canCoordinatorApprove(botID string) bool {
 	}
 	return false
 }
-
 func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, reason string) ([]PendingApproval, error) {
-	callerBotID = strings.TrimSpace(callerBotID)
-	decision = strings.ToLower(strings.TrimSpace(decision))
+	callerBotID, decision = strings.TrimSpace(callerBotID), strings.ToLower(strings.TrimSpace(decision))
 	switch decision {
 	case "allow_once", "reject":
 	case "allow_always":
@@ -711,19 +530,14 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	default:
 		return nil, fmt.Errorf("invalid decision %q (expected allow_once or reject)", decision)
 	}
-	if strings.EqualFold(strings.TrimSpace(optionID), "session_allow") {
-		optionID = ""
-	}
+	zzIf(strings.EqualFold(strings.TrimSpace(optionID), "session_allow"), func() { optionID = "" })
 	if callerBotID == "" {
 		return nil, fmt.Errorf("%w: callerBotId is required for coordinator approval", ErrForbidden)
 	}
-
 	h.approvalsMu.Lock()
 	entry, ok := h.approvals[id]
 	var item PendingApproval
-	if ok {
-		item = entry.item
-	}
+	zzIf(ok, func() { item = entry.item })
 	h.approvalsMu.Unlock()
 	if !ok {
 		return nil, ErrApprovalNotFound
@@ -731,7 +545,6 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	if item.TaskID == "" {
 		return nil, fmt.Errorf("%w: coordinator cannot approve non-task prompts", ErrForbidden)
 	}
-
 	authorizedOwner := item.BotID == callerBotID
 	if !authorizedOwner && h.store != nil {
 		if t, found, _ := h.store.GetBotTask(item.TaskID); found && t.ParentTaskID != "" {
@@ -746,10 +559,8 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	if !h.canCoordinatorApprove(item.BotID) && !h.canCoordinatorApprove(callerBotID) {
 		return nil, fmt.Errorf("%w: coordinator approval is disabled for bot %q", ErrForbidden, item.BotID)
 	}
-
 	return h.ReplyApproval(id, decision, optionID, reason)
 }
-
 func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApproval, error) {
 	decision = strings.ToLower(strings.TrimSpace(decision))
 	switch decision {
@@ -757,7 +568,6 @@ func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApp
 	default:
 		return nil, fmt.Errorf("invalid decision %q (expected allow_once, allow_always, or reject)", decision)
 	}
-
 	h.approvalsMu.Lock()
 	entry, ok := h.approvals[id]
 	if !ok {
@@ -767,13 +577,8 @@ func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApp
 	delete(h.approvals, id)
 	items := h.listApprovalsLocked("")
 	h.approvalsMu.Unlock()
-
 	select {
-	case entry.ch <- harness.PermissionResponse{
-		Decision: decision,
-		OptionID: strings.TrimSpace(optionID),
-		Reason:   strings.TrimSpace(reason),
-	}:
+	case entry.ch <- harness.PermissionResponse{Decision: decision, OptionID: strings.TrimSpace(optionID), Reason: strings.TrimSpace(reason)}:
 	default:
 	}
 	h.broadcastApprovals(items)

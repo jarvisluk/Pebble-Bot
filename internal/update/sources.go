@@ -1,6 +1,7 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -16,20 +17,7 @@ import (
 	"time"
 )
 
-const (
-	DefaultWebBase        = "https://github.com"
-	DefaultRawBase        = "https://raw.githubusercontent.com"
-	DefaultManifestBranch = "update-manifest"
-	DefaultManifestFile   = "update.json"
-
-	etagPrefixManifest = "manifest:"
-	etagPrefixAtom     = "atom:"
-	etagPrefixAPI      = "api:"
-
-	manifestStageTimeout = 6 * time.Second
-	webStageTimeout      = 8 * time.Second
-	ghAuthTimeout        = 2 * time.Second
-)
+const DefaultWebBase, DefaultRawBase, DefaultManifestBranch, DefaultManifestFile, etagPrefixManifest, etagPrefixAtom, etagPrefixAPI, manifestStageTimeout, webStageTimeout, ghAuthTimeout = "https://github.com", "https://raw.githubusercontent.com", "update-manifest", "update.json", "manifest:", "atom:", "api:", 6 * time.Second, 8 * time.Second, 2 * time.Second
 
 var errSourceNotFound = errors.New("update source not found")
 
@@ -43,7 +31,6 @@ type Manifest struct {
 func defaultManifestURL(repo string) string {
 	return fmt.Sprintf("%s/%s/%s/%s", DefaultRawBase, repo, DefaultManifestBranch, DefaultManifestFile)
 }
-
 func stageContext(ctx context.Context, capDuration time.Duration) (context.Context, context.CancelFunc) {
 	if capDuration <= 0 {
 		return ctx, func() {}
@@ -53,7 +40,6 @@ func stageContext(ctx context.Context, capDuration time.Duration) (context.Conte
 	}
 	return context.WithTimeout(ctx, capDuration)
 }
-
 func matchETag(cachedETag, prefix string, tagged bool) string {
 	if cachedETag == "" {
 		return ""
@@ -66,7 +52,6 @@ func matchETag(cachedETag, prefix string, tagged bool) string {
 	}
 	return ""
 }
-
 func tagETag(etag, prefix string, tagged bool) string {
 	etag = strings.TrimSpace(etag)
 	if etag == "" || !tagged {
@@ -74,15 +59,11 @@ func tagETag(etag, prefix string, tagged bool) string {
 	}
 	return prefix + etag
 }
-
 func (c *Checker) userAgent() string {
 	uaVer := c.currentVersion()
-	if uaVer == "" {
-		uaVer = "dev"
-	}
+	uaVer = cmp.Or(uaVer, "dev")
 	return "Pebble/" + uaVer
 }
-
 func isHTTPSURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -90,7 +71,6 @@ func isHTTPSURL(raw string) bool {
 	}
 	return strings.EqualFold(u.Scheme, "https") && strings.TrimSpace(u.Hostname()) != ""
 }
-
 func isTrustedGitHubAuthURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
@@ -99,21 +79,16 @@ func isTrustedGitHubAuthURL(raw string) bool {
 	host := strings.ToLower(strings.TrimSpace(u.Host))
 	return host == "api.github.com" || host == "github.com"
 }
-
 func canonicalGitHubReleaseURL(repo, tag string) string {
 	return fmt.Sprintf("%s/%s/releases/tag/%s", DefaultWebBase, repo, url.PathEscape(tag))
 }
-
 func normalizeReleaseInfo(rel *ReleaseInfo, repo, webBase string) (*ReleaseInfo, bool) {
 	if rel == nil {
 		return nil, false
 	}
-	rawTag := strings.TrimSpace(rel.Tag)
-	rawVer := strings.TrimSpace(rel.Version)
+	rawTag, rawVer := strings.TrimSpace(rel.Tag), strings.TrimSpace(rel.Version)
 	parseTarget := rawVer
-	if parseTarget == "" {
-		parseTarget = rawTag
-	}
+	parseTarget = cmp.Or(parseTarget, rawTag)
 	v, ok := ParseVersion(parseTarget)
 	if !ok && rawTag != "" && rawTag != parseTarget {
 		v, ok = ParseVersion(rawTag)
@@ -122,34 +97,18 @@ func normalizeReleaseInfo(rel *ReleaseInfo, repo, webBase string) (*ReleaseInfo,
 		return nil, false
 	}
 	tag := rawTag
-	if tag == "" {
-		tag = "v" + v.Normalized
-	}
+	zzSet(tag == "", &tag, "v"+v.Normalized)
 	urlStr := strings.TrimSpace(rel.URL)
 	if urlStr == "" {
 		base := strings.TrimRight(strings.TrimSpace(webBase), "/")
-		if !isHTTPSURL(base) {
-			base = DefaultWebBase
-		}
+		zzSet(!isHTTPSURL(base), &base, DefaultWebBase)
 		urlStr = fmt.Sprintf("%s/%s/releases/tag/%s", base, repo, url.PathEscape(tag))
 	} else if !isHTTPSURL(urlStr) {
 		return nil, false
 	}
-	name := strings.TrimSpace(rel.Name)
-	if name == "" {
-		name = tag
-	}
-	return &ReleaseInfo{
-		Version:     v.Normalized,
-		Tag:         tag,
-		Name:        name,
-		URL:         urlStr,
-		Notes:       clampNotes(rel.Notes),
-		PublishedAt: strings.TrimSpace(rel.PublishedAt),
-		Prerelease:  rel.Prerelease || len(v.Prerelease) > 0,
-	}, true
+	name := cmp.Or(strings.TrimSpace(rel.Name), tag)
+	return &ReleaseInfo{Version: v.Normalized, Tag: tag, Name: name, URL: urlStr, Notes: clampNotes(rel.Notes), PublishedAt: strings.TrimSpace(rel.PublishedAt), Prerelease: rel.Prerelease || len(v.Prerelease) > 0}, true
 }
-
 func clampNotes(raw string) string {
 	notes := strings.TrimSpace(raw)
 	if r := []rune(notes); len(r) > maxNotesRunes {
@@ -157,14 +116,7 @@ func clampNotes(raw string) string {
 	}
 	return notes
 }
-
-func (c *Checker) checkManifest(
-	ctx context.Context,
-	client *http.Client,
-	repo, ch, manifestURL, webBase, cachedETag string,
-	cached *ReleaseInfo,
-	taggedETag bool,
-) (*ReleaseInfo, string, error) {
+func (c *Checker) checkManifest(ctx context.Context, client *http.Client, repo, ch, manifestURL, webBase, cachedETag string, cached *ReleaseInfo, taggedETag bool) (*ReleaseInfo, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
 	if err != nil {
 		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
@@ -174,17 +126,11 @@ func (c *Checker) checkManifest(
 	if et := matchETag(cachedETag, etagPrefixManifest, taggedETag); et != "" && cached != nil {
 		req.Header.Set("If-None-Match", et)
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", &CheckError{
-			Code:    ErrCodeNetwork,
-			Message: fmt.Sprintf("unable to reach update manifest: %v", err),
-			Err:     err,
-		}
+		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("unable to reach update manifest: %v", err), Err: err}
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNotModified && cached != nil {
 		etag := strings.TrimSpace(resp.Header.Get("ETag"))
 		if etag == "" {
@@ -193,60 +139,37 @@ func (c *Checker) checkManifest(
 		cp := *cached
 		return &cp, tagETag(etag, etagPrefixManifest, taggedETag), nil
 	}
-
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, "", errSourceNotFound
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
 	}
-
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, "", &CheckError{
-			Code:    ErrCodeRateLimited,
-			Message: "Update manifest rate limit reached; try again later",
-		}
+		return nil, "", &CheckError{Code: ErrCodeRateLimited, Message: "Update manifest rate limit reached; try again later"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: fmt.Sprintf("update manifest returned HTTP %d", resp.StatusCode),
-		}
+		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("update manifest returned HTTP %d", resp.StatusCode)}
 	}
-
 	var doc Manifest
 	if err := json.Unmarshal(body, &doc); err != nil || doc.SchemaVersion < 1 || doc.Channels == nil {
-		return nil, "", &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: "invalid update manifest JSON",
-			Err:     err,
-		}
+		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "invalid update manifest JSON", Err: err}
 	}
-
 	etag := tagETag(resp.Header.Get("ETag"), etagPrefixManifest, taggedETag)
-
 	if ch == ChannelStable {
 		info, ok := normalizeReleaseInfo(doc.Channels[ChannelStable], repo, webBase)
 		if !ok {
 			if doc.Channels[ChannelStable] == nil {
 				return nil, etag, nil
 			}
-			return nil, "", &CheckError{
-				Code:    ErrCodeInvalidResponse,
-				Message: "invalid stable release entry in update manifest",
-			}
+			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "invalid stable release entry in update manifest"}
 		}
 		if info.Prerelease {
-			return nil, "", &CheckError{
-				Code:    ErrCodeInvalidResponse,
-				Message: fmt.Sprintf("prerelease %q is not allowed on stable channel", info.Tag),
-			}
+			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("prerelease %q is not allowed on stable channel", info.Tag)}
 		}
 		return info, etag, nil
 	}
-
 	var best *ReleaseInfo
 	var bestVer Version
 	for _, key := range []string{ChannelPrerelease, ChannelStable} {
@@ -256,108 +179,59 @@ func (c *Checker) checkManifest(
 		}
 		v, _ := ParseVersion(info.Version)
 		if best == nil || Compare(v, bestVer) > 0 {
-			best = info
-			bestVer = v
+			best, bestVer = info, v
 		}
 	}
 	return best, etag, nil
 }
-
-func (c *Checker) checkGitHubWeb(
-	ctx context.Context,
-	client *http.Client,
-	repo, ch, webBase, cachedETag string,
-	cached *ReleaseInfo,
-	taggedETag bool,
-) (*ReleaseInfo, string, error) {
+func (c *Checker) checkGitHubWeb(ctx context.Context, client *http.Client, repo, ch, webBase, cachedETag string, cached *ReleaseInfo, taggedETag bool) (*ReleaseInfo, string, error) {
 	if ch == ChannelPrerelease {
 		return c.checkGitHubAtomPrerelease(ctx, client, repo, webBase, cachedETag, cached, taggedETag)
 	}
-
 	noRedirect := *client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	latestURL := fmt.Sprintf("%s/%s/releases/latest", webBase, repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
 	if err != nil {
 		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
 	}
 	req.Header.Set("User-Agent", c.userAgent())
-
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return nil, "", &CheckError{
-			Code:    ErrCodeNetwork,
-			Message: fmt.Sprintf("unable to reach GitHub: %v", err),
-			Err:     err,
-		}
+		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("unable to reach GitHub: %v", err), Err: err}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, "", errSourceNotFound
 	}
-	if resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
-		return nil, "", &CheckError{
-			Code:    ErrCodeRateLimited,
-			Message: "GitHub rate limit reached; try again later",
-		}
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
+		return nil, "", &CheckError{Code: ErrCodeRateLimited, Message: "GitHub rate limit reached; try again later"}
 	}
 	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-		return nil, "", &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: fmt.Sprintf("GitHub releases endpoint returned HTTP %d", resp.StatusCode),
-		}
+		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("GitHub releases endpoint returned HTTP %d", resp.StatusCode)}
 	}
-
 	loc := strings.TrimSpace(resp.Header.Get("Location"))
 	if loc == "" {
-		return nil, "", &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: "GitHub releases redirect missing Location header",
-		}
+		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "GitHub releases redirect missing Location header"}
 	}
 	targetURL, err := resp.Request.URL.Parse(loc)
 	if err != nil {
-		return nil, "", &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: fmt.Sprintf("invalid redirect URL %q", loc),
-			Err:     err,
-		}
+		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("invalid redirect URL %q", loc), Err: err}
 	}
-
 	if tag, ok := extractTagFromReleasePath(targetURL.Path); ok {
 		v, vok := ParseVersion(tag)
 		if !vok {
-			return nil, "", &CheckError{
-				Code:    ErrCodeInvalidResponse,
-				Message: fmt.Sprintf("invalid release tag %q", tag),
-			}
+			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("invalid release tag %q", tag)}
 		}
 		if len(v.Prerelease) > 0 {
-			return nil, "", &CheckError{
-				Code:    ErrCodeInvalidResponse,
-				Message: fmt.Sprintf("prerelease tag %q is not allowed on stable channel", tag),
-			}
+			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("prerelease tag %q is not allowed on stable channel", tag)}
 		}
 		releaseURL := targetURL.String()
 		if !isHTTPSURL(releaseURL) {
 			releaseURL = canonicalGitHubReleaseURL(repo, tag)
 		}
-		info := &ReleaseInfo{
-			Version:    v.Normalized,
-			Tag:        tag,
-			Name:       tag,
-			URL:        releaseURL,
-			Prerelease: false,
-		}
-
-		sameCached := cached != nil && (cached.Tag == tag || cached.Version == v.Normalized)
-		atomETagReq := ""
+		info, sameCached, atomETagReq := &ReleaseInfo{Version: v.Normalized, Tag: tag, Name: tag, URL: releaseURL, Prerelease: false}, cached != nil && (cached.Tag == tag || cached.Version == v.Normalized), ""
 		if sameCached {
 			atomETagReq = matchETag(cachedETag, etagPrefixAtom, taggedETag)
 		}
@@ -370,9 +244,7 @@ func (c *Checker) checkGitHubWeb(
 			for _, e := range entries {
 				if e.Tag == tag || e.Version == v.Normalized {
 					enriched := *e
-					if enriched.URL == "" {
-						enriched.URL = info.URL
-					}
+					enriched.URL = cmp.Or(enriched.URL, info.URL)
 					return &enriched, tagETag(atomETag, etagPrefixAtom, taggedETag), nil
 				}
 			}
@@ -382,21 +254,12 @@ func (c *Checker) checkGitHubWeb(
 		}
 		return info, "", nil
 	}
-
-	cleanPath := strings.TrimRight(targetURL.Path, "/")
-	if strings.HasSuffix(cleanPath, "/releases") {
+	if cleanPath := strings.TrimRight(targetURL.Path, "/"); strings.HasSuffix(cleanPath, "/releases") {
 		return nil, "", nil
 	}
 	return nil, "", errSourceNotFound
 }
-
-func (c *Checker) checkGitHubAtomPrerelease(
-	ctx context.Context,
-	client *http.Client,
-	repo, webBase, cachedETag string,
-	cached *ReleaseInfo,
-	taggedETag bool,
-) (*ReleaseInfo, string, error) {
+func (c *Checker) checkGitHubAtomPrerelease(ctx context.Context, client *http.Client, repo, webBase, cachedETag string, cached *ReleaseInfo, taggedETag bool) (*ReleaseInfo, string, error) {
 	atomETagReq := matchETag(cachedETag, etagPrefixAtom, taggedETag)
 	entries, atomETag, notModified, err := c.fetchAtomFeed(ctx, client, repo, webBase, atomETagReq, cached != nil)
 	if err != nil {
@@ -415,8 +278,7 @@ func (c *Checker) checkGitHubAtomPrerelease(
 			continue
 		}
 		if best == nil || Compare(v, bestVer) > 0 {
-			best = info
-			bestVer = v
+			best, bestVer = info, v
 		}
 	}
 	return best, tagged, nil
@@ -426,7 +288,6 @@ type atomFeed struct {
 	XMLName xml.Name    `xml:"feed"`
 	Entries []atomEntry `xml:"entry"`
 }
-
 type atomEntry struct {
 	ID      string      `xml:"id"`
 	Updated string      `xml:"updated"`
@@ -434,23 +295,16 @@ type atomEntry struct {
 	Links   []atomLink  `xml:"link"`
 	Content atomContent `xml:"content"`
 }
-
 type atomLink struct {
 	Rel  string `xml:"rel,attr"`
 	Href string `xml:"href,attr"`
 }
-
 type atomContent struct {
 	Type string `xml:"type,attr"`
 	Body string `xml:",chardata"`
 }
 
-func (c *Checker) fetchAtomFeed(
-	ctx context.Context,
-	client *http.Client,
-	repo, webBase, ifNoneMatch string,
-	allowNotModified bool,
-) ([]*ReleaseInfo, string, bool, error) {
+func (c *Checker) fetchAtomFeed(ctx context.Context, client *http.Client, repo, webBase, ifNoneMatch string, allowNotModified bool) ([]*ReleaseInfo, string, bool, error) {
 	endpoint := fmt.Sprintf("%s/%s/releases.atom", webBase, repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -461,57 +315,34 @@ func (c *Checker) fetchAtomFeed(
 	if ifNoneMatch != "" && allowNotModified {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", false, &CheckError{
-			Code:    ErrCodeNetwork,
-			Message: fmt.Sprintf("unable to reach GitHub: %v", err),
-			Err:     err,
-		}
+		return nil, "", false, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("unable to reach GitHub: %v", err), Err: err}
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNotModified && allowNotModified {
-		etag := strings.TrimSpace(resp.Header.Get("ETag"))
-		if etag == "" {
-			etag = ifNoneMatch
-		}
+		etag := cmp.Or(strings.TrimSpace(resp.Header.Get("ETag")), ifNoneMatch)
 		return nil, etag, true, nil
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, "", false, errSourceNotFound
 	}
-	if resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
-		return nil, "", false, &CheckError{
-			Code:    ErrCodeRateLimited,
-			Message: "GitHub rate limit reached; try again later",
-		}
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0") {
+		return nil, "", false, &CheckError{Code: ErrCodeRateLimited, Message: "GitHub rate limit reached; try again later"}
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, "", false, &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", false, &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: fmt.Sprintf("GitHub releases feed returned HTTP %d", resp.StatusCode),
-		}
+		return nil, "", false, &CheckError{Code: ErrCodeInvalidResponse, Message: fmt.Sprintf("GitHub releases feed returned HTTP %d", resp.StatusCode)}
 	}
-
 	entries, err := parseAtomReleases(body, repo, webBase)
 	if err != nil {
-		return nil, "", false, &CheckError{
-			Code:    ErrCodeInvalidResponse,
-			Message: "invalid releases Atom feed from GitHub",
-			Err:     err,
-		}
+		return nil, "", false, &CheckError{Code: ErrCodeInvalidResponse, Message: "invalid releases Atom feed from GitHub", Err: err}
 	}
 	return entries, strings.TrimSpace(resp.Header.Get("ETag")), false, nil
 }
-
 func parseAtomReleases(data []byte, repo, webBase string) ([]*ReleaseInfo, error) {
 	var feed atomFeed
 	if err := xml.Unmarshal(data, &feed); err != nil {
@@ -527,35 +358,20 @@ func parseAtomReleases(data []byte, repo, webBase string) ([]*ReleaseInfo, error
 		}
 		if linkHref == "" || !isHTTPSURL(linkHref) {
 			base := strings.TrimRight(webBase, "/")
-			if !isHTTPSURL(base) {
-				base = DefaultWebBase
-			}
+			zzSet(!isHTTPSURL(base), &base, DefaultWebBase)
 			linkHref = fmt.Sprintf("%s/%s/releases/tag/%s", base, repo, url.PathEscape(tag))
 		}
-		name := strings.TrimSpace(entry.Title)
-		if name == "" {
-			name = tag
-		}
-		rawBody := entry.Content.Body
+		name, rawBody := cmp.Or(strings.TrimSpace(entry.Title), tag), entry.Content.Body
 		var notes string
 		if strings.EqualFold(strings.TrimSpace(entry.Content.Type), "html") || strings.Contains(rawBody, "<") {
 			notes = htmlToPlainText(rawBody)
 		} else {
 			notes = strings.TrimSpace(rawBody)
 		}
-		out = append(out, &ReleaseInfo{
-			Version:     v.Normalized,
-			Tag:         tag,
-			Name:        name,
-			URL:         linkHref,
-			Notes:       clampNotes(notes),
-			PublishedAt: strings.TrimSpace(entry.Updated),
-			Prerelease:  len(v.Prerelease) > 0,
-		})
+		out = append(out, &ReleaseInfo{Version: v.Normalized, Tag: tag, Name: name, URL: linkHref, Notes: clampNotes(notes), PublishedAt: strings.TrimSpace(entry.Updated), Prerelease: len(v.Prerelease) > 0})
 	}
 	return out, nil
 }
-
 func extractAtomEntryTagAndURL(entry atomEntry, baseURL *url.URL) (string, string) {
 	var fallbackTag, fallbackHref string
 	for _, link := range entry.Links {
@@ -578,16 +394,12 @@ func extractAtomEntryTagAndURL(entry atomEntry, baseURL *url.URL) (string, strin
 		}
 		if u, err := url.Parse(resolved); err == nil {
 			if tag, ok := extractTagFromReleasePath(u.Path); ok {
-				safeHref := ""
-				if isHTTPSURL(resolved) {
-					safeHref = resolved
-				}
+				safeHref := zzPick(isHTTPSURL(resolved), resolved, "")
 				if link.Rel == "" || strings.EqualFold(link.Rel, "alternate") {
 					return tag, safeHref
 				}
 				if fallbackTag == "" {
-					fallbackTag = tag
-					fallbackHref = safeHref
+					fallbackTag, fallbackHref = tag, safeHref
 				}
 			}
 		}
@@ -605,7 +417,6 @@ func extractAtomEntryTagAndURL(entry atomEntry, baseURL *url.URL) (string, strin
 	}
 	return "", ""
 }
-
 func extractTagFromReleasePath(p string) (string, bool) {
 	const marker = "/releases/tag/"
 	idx := strings.Index(p, marker)
@@ -625,13 +436,10 @@ func extractTagFromReleasePath(p string) (string, bool) {
 	}
 	return rest, true
 }
-
 func htmlToPlainText(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
-
-	skipDepth := 0
-	n := len(raw)
+	skipDepth, n := 0, len(raw)
 	for i := 0; i < n; {
 		if raw[i] == '<' && i+1 < n && isHTMLTagStart(raw[i+1]) {
 			if strings.HasPrefix(raw[i:], "<!--") {
@@ -651,11 +459,9 @@ func htmlToPlainText(raw string) string {
 			}
 			tagBody := strings.TrimSpace(raw[i+1 : i+1+closeIdx])
 			i += closeIdx + 2
-
 			closing := false
 			if strings.HasPrefix(tagBody, "/") {
-				closing = true
-				tagBody = strings.TrimSpace(tagBody[1:])
+				closing, tagBody = true, strings.TrimSpace(tagBody[1:])
 			}
 			name := extractHTMLTagName(tagBody)
 			if name == "script" || name == "style" {
@@ -674,50 +480,37 @@ func htmlToPlainText(raw string) string {
 			applyHTMLTagBreak(&b, name, closing)
 			continue
 		}
-
-		next := strings.IndexByte(raw[i+1:], '<')
-		end := n
-		if next >= 0 {
-			end = i + 1 + next
-		}
+		next, end := strings.IndexByte(raw[i+1:], '<'), n
+		zzSet(next >= 0, &end, i+1+next)
 		if skipDepth == 0 {
 			text := html.UnescapeString(raw[i:end])
-			if strings.HasSuffix(b.String(), "- ") {
-				text = strings.TrimLeft(text, " \t\r\n")
-			}
+			zzSet(strings.HasSuffix(b.String(), "- "), &text, strings.TrimLeft(text, " \t\r\n"))
 			b.WriteString(text)
 		}
 		i = end
 	}
-
 	return normalizePlainText(b.String())
 }
-
 func isHTMLTagStart(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/' || c == '!' || c == '?'
 }
-
 func extractHTMLTagName(tagBody string) string {
 	end := 0
 	for end < len(tagBody) {
-		c := tagBody[end]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' {
+		if c := tagBody[end]; c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' {
 			break
 		}
 		end++
 	}
 	return strings.ToLower(tagBody[:end])
 }
-
 func applyHTMLTagBreak(b *strings.Builder, name string, closing bool) {
 	ensureNewline := func() {
-		s := b.String()
-		if len(s) == 0 || strings.HasSuffix(s, "\n") || strings.HasSuffix(s, "- ") {
+		if s := b.String(); len(s) == 0 || strings.HasSuffix(s, "\n") || strings.HasSuffix(s, "- ") {
 			return
 		}
 		b.WriteByte('\n')
 	}
-
 	switch name {
 	case "br":
 		if !closing {
@@ -751,7 +544,6 @@ func applyHTMLTagBreak(b *strings.Builder, name string, closing bool) {
 		}
 	}
 }
-
 func normalizePlainText(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -770,15 +562,13 @@ func normalizePlainText(s string) string {
 			}
 			continue
 		}
-		blankRun = 0
-		out = append(out, trimmedRight)
+		blankRun, out = 0, append(out, trimmedRight)
 	}
 	for len(out) > 0 && out[len(out)-1] == "" {
 		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n")
 }
-
 func isOfficialGitHubAPI(apiBase string) bool {
 	u, err := url.Parse(strings.TrimSpace(apiBase))
 	if err != nil {
@@ -786,7 +576,6 @@ func isOfficialGitHubAPI(apiBase string) bool {
 	}
 	return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Host, "api.github.com")
 }
-
 func resolveGHToken(ctx context.Context) string {
 	ghPath := findGHBinary()
 	if ghPath == "" {
@@ -803,7 +592,6 @@ func resolveGHToken(ctx context.Context) string {
 	}
 	return strings.TrimSpace(string(out))
 }
-
 func findGHBinary() string {
 	if p, err := exec.LookPath("gh"); err == nil && p != "" {
 		return p

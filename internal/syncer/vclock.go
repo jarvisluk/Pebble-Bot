@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 )
@@ -25,7 +26,6 @@ func ParseVectorClock(raw string) VectorClock {
 	_ = json.Unmarshal([]byte(raw), &vc)
 	return vc
 }
-
 func (vc VectorClock) MarshalJSONString() string {
 	if len(vc) == 0 {
 		return "{}"
@@ -36,7 +36,6 @@ func (vc VectorClock) MarshalJSONString() string {
 	}
 	return string(b)
 }
-
 func (vc VectorClock) Clone() VectorClock {
 	out := make(VectorClock, len(vc))
 	for k, v := range vc {
@@ -46,15 +45,11 @@ func (vc VectorClock) Clone() VectorClock {
 	}
 	return out
 }
-
 func (vc VectorClock) Increment(hostID string) VectorClock {
-	if hostID == "" {
-		hostID = "local"
-	}
+	hostID = cmp.Or(hostID, "local")
 	vc[hostID] = vc[hostID] + 1
 	return vc
 }
-
 func (vc VectorClock) Compare(other VectorClock) VCOrder {
 	var less, greater bool
 	for k, v := range vc {
@@ -90,7 +85,6 @@ func (vc VectorClock) Compare(other VectorClock) VCOrder {
 		return VCConcurrent
 	}
 }
-
 func (vc VectorClock) Merge(other VectorClock) VectorClock {
 	out := vc.Clone()
 	for k, ov := range other {
@@ -100,7 +94,6 @@ func (vc VectorClock) Merge(other VectorClock) VectorClock {
 	}
 	return out
 }
-
 func (vc VectorClock) MaxClock() uint64 {
 	var max uint64
 	for _, v := range vc {

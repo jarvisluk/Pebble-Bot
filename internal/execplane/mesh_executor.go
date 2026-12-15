@@ -5,10 +5,12 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/mesh"
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"io"
 	"regexp"
 	"sort"
@@ -16,41 +18,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
-const (
-	maxMeshTurnFrameBytes   = 4 << 20
-	meshTurnIOBufSize       = 32 << 10
-	meshTurnChunkBatchDelay = 25 * time.Millisecond
-	meshTurnChunkBatchBytes = 512
-)
-
-const (
-	meshTurnFrameStart        = "start"
-	meshTurnFrameCancel       = "cancel"
-	meshTurnFrameChunk        = "chunk"
-	meshTurnFrameToolUse      = "tool_use"
-	meshTurnFrameStatus       = "status"
-	meshTurnFrameCheckpoint   = "checkpoint"
-	meshTurnFrameApprovalReq  = "approval_req"
-	meshTurnFrameApprovalResp = "approval_resp"
-	meshTurnFrameQuestionReq  = "question_req"
-	meshTurnFrameQuestionResp = "question_resp"
-	meshTurnFrameDone         = "done"
-	meshTurnFrameError        = "error"
-)
+const maxMeshTurnFrameBytes, meshTurnIOBufSize, meshTurnChunkBatchDelay, meshTurnChunkBatchBytes = 4 << 20, 32 << 10, 25 * time.Millisecond, 512
+const meshTurnFrameStart, meshTurnFrameCancel, meshTurnFrameChunk, meshTurnFrameToolUse, meshTurnFrameStatus, meshTurnFrameCheckpoint, meshTurnFrameApprovalReq, meshTurnFrameApprovalResp, meshTurnFrameQuestionReq, meshTurnFrameQuestionResp, meshTurnFrameDone, meshTurnFrameError = "start", "cancel", "chunk", "tool_use", "status", "checkpoint", "approval_req", "approval_resp", "question_req", "question_resp", "done", "error"
 
 var validShellEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-var (
-	meshTurnCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
-	meshTurnCBORDec, _ = cbor.DecOptions{
-		MaxArrayElements: 16384,
-		MaxMapPairs:      4096,
-	}.DecMode()
-)
+var meshTurnCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
+var meshTurnCBORDec, _ = cbor.DecOptions{MaxArrayElements: 16384, MaxMapPairs: 4096}.DecMode()
 
 type MeshTurnStartReq struct {
 	TaskID              string               `cbor:"1,keyasint"`
@@ -78,7 +53,6 @@ type MeshTurnStartReq struct {
 	ExtraEnv            map[string]string    `cbor:"23,keyasint,omitempty"`
 	TimeoutSec          int                  `cbor:"24,keyasint,omitempty"`
 }
-
 type meshTurnFrame struct {
 	Kind         string                      `cbor:"1,keyasint"`
 	ReqID        string                      `cbor:"2,keyasint,omitempty"`
@@ -92,7 +66,6 @@ type meshTurnFrame struct {
 	QuestionResp *harness.QuestionResponse   `cbor:"10,keyasint,omitempty"`
 	Result       *harness.TurnResult         `cbor:"11,keyasint,omitempty"`
 }
-
 type meshTurnFrameWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -125,7 +98,6 @@ type meshChunkBatcher struct {
 func newMeshChunkBatcher(send func(chunk string)) *meshChunkBatcher {
 	return &meshChunkBatcher{send: send}
 }
-
 func (b *meshChunkBatcher) Append(chunk string) {
 	if chunk == "" {
 		return
@@ -143,7 +115,6 @@ func (b *meshChunkBatcher) Append(chunk string) {
 		b.send(toSend)
 	}
 }
-
 func (b *meshChunkBatcher) Flush() {
 	b.mu.Lock()
 	toSend := b.takeLocked()
@@ -152,7 +123,6 @@ func (b *meshChunkBatcher) Flush() {
 		b.send(toSend)
 	}
 }
-
 func (b *meshChunkBatcher) takeLocked() string {
 	if b.timer != nil {
 		b.timer.Stop()
@@ -165,7 +135,6 @@ func (b *meshChunkBatcher) takeLocked() string {
 	b.buf.Reset()
 	return out
 }
-
 func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -187,39 +156,28 @@ func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
 }
 
 type MeshTurnAuthPolicy struct {
-	AllowedWorkdir    string
-	PermissionCeiling string
+	AllowedWorkdir, PermissionCeiling string
 }
-
 type MeshTurnAuthorizer func(peer mesh.PeerID, start *MeshTurnStartReq) (MeshTurnAuthPolicy, error)
-
 type MeshAttachmentMaterializer func(ctx context.Context, peer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error)
-
 type activeMeshTurn struct {
 	dispatchSeq int64
 	cancel      context.CancelFunc
 }
-
 type MeshTurnServer struct {
 	local        Executor
 	auth         MeshTurnAuthorizer
 	materializer MeshAttachmentMaterializer
-
-	mu     sync.Mutex
-	closed bool
-	node   *mesh.Node
-	active map[string]*activeMeshTurn
-	wg     sync.WaitGroup
+	mu           sync.Mutex
+	closed       bool
+	node         *mesh.Node
+	active       map[string]*activeMeshTurn
+	wg           sync.WaitGroup
 }
 
 func NewMeshTurnServer(local Executor, auth MeshTurnAuthorizer) *MeshTurnServer {
-	return &MeshTurnServer{
-		local:  local,
-		auth:   auth,
-		active: make(map[string]*activeMeshTurn),
-	}
+	return &MeshTurnServer{local: local, auth: auth, active: make(map[string]*activeMeshTurn)}
 }
-
 func (s *MeshTurnServer) SetAttachmentMaterializer(fn MeshAttachmentMaterializer) {
 	if s == nil {
 		return
@@ -228,7 +186,6 @@ func (s *MeshTurnServer) SetAttachmentMaterializer(fn MeshAttachmentMaterializer
 	s.materializer = fn
 	s.mu.Unlock()
 }
-
 func (s *MeshTurnServer) AttachToNode(n *mesh.Node) {
 	if s == nil || n == nil {
 		return
@@ -242,7 +199,6 @@ func (s *MeshTurnServer) AttachToNode(n *mesh.Node) {
 	s.mu.Unlock()
 	n.HandleStream(mesh.StreamAgentTurn, s.handleStream)
 }
-
 func (s *MeshTurnServer) Close() {
 	if s == nil {
 		return
@@ -263,7 +219,6 @@ func (s *MeshTurnServer) Close() {
 	}
 	s.active = make(map[string]*activeMeshTurn)
 	s.mu.Unlock()
-
 	if n != nil {
 		n.HandleStream(mesh.StreamAgentTurn, nil)
 	}
@@ -272,11 +227,9 @@ func (s *MeshTurnServer) Close() {
 	}
 	s.wg.Wait()
 }
-
 func meshTurnRunKey(peer mesh.PeerID, taskID string) string {
 	return peer.String() + ":" + strings.TrimSpace(taskID)
 }
-
 func meshPermModeRank(mode string) (int, bool) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case config.PermissionModePlan:
@@ -289,7 +242,6 @@ func meshPermModeRank(mode string) (int, bool) {
 		return 0, false
 	}
 }
-
 func normalizeMeshPermMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case config.PermissionModePlan:
@@ -302,10 +254,8 @@ func normalizeMeshPermMode(mode string) string {
 		return ""
 	}
 }
-
 func restrictPermissionMode(requested, ceiling string) string {
-	ceil := normalizeMeshPermMode(ceiling)
-	req := normalizeMeshPermMode(requested)
+	ceil, req := normalizeMeshPermMode(ceiling), normalizeMeshPermMode(requested)
 	if ceil == "" {
 		if req != "" {
 			return req
@@ -318,25 +268,18 @@ func restrictPermissionMode(requested, ceiling string) string {
 	rRank, rOK := meshPermModeRank(req)
 	cRank, cOK := meshPermModeRank(ceil)
 	if !rOK {
-		req = config.PermissionModeAsk
-		rRank = 1
+		req, rRank = config.PermissionModeAsk, 1
 	}
 	if !cOK {
 		return config.PermissionModePlan
 	}
-	if cRank < rRank {
-		return ceil
-	}
-	return req
+	return zzPick(cRank < rRank, ceil, req)
 }
-
 func (s *MeshTurnServer) cancelActiveTurn(peer mesh.PeerID, taskID string, dispatchSeq int64, reason string) {
 	key := meshTurnRunKey(peer, taskID)
 	s.mu.Lock()
 	act := s.active[key]
-	if act != nil && dispatchSeq > 0 && act.dispatchSeq > 0 && act.dispatchSeq != dispatchSeq {
-		act = nil
-	}
+	zzSet(act != nil && dispatchSeq > 0 && act.dispatchSeq > 0 && act.dispatchSeq != dispatchSeq, &act, nil)
 	if act != nil {
 		delete(s.active, key)
 	}
@@ -348,10 +291,8 @@ func (s *MeshTurnServer) cancelActiveTurn(peer mesh.PeerID, taskID string, dispa
 		_ = s.local.CancelTurn(context.Background(), taskID, dispatchSeq, reason)
 	}
 }
-
 func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
-
 	if s == nil || remotePeer.IsZero() {
 		return
 	}
@@ -361,9 +302,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	if closed {
 		return
 	}
-
-	br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
-	fw := &meshTurnFrameWriter{w: stream}
+	br, fw := bufio.NewReaderSize(stream, meshTurnIOBufSize), &meshTurnFrameWriter{w: stream}
 	first, err := readMeshTurnFrame(br)
 	if err != nil {
 		return
@@ -373,77 +312,42 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		return
 	}
 	if first.Kind != meshTurnFrameStart || first.Start == nil {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameError,
-			TaskID:      first.TaskID,
-			DispatchSeq: first.DispatchSeq,
-			Text:        "expected start frame",
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: first.TaskID, DispatchSeq: first.DispatchSeq, Text: "expected start frame"})
 		return
 	}
 	start := first.Start
 	taskID := strings.TrimSpace(start.TaskID)
+	zzSet(taskID == "", &taskID, strings.TrimSpace(first.TaskID))
 	if taskID == "" {
-		taskID = strings.TrimSpace(first.TaskID)
-	}
-	if taskID == "" {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind: meshTurnFrameError,
-			Text: "taskId is required",
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, Text: "taskId is required"})
 		return
 	}
 	start.TaskID = taskID
-
 	if s.local == nil {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameError,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			Text:        "local executor unavailable",
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "local executor unavailable"})
 		return
 	}
 	if s.auth == nil {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameError,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			Text:        "agent turn authorization unavailable",
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "agent turn authorization unavailable"})
 		return
 	}
 	policy, authErr := s.auth(remotePeer, start)
 	if authErr != nil {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameError,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			Text:        authErr.Error(),
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: authErr.Error()})
 		return
 	}
-
 	s.wg.Add(1)
 	defer s.wg.Done()
-
 	turnBase, _ := harness.WithTurnTimeoutPauseGroup(ctx)
-	var (
-		turnCtx    context.Context
-		turnCancel context.CancelFunc
-	)
+	var turnCtx context.Context
+	var turnCancel context.CancelFunc
 	if start.TimeoutSec > 0 {
 		turnCtx, turnCancel = harness.NewPausableTimeout(turnBase, time.Duration(start.TimeoutSec)*time.Second)
 	} else {
 		turnCtx, turnCancel = context.WithCancel(turnBase)
 	}
 	defer turnCancel()
-
-	runKey := meshTurnRunKey(remotePeer, taskID)
-	entry := &activeMeshTurn{
-		dispatchSeq: start.DispatchSeq,
-		cancel:      turnCancel,
-	}
+	runKey, entry := meshTurnRunKey(remotePeer, taskID), &activeMeshTurn{dispatchSeq: start.DispatchSeq, cancel: turnCancel}
 	var prevCancel context.CancelFunc
 	s.mu.Lock()
 	if s.closed {
@@ -465,14 +369,9 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		}
 		s.mu.Unlock()
 	}()
-
-	var (
-		promptMu         sync.Mutex
-		pendingApprovals = make(map[string]chan harness.PermissionResponse)
-		pendingQuestions = make(map[string]chan harness.QuestionResponse)
-		reqSeq           atomic.Uint64
-	)
-
+	var promptMu sync.Mutex
+	var pendingApprovals, pendingQuestions = make(map[string]chan harness.PermissionResponse), make(map[string]chan harness.QuestionResponse)
+	var reqSeq atomic.Uint64
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -521,22 +420,16 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		}
 	}()
-
-	botCfg := start.Bot
-	effWorkdir := strings.TrimSpace(start.Workdir)
+	botCfg, effWorkdir := start.Bot, strings.TrimSpace(start.Workdir)
 	if allowed := strings.TrimSpace(policy.AllowedWorkdir); allowed != "" {
-		effWorkdir = allowed
-		botCfg.Workspace = allowed
-		start.ConfigWorkspace = ""
+		effWorkdir, botCfg.Workspace, start.ConfigWorkspace = allowed, allowed, ""
 	} else if effWorkdir != "" {
 		botCfg.Workspace = effWorkdir
 	} else if strings.TrimSpace(start.WorktreePath) != "" {
 		effWorkdir = strings.TrimSpace(start.WorktreePath)
 		botCfg.Workspace = effWorkdir
 	}
-	effPermMode := restrictPermissionMode(start.PermissionMode, policy.PermissionCeiling)
-
-	promptText := start.Prompt
+	effPermMode, promptText := restrictPermissionMode(start.PermissionMode, policy.PermissionCeiling), start.Prompt
 	if summary := strings.TrimSpace(start.ContextSummary); summary != "" {
 		if strings.TrimSpace(promptText) != "" {
 			promptText = summary + "\n\n" + promptText
@@ -544,7 +437,6 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			promptText = summary
 		}
 	}
-
 	turnAttachments := append([]harness.Attachment(nil), start.Attachments...)
 	var readOnlyPaths []string
 	if len(turnAttachments) > 0 {
@@ -554,93 +446,40 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		if mat != nil {
 			matAtts, roPaths, matErr := mat(turnCtx, remotePeer, taskID, turnAttachments)
 			if matErr != nil {
-				_ = fw.WriteFrame(meshTurnFrame{
-					Kind:        meshTurnFrameError,
-					TaskID:      taskID,
-					DispatchSeq: start.DispatchSeq,
-					Text:        "materialize remote attachments: " + matErr.Error(),
-				})
+				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "materialize remote attachments: " + matErr.Error()})
 				return
 			}
-			turnAttachments = matAtts
-			readOnlyPaths = roPaths
+			turnAttachments, readOnlyPaths = matAtts, roPaths
 		}
 	}
-
 	chunkBatcher := newMeshChunkBatcher(func(chunk string) {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameChunk,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			Text:        chunk,
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameChunk, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: chunk})
 	})
 	defer chunkBatcher.Flush()
-
 	req := TurnRequest{
-		TaskID:              taskID,
-		DispatchSeq:         start.DispatchSeq,
-		IsFollowUp:          start.IsFollowUp,
-		Bot:                 botCfg,
-		Prompt:              promptText,
-		Attachments:         turnAttachments,
-		SessionID:           start.SessionID,
-		Ephemeral:           start.Ephemeral,
-		NoPool:              start.NoPool,
-		SkipWorkspaceWrites: start.SkipWorkspaceWrites,
-		WorkspaceSandbox:    start.WorkspaceSandbox || botCfg.WorkspaceSandbox,
-		ReadOnlyPaths:       readOnlyPaths,
-		PermissionMode:      effPermMode,
-		ConfigWorkspace:     start.ConfigWorkspace,
-		Workdir:             effWorkdir,
-		WorkspaceID:         start.WorkspaceID,
-		Isolation:           start.Isolation,
-		WorktreePath:        start.WorktreePath,
-		WorktreeBranch:      start.WorktreeBranch,
-		BaseRef:             start.BaseRef,
-		ContextSummary:      start.ContextSummary,
-		SystemPromptAppend:  start.SystemPromptAppend,
-		MCPHubURL:           start.MCPHubURL,
-		ExtraEnv:            cloneStringMap(start.ExtraEnv),
-		TimeoutSec:          start.TimeoutSec,
-		OnText: func(chunk string) {
-			chunkBatcher.Append(chunk)
-		},
+		TaskID: taskID, DispatchSeq: start.DispatchSeq, IsFollowUp: start.IsFollowUp, Bot: botCfg, Prompt: promptText, Attachments: turnAttachments, SessionID: start.SessionID, Ephemeral: start.Ephemeral, NoPool: start.NoPool, SkipWorkspaceWrites: start.SkipWorkspaceWrites, WorkspaceSandbox: start.WorkspaceSandbox || botCfg.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: effPermMode, ConfigWorkspace: start.ConfigWorkspace, Workdir: effWorkdir, WorkspaceID: start.WorkspaceID, Isolation: start.Isolation, WorktreePath: start.WorktreePath, WorktreeBranch: start.WorktreeBranch, BaseRef: start.BaseRef,
+		ContextSummary: start.ContextSummary, SystemPromptAppend: start.SystemPromptAppend, MCPHubURL: start.MCPHubURL, ExtraEnv: cloneStringMap(start.ExtraEnv), TimeoutSec: start.TimeoutSec,
+		OnText: func(chunk string) { chunkBatcher.Append(chunk) },
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameToolUse,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				Text:        toolName,
-			})
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameToolUse, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: toolName})
 		},
 		OnStatus: func(status string) {
 			if status == "" {
 				return
 			}
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameStatus,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				Text:        status,
-			})
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: status})
 		},
 		OnCheckpoint: func(ref string) {
 			if ref == "" {
 				return
 			}
 			chunkBatcher.Flush()
-			_ = fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameCheckpoint,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				Text:        ref,
-			})
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCheckpoint, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: ref})
 		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
 			chunkBatcher.Flush()
@@ -660,18 +499,10 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				delete(pendingApprovals, reqID)
 				promptMu.Unlock()
 			}()
-
 			cpReq := pReq
-			if err := fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameApprovalReq,
-				ReqID:       reqID,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				ApprovalReq: &cpReq,
-			}); err != nil {
+			if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameApprovalReq, ReqID: reqID, TaskID: taskID, DispatchSeq: start.DispatchSeq, ApprovalReq: &cpReq}); err != nil {
 				return harness.PermissionResponse{Decision: "reject", Reason: err.Error()}, err
 			}
-
 			select {
 			case resp := <-ch:
 				return resp, nil
@@ -699,18 +530,10 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 				delete(pendingQuestions, reqID)
 				promptMu.Unlock()
 			}()
-
 			cpReq := qReq
-			if err := fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameQuestionReq,
-				ReqID:       reqID,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				QuestionReq: &cpReq,
-			}); err != nil {
+			if err := fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameQuestionReq, ReqID: reqID, TaskID: taskID, DispatchSeq: start.DispatchSeq, QuestionReq: &cpReq}); err != nil {
 				return harness.QuestionResponse{Cancelled: true, Message: err.Error()}, err
 			}
-
 			select {
 			case resp := <-ch:
 				return resp, nil
@@ -721,23 +544,11 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		},
 	}
-
-	_ = fw.WriteFrame(meshTurnFrame{
-		Kind:        meshTurnFrameStatus,
-		TaskID:      taskID,
-		DispatchSeq: start.DispatchSeq,
-		Text:        "running",
-	})
-
+	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameStatus, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: "running"})
 	res, runErr := s.local.RunTurn(turnCtx, req)
 	chunkBatcher.Flush()
 	if runErr != nil {
-		_ = fw.WriteFrame(meshTurnFrame{
-			Kind:        meshTurnFrameError,
-			TaskID:      taskID,
-			DispatchSeq: start.DispatchSeq,
-			Text:        runErr.Error(),
-		})
+		_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameError, TaskID: taskID, DispatchSeq: start.DispatchSeq, Text: runErr.Error()})
 		_ = stream.Close()
 		<-readerDone
 		return
@@ -745,15 +556,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	if res == nil {
 		res = &harness.TurnResult{BotID: botCfg.ID, SessionID: start.SessionID}
 	}
-	if res.BotID == "" {
-		res.BotID = botCfg.ID
-	}
-	_ = fw.WriteFrame(meshTurnFrame{
-		Kind:        meshTurnFrameDone,
-		TaskID:      taskID,
-		DispatchSeq: start.DispatchSeq,
-		Result:      res,
-	})
+	res.BotID = cmp.Or(res.BotID, botCfg.ID)
+	_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameDone, TaskID: taskID, DispatchSeq: start.DispatchSeq, Result: res})
 	_ = stream.Close()
 	<-readerDone
 }
@@ -763,36 +567,22 @@ type MeshRemoteExecutor struct {
 	peer      mesh.PeerID
 	node      *mesh.Node
 	inspectFn func(context.Context) (PeerCapability, error)
-
-	mu      sync.Mutex
-	started map[string]bool
+	mu        sync.Mutex
+	started   map[string]bool
 }
 
 var _ Executor = (*MeshRemoteExecutor)(nil)
 
-func NewMeshRemoteExecutor(
-	deviceID string,
-	peer mesh.PeerID,
-	node *mesh.Node,
-	inspectFn func(context.Context) (PeerCapability, error),
-) *MeshRemoteExecutor {
+func NewMeshRemoteExecutor(deviceID string, peer mesh.PeerID, node *mesh.Node, inspectFn func(context.Context) (PeerCapability, error)) *MeshRemoteExecutor {
 	id := strings.TrimSpace(deviceID)
 	if id == "" && !peer.IsZero() {
 		id = peer.String()
 	}
-	return &MeshRemoteExecutor{
-		deviceID:  id,
-		peer:      peer,
-		node:      node,
-		inspectFn: inspectFn,
-		started:   make(map[string]bool),
-	}
+	return &MeshRemoteExecutor{deviceID: id, peer: peer, node: node, inspectFn: inspectFn, started: make(map[string]bool)}
 }
-
 func (e *MeshRemoteExecutor) PeerID() string          { return e.deviceID }
 func (e *MeshRemoteExecutor) MeshPeerID() mesh.PeerID { return e.peer }
 func (e *MeshRemoteExecutor) IsLocal() bool           { return false }
-
 func (e *MeshRemoteExecutor) HasStartedTask(taskID string) bool {
 	if e == nil {
 		return false
@@ -801,7 +591,6 @@ func (e *MeshRemoteExecutor) HasStartedTask(taskID string) bool {
 	defer e.mu.Unlock()
 	return e.started[strings.TrimSpace(taskID)]
 }
-
 func (e *MeshRemoteExecutor) EvictTask(taskID string) {
 	if e == nil {
 		return
@@ -810,7 +599,6 @@ func (e *MeshRemoteExecutor) EvictTask(taskID string) {
 	delete(e.started, strings.TrimSpace(taskID))
 	e.mu.Unlock()
 }
-
 func (e *MeshRemoteExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
 	if e == nil {
 		return PeerCapability{}, errors.New("mesh remote executor is nil")
@@ -827,18 +615,8 @@ func (e *MeshRemoteExecutor) InspectCapabilities(ctx context.Context) (PeerCapab
 			}
 		}
 	}
-	return PeerCapability{
-		PeerID:         e.deviceID,
-		Name:           e.deviceID,
-		IsLocal:        false,
-		Online:         online,
-		PriorityTier:   PriorityStandard,
-		PriorityWeight: DefaultWeightStandard,
-		HasAgent:       true,
-		HasShell:       true,
-	}, nil
+	return PeerCapability{PeerID: e.deviceID, Name: e.deviceID, IsLocal: false, Online: online, PriorityTier: PriorityStandard, PriorityWeight: DefaultWeightStandard, HasAgent: true, HasShell: true}, nil
 }
-
 func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
 	if e == nil || e.node == nil || e.peer.IsZero() {
 		return nil, fmt.Errorf("mesh peer %q is unavailable", e.PeerID())
@@ -848,56 +626,17 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		return nil, fmt.Errorf("open mesh agent stream: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
-
-	taskID := strings.TrimSpace(req.TaskID)
-	fw := &meshTurnFrameWriter{w: stream}
-	startFrame := meshTurnFrame{
-		Kind:        meshTurnFrameStart,
-		TaskID:      taskID,
-		DispatchSeq: req.DispatchSeq,
-		Start: &MeshTurnStartReq{
-			TaskID:              taskID,
-			DispatchSeq:         req.DispatchSeq,
-			IsFollowUp:          req.IsFollowUp,
-			Bot:                 req.Bot,
-			Prompt:              req.Prompt,
-			Attachments:         append([]harness.Attachment(nil), req.Attachments...),
-			SessionID:           req.SessionID,
-			Ephemeral:           req.Ephemeral,
-			NoPool:              req.NoPool,
-			SkipWorkspaceWrites: req.SkipWorkspaceWrites,
-			WorkspaceSandbox:    req.WorkspaceSandbox,
-			PermissionMode:      req.PermissionMode,
-			ConfigWorkspace:     req.ConfigWorkspace,
-			Workdir:             req.Workdir,
-			WorkspaceID:         req.WorkspaceID,
-			Isolation:           req.Isolation,
-			WorktreePath:        req.WorktreePath,
-			WorktreeBranch:      req.WorktreeBranch,
-			BaseRef:             req.BaseRef,
-			ContextSummary:      req.ContextSummary,
-			SystemPromptAppend:  req.SystemPromptAppend,
-			MCPHubURL:           req.MCPHubURL,
-			ExtraEnv:            cloneStringMap(req.ExtraEnv),
-			TimeoutSec:          req.TimeoutSec,
-		},
-	}
+	taskID, fw := strings.TrimSpace(req.TaskID), &meshTurnFrameWriter{w: stream}
+	startFrame := meshTurnFrame{Kind: meshTurnFrameStart, TaskID: taskID, DispatchSeq: req.DispatchSeq, Start: &MeshTurnStartReq{TaskID: taskID, DispatchSeq: req.DispatchSeq, IsFollowUp: req.IsFollowUp, Bot: req.Bot, Prompt: req.Prompt, Attachments: append([]harness.Attachment(nil), req.Attachments...), SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox, PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, Workdir: req.Workdir, WorkspaceID: req.WorkspaceID, Isolation: req.Isolation, WorktreePath: req.WorktreePath, WorktreeBranch: req.WorktreeBranch, BaseRef: req.BaseRef, ContextSummary: req.ContextSummary, SystemPromptAppend: req.SystemPromptAppend, MCPHubURL: req.MCPHubURL, ExtraEnv: cloneStringMap(req.ExtraEnv), TimeoutSec: req.TimeoutSec}}
 	if err := fw.WriteFrame(startFrame); err != nil {
 		return nil, fmt.Errorf("send mesh turn start: %w", err)
 	}
-
-	turnDone := make(chan struct{})
-	cancelDone := make(chan struct{})
+	turnDone, cancelDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(cancelDone)
 		select {
 		case <-ctx.Done():
-			_ = fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameCancel,
-				TaskID:      taskID,
-				DispatchSeq: req.DispatchSeq,
-				Text:        "context canceled",
-			})
+			_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: req.DispatchSeq, Text: "context canceled"})
 			_ = stream.Close()
 		case <-turnDone:
 		}
@@ -906,23 +645,13 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		close(turnDone)
 		<-cancelDone
 	}()
-
-	var (
-		chunkBuf strings.Builder
-		tools    []string
-		wg       sync.WaitGroup
-	)
+	var chunkBuf strings.Builder
+	var tools []string
+	var wg sync.WaitGroup
 	defer wg.Wait()
-
 	buildPartial := func() *harness.TurnResult {
-		return &harness.TurnResult{
-			BotID:     req.Bot.ID,
-			SessionID: req.SessionID,
-			Text:      strings.TrimSpace(chunkBuf.String()),
-			Tools:     append([]string(nil), tools...),
-		}
+		return &harness.TurnResult{BotID: req.Bot.ID, SessionID: req.SessionID, Text: strings.TrimSpace(chunkBuf.String()), Tools: append([]string(nil), tools...)}
 	}
-
 	markStarted := func() {
 		if taskID == "" {
 			return
@@ -931,7 +660,6 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		e.started[taskID] = true
 		e.mu.Unlock()
 	}
-
 	br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
 	for {
 		f, rerr := readMeshTurnFrame(br)
@@ -974,8 +702,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			if f.ApprovalReq == nil {
 				continue
 			}
-			reqID := f.ReqID
-			pReq := *f.ApprovalReq
+			reqID, pReq := f.ReqID, *f.ApprovalReq
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -990,20 +717,13 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				} else {
 					resp = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
 				}
-				_ = fw.WriteFrame(meshTurnFrame{
-					Kind:         meshTurnFrameApprovalResp,
-					ReqID:        reqID,
-					TaskID:       taskID,
-					DispatchSeq:  req.DispatchSeq,
-					ApprovalResp: &resp,
-				})
+				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameApprovalResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, ApprovalResp: &resp})
 			}()
 		case meshTurnFrameQuestionReq:
 			if f.QuestionReq == nil {
 				continue
 			}
-			reqID := f.ReqID
-			qReq := *f.QuestionReq
+			reqID, qReq := f.ReqID, *f.QuestionReq
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -1018,13 +738,7 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				} else {
 					resp = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
 				}
-				_ = fw.WriteFrame(meshTurnFrame{
-					Kind:         meshTurnFrameQuestionResp,
-					ReqID:        reqID,
-					TaskID:       taskID,
-					DispatchSeq:  req.DispatchSeq,
-					QuestionResp: &resp,
-				})
+				_ = fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameQuestionResp, ReqID: reqID, TaskID: taskID, DispatchSeq: req.DispatchSeq, QuestionResp: &resp})
 			}()
 		case meshTurnFrameDone:
 			markStarted()
@@ -1050,7 +764,6 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		}
 	}
 }
-
 func (e *MeshRemoteExecutor) CancelTurn(ctx context.Context, taskID string, dispatchSeq int64, reason string) error {
 	if e == nil || e.node == nil || e.peer.IsZero() {
 		return nil
@@ -1070,18 +783,9 @@ func (e *MeshRemoteExecutor) CancelTurn(ctx context.Context, taskID string, disp
 	}
 	defer func() { _ = stream.Close() }()
 	fw := &meshTurnFrameWriter{w: stream}
-	return fw.WriteFrame(meshTurnFrame{
-		Kind:        meshTurnFrameCancel,
-		TaskID:      taskID,
-		DispatchSeq: dispatchSeq,
-		Text:        reason,
-	})
+	return fw.WriteFrame(meshTurnFrame{Kind: meshTurnFrameCancel, TaskID: taskID, DispatchSeq: dispatchSeq, Text: reason})
 }
-
-func singleQuotePOSIXShell(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
-}
-
+func singleQuotePOSIXShell(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 func buildMeshShellCommandWithEnv(cmdText string, env map[string]string) (string, error) {
 	if len(env) == 0 {
 		return cmdText, nil
@@ -1106,7 +810,6 @@ func buildMeshShellCommandWithEnv(cmdText string, env map[string]string) (string
 	b.WriteString(cmdText)
 	return b.String(), nil
 }
-
 func (e *MeshRemoteExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
 	if e == nil || e.node == nil || e.peer.IsZero() {
 		return &ShellResult{OK: false, ExitCode: 1, Error: "mesh peer is unavailable"}, fmt.Errorf("mesh peer %q is unavailable", e.PeerID())
@@ -1119,7 +822,6 @@ func (e *MeshRemoteExecutor) RunShell(ctx context.Context, req ShellRequest) (*S
 	if err != nil {
 		return &ShellResult{OK: false, ExitCode: 1, Error: err.Error()}, err
 	}
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1129,15 +831,11 @@ func (e *MeshRemoteExecutor) RunShell(ctx context.Context, req ShellRequest) (*S
 		runCtx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
 		defer cancel()
 	}
-
-	client, err := mesh.DialSSH(runCtx, e.node, e.peer, mesh.SSHDialOptions{
-		Workspace: strings.TrimSpace(req.Cwd),
-	})
+	client, err := mesh.DialSSH(runCtx, e.node, e.peer, mesh.SSHDialOptions{Workspace: strings.TrimSpace(req.Cwd)})
 	if err != nil {
 		return &ShellResult{OK: false, ExitCode: 1, Error: err.Error()}, err
 	}
 	defer func() { _ = client.Close() }()
-
 	outBuf := &cappedBuffer{limit: maxLocalShellOutputBytes}
 	var outMu sync.Mutex
 	w := &lockedCappedWriter{mu: &outMu, dst: outBuf}
@@ -1162,7 +860,6 @@ func (w *lockedCappedWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	return w.dst.Write(p)
 }
-
 func cloneStringMap(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil

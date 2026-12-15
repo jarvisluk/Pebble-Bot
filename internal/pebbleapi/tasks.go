@@ -1,6 +1,7 @@
 package pebbleapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,56 +12,34 @@ import (
 )
 
 type TaskListRequest struct {
-	BotID    string
-	Kind     string
-	Status   string
-	RippleID string
-	Limit    int
+	BotID, Kind, Status, RippleID string
+	Limit                         int
 }
-
 type TaskSpawnRequest struct {
-	BotID          string
-	Title          string
-	Prompt         string
-	Kind           string
-	DeviceID       string
-	WorkspaceID    string
-	ProjectID      string `json:"projectId,omitempty"`
-	FromRef        string `json:"fromRef,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	Isolation      string
-	IncludeDirty   *bool
-	SetupCmd       string
-	Harness        string
-	Model          string
-	PermissionMode string
-	Workdir        string
-	Delivery       string
-	DependsOn      []string
-	ParentTaskID   string
-	TimeoutSec     int
-	Hop            *int
+	BotID, Title, Prompt, Kind, DeviceID, WorkspaceID           string
+	ProjectID                                                   string `json:"projectId,omitempty"`
+	FromRef                                                     string `json:"fromRef,omitempty"`
+	Branch                                                      string `json:"branch,omitempty"`
+	Isolation                                                   string
+	IncludeDirty                                                *bool
+	SetupCmd, Harness, Model, PermissionMode, Workdir, Delivery string
+	DependsOn                                                   []string
+	ParentTaskID                                                string
+	TimeoutSec                                                  int
+	Hop                                                         *int
 }
-
 type TaskUpdateRequest struct {
-	TaskID         string
-	Harness        *string
-	Model          *string
-	PermissionMode *string
+	TaskID                         string
+	Harness, Model, PermissionMode *string
 }
-
 type TaskReadRequest struct {
 	TaskID        string
 	AfterSeq      int64
 	Limit         int
 	IncludeChunks bool
 }
-
 type TaskApproveRequest struct {
-	ApprovalID string
-	Decision   string
-	OptionID   string
-	Reason     string
+	ApprovalID, Decision, OptionID, Reason string
 }
 
 func (c *Client) ListTasks(ctx context.Context, req TaskListRequest) ([]byte, error) {
@@ -72,25 +51,16 @@ func (c *Client) ListTasks(ctx context.Context, req TaskListRequest) ([]byte, er
 		return nil, errors.New("botId or taskId is required")
 	}
 	q := url.Values{}
-	if strings.TrimSpace(req.Kind) != "" {
-		q.Set("kind", strings.TrimSpace(req.Kind))
-	}
-	if strings.TrimSpace(req.Status) != "" {
-		q.Set("status", strings.TrimSpace(req.Status))
-	}
-	if strings.TrimSpace(req.RippleID) != "" {
-		q.Set("rippleId", strings.TrimSpace(req.RippleID))
-	}
-	if req.Limit > 0 {
-		q.Set("limit", strconv.Itoa(req.Limit))
-	}
+	zzIf(strings.TrimSpace(req.Kind) != "", func() { q.Set("kind", strings.TrimSpace(req.Kind)) })
+	zzIf(strings.TrimSpace(req.Status) != "", func() { q.Set("status", strings.TrimSpace(req.Status)) })
+	zzIf(strings.TrimSpace(req.RippleID) != "", func() { q.Set("rippleId", strings.TrimSpace(req.RippleID)) })
+	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
 	apiPath := "/api/bots/" + url.PathEscape(target) + "/tasks"
 	if enc := q.Encode(); enc != "" {
 		apiPath += "?" + enc
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) GetTask(ctx context.Context, taskID string) ([]byte, error) {
 	if err := c.Check(CapTaskRead, "task_status"); err != nil {
 		return nil, err
@@ -101,7 +71,6 @@ func (c *Client) GetTask(ctx context.Context, taskID string) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(tid), nil)
 }
-
 func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_spawn"); err != nil {
 		return nil, err
@@ -114,75 +83,28 @@ func (c *Client) SpawnTask(ctx context.Context, req TaskSpawnRequest) ([]byte, e
 		return nil, errors.New("caller bot ID is unknown")
 	}
 	hop := c.hop
-	if req.Hop != nil {
-		hop = *req.Hop
-	}
-	parentTaskID := strings.TrimSpace(req.ParentTaskID)
-	if parentTaskID == "" {
-		parentTaskID = c.taskID
-	}
-
-	payload := map[string]any{
-		"prompt": req.Prompt,
-		"hop":    hop,
-	}
-	if strings.TrimSpace(req.Title) != "" {
-		payload["title"] = strings.TrimSpace(req.Title)
-	}
-	if strings.TrimSpace(req.Kind) != "" {
-		payload["kind"] = strings.TrimSpace(req.Kind)
-	}
-	if strings.TrimSpace(req.DeviceID) != "" {
-		payload["deviceId"] = strings.TrimSpace(req.DeviceID)
-	}
-	if strings.TrimSpace(req.WorkspaceID) != "" {
-		payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID)
-	}
-	if strings.TrimSpace(req.ProjectID) != "" {
-		payload["projectId"] = strings.TrimSpace(req.ProjectID)
-	}
-	if strings.TrimSpace(req.FromRef) != "" {
-		payload["fromRef"] = strings.TrimSpace(req.FromRef)
-	}
-	if strings.TrimSpace(req.Branch) != "" {
-		payload["branch"] = strings.TrimSpace(req.Branch)
-	}
-	if strings.TrimSpace(req.Isolation) != "" {
-		payload["isolation"] = strings.TrimSpace(req.Isolation)
-	}
-	if req.IncludeDirty != nil {
-		payload["includeDirty"] = *req.IncludeDirty
-	}
-	if strings.TrimSpace(req.SetupCmd) != "" {
-		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
-	}
-	if strings.TrimSpace(req.Harness) != "" {
-		payload["harness"] = strings.TrimSpace(req.Harness)
-	}
-	if strings.TrimSpace(req.Model) != "" {
-		payload["model"] = strings.TrimSpace(req.Model)
-	}
-	if strings.TrimSpace(req.PermissionMode) != "" {
-		payload["permissionMode"] = strings.TrimSpace(req.PermissionMode)
-	}
-	if strings.TrimSpace(req.Workdir) != "" {
-		payload["workdir"] = strings.TrimSpace(req.Workdir)
-	}
-	if strings.TrimSpace(req.Delivery) != "" {
-		payload["delivery"] = strings.TrimSpace(req.Delivery)
-	}
-	if len(req.DependsOn) > 0 {
-		payload["dependsOn"] = req.DependsOn
-	}
-	if parentTaskID != "" {
-		payload["parentTaskId"] = parentTaskID
-	}
-	if req.TimeoutSec > 0 {
-		payload["timeoutSec"] = req.TimeoutSec
-	}
+	zzIf(req.Hop != nil, func() { hop = *req.Hop })
+	parentTaskID, payload := cmp.Or(strings.TrimSpace(req.ParentTaskID), c.taskID), map[string]any{"prompt": req.Prompt, "hop": hop}
+	zzIf(strings.TrimSpace(req.Title) != "", func() { payload["title"] = strings.TrimSpace(req.Title) })
+	zzIf(strings.TrimSpace(req.Kind) != "", func() { payload["kind"] = strings.TrimSpace(req.Kind) })
+	zzIf(strings.TrimSpace(req.DeviceID) != "", func() { payload["deviceId"] = strings.TrimSpace(req.DeviceID) })
+	zzIf(strings.TrimSpace(req.WorkspaceID) != "", func() { payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID) })
+	zzIf(strings.TrimSpace(req.ProjectID) != "", func() { payload["projectId"] = strings.TrimSpace(req.ProjectID) })
+	zzIf(strings.TrimSpace(req.FromRef) != "", func() { payload["fromRef"] = strings.TrimSpace(req.FromRef) })
+	zzIf(strings.TrimSpace(req.Branch) != "", func() { payload["branch"] = strings.TrimSpace(req.Branch) })
+	zzIf(strings.TrimSpace(req.Isolation) != "", func() { payload["isolation"] = strings.TrimSpace(req.Isolation) })
+	zzIf(req.IncludeDirty != nil, func() { payload["includeDirty"] = *req.IncludeDirty })
+	zzIf(strings.TrimSpace(req.SetupCmd) != "", func() { payload["setupCmd"] = strings.TrimSpace(req.SetupCmd) })
+	zzIf(strings.TrimSpace(req.Harness) != "", func() { payload["harness"] = strings.TrimSpace(req.Harness) })
+	zzIf(strings.TrimSpace(req.Model) != "", func() { payload["model"] = strings.TrimSpace(req.Model) })
+	zzIf(strings.TrimSpace(req.PermissionMode) != "", func() { payload["permissionMode"] = strings.TrimSpace(req.PermissionMode) })
+	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
+	zzIf(strings.TrimSpace(req.Delivery) != "", func() { payload["delivery"] = strings.TrimSpace(req.Delivery) })
+	zzIf(len(req.DependsOn) > 0, func() { payload["dependsOn"] = req.DependsOn })
+	zzIf(parentTaskID != "", func() { payload["parentTaskId"] = parentTaskID })
+	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/tasks", payload)
 }
-
 func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, error) {
 	if err := c.Check(CapTaskRead, "task_read"); err != nil {
 		return nil, err
@@ -196,15 +118,9 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 		return nil, err
 	}
 	q := url.Values{}
-	if req.AfterSeq > 0 {
-		q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10))
-	}
-	if req.Limit > 0 {
-		q.Set("limit", strconv.Itoa(req.Limit))
-	}
-	if !req.IncludeChunks {
-		q.Set("excludeChunks", "1")
-	}
+	zzIf(req.AfterSeq > 0, func() { q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10)) })
+	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
+	zzIf(!req.IncludeChunks, func() { q.Set("excludeChunks", "1") })
 	evPath := "/api/tasks/" + url.PathEscape(tid) + "/events"
 	if enc := q.Encode(); enc != "" {
 		evPath += "?" + enc
@@ -217,16 +133,11 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 		Events json.RawMessage `json:"events"`
 	}
 	_ = json.Unmarshal(evBody, &evDoc)
-	return json.Marshal(map[string]any{
-		"task":   json.RawMessage(taskBody),
-		"events": evDoc.Events,
-	})
+	return json.Marshal(map[string]any{"task": json.RawMessage(taskBody), "events": evDoc.Events})
 }
-
 func (c *Client) SendTask(ctx context.Context, taskID, message string) ([]byte, error) {
 	return c.SendTaskWithMode(ctx, taskID, message, "")
 }
-
 func (c *Client) SendTaskWithMode(ctx context.Context, taskID, message, mode string) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_send"); err != nil {
 		return nil, err
@@ -235,15 +146,12 @@ func (c *Client) SendTaskWithMode(ctx context.Context, taskID, message, mode str
 	if tid == "" || strings.TrimSpace(message) == "" {
 		return nil, errors.New("taskId and message are required")
 	}
-	payload := map[string]any{
-		"message": message,
-	}
+	payload := map[string]any{"message": message}
 	if m := strings.ToLower(strings.TrimSpace(mode)); m != "" {
 		payload["mode"] = m
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/send", payload)
 }
-
 func (c *Client) CancelTask(ctx context.Context, taskID string) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task_cancel"); err != nil {
 		return nil, err
@@ -254,31 +162,24 @@ func (c *Client) CancelTask(ctx context.Context, taskID string) ([]byte, error) 
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/cancel", nil)
 }
-
 func (c *Client) ApproveTask(ctx context.Context, req TaskApproveRequest) ([]byte, error) {
 	if err := c.CheckLive(ctx, CapTaskApprove, "task_approve"); err != nil {
 		return nil, err
 	}
-	aid := strings.TrimSpace(req.ApprovalID)
-	decision := strings.TrimSpace(req.Decision)
+	aid, decision := strings.TrimSpace(req.ApprovalID), strings.TrimSpace(req.Decision)
 	if aid == "" || decision == "" {
 		return nil, errors.New("approvalId and decision are required")
 	}
-	payload := map[string]any{
-		"decision": decision,
-	}
+	payload := map[string]any{"decision": decision}
 	if opt := strings.TrimSpace(req.OptionID); opt != "" {
 		payload["optionId"] = opt
 	}
 	if reason := strings.TrimSpace(req.Reason); reason != "" {
 		payload["reason"] = reason
 	}
-	if c.selfBotID != "" {
-		payload["callerBotId"] = c.selfBotID
-	}
+	zzIf(c.selfBotID != "", func() { payload["callerBotId"] = c.selfBotID })
 	return c.DoJSON(ctx, http.MethodPost, "/api/approvals/"+url.PathEscape(aid)+"/reply", payload)
 }
-
 func (c *Client) TaskDiff(ctx context.Context, taskID string) ([]byte, error) {
 	if err := c.Check(CapTaskRead, "task diff"); err != nil {
 		return nil, err
@@ -289,7 +190,6 @@ func (c *Client) TaskDiff(ctx context.Context, taskID string) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/tasks/"+url.PathEscape(tid)+"/diff", nil)
 }
-
 func (c *Client) TaskRollback(ctx context.Context, taskID string, removeWorktree bool) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task rollback"); err != nil {
 		return nil, err
@@ -298,21 +198,17 @@ func (c *Client) TaskRollback(ctx context.Context, taskID string, removeWorktree
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/rollback", map[string]any{
-		"removeWorktree": removeWorktree,
-	})
+	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/rollback", map[string]any{"removeWorktree": removeWorktree})
 }
 
 type TaskLandOptions struct {
-	RemoveWorktree bool
-	LandToMain     bool
-	CommitMessage  string
+	RemoveWorktree, LandToMain bool
+	CommitMessage              string
 }
 
 func (c *Client) TaskLand(ctx context.Context, taskID string, removeWorktree bool) ([]byte, error) {
 	return c.TaskLandWithOptions(ctx, taskID, TaskLandOptions{RemoveWorktree: removeWorktree})
 }
-
 func (c *Client) TaskLandWithOptions(ctx context.Context, taskID string, opts TaskLandOptions) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task land"); err != nil {
 		return nil, err
@@ -321,18 +217,13 @@ func (c *Client) TaskLandWithOptions(ctx context.Context, taskID string, opts Ta
 	if tid == "" {
 		return nil, errors.New("taskId is required")
 	}
-	payload := map[string]any{
-		"removeWorktree": opts.RemoveWorktree,
-	}
-	if opts.LandToMain {
-		payload["landToMain"] = true
-	}
+	payload := map[string]any{"removeWorktree": opts.RemoveWorktree}
+	zzIf(opts.LandToMain, func() { payload["landToMain"] = true })
 	if msg := strings.TrimSpace(opts.CommitMessage); msg != "" {
 		payload["commitMessage"] = msg
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/tasks/"+url.PathEscape(tid)+"/land", payload)
 }
-
 func (c *Client) TaskUpdate(ctx context.Context, req TaskUpdateRequest) ([]byte, error) {
 	if err := c.Check(CapTaskMutate, "task update"); err != nil {
 		return nil, err
@@ -342,15 +233,9 @@ func (c *Client) TaskUpdate(ctx context.Context, req TaskUpdateRequest) ([]byte,
 		return nil, errors.New("taskId is required")
 	}
 	payload := map[string]any{}
-	if req.Harness != nil {
-		payload["harness"] = strings.TrimSpace(*req.Harness)
-	}
-	if req.Model != nil {
-		payload["model"] = strings.TrimSpace(*req.Model)
-	}
-	if req.PermissionMode != nil {
-		payload["permissionMode"] = strings.TrimSpace(*req.PermissionMode)
-	}
+	zzIf(req.Harness != nil, func() { payload["harness"] = strings.TrimSpace(*req.Harness) })
+	zzIf(req.Model != nil, func() { payload["model"] = strings.TrimSpace(*req.Model) })
+	zzIf(req.PermissionMode != nil, func() { payload["permissionMode"] = strings.TrimSpace(*req.PermissionMode) })
 	if len(payload) == 0 {
 		return nil, errors.New("at least one field (harness, model, permissionMode) is required")
 	}

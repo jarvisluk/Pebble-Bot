@@ -1,14 +1,13 @@
 package channel
 
 import (
+	"bot-hub/internal/diaglog"
 	"encoding/json"
 	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-
-	"bot-hub/internal/diaglog"
 )
 
 func (s *HTTPServer) diagLogs() *diaglog.Store {
@@ -23,32 +22,19 @@ func (s *HTTPServer) diagLogs() *diaglog.Store {
 	})
 	return s.fallbackDiagLogs
 }
-
 func (s *HTTPServer) logDiag(level, category, msg string, fields map[string]string) {
 	st := s.diagLogs()
 	if st == nil {
 		return
 	}
-	lvl := diaglog.NormalizeLevel(level)
-	hostID := s.selfHostID()
+	lvl, hostID := diaglog.NormalizeLevel(level), s.selfHostID()
 	hostName := hostID
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		hostName = strings.TrimSpace(hn)
 	}
-	st.Append(diaglog.Entry{
-		Level:      lvl,
-		Source:     "hub",
-		SourceID:   hostID,
-		SourceName: hostName,
-		Category:   category,
-		Message:    msg,
-		Fields:     fields,
-	})
-	if lvl == "warn" || lvl == "error" {
-		log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields)
-	}
+	st.Append(diaglog.Entry{Level: lvl, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
+	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields) })
 }
-
 func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var sinceSeq uint64
@@ -63,24 +49,9 @@ func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) 
 			limit = v
 		}
 	}
-	res := s.diagLogs().Query(diaglog.QueryFilter{
-		Source:   q.Get("source"),
-		SourceID: q.Get("sourceId"),
-		Category: q.Get("category"),
-		Level:    q.Get("level"),
-		Query:    q.Get("q"),
-		SinceSeq: sinceSeq,
-		Limit:    limit,
-	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"entries":   res.Entries,
-		"latestSeq": res.LatestSeq,
-		"sources":   res.Sources,
-		"total":     res.Total,
-		"enabled":   true,
-	})
+	res := s.diagLogs().Query(diaglog.QueryFilter{Source: q.Get("source"), SourceID: q.Get("sourceId"), Category: q.Get("category"), Level: q.Get("level"), Query: q.Get("q"), SinceSeq: sinceSeq, Limit: limit})
+	writeJSON(w, http.StatusOK, map[string]any{"entries": res.Entries, "latestSeq": res.LatestSeq, "sources": res.Sources, "total": res.Total, "enabled": true})
 }
-
 func (s *HTTPServer) handleDebugLogsPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	var req struct {
@@ -97,40 +68,22 @@ func (s *HTTPServer) handleDebugLogsPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"accepted": 0})
 		return
 	}
-	if len(req.Entries) > diaglog.MaxBatchEntries {
-		req.Entries = req.Entries[len(req.Entries)-diaglog.MaxBatchEntries:]
-	}
+	zzIf(len(req.Entries) > diaglog.MaxBatchEntries, func() { req.Entries = req.Entries[len(req.Entries)-diaglog.MaxBatchEntries:] })
 	defaultSource := strings.TrimSpace(req.Source)
-	if defaultSource == "" {
-		defaultSource = strings.TrimSpace(r.Header.Get("X-Pebble-Client"))
-	}
+	zzIf(defaultSource == "", func() { defaultSource = strings.TrimSpace(r.Header.Get("X-Pebble-Client")) })
 	defaultSourceID := strings.TrimSpace(req.SourceID)
-	if defaultSourceID == "" {
-		defaultSourceID = strings.TrimSpace(r.Header.Get("X-Pebble-Client-Id"))
-	}
+	zzIf(defaultSourceID == "", func() { defaultSourceID = strings.TrimSpace(r.Header.Get("X-Pebble-Client-Id")) })
 	defaultSourceName := strings.TrimSpace(req.SourceName)
 	for i := range req.Entries {
-		if strings.TrimSpace(req.Entries[i].Source) == "" {
-			req.Entries[i].Source = defaultSource
-		}
-		if strings.TrimSpace(req.Entries[i].SourceID) == "" {
-			req.Entries[i].SourceID = defaultSourceID
-		}
-		if strings.TrimSpace(req.Entries[i].SourceName) == "" {
-			req.Entries[i].SourceName = defaultSourceName
-		}
+		zzIf(strings.TrimSpace(req.Entries[i].Source) == "", func() { req.Entries[i].Source = defaultSource })
+		zzIf(strings.TrimSpace(req.Entries[i].SourceID) == "", func() { req.Entries[i].SourceID = defaultSourceID })
+		zzIf(strings.TrimSpace(req.Entries[i].SourceName) == "", func() { req.Entries[i].SourceName = defaultSourceName })
 	}
 	stored := s.diagLogs().AppendBatch(req.Entries)
 	var latestSeq uint64
-	if len(stored) > 0 {
-		latestSeq = stored[len(stored)-1].Seq
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"accepted":  len(stored),
-		"latestSeq": latestSeq,
-	})
+	zzIf(len(stored) > 0, func() { latestSeq = stored[len(stored)-1].Seq })
+	writeJSON(w, http.StatusOK, map[string]any{"accepted": len(stored), "latestSeq": latestSeq})
 }
-
 func (s *HTTPServer) handleDebugLogsClear(w http.ResponseWriter, _ *http.Request) {
 	s.diagLogs().Clear()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

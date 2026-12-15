@@ -1,6 +1,7 @@
 package execplane
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,19 +11,13 @@ type Router struct {
 	BatteryPenalty int
 }
 
-func NewRouter() *Router {
-	return &Router{
-		BatteryPenalty: DefaultBatteryPenalty,
-	}
-}
-
+func NewRouter() *Router { return &Router{BatteryPenalty: DefaultBatteryPenalty} }
 func (r *Router) batteryPenalty() int {
 	if r != nil && r.BatteryPenalty > 0 {
 		return r.BatteryPenalty
 	}
 	return DefaultBatteryPenalty
 }
-
 func normalizeTaskKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case TaskKindCoding:
@@ -51,19 +46,13 @@ func (r *Router) scoreBrainPeer(p PeerCapability) int {
 	}
 	if p.OnBattery {
 		score -= r.batteryPenalty()
-		if score < 1 {
-			score = 1
-		}
+		score = max(score, 1)
 	}
 	return score
 }
-
 func evaluateBrainEligibility(p PeerCapability, wantHarness string, allowFallback bool) (eligible bool, selectedHarness string, isFallback bool, diag string) {
-	tier := p.EffectiveTier()
-	label := strings.TrimSpace(p.PeerID)
-	if label == "" {
-		label = p.DisplayName()
-	}
+	tier, label := p.EffectiveTier(), strings.TrimSpace(p.PeerID)
+	zzIf(label == "", func() { label = p.DisplayName() })
 	if !p.Online {
 		return false, "", false, fmt.Sprintf("%s (%s): offline", label, tier)
 	}
@@ -80,10 +69,7 @@ func evaluateBrainEligibility(p PeerCapability, wantHarness string, allowFallbac
 			return false, "", false, fmt.Sprintf("%s (%s): missing harness %q", label, tier, want)
 		}
 		if !isAuthReady(hc.AuthStatus) {
-			st := strings.TrimSpace(hc.AuthStatus)
-			if st == "" {
-				st = "unknown"
-			}
+			st := cmp.Or(strings.TrimSpace(hc.AuthStatus), "unknown")
 			return false, "", false, fmt.Sprintf("%s (%s): harness %q auth is %q (requires ready)", label, tier, want, st)
 		}
 		return true, hc.Kind, false, ""
@@ -97,7 +83,6 @@ func evaluateBrainEligibility(p PeerCapability, wantHarness string, allowFallbac
 	}
 	return true, ready[0], want != "" && !strings.EqualFold(ready[0], want), ""
 }
-
 func compareBrainCandidates(a, b brainCandidate) int {
 	if a.score != b.score {
 		if a.score > b.score {
@@ -119,13 +104,11 @@ func compareBrainCandidates(a, b brainCandidate) int {
 	}
 	return strings.Compare(a.peer.PeerID, b.peer.PeerID)
 }
-
 func selectBestBrain(cands []brainCandidate) (brainCandidate, bool, bool) {
 	if len(cands) == 0 {
 		return brainCandidate{}, false, false
 	}
-	var higher []brainCandidate
-	var onDemand []brainCandidate
+	var higher, onDemand []brainCandidate
 	for _, c := range cands {
 		if c.isOnDemand {
 			onDemand = append(onDemand, c)
@@ -133,19 +116,13 @@ func selectBestBrain(cands []brainCandidate) (brainCandidate, bool, bool) {
 			higher = append(higher, c)
 		}
 	}
-	pool := higher
-	usedOnDemandFallback := false
-	if len(pool) == 0 {
-		pool = onDemand
-		usedOnDemandFallback = true
-	}
+	pool, usedOnDemandFallback := higher, false
+	zzIf(len(pool) == 0, func() { pool, usedOnDemandFallback = onDemand, true })
 	slices.SortFunc(pool, compareBrainCandidates)
 	return pool[0], true, usedOnDemandFallback
 }
-
 func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID, taskKind string) (*PeerCapability, bool, error) {
-	dev := strings.TrimSpace(explicitDeviceID)
-	if dev != "" {
+	if dev := strings.TrimSpace(explicitDeviceID); dev != "" {
 		wantLocal := strings.EqualFold(dev, "local")
 		for i := range peers {
 			p := peers[i]
@@ -161,20 +138,13 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID,
 				return &cp, true, nil
 			}
 		}
-		return nil, true, &PlacementError{
-			Code:         ErrCodeTargetPeerNotFound,
-			TargetPeerID: dev,
-			Message:      fmt.Sprintf("remote device %q not found", dev),
-		}
+		return nil, true, &PlacementError{Code: ErrCodeTargetPeerNotFound, TargetPeerID: dev, Message: fmt.Sprintf("remote device %q not found", dev)}
 	}
-
 	wsID := strings.TrimSpace(targetWorkspaceID)
 	if wsID != "" {
 		var matched []PeerCapability
 		for _, p := range peers {
-			if p.HasWorkspace(wsID) {
-				matched = append(matched, p)
-			}
+			zzIf(p.HasWorkspace(wsID), func() { matched = append(matched, p) })
 		}
 		if len(matched) == 1 {
 			cp := matched[0]
@@ -197,7 +167,6 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID,
 			return &cp, false, nil
 		}
 	}
-
 	if taskKind == TaskKindDesktop {
 		for i := range peers {
 			if peers[i].IsLocal && peers[i].Online && peers[i].HasDesktop {
@@ -206,45 +175,28 @@ func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID,
 			}
 		}
 	}
-
 	return nil, false, nil
 }
-
 func chooseSplitMode(req PlacementRequest, taskKind string, target PeerCapability) (PlacementMode, error) {
 	if taskKind == TaskKindDesktop {
 		if !target.HasDesktop {
-			return "", &PlacementError{
-				Code:         ErrCodeTargetHandsDenied,
-				TargetPeerID: target.PeerID,
-				Message:      fmt.Sprintf("remote device %q does not have desktop permission enabled", target.PeerID),
-			}
+			return "", &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, Message: fmt.Sprintf("remote device %q does not have desktop permission enabled", target.PeerID)}
 		}
 		return ModeSplitRemoteTools, nil
 	}
 	if target.IsClientOnly() {
-		return "", &PlacementError{
-			Code:         ErrCodeTargetHandsDenied,
-			TargetPeerID: target.PeerID,
-			Message:      fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly),
-		}
+		return "", &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, Message: fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly)}
 	}
 	if req.ProjectGitSynced && !req.RequireTargetEnv && taskKind != TaskKindShell {
 		return ModeSplitGitSync, nil
 	}
 	if !target.HasShell {
-		return "", &PlacementError{
-			Code:         ErrCodeTargetHandsDenied,
-			TargetPeerID: target.PeerID,
-			Message:      fmt.Sprintf("remote device %q does not have \"Run Agents\" permission enabled and lacks remote shell access for split execution", target.PeerID),
-		}
+		return "", &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, Message: fmt.Sprintf("remote device %q does not have \"Run Agents\" permission enabled and lacks remote shell access for split execution", target.PeerID)}
 	}
 	return ModeSplitRemoteShell, nil
 }
-
 func (r *Router) DecidePlacement(peers []PeerCapability, req PlacementRequest) (PlacementDecision, error) {
-	wantHarness := strings.TrimSpace(req.RequestedHarness)
-	taskKind := normalizeTaskKind(req.TaskKind)
-
+	wantHarness, taskKind := strings.TrimSpace(req.RequestedHarness), normalizeTaskKind(req.TaskKind)
 	target, explicitTarget, targetErr := findTargetPeer(peers, req.ExplicitDeviceID, req.TargetWorkspaceID, taskKind)
 	if targetErr != nil {
 		if pe, ok := targetErr.(*PlacementError); ok {
@@ -253,14 +205,8 @@ func (r *Router) DecidePlacement(peers []PeerCapability, req PlacementRequest) (
 		return PlacementDecision{}, targetErr
 	}
 	if target != nil && !target.Online {
-		return PlacementDecision{}, &PlacementError{
-			Code:             ErrCodeTargetPeerOffline,
-			TargetPeerID:     target.PeerID,
-			RequestedHarness: wantHarness,
-			Message:          fmt.Sprintf("remote device %q is offline", target.PeerID),
-		}
+		return PlacementDecision{}, &PlacementError{Code: ErrCodeTargetPeerOffline, TargetPeerID: target.PeerID, RequestedHarness: wantHarness, Message: fmt.Sprintf("remote device %q is offline", target.PeerID)}
 	}
-
 	decision, primaryDiags, err := r.decidePass(peers, req, wantHarness, taskKind, target, explicitTarget, false)
 	if err == nil {
 		return decision, nil
@@ -279,147 +225,66 @@ func (r *Router) DecidePlacement(peers []PeerCapability, req PlacementRequest) (
 	}
 	return PlacementDecision{}, err
 }
-
-func (r *Router) decidePass(
-	peers []PeerCapability,
-	req PlacementRequest,
-	wantHarness string,
-	taskKind string,
-	target *PeerCapability,
-	explicitTarget bool,
-	allowFallback bool,
-) (PlacementDecision, []string, error) {
-	// Case 1: Target peer identified (explicit device, workspace owner, or local desktop).
+func (r *Router) decidePass(peers []PeerCapability, req PlacementRequest, wantHarness, taskKind string, target *PeerCapability, explicitTarget, allowFallback bool) (PlacementDecision, []string, error) {
 	if target != nil {
 		if taskKind == TaskKindDesktop && !target.HasDesktop {
-			return PlacementDecision{}, nil, &PlacementError{
-				Code:             ErrCodeTargetHandsDenied,
-				TargetPeerID:     target.PeerID,
-				RequestedHarness: wantHarness,
-				Message:          fmt.Sprintf("device %q does not have desktop permission enabled", target.PeerID),
-			}
+			return PlacementDecision{}, nil, &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, RequestedHarness: wantHarness, Message: fmt.Sprintf("device %q does not have desktop permission enabled", target.PeerID)}
 		}
 		if taskKind == TaskKindShell {
 			if target.IsClientOnly() {
-				return PlacementDecision{}, nil, &PlacementError{
-					Code:             ErrCodeTargetHandsDenied,
-					TargetPeerID:     target.PeerID,
-					RequestedHarness: wantHarness,
-					Message:          fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly),
-				}
+				return PlacementDecision{}, nil, &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, RequestedHarness: wantHarness, Message: fmt.Sprintf("device %q has priorityTier %q and cannot execute agent or shell tasks", target.PeerID, PriorityClientOnly)}
 			}
 			if !target.HasShell {
-				return PlacementDecision{}, nil, &PlacementError{
-					Code:             ErrCodeTargetHandsDenied,
-					TargetPeerID:     target.PeerID,
-					RequestedHarness: wantHarness,
-					Message:          fmt.Sprintf("device %q does not have shell execution permission enabled", target.PeerID),
-				}
+				return PlacementDecision{}, nil, &PlacementError{Code: ErrCodeTargetHandsDenied, TargetPeerID: target.PeerID, RequestedHarness: wantHarness, Message: fmt.Sprintf("device %q does not have shell execution permission enabled", target.PeerID)}
 			}
 		}
 		eligible, selected, isFB, targetDiag := evaluateBrainEligibility(*target, wantHarness, allowFallback)
 		if eligible {
-			mode := ModeRemoteSamePeer
-			if target.IsLocal {
-				mode = ModeLocalSamePeer
-			}
-			score := r.scoreBrainPeer(*target)
+			mode, score := zzPick(target.IsLocal, ModeLocalSamePeer, ModeRemoteSamePeer), r.scoreBrainPeer(*target)
 			reason := fmt.Sprintf("same-peer execution on %s (%s, score=%d) with ready harness %q", target.PeerID, target.EffectiveTier(), score, selected)
 			if isFB {
 				reason = fmt.Sprintf("same-peer fallback execution on %s (%s, score=%d) using ready harness %q (requested %q unavailable)", target.PeerID, target.EffectiveTier(), score, selected, wantHarness)
 			}
-			return PlacementDecision{
-				Mode:            mode,
-				BrainPeerID:     target.PeerID,
-				BrainPeerName:   target.DisplayName(),
-				BrainIsLocal:    target.IsLocal,
-				HandsPeerID:     target.PeerID,
-				HandsPeerName:   target.DisplayName(),
-				HandsIsLocal:    target.IsLocal,
-				SelectedHarness: selected,
-				HarnessFallback: isFB,
-				EffectiveScore:  score,
-				Reason:          reason,
-			}, nil, nil
+			return PlacementDecision{Mode: mode, BrainPeerID: target.PeerID, BrainPeerName: target.DisplayName(), BrainIsLocal: target.IsLocal, HandsPeerID: target.PeerID, HandsPeerName: target.DisplayName(), HandsIsLocal: target.IsLocal, SelectedHarness: selected, HarnessFallback: isFB, EffectiveScore: score, Reason: reason}, nil, nil
 		}
-
-		// Target peer is NOT eligible as Brain -> Brain-Hands Split!
 		splitMode, splitErr := chooseSplitMode(req, taskKind, *target)
 		if splitErr != nil {
 			if pe, ok := splitErr.(*PlacementError); ok {
 				pe.RequestedHarness = wantHarness
-				if targetDiag != "" {
-					pe.PeerDiagnostics = []string{targetDiag}
-				}
+				zzIf(targetDiag != "", func() { pe.PeerDiagnostics = []string{targetDiag} })
 			}
 			return PlacementDecision{}, []string{targetDiag}, splitErr
 		}
-
 		var cands []brainCandidate
 		var diags []string
 		for _, p := range peers {
 			if p.PeerID == target.PeerID && p.IsLocal == target.IsLocal {
-				if targetDiag != "" {
-					diags = append(diags, targetDiag)
-				}
+				zzIf(targetDiag != "", func() { diags = append(diags, targetDiag) })
 				continue
 			}
 			ok, sel, fb, d := evaluateBrainEligibility(p, wantHarness, allowFallback)
 			if !ok {
-				if d != "" {
-					diags = append(diags, d)
-				}
+				zzIf(d != "", func() { diags = append(diags, d) })
 				continue
 			}
-			cands = append(cands, brainCandidate{
-				peer:            p,
-				selectedHarness: sel,
-				harnessFallback: fb,
-				score:           r.scoreBrainPeer(p),
-				isOnDemand:      p.EffectiveTier() == PriorityOnDemand,
-			})
+			cands = append(cands, brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(p), isOnDemand: p.EffectiveTier() == PriorityOnDemand})
 		}
-
 		best, found, usedOnDemand := selectBestBrain(cands)
 		if !found {
 			return PlacementDecision{}, diags, buildNoEligibleBrainError(wantHarness, target.PeerID, diags)
 		}
-
-		reason := fmt.Sprintf("brain-hands split (%s): target %s lacks ready harness %q; routed brain to %s (%s, score=%d, active=%d, rtt=%dms)",
-			splitMode, target.PeerID, wantHarness, best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs)
-		if usedOnDemand {
-			reason += " [on_demand fallback: no higher-tier brain peer eligible]"
-		}
-		if best.harnessFallback {
-			reason += fmt.Sprintf(" [harness fallback: %q -> %q]", wantHarness, best.selectedHarness)
-		}
-		if explicitTarget {
-			reason += " [explicit target]"
-		}
-		return PlacementDecision{
-			Mode:            splitMode,
-			BrainPeerID:     best.peer.PeerID,
-			BrainPeerName:   best.peer.DisplayName(),
-			BrainIsLocal:    best.peer.IsLocal,
-			HandsPeerID:     target.PeerID,
-			HandsPeerName:   target.DisplayName(),
-			HandsIsLocal:    target.IsLocal,
-			SelectedHarness: best.selectedHarness,
-			HarnessFallback: best.harnessFallback,
-			EffectiveScore:  best.score,
-			Reason:          reason,
-		}, diags, nil
+		reason := fmt.Sprintf("brain-hands split (%s): target %s lacks ready harness %q; routed brain to %s (%s, score=%d, active=%d, rtt=%dms)", splitMode, target.PeerID, wantHarness, best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs)
+		zzIf(usedOnDemand, func() { reason += " [on_demand fallback: no higher-tier brain peer eligible]" })
+		zzIf(best.harnessFallback, func() { reason += fmt.Sprintf(" [harness fallback: %q -> %q]", wantHarness, best.selectedHarness) })
+		zzIf(explicitTarget, func() { reason += " [explicit target]" })
+		return PlacementDecision{Mode: splitMode, BrainPeerID: best.peer.PeerID, BrainPeerName: best.peer.DisplayName(), BrainIsLocal: best.peer.IsLocal, HandsPeerID: target.PeerID, HandsPeerName: target.DisplayName(), HandsIsLocal: target.IsLocal, SelectedHarness: best.selectedHarness, HarnessFallback: best.harnessFallback, EffectiveScore: best.score, Reason: reason}, diags, nil
 	}
-
-	// Case 2: No explicit target peer -> select highest-priority eligible Brain peer across the mesh.
 	var cands []brainCandidate
 	var diags []string
 	for _, p := range peers {
 		ok, sel, fb, d := evaluateBrainEligibility(p, wantHarness, allowFallback)
 		if !ok {
-			if d != "" {
-				diags = append(diags, d)
-			}
+			zzIf(d != "", func() { diags = append(diags, d) })
 			continue
 		}
 		if taskKind == TaskKindDesktop && !p.HasDesktop {
@@ -430,47 +295,18 @@ func (r *Router) decidePass(
 			diags = append(diags, fmt.Sprintf("%s (%s): shell execution disabled", p.PeerID, p.EffectiveTier()))
 			continue
 		}
-		cands = append(cands, brainCandidate{
-			peer:            p,
-			selectedHarness: sel,
-			harnessFallback: fb,
-			score:           r.scoreBrainPeer(p),
-			isOnDemand:      p.EffectiveTier() == PriorityOnDemand,
-		})
+		cands = append(cands, brainCandidate{peer: p, selectedHarness: sel, harnessFallback: fb, score: r.scoreBrainPeer(p), isOnDemand: p.EffectiveTier() == PriorityOnDemand})
 	}
-
 	best, found, usedOnDemand := selectBestBrain(cands)
 	if !found {
 		return PlacementDecision{}, diags, buildNoEligibleBrainError(wantHarness, "", diags)
 	}
-
-	mode := ModeRemoteSamePeer
-	if best.peer.IsLocal {
-		mode = ModeLocalSamePeer
-	}
-	reason := fmt.Sprintf("priority-weighted placement selected %s (%s, score=%d, active=%d, rtt=%dms) with ready harness %q",
-		best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs, best.selectedHarness)
-	if usedOnDemand {
-		reason += " [on_demand fallback: no higher-tier brain peer eligible]"
-	}
-	if best.harnessFallback {
-		reason += fmt.Sprintf(" [harness fallback: %q -> %q]", wantHarness, best.selectedHarness)
-	}
-	return PlacementDecision{
-		Mode:            mode,
-		BrainPeerID:     best.peer.PeerID,
-		BrainPeerName:   best.peer.DisplayName(),
-		BrainIsLocal:    best.peer.IsLocal,
-		HandsPeerID:     best.peer.PeerID,
-		HandsPeerName:   best.peer.DisplayName(),
-		HandsIsLocal:    best.peer.IsLocal,
-		SelectedHarness: best.selectedHarness,
-		HarnessFallback: best.harnessFallback,
-		EffectiveScore:  best.score,
-		Reason:          reason,
-	}, diags, nil
+	mode := zzPick(best.peer.IsLocal, ModeLocalSamePeer, ModeRemoteSamePeer)
+	reason := fmt.Sprintf("priority-weighted placement selected %s (%s, score=%d, active=%d, rtt=%dms) with ready harness %q", best.peer.PeerID, best.peer.EffectiveTier(), best.score, best.peer.ActiveTasks, best.peer.RTTMs, best.selectedHarness)
+	zzIf(usedOnDemand, func() { reason += " [on_demand fallback: no higher-tier brain peer eligible]" })
+	zzIf(best.harnessFallback, func() { reason += fmt.Sprintf(" [harness fallback: %q -> %q]", wantHarness, best.selectedHarness) })
+	return PlacementDecision{Mode: mode, BrainPeerID: best.peer.PeerID, BrainPeerName: best.peer.DisplayName(), BrainIsLocal: best.peer.IsLocal, HandsPeerID: best.peer.PeerID, HandsPeerName: best.peer.DisplayName(), HandsIsLocal: best.peer.IsLocal, SelectedHarness: best.selectedHarness, HarnessFallback: best.harnessFallback, EffectiveScore: best.score, Reason: reason}, diags, nil
 }
-
 func buildNoEligibleBrainError(wantHarness, targetPeerID string, diags []string) *PlacementError {
 	sortedDiags := append([]string(nil), diags...)
 	slices.Sort(sortedDiags)
@@ -484,13 +320,7 @@ func buildNoEligibleBrainError(wantHarness, targetPeerID string, diags []string)
 		b.WriteString(": ")
 		b.WriteString(strings.Join(sortedDiags, "; "))
 	}
-	return &PlacementError{
-		Code:             ErrCodeNoEligibleBrainPeer,
-		Message:          b.String(),
-		RequestedHarness: wantHarness,
-		TargetPeerID:     targetPeerID,
-		PeerDiagnostics:  sortedDiags,
-	}
+	return &PlacementError{Code: ErrCodeNoEligibleBrainPeer, Message: b.String(), RequestedHarness: wantHarness, TargetPeerID: targetPeerID, PeerDiagnostics: sortedDiags}
 }
 
 type embeddingCandidate struct {
@@ -538,7 +368,6 @@ func compareEmbeddingCandidates(a, b embeddingCandidate) int {
 	}
 	return strings.Compare(a.peer.PeerID, b.peer.PeerID)
 }
-
 func (r *Router) SelectEmbeddingPeers(peers []PeerCapability, model string) []PeerCapability {
 	var cands []embeddingCandidate
 	for _, p := range peers {
@@ -549,11 +378,7 @@ func (r *Router) SelectEmbeddingPeers(peers []PeerCapability, model string) []Pe
 		if score <= 0 {
 			continue
 		}
-		cands = append(cands, embeddingCandidate{
-			peer:       p,
-			score:      score,
-			isOnDemand: p.EffectiveTier() == PriorityOnDemand,
-		})
+		cands = append(cands, embeddingCandidate{peer: p, score: score, isOnDemand: p.EffectiveTier() == PriorityOnDemand})
 	}
 	if len(cands) == 0 {
 		return nil

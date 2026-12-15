@@ -1,172 +1,18 @@
-export type MarkdownHrefKind = 'external' | 'file' | 'unsafe';
-
-export interface WorkspaceLinkContext {
-  botId?: string;
-  botWorkspace?: string;
-  currentFilePath?: string;
-}
-
-export type ResolvedWorkspaceLink =
-  | { kind: 'file' | 'files'; relPath: string }
-  | { kind: 'unmapped_file'; path: string };
-
+export type MarkdownHrefKind = 'external' | 'file' | 'unsafe'; export interface WorkspaceLinkContext { botId?: string; botWorkspace?: string; currentFilePath?: string; } export type ResolvedWorkspaceLink = | { kind: 'file' | 'files'; relPath: string; } | { kind: 'unmapped_file'; path: string; };
 export function classifyMarkdownHref(rawUrl: string, allowMailto = true): MarkdownHrefKind {
-  const trimmed = String(rawUrl || '').trim();
-  if (!trimmed) return 'unsafe';
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith('http://') || lower.startsWith('https://')) return 'external';
-  if (allowMailto && lower.startsWith('mailto:')) return 'external';
-  if (lower.startsWith('file://')) return 'file';
-  if (trimmed.startsWith('#') || trimmed.startsWith('//')) return 'unsafe';
-  if (/[\x00-\x1f]/.test(trimmed)) return 'unsafe';
-  const firstDelimiter = trimmed.search(/[/?#]/);
-  const head = firstDelimiter === -1 ? trimmed : trimmed.slice(0, firstDelimiter);
-  if (head.includes(':')) return 'unsafe';
-  return 'file';
+  const trimmed = String(rawUrl || '').trim(); if (!trimmed) return 'unsafe'; const lower = trimmed.toLowerCase(); if (lower.startsWith('http://') || lower.startsWith('https://')) return 'external'; if (allowMailto && lower.startsWith('mailto:')) return 'external'; if (lower.startsWith('file://')) return 'file'; if (trimmed.startsWith('#') || trimmed.startsWith('//')) return 'unsafe'; if (/[\x00-\x1f]/.test(trimmed)) return 'unsafe'; const firstDelimiter = trimmed.search(/[/?#]/); const head = firstDelimiter === -1 ? trimmed : trimmed.slice(0, firstDelimiter); if (head.includes(':')) return 'unsafe'; return 'file';
 }
-
-function safeDecodeURIComponent(s: string): string {
-  return s.replace(/%[0-9a-fA-F]{2}(?:%[0-9a-fA-F]{2})*/g, (seq) => {
-    try {
-      return decodeURIComponent(seq);
-    } catch {
-      return seq;
-    }
-  });
-}
-
-function stripQueryAndHash(raw: string): string {
-  const hashIdx = raw.indexOf('#');
-  const noHash = hashIdx === -1 ? raw : raw.slice(0, hashIdx);
-  const qIdx = noHash.indexOf('?');
-  return qIdx === -1 ? noHash : noHash.slice(0, qIdx);
-}
-
-function normalizeSlashes(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-}
-
-function normalizePathSegments(rel: string): string | null {
-  const parts = rel.split('/');
-  const out: string[] = [];
-  for (const part of parts) {
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      if (out.length === 0) return null;
-      out.pop();
-      continue;
-    }
-    out.push(part);
-  }
-  return out.join('/');
-}
-
-function extractFileUrlPath(rawHref: string): string {
-  let rest = rawHref.trim().replace(/^file:\/\//i, '');
-  if (/^localhost\//i.test(rest)) {
-    rest = rest.slice('localhost'.length);
-  }
-  rest = stripQueryAndHash(rest);
-  rest = safeDecodeURIComponent(rest);
-  rest = normalizeSlashes(rest);
-  if (/^\/[a-zA-Z]:\//.test(rest)) {
-    rest = rest.slice(1);
-  }
-  return rest;
-}
-
-function trimTrailingSlash(p: string): string {
-  return p.length > 1 ? p.replace(/\/+$/, '') : p;
-}
-
-function parentDirOf(p: string): string {
-  const clean = trimTrailingSlash(p);
-  const idx = clean.lastIndexOf('/');
-  if (idx <= 0) return '';
-  return clean.slice(0, idx);
-}
-
+function safeDecodeURIComponent(s: string): string { return s.replace(/%[0-9a-fA-F]{2}(?:%[0-9a-fA-F]{2})*/g, (seq) => { try { return decodeURIComponent(seq); } catch { return seq; } }); } function stripQueryAndHash(raw: string): string { const hashIdx = raw.indexOf('#'); const noHash = hashIdx === -1 ? raw : raw.slice(0, hashIdx); const qIdx = noHash.indexOf('?'); return qIdx === -1 ? noHash : noHash.slice(0, qIdx); } function normalizeSlashes(p: string): string { return p.replace(/\\/g, '/').replace(/\/{2,}/g, '/'); }
+function normalizePathSegments(rel: string): string | null { const parts = rel.split('/'); const out: string[] = []; for (const part of parts) { if (!part || part === '.') continue; if (part === '..') { if (out.length === 0) return null; out.pop(); continue; } out.push(part); } return out.join('/'); }
+function extractFileUrlPath(rawHref: string): string { let rest = rawHref.trim().replace(/^file:\/\//i, ''); if (/^localhost\//i.test(rest)) { rest = rest.slice('localhost'.length); } rest = stripQueryAndHash(rest); rest = safeDecodeURIComponent(rest); rest = normalizeSlashes(rest); if (/^\/[a-zA-Z]:\//.test(rest)) { rest = rest.slice(1); } return rest; } function trimTrailingSlash(p: string): string { return p.length > 1 ? p.replace(/\/+$/, '') : p; } function parentDirOf(p: string): string { const clean = trimTrailingSlash(p); const idx = clean.lastIndexOf('/'); if (idx <= 0) return ''; return clean.slice(0, idx); }
 export function resolveWorkspaceLink(
-  rawHref: string,
-  ctx: WorkspaceLinkContext = {}
+  rawHref: string, ctx: WorkspaceLinkContext = {}
 ): ResolvedWorkspaceLink | null {
-  const trimmed = String(rawHref || '').trim();
-  if (!trimmed) return null;
-  const kind = classifyMarkdownHref(trimmed, true);
-  if (kind !== 'file') return null;
-
-  const isFileUrl = trimmed.toLowerCase().startsWith('file://');
+  const trimmed = String(rawHref || '').trim(); if (!trimmed) return null; const kind = classifyMarkdownHref(trimmed, true); if (kind !== 'file') return null; const isFileUrl = trimmed.toLowerCase().startsWith('file://');
   if (!isFileUrl) {
-    const rawPath = safeDecodeURIComponent(stripQueryAndHash(trimmed));
-    const isExplicitDir = rawPath.endsWith('/') || rawPath === '.' || rawPath === './';
-    const baseDir = ctx.currentFilePath
-      ? ctx.currentFilePath.includes('/')
-        ? ctx.currentFilePath.slice(0, ctx.currentFilePath.lastIndexOf('/'))
-        : ''
-      : '';
-    const joined =
-      rawPath.startsWith('/') || !baseDir ? rawPath.replace(/^\/+/, '') : `${baseDir}/${rawPath}`;
-    const cleanRel = normalizePathSegments(normalizeSlashes(joined));
-    if (cleanRel === null) {
-      return { kind: 'unmapped_file', path: rawPath };
-    }
-    if (!cleanRel || isExplicitDir) {
-      return { kind: 'files', relPath: cleanRel };
-    }
-    return { kind: 'file', relPath: cleanRel };
+    const rawPath = safeDecodeURIComponent(stripQueryAndHash(trimmed)); const isExplicitDir = rawPath.endsWith('/') || rawPath === '.' || rawPath === './'; const baseDir = ctx.currentFilePath ? ctx.currentFilePath.includes('/') ? ctx.currentFilePath.slice(0, ctx.currentFilePath.lastIndexOf('/')) : '' : ''; const joined = rawPath.startsWith('/') || !baseDir ? rawPath.replace(/^\/+/, '') : `${baseDir}/${rawPath}`; const cleanRel = normalizePathSegments(normalizeSlashes(joined)); if (cleanRel === null) { return { kind: 'unmapped_file', path: rawPath }; } if (!cleanRel || isExplicitDir) { return { kind: 'files', relPath: cleanRel }; } return { kind: 'file', relPath: cleanRel };
   }
-
-  const decoded = extractFileUrlPath(trimmed);
-  const isExplicitDir = decoded.endsWith('/');
-  const cleanAbs = trimTrailingSlash(decoded);
-  const wsNorm = ctx.botWorkspace ? trimTrailingSlash(normalizeSlashes(ctx.botWorkspace.trim())) : '';
-  const botId = (ctx.botId || '').trim();
-
-  let mappedRel: string | null = null;
-  if (wsNorm) {
-    if (cleanAbs === wsNorm) {
-      mappedRel = '';
-    } else if (cleanAbs.startsWith(`${wsNorm}/`)) {
-      mappedRel = cleanAbs.slice(wsNorm.length + 1);
-    } else {
-      const wsParent = parentDirOf(wsNorm);
-      const sharedRoot = wsParent ? `${wsParent}/_shared` : '';
-      if (sharedRoot && cleanAbs === sharedRoot) {
-        mappedRel = '_shared';
-      } else if (sharedRoot && cleanAbs.startsWith(`${sharedRoot}/`)) {
-        mappedRel = `_shared/${cleanAbs.slice(sharedRoot.length + 1)}`;
-      }
-    }
-  }
-
-  if (mappedRel === null) {
-    const sharedMarker = '/workspaces/_shared/';
-    const sharedIdx = cleanAbs.indexOf(sharedMarker);
-    if (sharedIdx !== -1) {
-      mappedRel = `_shared/${cleanAbs.slice(sharedIdx + sharedMarker.length)}`;
-    } else if (cleanAbs.endsWith('/workspaces/_shared')) {
-      mappedRel = '_shared';
-    } else if (botId) {
-      const botMarker = `/workspaces/${botId}/`;
-      const botIdx = cleanAbs.indexOf(botMarker);
-      if (botIdx !== -1) {
-        mappedRel = cleanAbs.slice(botIdx + botMarker.length);
-      } else if (cleanAbs.endsWith(`/workspaces/${botId}`)) {
-        mappedRel = '';
-      }
-    }
-  }
-
-  if (mappedRel === null) {
-    return { kind: 'unmapped_file', path: decoded };
-  }
-
-  const cleanRel = normalizePathSegments(mappedRel);
-  if (cleanRel === null) {
-    return { kind: 'unmapped_file', path: decoded };
-  }
-  if (isExplicitDir || cleanRel === '' || cleanRel === '_shared') {
-    return { kind: 'files', relPath: cleanRel };
-  }
-  return { kind: 'file', relPath: cleanRel };
+  const decoded = extractFileUrlPath(trimmed); const isExplicitDir = decoded.endsWith('/'); const cleanAbs = trimTrailingSlash(decoded); const wsNorm = ctx.botWorkspace ? trimTrailingSlash(normalizeSlashes(ctx.botWorkspace.trim())) : ''; const botId = (ctx.botId || '').trim(); let mappedRel: string | null = null;
+  if (wsNorm) { if (cleanAbs === wsNorm) { mappedRel = ''; } else if (cleanAbs.startsWith(`${wsNorm}/`)) { mappedRel = cleanAbs.slice(wsNorm.length + 1); } else { const wsParent = parentDirOf(wsNorm); const sharedRoot = wsParent ? `${wsParent}/_shared` : ''; if (sharedRoot && cleanAbs === sharedRoot) { mappedRel = '_shared'; } else if (sharedRoot && cleanAbs.startsWith(`${sharedRoot}/`)) { mappedRel = `_shared/${cleanAbs.slice(sharedRoot.length + 1)}`; } } }
+  if (mappedRel === null) { const sharedMarker = '/workspaces/_shared/'; const sharedIdx = cleanAbs.indexOf(sharedMarker); if (sharedIdx !== -1) { mappedRel = `_shared/${cleanAbs.slice(sharedIdx + sharedMarker.length)}`; } else if (cleanAbs.endsWith('/workspaces/_shared')) { mappedRel = '_shared'; } else if (botId) { const botMarker = `/workspaces/${botId}/`; const botIdx = cleanAbs.indexOf(botMarker); if (botIdx !== -1) { mappedRel = cleanAbs.slice(botIdx + botMarker.length); } else if (cleanAbs.endsWith(`/workspaces/${botId}`)) { mappedRel = ''; } } } if (mappedRel === null) { return { kind: 'unmapped_file', path: decoded }; } const cleanRel = normalizePathSegments(mappedRel); if (cleanRel === null) { return { kind: 'unmapped_file', path: decoded }; } if (isExplicitDir || cleanRel === '' || cleanRel === '_shared') { return { kind: 'files', relPath: cleanRel }; } return { kind: 'file', relPath: cleanRel };
 }

@@ -1,9 +1,15 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/tunnel"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/coder/websocket"
 	"math"
 	"net/http"
 	"net/url"
@@ -11,13 +17,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/mesh"
-	"bot-hub/internal/tunnel"
 )
 
 type peerDesktopMeshStartReq struct {
@@ -29,7 +28,6 @@ type peerDesktopMeshStartReq struct {
 	MaxH           int    `json:"maxH,omitempty"`
 	TransportClass string `json:"transportClass,omitempty"`
 }
-
 type peerDesktopMeshStartResp struct {
 	OK               bool               `json:"ok"`
 	PeerID           string             `json:"peerId,omitempty"`
@@ -40,20 +38,17 @@ type peerDesktopMeshStartResp struct {
 	AllowPeerControl bool               `json:"allowPeerControl"`
 	Status           desktop.HostStatus `json:"status,omitempty"`
 }
-
 type peerDesktopMeshStopReq struct {
 	PeerID      string `json:"peerId,omitempty"`
 	Slot        string `json:"slot,omitempty"`
 	DisplaySlot uint16 `json:"displaySlot,omitempty"`
 }
-
 type peerDesktopMeshClipboardReq struct {
 	Action   string `json:"action"`
 	Slot     string `json:"slot,omitempty"`
 	ClientID string `json:"clientId,omitempty"`
 	Text     string `json:"text,omitempty"`
 }
-
 type peerDesktopMeshClipboardResp struct {
 	OK    bool   `json:"ok"`
 	Text  string `json:"text,omitempty"`
@@ -65,8 +60,7 @@ func (s *HTTPServer) resolveRequestViewerMeshPeer(r *http.Request, requestedPeer
 	reqRaw := strings.TrimSpace(requestedPeerID)
 	if pm, ok := tunnel.PeerMetaFromContext(r.Context()); ok && strings.EqualFold(strings.TrimSpace(pm.Scheme), "mesh") && !pm.PeerID.IsZero() {
 		if reqRaw != "" {
-			parsed, err := mesh.ParsePeerID(reqRaw)
-			if err != nil || parsed != pm.PeerID {
+			if parsed, err := mesh.ParsePeerID(reqRaw); err != nil || parsed != pm.PeerID {
 				return mesh.ZeroPeerID, http.StatusForbidden, "forbidden", "requested peerId does not match mTLS mesh identity"
 			}
 		}
@@ -87,7 +81,6 @@ func (s *HTTPServer) resolveRequestViewerMeshPeer(r *http.Request, requestedPeer
 	}
 	return parsed, 0, "", ""
 }
-
 func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.Request) {
 	bridge := s.DesktopMeshBridge()
 	var mn *mesh.Node
@@ -95,17 +88,11 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		mn = s.hub.MeshNode()
 	}
 	if bridge == nil || mn == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"error": "mesh desktop streaming is unavailable",
-			"code":  "mesh_desktop_unavailable",
-		})
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "mesh desktop streaming is unavailable", "code": "mesh_desktop_unavailable"})
 		return
 	}
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  ErrCodePeerViewDisabled,
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": ErrCodePeerViewDisabled})
 		return
 	}
 	var req peerDesktopMeshStartReq
@@ -119,18 +106,12 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		return
 	}
 	slot := strings.TrimSpace(req.Slot)
-	displaySlot := bridge.ResolveOrAssignDisplaySlot(slot)
-	transportClass := desktop.TransportClass(strings.ToLower(strings.TrimSpace(req.TransportClass)))
+	displaySlot, transportClass := bridge.ResolveOrAssignDisplaySlot(slot), desktop.TransportClass(strings.ToLower(strings.TrimSpace(req.TransportClass)))
 	if transportClass == "" {
 		transportClass = classifyTransportClass(r)
 	}
-	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{
-		MaxW:           req.MaxW,
-		MaxH:           req.MaxH,
-		TransportClass: transportClass,
-	}); err != nil {
-		code := mapDesktopErrorCode(err)
-		status := http.StatusBadRequest
+	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass}); err != nil {
+		code, status := mapDesktopErrorCode(err), http.StatusBadRequest
 		if code == ErrCodePeerViewDisabled {
 			status = http.StatusForbidden
 		} else if code == ErrCodeTooManyViewers {
@@ -139,23 +120,12 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		writeJSON(w, status, map[string]any{"error": err.Error(), "code": code})
 		return
 	}
-
 	reqCodec := s.resolveRequestedV2VideoCodec(req.Codec)
-	if reqCodec == "jpeg" {
-		reqCodec = "h264"
-	}
+	zzSet(reqCodec == "jpeg", &reqCodec, "h264")
 	cleanReqPreset := strings.ToLower(strings.TrimSpace(req.Preset))
-	if cleanReqPreset == "balanced" {
-		cleanReqPreset = ""
-	}
-	effQoS := desktop.NewQoSController(desktop.QoSOptions{
-		RequestedPreset: cleanReqPreset,
-		Transport:       transportClass,
-		MaxViewportDim:  max(req.MaxW, req.MaxH),
-	})
-	preset := effQoS.CurrentPreset()
-	bitrateKbps := effQoS.CurrentBitrateKbps()
-
+	zzSet(cleanReqPreset == "balanced", &cleanReqPreset, "")
+	effQoS := desktop.NewQoSController(desktop.QoSOptions{RequestedPreset: cleanReqPreset, Transport: transportClass, MaxViewportDim: max(req.MaxW, req.MaxH)})
+	preset, bitrateKbps := effQoS.CurrentPreset(), effQoS.CurrentBitrateKbps()
 	var st desktop.HostStatus
 	if eng, err := s.localDeskPool().ForSlot(slot); err == nil && eng != nil {
 		stCtx, stCancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -164,26 +134,12 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		}
 		stCancel()
 	}
-
-	writeJSON(w, http.StatusOK, peerDesktopMeshStartResp{
-		OK:               true,
-		PeerID:           mn.PeerID().String(),
-		DisplaySlot:      displaySlot,
-		Codec:            reqCodec,
-		Preset:           preset,
-		BitrateKbps:      bitrateKbps,
-		AllowPeerControl: s.peerDesktopControlAllowed(),
-		Status:           st,
-	})
+	writeJSON(w, http.StatusOK, peerDesktopMeshStartResp{OK: true, PeerID: mn.PeerID().String(), DisplaySlot: displaySlot, Codec: reqCodec, Preset: preset, BitrateKbps: bitrateKbps, AllowPeerControl: s.peerDesktopControlAllowed(), Status: st})
 }
-
 func (s *HTTPServer) handlePeerDesktopMeshStop(w http.ResponseWriter, r *http.Request) {
 	bridge := s.DesktopMeshBridge()
 	if bridge == nil {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{
-			"error": "mesh desktop streaming is unavailable",
-			"code":  "mesh_desktop_unavailable",
-		})
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "mesh desktop streaming is unavailable", "code": "mesh_desktop_unavailable"})
 		return
 	}
 	var req peerDesktopMeshStopReq
@@ -203,10 +159,9 @@ func (s *HTTPServer) handlePeerDesktopMeshStop(w http.ResponseWriter, r *http.Re
 	bridge.StopVideoStream(viewerPeer, displaySlot)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *http.Request) {
 	var req peerDesktopMeshClipboardReq
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, (512<<10))).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, (512 << 10))).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
@@ -219,19 +174,12 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "get":
 		if !s.peerDesktopViewAllowed() {
-			writeJSON(w, http.StatusForbidden, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Code:  ErrCodePeerViewDisabled,
-				Error: V2ErrorMessage(ErrCodePeerViewDisabled),
-			})
+			writeJSON(w, http.StatusForbidden, peerDesktopMeshClipboardResp{OK: false, Code: ErrCodePeerViewDisabled, Error: V2ErrorMessage(ErrCodePeerViewDisabled)})
 			return
 		}
 		txt, cerr := s.localClipboardGet(r.Context(), eng, slot)
 		if cerr != nil {
-			writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Error: cerr.Error(),
-			})
+			writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{OK: false, Error: cerr.Error()})
 			return
 		}
 		if len(txt) > v2MaxClipboardBytes {
@@ -240,19 +188,11 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{OK: true, Text: txt})
 	case "set":
 		if !s.peerDesktopControlAllowed() {
-			writeJSON(w, http.StatusForbidden, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Code:  ErrCodePeerControlDisabled,
-				Error: V2ErrorMessage(ErrCodePeerControlDisabled),
-			})
+			writeJSON(w, http.StatusForbidden, peerDesktopMeshClipboardResp{OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
 			return
 		}
 		if !eng.StreamInputEnabled() {
-			writeJSON(w, http.StatusBadRequest, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Code:  ErrCodeInputDisabled,
-				Error: V2ErrorMessage(ErrCodeInputDisabled),
-			})
+			writeJSON(w, http.StatusBadRequest, peerDesktopMeshClipboardResp{OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
 			return
 		}
 		coordTarget := s.normalizeCoordTarget("local")
@@ -261,29 +201,16 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		}
 		if err := s.desktopCoord().AllowManualInput(coordTarget, strings.TrimSpace(req.ClientID)); err != nil {
 			code := mapDesktopErrorCode(err)
-			if code == "" {
-				code = errCodeControlHeld
-			}
-			writeJSON(w, http.StatusConflict, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Code:  code,
-				Error: v2ErrorDetail(code, err),
-			})
+			code = cmp.Or(code, errCodeControlHeld)
+			writeJSON(w, http.StatusConflict, peerDesktopMeshClipboardResp{OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 			return
 		}
 		if len(req.Text) > v2MaxClipboardBytes {
-			writeJSON(w, http.StatusBadRequest, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Code:  "clipboard_too_large",
-				Error: "clipboard text exceeds 256 KiB limit",
-			})
+			writeJSON(w, http.StatusBadRequest, peerDesktopMeshClipboardResp{OK: false, Code: "clipboard_too_large", Error: "clipboard text exceeds 256 KiB limit"})
 			return
 		}
 		if cerr := s.localClipboardSet(r.Context(), eng, slot, req.Text); cerr != nil {
-			writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{
-				OK:    false,
-				Error: cerr.Error(),
-			})
+			writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{OK: false, Error: cerr.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, peerDesktopMeshClipboardResp{OK: true})
@@ -291,13 +218,11 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported clipboard action"})
 	}
 }
-
 func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID string) (*DesktopMeshBridge, *mesh.Node, config.SyncPeerConfig, mesh.PeerID, bool) {
 	if s == nil || s.hub == nil {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	bridge := s.DesktopMeshBridge()
-	mn := s.hub.MeshNode()
+	bridge, mn := s.DesktopMeshBridge(), s.hub.MeshNode()
 	if bridge == nil || mn == nil {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
@@ -319,18 +244,7 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	}
 	return bridge, mn, p, remotePeer, true
 }
-
-func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
-	parentCtx context.Context,
-	conn *websocket.Conn,
-	target string,
-	spec desktop.TargetSpec,
-	rawCodec string,
-	reqPreset string,
-	reqMaxW int,
-	reqMaxH int,
-	transportClass desktop.TransportClass,
-) bool {
+func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
 	if strings.EqualFold(strings.TrimSpace(rawCodec), "jpeg") {
 		return false
 	}
@@ -338,7 +252,6 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 	if !ok {
 		return false
 	}
-
 	preSlot := uint16(0)
 	if spec.VirtualSlot != "" {
 		var stResp struct {
@@ -350,42 +263,23 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 		preSlot = stResp.MeshDisplaySlot
 	}
 	framesCh, unsub := bridge.SubscribeVideoFrames(remotePeer, preSlot)
-
 	var startResp peerDesktopMeshStartResp
 	startCtx, startCancel := context.WithTimeout(parentCtx, 5*time.Second)
-	startErr := s.callPeerDesktopJSON(startCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{
-		PeerID:         mn.PeerID().String(),
-		Slot:           spec.VirtualSlot,
-		Codec:          rawCodec,
-		Preset:         reqPreset,
-		MaxW:           reqMaxW,
-		MaxH:           reqMaxH,
-		TransportClass: string(transportClass),
-	}, &startResp)
+	startErr := s.callPeerDesktopJSON(startCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: reqPreset, MaxW: reqMaxW, MaxH: reqMaxH, TransportClass: string(transportClass)}, &startResp)
 	startCancel()
 	if startErr != nil {
 		unsub()
 		var pe *peerHTTPError
 		if errors.As(startErr, &pe) && (pe.Status == http.StatusForbidden || pe.Code == ErrCodePeerViewDisabled) {
-			pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
-			code := pe.Code
-			if code == "" {
-				code = ErrCodePeerViewDisabled
-			}
-			_ = pw.writeJSON(parentCtx, V2TargetStateMsg{
-				Type:   "target_state",
-				Target: target,
-				State:  "permission_denied",
-				Code:   code,
-				Error:  v2ErrorDetail(code, startErr),
-			})
+			pw, code := newPriorityWSWriter(conn, s.v2VideoWriteDeadline()), pe.Code
+			code = cmp.Or(code, ErrCodePeerViewDisabled)
+			_ = pw.writeJSON(parentCtx, V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, startErr)})
 			_ = pw.writeJSON(parentCtx, NewV2ErrorMsg(code, pe.Msg))
 			_ = conn.Close(websocket.StatusPolicyViolation, code)
 			return true
 		}
 		return false
 	}
-
 	displaySlot := startResp.DisplaySlot
 	if displaySlot != preSlot {
 		unsub()
@@ -394,24 +288,15 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 	defer unsub()
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{
-			PeerID:      mn.PeerID().String(),
-			Slot:        spec.VirtualSlot,
-			DisplaySlot: displaySlot,
-		}, nil)
+		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, DisplaySlot: displaySlot}, nil)
 		stopCancel()
 	}()
-
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
-
-	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
-	codec := strings.ToLower(strings.TrimSpace(startResp.Codec))
+	pw, codec := newPriorityWSWriter(conn, s.v2VideoWriteDeadline()), strings.ToLower(strings.TrimSpace(startResp.Codec))
 	if codec == "" {
 		codec = s.resolveRequestedV2VideoCodec(rawCodec)
-		if codec == "jpeg" {
-			codec = "h264"
-		}
+		zzSet(codec == "jpeg", &codec, "h264")
 	}
 	preset := strings.ToLower(strings.TrimSpace(startResp.Preset))
 	if preset == "" || preset == "balanced" {
@@ -419,26 +304,13 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 	}
 	_, presetCfg := desktop.ResolveVideoPreset(preset)
 	initBitrate := startResp.BitrateKbps
-	if initBitrate <= 0 {
-		initBitrate = presetCfg.BitrateKbps
-	}
-	if err := pw.writeJSON(ctx, V2VideoReadyMsg{
-		Type:           "video_ready",
-		StreamEpoch:    1,
-		Codec:          codec,
-		Preset:         preset,
-		FPS:            presetCfg.FPS,
-		BitrateKbps:    initBitrate,
-		Backend:        "mesh/quic-datagram",
-		TransportClass: string(transportClass),
-	}); err != nil {
+	zzSet(initBitrate <= 0, &initBitrate, presetCfg.BitrateKbps)
+	if err := pw.writeJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
 		return true
 	}
-
 	pliCtx, pliCancel := context.WithTimeout(ctx, time.Second)
 	_ = mn.SendVideoPLI(pliCtx, remotePeer, displaySlot, 0)
 	pliCancel()
-
 	var paused atomic.Bool
 	go func() {
 		defer cancel()
@@ -468,34 +340,17 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 			case "profile":
 				var updResp peerDesktopMeshStartResp
 				uctx, ucancel := context.WithTimeout(ctx, 4*time.Second)
-				uerr := s.callPeerDesktopJSON(uctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{
-					PeerID:         mn.PeerID().String(),
-					Slot:           spec.VirtualSlot,
-					Codec:          rawCodec,
-					Preset:         msg.Preset,
-					MaxW:           msg.MaxWidth,
-					MaxH:           msg.MaxHeight,
-					TransportClass: string(transportClass),
-				}, &updResp)
+				uerr := s.callPeerDesktopJSON(uctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: msg.Preset, MaxW: msg.MaxWidth, MaxH: msg.MaxHeight, TransportClass: string(transportClass)}, &updResp)
 				ucancel()
 				if uerr == nil && updResp.Preset != "" {
 					_, ucfg := desktop.ResolveVideoPreset(updResp.Preset)
 					kbps := updResp.BitrateKbps
-					if kbps <= 0 {
-						kbps = ucfg.BitrateKbps
-					}
-					_ = pw.writeJSON(ctx, V2VideoQoSMsg{
-						Type:        "video_qos",
-						StreamEpoch: 1,
-						Preset:      updResp.Preset,
-						FPS:         ucfg.FPS,
-						BitrateKbps: kbps,
-					})
+					zzSet(kbps <= 0, &kbps, ucfg.BitrateKbps)
+					_ = pw.writeJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: updResp.Preset, FPS: ucfg.FPS, BitrateKbps: kbps})
 				}
 			}
 		}
 	}()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -512,20 +367,11 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(
 		}
 	}
 }
-
-func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(
-	ctx context.Context,
-	conn *websocket.Conn,
-	target string,
-	canonicalTarget string,
-	spec desktop.TargetSpec,
-	clientID string,
-) bool {
+func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, conn *websocket.Conn, target, canonicalTarget string, spec desktop.TargetSpec, clientID string) bool {
 	_, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(ctx, spec.HostID)
 	if !ok {
 		return false
 	}
-
 	q := ""
 	if spec.VirtualSlot != "" {
 		q = "?slot=" + url.QueryEscape(spec.VirtualSlot)
@@ -543,7 +389,6 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(
 	if stErr != nil || !peerState.MeshEnabled {
 		return false
 	}
-
 	var writeMu sync.Mutex
 	writeJSONMsg := func(v any) error {
 		b, merr := json.Marshal(v)
@@ -556,34 +401,13 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
-
-	metrics := V2DisplayMetrics{
-		LogicalX:      peerState.Status.LogicalX,
-		LogicalY:      peerState.Status.LogicalY,
-		LogicalWidth:  peerState.Status.LogicalWidth,
-		LogicalHeight: peerState.Status.LogicalHeight,
-		PixelWidth:    int(math.Round(peerState.Status.LogicalWidth)),
-		PixelHeight:   int(math.Round(peerState.Status.LogicalHeight)),
-	}
-	targetState := "live"
+	metrics, targetState := V2DisplayMetrics{LogicalX: peerState.Status.LogicalX, LogicalY: peerState.Status.LogicalY, LogicalWidth: peerState.Status.LogicalWidth, LogicalHeight: peerState.Status.LogicalHeight, PixelWidth: int(math.Round(peerState.Status.LogicalWidth)), PixelHeight: int(math.Round(peerState.Status.LogicalHeight))}, "live"
 	if peerState.Status.Virtual && peerState.Status.PowerState != "" && peerState.Status.PowerState != string(desktop.PowerRunning) {
 		targetState = peerState.Status.PowerState
 	}
-
-	if err := writeJSONMsg(V2ControlHelloMsg{
-		Type:            "hello",
-		Target:          target,
-		CanonicalTarget: canonicalTarget,
-		Platform:        peerState.Status.Platform,
-		TargetState:     targetState,
-		DisplayMetrics:  metrics,
-		InputEnabled:    peerState.AllowPeerControl,
-		Permissions:     permissionsFromHostStatus(peerState.Status),
-		Screen:          v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target),
-	}); err != nil {
+	if err := writeJSONMsg(V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: peerState.Status.Platform, TargetState: targetState, DisplayMetrics: metrics, InputEnabled: peerState.AllowPeerControl, Permissions: permissionsFromHostStatus(peerState.Status), Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target)}); err != nil {
 		return true
 	}
-
 	coordTarget := s.normalizeCoordTarget(target)
 	var clientIDMu sync.RWMutex
 	activeClientID := strings.TrimSpace(clientID)
@@ -601,50 +425,32 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(
 		}
 		return getClientID()
 	}
-
 	displaySlot := peerState.MeshDisplaySlot
 	var inputSeq atomic.Uint32
-
-	dispatcher := newInputDispatcher(
-		ctx,
-		func(ictx context.Context, ev desktop.UnifiedInput) error {
-			cid := getClientID()
-			if err := s.desktopCoord().AllowManualInput(coordTarget, cid); err != nil {
-				return err
-			}
-			payload, merr := json.Marshal(MeshDesktopInputEnvelope{
-				ClientID: cid,
-				Unified:  &ev,
-			})
-			if merr != nil {
-				return merr
-			}
-			seq := inputSeq.Add(1)
-			return mn.SendInputEvent(ictx, remotePeer, displaySlot, seq, payload)
-		},
+	dispatcher := newInputDispatcher(ctx, func(ictx context.Context, ev desktop.UnifiedInput) error {
+		cid := getClientID()
+		if err := s.desktopCoord().AllowManualInput(coordTarget, cid); err != nil {
+			return err
+		}
+		payload, merr := json.Marshal(MeshDesktopInputEnvelope{ClientID: cid, Unified: &ev})
+		if merr != nil {
+			return merr
+		}
+		seq := inputSeq.Add(1)
+		return mn.SendInputEvent(ictx, remotePeer, displaySlot, seq, payload)
+	},
 		func(id uint64, isMove bool, err error) {
 			if err != nil {
 				code := mapDesktopErrorCode(err)
-				_ = writeJSONMsg(V2InputAckMsg{
-					Type:  "input_ack",
-					ID:    id,
-					OK:    false,
-					Code:  code,
-					Error: v2ErrorDetail(code, err),
-				})
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: id, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				return
 			}
 			if !isMove && id > 0 {
-				_ = writeJSONMsg(V2InputAckMsg{
-					Type: "input_ack",
-					ID:   id,
-					OK:   true,
-				})
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: id, OK: true})
 			}
 		},
 	)
 	defer dispatcher.Close()
-
 	for {
 		_, data, rerr := conn.Read(ctx)
 		if rerr != nil {
@@ -664,88 +470,35 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(
 				continue
 			}
 			if !peerState.AllowPeerControl {
-				_ = writeJSONMsg(V2InputAckMsg{
-					Type:  "input_ack",
-					ID:    msg.ID,
-					OK:    false,
-					Code:  ErrCodePeerControlDisabled,
-					Error: V2ErrorMessage(ErrCodePeerControlDisabled),
-				})
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
 				continue
 			}
 			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
 				code := mapDesktopErrorCode(err)
-				if code == "" {
-					code = errCodeControlHeld
-				}
-				_ = writeJSONMsg(V2InputAckMsg{
-					Type:  "input_ack",
-					ID:    msg.ID,
-					OK:    false,
-					Code:  code,
-					Error: v2ErrorDetail(code, err),
-				})
+				code = cmp.Or(code, errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
 			ev := v2EventToUnified(*msg.Event, metrics)
 			if !dispatcher.Enqueue(msg.ID, ev) {
-				_ = writeJSONMsg(V2InputAckMsg{
-					Type:  "input_ack",
-					ID:    msg.ID,
-					OK:    false,
-					Code:  ErrCodeInputOverloaded,
-					Error: V2ErrorMessage(ErrCodeInputOverloaded),
-				})
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
 		case "clipboard_get":
 			var resp peerDesktopMeshClipboardResp
-			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{
-				Action: "get",
-				Slot:   spec.VirtualSlot,
-			}, &resp)
+			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "get", Slot: spec.VirtualSlot}, &resp)
 			if cerr != nil {
-				_ = writeJSONMsg(V2ClipboardDataMsg{
-					Type:  "clipboard_data",
-					ID:    msg.ID,
-					OK:    false,
-					Code:  mapDesktopErrorCode(cerr),
-					Error: cerr.Error(),
-				})
+				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}
-			_ = writeJSONMsg(V2ClipboardDataMsg{
-				Type:  "clipboard_data",
-				ID:    msg.ID,
-				OK:    resp.OK,
-				Text:  resp.Text,
-				Code:  resp.Code,
-				Error: resp.Error,
-			})
+			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Text: resp.Text, Code: resp.Code, Error: resp.Error})
 		case "clipboard_set":
 			var resp peerDesktopMeshClipboardResp
-			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{
-				Action:   "set",
-				Slot:     spec.VirtualSlot,
-				ClientID: resolveClientID(msg.ClientID),
-				Text:     msg.Text,
-			}, &resp)
+			cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "set", Slot: spec.VirtualSlot, ClientID: resolveClientID(msg.ClientID), Text: msg.Text}, &resp)
 			if cerr != nil {
-				_ = writeJSONMsg(V2ClipboardDataMsg{
-					Type:  "clipboard_data",
-					ID:    msg.ID,
-					OK:    false,
-					Code:  mapDesktopErrorCode(cerr),
-					Error: cerr.Error(),
-				})
+				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}
-			_ = writeJSONMsg(V2ClipboardDataMsg{
-				Type:  "clipboard_data",
-				ID:    msg.ID,
-				OK:    resp.OK,
-				Code:  resp.Code,
-				Error: resp.Error,
-			})
+			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Code: resp.Code, Error: resp.Error})
 		}
 	}
 }

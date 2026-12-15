@@ -1,6 +1,8 @@
 package node
 
 import (
+	"bot-hub/internal/project"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,27 +11,16 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"bot-hub/internal/project"
 )
 
-const (
-	defaultNodeProjectPollInterval      = 1 * time.Second
-	defaultNodeProjectDebounce          = 3 * time.Second
-	defaultNodeProjectReconcileInterval = 300 * time.Second
-)
+const defaultNodeProjectPollInterval, defaultNodeProjectDebounce, defaultNodeProjectReconcileInterval = 1 * time.Second, 3 * time.Second, 300 * time.Second
 
 type nodeProjectRelayMeta struct {
-	RelayMode       string
-	RelayURL        string
-	RefNamespace    string
-	CredEnvVar      string
-	AutoPush        *bool
-	AutoFetch       *bool
-	IntervalSec     int
-	ShadowWIP       *bool
-	AutoFastForward string
-	ExpectedRoot    string
+	RelayMode, RelayURL, RefNamespace, CredEnvVar string
+	AutoPush, AutoFetch                           *bool
+	IntervalSec                                   int
+	ShadowWIP                                     *bool
+	AutoFastForward, ExpectedRoot                 string
 }
 
 func (m nodeProjectRelayMeta) effectiveMode() string {
@@ -38,7 +29,6 @@ func (m nodeProjectRelayMeta) effectiveMode() string {
 	}
 	return project.RelayModeHubMirror
 }
-
 func (m nodeProjectRelayMeta) effectiveRefNamespace() string {
 	ns, err := project.NormalizeRefNamespace(m.RefNamespace)
 	if err != nil {
@@ -46,35 +36,24 @@ func (m nodeProjectRelayMeta) effectiveRefNamespace() string {
 	}
 	return ns
 }
-
-func (m nodeProjectRelayMeta) isAutoPush() bool {
-	return m.AutoPush == nil || *m.AutoPush
-}
-
-func (m nodeProjectRelayMeta) isAutoFetch() bool {
-	return m.AutoFetch == nil || *m.AutoFetch
-}
+func (m nodeProjectRelayMeta) isAutoPush() bool  { return m.AutoPush == nil || *m.AutoPush }
+func (m nodeProjectRelayMeta) isAutoFetch() bool { return m.AutoFetch == nil || *m.AutoFetch }
 
 type nodeWorkspaceSyncState struct {
-	lastDigest    string
-	pendingDigest string
-	pendingSince  time.Time
-	lastReconcile time.Time
-	fetchQueued   bool
+	lastDigest, pendingDigest   string
+	pendingSince, lastReconcile time.Time
+	fetchQueued                 bool
 }
-
 type ProjectProbeArgs struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	Path        string `json:"path,omitempty"`
 }
-
 type ProjectContextArgs struct {
 	ProjectID   string `json:"projectId,omitempty"`
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	Path        string `json:"path,omitempty"`
 	MaxChars    int    `json:"maxChars,omitempty"`
 }
-
 type ProjectAttachArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -89,14 +68,12 @@ type ProjectAttachArgs struct {
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
-
 type ProjectAttachResponse struct {
 	Attached     bool               `json:"attached"`
 	Deduplicated bool               `json:"deduplicated,omitempty"`
 	Probe        *project.RepoProbe `json:"probe"`
 	WorkspaceID  string             `json:"workspaceId"`
 }
-
 type ProjectSyncArgs struct {
 	ProjectID       string `json:"projectId"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -111,12 +88,10 @@ type ProjectSyncArgs struct {
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 	ExpectedRoot    string `json:"expectedRoot,omitempty"`
 }
-
 type ProjectSyncResponse struct {
 	Push  *project.PushResult  `json:"push,omitempty"`
 	Fetch *project.FetchResult `json:"fetch,omitempty"`
 }
-
 type ProjectCheckoutArgs struct {
 	ProjectID         string `json:"projectId"`
 	TargetDir         string `json:"targetDir"`
@@ -133,7 +108,6 @@ type ProjectCheckoutArgs struct {
 	ExpectedRoot      string `json:"expectedRoot,omitempty"`
 	RegisterWorkspace *bool  `json:"registerWorkspace,omitempty"`
 }
-
 type ProjectCheckoutResponse struct {
 	Checkout    *project.CheckoutResult `json:"checkout"`
 	WorkspaceID string                  `json:"workspaceId,omitempty"`
@@ -143,33 +117,24 @@ func projectErrorResult(err error) Result {
 	if err == nil {
 		return Result{OK: true}
 	}
-	res := Result{
-		OK:    false,
-		Error: err.Error(),
-	}
+	res := Result{OK: false, Error: err.Error()}
 	if code := project.ErrorCode(err); code != "" {
-		if b, merr := json.Marshal(map[string]string{
-			"code":  code,
-			"error": err.Error(),
-		}); merr == nil {
+		if b, merr := json.Marshal(map[string]string{"code": code, "error": err.Error()}); merr == nil {
 			res.Output = string(b)
 		}
 	}
 	return res
 }
-
 func (a *Agent) isConnected() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.connected
 }
-
 func (a *Agent) currentToken() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.token
 }
-
 func (a *Agent) wakeProjectSync() {
 	if a.projSyncWake == nil {
 		return
@@ -179,16 +144,11 @@ func (a *Agent) wakeProjectSync() {
 	default:
 	}
 }
-
 func (a *Agent) projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnvVar string) (remoteURL, bearerToken, effectiveCredEnv string, err error) {
-	mode := strings.ToLower(strings.TrimSpace(relayMode))
-	if mode == project.RelayModeExternal {
+	if mode := strings.ToLower(strings.TrimSpace(relayMode)); mode == project.RelayModeExternal {
 		u := strings.TrimSpace(relayURL)
 		if u == "" {
-			return "", "", "", &project.Error{
-				Code:    project.ErrCodeInvalidRemoteURL,
-				Message: "relayUrl is required when relayMode is external",
-			}
+			return "", "", "", &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "relayUrl is required when relayMode is external"}
 		}
 		if err := project.ValidateRemoteURL(u); err != nil {
 			return "", "", "", err
@@ -207,13 +167,8 @@ func (a *Agent) projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnvVa
 	}
 	return base + "/api/git/" + projectID + ".git", a.currentToken(), "", nil
 }
-
 func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (string, *NodeWorkspace, error) {
-	workspaces := a.snapshotWorkspaces()
-	wsID := strings.TrimSpace(workspaceID)
-	pid := strings.TrimSpace(projectID)
-	p := strings.TrimSpace(rawPath)
-
+	workspaces, wsID, pid, p := a.snapshotWorkspaces(), strings.TrimSpace(workspaceID), strings.TrimSpace(projectID), strings.TrimSpace(rawPath)
 	if wsID != "" {
 		for i := range workspaces {
 			if workspaces[i].ID == wsID {
@@ -257,12 +212,9 @@ func (a *Agent) resolveProjectDir(projectID, workspaceID, rawPath string) (strin
 	}
 	return "", nil, errors.New("workspaceId or path is required")
 }
-
 func (a *Agent) upsertBoundWorkspace(ws NodeWorkspace) NodeWorkspace {
 	a.mu.Lock()
-	existing := cloneNodeWorkspaces(a.workspaces)
-	targetCanon := canonicalNodePath(ws.Path)
-	matched := -1
+	existing, targetCanon, matched := cloneNodeWorkspaces(a.workspaces), canonicalNodePath(ws.Path), -1
 	for i := range existing {
 		if (ws.ID != "" && existing[i].ID == ws.ID) || (targetCanon != "" && canonicalNodePath(existing[i].Path) == targetCanon) {
 			matched = i
@@ -291,7 +243,6 @@ func (a *Agent) upsertBoundWorkspace(ws NodeWorkspace) NodeWorkspace {
 		}
 	}
 	a.mu.Unlock()
-
 	a.wakeProjectSync()
 	if connected {
 		a.pushLiveHello()
@@ -301,7 +252,6 @@ func (a *Agent) upsertBoundWorkspace(ws NodeWorkspace) NodeWorkspace {
 	}
 	return result
 }
-
 func (a *Agent) updateProjectRelayMeta(projectID string, update func(m *nodeProjectRelayMeta)) {
 	pid := strings.TrimSpace(projectID)
 	if pid == "" {
@@ -316,13 +266,11 @@ func (a *Agent) updateProjectRelayMeta(projectID string, update func(m *nodeProj
 	a.projRelays[pid] = m
 	a.projSyncMu.Unlock()
 }
-
 func (a *Agent) relayMetaFor(projectID string) nodeProjectRelayMeta {
 	a.projSyncMu.Lock()
 	defer a.projSyncMu.Unlock()
 	return a.projRelays[strings.TrimSpace(projectID)]
 }
-
 func (a *Agent) rpcProjectProbe(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectProbeArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -342,7 +290,6 @@ func (a *Agent) rpcProjectProbe(ctx context.Context, raw json.RawMessage) Result
 	}
 	return Result{OK: true, Output: string(b)}
 }
-
 func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectContextArgs
 	if len(raw) > 0 {
@@ -354,11 +301,7 @@ func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Resu
 	if err != nil {
 		return projectErrorResult(err)
 	}
-	opts := project.ContextOptions{
-		ProjectID: strings.TrimSpace(args.ProjectID),
-		NodeID:    a.nodeID,
-		MaxChars:  args.MaxChars,
-	}
+	opts := project.ContextOptions{ProjectID: strings.TrimSpace(args.ProjectID), NodeID: a.nodeID, MaxChars: args.MaxChars}
 	if ws != nil {
 		opts.WorkspaceID = ws.ID
 		if opts.ProjectID == "" {
@@ -376,7 +319,6 @@ func (a *Agent) rpcProjectContext(ctx context.Context, raw json.RawMessage) Resu
 	}
 	return Result{OK: true, Output: string(b)}
 }
-
 func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectAttachArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -390,21 +332,14 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 	if err != nil {
 		return projectErrorResult(err)
 	}
-
 	probe, err := project.ProbeRepo(ctx, dir)
 	if err != nil {
 		return projectErrorResult(err)
 	}
 	if !probe.IsGit {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeNotGitRepo,
-			Message: fmt.Sprintf("%q is not a git repository", dir),
-			Err:     project.ErrNotGitRepo,
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo})
 	}
-
-	workspaces := a.snapshotWorkspaces()
-	repoCanon := canonicalNodePath(probe.RepoRoot)
+	workspaces, repoCanon := a.snapshotWorkspaces(), canonicalNodePath(probe.RepoRoot)
 	if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
 		mainCanon := canonicalNodePath(mainRoot)
 		for i := range workspaces {
@@ -429,22 +364,14 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 		}
 	}
 	if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != projectID {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeMountConflict,
-			Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID),
-			Err:     project.ErrMountConflict,
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeMountConflict, Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID), Err: project.ErrMountConflict})
 	}
 	if expected := strings.TrimSpace(args.ExpectedRoot); expected != "" {
 		if err := project.ValidateRootCommit(expected); err != nil {
 			return projectErrorResult(err)
 		}
 		if probe.RootCommit != "" && !strings.EqualFold(probe.RootCommit, expected) {
-			return projectErrorResult(&project.Error{
-				Code:    project.ErrCodeRootCommitMismatch,
-				Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, expected),
-				Err:     project.ErrRootCommitMismatch,
-			})
+			return projectErrorResult(&project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, expected), Err: project.ErrRootCommitMismatch})
 		}
 	}
 	for _, other := range workspaces {
@@ -455,27 +382,18 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 			continue
 		}
 		if info, serr := os.Stat(other.Path); serr == nil && info.IsDir() {
-			return projectErrorResult(&project.Error{
-				Code:    project.ErrCodeNodeAlreadyMounted,
-				Message: fmt.Sprintf("project %q is already mounted on this node at %q (workspace %q)", projectID, other.Path, other.ID),
-				Err:     project.ErrNodeAlreadyMounted,
-			})
+			return projectErrorResult(&project.Error{Code: project.ErrCodeNodeAlreadyMounted, Message: fmt.Sprintf("project %q is already mounted on this node at %q (workspace %q)", projectID, other.Path, other.ID), Err: project.ErrNodeAlreadyMounted})
 		}
 	}
 	alreadyMounted := existingWS != nil && strings.TrimSpace(existingWS.ProjectID) == projectID
-
 	remoteURL, _, _, err := a.projectRelayURLAndAuth(projectID, args.RelayMode, args.RelayURL, args.CredEnvVar)
 	if err != nil {
 		return projectErrorResult(err)
 	}
-	remoteName := strings.TrimSpace(args.RemoteName)
-	if remoteName == "" {
-		remoteName = project.DefaultRemoteName
-	}
+	remoteName := cmp.Or(strings.TrimSpace(args.RemoteName), project.DefaultRemoteName)
 	if err := project.EnsureSyncRemote(ctx, probe.RepoRoot, remoteName, remoteURL); err != nil {
 		return projectErrorResult(err)
 	}
-
 	a.updateProjectRelayMeta(projectID, func(m *nodeProjectRelayMeta) {
 		if strings.TrimSpace(args.RelayMode) != "" {
 			m.RelayMode = strings.TrimSpace(args.RelayMode)
@@ -495,22 +413,9 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 			m.ExpectedRoot = probe.RootCommit
 		}
 	})
-
-	ws := NodeWorkspace{
-		Path:            probe.RepoRoot,
-		IsGit:           true,
-		DefaultBranch:   probe.DefaultBranch,
-		ProjectID:       projectID,
-		SyncEnabled:     cloneBoolPtr(args.SyncEnabled),
-		AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)),
-		ShadowWIP:       cloneBoolPtr(args.ShadowWIP),
-		RootCommit:      probe.RootCommit,
-		CanonicalOrigin: probe.CanonicalOrigin,
-		UpstreamURL:     probe.OriginURL,
-	}
+	ws := NodeWorkspace{Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: projectID, SyncEnabled: cloneBoolPtr(args.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)), ShadowWIP: cloneBoolPtr(args.ShadowWIP), RootCommit: probe.RootCommit, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
 	if existingWS != nil {
-		ws.ID = existingWS.ID
-		ws.Name = existingWS.Name
+		ws.ID, ws.Name = existingWS.ID, existingWS.Name
 		if alreadyMounted {
 			if ws.SyncEnabled == nil {
 				ws.SyncEnabled = cloneBoolPtr(existingWS.SyncEnabled)
@@ -523,24 +428,16 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 			}
 		}
 	} else {
-		ws.ID = strings.TrimSpace(args.WorkspaceID)
-		ws.Name = filepath.Base(probe.RepoRoot)
+		ws.ID, ws.Name = strings.TrimSpace(args.WorkspaceID), filepath.Base(probe.RepoRoot)
 	}
 	saved := a.upsertBoundWorkspace(ws)
-
-	resp := ProjectAttachResponse{
-		Attached:     true,
-		Deduplicated: alreadyMounted,
-		Probe:        probe,
-		WorkspaceID:  saved.ID,
-	}
+	resp := ProjectAttachResponse{Attached: true, Deduplicated: alreadyMounted, Probe: probe, WorkspaceID: saved.ID}
 	b, err := json.Marshal(resp)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	return Result{OK: true, Output: string(b)}
 }
-
 func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectSyncArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -554,28 +451,18 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	if err != nil {
 		return projectErrorResult(err)
 	}
-
-	relayMode := strings.TrimSpace(args.RelayMode)
-	relayURL := strings.TrimSpace(args.RelayURL)
-	refNS := strings.TrimSpace(args.RefNamespace)
-	credEnv := strings.TrimSpace(args.CredEnvVar)
+	relayMode, relayURL, refNS, credEnv := strings.TrimSpace(args.RelayMode), strings.TrimSpace(args.RelayURL), strings.TrimSpace(args.RefNamespace), strings.TrimSpace(args.CredEnvVar)
 	if relayMode == "" {
 		meta := a.relayMetaFor(projectID)
 		relayMode = meta.effectiveMode()
-		if relayURL == "" {
-			relayURL = meta.RelayURL
-		}
+		relayURL = cmp.Or(relayURL, meta.RelayURL)
 		if refNS == "" {
 			refNS = meta.effectiveRefNamespace()
 		}
-		if credEnv == "" {
-			credEnv = meta.CredEnvVar
-		}
+		credEnv = cmp.Or(credEnv, meta.CredEnvVar)
 	}
-
 	a.updateProjectRelayMeta(projectID, func(m *nodeProjectRelayMeta) {
-		m.RelayMode = relayMode
-		m.RelayURL = relayURL
+		m.RelayMode, m.RelayURL = relayMode, relayURL
 		if refNS != "" {
 			m.RefNamespace = refNS
 		}
@@ -590,29 +477,16 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 			m.ShadowWIP = cloneBoolPtr(args.ShadowWIP)
 		}
 	})
-
 	remoteURL, bearerToken, effectiveCred, err := a.projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnv)
 	if err != nil {
 		return projectErrorResult(err)
 	}
-
 	direction := strings.ToLower(strings.TrimSpace(args.Direction))
-	if direction == "" {
-		direction = "both"
-	}
+	direction = cmp.Or(direction, "both")
 	if direction != "both" && direction != "push" && direction != "fetch" {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeInvalidConfig,
-			Message: fmt.Sprintf("invalid sync direction %q (expected both, push, or fetch)", args.Direction),
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("invalid sync direction %q (expected both, push, or fetch)", args.Direction)})
 	}
-
-	remoteName := strings.TrimSpace(args.RemoteName)
-	if remoteName == "" {
-		remoteName = project.DefaultRemoteName
-	}
-
-	shadowWIP := false
+	remoteName, shadowWIP := cmp.Or(strings.TrimSpace(args.RemoteName), project.DefaultRemoteName), false
 	if args.ShadowWIP != nil {
 		shadowWIP = *args.ShadowWIP
 	} else if ws != nil && ws.ShadowWIP != nil {
@@ -631,20 +505,9 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		meta := a.relayMetaFor(projectID)
 		autoFF = strings.ToLower(strings.TrimSpace(meta.AutoFastForward))
 	}
-
 	var resp ProjectSyncResponse
 	if direction == "push" || direction == "both" {
-		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{
-			Dir:          dir,
-			NodeID:       a.nodeID,
-			RemoteName:   remoteName,
-			RemoteURL:    remoteURL,
-			RefNamespace: refNS,
-			BearerToken:  bearerToken,
-			CredEnvVar:   effectiveCred,
-			ShadowWIP:    shadowWIP,
-			ExpectedRoot: strings.TrimSpace(args.ExpectedRoot),
-		})
+		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
@@ -660,31 +523,19 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 			a.emitExternalProjectPushed(projectID, wsID, pushRes)
 		}
 	}
-
 	if direction == "fetch" || direction == "both" {
-		fetchRes, ferr := project.FetchNodeRefs(ctx, project.FetchOptions{
-			Dir:             dir,
-			SelfNodeID:      a.nodeID,
-			RemoteName:      remoteName,
-			RemoteURL:       remoteURL,
-			RefNamespace:    refNS,
-			BearerToken:     bearerToken,
-			CredEnvVar:      effectiveCred,
-			AutoFastForward: autoFF,
-		})
+		fetchRes, ferr := project.FetchNodeRefs(ctx, project.FetchOptions{Dir: dir, SelfNodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, AutoFastForward: autoFF})
 		if ferr != nil {
 			return projectErrorResult(ferr)
 		}
 		resp.Fetch = fetchRes
 	}
-
 	b, err := json.Marshal(resp)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	return Result{OK: true, Output: string(b)}
 }
-
 func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Result {
 	var args ProjectCheckoutArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
@@ -696,49 +547,23 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 	}
 	targetDir := strings.TrimSpace(args.TargetDir)
 	if targetDir == "" {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeCheckoutFailed,
-			Message: "targetDir is required",
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: "targetDir is required"})
 	}
 	if hasDotDotSegment(targetDir) {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeCheckoutFailed,
-			Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir),
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir)})
 	}
 	expandedTarget := expandHome(targetDir, a.homeDir)
 	if !filepath.IsAbs(expandedTarget) {
-		return projectErrorResult(&project.Error{
-			Code:    project.ErrCodeCheckoutFailed,
-			Message: fmt.Sprintf("targetDir %q must be an absolute path", targetDir),
-		})
+		return projectErrorResult(&project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q must be an absolute path", targetDir)})
 	}
-
 	relayURL, bearerToken, relayCredEnv, err := a.projectRelayURLAndAuth(projectID, args.RelayMode, args.RelayURL, args.RelayCredEnv)
 	if err != nil {
 		return projectErrorResult(err)
 	}
-
-	res, err := project.CheckoutProject(ctx, project.CheckoutOptions{
-		TargetDir:       expandedTarget,
-		UpstreamURL:     strings.TrimSpace(args.UpstreamURL),
-		UpstreamCredEnv: strings.TrimSpace(args.UpstreamCredEnv),
-		AllowUpstream:   args.AllowUpstream,
-		RelayURL:        relayURL,
-		RemoteName:      project.DefaultRemoteName,
-		RefNamespace:    strings.TrimSpace(args.RefNamespace),
-		SelfNodeID:      a.nodeID,
-		BearerToken:     bearerToken,
-		RelayCredEnv:    relayCredEnv,
-		FromRef:         strings.TrimSpace(args.FromRef),
-		Branch:          strings.TrimSpace(args.Branch),
-		ExpectedRoot:    strings.TrimSpace(args.ExpectedRoot),
-	})
+	res, err := project.CheckoutProject(ctx, project.CheckoutOptions{TargetDir: expandedTarget, UpstreamURL: strings.TrimSpace(args.UpstreamURL), UpstreamCredEnv: strings.TrimSpace(args.UpstreamCredEnv), AllowUpstream: args.AllowUpstream, RelayURL: relayURL, RemoteName: project.DefaultRemoteName, RefNamespace: strings.TrimSpace(args.RefNamespace), SelfNodeID: a.nodeID, BearerToken: bearerToken, RelayCredEnv: relayCredEnv, FromRef: strings.TrimSpace(args.FromRef), Branch: strings.TrimSpace(args.Branch), ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
 	if err != nil {
 		return projectErrorResult(err)
 	}
-
 	a.updateProjectRelayMeta(projectID, func(m *nodeProjectRelayMeta) {
 		if strings.TrimSpace(args.RelayMode) != "" {
 			m.RelayMode = strings.TrimSpace(args.RelayMode)
@@ -752,41 +577,25 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 			m.ExpectedRoot = res.RootCommit
 		}
 	})
-
 	var wsID string
 	if args.RegisterWorkspace == nil || *args.RegisterWorkspace {
 		name := strings.TrimSpace(args.WorkspaceName)
 		if name == "" {
 			name = filepath.Base(res.TargetDir)
 		}
-		saved := a.upsertBoundWorkspace(NodeWorkspace{
-			Name:            name,
-			Path:            res.TargetDir,
-			IsGit:           true,
-			DefaultBranch:   res.CurrentBranch,
-			ProjectID:       projectID,
-			RootCommit:      res.RootCommit,
-			CanonicalOrigin: project.CanonicalOriginURL(res.OriginURL),
-			UpstreamURL:     res.OriginURL,
-		})
+		saved := a.upsertBoundWorkspace(NodeWorkspace{Name: name, Path: res.TargetDir, IsGit: true, DefaultBranch: res.CurrentBranch, ProjectID: projectID, RootCommit: res.RootCommit, CanonicalOrigin: project.CanonicalOriginURL(res.OriginURL), UpstreamURL: res.OriginURL})
 		wsID = saved.ID
 	}
-
-	out := ProjectCheckoutResponse{
-		Checkout:    res,
-		WorkspaceID: wsID,
-	}
+	out := ProjectCheckoutResponse{Checkout: res, WorkspaceID: wsID}
 	b, err := json.Marshal(out)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	return Result{OK: true, Output: string(b)}
 }
-
 func (a *Agent) workspaceSyncKey(projectID, dir string) string {
 	return strings.TrimSpace(projectID) + "\x00" + filepath.Clean(strings.TrimSpace(dir))
 }
-
 func (a *Agent) recordWorkspaceDigest(projectID, dir, digest string) {
 	key := a.workspaceSyncKey(projectID, dir)
 	a.projSyncMu.Lock()
@@ -798,27 +607,15 @@ func (a *Agent) recordWorkspaceDigest(projectID, dir, digest string) {
 		st = &nodeWorkspaceSyncState{}
 		a.projStates[key] = st
 	}
-	st.lastDigest = digest
-	st.pendingDigest = ""
+	st.lastDigest, st.pendingDigest = digest, ""
 	a.projSyncMu.Unlock()
 }
-
 func (a *Agent) emitExternalProjectPushed(projectID, workspaceID string, pushRes *project.PushResult) {
 	if pushRes == nil {
 		return
 	}
-	a.sendAgentWSFrame(FrameProjectSyncPushed, ProjectSyncPushedPayload{
-		ProjectID:   projectID,
-		NodeID:      a.nodeID,
-		WorkspaceID: workspaceID,
-		RefsDigest:  pushRes.RefsDigest,
-		PushedRefs:  append([]string(nil), pushRes.PushedRefs...),
-		WIPRef:      pushRes.WIPRef,
-		RootCommit:  pushRes.RootCommit,
-		Timestamp:   time.Now().Unix(),
-	}, true)
+	a.sendAgentWSFrame(FrameProjectSyncPushed, ProjectSyncPushedPayload{ProjectID: projectID, NodeID: a.nodeID, WorkspaceID: workspaceID, RefsDigest: pushRes.RefsDigest, PushedRefs: append([]string(nil), pushRes.PushedRefs...), WIPRef: pushRes.WIPRef, RootCommit: pushRes.RootCommit, Timestamp: time.Now().Unix()}, true)
 }
-
 func (a *Agent) handleProjectSyncNotify(notify ProjectSyncNotifyPayload) {
 	pid := strings.TrimSpace(notify.ProjectID)
 	if pid == "" {
@@ -856,7 +653,6 @@ func (a *Agent) handleProjectSyncNotify(notify ProjectSyncNotifyPayload) {
 			m.ExpectedRoot = strings.TrimSpace(notify.ExpectedRoot)
 		}
 	})
-
 	if strings.TrimSpace(notify.SourceNodeID) == a.nodeID {
 		return
 	}
@@ -864,7 +660,6 @@ func (a *Agent) handleProjectSyncNotify(notify ProjectSyncNotifyPayload) {
 		a.wakeProjectSync()
 		return
 	}
-
 	workspaces := a.snapshotWorkspaces()
 	a.projSyncMu.Lock()
 	if a.projStates == nil {
@@ -885,7 +680,6 @@ func (a *Agent) handleProjectSyncNotify(notify ProjectSyncNotifyPayload) {
 	a.projSyncMu.Unlock()
 	a.wakeProjectSync()
 }
-
 func (a *Agent) onProjectSyncReconnect() {
 	workspaces := a.snapshotWorkspaces()
 	a.projSyncMu.Lock()
@@ -911,7 +705,6 @@ func (a *Agent) onProjectSyncReconnect() {
 		a.wakeProjectSync()
 	}
 }
-
 func (a *Agent) runProjectSyncLoop(ctx context.Context) {
 	pollInterval := a.projPollInterval
 	if pollInterval <= 0 {
@@ -919,7 +712,6 @@ func (a *Agent) runProjectSyncLoop(ctx context.Context) {
 	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -931,7 +723,6 @@ func (a *Agent) runProjectSyncLoop(ctx context.Context) {
 		}
 	}
 }
-
 func (a *Agent) projectSyncTick(ctx context.Context) {
 	if ctx.Err() != nil || !a.hasPerm(PermFiles) {
 		return
@@ -940,7 +731,6 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 	if len(workspaces) == 0 {
 		return
 	}
-
 	debounce := a.projDebounce
 	if debounce <= 0 {
 		debounce = defaultNodeProjectDebounce
@@ -949,9 +739,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 	if defaultReconcile <= 0 {
 		defaultReconcile = defaultNodeProjectReconcileInterval
 	}
-	now := time.Now()
-	connected := a.isConnected()
-
+	now, connected := time.Now(), a.isConnected()
 	for _, ws := range workspaces {
 		if ctx.Err() != nil {
 			return
@@ -969,8 +757,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		refNS := meta.effectiveRefNamespace()
-		shadowWIP := false
+		refNS, shadowWIP := meta.effectiveRefNamespace(), false
 		if meta.ShadowWIP != nil {
 			shadowWIP = *meta.ShadowWIP
 		}
@@ -982,15 +769,11 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			autoFF = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
 		}
 		expectedRoot := meta.ExpectedRoot
-		if expectedRoot == "" {
-			expectedRoot = ws.RootCommit
-		}
-
+		expectedRoot = cmp.Or(expectedRoot, ws.RootCommit)
 		reconcileInterval := defaultReconcile
 		if a.projReconcileInterval <= 0 && meta.IntervalSec > 0 {
 			reconcileInterval = time.Duration(meta.IntervalSec) * time.Second
 		}
-
 		key := a.workspaceSyncKey(projectID, ws.Path)
 		a.projSyncMu.Lock()
 		if a.projStates == nil {
@@ -1001,26 +784,12 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			st = &nodeWorkspaceSyncState{}
 			a.projStates[key] = st
 		}
-		needFetch := st.fetchQueued
-		lastDigest := st.lastDigest
-		pendingDigest := st.pendingDigest
-		pendingSince := st.pendingSince
-		dueReconcile := st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
+		needFetch, lastDigest, pendingDigest, pendingSince, dueReconcile := st.fetchQueued, st.lastDigest, st.pendingDigest, st.pendingSince, st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
 		a.projSyncMu.Unlock()
-
 		if (needFetch || dueReconcile) && meta.isAutoFetch() {
 			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
-				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{
-					Dir:             ws.Path,
-					SelfNodeID:      a.nodeID,
-					RemoteName:      project.DefaultRemoteName,
-					RemoteURL:       remoteURL,
-					RefNamespace:    refNS,
-					BearerToken:     bearerToken,
-					CredEnvVar:      credEnv,
-					AutoFastForward: autoFF,
-				})
+				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, AutoFastForward: autoFF})
 				fcancel()
 				if ferr == nil && (fres == nil || !fres.Deferred) {
 					a.projSyncMu.Lock()
@@ -1036,7 +805,6 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			st.lastReconcile = now
 			a.projSyncMu.Unlock()
 		}
-
 		if !meta.isAutoPush() {
 			continue
 		}
@@ -1046,13 +814,11 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if derr != nil || digest == "" {
 			continue
 		}
-
 		shouldPush := false
 		if digest != lastDigest {
 			if pendingDigest != digest {
 				a.projSyncMu.Lock()
-				st.pendingDigest = digest
-				st.pendingSince = now
+				st.pendingDigest, st.pendingSince = digest, now
 				a.projSyncMu.Unlock()
 			} else if now.Sub(pendingSince) >= debounce {
 				shouldPush = true
@@ -1060,39 +826,24 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		} else if dueReconcile && shadowWIP {
 			shouldPush = true
 		}
-
 		if !shouldPush {
 			continue
 		}
 		if busy, _ := project.IsRepoBusy(ws.Path); busy {
 			continue
 		}
-
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{
-			Dir:          ws.Path,
-			NodeID:       a.nodeID,
-			RemoteName:   project.DefaultRemoteName,
-			RemoteURL:    remoteURL,
-			RefNamespace: refNS,
-			BearerToken:  bearerToken,
-			CredEnvVar:   credEnv,
-			ShadowWIP:    shadowWIP,
-			ExpectedRoot: expectedRoot,
-		})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: expectedRoot})
 		pcancel()
 		if perr != nil || pres == nil || pres.Deferred {
 			continue
 		}
-
 		a.projSyncMu.Lock()
 		if pres.RefsDigest != "" {
 			st.lastDigest = pres.RefsDigest
 		}
-		st.pendingDigest = ""
-		st.lastReconcile = now
+		st.pendingDigest, st.lastReconcile = "", now
 		a.projSyncMu.Unlock()
-
 		if pres.Pushed && mode == project.RelayModeExternal {
 			a.emitExternalProjectPushed(projectID, ws.ID, pres)
 		}

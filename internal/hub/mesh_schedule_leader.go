@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,10 +13,7 @@ import (
 	"time"
 )
 
-const (
-	meshRoutineSlotStreamPrefix = "routine:slot:"
-	meshRoutineSlotEventKind    = "routine.slot.recorded"
-)
+const meshRoutineSlotStreamPrefix, meshRoutineSlotEventKind = "routine:slot:", "routine.slot.recorded"
 
 type meshRoutineSlotEvent struct {
 	SlotKey    string `json:"slotKey"`
@@ -35,16 +33,10 @@ func (h *Hub) selfCanonicalScheduleID() string {
 	}
 	h.lanesMu.RLock()
 	var nodeID string
-	if h.cfg != nil && h.cfg.Node != nil {
-		nodeID = strings.TrimSpace(h.cfg.Node.ID)
-	}
+	zzIf(h.cfg != nil && h.cfg.Node != nil, func() { nodeID = strings.TrimSpace(h.cfg.Node.ID) })
 	h.lanesMu.RUnlock()
-	if nodeID != "" {
-		return nodeID
-	}
-	return "local"
+	return cmp.Or(nodeID, "local")
 }
-
 func (h *Hub) isFullMeshPeerOnline(peerID string) bool {
 	if h == nil {
 		return false
@@ -64,37 +56,25 @@ func (h *Hub) isFullMeshPeerOnline(peerID string) bool {
 	}
 	return len(mn.PeerAddrs(pid)) > 0
 }
-
 func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 	if h == nil {
 		return true, "local", "standalone"
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	selfID := h.selfCanonicalScheduleID()
-	allPeers := h.buildExecPlanePeers(ctx, "")
-
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	selfID, allPeers := h.selfCanonicalScheduleID(), h.buildExecPlanePeers(ctx, "")
 	type leaderCandidate struct {
 		peer        execplane.PeerCapability
 		canonicalID string
 		isOnDemand  bool
 	}
-
 	var localPeer *execplane.PeerCapability
-	cands := make([]leaderCandidate, 0, len(allPeers))
-	remoteMeshCount := 0
-
+	cands, remoteMeshCount := make([]leaderCandidate, 0, len(allPeers)), 0
 	for _, p := range allPeers {
 		if p.IsLocal {
 			cp := p
 			localPeer = &cp
 			if !p.IsClientOnly() && p.Online {
-				cands = append(cands, leaderCandidate{
-					peer:        p,
-					canonicalID: selfID,
-					isOnDemand:  p.EffectiveTier() == execplane.PriorityOnDemand,
-				})
+				cands = append(cands, leaderCandidate{peer: p, canonicalID: selfID, isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand})
 			}
 			continue
 		}
@@ -105,13 +85,8 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 			continue
 		}
 		remoteMeshCount++
-		cands = append(cands, leaderCandidate{
-			peer:        p,
-			canonicalID: strings.TrimSpace(p.PeerID),
-			isOnDemand:  p.EffectiveTier() == execplane.PriorityOnDemand,
-		})
+		cands = append(cands, leaderCandidate{peer: p, canonicalID: strings.TrimSpace(p.PeerID), isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand})
 	}
-
 	if localPeer != nil && localPeer.IsClientOnly() {
 		if len(cands) > 0 {
 			slices.SortFunc(cands, func(a, b leaderCandidate) int {
@@ -121,22 +96,18 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 		}
 		return false, "", "local peer is client_only"
 	}
-
 	if remoteMeshCount == 0 || len(cands) <= 1 {
 		return true, selfID, "standalone"
 	}
-
 	slices.SortFunc(cands, func(a, b leaderCandidate) int {
 		return compareScheduleLeaderCandidates(a.peer, a.canonicalID, a.isOnDemand, b.peer, b.canonicalID, b.isOnDemand)
 	})
-
 	winner := cands[0]
 	if winner.peer.IsLocal {
 		return true, winner.canonicalID, fmt.Sprintf("mesh leader (%s, weight=%d)", winner.peer.EffectiveTier(), winner.peer.EffectiveWeight())
 	}
 	return false, winner.canonicalID, fmt.Sprintf("higher-priority mesh peer %s (%s, weight=%d)", winner.canonicalID, winner.peer.EffectiveTier(), winner.peer.EffectiveWeight())
 }
-
 func compareScheduleLeaderCandidates(a execplane.PeerCapability, aID string, aOnDemand bool, b execplane.PeerCapability, bID string, bOnDemand bool) int {
 	if aOnDemand != bOnDemand {
 		if !aOnDemand {
@@ -144,8 +115,7 @@ func compareScheduleLeaderCandidates(a execplane.PeerCapability, aID string, aOn
 		}
 		return 1
 	}
-	aw, bw := a.EffectiveWeight(), b.EffectiveWeight()
-	if aw != bw {
+	if aw, bw := a.EffectiveWeight(), b.EffectiveWeight(); aw != bw {
 		if aw > bw {
 			return -1
 		}
@@ -159,7 +129,6 @@ func compareScheduleLeaderCandidates(a execplane.PeerCapability, aID string, aOn
 	}
 	return strings.Compare(strings.ToLower(strings.TrimSpace(aID)), strings.ToLower(strings.TrimSpace(bID)))
 }
-
 func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	if h == nil {
 		return
@@ -172,14 +141,7 @@ func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	if evLog == nil {
 		return
 	}
-	raw, err := json.Marshal(meshRoutineSlotEvent{
-		SlotKey:    slotKey,
-		BotID:      strings.TrimSpace(run.BotID),
-		RoutineID:  strings.TrimSpace(run.RoutineID),
-		Status:     strings.TrimSpace(run.Status),
-		HostID:     h.selfCanonicalScheduleID(),
-		RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	})
+	raw, err := json.Marshal(meshRoutineSlotEvent{SlotKey: slotKey, BotID: strings.TrimSpace(run.BotID), RoutineID: strings.TrimSpace(run.RoutineID), Status: strings.TrimSpace(run.Status), HostID: h.selfCanonicalScheduleID(), RecordedAt: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		return
 	}
@@ -187,7 +149,6 @@ func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshRoutineSlotStreamPrefix+slotKey, meshRoutineSlotEventKind, raw)
 }
-
 func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 	slotKey = strings.TrimSpace(slotKey)
 	if h == nil || slotKey == "" {
@@ -220,8 +181,7 @@ func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 		if json.Unmarshal(ev.Payload, &rec) != nil {
 			continue
 		}
-		st := strings.ToLower(strings.TrimSpace(rec.Status))
-		if st == "" || st == "ok" || st == "completed" {
+		if st := strings.ToLower(strings.TrimSpace(rec.Status)); st == "" || st == "ok" || st == "completed" {
 			return true
 		}
 	}

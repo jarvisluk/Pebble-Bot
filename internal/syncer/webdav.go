@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -16,7 +17,6 @@ import (
 func NewWebDAVHandler(workspacesDir string, readOnly bool) http.Handler {
 	return NewWebDAVHandlerWithPrefix(workspacesDir, "", readOnly)
 }
-
 func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool) http.Handler {
 	absRoot, _ := filepath.Abs(workspacesDir)
 	prefix := normalizeWebDAVMountPrefix(mountPrefix)
@@ -36,7 +36,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-
 		cleanRel := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/"))
 		relTrim := strings.TrimPrefix(cleanRel, "/")
 		if relTrim != "" && !isWebDAVAllowedRel(relTrim) {
@@ -48,7 +47,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 			http.Error(w, "forbidden path", http.StatusForbidden)
 			return
 		}
-
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
 			fi, err := os.Lstat(absTarget)
@@ -65,10 +63,8 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				return
 			}
 			http.ServeFile(w, r, absTarget)
-
 		case "PROPFIND":
 			servePropfind(w, r, absRoot, absTarget, cleanRel, prefix)
-
 		case http.MethodPut:
 			if readOnly {
 				http.Error(w, "webdav is read-only", http.StatusForbidden)
@@ -121,7 +117,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 			} else {
 				w.WriteHeader(http.StatusNoContent)
 			}
-
 		case "MKCOL":
 			if readOnly {
 				http.Error(w, "webdav is read-only", http.StatusForbidden)
@@ -137,7 +132,6 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				return
 			}
 			w.WriteHeader(http.StatusCreated)
-
 		case http.MethodDelete:
 			if readOnly {
 				http.Error(w, "webdav is read-only", http.StatusForbidden)
@@ -156,13 +150,11 @@ func NewWebDAVHandlerWithPrefix(workspacesDir, mountPrefix string, readOnly bool
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
-
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
 }
-
 func normalizeWebDAVMountPrefix(mountPrefix string) string {
 	p := strings.TrimSpace(mountPrefix)
 	if p == "" || p == "/" {
@@ -174,7 +166,6 @@ func normalizeWebDAVMountPrefix(mountPrefix string) string {
 	}
 	return strings.TrimRight(p, "/")
 }
-
 func deleteWebDAVPath(absRoot, relTrim string) error {
 	if relTrim == "" || !isWebDAVAllowedRel(relTrim) {
 		return errForbiddenPath
@@ -221,19 +212,15 @@ func deleteWebDAVPath(absRoot, relTrim string) error {
 			return err
 		}
 	}
-	if !preservedExcluded {
-		_ = os.Remove(absTarget)
-	}
+	zzIf(!preservedExcluded, func() { _ = os.Remove(absTarget) })
 	return nil
 }
-
 func isWebDAVAllowedRel(rel string) bool {
 	if rel == "" {
 		return true
 	}
 	return ShouldSyncPath("workspaces/" + rel)
 }
-
 func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, cleanRel, mountPrefix string) {
 	fi, err := os.Lstat(absTarget)
 	if err != nil {
@@ -244,11 +231,7 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 		http.Error(w, "forbidden path", http.StatusForbidden)
 		return
 	}
-	depth := strings.TrimSpace(r.Header.Get("Depth"))
-	if depth == "" {
-		depth = "1"
-	}
-
+	depth := cmp.Or(strings.TrimSpace(r.Header.Get("Depth")), "1")
 	type davProp struct {
 		DisplayName   string    `xml:"D:displayname,omitempty"`
 		ContentLength int64     `xml:"D:getcontentlength,omitempty"`
@@ -269,51 +252,31 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 		XmlnsD    string        `xml:"xmlns:D,attr"`
 		Responses []davResponse `xml:"D:response"`
 	}
-
 	buildResp := func(href string, info os.FileInfo) davResponse {
-		p := davProp{
-			DisplayName:  info.Name(),
-			LastModified: info.ModTime().UTC().Format(http.TimeFormat),
-		}
+		p := davProp{DisplayName: info.Name(), LastModified: info.ModTime().UTC().Format(http.TimeFormat)}
 		if info.IsDir() {
 			p.IsCollection = &struct{}{}
-			if !strings.HasSuffix(href, "/") {
-				href += "/"
-			}
+			zzIf(!strings.HasSuffix(href, "/"), func() { href += "/" })
 		} else {
 			p.ContentLength = info.Size()
 		}
-		return davResponse{
-			Href: href,
-			PropStat: davPropStat{
-				Prop:   p,
-				Status: "HTTP/1.1 200 OK",
-			},
-		}
+		return davResponse{Href: href, PropStat: davPropStat{Prop: p, Status: "HTTP/1.1 200 OK"}}
 	}
-
 	joinHref := func(rel string) string {
 		full := path.Join(mountPrefix, rel)
-		if mountPrefix != "" && (rel == "" || rel == "/") {
-			full = mountPrefix + "/"
-		}
+		zzIf(mountPrefix != "" && (rel == "" || rel == "/"), func() { full = mountPrefix + "/" })
 		return escapeWebDAVPath(full)
 	}
-
 	baseHref := joinHref(cleanRel)
-	if baseHref == "" {
-		baseHref = "/"
-	}
+	baseHref = cmp.Or(baseHref, "/")
 	resps := []davResponse{buildResp(baseHref, fi)}
-
 	if fi.IsDir() && depth != "0" {
 		entries, _ := os.ReadDir(absTarget)
 		for _, entry := range entries {
 			if entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
-			childRel := strings.TrimPrefix(path.Join(cleanRel, entry.Name()), "/")
-			if !isWebDAVAllowedRel(childRel) {
+			if childRel := strings.TrimPrefix(path.Join(cleanRel, entry.Name()), "/"); !isWebDAVAllowedRel(childRel) {
 				continue
 			}
 			info, err := entry.Info()
@@ -324,11 +287,7 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 			resps = append(resps, buildResp(childHref, info))
 		}
 	}
-
-	ms := davMultistatus{
-		XmlnsD:    "DAV:",
-		Responses: resps,
-	}
+	ms := davMultistatus{XmlnsD: "DAV:", Responses: resps}
 	raw, err := xml.MarshalIndent(ms, "", "  ")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -339,15 +298,12 @@ func servePropfind(w http.ResponseWriter, r *http.Request, absRoot, absTarget, c
 	_, _ = w.Write([]byte(xml.Header))
 	_, _ = w.Write(raw)
 }
-
 func escapeWebDAVPath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, seg := range parts {
 		parts[i] = url.PathEscape(seg)
 	}
 	res := strings.Join(parts, "/")
-	if !strings.HasPrefix(res, "/") {
-		res = "/" + res
-	}
+	zzIf(!strings.HasPrefix(res, "/"), func() { res = "/" + res })
 	return res
 }

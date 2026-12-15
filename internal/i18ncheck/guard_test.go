@@ -515,11 +515,11 @@ func readCanonicalScopes(t *testing.T, path string) map[string]map[string]bool {
 }
 
 var (
-	reSwiftTCall     = regexp.MustCompile(`\b(?:hub|L|store)\.t\(`)
-	reKotlinTCall    = regexp.MustCompile(`\b(?:store|L|i18n)\.t\(`)
-	reWebTCall       = regexp.MustCompile(`(^|[^A-Za-z0-9_$.])t\(`)
-	reSingleKeyLit   = regexp.MustCompile(`^\s*["']([A-Za-z0-9_.-]+)["']\s*$`)
-	reBranchKeyLit   = regexp.MustCompile(`(?:\?|:|\belse\b|\))\s*["']([A-Za-z0-9_.-]+)["']`)
+	reSwiftTCall   = regexp.MustCompile(`\b(?:hub|L|store)\.t\(`)
+	reKotlinTCall  = regexp.MustCompile(`\b(?:store|L|i18n)\.t\(`)
+	reWebTCall     = regexp.MustCompile(`(^|[^A-Za-z0-9_$.])t\(`)
+	reSingleKeyLit = regexp.MustCompile(`^\s*["']([A-Za-z0-9_.-]+)["']\s*$`)
+	reBranchKeyLit = regexp.MustCompile(`(?:\?|:|\belse\b|\))\s*["']([A-Za-z0-9_.-]+)["']`)
 )
 
 func extractStaticI18nKeys(src string, callRe *regexp.Regexp) []string {

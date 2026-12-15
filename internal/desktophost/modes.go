@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,7 +25,6 @@ type JoinMeshRequest struct {
 	PriorityTier  string `json:"priorityTier,omitempty"`
 	LegacyMigrate bool   `json:"legacyMigrate,omitempty"`
 }
-
 type LANDiscoveryResponse struct {
 	Peers  []mesh.LANDiscoveredPeer `json:"peers"`
 	Groups []mesh.LANMeshGroup      `json:"groups"`
@@ -36,50 +36,37 @@ func (h *Host) Start(p Prefs) {
 	h.opMu.Lock()
 	modeURL, ok := h.startLocked(p)
 	h.opMu.Unlock()
-	if ok && h.hooks.OnModeURL != nil {
-		h.hooks.OnModeURL(modeURL)
-	}
+	zzIf(ok && h.hooks.OnModeURL != nil, func() { h.hooks.OnModeURL(modeURL) })
 }
-
 func (h *Host) StartCreateMesh(deviceName, priorityTier string) {
 	p := h.Prefs()
 	p.Mode = "local"
-	if strings.TrimSpace(deviceName) != "" {
-		p.DeviceName = strings.TrimSpace(deviceName)
-	}
+	zzIf(strings.TrimSpace(deviceName) != "", func() { p.DeviceName = strings.TrimSpace(deviceName) })
 	if strings.TrimSpace(priorityTier) != "" {
 		if norm, err := protocol.NormalizePriorityTier(priorityTier); err == nil && norm != "" {
 			p.PriorityTier = norm
 		}
 	}
-	p.LegacyRemoteLink = ""
-	p.LegacyRemoteToken = ""
+	p.LegacyRemoteLink, p.LegacyRemoteToken = "", ""
 	h.Start(p)
 }
-
 func (h *Host) startLocked(p Prefs) (string, bool) {
 	h.haltLocked()
 	h.setStatusState("starting", "")
-
-	mode := strings.ToLower(strings.TrimSpace(p.Mode))
-	if mode != "local" {
+	if mode := strings.ToLower(strings.TrimSpace(p.Mode)); mode != "local" {
 		h.setStatusState("error", "desktop runs exclusively as a local mesh peer; remote proxy mode has been removed")
 		return "", false
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	h.setActiveStartCancel(cancel)
 	defer h.setActiveStartCancel(nil)
-
 	done := make(chan struct{})
 	modeURL, tok, err := h.startLocal(ctx, p, done)
 	if err != nil {
 		preempted := ctx.Err() != nil
 		cancel()
 		<-done
-		if !preempted {
-			h.setStatusState("error", err.Error())
-		}
+		zzIf(!preempted, func() { h.setStatusState("error", err.Error()) })
 		return "", false
 	}
 	if ctx.Err() != nil {
@@ -87,27 +74,17 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 		<-done
 		return "", false
 	}
-
 	h.mu.Lock()
 	h.prefs.Mode = "local"
-	if strings.TrimSpace(p.DeviceName) != "" {
-		h.prefs.DeviceName = strings.TrimSpace(p.DeviceName)
-	}
-	if strings.TrimSpace(p.PriorityTier) != "" {
-		h.prefs.PriorityTier = protocol.EffectivePriorityTier(p.PriorityTier)
-	}
-	h.prefs.LegacyRemoteLink = ""
-	h.prefs.LegacyRemoteToken = ""
-	h.activeURL = strings.TrimRight(modeURL, "/")
-	h.activeToken = tok
+	zzIf(strings.TrimSpace(p.DeviceName) != "", func() { h.prefs.DeviceName = strings.TrimSpace(p.DeviceName) })
+	zzIf(strings.TrimSpace(p.PriorityTier) != "", func() { h.prefs.PriorityTier = protocol.EffectivePriorityTier(p.PriorityTier) })
+	h.prefs.LegacyRemoteLink, h.prefs.LegacyRemoteToken, h.activeURL, h.activeToken = "", "", strings.TrimRight(modeURL, "/"), tok
 	h.stop = func() { cancel(); <-done }
 	h.mu.Unlock()
-
 	h.Save()
 	h.setStatusState("", "")
 	return modeURL, true
 }
-
 func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (string, string, error) {
 	if h.hooks.ServeLocal == nil {
 		close(done)
@@ -124,20 +101,13 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 	}
 	if strings.TrimSpace(p.DeviceName) != "" || strings.TrimSpace(p.PriorityTier) != "" {
 		_ = config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
-			if raw.Node == nil {
-				raw.Node = &config.NodeConfig{}
-			}
-			if strings.TrimSpace(p.DeviceName) != "" && strings.TrimSpace(raw.Node.Name) == "" {
-				raw.Node.Name = strings.TrimSpace(p.DeviceName)
-			}
-			if strings.TrimSpace(p.PriorityTier) != "" && strings.TrimSpace(raw.Node.PriorityTier) == "" {
-				raw.Node.PriorityTier = protocol.EffectivePriorityTier(p.PriorityTier)
-			}
+			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
+			zzIf(strings.TrimSpace(p.DeviceName) != "" && strings.TrimSpace(raw.Node.Name) == "", func() { raw.Node.Name = strings.TrimSpace(p.DeviceName) })
+			zzIf(strings.TrimSpace(p.PriorityTier) != "" && strings.TrimSpace(raw.Node.PriorityTier) == "", func() { raw.Node.PriorityTier = protocol.EffectivePriorityTier(p.PriorityTier) })
 			return nil
 		})
 	}
-	base := cfg.HTTP.BaseURL()
-	errc := make(chan error, 1)
+	base, errc := cfg.HTTP.BaseURL(), make(chan error, 1)
 	go func() { errc <- h.hooks.ServeLocal(ctx, h.dir); close(done) }()
 	warmClient := &http.Client{Timeout: 3 * time.Second}
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
@@ -150,17 +120,13 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		default:
 		}
 		if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/meta", nil); rerr == nil {
-			if cfg.HTTP.APIToken != "" {
-				req.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken)
-			}
+			zzIf(cfg.HTTP.APIToken != "", func() { req.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken) })
 			if r, err := warmClient.Do(req); err == nil {
 				pidHdr := strings.TrimSpace(r.Header.Get("X-Pebble-PID"))
 				r.Body.Close()
 				if r.StatusCode == http.StatusOK && (pidHdr == "" || pidHdr == strconv.Itoa(os.Getpid())) {
 					if sreq, serr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/settings", nil); serr == nil {
-						if cfg.HTTP.APIToken != "" {
-							sreq.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken)
-						}
+						zzIf(cfg.HTTP.APIToken != "", func() { sreq.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken) })
 						if sr, serr := warmClient.Do(sreq); serr == nil {
 							sr.Body.Close()
 						}
@@ -172,32 +138,20 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 	}
 	return "", "", errors.New("local service did not respond")
 }
-
 func (h *Host) DiscoverLANPeers(ctx context.Context, timeout time.Duration) LANDiscoveryResponse {
-	if timeout <= 0 {
-		timeout = 1500 * time.Millisecond
-	}
+	zzIf(timeout <= 0, func() { timeout = 1500 * time.Millisecond })
 	excludePeer := ""
 	if id, err := mesh.LoadIdentity(mesh.IdentityPath(filepath.Join(h.dir, "state"))); err == nil && id != nil {
 		excludePeer = id.PeerID.String()
 	}
 	browse := h.browseLANFn
-	if browse == nil {
-		browse = mesh.BrowseLANPeers
-	}
+	zzIf(browse == nil, func() { browse = mesh.BrowseLANPeers })
 	peers, err := browse(ctx, timeout, excludePeer)
 	if err != nil {
-		return LANDiscoveryResponse{
-			Peers:  []mesh.LANDiscoveredPeer{},
-			Groups: []mesh.LANMeshGroup{},
-		}
+		return LANDiscoveryResponse{Peers: []mesh.LANDiscoveredPeer{}, Groups: []mesh.LANMeshGroup{}}
 	}
-	return LANDiscoveryResponse{
-		Peers:  peers,
-		Groups: mesh.GroupLANPeersByMesh(peers),
-	}
+	return LANDiscoveryResponse{Peers: peers, Groups: mesh.GroupLANPeersByMesh(peers)}
 }
-
 func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*mesh.Identity, string, string, error) {
 	stateDir := filepath.Join(h.dir, "state")
 	id, err := mesh.LoadOrCreateIdentity(stateDir)
@@ -205,15 +159,9 @@ func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*m
 		return nil, "", "", err
 	}
 	name := strings.TrimSpace(deviceName)
-	if name == "" {
-		name = strings.TrimSpace(h.Prefs().DeviceName)
-	}
-	if name == "" {
-		name, _ = os.Hostname()
-	}
-	if name == "" {
-		name = "Desktop"
-	}
+	zzIf(name == "", func() { name = strings.TrimSpace(h.Prefs().DeviceName) })
+	zzIf(name == "", func() { name, _ = os.Hostname() })
+	name = cmp.Or(name, "Desktop")
 	tier := strings.TrimSpace(priorityTier)
 	if tier == "" {
 		tier = protocol.PeerPriorityStandard
@@ -224,7 +172,6 @@ func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*m
 	}
 	return id, name, tier, nil
 }
-
 func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunnel.MeshBootstrapResult, skipLocalUnbox bool) error {
 	if err := EnsureConfig(h.dir); err != nil {
 		return err
@@ -234,47 +181,28 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		return err
 	}
 	if err := config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
-		if raw.Node == nil {
-			raw.Node = &config.NodeConfig{}
-		}
-		raw.Node.Name = devName
-		raw.Node.PriorityTier = tier
+		zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
+		raw.Node.Name, raw.Node.PriorityTier = devName, tier
 		enabled := true
-		if raw.Mesh == nil {
-			raw.Mesh = &config.MeshConfig{}
-		}
-		raw.Mesh.Enabled = &enabled
-		raw.OnboardingCompleted = true
-		if raw.Sync == nil {
-			raw.Sync = &config.SyncConfig{}
-		}
+		zzIf(raw.Mesh == nil, func() { raw.Mesh = &config.MeshConfig{} })
+		raw.Mesh.Enabled, raw.OnboardingCompleted = &enabled, true
+		zzIf(raw.Sync == nil, func() { raw.Sync = &config.SyncConfig{} })
 		peerID := strings.TrimSpace(bootstrap.RemoteHostID)
-		if peerID == "" {
-			peerID = strings.TrimSpace(bootstrap.InviterPeerID)
-		}
+		zzIf(peerID == "", func() { peerID = strings.TrimSpace(bootstrap.InviterPeerID) })
 		peerURL := strings.TrimSpace(bootstrap.MeshLink)
 		if peerURL != "" {
 			updated := false
 			for i := range raw.Sync.Peers {
 				if strings.EqualFold(strings.TrimSpace(raw.Sync.Peers[i].ID), peerID) || strings.TrimSpace(raw.Sync.Peers[i].URL) == peerURL {
 					raw.Sync.Peers[i].URL = peerURL
-					if bootstrap.Token != "" {
-						raw.Sync.Peers[i].Token = bootstrap.Token
-					}
-					if bootstrap.InviterName != "" {
-						raw.Sync.Peers[i].Label = bootstrap.InviterName
-					}
+					zzIf(bootstrap.Token != "", func() { raw.Sync.Peers[i].Token = bootstrap.Token })
+					zzIf(bootstrap.InviterName != "", func() { raw.Sync.Peers[i].Label = bootstrap.InviterName })
 					updated = true
 					break
 				}
 			}
 			if !updated {
-				raw.Sync.Peers = append(raw.Sync.Peers, config.SyncPeerConfig{
-					ID:    peerID,
-					Label: bootstrap.InviterName,
-					URL:   peerURL,
-					Token: bootstrap.Token,
-				})
+				raw.Sync.Peers = append(raw.Sync.Peers, config.SyncPeerConfig{ID: peerID, Label: bootstrap.InviterName, URL: peerURL, Token: bootstrap.Token})
 			}
 		}
 		return nil
@@ -289,19 +217,13 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		}
 		_ = st.Close()
 	}
-
 	p := h.Prefs()
-	p.Mode = "local"
-	p.DeviceName = devName
-	p.PriorityTier = tier
-	p.LegacyRemoteLink = ""
-	p.LegacyRemoteToken = ""
+	p.Mode, p.DeviceName, p.PriorityTier, p.LegacyRemoteLink, p.LegacyRemoteToken = "local", devName, tier, "", ""
 	modeURL, ok := h.startLocked(p)
 	if !ok {
 		return errors.New("failed to start local peer after join")
 	}
-	syncBase := strings.TrimRight(modeURL, "/")
-	syncTok := h.Snapshot().ActiveToken
+	syncBase, syncTok := strings.TrimRight(modeURL, "/"), h.Snapshot().ActiveToken
 	go func() {
 		sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer scancel()
@@ -310,113 +232,71 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if syncTok != "" {
-			req.Header.Set("Authorization", "Bearer "+syncTok)
-		}
+		zzIf(syncTok != "", func() { req.Header.Set("Authorization", "Bearer "+syncTok) })
 		resp, derr := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-		if derr == nil && resp != nil {
-			_ = resp.Body.Close()
-		}
+		zzIf(derr == nil && resp != nil, func() { _ = resp.Body.Close() })
 	}()
-	if h.hooks.OnModeURL != nil {
-		h.hooks.OnModeURL(modeURL)
-	}
+	zzIf(h.hooks.OnModeURL != nil, func() { h.hooks.OnModeURL(modeURL) })
 	return nil
 }
-
 func (h *Host) StartJoinMesh(req JoinMeshRequest) {
 	h.CancelLANJoinRequest()
 	h.preemptActiveStart()
 	h.opMu.Lock()
 	defer h.opMu.Unlock()
-
 	h.haltLocked()
 	h.setStatusState("starting", "")
-
-	link := strings.TrimSpace(req.Link)
-	tok := strings.TrimSpace(req.Token)
-	skipUnbox := req.LegacyMigrate
-	pSnap := h.Prefs()
+	link, tok, skipUnbox, pSnap := strings.TrimSpace(req.Link), strings.TrimSpace(req.Token), req.LegacyMigrate, h.Prefs()
 	if link == "" {
 		link = strings.TrimSpace(pSnap.LegacyRemoteLink)
-		if link != "" {
-			skipUnbox = true
-		}
-		if tok == "" {
-			tok = strings.TrimSpace(pSnap.LegacyRemoteToken)
-		}
+		zzIf(link != "", func() { skipUnbox = true })
+		zzIf(tok == "", func() { tok = strings.TrimSpace(pSnap.LegacyRemoteToken) })
 	} else if !skipUnbox && strings.TrimSpace(pSnap.LegacyRemoteLink) != "" && link == strings.TrimSpace(pSnap.LegacyRemoteLink) {
 		skipUnbox = true
-		if tok == "" {
-			tok = strings.TrimSpace(pSnap.LegacyRemoteToken)
-		}
+		zzIf(tok == "", func() { tok = strings.TrimSpace(pSnap.LegacyRemoteToken) })
 	}
 	if link == "" {
 		h.setStatusState("error", "invite link is required")
 		return
 	}
-
 	id, devName, tier, err := h.resolveDeviceIdentityForJoin(req.DeviceName, req.PriorityTier)
 	if err != nil {
 		h.setStatusState("error", err.Error())
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	h.setActiveStartCancel(cancel)
 	defer func() {
 		h.setActiveStartCancel(nil)
 		cancel()
 	}()
-
 	joinFn := h.joinInviteFn
-	if joinFn == nil {
-		joinFn = tunnel.JoinMeshByInvite
-	}
-	bs, err := joinFn(ctx, link, tunnel.MeshJoinClientOptions{
-		Identity:     id,
-		Name:         devName,
-		Role:         "peer",
-		PriorityTier: tier,
-		ExplicitTok:  tok,
-	})
+	zzIf(joinFn == nil, func() { joinFn = tunnel.JoinMeshByInvite })
+	bs, err := joinFn(ctx, link, tunnel.MeshJoinClientOptions{Identity: id, Name: devName, Role: "peer", PriorityTier: tier, ExplicitTok: tok})
 	if err != nil {
-		if ctx.Err() == nil {
-			h.setStatusState("error", err.Error())
-		}
+		zzIf(ctx.Err() == nil, func() { h.setStatusState("error", err.Error()) })
 		return
 	}
 	if err := h.applyJoinedBootstrapAndStart(devName, tier, bs, skipUnbox); err != nil {
 		h.setStatusState("error", err.Error())
 	}
 }
-
 func (h *Host) StartLANJoinRequest(ctx context.Context, targetLink, deviceName, priorityTier string) (tunnel.LANJoinPending, error) {
 	targetLink = strings.TrimSpace(targetLink)
 	if targetLink == "" {
 		return tunnel.LANJoinPending{}, errors.New("targetLink is required")
 	}
 	h.CancelLANJoinRequest()
-
 	id, devName, tier, err := h.resolveDeviceIdentityForJoin(deviceName, priorityTier)
 	if err != nil {
 		return tunnel.LANJoinPending{}, err
 	}
-
 	reqFn := h.reqLANJoinFn
-	if reqFn == nil {
-		reqFn = tunnel.RequestLANJoin
-	}
-	pending, err := reqFn(ctx, targetLink, tunnel.MeshJoinClientOptions{
-		Identity:     id,
-		Name:         devName,
-		Role:         "peer",
-		PriorityTier: tier,
-	})
+	zzIf(reqFn == nil, func() { reqFn = tunnel.RequestLANJoin })
+	pending, err := reqFn(ctx, targetLink, tunnel.MeshJoinClientOptions{Identity: id, Name: devName, Role: "peer", PriorityTier: tier})
 	if err != nil {
 		return tunnel.LANJoinPending{}, err
 	}
-
 	pctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 	h.lanJoinMu.Lock()
 	h.lanJoinCancel = cancel
@@ -424,32 +304,22 @@ func (h *Host) StartLANJoinRequest(ctx context.Context, targetLink, deviceName, 
 	h.lanJoinPending = &cp
 	h.lanJoinMu.Unlock()
 	h.notify()
-
 	go h.pollLANJoinLoop(pctx, pending, id, devName, tier)
-
 	out := pending
 	out.Nonce = ""
 	return out, nil
 }
-
 func (h *Host) pollLANJoinLoop(ctx context.Context, pending tunnel.LANJoinPending, id *mesh.Identity, devName, tier string) {
 	pollFn := h.pollLANJoinFn
-	if pollFn == nil {
-		pollFn = tunnel.PollLANJoin
-	}
+	zzIf(pollFn == nil, func() { pollFn = tunnel.PollLANJoin })
 	ticker := time.NewTicker(1200 * time.Millisecond)
 	defer ticker.Stop()
-
 	clearPending := func() {
 		h.lanJoinMu.Lock()
-		if h.lanJoinPending != nil && h.lanJoinPending.ID == pending.ID {
-			h.lanJoinPending = nil
-			h.lanJoinCancel = nil
-		}
+		zzIf(h.lanJoinPending != nil && h.lanJoinPending.ID == pending.ID, func() { h.lanJoinPending, h.lanJoinCancel = nil, nil })
 		h.lanJoinMu.Unlock()
 		h.notify()
 	}
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -474,9 +344,7 @@ func (h *Host) pollLANJoinLoop(ctx context.Context, pending tunnel.LANJoinPendin
 				h.opMu.Lock()
 				err := h.applyJoinedBootstrapAndStart(devName, tier, *res.Bootstrap, false)
 				h.opMu.Unlock()
-				if err != nil {
-					h.setStatusState("error", err.Error())
-				}
+				zzIf(err != nil, func() { h.setStatusState("error", err.Error()) })
 				return
 			case "rejected":
 				clearPending()
@@ -490,7 +358,6 @@ func (h *Host) pollLANJoinLoop(ctx context.Context, pending tunnel.LANJoinPendin
 		}
 	}
 }
-
 func (h *Host) CancelLANJoinRequest() {
 	h.lanJoinMu.Lock()
 	cancel := h.lanJoinCancel
@@ -498,10 +365,6 @@ func (h *Host) CancelLANJoinRequest() {
 	hadPending := h.lanJoinPending != nil
 	h.lanJoinPending = nil
 	h.lanJoinMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if hadPending {
-		h.notify()
-	}
+	zzIf(cancel != nil, func() { cancel() })
+	zzIf(hadPending, func() { h.notify() })
 }

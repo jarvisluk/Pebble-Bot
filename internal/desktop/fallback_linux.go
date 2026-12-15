@@ -24,7 +24,6 @@ func hasAgentDesktop() bool {
 	_, err := exec.LookPath("agent-desktop")
 	return err == nil
 }
-
 func runAgentDesktop(ctx context.Context, extraEnv []string, args ...string) ([]byte, error) {
 	bin, err := exec.LookPath("agent-desktop")
 	if err != nil {
@@ -45,12 +44,10 @@ func runAgentDesktop(ctx context.Context, extraEnv []string, args ...string) ([]
 	}
 	return out, nil
 }
-
 func resolveStreamEnvForOS(extraEnv []string) []string {
 	_, _, eff := resolveLinuxX11Env(extraEnv)
 	return eff
 }
-
 func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID string, maxDim, quality int) (*FrameResult, error) {
 	if maxDim <= 0 {
 		maxDim = 1440
@@ -68,16 +65,13 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
-
-	pngPath := filepath.Join(tmpDir, "frame.png")
-	args := []string{"screenshot"}
+	pngPath, args := filepath.Join(tmpDir, "frame.png"), []string{"screenshot"}
 	if wid := strings.TrimSpace(windowID); wid != "" {
 		args = append(args, "--window-id="+wid)
 	} else {
 		args = append(args, "--screen", "0")
 	}
 	args = append(args, "--", pngPath)
-
 	if _, err := runAgentDesktop(ctx, extraEnv, args...); err != nil {
 		if strings.TrimSpace(windowID) == "" {
 			if fr, ferr := captureLinuxFFmpegFrame(ctx, extraEnv, maxDim, quality); ferr == nil {
@@ -86,7 +80,6 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 		}
 		return nil, fmt.Errorf("agent-desktop screenshot failed: %w", err)
 	}
-
 	raw, err := os.ReadFile(pngPath)
 	if err != nil {
 		return nil, err
@@ -95,47 +88,23 @@ func captureLinuxFallbackFrame(ctx context.Context, extraEnv []string, windowID 
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode screenshot image: %w", err)
 	}
-
 	origBounds := img.Bounds()
-	origW, origH := origBounds.Dx(), origBounds.Dy()
-	scaled := scaleImageToMaxDim(img, maxDim)
+	origW, origH, scaled := origBounds.Dx(), origBounds.Dy(), scaleImageToMaxDim(img, maxDim)
 	sb := scaled.Bounds()
-
 	var jpegBuf bytes.Buffer
 	if err := jpeg.Encode(&jpegBuf, scaled, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
-
-	return &FrameResult{
-		JPEGBase64:    base64.StdEncoding.EncodeToString(jpegBuf.Bytes()),
-		ImageWidth:    sb.Dx(),
-		ImageHeight:   sb.Dy(),
-		LogicalX:      0,
-		LogicalY:      0,
-		LogicalWidth:  float64(origW),
-		LogicalHeight: float64(origH),
-		Backend:       "agent-desktop",
-		Timestamp:     time.Now().UnixMilli(),
-	}, nil
+	return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(jpegBuf.Bytes()), ImageWidth: sb.Dx(), ImageHeight: sb.Dy(), LogicalX: 0, LogicalY: 0, LogicalWidth: float64(origW), LogicalHeight: float64(origH), Backend: "agent-desktop", Timestamp: time.Now().UnixMilli()}, nil
 }
-
 func ffmpegMJPEGQScale(quality int) int {
-	if quality < 1 {
-		quality = 1
-	}
-	if quality > 100 {
-		quality = 100
-	}
+	quality = max(quality, 1)
+	quality = min(quality, 100)
 	q := 2 + int(math.Round(float64(100-quality)*24.0/90.0))
-	if q < 2 {
-		q = 2
-	}
-	if q > 31 {
-		q = 31
-	}
+	q = max(q, 2)
+	q = min(q, 31)
 	return q
 }
-
 func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, quality int) (*FrameResult, error) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -158,13 +127,7 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 			args = append(args, "-vf", fmt.Sprintf("scale='min(%d,iw)':'min(%d,ih)':force_original_aspect_ratio=decrease:flags=fast_bilinear", maxDim, maxDim))
 		}
 	}
-	args = append(args,
-		"-f", "image2pipe",
-		"-vcodec", "mjpeg",
-		"-q:v", strconv.Itoa(ffmpegMJPEGQScale(quality)),
-		"pipe:1",
-	)
-
+	args = append(args, "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", strconv.Itoa(ffmpegMJPEGQScale(quality)), "pipe:1")
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, ffmpegPath, args...)
@@ -184,19 +147,8 @@ func captureLinuxFFmpegFrame(ctx context.Context, extraEnv []string, maxDim, qua
 	if hasDim && srcW > 0 && srcH > 0 {
 		origW, origH = srcW, srcH
 	}
-	return &FrameResult{
-		JPEGBase64:    base64.StdEncoding.EncodeToString(raw),
-		ImageWidth:    cfg.Width,
-		ImageHeight:   cfg.Height,
-		LogicalX:      0,
-		LogicalY:      0,
-		LogicalWidth:  float64(origW),
-		LogicalHeight: float64(origH),
-		Backend:       "ffmpeg/x11grab",
-		Timestamp:     time.Now().UnixMilli(),
-	}, nil
+	return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(raw), ImageWidth: cfg.Width, ImageHeight: cfg.Height, LogicalX: 0, LogicalY: 0, LogicalWidth: float64(origW), LogicalHeight: float64(origH), Backend: "ffmpeg/x11grab", Timestamp: time.Now().UnixMilli()}, nil
 }
-
 func scaleImageToMaxDim(src image.Image, maxDim int) image.Image {
 	if maxDim <= 0 {
 		return src
@@ -208,49 +160,32 @@ func scaleImageToMaxDim(src image.Image, maxDim int) image.Image {
 	}
 	var newW, newH int
 	if w >= h {
-		newW = maxDim
-		newH = int(math.Round(float64(h) * float64(maxDim) / float64(w)))
+		newW, newH = maxDim, int(math.Round(float64(h)*float64(maxDim)/float64(w)))
 	} else {
-		newH = maxDim
-		newW = int(math.Round(float64(w) * float64(maxDim) / float64(h)))
+		newH, newW = maxDim, int(math.Round(float64(w)*float64(maxDim)/float64(h)))
 	}
-	if newW < 1 {
-		newW = 1
-	}
-	if newH < 1 {
-		newH = 1
-	}
+	newW, newH = max(newW, 1), max(newH, 1)
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
 	switch s := src.(type) {
 	case *image.RGBA:
 		for y := 0; y < newH; y++ {
 			sy := y * h / newH
-			srcRow := sy * s.Stride
-			dstRow := y * dst.Stride
+			srcRow, dstRow := sy*s.Stride, y*dst.Stride
 			for x := 0; x < newW; x++ {
 				sx := x * w / newW
-				so := srcRow + sx*4
-				do := dstRow + x*4
-				dst.Pix[do] = s.Pix[so]
-				dst.Pix[do+1] = s.Pix[so+1]
-				dst.Pix[do+2] = s.Pix[so+2]
-				dst.Pix[do+3] = s.Pix[so+3]
+				so, do := srcRow+sx*4, dstRow+x*4
+				dst.Pix[do], dst.Pix[do+1], dst.Pix[do+2], dst.Pix[do+3] = s.Pix[so], s.Pix[so+1], s.Pix[so+2], s.Pix[so+3]
 			}
 		}
 		return dst
 	case *image.NRGBA:
 		for y := 0; y < newH; y++ {
 			sy := y * h / newH
-			srcRow := sy * s.Stride
-			dstRow := y * dst.Stride
+			srcRow, dstRow := sy*s.Stride, y*dst.Stride
 			for x := 0; x < newW; x++ {
 				sx := x * w / newW
-				so := srcRow + sx*4
-				do := dstRow + x*4
-				dst.Pix[do] = s.Pix[so]
-				dst.Pix[do+1] = s.Pix[so+1]
-				dst.Pix[do+2] = s.Pix[so+2]
-				dst.Pix[do+3] = s.Pix[so+3]
+				so, do := srcRow+sx*4, dstRow+x*4
+				dst.Pix[do], dst.Pix[do+1], dst.Pix[do+2], dst.Pix[do+3] = s.Pix[so], s.Pix[so+1], s.Pix[so+2], s.Pix[so+3]
 			}
 		}
 		return dst
@@ -264,7 +199,6 @@ func scaleImageToMaxDim(src image.Image, maxDim int) image.Image {
 	}
 	return dst
 }
-
 func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowInfo, error) {
 	out, err := runAgentDesktop(ctx, extraEnv, "list-windows")
 	if err != nil {
@@ -272,7 +206,6 @@ func listLinuxFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowI
 	}
 	return parseAgentDesktopWindows(out)
 }
-
 func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windowID string) error {
 	wid := strings.TrimSpace(windowID)
 	app = strings.TrimSpace(app)
@@ -288,7 +221,6 @@ func focusLinuxFallbackWindow(ctx context.Context, extraEnv []string, app, windo
 	_, err := runAgentDesktop(ctx, extraEnv, args...)
 	return err
 }
-
 func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	x11Err := injectLinuxNativeX11Input(ctx, extraEnv, ev)
 	if x11Err == nil {
@@ -302,10 +234,8 @@ func injectLinuxFallbackInput(ctx context.Context, extraEnv []string, ev Unified
 	}
 	return fmt.Errorf("linux input injection failed (X11/XTest: %v)", x11Err)
 }
-
 func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	x, y := 0, 0
+	kind, x, y := strings.ToLower(strings.TrimSpace(ev.Kind)), 0, 0
 	if ev.X != nil {
 		x = int(math.Round(*ev.X))
 	}
@@ -313,7 +243,6 @@ func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev Uni
 		y = int(math.Round(*ev.Y))
 	}
 	xyArg := fmt.Sprintf("--xy=%d,%d", x, y)
-
 	switch kind {
 	case "move":
 		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-move", xyArg)
@@ -346,8 +275,7 @@ func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev Uni
 		if dy == 0 {
 			dy = ev.DeltaY
 		}
-		dxLines := int(math.Round(dx / 40))
-		dyLines := int(math.Round(-dy / 40))
+		dxLines, dyLines := int(math.Round(dx/40)), int(math.Round(-dy/40))
 		if dxLines == 0 && dyLines == 0 {
 			if dy > 0 {
 				dyLines = -3
@@ -355,13 +283,7 @@ func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev Uni
 				dyLines = 3
 			}
 		}
-		_, err := runAgentDesktop(ctx, extraEnv,
-			"--headed", "mouse-wheel",
-			"--x="+strconv.Itoa(x),
-			"--y="+strconv.Itoa(y),
-			"--dx="+strconv.Itoa(dxLines),
-			"--dy="+strconv.Itoa(dyLines),
-		)
+		_, err := runAgentDesktop(ctx, extraEnv, "--headed", "mouse-wheel", "--x="+strconv.Itoa(x), "--y="+strconv.Itoa(y), "--dx="+strconv.Itoa(dxLines), "--dy="+strconv.Itoa(dyLines))
 		return err
 	case "type", "text":
 		txt := ev.Text
@@ -386,7 +308,6 @@ func injectLinuxAgentDesktopInput(ctx context.Context, extraEnv []string, ev Uni
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}
 }
-
 func buildLinuxKeyCombo(ev UnifiedInput) string {
 	var parts []string
 	if ev.Ctrl {

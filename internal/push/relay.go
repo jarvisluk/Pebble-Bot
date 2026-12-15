@@ -32,37 +32,17 @@ func NewRelaySender(relayURL string, client *http.Client) (*RelaySender, error) 
 		return nil, errors.New("push relay URL must use https")
 	}
 	if client == nil {
-		client = &http.Client{
-			Timeout:       15 * time.Second,
-			Transport:     fetchutil.WrapSafeTransport(nil, false),
-			CheckRedirect: fetchutil.SafeCheckRedirect(false, nil),
-		}
+		client = &http.Client{Timeout: 15 * time.Second, Transport: fetchutil.WrapSafeTransport(nil, false), CheckRedirect: fetchutil.SafeCheckRedirect(false, nil)}
 	}
-	return &RelaySender{
-		endpoint: u,
-		client:   client,
-	}, nil
+	return &RelaySender{endpoint: u, client: client}, nil
 }
-
-func (s *RelaySender) Mode() string { return "relay" }
-
+func (s *RelaySender) Mode() string                 { return "relay" }
 func (s *RelaySender) SupportsPlatform(string) bool { return true }
-
 func (s *RelaySender) Send(ctx context.Context, req SendRequest) error {
 	if strings.TrimSpace(req.Token) == "" {
 		return errors.New("device token is required")
 	}
-	body, err := json.Marshal(map[string]any{
-		"platform":   req.Platform,
-		"env":        req.Env,
-		"bundleId":   req.BundleID,
-		"pushType":   req.PushType,
-		"topic":      req.Topic,
-		"token":      req.Token,
-		"priority":   req.Priority,
-		"collapseId": req.CollapseID,
-		"payload":    req.Payload,
-	})
+	body, err := json.Marshal(map[string]any{"platform": req.Platform, "env": req.Env, "bundleId": req.BundleID, "pushType": req.PushType, "topic": req.Topic, "token": req.Token, "priority": req.Priority, "collapseId": req.CollapseID, "payload": req.Payload})
 	if err != nil {
 		return err
 	}

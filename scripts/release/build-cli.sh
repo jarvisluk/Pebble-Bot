@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-
-SKIP_WEB=0
-VERSION=""
-OUT_DIR=""
-
+SKIP_WEB=0; VERSION=""; OUT_DIR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --skip-web)
@@ -28,7 +23,6 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
-
 if [ -z "$VERSION" ]; then
   VERSION="$(python3 scripts/version.py show --field version)"
 fi
@@ -36,16 +30,12 @@ if [ -z "$OUT_DIR" ]; then
   OUT_DIR="$ROOT/dist/release/$VERSION"
 fi
 mkdir -p "$OUT_DIR"
-
 if [ "$SKIP_WEB" != "1" ]; then
   make web
 fi
-
 GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 BUILD_DATE="${BUILD_DATE:-$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)}"
-LDFLAGS="-s -w -X bot-hub/internal/protocol.AppVersion=$VERSION -X bot-hub/internal/protocol.BuildCommit=$GIT_COMMIT -X bot-hub/internal/protocol.BuildDate=$BUILD_DATE"
-
-GO_TAGS="${GO_TAGS:-}"
+LDFLAGS="-s -w -X bot-hub/internal/protocol.AppVersion=$VERSION -X bot-hub/internal/protocol.BuildCommit=$GIT_COMMIT -X bot-hub/internal/protocol.BuildDate=$BUILD_DATE"; GO_TAGS="${GO_TAGS:-}"
 if [ -z "$GO_TAGS" ] && [ -f "$ROOT/scripts/go-build-tags.txt" ]; then
   GO_TAGS="$(grep -v '^#' "$ROOT/scripts/go-build-tags.txt" | grep -v '^$' | paste -sd, - || true)"
 fi
@@ -53,18 +43,13 @@ GO_TAG_ARGS=()
 if [ -n "$GO_TAGS" ]; then
   GO_TAG_ARGS=(-tags="$GO_TAGS")
 fi
-
 PLATFORMS="${PLATFORMS:-linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64 windows/arm64}"
 HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-
 build_target() {
-  local target="$1"
-  local os="${target%/*}"
+  local target="$1"; local os="${target%/*}"
   local arch="${target#*/}"
-
   local cgo="${FORCE_CGO_ENABLED:-}"
   if [ -z "$cgo" ]; then
     if [ "$os" = "darwin" ] && [ "$HOST_OS" = "darwin" ]; then
@@ -73,22 +58,16 @@ build_target() {
       cgo="0"
     fi
   fi
-
-  local pkg_name="pebble_${VERSION}_${os}_${arch}"
-  local stage="$WORK/$pkg_name"
+  local pkg_name="pebble_${VERSION}_${os}_${arch}"; local stage="$WORK/$pkg_name"
   mkdir -p "$stage"
-
   local bin_name="pebble"
   if [ "$os" = "windows" ]; then
     bin_name="pebble.exe"
   fi
-
   echo "Building $pkg_name (CGO_ENABLED=$cgo)..."
   CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" \
     nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath "${GO_TAG_ARGS[@]}" -ldflags="$LDFLAGS" -o "$stage/$bin_name" ./cmd/pebble
-
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/README.zh-CN.md" "$stage/"
-
   local archive
   if [ "$os" = "windows" ]; then
     archive="$OUT_DIR/${pkg_name}.zip"
@@ -101,7 +80,6 @@ build_target() {
   fi
   echo "Created $archive"
 }
-
 MAX_JOBS="${PEBBLE_RELEASE_JOBS:-3}"
 pids=()
 fail=0
@@ -125,7 +103,6 @@ for target in $PLATFORMS; do
   build_target "$target" &
   pids+=($!)
 done
-
 for pid in "${pids[@]}"; do
   if ! wait "$pid"; then
     fail=1

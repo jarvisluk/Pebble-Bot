@@ -7,36 +7,12 @@ import (
 	"strings"
 )
 
-const (
-	PriorityPrimary    = protocol.PeerPriorityPrimary
-	PriorityStandard   = protocol.PeerPriorityStandard
-	PriorityOnDemand   = protocol.PeerPriorityOnDemand
-	PriorityClientOnly = protocol.PeerPriorityClientOnly
-
-	DefaultWeightPrimary    = protocol.DefaultWeightPrimary
-	DefaultWeightStandard   = protocol.DefaultWeightStandard
-	DefaultWeightOnDemand   = protocol.DefaultWeightOnDemand
-	DefaultWeightClientOnly = protocol.DefaultWeightClientOnly
-
-	DefaultBatteryPenalty = 0
-)
-
-const (
-	TaskKindCoding  = "coding"
-	TaskKindDesktop = "desktop"
-	TaskKindShell   = "shell"
-	TaskKindGeneral = "general"
-)
+const PriorityPrimary, PriorityStandard, PriorityOnDemand, PriorityClientOnly, DefaultWeightPrimary, DefaultWeightStandard, DefaultWeightOnDemand, DefaultWeightClientOnly, DefaultBatteryPenalty = protocol.PeerPriorityPrimary, protocol.PeerPriorityStandard, protocol.PeerPriorityOnDemand, protocol.PeerPriorityClientOnly, protocol.DefaultWeightPrimary, protocol.DefaultWeightStandard, protocol.DefaultWeightOnDemand, protocol.DefaultWeightClientOnly, 0
+const TaskKindCoding, TaskKindDesktop, TaskKindShell, TaskKindGeneral = "coding", "desktop", "shell", "general"
 
 type PlacementMode string
 
-const (
-	ModeLocalSamePeer    PlacementMode = "local_same_peer"
-	ModeRemoteSamePeer   PlacementMode = "remote_same_peer"
-	ModeSplitGitSync     PlacementMode = "split_git_sync"
-	ModeSplitRemoteShell PlacementMode = "split_remote_shell"
-	ModeSplitRemoteTools PlacementMode = "split_remote_tools"
-)
+const ModeLocalSamePeer, ModeRemoteSamePeer, ModeSplitGitSync, ModeSplitRemoteShell, ModeSplitRemoteTools PlacementMode = "local_same_peer", "remote_same_peer", "split_git_sync", "split_remote_shell", "split_remote_tools"
 
 func (m PlacementMode) IsSplit() bool {
 	switch m {
@@ -47,12 +23,7 @@ func (m PlacementMode) IsSplit() bool {
 	}
 }
 
-const (
-	ErrCodeNoEligibleBrainPeer = "no_eligible_brain_peer"
-	ErrCodeTargetPeerNotFound  = "target_peer_not_found"
-	ErrCodeTargetPeerOffline   = "target_peer_offline"
-	ErrCodeTargetHandsDenied   = "target_hands_denied"
-)
+const ErrCodeNoEligibleBrainPeer, ErrCodeTargetPeerNotFound, ErrCodeTargetPeerOffline, ErrCodeTargetHandsDenied = "no_eligible_brain_peer", "target_peer_not_found", "target_peer_offline", "target_hands_denied"
 
 type PlacementError struct {
 	Code             string   `json:"code"`
@@ -79,7 +50,6 @@ type HarnessCap struct {
 	AuthStatus string `json:"authStatus,omitempty"`
 	AuthDetail string `json:"authDetail,omitempty"`
 }
-
 type WorkspaceCap struct {
 	ID          string `json:"id"`
 	Name        string `json:"name,omitempty"`
@@ -88,19 +58,18 @@ type WorkspaceCap struct {
 	IsGit       bool   `json:"isGit,omitempty"`
 	SyncEnabled bool   `json:"syncEnabled,omitempty"`
 }
-
 type PeerCapability struct {
-	PeerID         string         `json:"peerId"`
-	Name           string         `json:"name,omitempty"`
-	IsLocal        bool           `json:"isLocal,omitempty"`
-	Online         bool           `json:"online"`
-	PriorityTier   string         `json:"priorityTier,omitempty"`
-	PriorityWeight int            `json:"priorityWeight,omitempty"`
-	OnBattery      bool           `json:"onBattery,omitempty"`
-	ActiveTasks    int            `json:"activeTasks,omitempty"`
-	RTTMs          int            `json:"rttMs,omitempty"`
-	Harnesses      []HarnessCap   `json:"harnesses,omitempty"`
-	Workspaces     []WorkspaceCap `json:"workspaces,omitempty"`
+	PeerID          string         `json:"peerId"`
+	Name            string         `json:"name,omitempty"`
+	IsLocal         bool           `json:"isLocal,omitempty"`
+	Online          bool           `json:"online"`
+	PriorityTier    string         `json:"priorityTier,omitempty"`
+	PriorityWeight  int            `json:"priorityWeight,omitempty"`
+	OnBattery       bool           `json:"onBattery,omitempty"`
+	ActiveTasks     int            `json:"activeTasks,omitempty"`
+	RTTMs           int            `json:"rttMs,omitempty"`
+	Harnesses       []HarnessCap   `json:"harnesses,omitempty"`
+	Workspaces      []WorkspaceCap `json:"workspaces,omitempty"`
 	HasDesktop      bool           `json:"hasDesktop,omitempty"`
 	HasShell        bool           `json:"hasShell,omitempty"`
 	HasAgent        bool           `json:"hasAgent,omitempty"`
@@ -109,29 +78,18 @@ type PeerCapability struct {
 	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
 }
 
-func (p PeerCapability) EffectiveTier() string {
-	return protocol.EffectivePriorityTier(p.PriorityTier)
-}
-
+func (p PeerCapability) EffectiveTier() string { return protocol.EffectivePriorityTier(p.PriorityTier) }
 func (p PeerCapability) EffectiveWeight() int {
 	return protocol.EffectivePriorityWeight(p.PriorityTier, p.PriorityWeight)
 }
-
-func (p PeerCapability) IsClientOnly() bool {
-	return p.EffectiveTier() == PriorityClientOnly
-}
-
+func (p PeerCapability) IsClientOnly() bool { return p.EffectiveTier() == PriorityClientOnly }
 func (p PeerCapability) DisplayName() string {
 	if n := strings.TrimSpace(p.Name); n != "" {
 		return n
 	}
 	return strings.TrimSpace(p.PeerID)
 }
-
-func isAuthReady(status string) bool {
-	return strings.EqualFold(strings.TrimSpace(status), "ready")
-}
-
+func isAuthReady(status string) bool { return strings.EqualFold(strings.TrimSpace(status), "ready") }
 func (p PeerCapability) FindHarness(kind string) (HarnessCap, bool) {
 	want := strings.ToLower(strings.TrimSpace(kind))
 	if want == "" {
@@ -144,12 +102,10 @@ func (p PeerCapability) FindHarness(kind string) (HarnessCap, bool) {
 	}
 	return HarnessCap{}, false
 }
-
 func (p PeerCapability) HasReadyHarness(kind string) bool {
 	h, ok := p.FindHarness(kind)
 	return ok && h.Installed && isAuthReady(h.AuthStatus)
 }
-
 func (p PeerCapability) ReadyHarnesses() []string {
 	seen := make(map[string]struct{}, len(p.Harnesses))
 	var out []string
@@ -165,13 +121,11 @@ func (p PeerCapability) ReadyHarnesses() []string {
 		if _, dup := seen[lower]; dup {
 			continue
 		}
-		seen[lower] = struct{}{}
-		out = append(out, k)
+		seen[lower], out = struct{}{}, append(out, k)
 	}
 	sort.Strings(out)
 	return out
 }
-
 func (p PeerCapability) HasWorkspace(workspaceID string) bool {
 	want := strings.TrimSpace(workspaceID)
 	if want == "" {
@@ -184,7 +138,6 @@ func (p PeerCapability) HasWorkspace(workspaceID string) bool {
 	}
 	return false
 }
-
 func (p PeerCapability) HasProject(projectID string) bool {
 	want := strings.TrimSpace(projectID)
 	if want == "" {
@@ -197,7 +150,6 @@ func (p PeerCapability) HasProject(projectID string) bool {
 	}
 	return false
 }
-
 func (p PeerCapability) SupportsEmbeddingModel(model string) bool {
 	if !p.HasEmbedding {
 		return false
@@ -225,7 +177,6 @@ type PlacementRequest struct {
 	RequireTargetEnv     bool   `json:"requireTargetEnv,omitempty"`
 	AllowHarnessFallback bool   `json:"allowHarnessFallback,omitempty"`
 }
-
 type PlacementDecision struct {
 	Mode            PlacementMode `json:"mode"`
 	BrainPeerID     string        `json:"brainPeerId"`
@@ -240,6 +191,4 @@ type PlacementDecision struct {
 	Reason          string        `json:"reason"`
 }
 
-func (d PlacementDecision) IsSplit() bool {
-	return d.Mode.IsSplit()
-}
+func (d PlacementDecision) IsSplit() bool { return d.Mode.IsSplit() }

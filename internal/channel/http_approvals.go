@@ -13,8 +13,7 @@ func (s *HTTPServer) handleQuestions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []hub.PendingQuestion{}})
 		return
 	}
-	botID := strings.TrimSpace(r.URL.Query().Get("botId"))
-	p := authPrincipalFromRequest(r)
+	botID, p := strings.TrimSpace(r.URL.Query().Get("botId")), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && botID != "" && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot questions are private"})
 		return
@@ -23,18 +22,13 @@ func (s *HTTPServer) handleQuestions(w http.ResponseWriter, r *http.Request) {
 	if p.Kind == principalScoped && len(items) > 0 {
 		filtered := make([]hub.PendingQuestion, 0, len(items))
 		for _, item := range items {
-			if !s.hub.IsPrivateFor(item.BotID, p.BotID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(!s.hub.IsPrivateFor(item.BotID, p.BotID), func() { filtered = append(filtered, item) })
 		}
 		items = filtered
 	}
-	if items == nil {
-		items = []hub.PendingQuestion{}
-	}
+	zzIf(items == nil, func() { items = []hub.PendingQuestion{} })
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
 func (s *HTTPServer) handleQuestionReply(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -66,22 +60,18 @@ func (s *HTTPServer) handleQuestionReply(w http.ResponseWriter, r *http.Request)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(items) > 0 {
 		filtered := make([]hub.PendingQuestion, 0, len(items))
 		for _, item := range items {
-			if !s.hub.IsPrivateFor(item.BotID, p.BotID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(!s.hub.IsPrivateFor(item.BotID, p.BotID), func() { filtered = append(filtered, item) })
 		}
 		items = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
 }
-
 func (s *HTTPServer) handleApprovals(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []hub.PendingApproval{}})
 		return
 	}
-	botID := strings.TrimSpace(r.URL.Query().Get("botId"))
-	p := authPrincipalFromRequest(r)
+	botID, p := strings.TrimSpace(r.URL.Query().Get("botId")), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && botID != "" && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot approvals are private"})
 		return
@@ -90,18 +80,13 @@ func (s *HTTPServer) handleApprovals(w http.ResponseWriter, r *http.Request) {
 	if p.Kind == principalScoped && len(items) > 0 {
 		filtered := make([]hub.PendingApproval, 0, len(items))
 		for _, item := range items {
-			if !s.hub.IsPrivateFor(item.BotID, p.BotID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(!s.hub.IsPrivateFor(item.BotID, p.BotID), func() { filtered = append(filtered, item) })
 		}
 		items = filtered
 	}
-	if items == nil {
-		items = []hub.PendingApproval{}
-	}
+	zzIf(items == nil, func() { items = []hub.PendingApproval{} })
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
 func (s *HTTPServer) handleApprovalReply(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -122,10 +107,8 @@ func (s *HTTPServer) handleApprovalReply(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	var (
-		items []hub.PendingApproval
-		err   error
-	)
+	var items []hub.PendingApproval
+	var err error
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !p.CanApprove || p.TaskID != "" || strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "coordinator approval is not permitted for this token"})
@@ -152,9 +135,7 @@ func (s *HTTPServer) handleApprovalReply(w http.ResponseWriter, r *http.Request)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(items) > 0 {
 		filtered := make([]hub.PendingApproval, 0, len(items))
 		for _, item := range items {
-			if !s.hub.IsPrivateFor(item.BotID, p.BotID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(!s.hub.IsPrivateFor(item.BotID, p.BotID), func() { filtered = append(filtered, item) })
 		}
 		items = filtered
 	}

@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "install-build-gc-agent: macOS launchd only (current OS: $(uname -s))" >&2
   exit 1
 fi
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 MAIN_RAW="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / { sub(/^worktree /, ""); print; exit }')"
 if [ -n "$MAIN_RAW" ] && [ -d "$MAIN_RAW" ]; then
@@ -13,15 +11,9 @@ if [ -n "$MAIN_RAW" ] && [ -d "$MAIN_RAW" ]; then
 else
   MAIN_ROOT="$ROOT"
 fi
-
-LABEL="local.pebble.build-gc"
-PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
-LOG_PATH="$HOME/Library/Caches/Pebble/build-gc.log"
+LABEL="local.pebble.build-gc"; PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"; LOG_PATH="$HOME/Library/Caches/Pebble/build-gc.log"
 PYTHON_BIN="$(command -v python3)"
-ACTION="install"
-HOUR=4
-MINUTE=15
-
+ACTION="install"; HOUR=4; MINUTE=15
 while [ $# -gt 0 ]; do
   case "$1" in
     --install)
@@ -54,9 +46,7 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
-
 UID_NUM="$(id -u)"
-
 case "$ACTION" in
   status)
     if [ -f "$PLIST" ]; then

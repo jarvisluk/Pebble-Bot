@@ -2,12 +2,14 @@ package mesh
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/blake2b"
 	"net"
 	"net/url"
 	"sort"
@@ -16,40 +18,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/crypto/blake2b"
 )
 
-const (
-	MDNSServiceType  = "_pebble._tcp.local."
-	MDNSMulticastIP4 = "224.0.0.251"
-	MDNSPort         = 5353
-	mdnsDefaultTTL   = 120
-	sasDomainSep     = "pebble-lan-sas-v1"
-)
-
-const (
-	dnsTypeA    uint16 = 1
-	dnsTypePTR  uint16 = 12
-	dnsTypeTXT  uint16 = 16
-	dnsTypeAAAA uint16 = 28
-	dnsTypeSRV  uint16 = 33
-	dnsTypeANY  uint16 = 255
-	dnsClassIN  uint16 = 1
-)
+const MDNSServiceType, MDNSMulticastIP4, MDNSPort, mdnsDefaultTTL, sasDomainSep = "_pebble._tcp.local.", "224.0.0.251", 5353, 120, "pebble-lan-sas-v1"
+const dnsTypeA, dnsTypePTR, dnsTypeTXT, dnsTypeAAAA, dnsTypeSRV, dnsTypeANY, dnsClassIN uint16 = 1, 12, 16, 28, 33, 255, 1
 
 type LANServiceInfo struct {
-	PeerID       string
-	MeshID       string
-	HostID       string
-	Name         string
-	PriorityTier string
-	MeshPort     int
-	HTTPPort     int
-	Version      string
-	IPs          []net.IP
+	PeerID, MeshID, HostID, Name, PriorityTier string
+	MeshPort, HTTPPort                         int
+	Version                                    string
+	IPs                                        []net.IP
 }
-
 type LANDiscoveredPeer struct {
 	PeerID       string   `json:"peerId"`
 	MeshID       string   `json:"meshId,omitempty"`
@@ -63,13 +42,11 @@ type LANDiscoveredPeer struct {
 	MeshLink     string   `json:"meshLink"`
 	LastSeenAt   string   `json:"lastSeenAt,omitempty"`
 }
-
 type LANMeshGroup struct {
 	MeshID      string              `json:"meshId"`
 	PrimaryPeer LANDiscoveredPeer   `json:"primaryPeer"`
 	Peers       []LANDiscoveredPeer `json:"peers"`
 }
-
 type InvitePayload struct {
 	Version     int      `json:"version"`
 	PeerID      string   `json:"peerId"`
@@ -96,7 +73,6 @@ func ComputeSASCode(inviterPeerID, joinerPeerID, nonce string) string {
 	val := binary.BigEndian.Uint32(sum[:4]) % 1000000
 	return fmt.Sprintf("%03d %03d", val/1000, val%1000)
 }
-
 func NormalizeSASCode(raw string) string {
 	var b strings.Builder
 	for _, r := range raw {
@@ -106,18 +82,14 @@ func NormalizeSASCode(raw string) string {
 	}
 	return b.String()
 }
-
 func RandomHexToken(numBytes int) (string, error) {
-	if numBytes <= 0 {
-		numBytes = 16
-	}
+	zzSet(numBytes <= 0, &numBytes, 16)
 	buf := make([]byte, numBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
 }
-
 func MeshIDFromSeed(seed string) string {
 	s := strings.TrimSpace(seed)
 	if s == "" {
@@ -126,13 +98,9 @@ func MeshIDFromSeed(seed string) string {
 	sum := blake2b.Sum256([]byte("pebble-mesh-id-v1:" + strings.ToLower(s)))
 	return hex.EncodeToString(sum[:6])
 }
-
 func FormatInviteURI(p InvitePayload) string {
-	q := url.Values{}
-	ver := p.Version
-	if ver <= 0 {
-		ver = 1
-	}
+	q, ver := url.Values{}, p.Version
+	zzSet(ver <= 0, &ver, 1)
 	q.Set("v", strconv.Itoa(ver))
 	if peer := strings.TrimSpace(p.PeerID); peer != "" {
 		q.Set("p", peer)
@@ -150,8 +118,7 @@ func FormatInviteURI(p InvitePayload) string {
 		if _, ok := seen[a]; ok {
 			continue
 		}
-		seen[a] = struct{}{}
-		cleanAddrs = append(cleanAddrs, a)
+		seen[a], cleanAddrs = struct{}{}, append(cleanAddrs, a)
 	}
 	if len(cleanAddrs) > 0 {
 		q.Set("a", strings.Join(cleanAddrs, ","))
@@ -170,7 +137,6 @@ func FormatInviteURI(p InvitePayload) string {
 	}
 	return "pebble://join?" + q.Encode()
 }
-
 func ParseInviteURI(raw string) (InvitePayload, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -204,22 +170,10 @@ func ParseInviteURI(raw string) (InvitePayload, error) {
 				}
 			}
 		}
-		return InvitePayload{
-			Version:     ver,
-			PeerID:      peerStr,
-			EnrollToken: strings.TrimSpace(q.Get("t")),
-			Addrs:       addrs,
-			Relay:       strings.TrimSpace(q.Get("r")),
-			Tailcat:     strings.TrimSpace(q.Get("tc")),
-			Name:        strings.TrimSpace(q.Get("n")),
-			MeshID:      strings.TrimSpace(q.Get("m")),
-			Scheme:      "pebble",
-			Raw:         s,
-		}, nil
+		return InvitePayload{Version: ver, PeerID: peerStr, EnrollToken: strings.TrimSpace(q.Get("t")), Addrs: addrs, Relay: strings.TrimSpace(q.Get("r")), Tailcat: strings.TrimSpace(q.Get("tc")), Name: strings.TrimSpace(q.Get("n")), MeshID: strings.TrimSpace(q.Get("m")), Scheme: "pebble", Raw: s}, nil
 	}
 	if strings.HasPrefix(lower, "mesh://") {
-		clean := s
-		tok := ""
+		clean, tok := s, ""
 		if idx := strings.Index(clean, "#"); idx >= 0 {
 			frag := clean[idx+1:]
 			clean = clean[:idx]
@@ -232,23 +186,11 @@ func ParseInviteURI(raw string) (InvitePayload, error) {
 			return InvitePayload{}, err
 		}
 		var addrs []string
-		if parsed.Addr != "" {
-			addrs = []string{parsed.Addr}
-		}
-		return InvitePayload{
-			Version:     1,
-			PeerID:      parsed.Peer.String(),
-			EnrollToken: tok,
-			Addrs:       addrs,
-			Relay:       parsed.Relay,
-			Tailcat:     parsed.TailcatAddr,
-			Scheme:      "mesh",
-			Raw:         s,
-		}, nil
+		zzSet(parsed.Addr != "", &addrs, []string{parsed.Addr})
+		return InvitePayload{Version: 1, PeerID: parsed.Peer.String(), EnrollToken: tok, Addrs: addrs, Relay: parsed.Relay, Tailcat: parsed.TailcatAddr, Scheme: "mesh", Raw: s}, nil
 	}
 	return InvitePayload{}, errors.New("unsupported invite scheme (expected pebble://join or mesh://)")
 }
-
 func (p InvitePayload) PrimaryMeshLink() string {
 	pid, err := ParsePeerID(p.PeerID)
 	if err != nil {
@@ -260,7 +202,6 @@ func (p InvitePayload) PrimaryMeshLink() string {
 	}
 	return FormatPeerLinkWithOptions(pid, addr, PeerLinkOptions{Relay: p.Relay, TailcatAddr: p.Tailcat})
 }
-
 func (p InvitePayload) CandidateMeshLinks() []string {
 	pid, err := ParsePeerID(p.PeerID)
 	if err != nil {
@@ -276,8 +217,7 @@ func (p InvitePayload) CandidateMeshLinks() []string {
 		if _, ok := seen[l]; ok {
 			return
 		}
-		seen[l] = struct{}{}
-		out = append(out, l)
+		seen[l], out = struct{}{}, append(out, l)
 	}
 	for _, a := range p.Addrs {
 		a = strings.TrimSpace(a)
@@ -290,7 +230,6 @@ func (p InvitePayload) CandidateMeshLinks() []string {
 	}
 	return out
 }
-
 func tierSortRank(tier string) int {
 	switch strings.ToLower(strings.TrimSpace(tier)) {
 	case "primary":
@@ -303,7 +242,6 @@ func tierSortRank(tier string) int {
 		return 3
 	}
 }
-
 func GroupLANPeersByMesh(peers []LANDiscoveredPeer) []LANMeshGroup {
 	if len(peers) == 0 {
 		return []LANMeshGroup{}
@@ -311,41 +249,31 @@ func GroupLANPeersByMesh(peers []LANDiscoveredPeer) []LANMeshGroup {
 	buckets := make(map[string][]LANDiscoveredPeer)
 	for _, p := range peers {
 		key := strings.TrimSpace(p.MeshID)
-		if key == "" {
-			key = "peer:" + strings.TrimSpace(p.PeerID)
-		}
+		zzSet(key == "", &key, "peer:"+strings.TrimSpace(p.PeerID))
 		buckets[key] = append(buckets[key], p)
 	}
 	groups := make([]LANMeshGroup, 0, len(buckets))
 	for key, list := range buckets {
 		sort.Slice(list, func(i, j int) bool {
-			ri, rj := tierSortRank(list[i].PriorityTier), tierSortRank(list[j].PriorityTier)
-			if ri != rj {
+			if ri, rj := tierSortRank(list[i].PriorityTier), tierSortRank(list[j].PriorityTier); ri != rj {
 				return ri < rj
 			}
-			ni, nj := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name)
-			if ni != nj {
+			if ni, nj := strings.ToLower(list[i].Name), strings.ToLower(list[j].Name); ni != nj {
 				return ni < nj
 			}
 			return list[i].PeerID < list[j].PeerID
 		})
-		groups = append(groups, LANMeshGroup{
-			MeshID:      key,
-			PrimaryPeer: list[0],
-			Peers:       list,
-		})
+		groups = append(groups, LANMeshGroup{MeshID: key, PrimaryPeer: list[0], Peers: list})
 	}
 	sort.Slice(groups, func(i, j int) bool {
 		ni := strings.ToLower(groups[i].PrimaryPeer.Name)
-		nj := strings.ToLower(groups[j].PrimaryPeer.Name)
-		if ni != nj {
+		if nj := strings.ToLower(groups[j].PrimaryPeer.Name); ni != nj {
 			return ni < nj
 		}
 		return groups[i].MeshID < groups[j].MeshID
 	})
 	return groups
 }
-
 func isExcludedLANInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	for _, prefix := range []string{"utun", "tun", "tap", "tailscale", "wg", "awdl", "llw", "lo", "docker", "veth", "br-"} {
@@ -355,7 +283,6 @@ func isExcludedLANInterface(name string) bool {
 	}
 	return false
 }
-
 func IsLANAdvertiseIPv4(ip net.IP) bool {
 	if ip == nil {
 		return false
@@ -366,7 +293,6 @@ func IsLANAdvertiseIPv4(ip net.IP) bool {
 	}
 	return ip4.IsPrivate()
 }
-
 func CollectLANIPv4s() []net.IP {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -398,23 +324,18 @@ func CollectLANIPv4s() []net.IP {
 			if _, ok := seen[key]; ok {
 				continue
 			}
-			seen[key] = struct{}{}
-			out = append(out, ip4)
+			seen[key], out = struct{}{}, append(out, ip4)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].String() < out[j].String()
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
 	return out
 }
-
 func IsPrivateOrLoopbackIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
-
 func sanitizeDNSLabel(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {
@@ -429,12 +350,8 @@ func sanitizeDNSLabel(raw string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "-_")
-	if out == "" {
-		return "pebble"
-	}
-	return out
+	return cmp.Or(out, "pebble")
 }
-
 func encodeDNSName(buf *bytes.Buffer, name string) error {
 	trimmed := strings.TrimSuffix(strings.TrimSpace(name), ".")
 	if trimmed == "" {
@@ -451,24 +368,19 @@ func encodeDNSName(buf *bytes.Buffer, name string) error {
 	buf.WriteByte(0)
 	return nil
 }
-
 func decodeDNSName(msg []byte, offset int) (string, int, error) {
 	if offset < 0 || offset >= len(msg) {
 		return "", offset, errors.New("dns name offset out of range")
 	}
 	var labels []string
-	cur := offset
-	nextOffset := -1
-	jumps := 0
+	cur, nextOffset, jumps := offset, -1, 0
 	for {
 		if cur >= len(msg) {
 			return "", offset, errors.New("truncated dns name")
 		}
 		length := int(msg[cur])
 		if length == 0 {
-			if nextOffset < 0 {
-				nextOffset = cur + 1
-			}
+			zzSet(nextOffset < 0, &nextOffset, cur+1)
 			break
 		}
 		if length&0xC0 == 0xC0 {
@@ -479,9 +391,7 @@ func decodeDNSName(msg []byte, offset int) (string, int, error) {
 			if ptr >= len(msg) {
 				return "", offset, errors.New("invalid dns pointer")
 			}
-			if nextOffset < 0 {
-				nextOffset = cur + 2
-			}
+			zzSet(nextOffset < 0, &nextOffset, cur+2)
 			cur = ptr
 			jumps++
 			if jumps > 16 {
@@ -501,7 +411,6 @@ func decodeDNSName(msg []byte, offset int) (string, int, error) {
 	}
 	return strings.Join(labels, ".") + ".", nextOffset, nil
 }
-
 func writeDNSRR(buf *bytes.Buffer, name string, rrType, rrClass uint16, ttl uint32, rdata []byte) error {
 	if err := encodeDNSName(buf, name); err != nil {
 		return err
@@ -515,7 +424,6 @@ func writeDNSRR(buf *bytes.Buffer, name string, rrType, rrClass uint16, ttl uint
 	buf.Write(rdata)
 	return nil
 }
-
 func encodeMDNSTXT(kv map[string]string) []byte {
 	keys := make([]string, 0, len(kv))
 	for k, v := range kv {
@@ -539,10 +447,8 @@ func encodeMDNSTXT(kv map[string]string) []byte {
 	}
 	return buf.Bytes()
 }
-
 func decodeMDNSTXT(rdata []byte) map[string]string {
-	out := make(map[string]string)
-	i := 0
+	out, i := make(map[string]string), 0
 	for i < len(rdata) {
 		n := int(rdata[i])
 		i++
@@ -560,15 +466,11 @@ func decodeMDNSTXT(rdata []byte) map[string]string {
 	}
 	return out
 }
-
 func BuildMDNSQueryPacket(serviceType string) ([]byte, error) {
 	return buildMDNSQueryPacket(serviceType, false)
 }
-
 func buildMDNSQueryPacket(serviceType string, unicastResponse bool) ([]byte, error) {
-	if strings.TrimSpace(serviceType) == "" {
-		serviceType = MDNSServiceType
-	}
+	zzSet(strings.TrimSpace(serviceType) == "", &serviceType, MDNSServiceType)
 	var buf bytes.Buffer
 	var hdr [12]byte
 	binary.BigEndian.PutUint16(hdr[4:6], 1)
@@ -586,7 +488,6 @@ func buildMDNSQueryPacket(serviceType string, unicastResponse bool) ([]byte, err
 	buf.Write(qtail[:])
 	return buf.Bytes(), nil
 }
-
 func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	peerID := strings.TrimSpace(info.PeerID)
 	if peerID == "" {
@@ -605,7 +506,6 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 			ipv4s = append(ipv4s, ip4)
 		}
 	}
-
 	shortID := peerID
 	if len(shortID) > 10 {
 		shortID = shortID[:10]
@@ -615,15 +515,7 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	if len(instanceLabel) > 63 {
 		instanceLabel = instanceLabel[:63]
 	}
-	instanceName := instanceLabel + "." + MDNSServiceType
-	hostTarget := "pebble-" + sanitizeDNSLabel(shortID) + ".local."
-
-	txtMap := map[string]string{
-		"v":     "1",
-		"peer":  peerID,
-		"name":  strings.TrimSpace(info.Name),
-		"mport": strconv.Itoa(info.MeshPort),
-	}
+	instanceName, hostTarget, txtMap := instanceLabel+"."+MDNSServiceType, "pebble-"+sanitizeDNSLabel(shortID)+".local.", map[string]string{"v": "1", "peer": peerID, "name": strings.TrimSpace(info.Name), "mport": strconv.Itoa(info.MeshPort)}
 	if txtMap["name"] == "" {
 		txtMap["name"] = "Pebble"
 	}
@@ -642,12 +534,10 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	if s := strings.TrimSpace(info.Version); s != "" {
 		txtMap["ver"] = s
 	}
-
 	var ptrRData bytes.Buffer
 	if err := encodeDNSName(&ptrRData, instanceName); err != nil {
 		return nil, err
 	}
-
 	var srvRData bytes.Buffer
 	var srvHdr [6]byte
 	port := uint16(info.HTTPPort)
@@ -659,16 +549,12 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	if err := encodeDNSName(&srvRData, hostTarget); err != nil {
 		return nil, err
 	}
-
-	txtRData := encodeMDNSTXT(txtMap)
-	anCount := uint16(3 + len(ipv4s))
-
+	txtRData, anCount := encodeMDNSTXT(txtMap), uint16(3+len(ipv4s))
 	var buf bytes.Buffer
 	var hdr [12]byte
 	binary.BigEndian.PutUint16(hdr[2:4], 0x8400)
 	binary.BigEndian.PutUint16(hdr[6:8], anCount)
 	buf.Write(hdr[:])
-
 	if err := writeDNSRR(&buf, MDNSServiceType, dnsTypePTR, dnsClassIN, ttl, ptrRData.Bytes()); err != nil {
 		return nil, err
 	}
@@ -685,35 +571,28 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
-
 func isMDNSQueryForPebble(pkt []byte) bool {
 	matched, _, _ := parseMDNSQueryForPebble(pkt)
 	return matched
 }
-
 func parseMDNSQueryForPebble(pkt []byte) (matched bool, wantsUnicast bool, txID uint16) {
 	if len(pkt) < 12 {
 		return false, false, 0
 	}
-	flags := binary.BigEndian.Uint16(pkt[2:4])
-	if flags&0x8000 != 0 {
+	if flags := binary.BigEndian.Uint16(pkt[2:4]); flags&0x8000 != 0 {
 		return false, false, 0
 	}
 	txID = binary.BigEndian.Uint16(pkt[0:2])
-	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
-	offset := 12
-	svcLower := strings.ToLower(MDNSServiceType)
+	qdCount, offset, svcLower := int(binary.BigEndian.Uint16(pkt[4:6])), 12, strings.ToLower(MDNSServiceType)
 	instSuffix := "." + svcLower
 	for i := 0; i < qdCount; i++ {
 		name, next, err := decodeDNSName(pkt, offset)
 		if err != nil || next+4 > len(pkt) {
 			return matched, wantsUnicast, txID
 		}
-		qtype := binary.BigEndian.Uint16(pkt[next : next+2])
-		qclass := binary.BigEndian.Uint16(pkt[next+2 : next+4])
+		qtype, qclass := binary.BigEndian.Uint16(pkt[next:next+2]), binary.BigEndian.Uint16(pkt[next+2:next+4])
 		offset = next + 4
-		lower := strings.ToLower(name)
-		hit := false
+		lower, hit := strings.ToLower(name), false
 		switch {
 		case lower == svcLower && (qtype == dnsTypePTR || qtype == dnsTypeANY):
 			hit = true
@@ -724,28 +603,19 @@ func parseMDNSQueryForPebble(pkt []byte) (matched bool, wantsUnicast bool, txID 
 		}
 		if hit {
 			matched = true
-			if qclass&0x8000 != 0 {
-				wantsUnicast = true
-			}
+			zzSet(qclass&0x8000 != 0, &wantsUnicast, true)
 		}
 	}
 	return matched, wantsUnicast, txID
 }
-
 func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, bool) {
 	if len(pkt) < 12 {
 		return nil, false
 	}
-	flags := binary.BigEndian.Uint16(pkt[2:4])
-	if flags&0x8000 == 0 {
+	if flags := binary.BigEndian.Uint16(pkt[2:4]); flags&0x8000 == 0 {
 		return nil, false
 	}
-	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
-	anCount := int(binary.BigEndian.Uint16(pkt[6:8]))
-	nsCount := int(binary.BigEndian.Uint16(pkt[8:10]))
-	arCount := int(binary.BigEndian.Uint16(pkt[10:12]))
-
-	offset := 12
+	qdCount, anCount, nsCount, arCount, offset := int(binary.BigEndian.Uint16(pkt[4:6])), int(binary.BigEndian.Uint16(pkt[6:8])), int(binary.BigEndian.Uint16(pkt[8:10])), int(binary.BigEndian.Uint16(pkt[10:12])), 12
 	for i := 0; i < qdCount; i++ {
 		_, next, err := decodeDNSName(pkt, offset)
 		if err != nil || next+4 > len(pkt) {
@@ -753,33 +623,23 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		}
 		offset = next + 4
 	}
-
 	type srvInfo struct {
 		target string
 		port   int
 		ttl    uint32
 	}
-	ptrs := make(map[string]uint32)
-	srvs := make(map[string]srvInfo)
-	txts := make(map[string]map[string]string)
-	hosts := make(map[string][]net.IP)
-
-	totalRR := anCount + nsCount + arCount
+	ptrs, srvs, txts, hosts, totalRR := make(map[string]uint32), make(map[string]srvInfo), make(map[string]map[string]string), make(map[string][]net.IP), anCount+nsCount+arCount
 	for i := 0; i < totalRR; i++ {
 		name, next, err := decodeDNSName(pkt, offset)
 		if err != nil || next+10 > len(pkt) {
 			break
 		}
-		rrType := binary.BigEndian.Uint16(pkt[next : next+2])
-		ttl := binary.BigEndian.Uint32(pkt[next+4 : next+8])
-		rdLen := int(binary.BigEndian.Uint16(pkt[next+8 : next+10]))
-		rdataStart := next + 10
+		rrType, ttl, rdLen, rdataStart := binary.BigEndian.Uint16(pkt[next:next+2]), binary.BigEndian.Uint32(pkt[next+4:next+8]), int(binary.BigEndian.Uint16(pkt[next+8:next+10])), next+10
 		if rdataStart+rdLen > len(pkt) {
 			break
 		}
 		rdata := pkt[rdataStart : rdataStart+rdLen]
 		offset = rdataStart + rdLen
-
 		lowerName := strings.ToLower(name)
 		switch rrType {
 		case dnsTypePTR:
@@ -813,7 +673,6 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 			}
 		}
 	}
-
 	candidates := make(map[string]struct{})
 	for inst := range ptrs {
 		candidates[inst] = struct{}{}
@@ -826,7 +685,6 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 	if len(candidates) == 0 {
 		return nil, false
 	}
-
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	var out []LANDiscoveredPeer
 	for inst := range candidates {
@@ -845,13 +703,10 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		meshPort, _ := strconv.Atoi(strings.TrimSpace(kv["mport"]))
 		httpPort, _ := strconv.Atoi(strings.TrimSpace(kv["hport"]))
 		srv := srvs[inst]
-		if meshPort <= 0 && srv.port > 0 {
-			meshPort = srv.port
-		}
+		zzSet(meshPort <= 0 && srv.port > 0, &meshPort, srv.port)
 		if meshPort <= 0 || meshPort > 65535 {
 			continue
 		}
-
 		var ips []net.IP
 		if srv.target != "" {
 			ips = append(ips, hosts[srv.target]...)
@@ -870,8 +725,7 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 			if _, ok := seenAddr[addr]; ok {
 				continue
 			}
-			seenAddr[addr] = struct{}{}
-			addrs = append(addrs, addr)
+			seenAddr[addr], addrs = struct{}{}, append(addrs, addr)
 		}
 		if len(addrs) == 0 {
 			continue
@@ -880,30 +734,15 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		if name == "" {
 			name = pid.ShortString()
 		}
-		out = append(out, LANDiscoveredPeer{
-			PeerID:       pid.String(),
-			MeshID:       strings.TrimSpace(kv["mesh"]),
-			HostID:       strings.TrimSpace(kv["host"]),
-			Name:         name,
-			PriorityTier: strings.TrimSpace(kv["tier"]),
-			MeshPort:     meshPort,
-			HTTPPort:     httpPort,
-			Version:      strings.TrimSpace(kv["ver"]),
-			Addrs:        addrs,
-			MeshLink:     FormatPeerLink(pid, addrs[0]),
-			LastSeenAt:   nowStr,
-		})
+		out = append(out, LANDiscoveredPeer{PeerID: pid.String(), MeshID: strings.TrimSpace(kv["mesh"]), HostID: strings.TrimSpace(kv["host"]), Name: name, PriorityTier: strings.TrimSpace(kv["tier"]), MeshPort: meshPort, HTTPPort: httpPort, Version: strings.TrimSpace(kv["ver"]), Addrs: addrs, MeshLink: FormatPeerLink(pid, addrs[0]), LastSeenAt: nowStr})
 	}
 	return out, len(out) > 0
 }
-
 func listenMDNSPacketConn() (*net.UDPConn, error) {
 	lc := net.ListenConfig{
 		Control: func(_, _ string, c syscall.RawConn) error {
 			var sockErr error
-			_ = c.Control(func(fd uintptr) {
-				sockErr = setReuseSocketOptions(fd)
-			})
+			_ = c.Control(func(fd uintptr) { sockErr = setReuseSocketOptions(fd) })
 			return sockErr
 		},
 	}
@@ -922,13 +761,12 @@ func listenMDNSPacketConn() (*net.UDPConn, error) {
 
 type LANDiscoveryAdvertiser struct {
 	infoFn func() (LANServiceInfo, bool)
-
-	mu      sync.Mutex
-	conn    *net.UDPConn
-	mcast   *net.UDPAddr
-	cancel  context.CancelFunc
-	done    chan struct{}
-	closed  bool
+	mu     sync.Mutex
+	conn   *net.UDPConn
+	mcast  *net.UDPAddr
+	cancel context.CancelFunc
+	done   chan struct{}
+	closed bool
 }
 
 func StartLANDiscoveryAdvertiser(infoFn func() (LANServiceInfo, bool)) (*LANDiscoveryAdvertiser, error) {
@@ -941,17 +779,10 @@ func StartLANDiscoveryAdvertiser(infoFn func() (LANServiceInfo, bool)) (*LANDisc
 	}
 	mcast := &net.UDPAddr{IP: net.ParseIP(MDNSMulticastIP4), Port: MDNSPort}
 	ctx, cancel := context.WithCancel(context.Background())
-	adv := &LANDiscoveryAdvertiser{
-		infoFn: infoFn,
-		conn:   conn,
-		mcast:  mcast,
-		cancel: cancel,
-		done:   make(chan struct{}),
-	}
+	adv := &LANDiscoveryAdvertiser{infoFn: infoFn, conn: conn, mcast: mcast, cancel: cancel, done: make(chan struct{})}
 	go adv.loop(ctx)
 	return adv, nil
 }
-
 func (a *LANDiscoveryAdvertiser) announce(ttl uint32) {
 	info, ok := a.infoFn()
 	if !ok {
@@ -963,7 +794,6 @@ func (a *LANDiscoveryAdvertiser) announce(ttl uint32) {
 	}
 	writeMDNSMulticast(a.conn, pkt, a.mcast)
 }
-
 func (a *LANDiscoveryAdvertiser) replyUnicast(dst *net.UDPAddr, txID uint16) {
 	if dst == nil {
 		return
@@ -981,14 +811,11 @@ func (a *LANDiscoveryAdvertiser) replyUnicast(dst *net.UDPAddr, txID uint16) {
 	}
 	_, _ = a.conn.WriteToUDP(pkt, dst)
 }
-
 func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 	defer close(a.done)
 	a.announce(mdnsDefaultTTL)
-
 	ticker := time.NewTicker(45 * time.Second)
 	defer ticker.Stop()
-
 	go func() {
 		for {
 			select {
@@ -999,7 +826,6 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 			}
 		}
 	}()
-
 	buf := make([]byte, 4096)
 	for {
 		_ = a.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -1023,7 +849,6 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 		}
 	}
 }
-
 func (a *LANDiscoveryAdvertiser) Close() error {
 	if a == nil {
 		return nil
@@ -1035,35 +860,28 @@ func (a *LANDiscoveryAdvertiser) Close() error {
 	}
 	a.closed = true
 	a.mu.Unlock()
-
 	a.announce(0)
 	a.cancel()
 	err := a.conn.Close()
 	<-a.done
 	return err
 }
-
 func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID string) ([]LANDiscoveredPeer, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if timeout <= 0 {
-		timeout = 1800 * time.Millisecond
-	}
+	zzSet(timeout <= 0, &timeout, 1800*time.Millisecond)
 	bctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	uconn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = uconn.Close() }()
-
 	mconn, _ := listenMDNSPacketConn()
 	if mconn != nil {
 		defer func() { _ = mconn.Close() }()
 	}
-
 	quQuery, err := buildMDNSQueryPacket(MDNSServiceType, true)
 	if err != nil {
 		return nil, err
@@ -1073,7 +891,6 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 		return nil, err
 	}
 	mcast := &net.UDPAddr{IP: net.ParseIP(MDNSMulticastIP4), Port: MDNSPort}
-
 	sendQueries := func() {
 		writeMDNSMulticast(uconn, quQuery, mcast)
 		if mconn != nil {
@@ -1081,7 +898,6 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 		}
 	}
 	sendQueries()
-
 	go func() {
 		t := time.NewTimer(450 * time.Millisecond)
 		defer t.Stop()
@@ -1091,11 +907,9 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 		case <-bctx.Done():
 		}
 	}()
-
 	exclude := strings.ToLower(strings.TrimSpace(excludePeerID))
 	var foundMu sync.Mutex
 	found := make(map[string]LANDiscoveredPeer)
-
 	ingestPacket := func(data []byte, src *net.UDPAddr) {
 		var srcIP net.IP
 		if src != nil {
@@ -1113,14 +927,12 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 				continue
 			}
 			if prev, exists := found[key]; exists {
-				seen := make(map[string]struct{}, len(prev.Addrs)+len(p.Addrs))
-				merged := make([]string, 0, len(prev.Addrs)+len(p.Addrs))
+				seen, merged := make(map[string]struct{}, len(prev.Addrs)+len(p.Addrs)), make([]string, 0, len(prev.Addrs)+len(p.Addrs))
 				for _, a := range append(prev.Addrs, p.Addrs...) {
 					if _, ok := seen[a]; ok {
 						continue
 					}
-					seen[a] = struct{}{}
-					merged = append(merged, a)
+					seen[a], merged = struct{}{}, append(merged, a)
 				}
 				p.Addrs = merged
 				if len(merged) > 0 {
@@ -1132,7 +944,6 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 			found[key] = p
 		}
 	}
-
 	readLoop := func(c *net.UDPConn) {
 		buf := make([]byte, 4096)
 		for {
@@ -1147,7 +958,6 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 			}
 		}
 	}
-
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -1162,14 +972,12 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 		}()
 	}
 	wg.Wait()
-
 	out := make([]LANDiscoveredPeer, 0, len(found))
 	for _, p := range found {
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ri, rj := tierSortRank(out[i].PriorityTier), tierSortRank(out[j].PriorityTier)
-		if ri != rj {
+		if ri, rj := tierSortRank(out[i].PriorityTier), tierSortRank(out[j].PriorityTier); ri != rj {
 			return ri < rj
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)

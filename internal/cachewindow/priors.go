@@ -2,24 +2,8 @@ package cachewindow
 
 import "strings"
 
-const (
-	TTLSourceResponse1h = "response_1h"
-	TTLSourceManual     = "manual"
-	TTLSourceProbed     = "probed"
-	TTLSourceLearned    = "learned"
-	TTLSourcePrior      = "prior"
-	TTLSourceFallback   = "fallback"
-
-	Explicit1hCacheTTLSec      = 3600
-	MinCacheWrite1hTokens      = 1024
-	DefaultShortPriorTTLSec    = 300
-	DefaultLongPriorTTLSec     = 3600
-	WarmBloatMinStaleTokens    = 40000
-	WarmBloatHorizonTurns      = 6
-	WarmWindowLimitPct         = 80
-	ExplorationMaxContextToken = 80000
-	ExplorationCadence         = 5
-)
+const TTLSourceResponse1h, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec, WarmBloatMinStaleTokens, WarmBloatHorizonTurns = "response_1h", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600, 40000, 6
+const WarmWindowLimitPct, ExplorationMaxContextToken, ExplorationCadence = 80, 80000, 5
 
 type PriorSpec struct {
 	TTLSec             int     `json:"ttlSec"`
@@ -29,15 +13,11 @@ type PriorSpec struct {
 	TelemetrySupported bool    `json:"telemetrySupported"`
 	Known              bool    `json:"known"`
 }
-
 type ResolveTTLInput struct {
-	Target             Target
-	Profile            Profile
-	SessionCacheTTLSec int
-	ManualTTLSec       int
-	FallbackTTLSec     int
+	Target                                           Target
+	Profile                                          Profile
+	SessionCacheTTLSec, ManualTTLSec, FallbackTTLSec int
 }
-
 type ResolvedTTL struct {
 	TTLSec             int     `json:"ttlSec"`
 	Source             string  `json:"source"`
@@ -47,33 +27,14 @@ type ResolvedTTL struct {
 }
 
 func LookupPrior(target Target) PriorSpec {
-	h := cleanToken(target.Harness)
-	p := cleanToken(target.Provider)
-	m := cleanToken(target.Model)
-
+	h, p, m := cleanToken(target.Harness), cleanToken(target.Provider), cleanToken(target.Model)
 	if h == "" && p == "" && m == "" {
-		return PriorSpec{
-			TTLSec:             DefaultFallbackTTLSec,
-			ReadCostFactor:     keepCachedCostFactor,
-			WriteCostFactor:    missWriteCostFactor,
-			Write1hCostFactor:  2.0,
-			TelemetrySupported: true,
-			Known:              false,
-		}
+		return PriorSpec{TTLSec: DefaultFallbackTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.0, TelemetrySupported: true, Known: false}
 	}
-
 	switch h {
 	case "grok", "codebuddy", "qoder", "trae":
-		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
-			ReadCostFactor:     0.25,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: false,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: false, Known: true}
 	}
-
 	resolvedProvider := p
 	if resolvedProvider == "" || resolvedProvider == defaultProvider {
 		if inferred := inferProviderFromModelPrefix(m); inferred != "" {
@@ -82,151 +43,57 @@ func LookupPrior(target Target) PriorSpec {
 			resolvedProvider = inferDefaultProvider(h, m)
 		}
 	}
-
 	if h == "codex" && (resolvedProvider == "openai" || resolvedProvider == "chatgpt") {
-		return PriorSpec{
-			TTLSec:             DefaultLongPriorTTLSec,
-			ReadCostFactor:     0.10,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	}
-
 	switch resolvedProvider {
 	case "anthropic":
-		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
-			ReadCostFactor:     0.10,
-			WriteCostFactor:    1.25,
-			Write1hCostFactor:  2.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, TelemetrySupported: true, Known: true}
 	case "bedrock", "vertex":
-		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
-			ReadCostFactor:     0.10,
-			WriteCostFactor:    1.25,
-			Write1hCostFactor:  2.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, TelemetrySupported: true, Known: true}
 	case "deepseek":
-		return PriorSpec{
-			TTLSec:             DefaultLongPriorTTLSec,
-			ReadCostFactor:     0.10,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	case "openai":
-		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
-			ReadCostFactor:     0.25,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	case "google", "gemini":
-		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
-			ReadCostFactor:     0.25,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	}
-
 	if strings.Contains(resolvedProvider, "deepseek") {
-		return PriorSpec{
-			TTLSec:             DefaultLongPriorTTLSec,
-			ReadCostFactor:     0.10,
-			WriteCostFactor:    1.00,
-			Write1hCostFactor:  1.00,
-			TelemetrySupported: true,
-			Known:              true,
-		}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	}
-
-	return PriorSpec{
-		TTLSec:             DefaultShortPriorTTLSec,
-		ReadCostFactor:     keepCachedCostFactor,
-		WriteCostFactor:    missWriteCostFactor,
-		Write1hCostFactor:  2.00,
-		TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh",
-		Known:              false,
-	}
+	return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 }
-
 func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
-	prior := LookupPrior(in.Target)
-	fallback := in.FallbackTTLSec
-	if fallback <= 0 {
-		fallback = DefaultFallbackTTLSec
-	}
-
-	base := ResolvedTTL{
-		ReadCostFactor:     prior.ReadCostFactor,
-		WriteCostFactor:    prior.WriteCostFactor,
-		TelemetrySupported: prior.TelemetrySupported,
-	}
-
+	prior, fallback := LookupPrior(in.Target), in.FallbackTTLSec
+	zzIf(fallback <= 0, func() { fallback = DefaultFallbackTTLSec })
+	base := ResolvedTTL{ReadCostFactor: prior.ReadCostFactor, WriteCostFactor: prior.WriteCostFactor, TelemetrySupported: prior.TelemetrySupported}
 	if in.SessionCacheTTLSec >= Explicit1hCacheTTLSec {
-		base.TTLSec = in.SessionCacheTTLSec
-		base.Source = TTLSourceResponse1h
-		if prior.Write1hCostFactor > 0 {
-			base.WriteCostFactor = prior.Write1hCostFactor
-		}
+		base.TTLSec, base.Source = in.SessionCacheTTLSec, TTLSourceResponse1h
+		zzIf(prior.Write1hCostFactor > 0, func() { base.WriteCostFactor = prior.Write1hCostFactor })
 		return base
 	}
-
 	if in.ManualTTLSec > 0 {
 		base.TTLSec = clampMinTTL(in.ManualTTLSec, fallback)
 		base.Source = TTLSourceManual
 		return base
 	}
-
-	baselineFallback := fallback
-	baselineSource := TTLSourceFallback
-	if prior.Known && prior.TTLSec > 0 {
-		baselineFallback = prior.TTLSec
-		baselineSource = TTLSourcePrior
-	}
-
+	baselineFallback, baselineSource := fallback, TTLSourceFallback
+	zzIf(prior.Known && prior.TTLSec > 0, func() { baselineFallback, baselineSource = prior.TTLSec, TTLSourcePrior })
 	if in.Profile.Status != StatusUnsupported && in.Profile.LowerBoundSec > 0 {
 		eff := effectiveTTLForProfile(in.Profile, baselineFallback)
-		base.TTLSec = eff
-		if in.Profile.Status == StatusProbed {
-			base.Source = TTLSourceProbed
-		} else {
-			base.Source = TTLSourceLearned
-		}
+		base.TTLSec, base.Source = eff, zzPick(in.Profile.Status == StatusProbed, TTLSourceProbed, TTLSourceLearned)
 		return base
 	}
-
 	if in.SessionCacheTTLSec > 0 {
 		base.TTLSec = clampMinTTL(in.SessionCacheTTLSec, fallback)
 		base.Source = TTLSourceResponse1h
 		return base
 	}
-
-	base.TTLSec = baselineFallback
-	base.Source = baselineSource
+	base.TTLSec, base.Source = baselineFallback, baselineSource
 	return base
 }
-
 func clampMinTTL(ttl, fallback int) int {
 	minFloor := MinEffectiveTTLSec
-	if fallback > 0 && fallback < minFloor {
-		minFloor = fallback
-	}
-	if ttl < minFloor {
-		return minFloor
-	}
-	return ttl
+	zzIf(fallback > 0 && fallback < minFloor, func() { minFloor = fallback })
+	return zzPick(ttl < minFloor, minFloor, ttl)
 }

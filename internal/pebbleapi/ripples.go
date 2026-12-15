@@ -1,6 +1,7 @@
 package pebbleapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,85 +12,49 @@ import (
 )
 
 type RippleCreateRequest struct {
-	BotID           string
-	Title           string
-	Goal            string
-	Workdir         string
-	DeviceID        string
-	ProjectID       string
-	WorkspaceID     string
-	TargetBranch    string
-	LandToMain      bool
-	SetupCmd        string
-	MaxTurns        int
-	StallTimeoutSec int
-	OpenStage       *bool
+	BotID, Title, Goal, Workdir, DeviceID, ProjectID, WorkspaceID, TargetBranch string
+	LandToMain                                                                  bool
+	SetupCmd                                                                    string
+	MaxTurns, StallTimeoutSec                                                   int
+	OpenStage                                                                   *bool
 }
-
 type RippleListRequest struct {
-	BotID  string
-	Status string
-	Limit  int
-	All    bool
+	BotID, Status string
+	Limit         int
+	All           bool
 }
-
 type RippleAddMembersRequest struct {
-	RippleID       string
-	Alias          string
-	Role           string
-	Brief          string
-	Count          int
-	Tasks          []string
-	Harness        string
-	Model          string
-	Isolation      string
-	IncludeDirty   *bool
-	Workdir        string
-	SetupCmd       string
-	DeviceID       string
-	WorkspaceID    string
-	ProjectID      string `json:"projectId,omitempty"`
-	FromRef        string `json:"fromRef,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	PermissionMode string
-	ForkFrom       string
-	TimeoutSec     int
+	RippleID, Alias, Role, Brief             string
+	Count                                    int
+	Tasks                                    []string
+	Harness, Model, Isolation                string
+	IncludeDirty                             *bool
+	Workdir, SetupCmd, DeviceID, WorkspaceID string
+	ProjectID                                string `json:"projectId,omitempty"`
+	FromRef                                  string `json:"fromRef,omitempty"`
+	Branch                                   string `json:"branch,omitempty"`
+	PermissionMode, ForkFrom                 string
+	TimeoutSec                               int
 }
-
 type RipplePostRequest struct {
-	RippleID    string
-	AuthorKind  string
-	AuthorID    string
-	AuthorAlias string
-	Kind        string
-	Body        string
-	Mentions    []string
+	RippleID, AuthorKind, AuthorID, AuthorAlias, Kind, Body string
+	Mentions                                                []string
 }
-
 type RippleReadRequest struct {
 	RippleID string
 	AfterSeq int64
 	Limit    int
 	Member   string
 }
-
 type RippleModelSwitchRequest struct {
-	RippleID string
-	Alias    string
-	Harness  string
-	Model    string
-	Reason   string
-	Resume   *bool
+	RippleID, Alias, Harness, Model, Reason string
+	Resume                                  *bool
 }
-
 type RippleUpdateRequest struct {
-	RippleID              string
-	Title                 *string
-	Goal                  *string
-	Status                *string
-	Summary               string
-	CleanupWorktrees      bool
-	ForceCleanupWorktrees bool
+	RippleID                                string
+	Title, Goal, Status                     *string
+	Summary                                 string
+	CleanupWorktrees, ForceCleanupWorktrees bool
 }
 
 func (c *Client) ResolveRippleID(explicit string) string {
@@ -98,7 +63,6 @@ func (c *Client) ResolveRippleID(explicit string) string {
 	}
 	return c.rippleID
 }
-
 func (c *Client) CreateRipple(ctx context.Context, req RippleCreateRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple start"); err != nil {
 		return nil, err
@@ -108,56 +72,27 @@ func (c *Client) CreateRipple(ctx context.Context, req RippleCreateRequest) ([]b
 		return nil, errors.New("botId is required")
 	}
 	payload := map[string]any{}
-	if strings.TrimSpace(req.Title) != "" {
-		payload["title"] = strings.TrimSpace(req.Title)
-	}
-	if strings.TrimSpace(req.Goal) != "" {
-		payload["goal"] = strings.TrimSpace(req.Goal)
-	}
-	if strings.TrimSpace(req.Workdir) != "" {
-		payload["workdir"] = strings.TrimSpace(req.Workdir)
-	}
-	if strings.TrimSpace(req.DeviceID) != "" {
-		payload["deviceId"] = strings.TrimSpace(req.DeviceID)
-	}
-	if strings.TrimSpace(req.ProjectID) != "" {
-		payload["projectId"] = strings.TrimSpace(req.ProjectID)
-	}
-	if strings.TrimSpace(req.WorkspaceID) != "" {
-		payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID)
-	}
-	if strings.TrimSpace(req.TargetBranch) != "" {
-		payload["targetBranch"] = strings.TrimSpace(req.TargetBranch)
-	}
-	if req.LandToMain {
-		payload["landToMain"] = true
-	}
-	if strings.TrimSpace(req.SetupCmd) != "" {
-		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
-	}
-	if req.MaxTurns > 0 {
-		payload["maxTurns"] = req.MaxTurns
-	}
-	if req.StallTimeoutSec > 0 {
-		payload["stallTimeoutSec"] = req.StallTimeoutSec
-	}
-	if req.OpenStage != nil {
-		payload["openStage"] = *req.OpenStage
-	}
+	zzIf(strings.TrimSpace(req.Title) != "", func() { payload["title"] = strings.TrimSpace(req.Title) })
+	zzIf(strings.TrimSpace(req.Goal) != "", func() { payload["goal"] = strings.TrimSpace(req.Goal) })
+	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
+	zzIf(strings.TrimSpace(req.DeviceID) != "", func() { payload["deviceId"] = strings.TrimSpace(req.DeviceID) })
+	zzIf(strings.TrimSpace(req.ProjectID) != "", func() { payload["projectId"] = strings.TrimSpace(req.ProjectID) })
+	zzIf(strings.TrimSpace(req.WorkspaceID) != "", func() { payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID) })
+	zzIf(strings.TrimSpace(req.TargetBranch) != "", func() { payload["targetBranch"] = strings.TrimSpace(req.TargetBranch) })
+	zzIf(req.LandToMain, func() { payload["landToMain"] = true })
+	zzIf(strings.TrimSpace(req.SetupCmd) != "", func() { payload["setupCmd"] = strings.TrimSpace(req.SetupCmd) })
+	zzIf(req.MaxTurns > 0, func() { payload["maxTurns"] = req.MaxTurns })
+	zzIf(req.StallTimeoutSec > 0, func() { payload["stallTimeoutSec"] = req.StallTimeoutSec })
+	zzIf(req.OpenStage != nil, func() { payload["openStage"] = *req.OpenStage })
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/ripples", payload)
 }
-
 func (c *Client) ListRipples(ctx context.Context, req RippleListRequest) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple list"); err != nil {
 		return nil, err
 	}
 	q := url.Values{}
-	if strings.TrimSpace(req.Status) != "" {
-		q.Set("status", strings.TrimSpace(req.Status))
-	}
-	if req.Limit > 0 {
-		q.Set("limit", strconv.Itoa(req.Limit))
-	}
+	zzIf(strings.TrimSpace(req.Status) != "", func() { q.Set("status", strings.TrimSpace(req.Status)) })
+	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
 	if req.All {
 		if explicitBot := strings.TrimSpace(req.BotID); explicitBot != "" {
 			q.Set("botId", explicitBot)
@@ -178,7 +113,6 @@ func (c *Client) ListRipples(ctx context.Context, req RippleListRequest) ([]byte
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) GetRipple(ctx context.Context, rippleID string) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple status"); err != nil {
 		return nil, err
@@ -189,7 +123,6 @@ func (c *Client) GetRipple(ctx context.Context, rippleID string) ([]byte, error)
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/ripples/"+url.PathEscape(rid), nil)
 }
-
 func (c *Client) UpdateRipple(ctx context.Context, req RippleUpdateRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple update"); err != nil {
 		return nil, err
@@ -199,27 +132,14 @@ func (c *Client) UpdateRipple(ctx context.Context, req RippleUpdateRequest) ([]b
 		return nil, errors.New("rippleId is required")
 	}
 	payload := map[string]any{}
-	if req.Title != nil {
-		payload["title"] = *req.Title
-	}
-	if req.Goal != nil {
-		payload["goal"] = *req.Goal
-	}
-	if req.Status != nil {
-		payload["status"] = *req.Status
-	}
-	if strings.TrimSpace(req.Summary) != "" {
-		payload["summary"] = strings.TrimSpace(req.Summary)
-	}
-	if req.CleanupWorktrees {
-		payload["cleanupWorktrees"] = true
-	}
-	if req.ForceCleanupWorktrees {
-		payload["forceCleanupWorktrees"] = true
-	}
+	zzIf(req.Title != nil, func() { payload["title"] = *req.Title })
+	zzIf(req.Goal != nil, func() { payload["goal"] = *req.Goal })
+	zzIf(req.Status != nil, func() { payload["status"] = *req.Status })
+	zzIf(strings.TrimSpace(req.Summary) != "", func() { payload["summary"] = strings.TrimSpace(req.Summary) })
+	zzIf(req.CleanupWorktrees, func() { payload["cleanupWorktrees"] = true })
+	zzIf(req.ForceCleanupWorktrees, func() { payload["forceCleanupWorktrees"] = true })
 	return c.DoJSON(ctx, http.MethodPatch, "/api/ripples/"+url.PathEscape(rid), payload)
 }
-
 func (c *Client) AddRippleMembers(ctx context.Context, req RippleAddMembersRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple add"); err != nil {
 		return nil, err
@@ -228,64 +148,26 @@ func (c *Client) AddRippleMembers(ctx context.Context, req RippleAddMembersReque
 	if rid == "" {
 		return nil, errors.New("rippleId is required")
 	}
-	payload := map[string]any{
-		"alias": strings.TrimSpace(req.Alias),
-		"brief": req.Brief,
-	}
-	if strings.TrimSpace(req.Role) != "" {
-		payload["role"] = strings.TrimSpace(req.Role)
-	}
-	if req.Count > 1 {
-		payload["count"] = req.Count
-	}
-	if len(req.Tasks) > 0 {
-		payload["tasks"] = req.Tasks
-	}
-	if strings.TrimSpace(req.Harness) != "" {
-		payload["harness"] = strings.TrimSpace(req.Harness)
-	}
-	if strings.TrimSpace(req.Model) != "" {
-		payload["model"] = strings.TrimSpace(req.Model)
-	}
-	if strings.TrimSpace(req.Isolation) != "" {
-		payload["isolation"] = strings.TrimSpace(req.Isolation)
-	}
-	if req.IncludeDirty != nil {
-		payload["includeDirty"] = *req.IncludeDirty
-	}
-	if strings.TrimSpace(req.Workdir) != "" {
-		payload["workdir"] = strings.TrimSpace(req.Workdir)
-	}
-	if strings.TrimSpace(req.SetupCmd) != "" {
-		payload["setupCmd"] = strings.TrimSpace(req.SetupCmd)
-	}
-	if strings.TrimSpace(req.DeviceID) != "" {
-		payload["deviceId"] = strings.TrimSpace(req.DeviceID)
-	}
-	if strings.TrimSpace(req.WorkspaceID) != "" {
-		payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID)
-	}
-	if strings.TrimSpace(req.ProjectID) != "" {
-		payload["projectId"] = strings.TrimSpace(req.ProjectID)
-	}
-	if strings.TrimSpace(req.FromRef) != "" {
-		payload["fromRef"] = strings.TrimSpace(req.FromRef)
-	}
-	if strings.TrimSpace(req.Branch) != "" {
-		payload["branch"] = strings.TrimSpace(req.Branch)
-	}
-	if strings.TrimSpace(req.PermissionMode) != "" {
-		payload["permissionMode"] = strings.TrimSpace(req.PermissionMode)
-	}
-	if strings.TrimSpace(req.ForkFrom) != "" {
-		payload["forkFrom"] = strings.TrimSpace(req.ForkFrom)
-	}
-	if req.TimeoutSec > 0 {
-		payload["timeoutSec"] = req.TimeoutSec
-	}
+	payload := map[string]any{"alias": strings.TrimSpace(req.Alias), "brief": req.Brief}
+	zzIf(strings.TrimSpace(req.Role) != "", func() { payload["role"] = strings.TrimSpace(req.Role) })
+	zzIf(req.Count > 1, func() { payload["count"] = req.Count })
+	zzIf(len(req.Tasks) > 0, func() { payload["tasks"] = req.Tasks })
+	zzIf(strings.TrimSpace(req.Harness) != "", func() { payload["harness"] = strings.TrimSpace(req.Harness) })
+	zzIf(strings.TrimSpace(req.Model) != "", func() { payload["model"] = strings.TrimSpace(req.Model) })
+	zzIf(strings.TrimSpace(req.Isolation) != "", func() { payload["isolation"] = strings.TrimSpace(req.Isolation) })
+	zzIf(req.IncludeDirty != nil, func() { payload["includeDirty"] = *req.IncludeDirty })
+	zzIf(strings.TrimSpace(req.Workdir) != "", func() { payload["workdir"] = strings.TrimSpace(req.Workdir) })
+	zzIf(strings.TrimSpace(req.SetupCmd) != "", func() { payload["setupCmd"] = strings.TrimSpace(req.SetupCmd) })
+	zzIf(strings.TrimSpace(req.DeviceID) != "", func() { payload["deviceId"] = strings.TrimSpace(req.DeviceID) })
+	zzIf(strings.TrimSpace(req.WorkspaceID) != "", func() { payload["workspaceId"] = strings.TrimSpace(req.WorkspaceID) })
+	zzIf(strings.TrimSpace(req.ProjectID) != "", func() { payload["projectId"] = strings.TrimSpace(req.ProjectID) })
+	zzIf(strings.TrimSpace(req.FromRef) != "", func() { payload["fromRef"] = strings.TrimSpace(req.FromRef) })
+	zzIf(strings.TrimSpace(req.Branch) != "", func() { payload["branch"] = strings.TrimSpace(req.Branch) })
+	zzIf(strings.TrimSpace(req.PermissionMode) != "", func() { payload["permissionMode"] = strings.TrimSpace(req.PermissionMode) })
+	zzIf(strings.TrimSpace(req.ForkFrom) != "", func() { payload["forkFrom"] = strings.TrimSpace(req.ForkFrom) })
+	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
 	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members", payload)
 }
-
 func (c *Client) PostRippleBoard(ctx context.Context, req RipplePostRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple post"); err != nil {
 		return nil, err
@@ -297,44 +179,19 @@ func (c *Client) PostRippleBoard(ctx context.Context, req RipplePostRequest) ([]
 	if strings.TrimSpace(req.Body) == "" {
 		return nil, errors.New("body is required")
 	}
-	authorKind := strings.TrimSpace(req.AuthorKind)
-	authorID := strings.TrimSpace(req.AuthorID)
-	authorAlias := strings.TrimSpace(req.AuthorAlias)
+	authorKind, authorID, authorAlias := strings.TrimSpace(req.AuthorKind), strings.TrimSpace(req.AuthorID), strings.TrimSpace(req.AuthorAlias)
 	if authorID == "" && c.taskID != "" && c.rippleID == rid {
-		authorID = c.taskID
-		if authorKind == "" {
-			authorKind = "worker"
-		}
-		if authorAlias == "" {
-			authorAlias = c.rippleAlias
-		}
+		authorID, authorKind, authorAlias = c.taskID, cmp.Or(authorKind, "worker"), cmp.Or(authorAlias, c.rippleAlias)
 	}
-	if authorKind == "" && authorID == "" && authorAlias == "" {
-		authorKind = "coordinator"
-		authorID = "coordinator"
-		authorAlias = "coordinator"
-	}
-	payload := map[string]any{
-		"body": req.Body,
-	}
-	if authorKind != "" {
-		payload["authorKind"] = authorKind
-	}
-	if authorID != "" {
-		payload["authorId"] = authorID
-	}
-	if authorAlias != "" {
-		payload["authorAlias"] = authorAlias
-	}
-	if strings.TrimSpace(req.Kind) != "" {
-		payload["kind"] = strings.TrimSpace(req.Kind)
-	}
-	if len(req.Mentions) > 0 {
-		payload["mentions"] = req.Mentions
-	}
+	zzIf(authorKind == "" && authorID == "" && authorAlias == "", func() { authorKind, authorID, authorAlias = "coordinator", "coordinator", "coordinator" })
+	payload := map[string]any{"body": req.Body}
+	zzIf(authorKind != "", func() { payload["authorKind"] = authorKind })
+	zzIf(authorID != "", func() { payload["authorId"] = authorID })
+	zzIf(authorAlias != "", func() { payload["authorAlias"] = authorAlias })
+	zzIf(strings.TrimSpace(req.Kind) != "", func() { payload["kind"] = strings.TrimSpace(req.Kind) })
+	zzIf(len(req.Mentions) > 0, func() { payload["mentions"] = req.Mentions })
 	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/posts", payload)
 }
-
 func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple read"); err != nil {
 		return nil, err
@@ -348,15 +205,9 @@ func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte,
 		return nil, err
 	}
 	q := url.Values{}
-	if req.AfterSeq > 0 {
-		q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10))
-	}
-	if req.Limit > 0 {
-		q.Set("limit", strconv.Itoa(req.Limit))
-	}
-	if strings.TrimSpace(req.Member) != "" {
-		q.Set("member", strings.TrimSpace(req.Member))
-	}
+	zzIf(req.AfterSeq > 0, func() { q.Set("afterSeq", strconv.FormatInt(req.AfterSeq, 10)) })
+	zzIf(req.Limit > 0, func() { q.Set("limit", strconv.Itoa(req.Limit)) })
+	zzIf(strings.TrimSpace(req.Member) != "", func() { q.Set("member", strings.TrimSpace(req.Member)) })
 	postsPath := "/api/ripples/" + url.PathEscape(rid) + "/posts"
 	if enc := q.Encode(); enc != "" {
 		postsPath += "?" + enc
@@ -371,12 +222,8 @@ func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte,
 	}
 	_ = json.Unmarshal(rippleBody, &rippleObj)
 	_ = json.Unmarshal(postsBody, &postsDoc)
-	return json.Marshal(map[string]any{
-		"ripple": rippleObj,
-		"posts":  postsDoc.Posts,
-	})
+	return json.Marshal(map[string]any{"ripple": rippleObj, "posts": postsDoc.Posts})
 }
-
 func (c *Client) SwitchRippleMemberModel(ctx context.Context, req RippleModelSwitchRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple model"); err != nil {
 		return nil, err
@@ -390,21 +237,12 @@ func (c *Client) SwitchRippleMemberModel(ctx context.Context, req RippleModelSwi
 		return nil, errors.New("alias is required")
 	}
 	payload := map[string]any{}
-	if strings.TrimSpace(req.Harness) != "" {
-		payload["harness"] = strings.TrimSpace(req.Harness)
-	}
-	if strings.TrimSpace(req.Model) != "" {
-		payload["model"] = strings.TrimSpace(req.Model)
-	}
-	if strings.TrimSpace(req.Reason) != "" {
-		payload["reason"] = strings.TrimSpace(req.Reason)
-	}
-	if req.Resume != nil {
-		payload["resume"] = *req.Resume
-	}
+	zzIf(strings.TrimSpace(req.Harness) != "", func() { payload["harness"] = strings.TrimSpace(req.Harness) })
+	zzIf(strings.TrimSpace(req.Model) != "", func() { payload["model"] = strings.TrimSpace(req.Model) })
+	zzIf(strings.TrimSpace(req.Reason) != "", func() { payload["reason"] = strings.TrimSpace(req.Reason) })
+	zzIf(req.Resume != nil, func() { payload["resume"] = *req.Resume })
 	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(alias)+"/model", payload)
 }
-
 func (c *Client) LandRippleMember(ctx context.Context, rippleID, alias string, removeWorktree bool) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple land"); err != nil {
 		return nil, err
@@ -417,11 +255,8 @@ func (c *Client) LandRippleMember(ctx context.Context, rippleID, alias string, r
 	if al == "" {
 		return nil, errors.New("alias is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/land", map[string]any{
-		"removeWorktree": removeWorktree,
-	})
+	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/land", map[string]any{"removeWorktree": removeWorktree})
 }
-
 func (c *Client) RetireRippleMember(ctx context.Context, rippleID, alias string, force bool) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple retire"); err != nil {
 		return nil, err
@@ -434,11 +269,8 @@ func (c *Client) RetireRippleMember(ctx context.Context, rippleID, alias string,
 	if al == "" {
 		return nil, errors.New("alias is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/retire", map[string]any{
-		"force": force,
-	})
+	return c.DoJSON(ctx, http.MethodPost, "/api/ripples/"+url.PathEscape(rid)+"/members/"+url.PathEscape(al)+"/retire", map[string]any{"force": force})
 }
-
 func (c *Client) RippleMemberDiff(ctx context.Context, rippleID, alias string) ([]byte, error) {
 	if err := c.Check(CapRippleRead, "ripple diff"); err != nil {
 		return nil, err

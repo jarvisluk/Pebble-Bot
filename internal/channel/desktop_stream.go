@@ -16,14 +16,11 @@ import (
 
 func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
-	spec := desktop.ParseTarget(target)
-	winID := strings.TrimSpace(r.URL.Query().Get("windowId"))
+	spec, winID := desktop.ParseTarget(target), strings.TrimSpace(r.URL.Query().Get("windowId"))
 	maxDim, _ := strconv.Atoi(r.URL.Query().Get("maxDim"))
 	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
-
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-
 	selfHostID := s.selfHostID()
 	if spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
@@ -33,11 +30,9 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		}
 		fr, err := eng.Frame(ctx, winID, maxDim, quality)
 		if err != nil {
-			status := http.StatusBadRequest
-			payload := map[string]any{"error": err.Error()}
+			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			if desktop.IsScreenRecordingDeniedError(err) {
-				status = http.StatusForbidden
-				payload["code"] = "screen_recording_denied"
+				status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
 			}
 			writeJSON(w, status, payload)
 			return
@@ -47,28 +42,17 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 	}
 	if spec.IsPeerHost(selfHostID) {
 		q := url.Values{}
-		if spec.VirtualSlot != "" {
-			q.Set("slot", spec.VirtualSlot)
-		}
-		if winID != "" {
-			q.Set("windowId", winID)
-		}
-		if maxDim > 0 {
-			q.Set("maxDim", strconv.Itoa(maxDim))
-		}
-		if quality > 0 {
-			q.Set("quality", strconv.Itoa(quality))
-		}
+		zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
+		zzIf(winID != "", func() { q.Set("windowId", winID) })
+		zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
+		zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
 		var fr desktop.FrameResult
 		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/frame?"+q.Encode(), nil, &fr); err != nil {
-			status := http.StatusBadRequest
-			payload := map[string]any{"error": err.Error()}
+			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			var pe *peerHTTPError
 			if errors.As(err, &pe) && pe.Status >= 400 {
 				status = pe.Status
-				if pe.Code != "" {
-					payload["code"] = pe.Code
-				}
+				zzIf(pe.Code != "", func() { payload["code"] = pe.Code })
 			}
 			writeJSON(w, status, payload)
 			return
@@ -76,30 +60,21 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, fr)
 		return
 	}
-
 	if status, msg, reqCap, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
 		writeNodeUpgradeErr(w, status, msg, reqCap)
 		return
 	}
 	var fr desktop.FrameResult
-	err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{
-		"windowId": winID,
-		"maxDim":   maxDim,
-		"quality":  quality,
-	}, spec.VirtualSlot), 10*time.Second, &fr)
-	if err != nil {
-		status := http.StatusBadRequest
-		payload := map[string]any{"error": err.Error()}
+	if err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"windowId": winID, "maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 10*time.Second, &fr); err != nil {
+		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		if desktop.IsScreenRecordingDeniedError(err) {
-			status = http.StatusForbidden
-			payload["code"] = "screen_recording_denied"
+			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
 		}
 		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, fr)
 }
-
 func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Target   string `json:"target"`
@@ -115,25 +90,20 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		writeSelfControlBlockedErr(w)
 		return
 	}
-	coordTarget := s.normalizeCoordTarget(target)
-	clientID := desktopClientIDFromRequest(r, body.ClientID)
+	coordTarget, clientID := s.normalizeCoordTarget(target), desktopClientIDFromRequest(r, body.ClientID)
 	if err := s.desktopCoord().AllowManualInput(coordTarget, clientID); err != nil {
 		writeControlHeldErr(w, err)
 		return
 	}
 	spec := desktop.ParseTarget(target)
-
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-
 	var err error
 	selfHostID := s.selfHostID()
 	if spec.IsLocalFor(selfHostID) {
 		var eng *desktop.Engine
 		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
-		if err == nil {
-			err = eng.SendInput(ctx, body.UnifiedInput)
-		}
+		zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
 	} else if spec.IsPeerHost(selfHostID) {
 		err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(body.UnifiedInput, spec.VirtualSlot), nil)
 	} else {
@@ -144,21 +114,17 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		err = s.callRemoteDesktop(ctx, spec.NodeID, "desktop_input", withSlotInput(body.UnifiedInput, spec.VirtualSlot), 8*time.Second, nil)
 	}
 	if err != nil {
-		status := http.StatusBadRequest
-		payload := map[string]any{"error": err.Error()}
+		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		var pe *peerHTTPError
 		if errors.As(err, &pe) && pe.Status >= 400 {
 			status = pe.Status
-			if pe.Code != "" {
-				payload["code"] = pe.Code
-			}
+			zzIf(pe.Code != "", func() { payload["code"] = pe.Code })
 		}
 		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handleDesktopSetup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Target string `json:"target"`
@@ -166,10 +132,8 @@ func (s *HTTPServer) handleDesktopSetup(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
 	target := s.resolveDesktopTarget(r, body.Target)
 	spec := desktop.ParseTarget(target)
-
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-
 	var res desktop.SetupResult
 	selfHostID := s.selfHostID()
 	if spec.IsLocalFor(selfHostID) {
@@ -183,9 +147,7 @@ func (s *HTTPServer) handleDesktopSetup(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if rp != nil {
-			res = *rp
-		}
+		zzIf(rp != nil, func() { res = *rp })
 	} else if spec.IsPeerHost(selfHostID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "desktop setup is not supported for remote peer hosts"})
 		return
@@ -205,7 +167,6 @@ func (s *HTTPServer) handleDesktopSetup(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Target string `json:"target"`
@@ -217,10 +178,8 @@ func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) 
 	}
 	target := s.resolveDesktopTarget(r, body.Target)
 	spec := desktop.ParseTarget(target)
-
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
 	var st desktop.HostStatus
 	selfHostID := s.selfHostID()
 	if spec.IsLocalFor(selfHostID) {
@@ -234,9 +193,7 @@ func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if sp != nil {
-			st = *sp
-		}
+		zzIf(sp != nil, func() { st = *sp })
 	} else if spec.IsPeerHost(selfHostID) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "desktop power control is not supported for remote peer hosts"})
 		return
@@ -250,21 +207,13 @@ func (s *HTTPServer) handleDesktopPower(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"target": target,
-		"status": st,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": target, "status": st})
 }
-
 func (s *HTTPServer) handleDesktopTakeovers(w http.ResponseWriter, _ *http.Request) {
 	items := s.desktopCoord().ListTakeovers()
-	if items == nil {
-		items = []desktop.TakeoverRequest{}
-	}
+	zzIf(items == nil, func() { items = []desktop.TakeoverRequest{} })
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
 func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Target     string `json:"target"`
@@ -281,24 +230,15 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		return
 	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-		if p.BotID != "" {
-			body.BotID = p.BotID
-		}
-		if p.TaskID != "" {
-			body.TaskID = p.TaskID
-		}
+		zzIf(p.BotID != "", func() { body.BotID = p.BotID })
+		zzIf(p.TaskID != "", func() { body.TaskID = p.TaskID })
 		if did := strings.TrimSpace(p.DeviceID); did != "" {
 			body.DeviceID = did
-			if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-				body.Target = did
-			}
+			zzIf(strings.EqualFold(strings.TrimSpace(p.Role), "computer_use"), func() { body.Target = did })
 		}
 	}
-
 	botName := body.BotID
-	if s.hub != nil && body.BotID != "" {
-		botName = s.hub.BotName(body.BotID)
-	}
+	zzIf(s.hub != nil && body.BotID != "", func() { botName = s.hub.BotName(body.BotID) })
 	if strings.TrimSpace(body.Target) == "" && s.hub != nil && strings.TrimSpace(body.TaskID) != "" {
 		if resolved := s.hub.ResolveTaskDesktopTarget(body.TaskID); resolved != "" {
 			body.Target = resolved
@@ -315,38 +255,25 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		}
 	}
 	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
-
 	if body.Async && body.TimeoutSec <= 0 && s.hub != nil {
 		if tid := strings.TrimSpace(body.TaskID); tid != "" {
 			if handle, ok := s.hub.BeginTaskTakeover(tid, coordTarget, body.BotID, botName, body.Reason, body.App, body.DeviceID); ok {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":         true,
-					"async":      true,
-					"takeoverId": handle.ID,
-					"note":       "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; this task will stay paused in waiting_takeover and automatically resume as soon as the user clicks 'Done & Resume AI'.",
-				})
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true, "takeoverId": handle.ID, "note": "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; this task will stay paused in waiting_takeover and automatically resume as soon as the user clicks 'Done & Resume AI'."})
 				return
 			}
 		} else if bid := strings.TrimSpace(body.BotID); bid != "" {
 			if handle, ok := s.hub.BeginBotTakeover(bid, coordTarget, botName, body.Reason, body.App, body.DeviceID); ok {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":         true,
-					"async":      true,
-					"takeoverId": handle.ID,
-					"note":       "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; you will automatically be resumed as soon as the user clicks 'Done & Resume AI'.",
-				})
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true, "takeoverId": handle.ID, "note": "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; you will automatically be resumed as soon as the user clicks 'Done & Resume AI'."})
 				return
 			}
 		}
 	}
-
 	ctx := r.Context()
 	if body.TimeoutSec > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(body.TimeoutSec)*time.Second)
 		defer cancel()
 	}
-
 	if s.hub != nil {
 		defer s.hub.PauseTurnTimeoutForTakeover(body.TaskID, body.BotID)()
 		if strings.TrimSpace(body.TaskID) != "" {
@@ -361,7 +288,6 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note})
 }
-
 func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID    string `json:"id"`
@@ -370,13 +296,10 @@ func (s *HTTPServer) handleDesktopTakeoverResolve(w http.ResponseWriter, r *http
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&body)
 	key := strings.TrimSpace(body.ID)
-	if key == "" {
-		key = strings.TrimSpace(body.BotID)
-	}
+	zzIf(key == "", func() { key = strings.TrimSpace(body.BotID) })
 	ok := s.desktopCoord().ResolveTakeover(key, body.Note)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "items": s.desktopCoord().ListTakeovers()})
 }
-
 func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -400,16 +323,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 		body.BotID = p.BotID
 	}
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*hub.DesktopTaskResult, error) {
-		return s.hub.RunDesktopTaskResult(ctx, hub.DesktopTaskRequest{
-			BotID:      body.BotID,
-			Target:     body.NodeID,
-			Mode:       body.Mode,
-			Goal:       body.Goal,
-			App:        body.App,
-			TimeoutSec: body.TimeoutSec,
-			Async:      body.Async,
-			Delivery:   body.Delivery,
-		})
+		return s.hub.RunDesktopTaskResult(ctx, hub.DesktopTaskRequest{BotID: body.BotID, Target: body.NodeID, Mode: body.Mode, Goal: body.Goal, App: body.App, TimeoutSec: body.TimeoutSec, Async: body.Async, Delivery: body.Delivery})
 	})
 	if disconnected {
 		return
@@ -443,38 +357,16 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusBadRequest
 		}
 		resp := map[string]any{"error": err.Error()}
-		if errors.Is(err, hub.ErrDesktopModelNotConfigured) {
-			resp["code"] = "desktop_model_not_configured"
-		}
+		zzIf(errors.Is(err, hub.ErrDesktopModelNotConfigured), func() { resp["code"] = "desktop_model_not_configured" })
 		writeJSON(w, status, resp)
 		return
 	}
 	if res.Async {
-		resp := map[string]any{
-			"ok":      true,
-			"async":   true,
-			"taskId":  res.TaskID,
-			"status":  res.Status,
-			"target":  res.Target,
-			"mode":    res.Mode,
-			"message": res.Message,
-		}
-		if res.Delivery != "" {
-			resp["delivery"] = res.Delivery
-		}
+		resp := map[string]any{"ok": true, "async": true, "taskId": res.TaskID, "status": res.Status, "target": res.Target, "mode": res.Mode, "message": res.Message}
+		zzIf(res.Delivery != "", func() { resp["delivery"] = res.Delivery })
 		writeJSON(w, http.StatusAccepted, resp)
 		return
 	}
 	turn := res.Turn
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"botId":      turn.BotID,
-		"sessionId":  turn.SessionID,
-		"harness":    turn.Provider,
-		"model":      turn.Model,
-		"text":       turn.Text,
-		"tools":      turn.Tools,
-		"durationMs": turn.DurationMs,
-		"usage":      turn.Usage,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "botId": turn.BotID, "sessionId": turn.SessionID, "harness": turn.Provider, "model": turn.Model, "text": turn.Text, "tools": turn.Tools, "durationMs": turn.DurationMs, "usage": turn.Usage})
 }

@@ -27,7 +27,6 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 		h.mu.Lock()
 		serverActive := h.external != "" || h.server != nil
 		h.mu.Unlock()
-
 		if !serverActive {
 			bin, ok := h.resolveBinary()
 			if !ok {
@@ -43,12 +42,9 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 				}
 			}
 		}
-
 		srv, err := h.ensure(ctx)
 		if err != nil {
-			if serverActive {
-				fetchErr = err
-			}
+			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
 		}
 		var out struct {
@@ -62,9 +58,7 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 			} `json:"data"`
 		}
 		if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
-			if serverActive {
-				fetchErr = err
-			}
+			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
 		}
 		list := make([]string, 0, len(out.Data))
@@ -72,14 +66,10 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 			fullID := m.ProviderID + "/" + m.ID
 			list = append(list, fullID)
 			cw := m.ContextWindow
-			if cw == 0 && m.Limit != nil {
-				cw = m.Limit.Context
-			}
+			zzIf(cw == 0 && m.Limit != nil, func() { cw = m.Limit.Context })
 			if cw > 0 {
 				h.modelWindows.Store(fullID, cw)
-				if m.ID != "" {
-					h.modelWindows.Store(m.ID, cw)
-				}
+				zzIf(m.ID != "", func() { h.modelWindows.Store(m.ID, cw) })
 			}
 		}
 		return list, len(list) > 0
@@ -89,7 +79,6 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 	}
 	return append([]string(nil), ids...), nil
 }
-
 func decodeOpenCodeDataList[T any](raw json.RawMessage) ([]T, bool) {
 	if len(raw) == 0 {
 		return nil, false
@@ -106,36 +95,16 @@ func decodeOpenCodeDataList[T any](raw json.RawMessage) ([]T, bool) {
 	}
 	return nil, false
 }
-
 func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
-		{Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"},
-		{Name: "review", Description: "Review current code changes", Source: "harness"},
-		{Name: "undo", Description: "Undo last turn changes", Source: "harness"},
-		{Name: "redo", Description: "Redo undone changes", Source: "harness"},
-		{Name: "new", Description: "Start a new session", Source: "harness"},
-		{Name: "share", Description: "Share current session", Source: "harness"},
-		{Name: "unshare", Description: "Unshare current session", Source: "harness"},
-		{Name: "models", Description: "View or switch model", Source: "harness"},
-		{Name: "agents", Description: "View or switch agent", Source: "harness"},
-		{Name: "mcp", Description: "Show MCP server status", Source: "harness"},
-		{Name: "sessions", Description: "List previous sessions", Source: "harness"},
-		{Name: "export", Description: "Export current session", Source: "harness"},
-		{Name: "help", Description: "Show available commands", Source: "harness"},
-	}
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"}, {Name: "review", Description: "Review current code changes", Source: "harness"}, {Name: "undo", Description: "Undo last turn changes", Source: "harness"}, {Name: "redo", Description: "Redo undone changes", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "share", Description: "Share current session", Source: "harness"}, {Name: "unshare", Description: "Unshare current session", Source: "harness"}, {Name: "models", Description: "View or switch model", Source: "harness"}, {Name: "agents", Description: "View or switch agent", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "sessions", Description: "List previous sessions", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	h.mu.Lock()
 	ready := h.server != nil || h.external != ""
 	h.mu.Unlock()
-
 	var remoteCmds, remoteSkills []SlashCommand
 	if ready {
 		if srv, err := h.ensure(ctx); err == nil {
-			api := h.apiClient(srv.baseURL, srv.password)
-			q := ""
-			if bot.Workspace != "" {
-				q = "?location[directory]=" + url.QueryEscape(bot.Workspace)
-			}
+			api, q := h.apiClient(srv.baseURL, srv.password), ""
+			zzIf(bot.Workspace != "", func() { q = "?location[directory]=" + url.QueryEscape(bot.Workspace) })
 			var wg sync.WaitGroup
 			wg.Add(2)
 			go func() {
@@ -148,11 +117,7 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 				if _, err := api.do(ctx, http.MethodGet, "/api/command"+q, nil, &raw); err == nil {
 					if items, ok := decodeOpenCodeDataList[ocCmd](raw); ok {
 						for _, c := range items {
-							remoteCmds = append(remoteCmds, SlashCommand{
-								Name:        c.Name,
-								Description: c.Description,
-								Source:      "harness",
-							})
+							remoteCmds = append(remoteCmds, SlashCommand{Name: c.Name, Description: c.Description, Source: "harness"})
 						}
 					}
 				}
@@ -167,11 +132,7 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 				if _, err := api.do(ctx, http.MethodGet, "/api/skill"+q, nil, &raw); err == nil {
 					if items, ok := decodeOpenCodeDataList[ocSkill](raw); ok {
 						for _, s := range items {
-							remoteSkills = append(remoteSkills, SlashCommand{
-								Name:        s.Name,
-								Description: s.Description,
-								Source:      "skill",
-							})
+							remoteSkills = append(remoteSkills, SlashCommand{Name: s.Name, Description: s.Description, Source: "skill"})
 						}
 					}
 				}
@@ -179,7 +140,6 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 			wg.Wait()
 		}
 	}
-
 	var localCmds, localSkills []SlashCommand
 	if bot.Workspace != "" {
 		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(bot.Workspace, ".opencode", "commands"), "harness")...)
@@ -192,22 +152,17 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
 	}
 	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
-
 	return mergeSlashCommands(builtins, remoteCmds, remoteSkills, localCmds, localSkills), nil
 }
-
 func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	h.mu.Lock()
 	ready := h.server != nil || h.external != ""
 	h.mu.Unlock()
-
 	var remote []AgentInfo
 	if ready {
 		if srv, err := h.ensure(ctx); err == nil {
 			q := ""
-			if bot.Workspace != "" {
-				q = "?location[directory]=" + url.QueryEscape(bot.Workspace)
-			}
+			zzIf(bot.Workspace != "", func() { q = "?location[directory]=" + url.QueryEscape(bot.Workspace) })
 			var raw json.RawMessage
 			type ocAgent struct {
 				Name        string `json:"name"`
@@ -226,7 +181,6 @@ func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) 
 			}
 		}
 	}
-
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".opencode", "agents"))...)
@@ -236,7 +190,6 @@ func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) 
 		local = append(local, scanAgentsDir(filepath.Join(home, ".config", "opencode", "agents"))...)
 		local = append(local, scanAgentsDir(filepath.Join(home, ".claude", "agents"))...)
 	}
-
 	return mergeAgents(remote, local), nil
 }
 
@@ -259,13 +212,9 @@ func (a *ocAPI) doRaw(ctx context.Context, method, path string, body any) (int, 
 		return 0, nil, err
 	}
 	req.SetBasicAuth(serverUser(), a.pw)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
 	client := a.client
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
-	}
+	zzIf(client == nil, func() { client = &http.Client{Timeout: 60 * time.Second} })
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -283,7 +232,6 @@ func (a *ocAPI) doRaw(ctx context.Context, method, path string, body any) (int, 
 	}
 	return resp.StatusCode, raw, nil
 }
-
 func (a *ocAPI) do(ctx context.Context, method, path string, body, out any) (int, error) {
 	code, raw, err := a.doRaw(ctx, method, path, body)
 	if err != nil {
@@ -294,15 +242,8 @@ func (a *ocAPI) do(ctx context.Context, method, path string, body, out any) (int
 	}
 	return code, nil
 }
-
 func waitHealthy(ctx context.Context, base, pw string) error {
-	api := &ocAPI{
-		base:   base,
-		pw:     pw,
-		client: &http.Client{Timeout: 5 * time.Second},
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	wait := 50 * time.Millisecond
+	api, deadline, wait := &ocAPI{base: base, pw: pw, client: &http.Client{Timeout: 5 * time.Second}}, time.Now().Add(30*time.Second), 50*time.Millisecond
 	for {
 		if code, err := api.do(ctx, http.MethodGet, "/api/info", nil, nil); err == nil && code == http.StatusOK {
 			return nil
@@ -317,20 +258,16 @@ func waitHealthy(ctx context.Context, base, pw string) error {
 		}
 		if wait < 200*time.Millisecond {
 			wait *= 2
-			if wait > 200*time.Millisecond {
-				wait = 200 * time.Millisecond
-			}
+			zzIf(wait > 200*time.Millisecond, func() { wait = 200 * time.Millisecond })
 		}
 	}
 }
-
 func serverUser() string {
 	if u := os.Getenv("OPENCODE_SERVER_USERNAME"); u != "" {
 		return u
 	}
 	return "opencode"
 }
-
 func freePort() (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -339,7 +276,6 @@ func freePort() (int, error) {
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
-
 func randHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
@@ -361,13 +297,11 @@ func (c *ttlCache[T]) get(load func() (T, bool)) T {
 		return v
 	}
 	c.mu.Unlock()
-
 	fresh, ok := load()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if ok {
-		c.val = fresh
-		c.fetched = time.Now()
+		c.val, c.fetched = fresh, time.Now()
 		return fresh
 	}
 	if !c.fetched.IsZero() {
@@ -375,20 +309,16 @@ func (c *ttlCache[T]) get(load func() (T, bool)) T {
 	}
 	return fresh
 }
-
 func (c *ttlCache[T]) invalidate() {
 	c.mu.Lock()
 	c.fetched = time.Time{}
 	c.mu.Unlock()
 }
-
 func parseSlashModelLines(raw string) []string {
 	var parsed []string
 	for _, line := range strings.Split(raw, "\n") {
 		f := strings.Fields(line)
-		if len(f) > 0 && strings.Contains(f[0], "/") && !strings.Contains(f[0], "://") {
-			parsed = append(parsed, f[0])
-		}
+		zzIf(len(f) > 0 && strings.Contains(f[0], "/") && !strings.Contains(f[0], "://"), func() { parsed = append(parsed, f[0]) })
 	}
 	return parsed
 }

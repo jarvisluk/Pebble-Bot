@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"bytes"
 	"errors"
 	"fmt"
@@ -16,23 +18,11 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/state"
 )
 
-var (
-	ErrWorkspacePathBlocked = errors.New("workspace path is outside allowed sandbox or blocked")
-	ErrWorkspaceIsDir       = errors.New("path is a directory")
-	ErrWorkspaceNotFound    = errors.New("workspace path not found")
-	ErrInvalidStageKind     = errors.New("invalid stage kind")
-)
+var ErrWorkspacePathBlocked, ErrWorkspaceIsDir, ErrWorkspaceNotFound, ErrInvalidStageKind = errors.New("workspace path is outside allowed sandbox or blocked"), errors.New("path is a directory"), errors.New("workspace path not found"), errors.New("invalid stage kind")
 
-const (
-	defaultWorkspaceFileMaxBytes = 256 * 1024
-	hardWorkspaceFileMaxBytes    = 512 * 1024
-	maxWorkspaceListEntries      = 1000
-)
+const defaultWorkspaceFileMaxBytes, hardWorkspaceFileMaxBytes, maxWorkspaceListEntries = 256 * 1024, 512 * 1024, 1000
 
 type WorkspaceFileEntry struct {
 	Name      string `json:"name"`
@@ -44,7 +34,6 @@ type WorkspaceFileEntry struct {
 	ModTime   string `json:"modTime"`
 	MimeType  string `json:"mimeType,omitempty"`
 }
-
 type WorkspaceListResult struct {
 	BotID     string               `json:"botId"`
 	Path      string               `json:"path"`
@@ -52,7 +41,6 @@ type WorkspaceListResult struct {
 	Entries   []WorkspaceFileEntry `json:"entries"`
 	Truncated bool                 `json:"truncated,omitempty"`
 }
-
 type WorkspaceFileContent struct {
 	BotID     string `json:"botId"`
 	Path      string `json:"path"`
@@ -64,7 +52,6 @@ type WorkspaceFileContent struct {
 	Content   string `json:"content,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
 }
-
 type StageOpenPayload struct {
 	ID          string         `json:"id,omitempty"`
 	Kind        string         `json:"kind"`
@@ -85,24 +72,36 @@ type StageOpenPayload struct {
 	Payload     map[string]any `json:"payload,omitempty"`
 }
 
+func hasSuffixFold(s, suffix string) bool {
+	return len(s) >= len(suffix) && strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
 func isSensitiveWorkspaceSegment(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if lower == "" {
+	s := strings.TrimSpace(name)
+	if s == "" {
 		return false
 	}
-	if lower == ".env" || strings.HasPrefix(lower, ".env.") {
+	if strings.EqualFold(s, ".env") || hasPrefixFold(s, ".env.") || hasSuffixFold(s, ".pem") || hasSuffixFold(s, ".key") || hasSuffixFold(s, ".p12") {
 		return true
 	}
-	if strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".p12") {
-		return true
-	}
-	switch lower {
-	case ".pebble", ".git", "opencode.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".npmrc", ".pypirc":
-		return true
+	switch len(s) {
+	case 4:
+		return strings.EqualFold(s, ".git")
+	case 6:
+		return strings.EqualFold(s, "id_rsa") || strings.EqualFold(s, "id_dsa") || strings.EqualFold(s, ".netrc") || strings.EqualFold(s, ".npmrc")
+	case 7:
+		return strings.EqualFold(s, ".pebble") || strings.EqualFold(s, ".pypirc")
+	case 8:
+		return strings.EqualFold(s, "id_ecdsa")
+	case 10:
+		return strings.EqualFold(s, "id_ed25519")
+	case 13:
+		return strings.EqualFold(s, "opencode.json")
 	}
 	return false
 }
-
 func isSensitiveWorkspaceRelPath(rel string) bool {
 	if strings.TrimSpace(rel) == "" {
 		return false
@@ -119,57 +118,82 @@ func isSensitiveWorkspaceRelPath(rel string) bool {
 		cleaned = append(cleaned, strings.ToLower(strings.TrimSpace(seg)))
 	}
 	for i := 0; i+1 < len(cleaned); i++ {
-		if (cleaned[i] == ".agents" && cleaned[i+1] == "mcp_config.json") ||
-			(cleaned[i] == ".pi" && cleaned[i+1] == "mcp.json") {
+		if (cleaned[i] == ".agents" && cleaned[i+1] == "mcp_config.json") || (cleaned[i] == ".pi" && cleaned[i+1] == "mcp.json") {
 			return true
 		}
 	}
 	return false
 }
-
 func cleanWorkspaceRelPath(raw string) (string, error) {
-	if strings.ContainsRune(raw, 0) || strings.ContainsRune(raw, '\\') {
+	if strings.IndexByte(raw, 0) >= 0 || strings.IndexByte(raw, '\\') >= 0 {
 		return "", ErrWorkspacePathBlocked
 	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "." || trimmed == "/" {
 		return "", nil
 	}
-	if strings.HasPrefix(trimmed, "/") {
+	if trimmed[0] == '/' {
 		return "", ErrWorkspacePathBlocked
 	}
-	parts := strings.Split(trimmed, "/")
-	cleaned := make([]string, 0, len(parts))
-	prevLower := ""
-	for _, seg := range parts {
+	needsJoin, prevSeg := strings.HasSuffix(trimmed, "/"), ""
+	for i := 0; i < len(trimmed); {
+		slash := strings.IndexByte(trimmed[i:], '/')
+		var seg string
+		if slash < 0 {
+			seg, i = trimmed[i:], len(trimmed)
+		} else {
+			seg = trimmed[i : i+slash]
+			i += slash + 1
+		}
 		if seg == "" || seg == "." {
+			needsJoin = true
 			continue
 		}
 		if seg == ".." || isSensitiveWorkspaceSegment(seg) {
 			return "", ErrWorkspacePathBlocked
 		}
-		curLower := strings.ToLower(strings.TrimSpace(seg))
-		if (prevLower == ".agents" && curLower == "mcp_config.json") ||
-			(prevLower == ".pi" && curLower == "mcp.json") {
+		ts := strings.TrimSpace(seg)
+		if (strings.EqualFold(prevSeg, ".agents") && strings.EqualFold(ts, "mcp_config.json")) || (strings.EqualFold(prevSeg, ".pi") && strings.EqualFold(ts, "mcp.json")) {
 			return "", ErrWorkspacePathBlocked
 		}
-		prevLower = curLower
-		cleaned = append(cleaned, seg)
+		prevSeg = ts
 	}
-	return path.Join(cleaned...), nil
+	if prevSeg == "" {
+		return "", nil
+	}
+	if !needsJoin {
+		return trimmed, nil
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); {
+		slash := strings.IndexByte(trimmed[i:], '/')
+		var seg string
+		if slash < 0 {
+			seg, i = trimmed[i:], len(trimmed)
+		} else {
+			seg = trimmed[i : i+slash]
+			i += slash + 1
+		}
+		if seg == "" || seg == "." {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('/')
+		}
+		b.WriteString(seg)
+	}
+	return b.String(), nil
 }
-
 func evalSymlinksOrClean(p string) string {
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return r
 	}
 	return filepath.Clean(p)
 }
-
 func isSharedRel(cleanRel string) bool {
 	return cleanRel == "_shared" || strings.HasPrefix(cleanRel, "_shared/")
 }
-
 func isResolvedPathSensitive(rootReal, resolved string) bool {
 	rel, err := filepath.Rel(rootReal, resolved)
 	if err != nil {
@@ -180,7 +204,6 @@ func isResolvedPathSensitive(rootReal, resolved string) bool {
 	}
 	return isSensitiveWorkspaceRelPath(filepath.ToSlash(rel))
 }
-
 func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, isShared bool, err error) {
 	ws = strings.TrimSpace(ws)
 	if ws == "" {
@@ -190,14 +213,12 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 	if err != nil {
 		return "", "", false, err
 	}
-
 	if cleanRel == "" {
 		if wsReal, ok := resolveCachedRootReal(ws); ok {
 			return wsReal, "", false, nil
 		}
 		return evalSymlinksOrClean(ws), "", false, nil
 	}
-
 	if isSharedRel(cleanRel) {
 		sharedDir := filepath.Join(ws, "_shared")
 		if sharedReal, ok := resolveCachedRootReal(sharedDir); ok && sharedReal != "" {
@@ -242,7 +263,6 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 			return resolved, cleanRel, false, nil
 		}
 	}
-
 	candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
 	resolved, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
@@ -251,29 +271,37 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 		}
 		return "", "", false, ErrWorkspacePathBlocked
 	}
-
 	if isSharedRel(cleanRel) {
-		sharedReal, sErr := filepath.EvalSymlinks(filepath.Join(ws, "_shared"))
-		if sErr != nil || sharedReal == "" || !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
+		if sharedReal, sErr := filepath.EvalSymlinks(filepath.Join(ws, "_shared")); sErr != nil || sharedReal == "" || !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
 			return "", "", false, ErrWorkspacePathBlocked
 		}
 		return resolved, cleanRel, true, nil
 	}
-	wsReal := evalSymlinksOrClean(ws)
-	if !isWithinRoot(wsReal, resolved) || isResolvedPathSensitive(wsReal, resolved) {
+	if wsReal := evalSymlinksOrClean(ws); !isWithinRoot(wsReal, resolved) || isResolvedPathSensitive(wsReal, resolved) {
 		return "", "", false, ErrWorkspacePathBlocked
 	}
 	return resolved, cleanRel, false, nil
 }
-
+func (h *Hub) botWorkspaceDir(botID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	var ws string
+	if ok {
+		ws = lane.bot.Workspace
+	}
+	h.lanesMu.RUnlock()
+	return ws, ok
+}
 func (h *Hub) ResolveWorkspacePath(botID, relPath string) (absPath, cleanRel string, isShared bool, err error) {
-	bot, ok := h.GetBot(botID)
+	ws, ok := h.botWorkspaceDir(botID)
 	if !ok {
 		return "", "", false, ErrBotNotFound
 	}
-	return resolveWorkspacePathForDir(bot.Workspace, relPath)
+	return resolveWorkspacePathForDir(ws, relPath)
 }
-
 func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*WorkspaceListResult, error) {
 	absDir, cleanRel, dirShared, err := h.ResolveWorkspacePath(botID, relPath)
 	if err != nil {
@@ -289,26 +317,18 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 	if !info.IsDir() {
 		return nil, ErrWorkspacePathBlocked
 	}
-
 	bot, _ := h.GetBot(botID)
 	wsReal := evalSymlinksOrClean(bot.Workspace)
 	var sharedReal string
 	if s, sErr := filepath.EvalSymlinks(filepath.Join(bot.Workspace, "_shared")); sErr == nil {
 		sharedReal = s
 	}
-	allowedRoot := wsReal
-	if dirShared && sharedReal != "" {
-		allowedRoot = sharedReal
-	}
-
+	allowedRoot := zzPick(dirShared && sharedReal != "", sharedReal, wsReal)
 	dirEntries, err := os.ReadDir(absDir)
 	if err != nil {
 		return nil, err
 	}
-
-	out := make([]WorkspaceFileEntry, 0, len(dirEntries))
-	truncated := false
-
+	out, truncated := make([]WorkspaceFileEntry, 0, len(dirEntries)), false
 	for _, ent := range dirEntries {
 		name := ent.Name()
 		entryRel := name
@@ -327,10 +347,7 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 		if showHidden && (strings.EqualFold(name, ".git") || strings.EqualFold(name, "node_modules") || strings.EqualFold(name, ".uploads")) {
 			continue
 		}
-
-		fullPath := filepath.Join(absDir, name)
-		isSymlink := ent.Type()&fs.ModeSymlink != 0
-
+		fullPath, isSymlink := filepath.Join(absDir, name), ent.Type()&fs.ModeSymlink != 0
 		var stat os.FileInfo
 		entryShared := dirShared
 		if isSymlink {
@@ -339,8 +356,7 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 				if sErr != nil || !s.IsDir() {
 					continue
 				}
-				stat = s
-				entryShared = true
+				stat, entryShared = s, true
 			} else {
 				resolved, rErr := filepath.EvalSymlinks(fullPath)
 				if rErr != nil || !isWithinRoot(allowedRoot, resolved) || isResolvedPathSensitive(allowedRoot, resolved) {
@@ -359,36 +375,22 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 			}
 			stat = s
 		}
-
 		if len(out) >= maxWorkspaceListEntries {
 			truncated = true
 			break
 		}
-
 		var mimeType string
 		if !stat.IsDir() {
 			mimeType = detectWorkspaceMIME(fullPath, nil)
 		}
-
-		out = append(out, WorkspaceFileEntry{
-			Name:      name,
-			Path:      entryRel,
-			IsDir:     stat.IsDir(),
-			IsSymlink: isSymlink,
-			IsShared:  entryShared,
-			Size:      stat.Size(),
-			ModTime:   stat.ModTime().UTC().Format(time.RFC3339),
-			MimeType:  mimeType,
-		})
+		out = append(out, WorkspaceFileEntry{Name: name, Path: entryRel, IsDir: stat.IsDir(), IsSymlink: isSymlink, IsShared: entryShared, Size: stat.Size(), ModTime: stat.ModTime().UTC().Format(time.RFC3339), MimeType: mimeType})
 	}
-
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
 			return out[i].IsDir
 		}
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
-
 	parent := ""
 	if cleanRel != "" {
 		p := path.Dir(cleanRel)
@@ -396,16 +398,8 @@ func (h *Hub) ListWorkspaceFiles(botID, relPath string, showHidden bool) (*Works
 			parent = p
 		}
 	}
-
-	return &WorkspaceListResult{
-		BotID:     botID,
-		Path:      cleanRel,
-		Parent:    parent,
-		Entries:   out,
-		Truncated: truncated,
-	}, nil
+	return &WorkspaceListResult{BotID: botID, Path: cleanRel, Parent: parent, Entries: out, Truncated: truncated}, nil
 }
-
 func detectWorkspaceMIME(filePath string, head []byte) string {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	switch ext {
@@ -434,7 +428,6 @@ func detectWorkspaceMIME(filePath string, head []byte) string {
 	}
 	return "application/octet-stream"
 }
-
 func isPreviewImageMIME(mimeType string) bool {
 	base := strings.TrimSpace(strings.Split(strings.ToLower(mimeType), ";")[0])
 	switch base {
@@ -444,12 +437,10 @@ func isPreviewImageMIME(mimeType string) bool {
 		return false
 	}
 }
-
 func isMarkdownExt(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
 	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
 }
-
 func trimIncompleteUTF8Tail(b []byte) []byte {
 	if len(b) == 0 || utf8.Valid(b) {
 		return b
@@ -462,7 +453,6 @@ func trimIncompleteUTF8Tail(b []byte) []byte {
 	}
 	return b
 }
-
 func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*WorkspaceFileContent, error) {
 	if strings.TrimSpace(relPath) == "" {
 		return nil, ErrWorkspaceIsDir
@@ -481,20 +471,17 @@ func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*Workspace
 	if info.IsDir() {
 		return nil, ErrWorkspaceIsDir
 	}
-
 	if maxBytes <= 0 {
 		maxBytes = defaultWorkspaceFileMaxBytes
 	}
 	if maxBytes > hardWorkspaceFileMaxBytes {
 		maxBytes = hardWorkspaceFileMaxBytes
 	}
-
 	f, err := os.Open(absPath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-
 	buf, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return nil, err
@@ -503,39 +490,20 @@ func (h *Hub) ReadWorkspaceFile(botID, relPath string, maxBytes int) (*Workspace
 	if truncated {
 		buf = trimIncompleteUTF8Tail(buf[:maxBytes])
 	}
-
-	mimeType := detectWorkspaceMIME(absPath, buf)
-	name := path.Base(cleanRel)
-	res := &WorkspaceFileContent{
-		BotID:     botID,
-		Path:      cleanRel,
-		Name:      name,
-		Size:      info.Size(),
-		ModTime:   info.ModTime().UTC().Format(time.RFC3339),
-		MimeType:  mimeType,
-		Truncated: truncated,
-	}
-
+	mimeType, name := detectWorkspaceMIME(absPath, buf), path.Base(cleanRel)
+	res := &WorkspaceFileContent{BotID: botID, Path: cleanRel, Name: name, Size: info.Size(), ModTime: info.ModTime().UTC().Format(time.RFC3339), MimeType: mimeType, Truncated: truncated}
 	if isPreviewImageMIME(mimeType) {
 		res.Kind = "image"
 		return res, nil
 	}
-
 	if bytes.IndexByte(buf, 0) < 0 && utf8.Valid(buf) {
-		if isMarkdownExt(name) {
-			res.Kind = "markdown"
-		} else {
-			res.Kind = "text"
-		}
+		res.Kind = zzPick(isMarkdownExt(name), "markdown", "text")
 		res.Content = string(buf)
 		return res, nil
 	}
-
-	res.Kind = "binary"
-	res.Truncated = false
+	res.Kind, res.Truncated = "binary", false
 	return res, nil
 }
-
 func (h *Hub) getBotLatestStage(botID string) *state.StageRef {
 	if botID == "" {
 		return nil
@@ -571,7 +539,6 @@ func (h *Hub) getBotLatestStage(botID string) *state.StageRef {
 	cp := *loaded
 	return &cp
 }
-
 func (h *Hub) setBotLatestStage(botID string, ref state.StageRef) {
 	if botID == "" {
 		return
@@ -591,7 +558,6 @@ func (h *Hub) setBotLatestStage(botID string, ref state.StageRef) {
 		_ = h.store.UpsertBotLatestStage(botID, ref)
 	}
 }
-
 func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayload, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return nil, ErrBotNotFound
@@ -600,28 +566,8 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 	if !protocol.IsValidStageKind(kind) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidStageKind, kind)
 	}
-
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	out := StageOpenPayload{
-		ID:          strings.TrimSpace(req.ID),
-		Kind:        kind,
-		Title:       strings.TrimSpace(req.Title),
-		Subtitle:    strings.TrimSpace(req.Subtitle),
-		BotID:       botID,
-		Path:        strings.TrimSpace(req.Path),
-		URL:         strings.TrimSpace(req.URL),
-		ResourceURI: strings.TrimSpace(req.ResourceURI),
-		Target:      strings.TrimSpace(req.Target),
-		TaskID:      strings.TrimSpace(req.TaskID),
-		RippleID:    strings.TrimSpace(req.RippleID),
-		TerminalID:  strings.TrimSpace(req.TerminalID),
-		Closable:    req.Closable,
-		AutoOpen:    req.AutoOpen,
-		Silent:      req.Silent,
-		CreatedAt:   now,
-		Payload:     req.Payload,
-	}
-
+	out := StageOpenPayload{ID: strings.TrimSpace(req.ID), Kind: kind, Title: strings.TrimSpace(req.Title), Subtitle: strings.TrimSpace(req.Subtitle), BotID: botID, Path: strings.TrimSpace(req.Path), URL: strings.TrimSpace(req.URL), ResourceURI: strings.TrimSpace(req.ResourceURI), Target: strings.TrimSpace(req.Target), TaskID: strings.TrimSpace(req.TaskID), RippleID: strings.TrimSpace(req.RippleID), TerminalID: strings.TrimSpace(req.TerminalID), Closable: req.Closable, AutoOpen: req.AutoOpen, Silent: req.Silent, CreatedAt: now, Payload: req.Payload}
 	if kind == "file" || (kind == "files" && out.Path != "") {
 		if out.Path == "" {
 			return nil, ErrWorkspaceNotFound
@@ -736,7 +682,6 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			}
 		}
 	}
-
 	if out.ID == "" {
 		switch {
 		case kind == "file" || (kind == "files" && out.Path != ""):
@@ -763,31 +708,9 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			out.ID = kind + ":" + botID + ":" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
 	}
-
-	ref := state.StageRef{
-		ID:          out.ID,
-		Kind:        out.Kind,
-		Title:       out.Title,
-		Subtitle:    out.Subtitle,
-		Path:        out.Path,
-		URL:         out.URL,
-		ResourceURI: out.ResourceURI,
-		Target:      out.Target,
-		TaskID:      out.TaskID,
-		RippleID:    out.RippleID,
-		TerminalID:  out.TerminalID,
-		Closable:    out.Closable,
-		Payload:     out.Payload,
-		CreatedAt:   out.CreatedAt,
-	}
+	ref := state.StageRef{ID: out.ID, Kind: out.Kind, Title: out.Title, Subtitle: out.Subtitle, Path: out.Path, URL: out.URL, ResourceURI: out.ResourceURI, Target: out.Target, TaskID: out.TaskID, RippleID: out.RippleID, TerminalID: out.TerminalID, Closable: out.Closable, Payload: out.Payload, CreatedAt: out.CreatedAt}
 	h.setBotLatestStage(botID, ref)
-
-	h.broadcast(Event{
-		Type:    "stage_open",
-		BotID:   botID,
-		Payload: out,
-	})
-
+	h.broadcast(Event{Type: "stage_open", BotID: botID, Payload: out})
 	if !req.Silent {
 		fallbackText := out.Title
 		if fallbackText == "" {
@@ -800,24 +723,10 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			fallbackText = out.Kind
 		}
 		sessID, turn := h.currentMessageTurnContext(botID)
-		h.appendMessage(state.ChatMessage{
-			BotID:     botID,
-			SessionID: sessID,
-			Turn:      turn,
-			Role:      "stage",
-			From:      "stage",
-			Text:      fallbackText,
-			Stage:     &ref,
-			CreatedAt: out.CreatedAt,
-		})
+		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "stage", From: "stage", Text: fallbackText, Stage: &ref, CreatedAt: out.CreatedAt})
 	}
-
 	if st, err := h.statusOne(botID); err == nil {
-		h.broadcast(Event{
-			Type:    "bot_status",
-			BotID:   botID,
-			Payload: st,
-		})
+		h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
 	}
 	return &out, nil
 }

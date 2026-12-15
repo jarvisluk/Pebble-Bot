@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bot-hub/internal/tunnel"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,88 +11,58 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/tunnel"
 )
 
-var (
-	tsOpMu     sync.Mutex
-	tsMu       sync.Mutex
-	tsNode     *tunnel.TailscaleNode
-	tsStateDir string
-)
+var tsOpMu, tsMu sync.Mutex
+var tsNode *tunnel.TailscaleNode
+var tsStateDir string
 
 func marshalTSState(st tunnel.TailscaleState) string {
 	b, _ := json.Marshal(st)
 	return string(b)
 }
-
 func marshalTSError(err error) string {
-	return marshalTSState(tunnel.TailscaleState{
-		State: "error",
-		Error: err.Error(),
-	})
+	return marshalTSState(tunnel.TailscaleState{State: "error", Error: err.Error()})
 }
-
 func tailscaleStartJSON(stateDir, hostname, controlURL, authKey string) string {
-	stateDir = strings.TrimSpace(stateDir)
-	hostname = strings.TrimSpace(hostname)
-	controlURL = strings.TrimSpace(controlURL)
-	authKey = strings.TrimSpace(authKey)
-
+	stateDir, hostname, controlURL, authKey = strings.TrimSpace(stateDir), strings.TrimSpace(hostname), strings.TrimSpace(controlURL), strings.TrimSpace(authKey)
 	if stateDir == "" {
 		return marshalTSError(errors.New("tailscale stateDir is required"))
 	}
 	if hostname == "" {
 		hostname = tunnel.DefaultTailscaleHostname("pebble-mobile")
 	}
-
 	tsOpMu.Lock()
 	defer tsOpMu.Unlock()
-
 	tsMu.Lock()
 	tsStateDir = stateDir
 	cur := tsNode
 	tsMu.Unlock()
-
 	if cur != nil {
 		opts := cur.Options()
 		sctx, scancel := context.WithTimeout(context.Background(), 4*time.Second)
 		st := cur.Status(sctx, false)
 		scancel()
-		sameTarget := opts.StateDir == stateDir && opts.ControlURL == controlURL && (hostname == "" || opts.Hostname == hostname)
-		if sameTarget && authKey == "" && st.State != "error" && st.State != "disabled" {
+		if sameTarget := opts.StateDir == stateDir && opts.ControlURL == controlURL && (hostname == "" || opts.Hostname == hostname); sameTarget && authKey == "" && st.State != "error" && st.State != "disabled" {
 			return marshalTSState(st)
 		}
 		tsMu.Lock()
-		if tsNode == cur {
-			tsNode = nil
-		}
+		zzSet(tsNode == cur, &tsNode, nil)
 		tsMu.Unlock()
 		_ = cur.Close()
 	}
-
-	node := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{
-		StateDir:   stateDir,
-		Hostname:   hostname,
-		ControlURL: controlURL,
-		AuthKey:    authKey,
-	})
+	node := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{StateDir: stateDir, Hostname: hostname, ControlURL: controlURL, AuthKey: authKey})
 	if err := node.Start(); err != nil {
 		return marshalTSError(err)
 	}
-
 	tsMu.Lock()
-	tsNode = node
-	tsStateDir = stateDir
+	tsNode, tsStateDir = node, stateDir
 	tsMu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	st := node.WaitStateChange(ctx)
 	cancel()
 	return marshalTSState(st)
 }
-
 func tailscaleStatusJSON(includePeers bool) string {
 	tsMu.Lock()
 	node := tsNode
@@ -102,23 +74,16 @@ func tailscaleStatusJSON(includePeers bool) string {
 	defer cancel()
 	return marshalTSState(node.Status(ctx, includePeers))
 }
-
 func tailscaleLogoutJSON(stateDir string) string {
 	tsOpMu.Lock()
 	defer tsOpMu.Unlock()
-
 	stopTailscaleTunnelIfActive()
-
 	tsMu.Lock()
 	node := tsNode
 	tsNode = nil
 	dir := strings.TrimSpace(stateDir)
-	if dir == "" {
-		dir = tsStateDir
-	}
-	tsStateDir = ""
+	dir, tsStateDir = cmp.Or(dir, tsStateDir), ""
 	tsMu.Unlock()
-
 	if node != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = node.Logout(ctx)
@@ -131,7 +96,6 @@ func tailscaleLogoutJSON(stateDir string) string {
 	}
 	return marshalTSState(tunnel.TailscaleState{State: "disabled"})
 }
-
 func dialTailscale(ctx context.Context, targetAddr string) (net.Conn, error) {
 	tsMu.Lock()
 	node := tsNode

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,147 +20,75 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
-
-	"github.com/coder/websocket"
 )
 
 func runHubTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=HubTest",
-		"GIT_AUTHOR_EMAIL=hub@example.com",
-		"GIT_COMMITTER_NAME=HubTest",
-		"GIT_COMMITTER_EMAIL=hub@example.com",
-		"GIT_TERMINAL_PROMPT=0",
-	)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=HubTest", "GIT_AUTHOR_EMAIL=hub@example.com", "GIT_COMMITTER_NAME=HubTest", "GIT_COMMITTER_EMAIL=hub@example.com", "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
-	}
+	tbFailIf(t, err != nil, "git %v in %s failed: %v\n%s", args, dir, err, string(out))
 	return strings.TrimSpace(string(out))
 }
-
 func initHubTestRepo(t *testing.T, dir, filename, content string) string {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(dir, 0o755))
 	runHubTestGit(t, dir, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, filename), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(dir, filename), []byte(content), 0o644))
 	runHubTestGit(t, dir, "add", ".")
 	runHubTestGit(t, dir, "commit", "-m", "initial commit")
 	return runHubTestGit(t, dir, "rev-parse", "HEAD")
 }
-
 func TestHubProjectCRUDAttachUpstreamMirrorAndOfflineInspection(t *testing.T) {
 	tmp := t.TempDir()
-	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"}
-	})
-
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"} })
 	upstreamBare := filepath.Join(tmp, "github-upstream.git")
-	if err := os.MkdirAll(upstreamBare, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(upstreamBare, 0o755))
 	runHubTestGit(t, upstreamBare, "init", "--bare", "-b", "main")
-
 	localRepo := filepath.Join(tmp, "local-repo")
 	rootSHA := initHubTestRepo(t, localRepo, "app.go", "package app\n")
 	runHubTestGit(t, localRepo, "remote", "add", "origin", upstreamBare)
 	runHubTestGit(t, localRepo, "push", "-u", "origin", "main")
-
-	view, err := h.AddProject(context.Background(), ProjectCreateRequest{
-		ID:   "pebble-demo",
-		Name: "Pebble Demo",
-		InitialMount: &ProjectInitialMount{
-			NodeID: "local",
-			Path:   localRepo,
-		},
-	})
-	if err != nil {
-		t.Fatalf("AddProject failed: %v", err)
-	}
-	if view.Config.RootCommit != rootSHA {
-		t.Fatalf("expected rootCommit=%s, got %q", rootSHA, view.Config.RootCommit)
-	}
-	if view.Config.Upstream == nil || view.Config.Upstream.URL != upstreamBare {
-		t.Fatalf("expected captured upstream.url=%q, got %+v", upstreamBare, view.Config.Upstream)
-	}
+	view, err := h.AddProject(context.Background(), ProjectCreateRequest{ID: "pebble-demo", Name: "Pebble Demo", InitialMount: &ProjectInitialMount{NodeID: "local", Path: localRepo}})
+	tbFailIf(t, err != nil, "AddProject failed: %v", err)
+	tbFailIf(t, view.Config.RootCommit != rootSHA, "expected rootCommit=%s, got %q", rootSHA, view.Config.RootCommit)
+	tbFailIf(t, view.Config.Upstream == nil || view.Config.Upstream.URL != upstreamBare, "expected captured upstream.url=%q, got %+v", upstreamBare, view.Config.Upstream)
 	if origin := runHubTestGit(t, localRepo, "remote", "get-url", "origin"); origin != upstreamBare {
 		t.Fatalf("origin remote was mutated: %q", origin)
 	}
-
 	unrelatedRepo := filepath.Join(tmp, "unrelated")
 	initHubTestRepo(t, unrelatedRepo, "other.txt", "different history\n")
-	if _, err := h.AttachProject(context.Background(), "pebble-demo", ProjectAttachRequest{
-		NodeID: "local",
-		Path:   unrelatedRepo,
-	}); !errors.Is(err, project.ErrRootCommitMismatch) {
+	if _, err := h.AttachProject(context.Background(), "pebble-demo", ProjectAttachRequest{NodeID: "local", Path: unrelatedRepo}); !errors.Is(err, project.ErrRootCommitMismatch) {
 		t.Fatalf("expected ErrRootCommitMismatch, got %v", err)
 	}
-
 	upWork := filepath.Join(tmp, "up-work")
 	runHubTestGit(t, tmp, "clone", upstreamBare, upWork)
-	if err := os.WriteFile(filepath.Join(upWork, "upstream.txt"), []byte("from github\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(upWork, "upstream.txt"), []byte("from github\n"), 0o644))
 	runHubTestGit(t, upWork, "add", "upstream.txt")
 	runHubTestGit(t, upWork, "commit", "-m", "upstream commit")
 	upHead := runHubTestGit(t, upWork, "rev-parse", "HEAD")
 	runHubTestGit(t, upWork, "push", "origin", "main")
-
 	fetchUp := true
-	syncResp, err := h.SyncProject(context.Background(), "pebble-demo", ProjectSyncRequest{
-		FetchUpstream: &fetchUp,
-		Direction:     "both",
-	})
-	if err != nil {
-		t.Fatalf("SyncProject failed: %v", err)
-	}
-	if syncResp.Upstream == nil || !syncResp.Upstream.Changed {
-		t.Fatalf("expected upstream mirror fetch changed=true, got %+v", syncResp.Upstream)
-	}
-
+	syncResp, err := h.SyncProject(context.Background(), "pebble-demo", ProjectSyncRequest{FetchUpstream: &fetchUp, Direction: "both"})
+	tbFailIf(t, err != nil, "SyncProject failed: %v", err)
+	tbFailIf(t, syncResp.Upstream == nil || !syncResp.Upstream.Changed, "expected upstream mirror fetch changed=true, got %+v", syncResp.Upstream)
 	st, err := h.GetProjectStatus(context.Background(), "pebble-demo")
-	if err != nil {
-		t.Fatalf("GetProjectStatus failed: %v", err)
-	}
-	if st.Upstream == nil || len(st.Upstream.Branches) == 0 || st.Upstream.Branches[0].SHA != upHead {
-		t.Fatalf("expected upstream branch at %s, got %+v", upHead, st.Upstream)
-	}
+	tbFailIf(t, err != nil, "GetProjectStatus failed: %v", err)
+	tbFailIf(t, st.Upstream == nil || len(st.Upstream.Branches) == 0 || st.Upstream.Branches[0].SHA != upHead, "expected upstream branch at %s, got %+v", upHead, st.Upstream)
 	commits, resolvedRef, err := h.GetProjectLog(context.Background(), "pebble-demo", "refs/upstream/heads/main", 10)
-	if err != nil || resolvedRef != "refs/upstream/heads/main" || len(commits) < 2 {
-		t.Fatalf("GetProjectLog unexpected: ref=%q commits=%d err=%v", resolvedRef, len(commits), err)
-	}
+	tbFailIf(t, err != nil || resolvedRef != "refs/upstream/heads/main" || len(commits) < 2, "GetProjectLog unexpected: ref=%q commits=%d err=%v", resolvedRef, len(commits), err)
 	diffRes, err := h.GetProjectDiff(context.Background(), "pebble-demo", "refs/nodes/hub-main/heads/main", "refs/upstream/heads/main", 0)
-	if err != nil || len(diffRes.Files) != 1 || diffRes.Files[0].Path != "upstream.txt" {
-		t.Fatalf("GetProjectDiff unexpected: res=%+v err=%v", diffRes, err)
-	}
-
+	tbFailIf(t, err != nil || len(diffRes.Files) != 1 || diffRes.Files[0].Path != "upstream.txt", "GetProjectDiff unexpected: res=%+v err=%v", diffRes, err)
 	desc := "Updated project"
 	upd, err := h.UpdateProject(context.Background(), "pebble-demo", ProjectUpdateRequest{Description: &desc})
-	if err != nil || upd.Config.Description != desc {
-		t.Fatalf("UpdateProject failed: upd=%+v err=%v", upd, err)
-	}
-	if err := h.RemoveProject(context.Background(), "pebble-demo", true); err != nil {
-		t.Fatalf("RemoveProject failed: %v", err)
-	}
-	if h.Mirrors().MirrorExists("pebble-demo") {
-		t.Fatal("expected bare mirror deleted on RemoveProject(deleteMirror=true)")
-	}
+	tbFailIf(t, err != nil || upd.Config.Description != desc, "UpdateProject failed: upd=%+v err=%v", upd, err)
+	tbMustf(t, h.RemoveProject(context.Background(), "pebble-demo", true), "RemoveProject failed: %v")
+	tbFailNowIf(t, h.Mirrors().MirrorExists("pebble-demo"), "expected bare mirror deleted on RemoveProject(deleteMirror=true)")
 }
-
 func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	tmp := t.TempDir()
-
-	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "hub-primary"}
-	})
+	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-primary"} })
 	h1.SetProjectSyncIntervals(50*time.Millisecond, 50*time.Millisecond, time.Hour)
-
 	upstreamBare := filepath.Join(tmp, "upstream.git")
 	_ = os.MkdirAll(upstreamBare, 0o755)
 	runHubTestGit(t, upstreamBare, "init", "--bare", "-b", "main")
@@ -167,36 +96,20 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	initHubTestRepo(t, seed, "f.txt", "v1\n")
 	runHubTestGit(t, seed, "remote", "add", "origin", upstreamBare)
 	runHubTestGit(t, seed, "push", "-u", "origin", "main")
-
 	mirrorFetch := true
-	if _, err := h1.AddProject(context.Background(), ProjectCreateRequest{
-		ID: "periodic-proj",
-		Upstream: &project.UpstreamConfig{
-			URL:         upstreamBare,
-			MirrorFetch: &mirrorFetch,
-			IntervalSec: 1,
-		},
-	}); err != nil {
-		t.Fatalf("AddProject failed: %v", err)
-	}
-
-	if err := os.WriteFile(filepath.Join(seed, "f.txt"), []byte("v2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMustf(t, tbDrop1(h1.AddProject(context.Background(), ProjectCreateRequest{ID: "periodic-proj", Upstream: &project.UpstreamConfig{URL: upstreamBare, MirrorFetch: &mirrorFetch, IntervalSec: 1}})), "AddProject failed: %v")
+	tbMust(t, os.WriteFile(filepath.Join(seed, "f.txt"), []byte("v2\n"), 0o644))
 	runHubTestGit(t, seed, "add", "f.txt")
 	runHubTestGit(t, seed, "commit", "-m", "v2")
 	v2SHA := runHubTestGit(t, seed, "rev-parse", "HEAD")
 	runHubTestGit(t, seed, "push", "origin", "main")
-
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		st, err := h1.GetProjectStatus(context.Background(), "periodic-proj")
 		return err == nil && st.Upstream != nil && len(st.Upstream.Branches) > 0 && st.Upstream.Branches[0].SHA == v2SHA
 	}, "periodic upstream mirror fetch")
-
 	const peerTok = "standby-secret-token"
 	gitHandler := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-		Mirrors:    h1.Mirrors(),
-		PathPrefix: "/api/git/",
+		Mirrors: h1.Mirrors(), PathPrefix: "/api/git/",
 		Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
 			if r.Header.Get("Authorization") != "Bearer "+peerTok {
 				return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "bad token"}
@@ -206,41 +119,25 @@ func TestHubPeriodicUpstreamFetchAndStandbyMirrorSync(t *testing.T) {
 	})
 	primarySrv := httptest.NewServer(gitHandler)
 	defer primarySrv.Close()
-
-	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "hub-standby"}
-	})
-	if _, err := h2.AddProject(context.Background(), ProjectCreateRequest{ID: "periodic-proj"}); err != nil {
-		t.Fatalf("h2.AddProject failed: %v", err)
-	}
+	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-standby"} })
+	tbMustf(t, tbDrop1(h2.AddProject(context.Background(), ProjectCreateRequest{ID: "periodic-proj"})), "h2.AddProject failed: %v")
 	synced, err := h2.SyncProjectMirrorsFromPeer(context.Background(), primarySrv.URL, peerTok)
-	if err != nil || synced != 1 {
-		t.Fatalf("SyncProjectMirrorsFromPeer failed: synced=%d err=%v", synced, err)
-	}
+	tbFailIf(t, err != nil || synced != 1, "SyncProjectMirrorsFromPeer failed: synced=%d err=%v", synced, err)
 	st2, err := h2.GetProjectStatus(context.Background(), "periodic-proj")
-	if err != nil || st2.Upstream == nil || len(st2.Upstream.Branches) == 0 || st2.Upstream.Branches[0].SHA != v2SHA {
-		t.Fatalf("expected standby mirror to have v2SHA=%s, got %+v", v2SHA, st2)
-	}
+	tbFailIf(t, err != nil || st2.Upstream == nil || len(st2.Upstream.Branches) == 0 || st2.Upstream.Branches[0].SHA != v2SHA, "expected standby mirror to have v2SHA=%s, got %+v", v2SHA, st2)
 	mirrorPath, _ := h2.Mirrors().MirrorPath("periodic-proj")
 	mirrorCfg, _ := os.ReadFile(filepath.Join(mirrorPath, "config"))
-	if strings.Contains(string(mirrorCfg), peerTok) {
-		t.Fatal("standby peer token leaked into bare mirror git config")
-	}
+	tbFailNowIf(t, strings.Contains(string(mirrorCfg), peerTok), "standby peer token leaked into bare mirror git config")
 }
-
 func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 	tmp := t.TempDir()
-
-	var gotEnvProjectID string
-	var gotWorkdirContent string
+	var gotEnvProjectID, gotWorkdirContent string
 	fakeH := &taskTestHarness{
 		kind: "projfake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			gotEnvProjectID = opts.ExtraEnv["PEBBLE_PROJECT_ID"]
 			b, err := os.ReadFile(filepath.Join(opts.Bot.Workspace, "feature.txt"))
-			if err == nil {
-				gotWorkdirContent = strings.TrimSpace(string(b))
-			}
+			tbIf(err == nil, func() { gotWorkdirContent = strings.TrimSpace(string(b)) })
 			if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "task-out.txt"), []byte("created by task\n"), 0o644); err != nil {
 				return nil, err
 			}
@@ -250,87 +147,38 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, fakeH, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "hub-host"}
-		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-host"}, config.PermissionModeAuto
 	})
-
 	hubRepo := filepath.Join(tmp, "hub-checkout")
 	initHubTestRepo(t, hubRepo, "base.txt", "base\n")
-
-	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{
-		ID: "sync-proj",
-		InitialMount: &ProjectInitialMount{
-			NodeID: "local",
-			Path:   hubRepo,
-		},
-	}); err != nil {
-		t.Fatalf("AddProject failed: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{ID: "sync-proj", InitialMount: &ProjectInitialMount{NodeID: "local", Path: hubRepo}})), "AddProject failed: %v")
 	peerRepo := filepath.Join(tmp, "macbook-checkout")
 	runHubTestGit(t, tmp, "clone", hubRepo, peerRepo)
 	runHubTestGit(t, peerRepo, "checkout", "-b", "feat/cross-node")
-	if err := os.WriteFile(filepath.Join(peerRepo, "feature.txt"), []byte("from-macbook\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(peerRepo, "feature.txt"), []byte("from-macbook\n"), 0o644))
 	runHubTestGit(t, peerRepo, "add", "feature.txt")
 	runHubTestGit(t, peerRepo, "commit", "-m", "macbook feature commit")
-	macFeatureSHA := runHubTestGit(t, peerRepo, "rev-parse", "HEAD")
-
-	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-		Mirrors:    h.Mirrors(),
-		PathPrefix: "/api/git/",
-		OnPush:     h.OnMirrorPush,
-	})
+	macFeatureSHA, gitHTTP := runHubTestGit(t, peerRepo, "rev-parse", "HEAD"), project.NewSmartHTTPHandler(project.SmartHTTPOptions{Mirrors: h.Mirrors(), PathPrefix: "/api/git/", OnPush: h.OnMirrorPush})
 	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
-
-	peerAgent := node.NewAgent(node.AgentOptions{
-		NodeID:      "macbook",
-		BaseURL:     wsSrv.URL,
-		Permissions: []string{node.PermFiles},
-		Workspaces: []node.NodeWorkspace{
-			{ID: "ws-mac", Name: "sync-proj", Path: peerRepo, IsGit: true, ProjectID: "sync-proj"},
-		},
-		Enabled: true,
-	})
+	peerAgent := node.NewAgent(node.AgentOptions{NodeID: "macbook", BaseURL: wsSrv.URL, Permissions: []string{node.PermFiles}, Workspaces: []node.NodeWorkspace{{ID: "ws-mac", Name: "sync-proj", Path: peerRepo, IsGit: true, ProjectID: "sync-proj"}}, Enabled: true})
 	defer peerAgent.Close()
-
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		info, ok := h.Nodes().Get("macbook")
 		return ok && info.Connected && len(info.Workspaces) == 1
 	}, "macbook connected with bound workspace")
-
-	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:     h.cfg.Bots[0].ID,
-		Prompt:    "build on macbook feature",
-		ProjectID: "sync-proj",
-		FromRef:   "macbook/feat/cross-node",
-		Isolation: state.TaskIsolationWorktree,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask with ProjectID+FromRef failed: %v", err)
-	}
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: h.cfg.Bots[0].ID, Prompt: "build on macbook feature", ProjectID: "sync-proj", FromRef: "macbook/feat/cross-node", Isolation: state.TaskIsolationWorktree})
+	tbFailIf(t, err != nil, "SpawnTask with ProjectID+FromRef failed: %v", err)
 	expectedBaseRef := "refs/pebble/base/" + task.ID
-	if task.BaseRef != expectedBaseRef {
-		t.Fatalf("expected task.BaseRef=%s, got %q", expectedBaseRef, task.BaseRef)
-	}
-	baseSHA := runHubTestGit(t, hubRepo, "rev-parse", "--verify", task.BaseRef)
-	if baseSHA != macFeatureSHA {
+	tbFailIf(t, task.BaseRef != expectedBaseRef, "expected task.BaseRef=%s, got %q", expectedBaseRef, task.BaseRef)
+	if baseSHA := runHubTestGit(t, hubRepo, "rev-parse", "--verify", task.BaseRef); baseSHA != macFeatureSHA {
 		t.Fatalf("expected base ref %s to resolve to %s, got %q", task.BaseRef, macFeatureSHA, baseSHA)
 	}
-
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		cur, err := h.GetTask(task.ID)
 		return err == nil && cur.Status == state.TaskStatusCompleted
 	}, "task completion")
-
-	if gotEnvProjectID != "sync-proj" {
-		t.Fatalf("expected PEBBLE_PROJECT_ID=sync-proj, got %q", gotEnvProjectID)
-	}
-	if gotWorkdirContent != "from-macbook" {
-		t.Fatalf("expected worktree seeded from macbook feature branch, got %q", gotWorkdirContent)
-	}
-
+	tbFailIf(t, gotEnvProjectID != "sync-proj", "expected PEBBLE_PROJECT_ID=sync-proj, got %q", gotEnvProjectID)
+	tbFailIf(t, gotWorkdirContent != "from-macbook", "expected worktree seeded from macbook feature branch, got %q", gotWorkdirContent)
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		st, err := h.GetProjectStatus(context.Background(), "sync-proj")
 		if err != nil {
@@ -347,31 +195,16 @@ func TestSpawnTaskAndRippleWithProjectAndFromRef(t *testing.T) {
 			}
 		}
 		return false
-	}, "post-task sync push of worktree branch to mirror")
-
-	rip, err := h.CreateRipple(context.Background(), RippleCreateRequest{
-		BotID: h.cfg.Bots[0].ID,
-		Goal:  "verify ripple project ref",
-	})
-	if err != nil {
-		t.Fatalf("CreateRipple failed: %v", err)
-	}
-	members, err := h.AddRippleMembers(context.Background(), rip.ID, RippleAddMembersRequest{
-		Alias:     "worker",
-		Brief:     "work on feature",
-		ProjectID: "sync-proj",
-		FromRef:   "refs/nodes/macbook/heads/feat/cross-node",
-		Isolation: state.TaskIsolationWorktree,
-	})
-	if err != nil || len(members) != 1 {
-		t.Fatalf("AddRippleMembers failed: err=%v members=%d", err, len(members))
-	}
+	},
+		"post-task sync push of worktree branch to mirror",
+	)
+	rip, err := h.CreateRipple(context.Background(), RippleCreateRequest{BotID: h.cfg.Bots[0].ID, Goal: "verify ripple project ref"})
+	tbFailIf(t, err != nil, "CreateRipple failed: %v", err)
+	members, err := h.AddRippleMembers(context.Background(), rip.ID, RippleAddMembersRequest{Alias: "worker", Brief: "work on feature", ProjectID: "sync-proj", FromRef: "refs/nodes/macbook/heads/feat/cross-node", Isolation: state.TaskIsolationWorktree})
+	tbFailIf(t, err != nil || len(members) != 1, "AddRippleMembers failed: err=%v members=%d", err, len(members))
 	expectedMemberBaseRef := "refs/pebble/base/" + members[0].ID
-	if members[0].BaseRef != expectedMemberBaseRef {
-		t.Fatalf("expected ripple member BaseRef=%s, got %q", expectedMemberBaseRef, members[0].BaseRef)
-	}
+	tbFailIf(t, members[0].BaseRef != expectedMemberBaseRef, "expected ripple member BaseRef=%s, got %q", expectedMemberBaseRef, members[0].BaseRef)
 }
-
 func startTestNodeWSAndGitServer(t *testing.T, h *Hub, gitHandler http.Handler) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -384,57 +217,28 @@ func startTestNodeWSAndGitServer(t *testing.T, h *Hub, gitHandler http.Handler) 
 	})
 	mux.Handle("GET /api/git/{rest...}", gitHandler)
 	mux.Handle("POST /api/git/{rest...}", gitHandler)
-	mux.HandleFunc("POST /api/nodes/disconnect", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
+	mux.HandleFunc("POST /api/nodes/disconnect", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
 }
-
 func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 	tmp := t.TempDir()
 	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
-		cfg.Node = &config.NodeConfig{ID: "hub-hardening"}
-		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
+		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-hardening"}, config.PermissionModeAuto
 	})
-
-	for _, badURL := range []string{
-		"file:///tmp/repo.git",
-		"/tmp/local/repo.git",
-		"ssh://git@example.com/repo.git",
-		"https://user:pass@example.com",
-		"https://example.com?foo=bar",
-	} {
+	for _, badURL := range []string{"file:///tmp/repo.git", "/tmp/local/repo.git", "ssh://git@example.com/repo.git", "https://user:pass@example.com", "https://example.com?foo=bar"} {
 		if _, err := h.SyncProjectMirrorsFromPeer(context.Background(), badURL, "tok"); err == nil {
 			t.Fatalf("expected SyncProjectMirrorsFromPeer to reject %q", badURL)
 		}
 	}
-
-	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{ID: "trav-proj"}); err != nil {
-		t.Fatalf("AddProject failed: %v", err)
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{ID: "trav-proj"})), "AddProject failed: %v")
+	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{NodeID: "local", Path: filepath.Join(tmp, "a", "..", "b")}); err == nil {
 	}
-	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{
-		NodeID: "local",
-		Path:   filepath.Join(tmp, "a", "..", "b"),
-	}); err == nil {
-	}
-	if _, err := h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{
-		NodeID: "local",
-		Path:   tmp + "/a/../b",
-	}); err == nil {
-		t.Fatal("expected AttachProject to reject '..' traversal segment")
-	}
-	if _, err := h.CheckoutProject(context.Background(), "trav-proj", ProjectCheckoutRequest{
-		NodeID:    "local",
-		TargetDir: tmp + "/x/../y",
-	}); err == nil {
-		t.Fatal("expected CheckoutProject to reject '..' traversal segment")
-	}
-
+	tbFailNowIf(t, tbDrop1(h.AttachProject(context.Background(), "trav-proj", ProjectAttachRequest{NodeID: "local", Path: tmp + "/a/../b"})) == nil, "expected AttachProject to reject '..' traversal segment")
+	tbFailNowIf(t, tbDrop1(h.CheckoutProject(context.Background(), "trav-proj", ProjectCheckoutRequest{NodeID: "local", TargetDir: tmp + "/x/../y"})) == nil, "expected CheckoutProject to reject '..' traversal segment")
 	remoteRepo := filepath.Join(tmp, "remote-proj")
 	initHubTestRepo(t, remoteRepo, "r.txt", "remote\n")
-
 	var gotProjectID string
 	remoteH := &taskTestHarness{
 		kind: "remotefake",
@@ -445,56 +249,26 @@ func TestRemoteTaskReceivesPebbleProjectIDAndHubHardening(t *testing.T) {
 	}
 	remoteReg := harness.NewRegistry()
 	remoteReg.Register(remoteH)
-
-	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-		Mirrors:    h.Mirrors(),
-		PathPrefix: "/api/git/",
-	})
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{Mirrors: h.Mirrors(), PathPrefix: "/api/git/"})
 	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
-	remoteAgent := node.NewAgent(node.AgentOptions{
-		NodeID:          "remote-exec",
-		BaseURL:         wsSrv.URL,
-		Permissions:     []string{node.PermFiles, node.PermAgent},
-		HarnessRegistry: remoteReg,
-		Workspaces: []node.NodeWorkspace{
-			{ID: "ws-rem", Name: "trav-proj", Path: remoteRepo, IsGit: true, ProjectID: "trav-proj"},
-		},
-		Enabled: true,
-	})
+	remoteAgent := node.NewAgent(node.AgentOptions{NodeID: "remote-exec", BaseURL: wsSrv.URL, Permissions: []string{node.PermFiles, node.PermAgent}, HarnessRegistry: remoteReg, Workspaces: []node.NodeWorkspace{{ID: "ws-rem", Name: "trav-proj", Path: remoteRepo, IsGit: true, ProjectID: "trav-proj"}}, Enabled: true})
 	defer remoteAgent.Close()
-
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		info, ok := h.Nodes().Get("remote-exec")
 		return ok && info.Connected && len(info.Workspaces) == 1
 	}, "remote-exec connected")
-
-	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:     h.cfg.Bots[0].ID,
-		DeviceID:  "remote-exec",
-		Harness:   "remotefake",
-		ProjectID: "trav-proj",
-		Prompt:    "check remote PEBBLE_PROJECT_ID",
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask on remote node failed: %v", err)
-	}
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: h.cfg.Bots[0].ID, DeviceID: "remote-exec", Harness: "remotefake", ProjectID: "trav-proj", Prompt: "check remote PEBBLE_PROJECT_ID"})
+	tbFailIf(t, err != nil, "SpawnTask on remote node failed: %v", err)
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		cur, err := h.GetTask(task.ID)
 		return err == nil && cur.Status == state.TaskStatusCompleted
 	}, "remote task completion")
-
-	if gotProjectID != "trav-proj" {
-		t.Fatalf("expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", gotProjectID)
-	}
+	tbFailIf(t, gotProjectID != "trav-proj", "expected remote task PEBBLE_PROJECT_ID=%q, got %q", "trav-proj", gotProjectID)
 }
-
 func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	tmp := t.TempDir()
-
-	var (
-		mu      sync.Mutex
-		prompts []string
-	)
+	var mu sync.Mutex
+	var prompts []string
 	capH := &taskTestHarness{
 		kind: "ctxh",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -506,24 +280,11 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	}
 	h, _ := newTaskTestHub(t, capH, func(cfg *config.HubConfig) {
 		cfg.Node = &config.NodeConfig{ID: "hub-ctx", Name: "Hub Ctx"}
-		cfg.Bots = append(cfg.Bots, config.BotConfig{
-			ID:              "scoped-qa",
-			Name:            "Scoped QA",
-			Workspace:       filepath.Join(tmp, "ws-scoped-qa"),
-			Harness:         "ctxh",
-			AllowedProjects: []string{"alpha"},
-		})
+		cfg.Bots = append(cfg.Bots, config.BotConfig{ID: "scoped-qa", Name: "Scoped QA", Workspace: filepath.Join(tmp, "ws-scoped-qa"), Harness: "ctxh", AllowedProjects: []string{"alpha"}})
 	})
-
 	openBotID := h.cfg.Bots[0].ID
-
-	// Zero token overhead when no projects or active worktrees exist.
-	if got := h.BuildBotProjectsContext(openBotID); got != "" {
-		t.Fatalf("expected empty context without projects/worktrees, got:\n%s", got)
-	}
-	if _, err := h.Send(context.Background(), openBotID, "turn before projects", SendOptions{Source: "web"}); err != nil {
-		t.Fatalf("Send before projects failed: %v", err)
-	}
+	tbGotEq(t, h.BuildBotProjectsContext(openBotID), "", "expected empty context without projects/worktrees, got:\n%s")
+	tbMustf(t, tbDrop1(h.Send(context.Background(), openBotID, "turn before projects", SendOptions{Source: "web"})), "Send before projects failed: %v")
 	mu.Lock()
 	if len(prompts) != 1 || strings.Contains(prompts[0], "<pebble_projects_context") {
 		mu.Unlock()
@@ -532,201 +293,66 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	prompts = nil
 	mu.Unlock()
 	_, _, _ = h.store.Reset(openBotID)
-
-	// Register two projects: alpha (dirty local mount + online remote mount) and beta (clean local mount).
 	alphaRepo := filepath.Join(tmp, "alpha-repo")
 	initHubTestRepo(t, alphaRepo, "main.go", "package alpha\n")
-	if err := os.WriteFile(filepath.Join(alphaRepo, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(alphaRepo, "dirty.txt"), []byte("uncommitted\n"), 0o644))
 	betaRepo := filepath.Join(tmp, "beta-repo")
 	initHubTestRepo(t, betaRepo, "main.go", "package beta\n")
-
-	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{
-		ID:            "alpha",
-		Name:          "Alpha Service",
-		DefaultBranch: "main",
-		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: alphaRepo},
-	}); err != nil {
-		t.Fatalf("AddProject alpha failed: %v", err)
-	}
-	if _, err := h.AddProject(context.Background(), ProjectCreateRequest{
-		ID:            "beta",
-		Name:          "Beta Service",
-		DefaultBranch: "develop",
-		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: betaRepo},
-	}); err != nil {
-		t.Fatalf("AddProject beta failed: %v", err)
-	}
-
-	// Connect an online remote node with alpha mounted.
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{ID: "alpha", Name: "Alpha Service", DefaultBranch: "main", InitialMount: &ProjectInitialMount{NodeID: "local", Path: alphaRepo}})), "AddProject alpha failed: %v")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{ID: "beta", Name: "Beta Service", DefaultBranch: "develop", InitialMount: &ProjectInitialMount{NodeID: "local", Path: betaRepo}})), "AddProject beta failed: %v")
 	remoteAlpha := filepath.Join(tmp, "remote-alpha")
 	initHubTestRepo(t, remoteAlpha, "r.txt", "remote\n")
-	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-		Mirrors:    h.Mirrors(),
-		PathPrefix: "/api/git/",
-	})
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{Mirrors: h.Mirrors(), PathPrefix: "/api/git/"})
 	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
-	onlineAgent := node.NewAgent(node.AgentOptions{
-		NodeID:      "macbook-online",
-		BaseURL:     wsSrv.URL,
-		Permissions: []string{node.PermFiles},
-		Workspaces: []node.NodeWorkspace{
-			{ID: "ws-mac-alpha", Name: "alpha", Path: remoteAlpha, IsGit: true, DefaultBranch: "feat/remote", ProjectID: "alpha"},
-		},
-		Enabled: true,
-	})
+	onlineAgent := node.NewAgent(node.AgentOptions{NodeID: "macbook-online", BaseURL: wsSrv.URL, Permissions: []string{node.PermFiles}, Workspaces: []node.NodeWorkspace{{ID: "ws-mac-alpha", Name: "alpha", Path: remoteAlpha, IsGit: true, DefaultBranch: "feat/remote", ProjectID: "alpha"}}, Enabled: true})
 	defer onlineAgent.Close()
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		info, ok := h.Nodes().Get("macbook-online")
 		return ok && info.Connected
 	}, "macbook-online connected")
-
-	// Seed active, waiting, terminal, and other-bot worktree tasks.
 	now := time.Now().UTC().Format(time.RFC3339)
-	seedTasks := []state.BotTask{
-		{
-			ID:             "tsk_active_alpha",
-			BotID:          "scoped-qa",
-			Kind:           state.TaskKindWorker,
-			Prompt:         "run alpha tests",
-			Status:         state.TaskStatusWaiting,
-			DeviceID:       "local",
-			Workdir:        alphaRepo,
-			Isolation:      state.TaskIsolationWorktree,
-			WorktreeBranch: "pebble/tsk_active_alpha",
-			WorktreePath:   filepath.Join(tmp, "wt-alpha"),
-			Alias:          "tester",
-			Delivery:       state.TaskDeliveryWake,
-			CreatedAt:      now,
-		},
-		{
-			ID:             "tsk_done_alpha",
-			BotID:          "scoped-qa",
-			Kind:           state.TaskKindWorker,
-			Prompt:         "finished work",
-			Status:         state.TaskStatusCompleted,
-			DeviceID:       "local",
-			Workdir:        alphaRepo,
-			Isolation:      state.TaskIsolationWorktree,
-			WorktreeBranch: "pebble/tsk_done_alpha",
-			WorktreePath:   filepath.Join(tmp, "wt-done"),
-			Delivery:       state.TaskDeliveryWake,
-			CreatedAt:      now,
-		},
-		{
-			ID:             "tsk_disallowed_beta",
-			BotID:          "scoped-qa",
-			Kind:           state.TaskKindWorker,
-			Prompt:         "beta work",
-			Status:         state.TaskStatusRunning,
-			DeviceID:       "local",
-			Workdir:        betaRepo,
-			Isolation:      state.TaskIsolationWorktree,
-			WorktreeBranch: "pebble/tsk_disallowed_beta",
-			WorktreePath:   filepath.Join(tmp, "wt-beta"),
-			Delivery:       state.TaskDeliveryWake,
-			CreatedAt:      now,
-		},
-	}
+	seedTasks := []state.BotTask{{ID: "tsk_active_alpha", BotID: "scoped-qa", Kind: state.TaskKindWorker, Prompt: "run alpha tests", Status: state.TaskStatusWaiting, DeviceID: "local", Workdir: alphaRepo, Isolation: state.TaskIsolationWorktree, WorktreeBranch: "pebble/tsk_active_alpha", WorktreePath: filepath.Join(tmp, "wt-alpha"), Alias: "tester", Delivery: state.TaskDeliveryWake, CreatedAt: now}, {ID: "tsk_done_alpha", BotID: "scoped-qa", Kind: state.TaskKindWorker, Prompt: "finished work", Status: state.TaskStatusCompleted, DeviceID: "local", Workdir: alphaRepo, Isolation: state.TaskIsolationWorktree, WorktreeBranch: "pebble/tsk_done_alpha", WorktreePath: filepath.Join(tmp, "wt-done"), Delivery: state.TaskDeliveryWake, CreatedAt: now}, {ID: "tsk_disallowed_beta", BotID: "scoped-qa", Kind: state.TaskKindWorker, Prompt: "beta work", Status: state.TaskStatusRunning, DeviceID: "local", Workdir: betaRepo, Isolation: state.TaskIsolationWorktree, WorktreeBranch: "pebble/tsk_disallowed_beta", WorktreePath: filepath.Join(tmp, "wt-beta"), Delivery: state.TaskDeliveryWake, CreatedAt: now}}
 	for _, tk := range seedTasks {
 		if _, err := h.store.CreateBotTask(tk); err != nil {
 			t.Fatalf("CreateBotTask(%s): %v", tk.ID, err)
 		}
 	}
-
-	// Unrestricted bot sees both alpha and beta with static mounts (zero live dirty/worktree churn).
-	openCtx1 := h.BuildBotProjectsContext(openBotID)
-	openCtx2 := h.BuildBotProjectsContext(openBotID)
-	if openCtx1 != openCtx2 {
-		t.Fatalf("BuildBotProjectsContext is not deterministic:\n%s\nvs\n%s", openCtx1, openCtx2)
-	}
-	if !strings.HasPrefix(openCtx1, projectsContextOpenTag) || !strings.HasSuffix(openCtx1, projectsContextCloseTag) {
-		t.Fatalf("missing reference-data wrapper tags:\n%s", openCtx1)
-	}
-	for _, wantSub := range []string{
-		"alpha", "Alpha Service", "defaultBranch=main",
-		alphaRepo,
-		"macbook-online", remoteAlpha,
-		"beta", "Beta Service", "defaultBranch=develop",
-		betaRepo,
-		"pebble project status",
-		"pebble worktree list",
-	} {
-		if !strings.Contains(openCtx1, wantSub) {
-			t.Fatalf("open bot context missing %q:\n%s", wantSub, openCtx1)
-		}
+	openCtx1, openCtx2 := h.BuildBotProjectsContext(openBotID), h.BuildBotProjectsContext(openBotID)
+	tbFailIf(t, openCtx1 != openCtx2, "BuildBotProjectsContext is not deterministic:\n%s\nvs\n%s", openCtx1, openCtx2)
+	tbFailIf(t, !strings.HasPrefix(openCtx1, projectsContextOpenTag) || !strings.HasSuffix(openCtx1, projectsContextCloseTag), "missing reference-data wrapper tags:\n%s", openCtx1)
+	for _, wantSub := range []string{"alpha", "Alpha Service", "defaultBranch=main", alphaRepo, "macbook-online", remoteAlpha, "beta", "Beta Service", "defaultBranch=develop", betaRepo, "pebble project status", "pebble worktree list"} {
+		tbFailIf(t, !strings.Contains(openCtx1, wantSub), "open bot context missing %q:\n%s", wantSub, openCtx1)
 	}
 	for _, forbidVolatile := range []string{"dirty=true", "dirty=false", "## Active Worktrees", "tsk_active_alpha"} {
-		if strings.Contains(openCtx1, forbidVolatile) {
-			t.Fatalf("static projects context must not include volatile runtime probe %q:\n%s", forbidVolatile, openCtx1)
-		}
+		tbFailIf(t, strings.Contains(openCtx1, forbidVolatile), "static projects context must not include volatile runtime probe %q:\n%s", forbidVolatile, openCtx1)
 	}
-
-	// Restricted bot sees ONLY alpha (not beta, not volatile worktrees).
 	scopedCtx := h.BuildBotProjectsContext("scoped-qa")
-	for _, wantSub := range []string{
-		"alpha", alphaRepo, "macbook-online", remoteAlpha,
-	} {
-		if !strings.Contains(scopedCtx, wantSub) {
-			t.Fatalf("scoped bot context missing %q:\n%s", wantSub, scopedCtx)
-		}
+	for _, wantSub := range []string{"alpha", alphaRepo, "macbook-online", remoteAlpha} {
+		tbFailIf(t, !strings.Contains(scopedCtx, wantSub), "scoped bot context missing %q:\n%s", wantSub, scopedCtx)
 	}
 	for _, forbidSub := range []string{"beta", "tsk_active_alpha", "tsk_done_alpha", "tsk_disallowed_beta"} {
-		if strings.Contains(scopedCtx, forbidSub) {
-			t.Fatalf("scoped bot context leaked %q:\n%s", forbidSub, scopedCtx)
-		}
+		tbFailIf(t, strings.Contains(scopedCtx, forbidSub), "scoped bot context leaked %q:\n%s", forbidSub, scopedCtx)
 	}
-
-	// Verify Turn-1 injection, Turn-2 no re-injection when unchanged, and Turn-3 append-only delta when AllowedProjects changes.
-	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 1", SendOptions{Source: "web"}); err != nil {
-		t.Fatalf("Turn 1 Send failed: %v", err)
-	}
-	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 2", SendOptions{Source: "web"}); err != nil {
-		t.Fatalf("Turn 2 Send failed: %v", err)
-	}
-	if _, err := h.UpdateBot("scoped-qa", BotUpdate{AllowedProjects: []string{"alpha", "beta"}}); err != nil {
-		t.Fatalf("UpdateBot AllowedProjects failed: %v", err)
-	}
-	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 3", SendOptions{Source: "web"}); err != nil {
-		t.Fatalf("Turn 3 Send failed: %v", err)
-	}
-	if _, err := h.Send(context.Background(), "scoped-qa", "hello turn 4", SendOptions{Source: "web"}); err != nil {
-		t.Fatalf("Turn 4 Send failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "scoped-qa", "hello turn 1", SendOptions{Source: "web"})), "Turn 1 Send failed: %v")
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "scoped-qa", "hello turn 2", SendOptions{Source: "web"})), "Turn 2 Send failed: %v")
+	tbMustf(t, tbDrop1(h.UpdateBot("scoped-qa", BotUpdate{AllowedProjects: []string{"alpha", "beta"}})), "UpdateBot AllowedProjects failed: %v")
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "scoped-qa", "hello turn 3", SendOptions{Source: "web"})), "Turn 3 Send failed: %v")
+	tbMustf(t, tbDrop1(h.Send(context.Background(), "scoped-qa", "hello turn 4", SendOptions{Source: "web"})), "Turn 4 Send failed: %v")
 	mu.Lock()
 	gotPrompts := append([]string(nil), prompts...)
 	mu.Unlock()
-	if len(gotPrompts) != 4 {
-		t.Fatalf("expected 4 turns, got %d", len(gotPrompts))
-	}
-	if !strings.Contains(gotPrompts[0], projectsContextOpenTag) || !strings.Contains(gotPrompts[0], "alpha") || strings.Contains(gotPrompts[0], "beta") {
-		t.Fatalf("Turn 1 prompt missing scoped projects context:\n%s", gotPrompts[0])
-	}
-	if strings.Contains(gotPrompts[1], projectsContextOpenTag) {
-		t.Fatalf("Turn 2 prompt must not re-inject projects context:\n%s", gotPrompts[1])
-	}
-	if !strings.Contains(gotPrompts[2], "[Projects context updated — reference only]") || !strings.Contains(gotPrompts[2], "beta") {
-		t.Fatalf("Turn 3 prompt must include append-only projects delta after AllowedProjects change:\n%s", gotPrompts[2])
-	}
-	if strings.Contains(gotPrompts[3], "[Projects context updated") || strings.Contains(gotPrompts[3], projectsContextOpenTag) {
-		t.Fatalf("Turn 4 prompt must not re-inject projects delta when unchanged:\n%s", gotPrompts[3])
-	}
-
-	// Verify bounded truncation (<= maxBotProjectsContextChars) keeps tags intact.
+	tbFailIf(t, len(gotPrompts) != 4, "expected 4 turns, got %d", len(gotPrompts))
+	tbLazyF(t, !strings.Contains(gotPrompts[0], projectsContextOpenTag) || !strings.Contains(gotPrompts[0], "alpha") || strings.Contains(gotPrompts[0], "beta"), "Turn 1 prompt missing scoped projects context:\n%s", func() []any { return []any{gotPrompts[0]} })
+	tbLazyF(t, strings.Contains(gotPrompts[1], projectsContextOpenTag), "Turn 2 prompt must not re-inject projects context:\n%s", func() []any { return []any{gotPrompts[1]} })
+	tbLazyF(t, !strings.Contains(gotPrompts[2], "[Projects context updated — reference only]") || !strings.Contains(gotPrompts[2], "beta"), "Turn 3 prompt must include append-only projects delta after AllowedProjects change:\n%s", func() []any { return []any{gotPrompts[2]} })
+	tbLazyF(t, strings.Contains(gotPrompts[3], "[Projects context updated") || strings.Contains(gotPrompts[3], projectsContextOpenTag), "Turn 4 prompt must not re-inject projects delta when unchanged:\n%s", func() []any { return []any{gotPrompts[3]} })
 	var bigBody strings.Builder
 	bigBody.WriteString("## Projects\n")
 	for i := 0; i < 80; i++ {
 		bigBody.WriteString(fmt.Sprintf("- proj-%02d (name=%q, defaultBranch=main)\n  - node=hub [local] path=/very/long/path/to/workspace/project-%02d branch=main dirty=false\n", i, fmt.Sprintf("Project Number %02d", i), i))
 	}
 	bounded := formatBoundedProjectsContext(bigBody.String(), maxBotProjectsContextChars)
-	if utf8.RuneCountInString(bounded) > maxBotProjectsContextChars {
-		t.Fatalf("bounded projects context exceeded %d runes: got %d", maxBotProjectsContextChars, utf8.RuneCountInString(bounded))
-	}
-	if !strings.HasPrefix(bounded, projectsContextOpenTag) || !strings.HasSuffix(bounded, projectsContextCloseTag) {
-		t.Fatalf("bounded projects context broke wrapper tags:\n%s", bounded)
-	}
-	if !strings.Contains(bounded, "truncated") {
-		t.Fatalf("expected truncation note in bounded context:\n%s", bounded)
-	}
+	tbLazyF(t, utf8.RuneCountInString(bounded) > maxBotProjectsContextChars, "bounded projects context exceeded %d runes: got %d", func() []any { return []any{maxBotProjectsContextChars, utf8.RuneCountInString(bounded)} })
+	tbFailIf(t, !strings.HasPrefix(bounded, projectsContextOpenTag) || !strings.HasSuffix(bounded, projectsContextCloseTag), "bounded projects context broke wrapper tags:\n%s", bounded)
+	tbFailIf(t, !strings.Contains(bounded, "truncated"), "expected truncation note in bounded context:\n%s", bounded)
 }

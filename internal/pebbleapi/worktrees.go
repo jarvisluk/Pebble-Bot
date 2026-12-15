@@ -9,19 +9,14 @@ import (
 )
 
 type WorktreeListRequest struct {
-	BotID    string
-	RepoRoot string
-	Status   string
+	BotID, RepoRoot, Status string
 }
-
 type WorktreePruneRequest struct {
-	BotID          string
-	RepoRoot       string
-	DryRun         bool
-	IncludeDirty   bool
-	OlderThanHours int
-	TaskIDs        []string
-	OrphanOnly     bool
+	BotID, RepoRoot      string
+	DryRun, IncludeDirty bool
+	OlderThanHours       int
+	TaskIDs              []string
+	OrphanOnly           bool
 }
 
 func (c *Client) ListWorktrees(ctx context.Context, req WorktreeListRequest) ([]byte, error) {
@@ -44,7 +39,6 @@ func (c *Client) ListWorktrees(ctx context.Context, req WorktreeListRequest) ([]
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) ([]byte, error) {
 	if err := c.Check(CapWorktreeMutate, "worktree prune"); err != nil {
 		return nil, err
@@ -56,24 +50,13 @@ func (c *Client) PruneWorktrees(ctx context.Context, req WorktreePruneRequest) (
 	if r := strings.TrimSpace(req.RepoRoot); r != "" {
 		payload["repoRoot"] = r
 	}
-	if req.DryRun {
-		payload["dryRun"] = true
-	}
-	if req.IncludeDirty {
-		payload["includeDirty"] = true
-	}
-	if req.OlderThanHours > 0 {
-		payload["olderThanHours"] = req.OlderThanHours
-	}
-	if len(req.TaskIDs) > 0 {
-		payload["taskIds"] = req.TaskIDs
-	}
-	if req.OrphanOnly {
-		payload["orphanOnly"] = true
-	}
+	zzIf(req.DryRun, func() { payload["dryRun"] = true })
+	zzIf(req.IncludeDirty, func() { payload["includeDirty"] = true })
+	zzIf(req.OlderThanHours > 0, func() { payload["olderThanHours"] = req.OlderThanHours })
+	zzIf(len(req.TaskIDs) > 0, func() { payload["taskIds"] = req.TaskIDs })
+	zzIf(req.OrphanOnly, func() { payload["orphanOnly"] = true })
 	return c.DoJSON(ctx, http.MethodPost, "/api/worktrees/prune", payload)
 }
-
 func (c *Client) RemoveWorktree(ctx context.Context, id string, force bool) ([]byte, error) {
 	if err := c.Check(CapWorktreeMutate, "worktree remove"); err != nil {
 		return nil, err
@@ -87,8 +70,6 @@ func (c *Client) RemoveWorktree(ctx context.Context, id string, force bool) ([]b
 		segs[i] = url.PathEscape(seg)
 	}
 	apiPath := "/api/worktrees/" + strings.Join(segs, "/")
-	if force {
-		apiPath += "?force=1"
-	}
+	zzIf(force, func() { apiPath += "?force=1" })
 	return c.DoJSON(ctx, http.MethodDelete, apiPath, nil)
 }

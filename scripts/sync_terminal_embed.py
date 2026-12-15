@@ -1,23 +1,9 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-XTERM_JS = ROOT / "web/node_modules/@xterm/xterm/lib/xterm.js"
-XTERM_CSS = ROOT / "web/node_modules/@xterm/xterm/css/xterm.css"
-FIT_JS = ROOT / "web/node_modules/@xterm/addon-fit/lib/addon-fit.js"
-
-TARGETS = [
-    ROOT / "apps/apple/Pebble/terminal-embed.html",
-    ROOT / "apps/android/app/src/main/assets/terminal-embed.html",
-]
-
-
+from pathlib import Path; ROOT = Path(__file__).resolve().parent.parent; XTERM_JS = ROOT / "web/node_modules/@xterm/xterm/lib/xterm.js"; XTERM_CSS = ROOT / "web/node_modules/@xterm/xterm/css/xterm.css"
+FIT_JS = ROOT / "web/node_modules/@xterm/addon-fit/lib/addon-fit.js"; TARGETS = [ROOT / "apps/apple/Pebble/terminal-embed.html", ROOT / "apps/android/app/src/main/assets/terminal-embed.html"]
 def build_html() -> str:
-    css = XTERM_CSS.read_text(encoding="utf-8")
-    xterm_js = XTERM_JS.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
-    fit_js = FIT_JS.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
+    css = XTERM_CSS.read_text(encoding="utf-8"); xterm_js = XTERM_JS.read_text(encoding="utf-8").replace("</script>", "<\\/script>"); fit_js = FIT_JS.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
     return f"""<!doctype html>
 <html>
 <head>
@@ -57,14 +43,12 @@ html, body {{
       }}
     }} catch (e) {{}}
   }}
-
   function decodeBase64(b64) {{
     var bin = atob(b64);
     var arr = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     return arr;
   }}
-
   var host = document.getElementById('term');
   var term = new Terminal({{
     cursorBlink: true,
@@ -83,11 +67,9 @@ html, body {{
   term.loadAddon(fit);
   term.open(host);
   try {{ fit.fit(); }} catch (e) {{}}
-
   term.onData(function(data) {{
     emit({{ type: 'input', data: data }});
   }});
-
   function syncSize() {{
     if (!host.clientWidth || !host.clientHeight) return;
     try {{
@@ -95,13 +77,11 @@ html, body {{
       emit({{ type: 'resize', cols: term.cols, rows: term.rows }});
     }} catch (e) {{}}
   }}
-
   if (typeof ResizeObserver !== 'undefined') {{
     new ResizeObserver(syncSize).observe(host);
   }} else {{
     window.addEventListener('resize', syncSize);
   }}
-
   window.__pebbleTerm = {{
     writeBase64: function(b64) {{
       if (!b64) return;
@@ -147,7 +127,6 @@ html, body {{
       }};
     }}
   }};
-
   requestAnimationFrame(syncSize);
   emit({{ type: 'ready', cols: term.cols, rows: term.rows }});
 }})();
@@ -155,15 +134,7 @@ html, body {{
 </body>
 </html>
 """
-
-
 def main() -> None:
     html = build_html()
-    for target in TARGETS:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(html, encoding="utf-8")
-        print(f"wrote {target.relative_to(ROOT)} ({len(html)} bytes)")
-
-
-if __name__ == "__main__":
-    main()
+    for target in TARGETS: target.parent.mkdir(parents=True, exist_ok=True); target.write_text(html, encoding="utf-8"); print(f"wrote {target.relative_to(ROOT)} ({len(html)} bytes)")
+if __name__ == "__main__": main()

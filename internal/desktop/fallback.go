@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -19,10 +20,7 @@ import (
 )
 
 type displayBounds struct {
-	X      float64
-	Y      float64
-	Width  float64
-	Height float64
+	X, Y, Width, Height float64
 }
 
 var macBoundsCache struct {
@@ -44,7 +42,6 @@ func fallbackBounds(ctx context.Context) displayBounds {
 			return b
 		}
 		macBoundsCache.mu.Unlock()
-
 		script := `ObjC.import('CoreGraphics');
 var b = $.CGDisplayBounds($.CGMainDisplayID());
 JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height});`
@@ -53,14 +50,12 @@ JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.siz
 			var b displayBounds
 			if json.Unmarshal(bytes.TrimSpace(out), &b) == nil && b.Width > 0 {
 				macBoundsCache.mu.Lock()
-				macBoundsCache.bounds = b
-				macBoundsCache.fetched = time.Now()
+				macBoundsCache.bounds, macBoundsCache.fetched = b, time.Now()
 				macBoundsCache.mu.Unlock()
 				return b
 			}
 		}
 		return displayBounds{Width: 1440, Height: 900}
-
 	case "windows":
 		ps := `try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}; Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress`
 		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
@@ -71,33 +66,24 @@ JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.siz
 			}
 		}
 		return displayBounds{Width: 1920, Height: 1080}
-
 	default:
 		return displayBounds{Width: 1920, Height: 1080}
 	}
 }
-
 func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID string, maxDim, quality int) (*FrameResult, error) {
 	if runtime.GOOS == "linux" {
 		return captureLinuxFallbackFrame(ctx, extraEnv, windowID, maxDim, quality)
 	}
-	if maxDim <= 0 {
-		maxDim = 1440
-	}
-	if quality <= 0 {
-		quality = 75
-	}
+	zzSet(maxDim <= 0, &maxDim, 1440)
+	zzSet(quality <= 0, &quality, 75)
 	tmpDir, err := os.MkdirTemp("", "bothub-frame-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
-
 	switch runtime.GOOS {
 	case "darwin":
-		rawPath := filepath.Join(tmpDir, "raw.jpg")
-		args := []string{"-x", "-t", "jpg"}
-		wid := strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
+		rawPath, args, wid := filepath.Join(tmpDir, "raw.jpg"), []string{"-x", "-t", "jpg"}, strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
 		if n, err := strconv.Atoi(wid); err == nil && n > 0 {
 			args = append(args, "-l", strconv.Itoa(n))
 		}
@@ -115,16 +101,12 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 			}
 			return nil, classifyScreencaptureError(msg)
 		}
-
 		finalPath := rawPath
 		if maxDim > 0 {
 			scaledPath := filepath.Join(tmpDir, "scaled.jpg")
 			sips := exec.CommandContext(ctx, "/usr/bin/sips", "-Z", strconv.Itoa(maxDim), "-s", "format", "jpeg", "-s", "formatOptions", strconv.Itoa(quality), rawPath, "--out", scaledPath)
-			if sips.Run() == nil {
-				finalPath = scaledPath
-			}
+			zzSet(sips.Run() == nil, &finalPath, scaledPath)
 		}
-
 		data, err := os.ReadFile(finalPath)
 		if err != nil {
 			return nil, err
@@ -134,18 +116,7 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 			return nil, err
 		}
 		bounds := fallbackBounds(ctx)
-		return &FrameResult{
-			JPEGBase64:    base64.StdEncoding.EncodeToString(data),
-			ImageWidth:    cfg.Width,
-			ImageHeight:   cfg.Height,
-			LogicalX:      bounds.X,
-			LogicalY:      bounds.Y,
-			LogicalWidth:  bounds.Width,
-			LogicalHeight: bounds.Height,
-			Backend:       "fallback-screencapture",
-			Timestamp:     time.Now().UnixMilli(),
-		}, nil
-
+		return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(data), ImageWidth: cfg.Width, ImageHeight: cfg.Height, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, Backend: "fallback-screencapture", Timestamp: time.Now().UnixMilli()}, nil
 	case "windows":
 		jpgPath := filepath.Join(tmpDir, "frame.jpg")
 		ps := `
@@ -168,10 +139,7 @@ $bmp.Dispose()
 @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress
 `
 		c := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-		c.Env = append(os.Environ(),
-			"BOTHUB_SHOT_PATH="+jpgPath,
-			"BOTHUB_SHOT_MAXW="+strconv.Itoa(maxDim),
-		)
+		c.Env = append(os.Environ(), "BOTHUB_SHOT_PATH="+jpgPath, "BOTHUB_SHOT_MAXW="+strconv.Itoa(maxDim))
 		out, err := c.CombinedOutput()
 		if err != nil {
 			return nil, fmt.Errorf("windows capture failed: %s", strings.TrimSpace(string(out)))
@@ -189,23 +157,11 @@ $bmp.Dispose()
 		if b.Width <= 0 {
 			b = displayBounds{Width: float64(cfg.Width), Height: float64(cfg.Height)}
 		}
-		return &FrameResult{
-			JPEGBase64:    base64.StdEncoding.EncodeToString(data),
-			ImageWidth:    cfg.Width,
-			ImageHeight:   cfg.Height,
-			LogicalX:      b.X,
-			LogicalY:      b.Y,
-			LogicalWidth:  b.Width,
-			LogicalHeight: b.Height,
-			Backend:       "fallback-win32",
-			Timestamp:     time.Now().UnixMilli(),
-		}, nil
-
+		return &FrameResult{JPEGBase64: base64.StdEncoding.EncodeToString(data), ImageWidth: cfg.Width, ImageHeight: cfg.Height, LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, Backend: "fallback-win32", Timestamp: time.Now().UnixMilli()}, nil
 	default:
 		return nil, fmt.Errorf("desktop capture fallback unsupported on %s without bot-host", runtime.GOOS)
 	}
 }
-
 func listFallbackWindows(ctx context.Context, extraEnv []string) ([]WindowInfo, error) {
 	if runtime.GOOS == "linux" {
 		return listLinuxFallbackWindows(ctx, extraEnv)
@@ -241,7 +197,6 @@ JSON.stringify(out);`
 	}
 	return res, nil
 }
-
 func focusFallbackWindow(ctx context.Context, extraEnv []string, app, windowID string) error {
 	if runtime.GOOS == "linux" {
 		return focusLinuxFallbackWindow(ctx, extraEnv, app, windowID)
@@ -258,7 +213,6 @@ func focusFallbackWindow(ctx context.Context, extraEnv []string, app, windowID s
 		return nil
 	}
 }
-
 func injectFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	if runtime.GOOS == "linux" {
 		return injectLinuxFallbackInput(ctx, extraEnv, ev)
@@ -268,10 +222,8 @@ func injectFallbackInput(ctx context.Context, extraEnv []string, ev UnifiedInput
 	}
 	return errors.New("desktop input requires bot-host on this platform")
 }
-
 func injectMacOSInput(ctx context.Context, ev UnifiedInput) error {
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	x, y := 0.0, 0.0
+	kind, x, y := strings.ToLower(strings.TrimSpace(ev.Kind)), 0.0, 0.0
 	if ev.X != nil {
 		x = *ev.X
 	}
@@ -281,22 +233,15 @@ func injectMacOSInput(ctx context.Context, ev UnifiedInput) error {
 	if ev.App != "" && kind != "move" {
 		_ = focusFallbackWindow(ctx, nil, ev.App, ev.WindowID)
 	}
-
 	switch kind {
 	case "move", "down", "up", "click", "double_click", "dblclick", "right_click", "rightclick":
-		clicks := 1
-		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		mode := kind
+		clicks, btn, mode := 1, strings.ToLower(strings.TrimSpace(ev.Button)), kind
 		if kind == "right_click" || kind == "rightclick" {
-			btn = "right"
-			mode = "click"
+			btn, mode = "right", "click"
 		} else if kind == "double_click" || kind == "dblclick" {
-			clicks = 2
-			mode = "click"
+			clicks, mode = 2, "click"
 		}
-		if btn == "" {
-			btn = "left"
-		}
+		btn = cmp.Or(btn, "left")
 		script := `ObjC.import('ApplicationServices');
 function run(argv) {
   var mode = argv[0], x = parseFloat(argv[1]), y = parseFloat(argv[2]), btn = argv[3], clicks = parseInt(argv[4], 10) || 1;
@@ -315,18 +260,11 @@ function run(argv) {
   if (mode === 'up') { post(upT, 1); return; }
   for (var i = 1; i <= clicks; i++) { post(downT, i); post(upT, i); }
 }`
-		return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script,
-			mode, strconv.FormatFloat(x, 'f', 2, 64), strconv.FormatFloat(y, 'f', 2, 64), btn, strconv.Itoa(clicks)).Run()
-
+		return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script, mode, strconv.FormatFloat(x, 'f', 2, 64), strconv.FormatFloat(y, 'f', 2, 64), btn, strconv.Itoa(clicks)).Run()
 	case "wheel", "scroll":
-		dx := int(-ev.DX)
-		dy := int(-ev.DY)
-		if dx == 0 && ev.DeltaX != 0 {
-			dx = int(ev.DeltaX * 24)
-		}
-		if dy == 0 && ev.DeltaY != 0 {
-			dy = int(ev.DeltaY * 24)
-		}
+		dx, dy := int(-ev.DX), int(-ev.DY)
+		zzSet(dx == 0 && ev.DeltaX != 0, &dx, int(ev.DeltaX*24))
+		zzSet(dy == 0 && ev.DeltaY != 0, &dy, int(ev.DeltaY*24))
 		script := `ObjC.import('ApplicationServices');
 function run(argv) {
   var dy = parseInt(argv[0], 10) || 0, dx = parseInt(argv[1], 10) || 0;
@@ -334,7 +272,6 @@ function run(argv) {
   $.CGEventPost($.kCGHIDEventTap, e);
 }`
 		return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script, strconv.Itoa(dy), strconv.Itoa(dx)).Run()
-
 	case "type", "text":
 		text := ev.Text
 		if text == "" {
@@ -344,15 +281,12 @@ function run(argv) {
   tell application "System Events" to keystroke (item 1 of argv)
 end run`
 		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script, text).Run()
-
 	case "key", "keydown", "keyup":
 		if kind == "keyup" {
 			return nil
 		}
 		combo := ev.Key
-		if combo == "" {
-			combo = ev.Code
-		}
+		combo = cmp.Or(combo, ev.Code)
 		_, keyName, mods := parseKeyCombo(combo)
 		if ev.Shift {
 			mods.Shift = true
@@ -398,17 +332,14 @@ function run(argv) {
 			flags |= 1 << 20
 		}
 		return exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script, strconv.Itoa(code), strconv.FormatInt(flags, 10)).Run()
-
 	default:
 		return fmt.Errorf("unsupported input kind %q", ev.Kind)
 	}
 }
-
 func macOSKeyCode(keyName, webCode string) (int, bool) {
 	kc, _, ok := macOSKeyCodeDetailed(keyName, webCode)
 	return kc, ok
 }
-
 func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 	if code := strings.TrimSpace(webCode); code != "" {
 		if kc, ok := macOSKeyCodeByWebCode(code); ok {
@@ -468,7 +399,6 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 			return kc, false, true
 		}
 	}
-
 	switch strings.ToLower(trimmed) {
 	case "return", "enter":
 		return 0x24, false, true
@@ -603,19 +533,15 @@ func macOSKeyCodeDetailed(keyName, webCode string) (int, bool, bool) {
 	case "f20":
 		return 0x5A, false, true
 	}
-
 	if len(trimmed) == 1 {
 		ch := trimmed[0]
-		if ch >= 'A' && ch <= 'Z' {
-			ch = ch + ('a' - 'A')
-		}
+		zzSet(ch >= 'A' && ch <= 'Z', &ch, ch+('a'-'A'))
 		if kc, ok := macOSLetterKeyCode(ch); ok {
 			return kc, false, true
 		}
 	}
 	return 0, false, false
 }
-
 func macOSLetterKeyCode(lower byte) (int, bool) {
 	switch lower {
 	case 'a':
@@ -674,13 +600,10 @@ func macOSLetterKeyCode(lower byte) (int, bool) {
 		return 0, false
 	}
 }
-
 func macOSKeyCodeByWebCode(code string) (int, bool) {
 	if strings.HasPrefix(code, "Key") && len(code) == 4 {
 		ch := code[3]
-		if ch >= 'A' && ch <= 'Z' {
-			ch = ch + ('a' - 'A')
-		}
+		zzSet(ch >= 'A' && ch <= 'Z', &ch, ch+('a'-'A'))
 		return macOSLetterKeyCode(ch)
 	}
 	if strings.HasPrefix(code, "Digit") && len(code) == 6 {
@@ -838,12 +761,8 @@ func macOSKeyCodeByWebCode(code string) (int, bool) {
 		return 0, false
 	}
 }
-
 func classifyScreencaptureError(msg string) error {
-	low := strings.ToLower(msg)
-	if strings.Contains(low, "could not create image") ||
-		strings.Contains(low, "permission") ||
-		strings.Contains(low, "not permitted") {
+	if low := strings.ToLower(msg); strings.Contains(low, "could not create image") || strings.Contains(low, "permission") || strings.Contains(low, "not permitted") {
 		return fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
 	}
 	return fmt.Errorf("screencapture failed (check Screen Recording permission): %s", msg)

@@ -25,37 +25,16 @@ func TestCheckerStableAndETag(t *testing.T) {
 		}
 		w.Header().Set("ETag", `"etag-v1"`)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tag_name":     "v0.3.0",
-			"name":         "Pebble v0.3.0",
-			"body":         "## Highlights\n- Release notes",
-			"html_url":     "https://github.com/jarvisluk/pebble/releases/tag/v0.3.0",
-			"published_at": "2026-11-26T00:00:00Z",
-		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.3.0", "name": "Pebble v0.3.0", "body": "## Highlights\n- Release notes", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.3.0", "published_at": "2026-11-26T00:00:00Z"})
 	}))
 	defer srv.Close()
-
 	c := &Checker{APIBase: srv.URL, CurrentVersion: "0.1.0"}
-	info, etag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil {
-		t.Fatalf("Check failed: %v", err)
-	}
-	if info == nil || info.Version != "0.3.0" || info.Tag != "v0.3.0" {
-		t.Fatalf("unexpected release info: %+v", info)
-	}
-	if etag != `"etag-v1"` {
-		t.Fatalf("unexpected etag: %q", etag)
-	}
-
-	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
-	if err != nil {
-		t.Fatalf("Check 304 failed: %v", err)
-	}
-	if info2 == nil || info2.Version != "0.3.0" || etag2 != `"etag-v1"` {
-		t.Fatalf("unexpected 304 result: %+v etag=%q", info2, etag2)
-	}
+	info, etag := tbVal2(c.Check(context.Background(), ChannelStable, "", "", nil))(t, "Check failed: %v")
+	tbFailIf(t, info == nil || info.Version != "0.3.0" || info.Tag != "v0.3.0", "unexpected release info: %+v", info)
+	tbFailIf(t, etag != `"etag-v1"`, "unexpected etag: %q", etag)
+	info2, etag2 := tbVal2(c.Check(context.Background(), ChannelStable, "", etag, info))(t, "Check 304 failed: %v")
+	tbFailIf(t, info2 == nil || info2.Version != "0.3.0" || etag2 != `"etag-v1"`, "unexpected 304 result: %+v etag=%q", info2, etag2)
 }
-
 func TestCheckerPrereleaseAnd404AndRateLimit(t *testing.T) {
 	t.Parallel()
 	mode := "prerelease"
@@ -72,70 +51,28 @@ func TestCheckerPrereleaseAnd404AndRateLimit(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
-			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"tag_name": "v0.4.0-rc.1", "draft": true, "prerelease": true},
-				{"tag_name": "v0.2.0-beta.2", "draft": false, "prerelease": true, "html_url": "https://example/beta2"},
-				{"tag_name": "v0.2.0-beta.10", "draft": false, "prerelease": true, "html_url": "https://example/beta10"},
-				{"tag_name": "v0.1.0", "draft": false, "prerelease": false},
-			})
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"tag_name": "v0.4.0-rc.1", "draft": true, "prerelease": true}, {"tag_name": "v0.2.0-beta.2", "draft": false, "prerelease": true, "html_url": "https://example/beta2"}, {"tag_name": "v0.2.0-beta.10", "draft": false, "prerelease": true, "html_url": "https://example/beta10"}, {"tag_name": "v0.1.0", "draft": false, "prerelease": false}})
 		}
 	}))
 	defer srv.Close()
-
 	c := &Checker{APIBase: srv.URL, CurrentVersion: "0.1.0"}
 	info, _, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
-	if err != nil {
-		t.Fatalf("prerelease check failed: %v", err)
-	}
-	if info == nil || info.Version != "0.2.0-beta.10" || !info.Prerelease {
-		t.Fatalf("expected v0.2.0-beta.10 (ignoring draft), got %+v", info)
-	}
-
+	tbFailIf(t, err != nil, "prerelease check failed: %v", err)
+	tbFailIf(t, info == nil || info.Version != "0.2.0-beta.10" || !info.Prerelease, "expected v0.2.0-beta.10 (ignoring draft), got %+v", info)
 	mode = "404"
 	info, _, err = c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || info != nil {
-		t.Fatalf("expected (nil, nil) on 404, got info=%+v err=%v", info, err)
-	}
-
+	tbFailIf(t, err != nil || info != nil, "expected (nil, nil) on 404, got info=%+v err=%v", info, err)
 	mode = "ratelimit"
 	_, _, err = c.Check(context.Background(), ChannelStable, "", "", nil)
-	if ErrorCodeOf(err) != ErrCodeRateLimited {
-		t.Fatalf("expected ErrCodeRateLimited, got %q (%v)", ErrorCodeOf(err), err)
-	}
-
+	tbLazyF(t, ErrorCodeOf(err) != ErrCodeRateLimited, "expected ErrCodeRateLimited, got %q (%v)", func() []any { return []any{ErrorCodeOf(err), err} })
 	if _, _, err := c.Check(context.Background(), ChannelStable, "ftp://bad", "", nil); ErrorCodeOf(err) != ErrCodeInvalidProxy {
 		t.Fatalf("expected ErrCodeInvalidProxy, got %q (%v)", ErrorCodeOf(err), err)
 	}
 }
-
 func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 	t.Parallel()
 	var hits atomic.Int32
-	manifestDoc := Manifest{
-		SchemaVersion: 1,
-		Repo:          DefaultRepo,
-		GeneratedAt:   "2026-11-30T00:00:00Z",
-		Channels: map[string]*ReleaseInfo{
-			ChannelStable: {
-				Version:     "0.4.0",
-				Tag:         "v0.4.0",
-				Name:        "Pebble v0.4.0",
-				URL:         "https://github.com/jarvisluk/pebble/releases/tag/v0.4.0",
-				Notes:       "## Highlights\n- Zero rate limits",
-				PublishedAt: "2026-11-30T00:00:00Z",
-			},
-			ChannelPrerelease: {
-				Version:     "0.5.0-rc.1",
-				Tag:         "v0.5.0-rc.1",
-				Name:        "Pebble v0.5.0-rc.1",
-				URL:         "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0-rc.1",
-				Notes:       "RC notes",
-				PublishedAt: "2026-11-30T01:00:00Z",
-				Prerelease:  true,
-			},
-		},
-	}
-
+	manifestDoc := Manifest{SchemaVersion: 1, Repo: DefaultRepo, GeneratedAt: "2026-11-30T00:00:00Z", Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.4.0", Tag: "v0.4.0", Name: "Pebble v0.4.0", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.4.0", Notes: "## Highlights\n- Zero rate limits", PublishedAt: "2026-11-30T00:00:00Z"}, ChannelPrerelease: {Version: "0.5.0-rc.1", Tag: "v0.5.0-rc.1", Name: "Pebble v0.5.0-rc.1", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0-rc.1", Notes: "RC notes", PublishedAt: "2026-11-30T01:00:00Z", Prerelease: true}}}
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
@@ -145,10 +82,7 @@ func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 			return
 		case 1:
 			w.Header().Set("ETag", `"m-empty"`)
-			_ = json.NewEncoder(w).Encode(Manifest{
-				SchemaVersion: 1,
-				Channels:      map[string]*ReleaseInfo{ChannelStable: nil, ChannelPrerelease: nil},
-			})
+			_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: nil, ChannelPrerelease: nil}})
 			return
 		}
 		if n > 1 && r.Header.Get("If-None-Match") == `"m-v1"` {
@@ -161,38 +95,22 @@ func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(manifestDoc)
 	}))
 	defer srv.Close()
-
 	c := &Checker{ManifestURL: srv.URL + "/update.json", CurrentVersion: "0.1.0", DisableGHAuth: true}
 	info, etag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil {
-		t.Fatalf("manifest stable check failed: %v", err)
-	}
-	if info == nil || info.Version != "0.4.0" || info.Notes != "## Highlights\n- Zero rate limits" || etag != `"m-v1"` {
-		t.Fatalf("unexpected manifest stable result: %+v etag=%q", info, etag)
-	}
-
+	tbFailIf(t, err != nil, "manifest stable check failed: %v", err)
+	tbFailIf(t, info == nil || info.Version != "0.4.0" || info.Notes != "## Highlights\n- Zero rate limits" || etag != `"m-v1"`, "unexpected manifest stable result: %+v etag=%q", info, etag)
 	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
-	if err != nil || info2 == nil || info2.Version != "0.4.0" || etag2 != `"m-v1"` {
-		t.Fatalf("unexpected manifest 304 result: info=%+v etag=%q err=%v", info2, etag2, err)
-	}
-
+	tbFailIf(t, err != nil || info2 == nil || info2.Version != "0.4.0" || etag2 != `"m-v1"`, "unexpected manifest 304 result: info=%+v etag=%q err=%v", info2, etag2, err)
 	pre, _, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
-	if err != nil || pre == nil || pre.Version != "0.5.0-rc.1" || !pre.Prerelease {
-		t.Fatalf("unexpected manifest prerelease result: %+v err=%v", pre, err)
-	}
-
+	tbFailIf(t, err != nil || pre == nil || pre.Version != "0.5.0-rc.1" || !pre.Prerelease, "unexpected manifest prerelease result: %+v err=%v", pre, err)
 	mode.Store(1)
 	emptyInfo, emptyETag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || emptyInfo != nil || emptyETag != `"m-empty"` {
-		t.Fatalf("expected empty manifest result, got info=%+v etag=%q err=%v", emptyInfo, emptyETag, err)
-	}
-
+	tbFailIf(t, err != nil || emptyInfo != nil || emptyETag != `"m-empty"`, "expected empty manifest result, got info=%+v etag=%q err=%v", emptyInfo, emptyETag, err)
 	mode.Store(2)
 	if _, _, err := c.Check(context.Background(), ChannelStable, "", "", nil); ErrorCodeOf(err) != ErrCodeInvalidResponse {
 		t.Fatalf("expected ErrCodeInvalidResponse on explicit manifest 404, got %q (%v)", ErrorCodeOf(err), err)
 	}
 }
-
 func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 	t.Parallel()
 	const atomXML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -213,7 +131,6 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
     <content type="html">&lt;h2&gt;Features&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;Added &lt;code&gt;manifest&lt;/code&gt;&lt;/li&gt;&lt;li&gt;Fixed &amp;lt;xml&amp;gt; parsing&lt;/li&gt;&lt;/ul&gt;</content>
   </entry>
 </feed>`
-
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -246,52 +163,28 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-
 	c := &Checker{WebBase: srv.URL, CurrentVersion: "0.1.0", DisableGHAuth: true}
-
 	stInfo, stETag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil {
-		t.Fatalf("web stable check failed: %v", err)
-	}
+	tbFailIf(t, err != nil, "web stable check failed: %v", err)
 	wantNotes := "Features\n- Added manifest\n- Fixed <xml> parsing"
-	if stInfo == nil || stInfo.Version != "0.4.0" || stInfo.Name != "Pebble v0.4.0" || stInfo.Notes != wantNotes || stETag != `W/"atom-1"` {
-		t.Fatalf("unexpected web stable result: %+v etag=%q", stInfo, stETag)
-	}
-
+	tbFailIf(t, stInfo == nil || stInfo.Version != "0.4.0" || stInfo.Name != "Pebble v0.4.0" || stInfo.Notes != wantNotes || stETag != `W/"atom-1"`, "unexpected web stable result: %+v etag=%q", stInfo, stETag)
 	stInfo2, stETag2, err := c.Check(context.Background(), ChannelStable, "", stETag, stInfo)
-	if err != nil || stInfo2 == nil || stInfo2.Notes != wantNotes || stETag2 != `W/"atom-1"` {
-		t.Fatalf("unexpected web stable 304 result: %+v etag=%q err=%v", stInfo2, stETag2, err)
-	}
-
+	tbFailIf(t, err != nil || stInfo2 == nil || stInfo2.Notes != wantNotes || stETag2 != `W/"atom-1"`, "unexpected web stable 304 result: %+v etag=%q err=%v", stInfo2, stETag2, err)
 	preInfo, preETag, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
-	if err != nil || preInfo == nil || preInfo.Version != "0.5.0-beta.2" || !preInfo.Prerelease || preInfo.Notes != "Beta 2 notes" || preETag != `W/"atom-1"` {
-		t.Fatalf("unexpected web prerelease result: %+v etag=%q err=%v", preInfo, preETag, err)
-	}
-
+	tbFailIf(t, err != nil || preInfo == nil || preInfo.Version != "0.5.0-beta.2" || !preInfo.Prerelease || preInfo.Notes != "Beta 2 notes" || preETag != `W/"atom-1"`, "unexpected web prerelease result: %+v etag=%q err=%v", preInfo, preETag, err)
 	mode.Store(2)
 	degraded, _, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || degraded == nil || degraded.Version != "0.4.0" || degraded.Tag != "v0.4.0" {
-		t.Fatalf("expected degraded stable success without atom, got %+v err=%v", degraded, err)
-	}
-
+	tbFailIf(t, err != nil || degraded == nil || degraded.Version != "0.4.0" || degraded.Tag != "v0.4.0", "expected degraded stable success without atom, got %+v err=%v", degraded, err)
 	mode.Store(1)
 	noneStable, _, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || noneStable != nil {
-		t.Fatalf("expected (nil, nil) for repo with no stable release, got %+v err=%v", noneStable, err)
-	}
+	tbFailIf(t, err != nil || noneStable != nil, "expected (nil, nil) for repo with no stable release, got %+v err=%v", noneStable, err)
 	nonePre, _, err := c.Check(context.Background(), ChannelPrerelease, "", "", nil)
-	if err != nil || nonePre != nil {
-		t.Fatalf("expected (nil, nil) for repo with empty atom feed, got %+v err=%v", nonePre, err)
-	}
+	tbFailIf(t, err != nil || nonePre != nil, "expected (nil, nil) for repo with empty atom feed, got %+v err=%v", nonePre, err)
 }
-
 func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 	t.Parallel()
-	var manifestMode atomic.Int32
-	var webMode atomic.Int32
-	var manifestHits, webHits, apiHits atomic.Int32
+	var manifestMode, webMode, manifestHits, webHits, apiHits atomic.Int32
 	var lastManifestIfNoneMatch, lastAPIAuth string
-
 	manifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		manifestHits.Add(1)
 		lastManifestIfNoneMatch = r.Header.Get("If-None-Match")
@@ -300,21 +193,9 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 			return
 		}
 		w.Header().Set("ETag", `"man-1"`)
-		_ = json.NewEncoder(w).Encode(Manifest{
-			SchemaVersion: 1,
-			Channels: map[string]*ReleaseInfo{
-				ChannelStable: {
-					Version: "0.7.0",
-					Tag:     "v0.7.0",
-					Name:    "Manifest v0.7.0",
-					URL:     "https://github.com/jarvisluk/pebble/releases/tag/v0.7.0",
-					Notes:   "From CDN manifest",
-				},
-			},
-		})
+		_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.7.0", Tag: "v0.7.0", Name: "Manifest v0.7.0", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.7.0", Notes: "From CDN manifest"}}})
 	}))
 	defer manifestSrv.Close()
-
 	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		webHits.Add(1)
 		if webMode.Load() == 1 {
@@ -332,68 +213,36 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		}
 	}))
 	defer webSrv.Close()
-
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiHits.Add(1)
 		lastAPIAuth = r.Header.Get("Authorization")
 		w.Header().Set("ETag", `"api-8"`)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tag_name": "v0.8.0",
-			"name":     "Private v0.8.0",
-			"html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.8.0",
-		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.8.0", "name": "Private v0.8.0", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.8.0"})
 	}))
 	defer apiSrv.Close()
-
 	c := &Checker{
-		ManifestURL:    manifestSrv.URL + "/update.json",
-		WebBase:        webSrv.URL,
-		APIBase:        apiSrv.URL,
-		CurrentVersion: "0.1.0",
-		ghTokenFn: func(context.Context) string {
-			return "gh-test-token"
-		},
+		ManifestURL: manifestSrv.URL + "/update.json", WebBase: webSrv.URL, APIBase: apiSrv.URL, CurrentVersion: "0.1.0",
+		ghTokenFn: func(context.Context) string { return "gh-test-token" },
 	}
-
 	info, etag, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || info == nil || info.Version != "0.6.0" || etag != `atom:W/"atom-6"` {
-		t.Fatalf("expected web fallback v0.6.0, got info=%+v etag=%q err=%v", info, etag, err)
-	}
-	if apiHits.Load() != 0 {
-		t.Fatalf("expected 0 API hits when web succeeded, got %d", apiHits.Load())
-	}
-
+	tbFailIf(t, err != nil || info == nil || info.Version != "0.6.0" || etag != `atom:W/"atom-6"`, "expected web fallback v0.6.0, got info=%+v etag=%q err=%v", info, etag, err)
+	tbLazyF(t, apiHits.Load() != 0, "expected 0 API hits when web succeeded, got %d", func() []any { return []any{apiHits.Load()} })
 	manifestMode.Store(1)
 	webHitsBefore := webHits.Load()
 	info2, etag2, err := c.Check(context.Background(), ChannelStable, "", etag, info)
-	if err != nil || info2 == nil || info2.Version != "0.7.0" || etag2 != `manifest:"man-1"` {
-		t.Fatalf("expected manifest v0.7.0, got info=%+v etag=%q err=%v", info2, etag2, err)
-	}
-	if lastManifestIfNoneMatch != "" {
-		t.Fatalf("atom ETag leaked to manifest If-None-Match: %q", lastManifestIfNoneMatch)
-	}
-	if webHits.Load() != webHitsBefore || apiHits.Load() != 0 {
-		t.Fatalf("expected manifest hit to short-circuit web and API")
-	}
-
+	tbFailIf(t, err != nil || info2 == nil || info2.Version != "0.7.0" || etag2 != `manifest:"man-1"`, "expected manifest v0.7.0, got info=%+v etag=%q err=%v", info2, etag2, err)
+	tbFailIf(t, lastManifestIfNoneMatch != "", "atom ETag leaked to manifest If-None-Match: %q", lastManifestIfNoneMatch)
+	tbFailIf(t, webHits.Load() != webHitsBefore || apiHits.Load() != 0, "expected manifest hit to short-circuit web and API")
 	manifestMode.Store(0)
 	webMode.Store(1)
 	info3, etag3, err := c.Check(context.Background(), ChannelStable, "", "", nil)
-	if err != nil || info3 == nil || info3.Version != "0.8.0" || etag3 != `api:"api-8"` {
-		t.Fatalf("expected API fallback v0.8.0, got info=%+v etag=%q err=%v", info3, etag3, err)
-	}
-	if lastAPIAuth != "Bearer gh-test-token" {
-		t.Fatalf("expected gh auth token on API fallback, got %q", lastAPIAuth)
-	}
+	tbFailIf(t, err != nil || info3 == nil || info3.Version != "0.8.0" || etag3 != `api:"api-8"`, "expected API fallback v0.8.0, got info=%+v etag=%q err=%v", info3, etag3, err)
+	tbFailIf(t, lastAPIAuth != "Bearer gh-test-token", "expected gh auth token on API fallback, got %q", lastAPIAuth)
 }
-
 func TestHTMLToPlainText(t *testing.T) {
 	t.Parallel()
 	raw := `<!-- hidden --><h2>Highlights</h2><p>Improved &amp; fixed <code>&lt;tag&gt;</code> handling.<br/>Second line.</p><ul><li>
 <p>First item</p></li><li>Second &#39;item&#39;</li></ul><script>alert(1)</script><style>body{}</style>`
-	got := htmlToPlainText(raw)
-	want := "Highlights\nImproved & fixed <tag> handling.\nSecond line.\n- First item\n- Second 'item'"
-	if got != want {
-		t.Fatalf("htmlToPlainText mismatch:\ngot:\n%q\nwant:\n%q", got, want)
-	}
+	got, want := htmlToPlainText(raw), "Highlights\nImproved & fixed <tag> handling.\nSecond line.\n- First item\n- Second 'item'"
+	tbFailIf(t, got != want, "htmlToPlainText mismatch:\ngot:\n%q\nwant:\n%q", got, want)
 }

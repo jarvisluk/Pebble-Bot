@@ -1,6 +1,12 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,65 +16,27 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/harness"
-	"bot-hub/internal/hub"
-	"bot-hub/internal/mesh"
-	"bot-hub/internal/state"
 )
 
 func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := true
-	allowView := true
-	allowCtrl := true
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Mesh:        &config.MeshConfig{Enabled: &enabled},
-		Desktop: config.DesktopConfig{
-			AllowPeerView:    &allowView,
-			AllowPeerControl: &allowCtrl,
-		},
-	}
+	tbMust(t, err)
+	enabled, allowView, allowCtrl := true, true, true
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled}, Desktop: config.DesktopConfig{AllowPeerView: &allowView, AllowPeerControl: &allowCtrl}}
 	h := hub.New(cfg, store, nil, harness.NewRegistry())
 	defer h.Close()
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(t.Context())
-
 	bridge := srv.DesktopMeshBridge()
-	if bridge == nil {
-		t.Fatal("expected DesktopMeshBridge to attach automatically when Hub mesh is enabled")
-	}
-
-	ctrl := &testFakeStreamCtrl{}
-	deltaTrigger := make(chan byte, 4)
-	fakeHub := desktop.NewStreamHub(func(
-		ctx context.Context,
-		preset, codec string,
-		onMeta func(desktop.H264Meta) error,
-		onReady func(desktop.StreamControl),
-		onChunk func(desktop.H264Chunk) error,
-	) error {
-		if err := onMeta(desktop.H264Meta{
-			Width: 1920, Height: 1080,
-			LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080,
-			FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/mesh",
-		}); err != nil {
+	tbFailNowIf(t, bridge == nil, "expected DesktopMeshBridge to attach automatically when Hub mesh is enabled")
+	ctrl, deltaTrigger := &testFakeStreamCtrl{}, make(chan byte, 4)
+	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+		if err := onMeta(desktop.H264Meta{Width: 1920, Height: 1080, LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/mesh"}); err != nil {
 			return err
 		}
-		if onReady != nil {
-			onReady(ctrl)
-		}
+		tbIf(onReady != nil, func() { onReady(ctrl) })
 		if err := onChunk(makeTestH264IDRChunk(0xB1, 32)); err != nil {
 			return err
 		}
@@ -84,23 +52,13 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 		}
 	})
 	defer fakeHub.Close()
-
-	var (
-		inputMu  sync.Mutex
-		gotInput []desktop.UnifiedInput
-	)
+	var inputMu sync.Mutex
+	var gotInput []desktop.UnifiedInput
 	inputCh := make(chan desktop.UnifiedInput, 8)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		streamHub: fakeHub,
 		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
-			return desktop.DisplayMetrics{
-				LogicalX:      0,
-				LogicalY:      0,
-				LogicalWidth:  1920,
-				LogicalHeight: 1080,
-				PixelWidth:    1920,
-				PixelHeight:   1080,
-			}
+			return desktop.DisplayMetrics{LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080, PixelWidth: 1920, PixelHeight: 1080}
 		},
 		sendInput: func(_ context.Context, _ string, ev desktop.UnifiedInput) error {
 			inputMu.Lock()
@@ -113,19 +71,10 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 			return nil
 		},
 	}
-
-	viewerID, err := mesh.GenerateIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewerNode, err := mesh.NewNode(mesh.NodeConfig{Identity: viewerID, ListenAddr: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	viewerID := tbVal(mesh.GenerateIdentity())(t)
+	viewerNode := tbVal(mesh.NewNode(mesh.NodeConfig{Identity: viewerID, ListenAddr: "127.0.0.1:0"}))(t)
 	defer func() { _ = viewerNode.Close() }()
-
-	reasm := mesh.NewDatagramReassembler(mesh.ReassemblerConfig{})
-	framesCh := make(chan mesh.ReassembledFrame, 16)
+	reasm, framesCh := mesh.NewDatagramReassembler(mesh.ReassemblerConfig{}), make(chan mesh.ReassembledFrame, 16)
 	viewerNode.HandleDatagram(mesh.DatagramVideoNALU, func(_ mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
 		frame, rerr := reasm.PushDecoded(hdr, payload)
 		if rerr == nil && frame != nil {
@@ -135,233 +84,111 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 			}
 		}
 	})
-
 	hostNode := h.MeshNode()
-	_, hostPort, err := net.SplitHostPort(hostNode.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, hostPort := tbVal2(net.SplitHostPort(hostNode.LocalAddr().String()))(t)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
 	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	// 1. Viewer sends PLI -> host starts streaming Desktop v2 frames over DatagramVideoNALU.
-	if err := viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 0); err != nil {
-		t.Fatalf("SendVideoPLI initial failed: %v", err)
-	}
-
+	tbMustf(t, viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 0), "SendVideoPLI initial failed: %v")
 	var gotConfig, gotIDR bool
 	deadline := time.After(5 * time.Second)
 	for !(gotConfig && gotIDR) {
 		select {
 		case fr := <-framesCh:
 			hdr, _, derr := DecodeV2Frame(fr.Payload)
-			if derr != nil {
-				t.Fatalf("DecodeV2Frame from QUIC datagram failed: %v", derr)
-			}
-			if hdr.MsgType == V2MsgCodecConfig {
-				gotConfig = true
-			}
-			if hdr.MsgType == V2MsgVideoFrame && hdr.Flags&V2FlagKey != 0 {
-				gotIDR = true
-			}
+			tbFailIf(t, derr != nil, "DecodeV2Frame from QUIC datagram failed: %v", derr)
+			tbIf(hdr.MsgType == V2MsgCodecConfig, func() { gotConfig = true })
+			tbIf(hdr.MsgType == V2MsgVideoFrame && hdr.Flags&V2FlagKey != 0, func() { gotIDR = true })
 		case <-deadline:
 			t.Fatalf("timed out waiting for V2 config+IDR over QUIC datagram (config=%v idr=%v stats=%+v)", gotConfig, gotIDR, bridge.Stats())
 		}
 	}
-
-	// 2. Subsequent PLI triggers ForceKeyframe on active stream controller.
 	beforeKF := ctrl.keyframes.Load()
-	if err := viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 1); err != nil {
-		t.Fatalf("SendVideoPLI second failed: %v", err)
-	}
+	tbMustf(t, viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 1), "SendVideoPLI second failed: %v")
 	kfDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(kfDeadline) && ctrl.keyframes.Load() == beforeKF {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if ctrl.keyframes.Load() <= beforeKF {
-		t.Fatalf("expected ForceKeyframe on second PLI, keyframes=%d (before=%d)", ctrl.keyframes.Load(), beforeKF)
-	}
-
-	// 3. Input datagrams enforce Coordinator lease and peer control toggle.
+	tbLazyF(t, ctrl.keyframes.Load() <= beforeKF, "expected ForceKeyframe on second PLI, keyframes=%d (before=%d)", func() []any { return []any{ctrl.keyframes.Load(), beforeKF} })
 	coordTarget := srv.normalizeCoordTarget("local")
-	if _, err := srv.desktopCoord().ClaimControl(coordTarget, "other-owner", "Other Viewer", true); err != nil {
-		t.Fatalf("ClaimControl failed: %v", err)
-	}
-
-	nx := 0.5
-	ny := 0.25
-	envBytes, err := json.Marshal(MeshDesktopInputEnvelope{
-		ClientID: "mesh-viewer-1",
-		Event: &V2InputEvent{
-			Kind: "mouse_move",
-			NX:   &nx,
-			NY:   &ny,
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 10, envBytes); err != nil {
-		t.Fatalf("SendInputEvent while leased failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(srv.desktopCoord().ClaimControl(coordTarget, "other-owner", "Other Viewer", true)), "ClaimControl failed: %v")
+	nx, ny := 0.5, 0.25
+	envBytes := tbVal(json.Marshal(MeshDesktopInputEnvelope{ClientID: "mesh-viewer-1", Event: &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny}}))(t)
+	tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 10, envBytes), "SendInputEvent while leased failed: %v")
 	denyDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(denyDeadline) && bridge.Stats().InputEventsDenied == 0 {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if bridge.Stats().InputEventsDenied == 0 {
-		t.Fatalf("expected input datagram to be denied while another owner holds control lease, stats=%+v", bridge.Stats())
-	}
+	tbLazyF(t, bridge.Stats().InputEventsDenied == 0, "expected input datagram to be denied while another owner holds control lease, stats=%+v", func() []any { return []any{bridge.Stats()} })
 	inputMu.Lock()
 	if len(gotInput) != 0 {
 		inputMu.Unlock()
 		t.Fatalf("expected zero dispatched inputs while leased, got %+v", gotInput)
 	}
 	inputMu.Unlock()
-
-	// Release lease and claim for our viewer -> input should dispatch to localSendInputV2.
 	srv.desktopCoord().ReleaseControl(coordTarget, "other-owner")
-	if _, err := srv.desktopCoord().ClaimControl(coordTarget, "mesh-viewer-1", "Mesh Viewer", false); err != nil {
-		t.Fatalf("ClaimControl viewer failed: %v", err)
-	}
-	if err := viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 11, envBytes); err != nil {
-		t.Fatalf("SendInputEvent allowed failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(srv.desktopCoord().ClaimControl(coordTarget, "mesh-viewer-1", "Mesh Viewer", false)), "ClaimControl viewer failed: %v")
+	tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 11, envBytes), "SendInputEvent allowed failed: %v")
 	select {
 	case ev := <-inputCh:
-		if ev.Kind != "mouse_move" || ev.X == nil || ev.Y == nil || *ev.X != 960 || *ev.Y != 270 {
-			t.Fatalf("unexpected dispatched UnifiedInput: %+v", ev)
-		}
+		tbFailIf(t, ev.Kind != "mouse_move" || ev.X == nil || ev.Y == nil || *ev.X != 960 || *ev.Y != 270, "unexpected dispatched UnifiedInput: %+v", ev)
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for dispatched QUIC input event, stats=%+v", bridge.Stats())
 	}
-
-	// Clean shutdown detaches bridge and stops streams.
 	bridge.Close()
 	if st := bridge.Stats(); st.ActiveVideoStreams != 0 {
 		t.Fatalf("expected 0 active streams after Close(), got %+v", st)
 	}
 }
-
 func TestDesktopMeshBridgeDeniesInputWhenPeerControlDisabled(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := true
-	allowView := true
-	allowCtrl := false
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Mesh:        &config.MeshConfig{Enabled: &enabled},
-		Desktop: config.DesktopConfig{
-			AllowPeerView:    &allowView,
-			AllowPeerControl: &allowCtrl,
-		},
-	}
+	store, enabled, allowView, allowCtrl := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), true, true, false
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled}, Desktop: config.DesktopConfig{AllowPeerView: &allowView, AllowPeerControl: &allowCtrl}}
 	h := hub.New(cfg, store, nil, harness.NewRegistry())
 	defer h.Close()
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(t.Context())
 	bridge := srv.DesktopMeshBridge()
-	if bridge == nil {
-		t.Fatal("expected DesktopMeshBridge to attach")
-	}
-
-	viewerID, err := mesh.GenerateIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	viewerNode, err := mesh.NewNode(mesh.NodeConfig{Identity: viewerID, ListenAddr: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailNowIf(t, bridge == nil, "expected DesktopMeshBridge to attach")
+	viewerID := tbVal(mesh.GenerateIdentity())(t)
+	viewerNode := tbVal(mesh.NewNode(mesh.NodeConfig{Identity: viewerID, ListenAddr: "127.0.0.1:0"}))(t)
 	defer func() { _ = viewerNode.Close() }()
-
 	hostNode := h.MeshNode()
-	_, hostPort, err := net.SplitHostPort(hostNode.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, hostPort := tbVal2(net.SplitHostPort(hostNode.LocalAddr().String()))(t)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
 	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
-
 	nx, ny := 0.5, 0.5
-	envBytes, _ := json.Marshal(MeshDesktopInputEnvelope{
-		ClientID: "mesh-viewer-ro",
-		Event:    &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny},
-	})
+	envBytes, _ := json.Marshal(MeshDesktopInputEnvelope{ClientID: "mesh-viewer-ro", Event: &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny}})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 1, envBytes); err != nil {
-		t.Fatalf("SendInputEvent failed: %v", err)
-	}
+	tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, 1, envBytes), "SendInputEvent failed: %v")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && bridge.Stats().InputEventsDenied == 0 {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if bridge.Stats().InputEventsDenied == 0 || bridge.Stats().InputEventsHandled != 0 {
-		t.Fatalf("expected input denied when AllowPeerControl=false, stats=%+v", bridge.Stats())
-	}
+	tbLazyF(t, bridge.Stats().InputEventsDenied == 0 || bridge.Stats().InputEventsHandled != 0, "expected input denied when AllowPeerControl=false, stats=%+v", func() []any { return []any{bridge.Stats()} })
 }
-
 func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := true
-	allowView := true
-	allowCtrl := true
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Mesh:        &config.MeshConfig{Enabled: &enabled},
-		Desktop: config.DesktopConfig{
-			AllowPeerView:    &allowView,
-			AllowPeerControl: &allowCtrl,
-		},
-	}
+	tbMust(t, err)
+	enabled, allowView, allowCtrl := true, true, true
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled}, Desktop: config.DesktopConfig{AllowPeerView: &allowView, AllowPeerControl: &allowCtrl}}
 	h := hub.New(cfg, store, nil, harness.NewRegistry())
 	defer h.Close()
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	defer srv.Shutdown(t.Context())
-
 	bridge := srv.DesktopMeshBridge()
-	if bridge == nil {
-		t.Fatal("expected DesktopMeshBridge to attach")
-	}
-
-	ctrl := &testFakeStreamCtrl{}
-	deltaTrigger := make(chan byte, 16)
-	fakeHub := desktop.NewStreamHub(func(
-		ctx context.Context,
-		preset, codec string,
-		onMeta func(desktop.H264Meta) error,
-		onReady func(desktop.StreamControl),
-		onChunk func(desktop.H264Chunk) error,
-	) error {
-		if err := onMeta(desktop.H264Meta{
-			Width: 1280, Height: 720,
-			LogicalX: 0, LogicalY: 0, LogicalWidth: 1280, LogicalHeight: 720,
-			FPS: 30, BitrateKbps: 2000, Preset: preset, Codec: codec, Backend: "fake/mesh",
-		}); err != nil {
+	tbFailNowIf(t, bridge == nil, "expected DesktopMeshBridge to attach")
+	ctrl, deltaTrigger := &testFakeStreamCtrl{}, make(chan byte, 16)
+	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+		if err := onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalX: 0, LogicalY: 0, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, BitrateKbps: 2000, Preset: preset, Codec: codec, Backend: "fake/mesh"}); err != nil {
 			return err
 		}
-		if onReady != nil {
-			onReady(ctrl)
-		}
+		tbIf(onReady != nil, func() { onReady(ctrl) })
 		if err := onChunk(makeTestH264IDRChunk(0xC1, 32)); err != nil {
 			return err
 		}
@@ -377,15 +204,11 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 		}
 	})
 	defer fakeHub.Close()
-
 	inputCh := make(chan desktop.UnifiedInput, 32)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		streamHub: fakeHub,
 		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
-			return desktop.DisplayMetrics{
-				LogicalWidth: 1280, LogicalHeight: 720,
-				PixelWidth: 1280, PixelHeight: 720,
-			}
+			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
 		},
 		sendInput: func(_ context.Context, _ string, ev desktop.UnifiedInput) error {
 			select {
@@ -395,43 +218,25 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 			return nil
 		},
 	}
-
 	viewerID, err := mesh.GenerateIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	viewerNode, err := mesh.NewNode(mesh.NodeConfig{Identity: viewerID, ListenAddr: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer func() { _ = viewerNode.Close() }()
-
 	hostNode := h.MeshNode()
 	_, hostPort, err := net.SplitHostPort(hostNode.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
 	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
-
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-
-	// 1. Unregistered non-zero DisplaySlot fails closed for StartVideoStream, PLI, and Input.
 	if err := bridge.StartVideoStream(viewerNode.PeerID(), 7, "", ""); err == nil || !strings.Contains(err.Error(), ErrCodeUnsupportedSlot) {
 		t.Fatalf("expected ErrCodeUnsupportedSlot for unregistered DisplaySlot=7, got %v", err)
 	}
-	if err := viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 7, 1); err != nil {
-		t.Fatalf("SendVideoPLI slot=7 failed: %v", err)
-	}
+	tbMustf(t, viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 7, 1), "SendVideoPLI slot=7 failed: %v")
 	nx, ny := 0.5, 0.5
-	badSlotInput, _ := json.Marshal(MeshDesktopInputEnvelope{
-		ClientID: "slot7-client",
-		Event:    &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny},
-	})
-	if err := viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 7, 1, badSlotInput); err != nil {
-		t.Fatalf("SendInputEvent slot=7 failed: %v", err)
-	}
+	badSlotInput, _ := json.Marshal(MeshDesktopInputEnvelope{ClientID: "slot7-client", Event: &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny}})
+	tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 7, 1, badSlotInput), "SendInputEvent slot=7 failed: %v")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) && bridge.Stats().InputEventsDenied == 0 {
 		time.Sleep(15 * time.Millisecond)
@@ -439,44 +244,25 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 	if st := bridge.Stats(); st.ActiveVideoStreams != 0 || st.VideoFramesSent != 0 || st.InputEventsDenied == 0 || st.InputEventsHandled != 0 {
 		t.Fatalf("unregistered DisplaySlot=7 leaked into physical desktop: stats=%+v", st)
 	}
-
-	// 2. Multiple distinct clientIDs on DisplaySlot=0 reuse a single inputDispatcher.
 	for i := 0; i < 6; i++ {
-		raw, _ := json.Marshal(MeshDesktopInputEnvelope{
-			ClientID: fmt.Sprintf("distinct-client-%d", i),
-			Event:    &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny},
-		})
-		if err := viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, uint32(20+i), raw); err != nil {
-			t.Fatalf("SendInputEvent client %d failed: %v", i, err)
-		}
+		raw, _ := json.Marshal(MeshDesktopInputEnvelope{ClientID: fmt.Sprintf("distinct-client-%d", i), Event: &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny}})
+		tbMustf(t, viewerNode.SendInputEvent(ctx, hostNode.PeerID(), 0, uint32(20+i), raw), "SendInputEvent client %d failed: %v", i)
 	}
 	waitInputDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(waitInputDeadline) && bridge.Stats().InputEventsHandled < 6 {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if bridge.Stats().InputEventsHandled < 6 {
-		t.Fatalf("expected 6 handled input events, got %+v", bridge.Stats())
-	}
+	tbLazyF(t, bridge.Stats().InputEventsHandled < 6, "expected 6 handled input events, got %+v", func() []any { return []any{bridge.Stats()} })
 	bridge.mu.Lock()
 	sessCount := len(bridge.inputSess)
 	bridge.mu.Unlock()
-	if sessCount != 1 {
-		t.Fatalf("expected 1 reused input dispatcher per (peer, displaySlot), got %d", sessCount)
-	}
-
-	// 3. Peer disconnect terminates active capture goroutine and releases viewer slot cleanly.
-	if err := viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 1); err != nil {
-		t.Fatalf("SendVideoPLI slot=0 failed: %v", err)
-	}
+	tbFailIf(t, sessCount != 1, "expected 1 reused input dispatcher per (peer, displaySlot), got %d", sessCount)
+	tbMustf(t, viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 1), "SendVideoPLI slot=0 failed: %v")
 	startDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(startDeadline) && bridge.Stats().ActiveVideoStreams == 0 {
 		time.Sleep(15 * time.Millisecond)
 	}
-	if bridge.Stats().ActiveVideoStreams != 1 {
-		t.Fatalf("expected 1 active video stream after PLI, got %+v", bridge.Stats())
-	}
-
-	// Close viewer without calling StopVideoStream; feed deltas so send errors hit threshold and exit cleanly.
+	tbLazyF(t, bridge.Stats().ActiveVideoStreams != 1, "expected 1 active video stream after PLI, got %+v", func() []any { return []any{bridge.Stats()} })
 	_ = viewerNode.Close()
 	hostNode.DisconnectPeer(viewerNode.PeerID())
 	go func() {
@@ -489,7 +275,6 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 			time.Sleep(40 * time.Millisecond)
 		}
 	}()
-
 	abortDeadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(abortDeadline) && bridge.Stats().ActiveVideoStreams != 0 {
 		time.Sleep(25 * time.Millisecond)
@@ -503,14 +288,8 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 		totalViewers += n
 	}
 	srv.v2ViewersMu.Unlock()
-	if totalViewers != 0 {
-		t.Fatalf("expected desktop v2 viewer slots released after disconnect, got %d", totalViewers)
-	}
-
-	// 4. Post-Shutdown attachDesktopMeshBridge must not mount a new bridge.
+	tbFailIf(t, totalViewers != 0, "expected desktop v2 viewer slots released after disconnect, got %d", totalViewers)
 	_ = srv.Shutdown(ctx)
 	srv.attachDesktopMeshBridge(hostNode)
-	if srv.DesktopMeshBridge() != nil {
-		t.Fatal("expected attachDesktopMeshBridge after Shutdown to remain nil")
-	}
+	tbFailNowIf(t, srv.DesktopMeshBridge() != nil, "expected attachDesktopMeshBridge after Shutdown to remain nil")
 }

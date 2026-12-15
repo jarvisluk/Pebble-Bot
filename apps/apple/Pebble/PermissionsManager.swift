@@ -1,72 +1,18 @@
-import Foundation
-import Network
-import Observation
-import UserNotifications
+import Foundation; import Network; import Observation; import UserNotifications
 #if os(iOS)
 import AVFoundation
 #elseif os(macOS)
-import ApplicationServices
-import CoreGraphics
+import ApplicationServices; import CoreGraphics
 #endif
-
-enum UnboxPermStatus: String, Equatable {
-    case granted
-    case denied
-    case notDetermined
-    case requested
-    case unsupported
-}
-
-enum UnboxPermGroup: String, Equatable {
-    case essentials
-    case qrPairing
-    case remoteDesktop
-    case advanced
-}
-
-struct UnboxPermissionItem: Identifiable, Equatable {
-    let id: String
-    let group: UnboxPermGroup
-    let titleKey: String
-    let fallbackTitle: String
-    let descKey: String
-    let fallbackDesc: String
-    var shortPurposeKey: String? = nil
-    var status: UnboxPermStatus
-    var canPrompt: Bool
-    var canOpenSettings: Bool
-    var optional: Bool = false
-    var needsRestart: Bool = false
-}
-
-@MainActor
-@Observable
+enum UnboxPermStatus: String, Equatable { case granted; case denied; case notDetermined; case requested; case unsupported }; enum UnboxPermGroup: String, Equatable { case essentials; case qrPairing; case remoteDesktop; case advanced }; struct UnboxPermissionItem: Identifiable, Equatable { let id: String; let group: UnboxPermGroup; let titleKey: String; let fallbackTitle: String; let descKey: String; let fallbackDesc: String; var shortPurposeKey: String? = nil; var status: UnboxPermStatus; var canPrompt: Bool; var canOpenSettings: Bool; var optional: Bool = false; var needsRestart: Bool = false }
+@MainActor @Observable
 final class PermissionsManager {
-    static let shared = PermissionsManager()
-
-    private static let doneKey = "pebble.unboxPermsDone"
-    private static let networkPrimedKey = "pebble.unboxNetworkPrimed"
-
-    var items: [UnboxPermissionItem] = []
-    var loading = false
-    var requesting = false
-    var busyItemId = ""
-    var feedback = ""
-    var unboxDone: Bool = UserDefaults.standard.bool(forKey: PermissionsManager.doneKey)
-    var isTranslocatedOrDMG = false
-    var guidedAutoChain = false
-    var guidedActiveItemId = ""
-    var grantSuccessSeq = 0
-    var attemptCounts: [String: Int] = [:]
-
+    static let shared = PermissionsManager(); private static let doneKey = "pebble.unboxPermsDone"; private static let networkPrimedKey = "pebble.unboxNetworkPrimed"; var items: [UnboxPermissionItem] = []; var loading = false; var requesting = false; var busyItemId = ""; var feedback = ""; var unboxDone: Bool = UserDefaults.standard.bool(forKey: PermissionsManager.doneKey); var isTranslocatedOrDMG = false; var guidedAutoChain = false; var guidedActiveItemId = ""; var grantSuccessSeq = 0; var attemptCounts: [String: Int] = [:]
     @ObservationIgnored weak var fallbackHub: HubStore?
     @ObservationIgnored private var networkPrimed: Bool = UserDefaults.standard.bool(forKey: PermissionsManager.networkPrimedKey)
     @ObservationIgnored private var followUpTask: Task<Void, Never>?
     @ObservationIgnored private var liveMonitorTask: Task<Void, Never>?
-    @ObservationIgnored private var refreshInFlight = false
-    @ObservationIgnored private var lastAutoDaemonReloadAt: Date = .distantPast
-    @ObservationIgnored private var activeBoostUntil: Date = .distantPast
-
+    @ObservationIgnored private var refreshInFlight = false; @ObservationIgnored private var lastAutoDaemonReloadAt: Date = .distantPast; @ObservationIgnored private var activeBoostUntil: Date = .distantPast
     var autoAdvanceOnGrantAll: Bool {
         #if os(macOS)
         return false
@@ -74,7 +20,6 @@ final class PermissionsManager {
         return true
         #endif
     }
-
     var subtitleKey: String {
         #if os(macOS)
         return "ubPermSubMac"
@@ -82,56 +27,7 @@ final class PermissionsManager {
         return "ubPermSubMobile"
         #endif
     }
-
-    var essentialItems: [UnboxPermissionItem] {
-        items.filter { $0.group == .essentials }
-    }
-
-    var qrItems: [UnboxPermissionItem] {
-        items.filter { $0.group == .qrPairing }
-    }
-
-    var remoteDesktopItems: [UnboxPermissionItem] {
-        items.filter { $0.group == .remoteDesktop }
-    }
-
-    var advancedItems: [UnboxPermissionItem] {
-        items.filter { $0.group == .advanced }
-    }
-
-    var remoteDesktopGrantedCount: Int {
-        remoteDesktopItems.filter { $0.status == .granted || $0.status == .requested }.count
-    }
-
-    var allRemoteDesktopGranted: Bool {
-        !remoteDesktopItems.isEmpty && remoteDesktopGrantedCount == remoteDesktopItems.count
-    }
-
-    var hasPendingRemoteDesktop: Bool {
-        remoteDesktopItems.contains { $0.status != .granted && $0.status != .requested }
-    }
-
-    var hasPromptableRemoteDesktop: Bool {
-        remoteDesktopItems.contains { ($0.canPrompt || $0.canOpenSettings) && $0.status != .granted && $0.status != .requested }
-    }
-
-    var hasAnyNeedsRestart: Bool {
-        items.contains { $0.needsRestart }
-    }
-
-    var coreItems: [UnboxPermissionItem] {
-        let filtered = items.filter { !$0.optional }
-        return filtered.isEmpty ? items : filtered
-    }
-
-    var grantedCoreCount: Int {
-        coreItems.filter { $0.status == .granted || $0.status == .requested }.count
-    }
-
-    var allCoreGranted: Bool {
-        !coreItems.isEmpty && grantedCoreCount == coreItems.count
-    }
-
+    var essentialItems: [UnboxPermissionItem] { items.filter { $0.group == .essentials } }; var qrItems: [UnboxPermissionItem] { items.filter { $0.group == .qrPairing } }; var remoteDesktopItems: [UnboxPermissionItem] { items.filter { $0.group == .remoteDesktop } }; var advancedItems: [UnboxPermissionItem] { items.filter { $0.group == .advanced } }; var remoteDesktopGrantedCount: Int { remoteDesktopItems.filter { $0.status == .granted || $0.status == .requested }.count }; var allRemoteDesktopGranted: Bool { !remoteDesktopItems.isEmpty && remoteDesktopGrantedCount == remoteDesktopItems.count }; var hasPendingRemoteDesktop: Bool { remoteDesktopItems.contains { $0.status != .granted && $0.status != .requested } }; var hasPromptableRemoteDesktop: Bool { remoteDesktopItems.contains { ($0.canPrompt || $0.canOpenSettings) && $0.status != .granted && $0.status != .requested } }; var hasAnyNeedsRestart: Bool { items.contains { $0.needsRestart } }; var coreItems: [UnboxPermissionItem] { let filtered = items.filter { !$0.optional }; return filtered.isEmpty ? items : filtered }; var grantedCoreCount: Int { coreItems.filter { $0.status == .granted || $0.status == .requested }.count }; var allCoreGranted: Bool { !coreItems.isEmpty && grantedCoreCount == coreItems.count }
     var hasUngrantedCore: Bool {
         #if os(macOS)
         return coreItems.contains { $0.status != .granted && $0.status != .requested }
@@ -139,462 +35,70 @@ final class PermissionsManager {
         return coreItems.contains { $0.id != "network" && $0.status != .granted }
         #endif
     }
-
-    var hasPromptableUngranted: Bool {
-        items.contains { $0.canPrompt && $0.status != .granted && $0.status != .requested }
-    }
-
+    var hasPromptableUngranted: Bool { items.contains { $0.canPrompt && $0.status != .granted && $0.status != .requested } }
     private init() {
         #if os(macOS)
-        let bundlePath = Bundle.main.bundleURL.path
-        isTranslocatedOrDMG = bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")
+        let bundlePath = Bundle.main.bundleURL.path; isTranslocatedOrDMG = bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")
         #endif
     }
-
     func canResetTCC(for item: UnboxPermissionItem) -> Bool {
         #if os(macOS)
-        guard item.group == .remoteDesktop, item.status != .granted, item.status != .requested else {
-            return false
-        }
-        return attemptCounts[item.id, default: 0] >= 1
+        guard item.group == .remoteDesktop, item.status != .granted, item.status != .requested else { return false }; return attemptCounts[item.id, default: 0] >= 1
         #else
         return false
         #endif
     }
-
-    func hasAttempted(_ item: UnboxPermissionItem) -> Bool {
-        attemptCounts[item.id, default: 0] >= 1
-    }
-
-    func markUnboxDone() {
-        stopGuidedRemoteAuth()
-        unboxDone = true
-        UserDefaults.standard.set(true, forKey: Self.doneKey)
-    }
-
-    private func markNetworkPrimed() {
-        networkPrimed = true
-        UserDefaults.standard.set(true, forKey: Self.networkPrimedKey)
-    }
-
-    func startLiveMonitor() {
-        guard liveMonitorTask == nil else { return }
-        liveMonitorTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled, let self else { return }
-                let shouldPoll = Date() < self.activeBoostUntil
-                    || self.guidedAutoChain
-                    || self.items.isEmpty
-                    || self.items.contains(where: { !$0.optional && $0.status != .granted && $0.status != .requested })
-                if shouldPoll && !self.requesting && self.busyItemId.isEmpty {
-                    await self.refresh(silent: true)
-                }
-            }
-        }
-    }
-
-    func stopLiveMonitor() {
-        liveMonitorTask?.cancel()
-        liveMonitorTask = nil
-        followUpTask?.cancel()
-        followUpTask = nil
-    }
-
-    func stopGuidedRemoteAuth() {
-        guidedAutoChain = false
-        guidedActiveItemId = ""
-    }
-
+    func hasAttempted(_ item: UnboxPermissionItem) -> Bool { attemptCounts[item.id, default: 0] >= 1 }; func markUnboxDone() { stopGuidedRemoteAuth(); unboxDone = true; UserDefaults.standard.set(true, forKey: Self.doneKey) }; private func markNetworkPrimed() { networkPrimed = true; UserDefaults.standard.set(true, forKey: Self.networkPrimedKey) }; func startLiveMonitor() { guard liveMonitorTask == nil else { return }; liveMonitorTask = Task { [weak self] in while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(900)); guard !Task.isCancelled, let self else { return }; let shouldPoll = Date() < self.activeBoostUntil || self.guidedAutoChain || self.items.isEmpty || self.items.contains(where: { !$0.optional && $0.status != .granted && $0.status != .requested }); if shouldPoll && !self.requesting && self.busyItemId.isEmpty { await self.refresh(silent: true) } } } }; func stopLiveMonitor() { liveMonitorTask?.cancel(); liveMonitorTask = nil; followUpTask?.cancel(); followUpTask = nil }; func stopGuidedRemoteAuth() { guidedAutoChain = false; guidedActiveItemId = "" }
     func refresh(silent: Bool = false) async {
-        guard !refreshInFlight else { return }
-        refreshInFlight = true
-        let showSpinner = !silent || items.isEmpty
-        if showSpinner {
-            loading = true
-        }
-        defer {
-            if showSpinner {
-                loading = false
-            }
-            refreshInFlight = false
-        }
-
-        let prevStatuses = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.status) })
-
-        await PushManager.shared.refreshAuthorizationStatus()
-        let notifItem = mapNotificationItem(PushManager.shared.authStatus)
-
+        guard !refreshInFlight else { return }; refreshInFlight = true; let showSpinner = !silent || items.isEmpty; if showSpinner { loading = true }; defer { if showSpinner { loading = false }; refreshInFlight = false }; let prevStatuses = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.status) }); await PushManager.shared.refreshAuthorizationStatus(); let notifItem = mapNotificationItem(PushManager.shared.authStatus)
         #if os(macOS)
-        var built = [notifItem]
-        var hostResp: DesktopPermissionsResp? = nil
-        if DesktopHostManager.shared.ready {
-            hostResp = await DesktopHostManager.shared.fetchHostPermissionsResponse()
-        } else if let hub = fallbackHub, hub.isConnected {
-            hostResp = try? await hub.fetchDesktopPermissions("local")
-        } else if await DesktopHostManager.shared.waitUntilReady(maxWaitMs: silent ? 240 : 1400) {
-            hostResp = await DesktopHostManager.shared.fetchHostPermissionsResponse()
-        }
-
-        let mainBundleAXTrusted = AXIsProcessTrusted()
-        let mainBundleSRTrusted = CGPreflightScreenCaptureAccess()
-        var detectedDivergenceOrRestart = hostResp?.needsRestart == true
-
-        let bundlePath = Bundle.main.bundleURL.path
-        isTranslocatedOrDMG = (hostResp?.translocated == true)
-            || bundlePath.hasPrefix("/Volumes/")
-            || bundlePath.contains("/AppTranslocation/")
-
-        for hp in (hostResp?.items ?? []) where hp.status != "unsupported" {
-            let isAdv = hp.id == "full_disk_access"
-            var mappedStatus = mapHostStatus(hp.status)
-            var itemNeedsRestart = hp.needsRestart == true
-            if hp.id == "accessibility" && mainBundleAXTrusted && mappedStatus != .granted {
-                mappedStatus = .granted
-                itemNeedsRestart = true
-                detectedDivergenceOrRestart = true
-            } else if hp.id == "screen_recording" && mainBundleSRTrusted && mappedStatus != .granted {
-                mappedStatus = .granted
-                itemNeedsRestart = true
-                detectedDivergenceOrRestart = true
-            }
-            built.append(UnboxPermissionItem(
-                id: hp.id,
-                group: isAdv ? .advanced : .remoteDesktop,
-                titleKey: "deskPermName_\(hp.id)",
-                fallbackTitle: hp.name,
-                descKey: "deskPermDesc_\(hp.id)",
-                fallbackDesc: hp.description,
-                shortPurposeKey: isAdv ? nil : "ubPermCap_\(hp.id)",
-                status: mappedStatus,
-                canPrompt: hp.canPrompt ?? false,
-                canOpenSettings: hp.canOpenSettings ?? true,
-                optional: isAdv,
-                needsRestart: itemNeedsRestart
-            ))
-        }
-        items = built
-
-        var newlyGrantedIds: Set<String> = []
-        for item in built where item.status == .granted {
-            if let prev = prevStatuses[item.id], prev != .granted {
-                newlyGrantedIds.insert(item.id)
-            }
-        }
-        if !newlyGrantedIds.isEmpty {
-            grantSuccessSeq += 1
-            feedback = ""
-        }
-
-        // During onboarding (or shortly after a user permission action), silently hot-reload
-        // `host-daemon` so newly granted SkyLight/CG TCC tokens apply without closing the window.
-        if detectedDivergenceOrRestart,
-           DesktopHostManager.shared.ready,
-           (!unboxDone || Date() < activeBoostUntil),
-           Date().timeIntervalSince(lastAutoDaemonReloadAt) > 4.0 {
-            lastAutoDaemonReloadAt = Date()
-            if await DesktopHostManager.shared.reloadDaemonForPermissions(),
-               let refreshed = await DesktopHostManager.shared.fetchHostPermissionsResponse() {
-                items = [notifItem] + (refreshed.items ?? [])
-                    .filter { $0.status != "unsupported" }
-                    .map { hp in
-                        let isAdv = hp.id == "full_disk_access"
-                        return UnboxPermissionItem(
-                            id: hp.id,
-                            group: isAdv ? .advanced : .remoteDesktop,
-                            titleKey: "deskPermName_\(hp.id)",
-                            fallbackTitle: hp.name,
-                            descKey: "deskPermDesc_\(hp.id)",
-                            fallbackDesc: hp.description,
-                            shortPurposeKey: isAdv ? nil : "ubPermCap_\(hp.id)",
-                            status: mapHostStatus(hp.status),
-                            canPrompt: hp.canPrompt ?? false,
-                            canOpenSettings: hp.canOpenSettings ?? true,
-                            optional: isAdv,
-                            needsRestart: hp.needsRestart == true
-                        )
-                    }
-            }
-        }
-
-        if guidedAutoChain {
-            await advanceGuidedChainIfNeeded()
-        }
+        var built = [notifItem]; var hostResp: DesktopPermissionsResp? = nil; if DesktopHostManager.shared.ready { hostResp = await DesktopHostManager.shared.fetchHostPermissionsResponse() } else if let hub = fallbackHub, hub.isConnected { hostResp = try? await hub.fetchDesktopPermissions("local") } else if await DesktopHostManager.shared.waitUntilReady(maxWaitMs: silent ? 240 : 1400) { hostResp = await DesktopHostManager.shared.fetchHostPermissionsResponse() }; let mainBundleAXTrusted = AXIsProcessTrusted(); let mainBundleSRTrusted = CGPreflightScreenCaptureAccess(); var detectedDivergenceOrRestart = hostResp?.needsRestart == true; let bundlePath = Bundle.main.bundleURL.path; isTranslocatedOrDMG = (hostResp?.translocated == true) || bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")
+        for hp in (hostResp?.items ?? []) where hp.status != "unsupported" { let isAdv = hp.id == "full_disk_access"; var mappedStatus = mapHostStatus(hp.status); var itemNeedsRestart = hp.needsRestart == true; if hp.id == "accessibility" && mainBundleAXTrusted && mappedStatus != .granted { mappedStatus = .granted; itemNeedsRestart = true; detectedDivergenceOrRestart = true } else if hp.id == "screen_recording" && mainBundleSRTrusted && mappedStatus != .granted { mappedStatus = .granted; itemNeedsRestart = true; detectedDivergenceOrRestart = true }; built.append(UnboxPermissionItem(id: hp.id, group: isAdv ? .advanced : .remoteDesktop, titleKey: "deskPermName_\(hp.id)", fallbackTitle: hp.name, descKey: "deskPermDesc_\(hp.id)", fallbackDesc: hp.description, shortPurposeKey: isAdv ? nil : "ubPermCap_\(hp.id)", status: mappedStatus, canPrompt: hp.canPrompt ?? false, canOpenSettings: hp.canOpenSettings ?? true, optional: isAdv, needsRestart: itemNeedsRestart)) }; items = built; var newlyGrantedIds: Set<String> = []; for item in built where item.status == .granted { if let prev = prevStatuses[item.id], prev != .granted { newlyGrantedIds.insert(item.id) } }; if !newlyGrantedIds.isEmpty { grantSuccessSeq += 1; feedback = "" }
+        if detectedDivergenceOrRestart, DesktopHostManager.shared.ready, (!unboxDone || Date() < activeBoostUntil), Date().timeIntervalSince(lastAutoDaemonReloadAt) > 4.0 { lastAutoDaemonReloadAt = Date(); if await DesktopHostManager.shared.reloadDaemonForPermissions(), let refreshed = await DesktopHostManager.shared.fetchHostPermissionsResponse() { items = [notifItem] + (refreshed.items ?? []).filter { $0.status != "unsupported" }.map { hp in let isAdv = hp.id == "full_disk_access"; return UnboxPermissionItem(id: hp.id, group: isAdv ? .advanced : .remoteDesktop, titleKey: "deskPermName_\(hp.id)", fallbackTitle: hp.name, descKey: "deskPermDesc_\(hp.id)", fallbackDesc: hp.description, shortPurposeKey: isAdv ? nil : "ubPermCap_\(hp.id)", status: mapHostStatus(hp.status), canPrompt: hp.canPrompt ?? false, canOpenSettings: hp.canOpenSettings ?? true, optional: isAdv, needsRestart: hp.needsRestart == true) } } }; if guidedAutoChain { await advanceGuidedChainIfNeeded() }
         #elseif os(iOS)
-        let camAuth = AVCaptureDevice.authorizationStatus(for: .video)
-        let camStatus: UnboxPermStatus = switch camAuth {
-        case .authorized: .granted
-        case .denied, .restricted: .denied
-        default: .notDetermined
-        }
-        let camItem = UnboxPermissionItem(
-            id: "camera",
-            group: .qrPairing,
-            titleKey: "ubPermCameraName",
-            fallbackTitle: "Camera",
-            descKey: "ubPermCameraDesc",
-            fallbackDesc: "Scan pairing QR code.",
-            status: camStatus,
-            canPrompt: camAuth == .notDetermined,
-            canOpenSettings: true,
-            optional: true
-        )
-        let netItem = UnboxPermissionItem(
-            id: "network",
-            group: .essentials,
-            titleKey: "ubPermNetworkName",
-            fallbackTitle: "Wireless Data & Local Network",
-            descKey: "ubPermNetworkDesc",
-            fallbackDesc: "Connect to your host over LAN or Tailcat.",
-            status: networkPrimed ? .requested : .notDetermined,
-            canPrompt: !networkPrimed,
-            canOpenSettings: true,
-            optional: false
-        )
-        items = [notifItem, netItem, camItem]
+        let camAuth = AVCaptureDevice.authorizationStatus(for: .video); let camStatus: UnboxPermStatus = switch camAuth { case .authorized: .granted; case .denied, .restricted: .denied; default: .notDetermined }; let camItem = UnboxPermissionItem(id: "camera", group: .qrPairing, titleKey: "ubPermCameraName", fallbackTitle: "Camera", descKey: "ubPermCameraDesc", fallbackDesc: "Scan pairing QR code.", status: camStatus, canPrompt: camAuth == .notDetermined, canOpenSettings: true, optional: true); let netItem = UnboxPermissionItem(id: "network", group: .essentials, titleKey: "ubPermNetworkName", fallbackTitle: "Wireless Data & Local Network", descKey: "ubPermNetworkDesc", fallbackDesc: "Connect to your host over LAN or Tailcat.", status: networkPrimed ? .requested : .notDetermined, canPrompt: !networkPrimed, canOpenSettings: true, optional: false); items = [notifItem, netItem, camItem]
         #endif
     }
-
     func requestAll() async {
-        guard !requesting else { return }
-        requesting = true
-        busyItemId = "all"
-        feedback = ""
-        defer {
-            requesting = false
-            busyItemId = ""
-        }
-
+        guard !requesting else { return }; requesting = true; busyItemId = "all"; feedback = ""; defer { requesting = false; busyItemId = "" }
         #if os(macOS)
-        await PushManager.shared.refreshAuthorizationStatus()
-        if PushManager.shared.authStatus == .notDetermined {
-            await PushManager.shared.requestPermissionAndRegister()
-        }
-        await primeLocalNetwork(duration: .milliseconds(600))
+        await PushManager.shared.refreshAuthorizationStatus(); if PushManager.shared.authStatus == .notDetermined { await PushManager.shared.requestPermissionAndRegister() }; await primeLocalNetwork(duration: .milliseconds(600))
         await startGuidedRemoteAuth()
         #elseif os(iOS)
-        await PushManager.shared.refreshAuthorizationStatus()
-        if PushManager.shared.authStatus == .notDetermined {
-            await PushManager.shared.requestPermissionAndRegister()
-        }
-        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: .video)
-        }
-        await primeWirelessData()
-        await primeLocalNetwork(duration: .milliseconds(800))
-        markNetworkPrimed()
+        await PushManager.shared.refreshAuthorizationStatus(); if PushManager.shared.authStatus == .notDetermined { await PushManager.shared.requestPermissionAndRegister() }; if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { _ = await AVCaptureDevice.requestAccess(for: .video) }; await primeWirelessData(); await primeLocalNetwork(duration: .milliseconds(800)); markNetworkPrimed()
         await refresh()
         #endif
     }
-
     func requestMobileUnboxIfNeeded() async {
         #if os(iOS)
-        guard !unboxDone, !requesting else { return }
-        requesting = true
-        busyItemId = "all"
-        defer {
-            requesting = false
-            busyItemId = ""
-        }
-        await PushManager.shared.refreshAuthorizationStatus()
-        if PushManager.shared.authStatus == .notDetermined {
-            await PushManager.shared.requestPermissionAndRegister()
-        }
-        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
-            _ = await AVCaptureDevice.requestAccess(for: .video)
-        }
-        await primeWirelessData()
-        await primeLocalNetwork(duration: .milliseconds(800))
-        markNetworkPrimed()
-        markUnboxDone()
+        guard !unboxDone, !requesting else { return }; requesting = true; busyItemId = "all"; defer { requesting = false; busyItemId = "" }; await PushManager.shared.refreshAuthorizationStatus(); if PushManager.shared.authStatus == .notDetermined { await PushManager.shared.requestPermissionAndRegister() }; if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined { _ = await AVCaptureDevice.requestAccess(for: .video) }; await primeWirelessData(); await primeLocalNetwork(duration: .milliseconds(800)); markNetworkPrimed(); markUnboxDone()
         await refresh()
         #endif
     }
-
     func startGuidedRemoteAuth() async {
         #if os(macOS)
-        await refresh(silent: true)
-        guard let firstPending = remoteDesktopItems.first(where: { $0.status != .granted && $0.status != .requested }) else {
-            stopGuidedRemoteAuth()
-            return
-        }
-        guidedAutoChain = true
-        guidedActiveItemId = firstPending.id
-        activeBoostUntil = Date().addingTimeInterval(60)
-        let alreadyTried = hasAttempted(firstPending)
+        await refresh(silent: true); guard let firstPending = remoteDesktopItems.first(where: { $0.status != .granted && $0.status != .requested }) else { stopGuidedRemoteAuth(); return }; guidedAutoChain = true; guidedActiveItemId = firstPending.id; activeBoostUntil = Date().addingTimeInterval(60); let alreadyTried = hasAttempted(firstPending)
         await performMacPermissionRequest(itemId: firstPending.id, openSettings: alreadyTried, reset: false)
         #endif
     }
-
-    func requestRemoteDesktopBundle() async {
-        await startGuidedRemoteAuth()
-    }
-
+    func requestRemoteDesktopBundle() async { await startGuidedRemoteAuth() }
     func requestItem(_ item: UnboxPermissionItem, openSettings: Bool, reset: Bool = false) async {
-        guard busyItemId.isEmpty else { return }
-        busyItemId = item.id
-        feedback = ""
-        activeBoostUntil = Date().addingTimeInterval(60)
-        defer { busyItemId = "" }
-
-        if item.id == "notifications" {
-            if openSettings || item.status == .denied {
-                if let url = platformNotificationSettingsURL {
-                    openSystemSettingsURL(url)
-                    feedback = L.t("deskPermOpened")
-                }
-            } else {
-                await PushManager.shared.requestPermissionAndRegister()
-                await refresh(silent: true)
-            }
-            return
-        }
-
+        guard busyItemId.isEmpty else { return }; busyItemId = item.id; feedback = ""; activeBoostUntil = Date().addingTimeInterval(60); defer { busyItemId = "" }; if item.id == "notifications" { if openSettings || item.status == .denied { if let url = platformNotificationSettingsURL { openSystemSettingsURL(url); feedback = L.t("deskPermOpened") } } else { await PushManager.shared.requestPermissionAndRegister(); await refresh(silent: true) }; return }
         #if os(iOS)
-        if item.id == "camera" {
-            if openSettings || item.status == .denied {
-                if let url = platformAppSettingsURL {
-                    openSystemSettingsURL(url)
-                    feedback = L.t("deskPermOpened")
-                }
-            } else {
-                _ = await AVCaptureDevice.requestAccess(for: .video)
-                await refresh(silent: true)
-            }
-            return
-        }
-        if item.id == "network" {
-            if openSettings {
-                if let url = platformAppSettingsURL {
-                    openSystemSettingsURL(url)
-                    feedback = L.t("deskPermOpened")
-                }
-            } else {
-                await primeWirelessData()
-                await primeLocalNetwork(duration: .milliseconds(800))
-                markNetworkPrimed()
-                await refresh(silent: true)
-            }
-            return
-        }
+        if item.id == "camera" { if openSettings || item.status == .denied { if let url = platformAppSettingsURL { openSystemSettingsURL(url); feedback = L.t("deskPermOpened") } } else { _ = await AVCaptureDevice.requestAccess(for: .video); await refresh(silent: true) }; return }; if item.id == "network" { if openSettings { if let url = platformAppSettingsURL { openSystemSettingsURL(url); feedback = L.t("deskPermOpened") } } else { await primeWirelessData(); await primeLocalNetwork(duration: .milliseconds(800)); markNetworkPrimed(); await refresh(silent: true) }; return }
         #endif
-
         #if os(macOS)
         await performMacPermissionRequest(itemId: item.id, openSettings: openSettings, reset: reset)
         #endif
     }
-
     func reloadServiceNow() async {
         #if os(macOS)
-        guard busyItemId.isEmpty else { return }
-        busyItemId = "reload"
-        defer { busyItemId = "" }
-        if await DesktopHostManager.shared.reloadDaemonForPermissions() {
-            await refresh(silent: true)
-            feedback = L.t("deskPermApplied")
-        }
+        guard busyItemId.isEmpty else { return }; busyItemId = "reload"; defer { busyItemId = "" }; if await DesktopHostManager.shared.reloadDaemonForPermissions() { await refresh(silent: true); feedback = L.t("deskPermApplied") }
         #endif
     }
-
     #if os(macOS)
-    private func performMacPermissionRequest(itemId: String, openSettings: Bool, reset: Bool) async {
-        if reset {
-            attemptCounts[itemId] = 1
-        } else {
-            attemptCounts[itemId, default: 0] += 1
-        }
-
-        var res: DesktopPermissionRequestResp? = nil
-        if DesktopHostManager.shared.ready {
-            res = await DesktopHostManager.shared.requestHostPermission(itemId, openSettings: openSettings, reset: reset)
-        } else if let hub = fallbackHub, hub.isConnected {
-            res = try? await hub.requestDesktopPermission(target: "local", permission: itemId, openSettings: openSettings, reset: reset)
-        }
-
-        if let res {
-            if reset {
-                feedback = L.t("deskPermResetDone")
-            } else if res.openedSettings == true {
-                feedback = L.t("deskPermOpened")
-            } else if res.prompted == true {
-                feedback = L.t("deskPermPrompted")
-            }
-        }
-        await refresh(silent: true)
-        scheduleFollowUpRefreshBurst()
-    }
-
-    private func advanceGuidedChainIfNeeded() async {
-        guard guidedAutoChain else { return }
-        let pending = remoteDesktopItems.filter { $0.status != .granted && $0.status != .requested }
-        guard let next = pending.first else {
-            stopGuidedRemoteAuth()
-            feedback = ""
-            return
-        }
-        if guidedActiveItemId != next.id {
-            guidedActiveItemId = next.id
-            activeBoostUntil = Date().addingTimeInterval(60)
-            let alreadyTried = hasAttempted(next)
-            await performMacPermissionRequest(itemId: next.id, openSettings: alreadyTried, reset: false)
-        }
-    }
+    private func performMacPermissionRequest(itemId: String, openSettings: Bool, reset: Bool) async { if reset { attemptCounts[itemId] = 1 } else { attemptCounts[itemId, default: 0] += 1 }; var res: DesktopPermissionRequestResp? = nil; if DesktopHostManager.shared.ready { res = await DesktopHostManager.shared.requestHostPermission(itemId, openSettings: openSettings, reset: reset) } else if let hub = fallbackHub, hub.isConnected { res = try? await hub.requestDesktopPermission(target: "local", permission: itemId, openSettings: openSettings, reset: reset) }; if let res { if reset { feedback = L.t("deskPermResetDone") } else if res.openedSettings == true { feedback = L.t("deskPermOpened") } else if res.prompted == true { feedback = L.t("deskPermPrompted") } }; await refresh(silent: true); scheduleFollowUpRefreshBurst() }; private func advanceGuidedChainIfNeeded() async { guard guidedAutoChain else { return }; let pending = remoteDesktopItems.filter { $0.status != .granted && $0.status != .requested }; guard let next = pending.first else { stopGuidedRemoteAuth(); feedback = ""; return }; if guidedActiveItemId != next.id { guidedActiveItemId = next.id; activeBoostUntil = Date().addingTimeInterval(60); let alreadyTried = hasAttempted(next); await performMacPermissionRequest(itemId: next.id, openSettings: alreadyTried, reset: false) } }
     #endif
-
-    private func scheduleFollowUpRefreshBurst() {
-        followUpTask?.cancel()
-        followUpTask = Task { [weak self] in
-            for delayMs in [600, 1200, 2200, 3800] {
-                try? await Task.sleep(for: .milliseconds(delayMs))
-                guard !Task.isCancelled, let self else { return }
-                await self.refresh(silent: true)
-                if self.allRemoteDesktopGranted {
-                    break
-                }
-            }
-        }
-    }
-
-    private func primeLocalNetwork(duration: Duration) async {
-        let browser = NWBrowser(for: .bonjour(type: "_pebble._tcp", domain: nil), using: .tcp)
-        browser.start(queue: DispatchQueue(label: "local.pebble.netprobe"))
-        try? await Task.sleep(for: duration)
-        browser.cancel()
-    }
-
-    private func primeWirelessData() async {
-        guard let url = URL(string: "https://captive.apple.com/hotspot-detect.html") else { return }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
-        req.httpMethod = "HEAD"
-        _ = try? await URLSession.shared.data(for: req)
-    }
-
-    private func mapNotificationItem(_ auth: UNAuthorizationStatus) -> UnboxPermissionItem {
-        let status: UnboxPermStatus = switch auth {
-        case .authorized, .provisional, .ephemeral: .granted
-        case .denied: .denied
-        default: .notDetermined
-        }
-        return UnboxPermissionItem(
-            id: "notifications",
-            group: .essentials,
-            titleKey: "ubPermNotifName",
-            fallbackTitle: "Notifications",
-            descKey: "ubPermNotifDesc",
-            fallbackDesc: "Receive task completion and takeover alerts.",
-            status: status,
-            canPrompt: auth == .notDetermined,
-            canOpenSettings: true,
-            optional: false
-        )
-    }
-
-    private func mapHostStatus(_ raw: String) -> UnboxPermStatus {
-        switch raw {
-        case "granted": return .granted
-        case "denied": return .denied
-        case "unsupported": return .unsupported
-        default: return .notDetermined
-        }
-    }
+    private func scheduleFollowUpRefreshBurst() { followUpTask?.cancel(); followUpTask = Task { [weak self] in for delayMs in [600, 1200, 2200, 3800] { try? await Task.sleep(for: .milliseconds(delayMs)); guard !Task.isCancelled, let self else { return }; await self.refresh(silent: true); if self.allRemoteDesktopGranted { break } } } }; private func primeLocalNetwork(duration: Duration) async { let browser = NWBrowser(for: .bonjour(type: "_pebble._tcp", domain: nil), using: .tcp); browser.start(queue: DispatchQueue(label: "local.pebble.netprobe")); try? await Task.sleep(for: duration); browser.cancel() }; private func primeWirelessData() async { guard let url = URL(string: "https://captive.apple.com/hotspot-detect.html") else { return }; var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2); req.httpMethod = "HEAD"; _ = try? await URLSession.shared.data(for: req) }
+    private func mapNotificationItem(_ auth: UNAuthorizationStatus) -> UnboxPermissionItem { let status: UnboxPermStatus = switch auth { case .authorized, .provisional, .ephemeral: .granted; case .denied: .denied; default: .notDetermined }; return UnboxPermissionItem(id: "notifications", group: .essentials, titleKey: "ubPermNotifName", fallbackTitle: "Notifications", descKey: "ubPermNotifDesc", fallbackDesc: "Receive task completion and takeover alerts.", status: status, canPrompt: auth == .notDetermined, canOpenSettings: true, optional: false) }; private func mapHostStatus(_ raw: String) -> UnboxPermStatus { switch raw { case "granted": return .granted; case "denied": return .denied; case "unsupported": return .unsupported; default: return .notDetermined } }
 }

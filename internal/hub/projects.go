@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,17 +25,9 @@ import (
 	"unicode/utf8"
 )
 
-var (
-	ErrProjectNotFound = errors.New("project not found")
-	ErrProjectExists   = errors.New("project already exists")
-	ErrNodeOffline     = errors.New("target node is offline")
-)
+var ErrProjectNotFound, ErrProjectExists, ErrNodeOffline = errors.New("project not found"), errors.New("project already exists"), errors.New("target node is offline")
 
-const (
-	defaultHubProjectPollInterval    = 2 * time.Second
-	defaultHubProjectDebounce        = 3 * time.Second
-	defaultHubProjectStandbyInterval = 60 * time.Second
-)
+const defaultHubProjectPollInterval, defaultHubProjectDebounce, defaultHubProjectStandbyInterval = 2 * time.Second, 3 * time.Second, 60 * time.Second
 
 type ProjectMountView struct {
 	NodeID          string `json:"nodeId"`
@@ -50,7 +43,6 @@ type ProjectMountView struct {
 	LastSyncAt      string `json:"lastSyncAt,omitempty"`
 	LastError       string `json:"lastError,omitempty"`
 }
-
 type projectAccessFilterKey struct{}
 
 func WithProjectAccessFilter(ctx context.Context, allow func(projectID string) bool) context.Context {
@@ -59,7 +51,6 @@ func WithProjectAccessFilter(ctx context.Context, allow func(projectID string) b
 	}
 	return context.WithValue(ctx, projectAccessFilterKey{}, allow)
 }
-
 func checkProjectAccessFilter(ctx context.Context, projectID string) error {
 	if ctx == nil {
 		return nil
@@ -69,11 +60,7 @@ func checkProjectAccessFilter(ctx context.Context, projectID string) error {
 		return nil
 	}
 	if !allow(projectID) {
-		return &project.Error{
-			Code:    "project_forbidden",
-			Message: "bot is not permitted to access this project",
-			Err:     ErrForbidden,
-		}
+		return &project.Error{Code: "project_forbidden", Message: "bot is not permitted to access this project", Err: ErrForbidden}
 	}
 	return nil
 }
@@ -85,7 +72,6 @@ type ProjectView struct {
 	Deduplicated bool                  `json:"deduplicated,omitempty"`
 	DedupReason  string                `json:"dedupReason,omitempty"`
 }
-
 type ProjectInitialMount struct {
 	NodeID          string `json:"nodeId,omitempty"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -94,7 +80,6 @@ type ProjectInitialMount struct {
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
-
 type ProjectCreateRequest struct {
 	ID              string                  `json:"id"`
 	Name            string                  `json:"name,omitempty"`
@@ -107,21 +92,18 @@ type ProjectCreateRequest struct {
 	Sync            project.SyncPolicy      `json:"sync,omitempty"`
 	InitialMount    *ProjectInitialMount    `json:"initialMount,omitempty"`
 }
-
 type ProjectRelayPatch struct {
 	Mode         *string `json:"mode,omitempty"`
 	URL          *string `json:"url,omitempty"`
 	RefNamespace *string `json:"refNamespace,omitempty"`
 	CredEnvVar   *string `json:"credEnvVar,omitempty"`
 }
-
 type ProjectUpstreamPatch struct {
 	URL         *string `json:"url,omitempty"`
 	MirrorFetch *bool   `json:"mirrorFetch,omitempty"`
 	IntervalSec *int    `json:"intervalSec,omitempty"`
 	CredEnvVar  *string `json:"credEnvVar,omitempty"`
 }
-
 type ProjectSyncPatch struct {
 	AutoPush        *bool   `json:"autoPush,omitempty"`
 	AutoFetch       *bool   `json:"autoFetch,omitempty"`
@@ -129,7 +111,6 @@ type ProjectSyncPatch struct {
 	ShadowWIP       *bool   `json:"shadowWip,omitempty"`
 	AutoFastForward *string `json:"autoFastForward,omitempty"`
 }
-
 type ProjectUpdateRequest struct {
 	Name          *string               `json:"name,omitempty"`
 	Description   *string               `json:"description,omitempty"`
@@ -139,7 +120,6 @@ type ProjectUpdateRequest struct {
 	ClearUpstream bool                  `json:"clearUpstream,omitempty"`
 	Sync          *ProjectSyncPatch     `json:"sync,omitempty"`
 }
-
 type ProjectAttachRequest struct {
 	NodeID          string `json:"nodeId,omitempty"`
 	WorkspaceID     string `json:"workspaceId,omitempty"`
@@ -148,7 +128,6 @@ type ProjectAttachRequest struct {
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
 }
-
 type ProjectCheckoutRequest struct {
 	NodeID            string `json:"nodeId,omitempty"`
 	TargetDir         string `json:"targetDir"`
@@ -158,20 +137,17 @@ type ProjectCheckoutRequest struct {
 	AllowUpstream     *bool  `json:"allowUpstream,omitempty"`
 	RegisterWorkspace *bool  `json:"registerWorkspace,omitempty"`
 }
-
 type ProjectCheckoutResponse struct {
 	project.CheckoutResult
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	NodeID      string `json:"nodeId,omitempty"`
 }
-
 type ProjectSyncRequest struct {
 	NodeIDs         []string `json:"nodeIds,omitempty"`
 	Direction       string   `json:"direction,omitempty"`
 	FetchUpstream   *bool    `json:"fetchUpstream,omitempty"`
 	AutoFastForward string   `json:"autoFastForward,omitempty"`
 }
-
 type ProjectNodeSyncResult struct {
 	NodeID string               `json:"nodeId"`
 	OK     bool                 `json:"ok"`
@@ -179,23 +155,17 @@ type ProjectNodeSyncResult struct {
 	Fetch  *project.FetchResult `json:"fetch,omitempty"`
 	Error  string               `json:"error,omitempty"`
 }
-
 type ProjectSyncResponse struct {
 	ProjectID string                       `json:"projectId"`
 	Upstream  *project.UpstreamFetchResult `json:"upstream,omitempty"`
 	Nodes     []ProjectNodeSyncResult      `json:"nodes"`
 }
-
 type projectMountRuntime struct {
-	lastSyncAt    string
-	lastError     string
-	lastDigest    string
-	pendingDigest string
-	pendingSince  time.Time
-	lastReconcile time.Time
-	fetchQueued   bool
-	currentBranch string
-	dirty         bool
+	lastSyncAt, lastError, lastDigest, pendingDigest string
+	pendingSince, lastReconcile                      time.Time
+	fetchQueued                                      bool
+	currentBranch                                    string
+	dirty                                            bool
 }
 
 func (h *Hub) Mirrors() *project.MirrorManager {
@@ -204,7 +174,6 @@ func (h *Hub) Mirrors() *project.MirrorManager {
 	}
 	return h.mirrors
 }
-
 func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
 	if h == nil {
 		return
@@ -213,19 +182,15 @@ func (h *Hub) SetStandbyMirrorSyncFunc(fn func(ctx context.Context)) {
 	h.standbyMirrorSyncFn = fn
 	h.projectsMu.Unlock()
 }
-
 func (h *Hub) SetProjectSyncIntervals(poll, debounce, standby time.Duration) {
 	if h == nil {
 		return
 	}
 	h.projectsMu.Lock()
-	h.projectPollInterval = poll
-	h.projectDebounce = debounce
-	h.projectStandbyInterval = standby
+	h.projectPollInterval, h.projectDebounce, h.projectStandbyInterval = poll, debounce, standby
 	h.projectsMu.Unlock()
 	h.wakeProjectSyncLoop()
 }
-
 func (h *Hub) wakeProjectSyncLoop() {
 	if h == nil || h.projectSyncWake == nil {
 		return
@@ -235,7 +200,6 @@ func (h *Hub) wakeProjectSyncLoop() {
 	default:
 	}
 }
-
 func (h *Hub) localProjectNodeID() string {
 	if h != nil && h.cfg != nil {
 		h.lanesMu.RLock()
@@ -250,7 +214,6 @@ func (h *Hub) localProjectNodeID() string {
 	}
 	return "local"
 }
-
 func (h *Hub) localProjectNodeName() string {
 	if h != nil && h.cfg != nil {
 		h.lanesMu.RLock()
@@ -268,7 +231,6 @@ func (h *Hub) localProjectNodeName() string {
 	}
 	return "This Device"
 }
-
 func (h *Hub) isLocalNodeTarget(nodeID string) bool {
 	id := strings.TrimSpace(nodeID)
 	if id == "" || strings.EqualFold(id, "local") {
@@ -276,7 +238,6 @@ func (h *Hub) isLocalNodeTarget(nodeID string) bool {
 	}
 	return id == h.localProjectNodeID()
 }
-
 func (h *Hub) findProjectConfig(id string) (project.ProjectConfig, bool) {
 	pid := strings.TrimSpace(id)
 	if h == nil || h.cfg == nil || pid == "" {
@@ -291,7 +252,6 @@ func (h *Hub) findProjectConfig(id string) (project.ProjectConfig, bool) {
 	}
 	return project.ProjectConfig{}, false
 }
-
 func (h *Hub) snapshotProjectConfigs() []project.ProjectConfig {
 	if h == nil || h.cfg == nil {
 		return nil
@@ -300,7 +260,6 @@ func (h *Hub) snapshotProjectConfigs() []project.ProjectConfig {
 	defer h.lanesMu.RUnlock()
 	return config.CloneProjects(h.cfg.Projects)
 }
-
 func (h *Hub) snapshotLocalWorkspaces() []config.NodeWorkspaceConfig {
 	if h == nil || h.cfg == nil {
 		return nil
@@ -325,23 +284,19 @@ func (h *Hub) snapshotLocalWorkspaces() []config.NodeWorkspaceConfig {
 	}
 	return out
 }
-
 func (h *Hub) ProjectExists(projectID string) bool {
 	_, ok := h.findProjectConfig(projectID)
 	return ok
 }
-
 func (h *Hub) ProjectConfig(projectID string) (project.ProjectConfig, bool) {
 	return h.findProjectConfig(projectID)
 }
-
 func (h *Hub) ProjectRefNamespace(projectID string) string {
 	if proj, ok := h.findProjectConfig(projectID); ok {
 		return proj.Relay.EffectiveRefNamespace()
 	}
 	return project.DefaultRefNamespace
 }
-
 func persistProjectsRawLocked(cfg *config.HubConfig, mutateRaw func(raw *config.HubConfig) error) error {
 	if cfg == nil || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return nil
@@ -356,7 +311,6 @@ func persistProjectsRawLocked(cfg *config.HubConfig, mutateRaw func(raw *config.
 	}
 	return err
 }
-
 func cloneBoolPtrHub(p *bool) *bool {
 	if p == nil {
 		return nil
@@ -364,7 +318,6 @@ func cloneBoolPtrHub(p *bool) *bool {
 	v := *p
 	return &v
 }
-
 func hasDotDotPathSegment(p string) bool {
 	for _, seg := range strings.FieldsFunc(filepath.ToSlash(p), func(r rune) bool { return r == '/' }) {
 		if seg == ".." {
@@ -373,17 +326,12 @@ func hasDotDotPathSegment(p string) bool {
 	}
 	return false
 }
-
 func rejectAPIEnvRefURL(field, raw string) error {
 	if config.ContainsEnvRef(raw) {
-		return &project.Error{
-			Code:    project.ErrCodeInvalidRemoteURL,
-			Message: fmt.Sprintf("%s must not contain ${VAR} environment variable references via API; configure them directly in bots.json or use credEnvVar", field),
-		}
+		return &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: fmt.Sprintf("%s must not contain ${VAR} environment variable references via API; configure them directly in bots.json or use credEnvVar", field)}
 	}
 	return nil
 }
-
 func expandHomePath(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {
@@ -399,7 +347,6 @@ func expandHomePath(raw string) string {
 	}
 	return p
 }
-
 func slugifyLocalWorkspaceID(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	var b strings.Builder
@@ -415,19 +362,13 @@ func slugifyLocalWorkspaceID(raw string) string {
 		}
 	}
 	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		return "workspace"
-	}
-	return s
+	return cmp.Or(s, "workspace")
 }
-
 func (h *Hub) mountRuntimeKey(projectID, nodeID, workspacePath string) string {
 	return strings.TrimSpace(projectID) + "\x00" + strings.TrimSpace(nodeID) + "\x00" + filepath.Clean(strings.TrimSpace(workspacePath))
 }
-
 func (h *Hub) recordMountSync(projectID, nodeID, wsPath, currentBranch string, dirty bool, syncErr error) {
-	key := h.mountRuntimeKey(projectID, nodeID, wsPath)
-	now := time.Now().UTC().Format(time.RFC3339)
+	key, now := h.mountRuntimeKey(projectID, nodeID, wsPath), time.Now().UTC().Format(time.RFC3339)
 	h.projectsMu.Lock()
 	if h.projectMounts == nil {
 		h.projectMounts = make(map[string]*projectMountRuntime)
@@ -444,12 +385,10 @@ func (h *Hub) recordMountSync(projectID, nodeID, wsPath, currentBranch string, d
 	if syncErr != nil {
 		st.lastError = syncErr.Error()
 	} else {
-		st.lastSyncAt = now
-		st.lastError = ""
+		st.lastSyncAt, st.lastError = now, ""
 	}
 	h.projectsMu.Unlock()
 }
-
 func (h *Hub) getMountRuntime(projectID, nodeID, wsPath string) (lastSyncAt, lastError, branch string, dirty bool) {
 	key := h.mountRuntimeKey(projectID, nodeID, wsPath)
 	h.projectsMu.Lock()
@@ -465,37 +404,18 @@ func (h *Hub) getMountRuntime(projectID, nodeID, wsPath string) (lastSyncAt, las
 	}
 	return "", "", "", false
 }
-
 func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig) []ProjectMountView {
-	mounts := make([]ProjectMountView, 0)
-	localID := h.localProjectNodeID()
-	localName := h.localProjectNodeName()
-
+	mounts, localID, localName := make([]ProjectMountView, 0), h.localProjectNodeID(), h.localProjectNodeName()
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
 		}
 		lastSync, lastErr, branch, dirty := h.getMountRuntime(proj.ID, localID, ws.Path)
 		if b, d, isGit := project.FastProbeBranchAndDirty(ctx, ws.Path); isGit {
-			branch = b
-			dirty = d
+			branch, dirty = b, d
 		}
-		mounts = append(mounts, ProjectMountView{
-			NodeID:          localID,
-			NodeName:        localName,
-			Online:          true,
-			WorkspaceID:     ws.ID,
-			Path:            ws.Path,
-			CurrentBranch:   branch,
-			Dirty:           dirty,
-			SyncEnabled:     ws.IsSyncEnabled(),
-			AutoFastForward: ws.AutoFastForward,
-			ShadowWIP:       cloneBoolPtrHub(ws.ShadowWIP),
-			LastSyncAt:      lastSync,
-			LastError:       lastErr,
-		})
+		mounts = append(mounts, ProjectMountView{NodeID: localID, NodeName: localName, Online: true, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: dirty, SyncEnabled: ws.IsSyncEnabled(), AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
 	}
-
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
 			for _, ws := range n.Workspaces {
@@ -503,71 +423,34 @@ func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig
 					continue
 				}
 				lastSync, lastErr, branch, dirty := h.getMountRuntime(proj.ID, n.ID, ws.Path)
-				if branch == "" {
-					branch = ws.DefaultBranch
-				}
-				mounts = append(mounts, ProjectMountView{
-					NodeID:          n.ID,
-					NodeName:        n.Name,
-					Online:          n.Connected,
-					WorkspaceID:     ws.ID,
-					Path:            ws.Path,
-					CurrentBranch:   branch,
-					Dirty:           dirty,
-					SyncEnabled:     ws.IsSyncEnabled(),
-					AutoFastForward: ws.AutoFastForward,
-					ShadowWIP:       cloneBoolPtrHub(ws.ShadowWIP),
-					LastSyncAt:      lastSync,
-					LastError:       lastErr,
-				})
+				branch = cmp.Or(branch, ws.DefaultBranch)
+				mounts = append(mounts, ProjectMountView{NodeID: n.ID, NodeName: n.Name, Online: n.Connected, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: dirty, SyncEnabled: ws.IsSyncEnabled(), AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
 			}
 		}
 	}
-
 	return mounts
 }
-
 func (h *Hub) inspectProjectMirror(ctx context.Context, proj project.ProjectConfig) (*project.MirrorStatus, error) {
 	if h.mirrors == nil {
-		return &project.MirrorStatus{
-			ProjectID:     proj.ID,
-			Exists:        false,
-			DefaultBranch: proj.DefaultBranch,
-			RootCommit:    proj.RootCommit,
-			Nodes:         []project.NodeMirrorState{},
-		}, nil
+		return &project.MirrorStatus{ProjectID: proj.ID, Exists: false, DefaultBranch: proj.DefaultBranch, RootCommit: proj.RootCommit, Nodes: []project.NodeMirrorState{}}, nil
 	}
 	ns := proj.Relay.EffectiveRefNamespace()
 	st, err := h.mirrors.InspectMirrorWithNamespace(ctx, proj.ID, ns)
 	if err != nil {
 		return nil, err
 	}
-	if st.DefaultBranch == "" {
-		st.DefaultBranch = proj.DefaultBranch
-	}
-	if st.RootCommit == "" {
-		st.RootCommit = proj.RootCommit
-	}
+	st.DefaultBranch = cmp.Or(st.DefaultBranch, proj.DefaultBranch)
+	st.RootCommit = cmp.Or(st.RootCommit, proj.RootCommit)
 	if st.Upstream == nil && proj.Upstream != nil && strings.TrimSpace(proj.Upstream.URL) != "" {
-		st.Upstream = &project.UpstreamMirrorState{
-			URL:           project.SanitizeURL(proj.Upstream.URL),
-			DefaultBranch: proj.DefaultBranch,
-			Branches:      []project.RefInfo{},
-		}
+		st.Upstream = &project.UpstreamMirrorState{URL: project.SanitizeURL(proj.Upstream.URL), DefaultBranch: proj.DefaultBranch, Branches: []project.RefInfo{}}
 	}
 	return st, nil
 }
-
 func (h *Hub) buildProjectView(ctx context.Context, proj project.ProjectConfig) *ProjectView {
 	mounts := h.buildProjectMounts(ctx, proj)
 	mirror, _ := h.inspectProjectMirror(ctx, proj)
-	return &ProjectView{
-		Config: proj,
-		Mounts: mounts,
-		Mirror: mirror,
-	}
+	return &ProjectView{Config: proj, Mounts: mounts, Mirror: mirror}
 }
-
 func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 	if h == nil || h.cfg == nil {
 		return []ProjectView{}, nil
@@ -580,8 +463,7 @@ func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 		}
 		return out, nil
 	}
-	out := make([]ProjectView, len(cfgs))
-	sem := make(chan struct{}, min(4, len(cfgs)))
+	out, sem := make([]ProjectView, len(cfgs)), make(chan struct{}, min(4, len(cfgs)))
 	var wg sync.WaitGroup
 	for i, p := range cfgs {
 		wg.Add(1)
@@ -595,7 +477,6 @@ func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 	wg.Wait()
 	return out, nil
 }
-
 func (h *Hub) GetProject(ctx context.Context, id string) (*ProjectView, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -603,11 +484,8 @@ func (h *Hub) GetProject(ctx context.Context, id string) (*ProjectView, error) {
 	}
 	return h.buildProjectView(ctx, proj), nil
 }
-
 func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath string) (probe *project.RepoProbe, existingProjectID string, err error) {
-	wsID := strings.TrimSpace(workspaceID)
-	dir := strings.TrimSpace(rawPath)
-
+	wsID, dir := strings.TrimSpace(workspaceID), strings.TrimSpace(rawPath)
 	if h.isLocalNodeTarget(nodeID) {
 		localWS := h.snapshotLocalWorkspaces()
 		var matchedWS *config.NodeWorkspaceConfig
@@ -615,10 +493,7 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 			for i := range localWS {
 				if localWS[i].ID == wsID {
 					cp := localWS[i]
-					matchedWS = &cp
-					if dir == "" {
-						dir = cp.Path
-					}
+					matchedWS, dir = &cp, cmp.Or(dir, cp.Path)
 					break
 				}
 			}
@@ -634,17 +509,12 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 			dir = filepath.Join(h.cfg.ProjectRoot, dir)
 		}
 		dir = filepath.Clean(dir)
-
 		p, perr := project.ProbeRepo(ctx, dir)
 		if perr != nil {
 			return nil, "", perr
 		}
 		if !p.IsGit {
-			return nil, "", &project.Error{
-				Code:    project.ErrCodeNotGitRepo,
-				Message: fmt.Sprintf("%q is not a git repository", dir),
-				Err:     project.ErrNotGitRepo,
-			}
+			return nil, "", &project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo}
 		}
 		repoCanon := evalCleanPath(p.RepoRoot)
 		if mainRoot := project.MainWorktreeRoot(p); mainRoot != "" {
@@ -675,7 +545,6 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 		}
 		return p, existingProjectID, nil
 	}
-
 	targetNodeID := strings.TrimSpace(nodeID)
 	if h.nodes == nil {
 		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
@@ -684,10 +553,7 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 	if !found || !info.Connected {
 		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 	}
-	res, _, callErr := h.nodes.Call(ctx, targetNodeID, "project_probe", node.ProjectProbeArgs{
-		WorkspaceID: wsID,
-		Path:        dir,
-	}, 30*time.Second)
+	res, _, callErr := h.nodes.Call(ctx, targetNodeID, "project_probe", node.ProjectProbeArgs{WorkspaceID: wsID, Path: dir}, 30*time.Second)
 	if callErr != nil {
 		return nil, "", callErr
 	}
@@ -699,13 +565,8 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 		return nil, "", fmt.Errorf("decode remote project_probe response: %w", uerr)
 	}
 	if !p.IsGit {
-		return nil, "", &project.Error{
-			Code:    project.ErrCodeNotGitRepo,
-			Message: fmt.Sprintf("%q is not a git repository", dir),
-			Err:     project.ErrNotGitRepo,
-		}
+		return nil, "", &project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo}
 	}
-
 	var matchedWS *node.NodeWorkspace
 	if wsID != "" {
 		for i := range info.Workspaces {
@@ -741,7 +602,6 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 	}
 	return &p, existingProjectID, nil
 }
-
 func (h *Hub) findMatchingProjectForProbe(probe *project.RepoProbe) (project.ProjectConfig, string, bool) {
 	if probe == nil {
 		return project.ProjectConfig{}, "", false
@@ -767,7 +627,6 @@ func (h *Hub) findMatchingProjectForProbe(probe *project.RepoProbe) (project.Pro
 	}
 	return project.ProjectConfig{}, "", false
 }
-
 func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -775,11 +634,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 	if h.cfg == nil {
 		return nil, errors.New("hub config unavailable")
 	}
-
-	id := strings.TrimSpace(req.ID)
-	name := strings.TrimSpace(req.Name)
-	hasInitialMount := req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "")
-
+	id, name, hasInitialMount := strings.TrimSpace(req.ID), strings.TrimSpace(req.Name), req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "")
 	var preProbe *project.RepoProbe
 	if hasInitialMount {
 		probe, mountedProjID, perr := h.probeMountTarget(ctx, req.InitialMount.NodeID, req.InitialMount.WorkspaceID, req.InitialMount.Path)
@@ -792,49 +647,28 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 				if err := checkProjectAccessFilter(ctx, existingProj.ID); err != nil {
 					return nil, err
 				}
-				view, aerr := h.AttachProject(ctx, existingProj.ID, ProjectAttachRequest{
-					NodeID:          req.InitialMount.NodeID,
-					WorkspaceID:     req.InitialMount.WorkspaceID,
-					Path:            req.InitialMount.Path,
-					SyncEnabled:     req.InitialMount.SyncEnabled,
-					AutoFastForward: req.InitialMount.AutoFastForward,
-					ShadowWIP:       req.InitialMount.ShadowWIP,
-				})
+				view, aerr := h.AttachProject(ctx, existingProj.ID, ProjectAttachRequest{NodeID: req.InitialMount.NodeID, WorkspaceID: req.InitialMount.WorkspaceID, Path: req.InitialMount.Path, SyncEnabled: req.InitialMount.SyncEnabled, AutoFastForward: req.InitialMount.AutoFastForward, ShadowWIP: req.InitialMount.ShadowWIP})
 				if aerr != nil {
 					return nil, aerr
 				}
-				view.Deduplicated = true
-				view.DedupReason = "already_mounted"
+				view.Deduplicated, view.DedupReason = true, "already_mounted"
 				return view, nil
 			}
 		}
 		if id != "" {
 			if existingByID, ok := h.findProjectConfig(id); ok {
 				if existingByID.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(existingByID.RootCommit, probe.RootCommit) {
-					return nil, &project.Error{
-						Code:    project.ErrCodeRootCommitMismatch,
-						Message: fmt.Sprintf("repository root commit %s does not match existing project %q root commit %s", probe.RootCommit, existingByID.ID, existingByID.RootCommit),
-						Err:     project.ErrRootCommitMismatch,
-					}
+					return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match existing project %q root commit %s", probe.RootCommit, existingByID.ID, existingByID.RootCommit), Err: project.ErrRootCommitMismatch}
 				}
 				if err := checkProjectAccessFilter(ctx, existingByID.ID); err != nil {
 					return nil, err
 				}
-				view, aerr := h.AttachProject(ctx, existingByID.ID, ProjectAttachRequest{
-					NodeID:          req.InitialMount.NodeID,
-					WorkspaceID:     req.InitialMount.WorkspaceID,
-					Path:            req.InitialMount.Path,
-					SyncEnabled:     req.InitialMount.SyncEnabled,
-					AutoFastForward: req.InitialMount.AutoFastForward,
-					ShadowWIP:       req.InitialMount.ShadowWIP,
-				})
+				view, aerr := h.AttachProject(ctx, existingByID.ID, ProjectAttachRequest{NodeID: req.InitialMount.NodeID, WorkspaceID: req.InitialMount.WorkspaceID, Path: req.InitialMount.Path, SyncEnabled: req.InitialMount.SyncEnabled, AutoFastForward: req.InitialMount.AutoFastForward, ShadowWIP: req.InitialMount.ShadowWIP})
 				if aerr != nil {
 					return nil, aerr
 				}
 				view.Deduplicated = true
-				if view.DedupReason == "" {
-					view.DedupReason = "matched_project_id"
-				}
+				view.DedupReason = cmp.Or(view.DedupReason, "matched_project_id")
 				return view, nil
 			}
 		}
@@ -842,25 +676,15 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			if err := checkProjectAccessFilter(ctx, matchedProj.ID); err != nil {
 				return nil, err
 			}
-			view, aerr := h.AttachProject(ctx, matchedProj.ID, ProjectAttachRequest{
-				NodeID:          req.InitialMount.NodeID,
-				WorkspaceID:     req.InitialMount.WorkspaceID,
-				Path:            req.InitialMount.Path,
-				SyncEnabled:     req.InitialMount.SyncEnabled,
-				AutoFastForward: req.InitialMount.AutoFastForward,
-				ShadowWIP:       req.InitialMount.ShadowWIP,
-			})
+			view, aerr := h.AttachProject(ctx, matchedProj.ID, ProjectAttachRequest{NodeID: req.InitialMount.NodeID, WorkspaceID: req.InitialMount.WorkspaceID, Path: req.InitialMount.Path, SyncEnabled: req.InitialMount.SyncEnabled, AutoFastForward: req.InitialMount.AutoFastForward, ShadowWIP: req.InitialMount.ShadowWIP})
 			if aerr != nil {
 				return nil, aerr
 			}
 			view.Deduplicated = true
-			if view.DedupReason == "" {
-				view.DedupReason = reason
-			}
+			view.DedupReason = cmp.Or(view.DedupReason, reason)
 			return view, nil
 		}
 	}
-
 	if id == "" && name != "" {
 		id = project.SlugifyProjectID(name)
 	}
@@ -880,20 +704,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-
-	proj := project.ProjectConfig{
-		ID:              id,
-		Name:            name,
-		Description:     strings.TrimSpace(req.Description),
-		DefaultBranch:   strings.TrimSpace(req.DefaultBranch),
-		RootCommit:      strings.TrimSpace(req.RootCommit),
-		CanonicalOrigin: strings.TrimSpace(req.CanonicalOrigin),
-		Relay:           req.Relay,
-		Upstream:        req.Upstream,
-		Sync:            req.Sync,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
+	proj := project.ProjectConfig{ID: id, Name: name, Description: strings.TrimSpace(req.Description), DefaultBranch: strings.TrimSpace(req.DefaultBranch), RootCommit: strings.TrimSpace(req.RootCommit), CanonicalOrigin: strings.TrimSpace(req.CanonicalOrigin), Relay: req.Relay, Upstream: req.Upstream, Sync: req.Sync, CreatedAt: now, UpdatedAt: now}
 	proj.Relay.Mode = proj.Relay.EffectiveMode()
 	proj.Relay.URL = strings.TrimSpace(proj.Relay.URL)
 	proj.Relay.CredEnvVar = strings.TrimSpace(proj.Relay.CredEnvVar)
@@ -916,13 +727,11 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			}
 		}
 	}
-
 	if err := config.ValidateProjectConfig(proj); err != nil {
 		return nil, err
 	}
 	proj.Relay.RefNamespace = proj.Relay.EffectiveRefNamespace()
 	proj.Sync.AutoFastForward = proj.Sync.EffectiveAutoFastForward()
-
 	h.lanesMu.RLock()
 	for _, existing := range h.cfg.Projects {
 		if existing.ID == proj.ID {
@@ -931,7 +740,6 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 	h.lanesMu.RUnlock()
-
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
 		if _, err := h.mirrors.EnsureMirror(ctx, proj.ID); err != nil {
 			return nil, err
@@ -943,11 +751,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			if upErr == nil && upRes != nil {
 				if proj.RootCommit != "" && upRes.RootCommit != "" && !strings.EqualFold(proj.RootCommit, upRes.RootCommit) {
 					_ = h.mirrors.DeleteMirror(proj.ID)
-					return nil, &project.Error{
-						Code:    project.ErrCodeRootCommitMismatch,
-						Message: fmt.Sprintf("upstream root commit %s does not match expected %s", upRes.RootCommit, proj.RootCommit),
-						Err:     project.ErrRootCommitMismatch,
-					}
+					return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("upstream root commit %s does not match expected %s", upRes.RootCommit, proj.RootCommit), Err: project.ErrRootCommitMismatch}
 				}
 				if proj.RootCommit == "" && upRes.RootCommit != "" {
 					proj.RootCommit = upRes.RootCommit
@@ -963,7 +767,6 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			}
 		}
 	}
-
 	h.lanesMu.Lock()
 	for _, existing := range h.cfg.Projects {
 		if existing.ID == proj.ID {
@@ -988,33 +791,17 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		return nil, fmt.Errorf("save config: %w", err)
 	}
 	h.lanesMu.Unlock()
-
 	if req.InitialMount != nil && (strings.TrimSpace(req.InitialMount.Path) != "" || strings.TrimSpace(req.InitialMount.WorkspaceID) != "") {
-		if _, attachErr := h.AttachProject(ctx, proj.ID, ProjectAttachRequest{
-			NodeID:          req.InitialMount.NodeID,
-			WorkspaceID:     req.InitialMount.WorkspaceID,
-			Path:            req.InitialMount.Path,
-			SyncEnabled:     req.InitialMount.SyncEnabled,
-			AutoFastForward: req.InitialMount.AutoFastForward,
-			ShadowWIP:       req.InitialMount.ShadowWIP,
-		}); attachErr != nil {
+		if _, attachErr := h.AttachProject(ctx, proj.ID, ProjectAttachRequest{NodeID: req.InitialMount.NodeID, WorkspaceID: req.InitialMount.WorkspaceID, Path: req.InitialMount.Path, SyncEnabled: req.InitialMount.SyncEnabled, AutoFastForward: req.InitialMount.AutoFastForward, ShadowWIP: req.InitialMount.ShadowWIP}); attachErr != nil {
 			_ = h.RemoveProject(ctx, proj.ID, true)
 			return nil, attachErr
 		}
 	}
-
 	h.SyncPortableMetaSnapshot()
-	h.broadcast(Event{
-		Type: "projects_changed",
-		Payload: map[string]any{
-			"projectId": proj.ID,
-			"action":    "created",
-		},
-	})
+	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "created"}})
 	h.wakeProjectSyncLoop()
 	return h.GetProject(ctx, proj.ID)
 }
-
 func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1023,7 +810,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		return nil, errors.New("hub config unavailable")
 	}
 	pid := strings.TrimSpace(id)
-
 	if req.Relay != nil && req.Relay.URL != nil {
 		if err := rejectAPIEnvRefURL("relay.url", *req.Relay.URL); err != nil {
 			return nil, err
@@ -1034,7 +820,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			return nil, err
 		}
 	}
-
 	h.lanesMu.Lock()
 	idx := -1
 	for i, p := range h.cfg.Projects {
@@ -1047,15 +832,11 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		h.lanesMu.Unlock()
 		return nil, fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
 	}
-
-	prev := config.CloneProjects(h.cfg.Projects)
-	updated := config.CloneProjectConfig(h.cfg.Projects[idx])
-	prevMemRelayURL := strings.TrimSpace(updated.Relay.URL)
-	prevMemUpstreamURL := ""
+	prev, updated := config.CloneProjects(h.cfg.Projects), config.CloneProjectConfig(h.cfg.Projects[idx])
+	prevMemRelayURL, prevMemUpstreamURL := strings.TrimSpace(updated.Relay.URL), ""
 	if updated.Upstream != nil {
 		prevMemUpstreamURL = strings.TrimSpace(updated.Upstream.URL)
 	}
-
 	applyPatch := func(dst *project.ProjectConfig, preserveRawURLs bool) {
 		if req.Name != nil {
 			if n := strings.TrimSpace(*req.Name); n != "" {
@@ -1141,7 +922,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		}
 		dst.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-
 	applyPatch(&updated, false)
 	if err := config.ValidateProjectConfig(updated); err != nil {
 		h.lanesMu.Unlock()
@@ -1150,7 +930,6 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	updated.Relay.Mode = updated.Relay.EffectiveMode()
 	updated.Relay.RefNamespace = updated.Relay.EffectiveRefNamespace()
 	updated.Sync.AutoFastForward = updated.Sync.EffectiveAutoFastForward()
-
 	h.cfg.Projects[idx] = config.CloneProjectConfig(updated)
 	err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		for i := range raw.Projects {
@@ -1173,23 +952,15 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		return nil, fmt.Errorf("save config: %w", err)
 	}
 	h.lanesMu.Unlock()
-
 	if updated.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
 		_, _ = h.mirrors.EnsureMirror(ctx, pid)
 	}
 	h.SyncPortableMetaSnapshot()
 	h.broadcastProjectPolicyToNodes(ctx, updated, "config", "", nil)
-	h.broadcast(Event{
-		Type: "projects_changed",
-		Payload: map[string]any{
-			"projectId": pid,
-			"action":    "updated",
-		},
-	})
+	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "updated"}})
 	h.wakeProjectSyncLoop()
 	return h.GetProject(ctx, pid)
 }
-
 func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) error {
 	if h.isClosed() {
 		return ErrHubClosed
@@ -1198,7 +969,6 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 		return errors.New("hub config unavailable")
 	}
 	pid := strings.TrimSpace(id)
-
 	h.lanesMu.Lock()
 	idx := -1
 	for i, p := range h.cfg.Projects {
@@ -1216,7 +986,6 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 	if h.cfg.Node != nil {
 		prevLocalWS = append([]config.NodeWorkspaceConfig(nil), h.cfg.Node.Workspaces...)
 	}
-
 	h.cfg.Projects = append(h.cfg.Projects[:idx], h.cfg.Projects[idx+1:]...)
 	if h.cfg.Node != nil {
 		for i := range h.cfg.Node.Workspaces {
@@ -1251,11 +1020,9 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 		return fmt.Errorf("save config: %w", err)
 	}
 	h.lanesMu.Unlock()
-
 	if deleteMirror && h.mirrors != nil {
 		_ = h.mirrors.DeleteMirror(pid)
 	}
-
 	h.projectsMu.Lock()
 	prefix := pid + "\x00"
 	for k := range h.projectMounts {
@@ -1265,19 +1032,11 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 	}
 	delete(h.projectUpstreamLastFetch, pid)
 	h.projectsMu.Unlock()
-
 	h.RecordProjectDeletionTombstone(pid)
 	h.SyncPortableMetaSnapshot()
-	h.broadcast(Event{
-		Type: "projects_changed",
-		Payload: map[string]any{
-			"projectId": pid,
-			"action":    "deleted",
-		},
-	})
+	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "deleted"}})
 	return nil
 }
-
 func (h *Hub) localRelayURLForProject(ctx context.Context, proj project.ProjectConfig) (remoteURL, credEnv string, err error) {
 	if proj.Relay.EffectiveMode() == project.RelayModeExternal {
 		return strings.TrimSpace(proj.Relay.URL), strings.TrimSpace(proj.Relay.CredEnvVar), nil
@@ -1291,7 +1050,6 @@ func (h *Hub) localRelayURLForProject(ctx context.Context, proj project.ProjectC
 	}
 	return mirrorPath, "", nil
 }
-
 func parseNodeRPCError(res *node.Result, fallback string) error {
 	if res == nil {
 		return errors.New(fallback)
@@ -1303,9 +1061,7 @@ func parseNodeRPCError(res *node.Result, fallback string) error {
 		}
 		if json.Unmarshal([]byte(res.Output), &structured) == nil && structured.Code != "" {
 			msg := structured.Error
-			if msg == "" {
-				msg = res.Error
-			}
+			msg = cmp.Or(msg, res.Error)
 			var cause error
 			switch structured.Code {
 			case project.ErrCodeRootCommitMismatch:
@@ -1328,13 +1084,9 @@ func parseNodeRPCError(res *node.Result, fallback string) error {
 			return &project.Error{Code: structured.Code, Message: msg, Err: cause}
 		}
 	}
-	msg := strings.TrimSpace(res.Error)
-	if msg == "" {
-		msg = fallback
-	}
+	msg := cmp.Or(strings.TrimSpace(res.Error), fallback)
 	return errors.New(msg)
 }
-
 func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProbe) error {
 	if probe == nil {
 		return nil
@@ -1351,33 +1103,25 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 	if idx < 0 {
 		return nil
 	}
-
 	apply := func(p *project.ProjectConfig) bool {
 		changed := false
 		if p.RootCommit == "" && probe.RootCommit != "" {
-			p.RootCommit = probe.RootCommit
-			changed = true
+			p.RootCommit, changed = probe.RootCommit, true
 		}
 		if p.DefaultBranch == "" && probe.DefaultBranch != "" {
-			p.DefaultBranch = probe.DefaultBranch
-			changed = true
+			p.DefaultBranch, changed = probe.DefaultBranch, true
 		}
 		if p.CanonicalOrigin == "" && probe.CanonicalOrigin != "" {
-			p.CanonicalOrigin = probe.CanonicalOrigin
-			changed = true
+			p.CanonicalOrigin, changed = probe.CanonicalOrigin, true
 		}
 		if p.Upstream == nil && probe.OriginURL != "" && project.ValidateRemoteURL(probe.OriginURL) == nil {
-			p.Upstream = &project.UpstreamConfig{
-				URL: probe.OriginURL,
-			}
-			changed = true
+			p.Upstream, changed = &project.UpstreamConfig{URL: probe.OriginURL}, true
 		}
 		if changed {
 			p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		}
 		return changed
 	}
-
 	prev := config.CloneProjects(h.cfg.Projects)
 	if !apply(&h.cfg.Projects[idx]) {
 		return nil
@@ -1397,36 +1141,30 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 	}
 	return nil
 }
-
 func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string, error) {
 	if err := config.ValidateNodeWorkspaceConfig(ws); err != nil {
 		return "", err
 	}
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
-
 	var prevWorkspaces []config.NodeWorkspaceConfig
 	hadNode := h.cfg.Node != nil
 	if hadNode {
 		prevWorkspaces = append([]config.NodeWorkspaceConfig(nil), h.cfg.Node.Workspaces...)
 	}
-
 	apply := func(nc **config.NodeConfig) string {
 		if *nc == nil {
 			*nc = &config.NodeConfig{}
 		}
-		list := (*nc).Workspaces
-		cleanPath := filepath.Clean(ws.Path)
-		canonPath := evalCleanPath(cleanPath)
-		matched := -1
+		list, cleanPath := (*nc).Workspaces, filepath.Clean(ws.Path)
+		canonPath, matched := evalCleanPath(cleanPath), -1
 		for i := range list {
 			if (ws.ID != "" && list[i].ID == ws.ID) || evalCleanPath(list[i].Path) == canonPath {
 				matched = i
 				break
 			}
 		}
-		wsID := strings.TrimSpace(ws.ID)
-		wsName := strings.TrimSpace(ws.Name)
+		wsID, wsName := strings.TrimSpace(ws.ID), strings.TrimSpace(ws.Name)
 		if wsName == "" {
 			wsName = filepath.Base(cleanPath)
 		}
@@ -1437,9 +1175,7 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 			if ws.Name == "" && list[matched].Name != "" {
 				wsName = list[matched].Name
 			}
-			ws.ID = wsID
-			ws.Name = wsName
-			ws.Path = cleanPath
+			ws.ID, ws.Name, ws.Path = wsID, wsName, cleanPath
 			list[matched] = ws
 			deduped := list[:0]
 			for i, item := range list {
@@ -1469,7 +1205,6 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 		(*nc).Workspaces = list
 		return wsID
 	}
-
 	wsID := apply(&h.cfg.Node)
 	err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		rawWS := ws
@@ -1478,8 +1213,7 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 			raw.Node = &config.NodeConfig{}
 		}
 		cleanPath := filepath.Clean(rawWS.Path)
-		canonPath := evalCleanPath(cleanPath)
-		matched := -1
+		canonPath, matched := evalCleanPath(cleanPath), -1
 		for i := range raw.Node.Workspaces {
 			if raw.Node.Workspaces[i].ID == wsID || evalCleanPath(raw.Node.Workspaces[i].Path) == canonPath {
 				matched = i
@@ -1511,7 +1245,6 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 	}
 	return wsID, nil
 }
-
 func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachRequest) (*ProjectView, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1523,20 +1256,15 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 	if err := project.ValidateAutoFastForward(req.AutoFastForward); err != nil {
 		return nil, err
 	}
-
 	alreadyMounted := false
 	if h.isLocalNodeTarget(req.NodeID) {
-		dir := strings.TrimSpace(req.Path)
-		localWS := h.snapshotLocalWorkspaces()
+		dir, localWS := strings.TrimSpace(req.Path), h.snapshotLocalWorkspaces()
 		var existingWS *config.NodeWorkspaceConfig
 		if wsID := strings.TrimSpace(req.WorkspaceID); wsID != "" {
 			for _, ws := range localWS {
 				if ws.ID == wsID {
 					cp := ws
-					existingWS = &cp
-					if dir == "" {
-						dir = ws.Path
-					}
+					existingWS, dir = &cp, cmp.Or(dir, ws.Path)
 					break
 				}
 			}
@@ -1552,17 +1280,12 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			dir = filepath.Join(h.cfg.ProjectRoot, dir)
 		}
 		dir = filepath.Clean(dir)
-
 		probe, err := project.ProbeRepo(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
 		if !probe.IsGit {
-			return nil, &project.Error{
-				Code:    project.ErrCodeNotGitRepo,
-				Message: fmt.Sprintf("%q is not a git repository", dir),
-				Err:     project.ErrNotGitRepo,
-			}
+			return nil, &project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo}
 		}
 		repoCanon := evalCleanPath(probe.RepoRoot)
 		if mainRoot := project.MainWorktreeRoot(probe); mainRoot != "" {
@@ -1589,18 +1312,10 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			}
 		}
 		if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != proj.ID {
-			return nil, &project.Error{
-				Code:    project.ErrCodeMountConflict,
-				Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID),
-				Err:     project.ErrMountConflict,
-			}
+			return nil, &project.Error{Code: project.ErrCodeMountConflict, Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID), Err: project.ErrMountConflict}
 		}
 		if proj.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(proj.RootCommit, probe.RootCommit) {
-			return nil, &project.Error{
-				Code:    project.ErrCodeRootCommitMismatch,
-				Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, proj.RootCommit),
-				Err:     project.ErrRootCommitMismatch,
-			}
+			return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, proj.RootCommit), Err: project.ErrRootCommitMismatch}
 		}
 		for _, other := range localWS {
 			if strings.TrimSpace(other.ProjectID) != proj.ID {
@@ -1610,15 +1325,10 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 				continue
 			}
 			if info, serr := os.Stat(other.Path); serr == nil && info.IsDir() {
-				return nil, &project.Error{
-					Code:    project.ErrCodeNodeAlreadyMounted,
-					Message: fmt.Sprintf("project %q is already mounted on node %q at %q (workspace %q)", proj.ID, h.localProjectNodeID(), other.Path, other.ID),
-					Err:     project.ErrNodeAlreadyMounted,
-				}
+				return nil, &project.Error{Code: project.ErrCodeNodeAlreadyMounted, Message: fmt.Sprintf("project %q is already mounted on node %q at %q (workspace %q)", proj.ID, h.localProjectNodeID(), other.Path, other.ID), Err: project.ErrNodeAlreadyMounted}
 			}
 		}
 		alreadyMounted = existingWS != nil && strings.TrimSpace(existingWS.ProjectID) == proj.ID
-
 		remoteURL, credEnv, err := h.localRelayURLForProject(ctx, proj)
 		if err != nil {
 			return nil, err
@@ -1626,31 +1336,15 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if err := project.EnsureSyncRemote(ctx, probe.RepoRoot, project.DefaultRemoteName, remoteURL); err != nil {
 			return nil, err
 		}
-
 		if err := h.updateProjectMetadataFromProbe(proj.ID, probe); err != nil {
 			return nil, fmt.Errorf("update project metadata: %w", err)
 		}
 		if updated, ok := h.findProjectConfig(proj.ID); ok {
 			proj = updated
 		}
-
-		wsCfg := config.NodeWorkspaceConfig{
-			ID:              strings.TrimSpace(req.WorkspaceID),
-			Name:            filepath.Base(probe.RepoRoot),
-			Path:            probe.RepoRoot,
-			IsGit:           true,
-			DefaultBranch:   probe.DefaultBranch,
-			ProjectID:       proj.ID,
-			SyncEnabled:     cloneBoolPtrHub(req.SyncEnabled),
-			AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)),
-			ShadowWIP:       cloneBoolPtrHub(req.ShadowWIP),
-			RootCommit:      probe.RootCommit,
-			CanonicalOrigin: probe.CanonicalOrigin,
-			UpstreamURL:     probe.OriginURL,
-		}
+		wsCfg := config.NodeWorkspaceConfig{ID: strings.TrimSpace(req.WorkspaceID), Name: filepath.Base(probe.RepoRoot), Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: proj.ID, SyncEnabled: cloneBoolPtrHub(req.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)), ShadowWIP: cloneBoolPtrHub(req.ShadowWIP), RootCommit: probe.RootCommit, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
 		if existingWS != nil {
-			wsCfg.ID = existingWS.ID
-			wsCfg.Name = existingWS.Name
+			wsCfg.ID, wsCfg.Name = existingWS.ID, existingWS.Name
 			if alreadyMounted {
 				if wsCfg.SyncEnabled == nil {
 					wsCfg.SyncEnabled = cloneBoolPtrHub(existingWS.SyncEnabled)
@@ -1666,22 +1360,11 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if _, err := h.upsertLocalProjectWorkspace(wsCfg); err != nil {
 			return nil, fmt.Errorf("save local mount: %w", err)
 		}
-
-		localNodeID := h.localProjectNodeID()
-		shadowWIP := proj.Sync.ShadowWIP
+		localNodeID, shadowWIP := h.localProjectNodeID(), proj.Sync.ShadowWIP
 		if wsCfg.ShadowWIP != nil {
 			shadowWIP = *wsCfg.ShadowWIP
 		}
-		pushRes, pushErr := project.PushNodeRefs(ctx, project.PushOptions{
-			Dir:          probe.RepoRoot,
-			NodeID:       localNodeID,
-			RemoteName:   project.DefaultRemoteName,
-			RemoteURL:    remoteURL,
-			RefNamespace: proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:   credEnv,
-			ShadowWIP:    shadowWIP,
-			ExpectedRoot: proj.RootCommit,
-		})
+		pushRes, pushErr := project.PushNodeRefs(ctx, project.PushOptions{Dir: probe.RepoRoot, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: proj.RootCommit})
 		h.recordMountSync(proj.ID, localNodeID, probe.RepoRoot, probe.CurrentBranch, probe.Dirty, pushErr)
 		if pushErr == nil && pushRes != nil && pushRes.Pushed {
 			h.recordLocalMountDigest(proj.ID, localNodeID, probe.RepoRoot, pushRes.RefsDigest)
@@ -1692,8 +1375,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if h.nodes == nil {
 			return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 		}
-		info, found := h.nodes.Get(targetNodeID)
-		if !found || !info.Connected {
+		if info, found := h.nodes.Get(targetNodeID); !found || !info.Connected {
 			return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 		}
 		if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
@@ -1701,21 +1383,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 				return nil, err
 			}
 		}
-
-		rpcArgs := node.ProjectAttachArgs{
-			ProjectID:       proj.ID,
-			WorkspaceID:     strings.TrimSpace(req.WorkspaceID),
-			Path:            strings.TrimSpace(req.Path),
-			RemoteName:      project.DefaultRemoteName,
-			RelayMode:       proj.Relay.EffectiveMode(),
-			RelayURL:        proj.Relay.URL,
-			RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:      proj.Relay.CredEnvVar,
-			ExpectedRoot:    proj.RootCommit,
-			SyncEnabled:     req.SyncEnabled,
-			AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)),
-			ShadowWIP:       req.ShadowWIP,
-		}
+		rpcArgs := node.ProjectAttachArgs{ProjectID: proj.ID, WorkspaceID: strings.TrimSpace(req.WorkspaceID), Path: strings.TrimSpace(req.Path), RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ExpectedRoot: proj.RootCommit, SyncEnabled: req.SyncEnabled, AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)), ShadowWIP: req.ShadowWIP}
 		res, _, err := h.nodes.Call(ctx, targetNodeID, "project_attach", rpcArgs, 60*time.Second)
 		if err != nil {
 			return nil, err
@@ -1734,30 +1402,14 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if updated, ok := h.findProjectConfig(proj.ID); ok {
 			proj = updated
 		}
-
 		shadowWIP := proj.Sync.ShadowWIP
 		if req.ShadowWIP != nil {
 			shadowWIP = *req.ShadowWIP
 		}
-		syncRes, _, syncErr := h.nodes.Call(ctx, targetNodeID, "project_sync", node.ProjectSyncArgs{
-			ProjectID:    proj.ID,
-			WorkspaceID:  attachResp.WorkspaceID,
-			Direction:    "push",
-			RemoteName:   project.DefaultRemoteName,
-			RelayMode:    proj.Relay.EffectiveMode(),
-			RelayURL:     proj.Relay.URL,
-			RefNamespace: proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:   proj.Relay.CredEnvVar,
-			ShadowWIP:    &shadowWIP,
-			ExpectedRoot: proj.RootCommit,
-		}, 90*time.Second)
-		wsPath := ""
-		branch := ""
-		dirty := false
+		syncRes, _, syncErr := h.nodes.Call(ctx, targetNodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: attachResp.WorkspaceID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &shadowWIP, ExpectedRoot: proj.RootCommit}, 90*time.Second)
+		wsPath, branch, dirty := "", "", false
 		if attachResp.Probe != nil {
-			wsPath = attachResp.Probe.RepoRoot
-			branch = attachResp.Probe.CurrentBranch
-			dirty = attachResp.Probe.Dirty
+			wsPath, branch, dirty = attachResp.Probe.RepoRoot, attachResp.Probe.CurrentBranch, attachResp.Probe.Dirty
 		}
 		if syncErr != nil {
 			h.recordMountSync(proj.ID, targetNodeID, wsPath, branch, dirty, syncErr)
@@ -1767,26 +1419,17 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			h.recordMountSync(proj.ID, targetNodeID, wsPath, branch, dirty, nil)
 		}
 	}
-
-	h.broadcast(Event{
-		Type: "projects_changed",
-		Payload: map[string]any{
-			"projectId": proj.ID,
-			"action":    "attached",
-		},
-	})
+	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "attached"}})
 	h.wakeProjectSyncLoop()
 	view, err := h.GetProject(ctx, proj.ID)
 	if err != nil {
 		return nil, err
 	}
 	if alreadyMounted {
-		view.Deduplicated = true
-		view.DedupReason = "already_mounted"
+		view.Deduplicated, view.DedupReason = true, "already_mounted"
 	}
 	return view, nil
 }
-
 func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckoutRequest) (*ProjectCheckoutResponse, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1797,58 +1440,34 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 	}
 	targetDir := strings.TrimSpace(req.TargetDir)
 	if targetDir == "" {
-		return nil, &project.Error{
-			Code:    project.ErrCodeCheckoutFailed,
-			Message: "targetDir is required",
-		}
+		return nil, &project.Error{Code: project.ErrCodeCheckoutFailed, Message: "targetDir is required"}
 	}
-
 	var upstreamURL, upstreamCred string
 	if proj.Upstream != nil {
-		upstreamURL = strings.TrimSpace(proj.Upstream.URL)
-		upstreamCred = strings.TrimSpace(proj.Upstream.CredEnvVar)
+		upstreamURL, upstreamCred = strings.TrimSpace(proj.Upstream.URL), strings.TrimSpace(proj.Upstream.CredEnvVar)
 	}
-
 	if h.isLocalNodeTarget(req.NodeID) {
 		if hasDotDotPathSegment(targetDir) {
-			return nil, &project.Error{
-				Code:    project.ErrCodeCheckoutFailed,
-				Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir),
-			}
+			return nil, &project.Error{Code: project.ErrCodeCheckoutFailed, Message: fmt.Sprintf("targetDir %q contains invalid path traversal segment", targetDir)}
 		}
 		expanded := expandHomePath(targetDir)
 		if !filepath.IsAbs(expanded) && h.cfg != nil && h.cfg.ProjectRoot != "" {
 			expanded = filepath.Join(h.cfg.ProjectRoot, expanded)
 		}
 		expanded = filepath.Clean(expanded)
-
 		relayURL, relayCred, err := h.localRelayURLForProject(ctx, proj)
 		if err != nil {
 			return nil, err
 		}
 		localNodeID := h.localProjectNodeID()
-		res, err := project.CheckoutProject(ctx, project.CheckoutOptions{
-			TargetDir:       expanded,
-			UpstreamURL:     upstreamURL,
-			UpstreamCredEnv: upstreamCred,
-			AllowUpstream:   req.AllowUpstream,
-			RelayURL:        relayURL,
-			RemoteName:      project.DefaultRemoteName,
-			RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-			SelfNodeID:      localNodeID,
-			RelayCredEnv:    relayCred,
-			FromRef:         strings.TrimSpace(req.FromRef),
-			Branch:          strings.TrimSpace(req.Branch),
-			ExpectedRoot:    proj.RootCommit,
-		})
+		res, err := project.CheckoutProject(ctx, project.CheckoutOptions{TargetDir: expanded, UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayURL: relayURL, RemoteName: project.DefaultRemoteName, RefNamespace: proj.Relay.EffectiveRefNamespace(), SelfNodeID: localNodeID, RelayCredEnv: relayCred, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit})
 		if err != nil {
 			meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, expanded)
 			if meshErr != nil {
 				return nil, err
 			}
 			res = meshRes
-		} else if res != nil && strings.TrimSpace(res.HeadSHA) == "" && strings.TrimSpace(res.RootCommit) == "" &&
-			len(h.meshGitSyncCandidates(ctx, proj.ID)) > 0 {
+		} else if res != nil && strings.TrimSpace(res.HeadSHA) == "" && strings.TrimSpace(res.RootCommit) == "" && len(h.meshGitSyncCandidates(ctx, proj.ID)) > 0 {
 			tmpDir := filepath.Join(filepath.Dir(expanded), "."+filepath.Base(expanded)+".mesh-tmp")
 			_ = os.RemoveAll(tmpDir)
 			if meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, tmpDir); meshErr == nil {
@@ -1863,56 +1482,29 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 				_ = os.RemoveAll(tmpDir)
 			}
 		}
-
 		var wsID string
 		if req.RegisterWorkspace == nil || *req.RegisterWorkspace {
 			wsName := strings.TrimSpace(req.WorkspaceName)
 			if wsName == "" {
 				wsName = filepath.Base(res.TargetDir)
 			}
-			wsID, err = h.upsertLocalProjectWorkspace(config.NodeWorkspaceConfig{
-				Name:            wsName,
-				Path:            res.TargetDir,
-				IsGit:           true,
-				DefaultBranch:   res.CurrentBranch,
-				ProjectID:       proj.ID,
-				RootCommit:      res.RootCommit,
-				CanonicalOrigin: project.CanonicalOriginURL(res.OriginURL),
-				UpstreamURL:     res.OriginURL,
-			})
+			wsID, err = h.upsertLocalProjectWorkspace(config.NodeWorkspaceConfig{Name: wsName, Path: res.TargetDir, IsGit: true, DefaultBranch: res.CurrentBranch, ProjectID: proj.ID, RootCommit: res.RootCommit, CanonicalOrigin: project.CanonicalOriginURL(res.OriginURL), UpstreamURL: res.OriginURL})
 			if err != nil {
 				return nil, fmt.Errorf("register local workspace: %w", err)
 			}
 		}
 		if res.RootCommit != "" && proj.RootCommit == "" {
-			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{
-				IsGit:         true,
-				RootCommit:    res.RootCommit,
-				DefaultBranch: res.CurrentBranch,
-			})
+			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: res.RootCommit, DefaultBranch: res.CurrentBranch})
 		}
-
-		h.broadcast(Event{
-			Type: "projects_changed",
-			Payload: map[string]any{
-				"projectId": proj.ID,
-				"action":    "checked_out",
-			},
-		})
+		h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "checked_out"}})
 		h.wakeProjectSyncLoop()
-		return &ProjectCheckoutResponse{
-			CheckoutResult: *res,
-			WorkspaceID:    wsID,
-			NodeID:         localNodeID,
-		}, nil
+		return &ProjectCheckoutResponse{CheckoutResult: *res, WorkspaceID: wsID, NodeID: localNodeID}, nil
 	}
-
 	targetNodeID := strings.TrimSpace(req.NodeID)
 	if h.nodes == nil {
 		return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 	}
-	info, found := h.nodes.Get(targetNodeID)
-	if !found || !info.Connected {
+	if info, found := h.nodes.Get(targetNodeID); !found || !info.Connected {
 		return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 	}
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
@@ -1920,23 +1512,7 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 			return nil, err
 		}
 	}
-
-	rpcRes, _, err := h.nodes.Call(ctx, targetNodeID, "project_checkout", node.ProjectCheckoutArgs{
-		ProjectID:         proj.ID,
-		TargetDir:         targetDir,
-		WorkspaceName:     strings.TrimSpace(req.WorkspaceName),
-		UpstreamURL:       upstreamURL,
-		UpstreamCredEnv:   upstreamCred,
-		AllowUpstream:     req.AllowUpstream,
-		RelayMode:         proj.Relay.EffectiveMode(),
-		RelayURL:          proj.Relay.URL,
-		RefNamespace:      proj.Relay.EffectiveRefNamespace(),
-		RelayCredEnv:      proj.Relay.CredEnvVar,
-		FromRef:           strings.TrimSpace(req.FromRef),
-		Branch:            strings.TrimSpace(req.Branch),
-		ExpectedRoot:      proj.RootCommit,
-		RegisterWorkspace: req.RegisterWorkspace,
-	}, 2*time.Minute)
+	rpcRes, _, err := h.nodes.Call(ctx, targetNodeID, "project_checkout", node.ProjectCheckoutArgs{ProjectID: proj.ID, TargetDir: targetDir, WorkspaceName: strings.TrimSpace(req.WorkspaceName), UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayCredEnv: proj.Relay.CredEnvVar, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit, RegisterWorkspace: req.RegisterWorkspace}, 2*time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -1950,21 +1526,9 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 	if out.Checkout == nil {
 		return nil, errors.New("empty checkout response from remote node")
 	}
-
-	h.broadcast(Event{
-		Type: "projects_changed",
-		Payload: map[string]any{
-			"projectId": proj.ID,
-			"action":    "checked_out",
-		},
-	})
-	return &ProjectCheckoutResponse{
-		CheckoutResult: *out.Checkout,
-		WorkspaceID:    out.WorkspaceID,
-		NodeID:         targetNodeID,
-	}, nil
+	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "checked_out"}})
+	return &ProjectCheckoutResponse{CheckoutResult: *out.Checkout, WorkspaceID: out.WorkspaceID, NodeID: targetNodeID}, nil
 }
-
 func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest) (*ProjectSyncResponse, error) {
 	if h.isClosed() {
 		return nil, ErrHubClosed
@@ -1974,25 +1538,14 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		return nil, fmt.Errorf("project %q not found: %w", id, ErrProjectNotFound)
 	}
 	direction := strings.ToLower(strings.TrimSpace(req.Direction))
-	if direction == "" {
-		direction = "both"
-	}
+	direction = cmp.Or(direction, "both")
 	if direction != "both" && direction != "push" && direction != "fetch" {
-		return nil, &project.Error{
-			Code:    project.ErrCodeInvalidConfig,
-			Message: fmt.Sprintf("invalid direction %q (expected both, push, or fetch)", req.Direction),
-		}
+		return nil, &project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("invalid direction %q (expected both, push, or fetch)", req.Direction)}
 	}
 	if err := project.ValidateAutoFastForward(req.AutoFastForward); err != nil {
 		return nil, err
 	}
-
-	resp := &ProjectSyncResponse{
-		ProjectID: proj.ID,
-		Nodes:     []ProjectNodeSyncResult{},
-	}
-
-	wantUpstream := false
+	resp, wantUpstream := &ProjectSyncResponse{ProjectID: proj.ID, Nodes: []ProjectNodeSyncResult{}}, false
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && proj.Upstream != nil && strings.TrimSpace(proj.Upstream.URL) != "" {
 		if req.FetchUpstream != nil {
 			wantUpstream = *req.FetchUpstream
@@ -2010,56 +1563,36 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		h.projectUpstreamLastFetch[proj.ID] = time.Now()
 		h.projectsMu.Unlock()
 		if upRes != nil && (upRes.RootCommit != "" || upRes.DefaultBranch != "") {
-			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{
-				IsGit:         true,
-				RootCommit:    upRes.RootCommit,
-				DefaultBranch: upRes.DefaultBranch,
-			})
+			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: upRes.RootCommit, DefaultBranch: upRes.DefaultBranch})
 			if updated, ok := h.findProjectConfig(proj.ID); ok {
 				proj = updated
 			}
 		}
 		if upRes != nil && upRes.Changed {
 			h.broadcastProjectPolicyToNodes(ctx, proj, "upstream", "", nil)
-			h.broadcast(Event{
-				Type: "project_synced",
-				Payload: map[string]any{
-					"projectId": proj.ID,
-					"source":    "upstream",
-					"updatedAt": upRes.UpdatedAt,
-				},
-			})
+			h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "upstream", "updatedAt": upRes.UpdatedAt}})
 		}
 	}
-
-	localNodeID := h.localProjectNodeID()
-	filterNodes := make(map[string]bool, len(req.NodeIDs))
-	wantLocalExplicit := false
+	localNodeID, filterNodes, wantLocalExplicit := h.localProjectNodeID(), make(map[string]bool, len(req.NodeIDs)), false
 	for _, raw := range req.NodeIDs {
 		nid := strings.TrimSpace(raw)
 		if nid == "" {
 			continue
 		}
 		if h.isLocalNodeTarget(nid) {
-			wantLocalExplicit = true
-			filterNodes[localNodeID] = true
+			wantLocalExplicit, filterNodes[localNodeID] = true, true
 		} else {
 			filterNodes[nid] = true
 		}
 	}
 	hasFilter := len(filterNodes) > 0
-
 	type syncTarget struct {
-		isLocal   bool
-		nodeID    string
-		wsID      string
-		path      string
-		autoFF    string
-		shadowWIP bool
+		isLocal                    bool
+		nodeID, wsID, path, autoFF string
+		shadowWIP                  bool
 	}
 	var targets []syncTarget
 	matchedFilter := make(map[string]bool)
-
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
@@ -2081,17 +1614,8 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		if ws.ShadowWIP != nil {
 			sw = *ws.ShadowWIP
 		}
-		targets = append(targets, syncTarget{
-			isLocal:   true,
-			nodeID:    localNodeID,
-			wsID:      ws.ID,
-			path:      ws.Path,
-			autoFF:    autoFF,
-			shadowWIP: sw,
-		})
-		matchedFilter[localNodeID] = true
+		targets, matchedFilter[localNodeID] = append(targets, syncTarget{isLocal: true, nodeID: localNodeID, wsID: ws.ID, path: ws.Path, autoFF: autoFF, shadowWIP: sw}), true
 	}
-
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
 			for _, ws := range n.Workspaces {
@@ -2106,11 +1630,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 				}
 				matchedFilter[n.ID] = true
 				if !n.Connected {
-					resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{
-						NodeID: n.ID,
-						OK:     false,
-						Error:  ErrNodeOffline.Error(),
-					})
+					resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{NodeID: n.ID, OK: false, Error: ErrNodeOffline.Error()})
 					continue
 				}
 				autoFF := strings.ToLower(strings.TrimSpace(req.AutoFastForward))
@@ -2124,38 +1644,21 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 				if ws.ShadowWIP != nil {
 					sw = *ws.ShadowWIP
 				}
-				targets = append(targets, syncTarget{
-					isLocal:   false,
-					nodeID:    n.ID,
-					wsID:      ws.ID,
-					path:      ws.Path,
-					autoFF:    autoFF,
-					shadowWIP: sw,
-				})
+				targets = append(targets, syncTarget{isLocal: false, nodeID: n.ID, wsID: ws.ID, path: ws.Path, autoFF: autoFF, shadowWIP: sw})
 			}
 		}
 	}
-
 	if hasFilter {
 		for nid := range filterNodes {
 			if !matchedFilter[nid] {
-				resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{
-					NodeID: nid,
-					OK:     false,
-					Error:  fmt.Sprintf("project %q is not mounted on node %q", proj.ID, nid),
-				})
+				resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{NodeID: nid, OK: false, Error: fmt.Sprintf("project %q is not mounted on node %q", proj.ID, nid)})
 			}
 		}
 	}
-
 	resultByIdx := make([]ProjectNodeSyncResult, len(targets))
 	for i, t := range targets {
-		resultByIdx[i] = ProjectNodeSyncResult{
-			NodeID: t.nodeID,
-			OK:     true,
-		}
+		resultByIdx[i] = ProjectNodeSyncResult{NodeID: t.nodeID, OK: true}
 	}
-
 	var localRelayURL, localCredEnv string
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror || len(targets) > 0 {
 		for _, t := range targets {
@@ -2169,23 +1672,12 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 			}
 		}
 	}
-
 	if direction == "push" || direction == "both" {
 		for i, t := range targets {
 			if t.isLocal {
-				pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{
-					Dir:          t.path,
-					NodeID:       t.nodeID,
-					RemoteName:   project.DefaultRemoteName,
-					RemoteURL:    localRelayURL,
-					RefNamespace: proj.Relay.EffectiveRefNamespace(),
-					CredEnvVar:   localCredEnv,
-					ShadowWIP:    t.shadowWIP,
-					ExpectedRoot: proj.RootCommit,
-				})
+				pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: t.path, NodeID: t.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: localRelayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: localCredEnv, ShadowWIP: t.shadowWIP, ExpectedRoot: proj.RootCommit})
 				if perr != nil {
-					resultByIdx[i].OK = false
-					resultByIdx[i].Error = perr.Error()
+					resultByIdx[i].OK, resultByIdx[i].Error = false, perr.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, perr)
 				} else {
 					resultByIdx[i].Push = pushRes
@@ -2199,26 +1691,13 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 				}
 			} else {
 				sw := t.shadowWIP
-				rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{
-					ProjectID:    proj.ID,
-					WorkspaceID:  t.wsID,
-					Direction:    "push",
-					RemoteName:   project.DefaultRemoteName,
-					RelayMode:    proj.Relay.EffectiveMode(),
-					RelayURL:     proj.Relay.URL,
-					RefNamespace: proj.Relay.EffectiveRefNamespace(),
-					CredEnvVar:   proj.Relay.CredEnvVar,
-					ShadowWIP:    &sw,
-					ExpectedRoot: proj.RootCommit,
-				}, 90*time.Second)
+				rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ExpectedRoot: proj.RootCommit}, 90*time.Second)
 				if err != nil {
-					resultByIdx[i].OK = false
-					resultByIdx[i].Error = err.Error()
+					resultByIdx[i].OK, resultByIdx[i].Error = false, err.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, err)
 				} else if !rpcRes.OK {
 					rerr := parseNodeRPCError(rpcRes, "remote push failed")
-					resultByIdx[i].OK = false
-					resultByIdx[i].Error = rerr.Error()
+					resultByIdx[i].OK, resultByIdx[i].Error = false, rerr.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, rerr)
 				} else {
 					var sr node.ProjectSyncResponse
@@ -2230,19 +1709,10 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 			}
 		}
 	}
-
 	if direction == "fetch" || direction == "both" {
 		for i, t := range targets {
 			if t.isLocal {
-				fetchRes, ferr := project.FetchNodeRefs(ctx, project.FetchOptions{
-					Dir:             t.path,
-					SelfNodeID:      t.nodeID,
-					RemoteName:      project.DefaultRemoteName,
-					RemoteURL:       localRelayURL,
-					RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-					CredEnvVar:      localCredEnv,
-					AutoFastForward: t.autoFF,
-				})
+				fetchRes, ferr := project.FetchNodeRefs(ctx, project.FetchOptions{Dir: t.path, SelfNodeID: t.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: localRelayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: localCredEnv, AutoFastForward: t.autoFF})
 				if ferr != nil {
 					resultByIdx[i].OK = false
 					if resultByIdx[i].Error != "" {
@@ -2258,18 +1728,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 					}
 				}
 			} else {
-				rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{
-					ProjectID:       proj.ID,
-					WorkspaceID:     t.wsID,
-					Direction:       "fetch",
-					RemoteName:      project.DefaultRemoteName,
-					RelayMode:       proj.Relay.EffectiveMode(),
-					RelayURL:        proj.Relay.URL,
-					RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-					CredEnvVar:      proj.Relay.CredEnvVar,
-					AutoFastForward: t.autoFF,
-					ExpectedRoot:    proj.RootCommit,
-				}, 90*time.Second)
+				rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "fetch", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, AutoFastForward: t.autoFF, ExpectedRoot: proj.RootCommit}, 90*time.Second)
 				if err != nil {
 					resultByIdx[i].OK = false
 					if resultByIdx[i].Error != "" {
@@ -2299,19 +1758,10 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 			}
 		}
 	}
-
 	resp.Nodes = append(resp.Nodes, resultByIdx...)
-	h.broadcast(Event{
-		Type: "project_synced",
-		Payload: map[string]any{
-			"projectId": proj.ID,
-			"source":    "sync",
-			"updatedAt": time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "sync", "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
 	return resp, nil
 }
-
 func (h *Hub) GetProjectStatus(ctx context.Context, id string) (*project.MirrorStatus, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -2319,7 +1769,6 @@ func (h *Hub) GetProjectStatus(ctx context.Context, id string) (*project.MirrorS
 	}
 	return h.inspectProjectMirror(ctx, proj)
 }
-
 func (h *Hub) GetProjectLog(ctx context.Context, id, ref string, limit int) ([]project.CommitInfo, string, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -2345,7 +1794,6 @@ func (h *Hub) GetProjectLog(ctx context.Context, id, ref string, limit int) ([]p
 	}
 	return commits, targetRef, nil
 }
-
 func pickDefaultMirrorRef(st *project.MirrorStatus) string {
 	if st == nil || !st.Exists {
 		return ""
@@ -2372,7 +1820,6 @@ func pickDefaultMirrorRef(st *project.MirrorStatus) string {
 	}
 	return ""
 }
-
 func (h *Hub) GetProjectDiff(ctx context.Context, id, fromRef, toRef string, maxBytes int) (*project.DiffResult, error) {
 	proj, ok := h.findProjectConfig(id)
 	if !ok {
@@ -2383,7 +1830,6 @@ func (h *Hub) GetProjectDiff(ctx context.Context, id, fromRef, toRef string, max
 	}
 	return h.mirrors.DiffRefs(ctx, proj.ID, fromRef, toRef, maxBytes)
 }
-
 func (h *Hub) OnMirrorPush(projectID, sourceNodeID string, updatedRefs []project.RefUpdate) {
 	if h == nil || h.isClosed() {
 		return
@@ -2396,20 +1842,13 @@ func (h *Hub) OnMirrorPush(projectID, sourceNodeID string, updatedRefs []project
 	}
 	proj, ok := h.findProjectConfig(projectID)
 	if !ok {
-		proj = project.ProjectConfig{
-			ID: projectID,
-			Relay: project.RelayConfig{
-				Mode:         project.RelayModeHubMirror,
-				RefNamespace: project.DefaultRefNamespace,
-			},
-		}
+		proj = project.ProjectConfig{ID: projectID, Relay: project.RelayConfig{Mode: project.RelayModeHubMirror, RefNamespace: project.DefaultRefNamespace}}
 	}
 	if sourceNodeID != "" {
 		h.recordMountSync(projectID, sourceNodeID, "", "", false, nil)
 	}
 	h.notifyAfterPush(proj, sourceNodeID, refNames)
 }
-
 func (h *Hub) handleProjectSyncPushed(nodeID string, payload node.ProjectSyncPushedPayload) {
 	if h == nil || h.isClosed() {
 		return
@@ -2423,53 +1862,22 @@ func (h *Hub) handleProjectSyncPushed(nodeID string, payload node.ProjectSyncPus
 		return
 	}
 	if payload.RootCommit != "" && proj.RootCommit == "" {
-		_ = h.updateProjectMetadataFromProbe(pid, &project.RepoProbe{
-			IsGit:      true,
-			RootCommit: payload.RootCommit,
-		})
+		_ = h.updateProjectMetadataFromProbe(pid, &project.RepoProbe{IsGit: true, RootCommit: payload.RootCommit})
 	}
 	h.recordMountSync(pid, nodeID, "", "", false, nil)
 	h.notifyAfterPush(proj, nodeID, payload.PushedRefs)
 }
-
 func (h *Hub) notifyAfterPush(proj project.ProjectConfig, sourceNodeID string, updatedRefs []string) {
 	h.broadcastProjectPolicyToNodes(context.Background(), proj, "node", sourceNodeID, updatedRefs)
 	if sourceNodeID != h.localProjectNodeID() {
 		h.queueLocalProjectFetch(proj.ID)
 	}
-	h.broadcast(Event{
-		Type: "project_synced",
-		Payload: map[string]any{
-			"projectId":   proj.ID,
-			"source":      "node",
-			"nodeId":      sourceNodeID,
-			"updatedRefs": updatedRefs,
-			"updatedAt":   time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "node", "nodeId": sourceNodeID, "updatedRefs": updatedRefs, "updatedAt": time.Now().UTC().Format(time.RFC3339)}})
 }
-
 func (h *Hub) buildNotifyPayload(proj project.ProjectConfig, source, sourceNodeID string, updatedRefs []string) node.ProjectSyncNotifyPayload {
 	sw := proj.Sync.ShadowWIP
-	return node.ProjectSyncNotifyPayload{
-		ProjectID:       proj.ID,
-		SourceNodeID:    sourceNodeID,
-		Source:          source,
-		RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-		RelayMode:       proj.Relay.EffectiveMode(),
-		RelayURL:        proj.Relay.URL,
-		CredEnvVar:      proj.Relay.CredEnvVar,
-		AutoPush:        cloneBoolPtrHub(proj.Sync.AutoPush),
-		AutoFetch:       cloneBoolPtrHub(proj.Sync.AutoFetch),
-		IntervalSec:     proj.Sync.EffectiveIntervalSec(),
-		ShadowWIP:       &sw,
-		AutoFastForward: proj.Sync.EffectiveAutoFastForward(),
-		ExpectedRoot:    proj.RootCommit,
-		UpdatedRefs:     append([]string(nil), updatedRefs...),
-		Timestamp:       time.Now().Unix(),
-	}
+	return node.ProjectSyncNotifyPayload{ProjectID: proj.ID, SourceNodeID: sourceNodeID, Source: source, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, CredEnvVar: proj.Relay.CredEnvVar, AutoPush: cloneBoolPtrHub(proj.Sync.AutoPush), AutoFetch: cloneBoolPtrHub(proj.Sync.AutoFetch), IntervalSec: proj.Sync.EffectiveIntervalSec(), ShadowWIP: &sw, AutoFastForward: proj.Sync.EffectiveAutoFastForward(), ExpectedRoot: proj.RootCommit, UpdatedRefs: append([]string(nil), updatedRefs...), Timestamp: time.Now().Unix()}
 }
-
 func (h *Hub) broadcastProjectPolicyToNodes(ctx context.Context, proj project.ProjectConfig, source, excludeNodeID string, updatedRefs []string) {
 	if h.nodes == nil {
 		return
@@ -2477,7 +1885,6 @@ func (h *Hub) broadcastProjectPolicyToNodes(ctx context.Context, proj project.Pr
 	payload := h.buildNotifyPayload(proj, source, excludeNodeID, updatedRefs)
 	h.nodes.BroadcastProjectSyncNotify(ctx, payload, excludeNodeID)
 }
-
 func (h *Hub) onNodeReconnectedProjects(nodeID string, info node.NodeInfo) {
 	if h == nil || h.nodes == nil || h.isClosed() {
 		return
@@ -2499,7 +1906,6 @@ func (h *Hub) onNodeReconnectedProjects(nodeID string, info node.NodeInfo) {
 		_ = h.nodes.SendProjectSyncNotify(context.Background(), nodeID, payload)
 	}
 }
-
 func (h *Hub) recordLocalMountDigest(projectID, nodeID, wsPath, digest string) {
 	key := h.mountRuntimeKey(projectID, nodeID, wsPath)
 	h.projectsMu.Lock()
@@ -2511,15 +1917,11 @@ func (h *Hub) recordLocalMountDigest(projectID, nodeID, wsPath, digest string) {
 		st = &projectMountRuntime{}
 		h.projectMounts[key] = st
 	}
-	st.lastDigest = digest
-	st.pendingDigest = ""
+	st.lastDigest, st.pendingDigest = digest, ""
 	h.projectsMu.Unlock()
 }
-
 func (h *Hub) queueLocalProjectFetch(projectID string) {
-	localID := h.localProjectNodeID()
-	workspaces := h.snapshotLocalWorkspaces()
-	queued := false
+	localID, workspaces, queued := h.localProjectNodeID(), h.snapshotLocalWorkspaces(), false
 	h.projectsMu.Lock()
 	if h.projectMounts == nil {
 		h.projectMounts = make(map[string]*projectMountRuntime)
@@ -2534,21 +1936,14 @@ func (h *Hub) queueLocalProjectFetch(projectID string) {
 			st = &projectMountRuntime{}
 			h.projectMounts[key] = st
 		}
-		st.fetchQueued = true
-		queued = true
+		st.fetchQueued, queued = true, true
 	}
 	h.projectsMu.Unlock()
 	if queued {
 		h.wakeProjectSyncLoop()
 	}
 }
-
-func (h *Hub) startProjectSyncLoops() {
-	h.GoBackground(func() {
-		h.runProjectSyncLoop(h.bgCtx)
-	})
-}
-
+func (h *Hub) startProjectSyncLoops() { h.GoBackground(func() { h.runProjectSyncLoop(h.bgCtx) }) }
 func (h *Hub) runProjectSyncLoop(ctx context.Context) {
 	for {
 		h.projectsMu.Lock()
@@ -2570,7 +1965,6 @@ func (h *Hub) runProjectSyncLoop(ctx context.Context) {
 		}
 	}
 }
-
 func (h *Hub) projectSyncTick(ctx context.Context) {
 	if ctx.Err() != nil || h.isClosed() {
 		return
@@ -2579,17 +1973,12 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	if len(projects) == 0 {
 		return
 	}
-
 	projByID := make(map[string]project.ProjectConfig, len(projects))
 	for _, p := range projects {
 		projByID[p.ID] = p
 	}
-
 	h.projectsMu.Lock()
-	debounce := h.projectDebounce
-	standbyInterval := h.projectStandbyInterval
-	standbyFn := h.standbyMirrorSyncFn
-	lastStandby := h.projectStandbyLastSync
+	debounce, standbyInterval, standbyFn, lastStandby := h.projectDebounce, h.projectStandbyInterval, h.standbyMirrorSyncFn, h.projectStandbyLastSync
 	h.projectsMu.Unlock()
 	if debounce <= 0 {
 		debounce = defaultHubProjectDebounce
@@ -2597,10 +1986,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	if standbyInterval <= 0 {
 		standbyInterval = defaultHubProjectStandbyInterval
 	}
-
-	now := time.Now()
-	localNodeID := h.localProjectNodeID()
-
+	now, localNodeID := time.Now(), h.localProjectNodeID()
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if ctx.Err() != nil {
 			return
@@ -2616,8 +2002,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		refNS := proj.Relay.EffectiveRefNamespace()
-		autoFF := strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+		refNS, autoFF := proj.Relay.EffectiveRefNamespace(), strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
 		if autoFF == "" {
 			autoFF = proj.Sync.EffectiveAutoFastForward()
 		}
@@ -2625,9 +2010,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if ws.ShadowWIP != nil {
 			shadowWIP = *ws.ShadowWIP
 		}
-		reconcileInterval := time.Duration(proj.Sync.EffectiveIntervalSec()) * time.Second
-
-		key := h.mountRuntimeKey(proj.ID, localNodeID, ws.Path)
+		reconcileInterval, key := time.Duration(proj.Sync.EffectiveIntervalSec())*time.Second, h.mountRuntimeKey(proj.ID, localNodeID, ws.Path)
 		h.projectsMu.Lock()
 		if h.projectMounts == nil {
 			h.projectMounts = make(map[string]*projectMountRuntime)
@@ -2637,25 +2020,12 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			st = &projectMountRuntime{lastReconcile: now}
 			h.projectMounts[key] = st
 		}
-		needFetch := st.fetchQueued
-		lastDigest := st.lastDigest
-		pendingDigest := st.pendingDigest
-		pendingSince := st.pendingSince
-		dueReconcile := !st.lastReconcile.IsZero() && now.Sub(st.lastReconcile) >= reconcileInterval
+		needFetch, lastDigest, pendingDigest, pendingSince, dueReconcile := st.fetchQueued, st.lastDigest, st.pendingDigest, st.pendingSince, !st.lastReconcile.IsZero() && now.Sub(st.lastReconcile) >= reconcileInterval
 		h.projectsMu.Unlock()
-
 		if (needFetch || dueReconcile) && proj.Sync.IsAutoFetch() {
 			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
-				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{
-					Dir:             ws.Path,
-					SelfNodeID:      localNodeID,
-					RemoteName:      project.DefaultRemoteName,
-					RemoteURL:       remoteURL,
-					RefNamespace:    refNS,
-					CredEnvVar:      credEnv,
-					AutoFastForward: autoFF,
-				})
+				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, AutoFastForward: autoFF})
 				fcancel()
 				if ferr == nil && (fres == nil || !fres.Deferred) {
 					h.projectsMu.Lock()
@@ -2671,7 +2041,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			st.lastReconcile = now
 			h.projectsMu.Unlock()
 		}
-
 		if !proj.Sync.IsAutoPush() {
 			continue
 		}
@@ -2681,13 +2050,11 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if derr != nil || digest == "" {
 			continue
 		}
-
 		shouldPush := false
 		if digest != lastDigest {
 			if pendingDigest != digest {
 				h.projectsMu.Lock()
-				st.pendingDigest = digest
-				st.pendingSince = now
+				st.pendingDigest, st.pendingSince = digest, now
 				h.projectsMu.Unlock()
 			} else if now.Sub(pendingSince) >= debounce {
 				shouldPush = true
@@ -2695,7 +2062,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		} else if dueReconcile && shadowWIP {
 			shouldPush = true
 		}
-
 		if !shouldPush {
 			continue
 		}
@@ -2703,16 +2069,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{
-			Dir:          ws.Path,
-			NodeID:       localNodeID,
-			RemoteName:   project.DefaultRemoteName,
-			RemoteURL:    remoteURL,
-			RefNamespace: refNS,
-			CredEnvVar:   credEnv,
-			ShadowWIP:    shadowWIP,
-			ExpectedRoot: proj.RootCommit,
-		})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: proj.RootCommit})
 		pcancel()
 		if perr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
@@ -2725,15 +2082,13 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 		if pres.RefsDigest != "" {
 			st.lastDigest = pres.RefsDigest
 		}
-		st.pendingDigest = ""
-		st.lastReconcile = now
+		st.pendingDigest, st.lastReconcile = "", now
 		h.projectsMu.Unlock()
 		h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, nil)
 		if pres.Pushed {
 			h.notifyAfterPush(proj, localNodeID, pres.PushedRefs)
 		}
 	}
-
 	if h.mirrors != nil {
 		for _, proj := range projects {
 			if ctx.Err() != nil {
@@ -2761,7 +2116,6 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			if !due {
 				continue
 			}
-
 			uctx, ucancel := context.WithTimeout(ctx, 60*time.Second)
 			upRes, upErr := h.mirrors.FetchUpstream(uctx, proj.ID, proj.Upstream.URL, proj.Upstream.CredEnvVar)
 			ucancel()
@@ -2771,26 +2125,14 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			}
 			if upRes != nil && upRes.Changed {
 				if upRes.RootCommit != "" || upRes.DefaultBranch != "" {
-					_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{
-						IsGit:         true,
-						RootCommit:    upRes.RootCommit,
-						DefaultBranch: upRes.DefaultBranch,
-					})
+					_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: upRes.RootCommit, DefaultBranch: upRes.DefaultBranch})
 				}
 				h.broadcastProjectPolicyToNodes(ctx, proj, "upstream", "", nil)
 				h.queueLocalProjectFetch(proj.ID)
-				h.broadcast(Event{
-					Type: "project_synced",
-					Payload: map[string]any{
-						"projectId": proj.ID,
-						"source":    "upstream",
-						"updatedAt": upRes.UpdatedAt,
-					},
-				})
+				h.broadcast(Event{Type: "project_synced", Payload: map[string]any{"projectId": proj.ID, "source": "upstream", "updatedAt": upRes.UpdatedAt}})
 			}
 		}
 	}
-
 	if standbyFn != nil {
 		due := false
 		if lastStandby.IsZero() {
@@ -2811,9 +2153,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	}
 }
 
-var peerMirrorDigestClient = &http.Client{
-	Timeout: 5 * time.Second,
-}
+var peerMirrorDigestClient = &http.Client{Timeout: 5 * time.Second}
 
 func (h *Hub) ProjectMirrorDigests() map[string]string {
 	out := make(map[string]string)
@@ -2830,7 +2170,6 @@ func (h *Hub) ProjectMirrorDigests() map[string]string {
 	}
 	return out
 }
-
 func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[string]string, bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -2857,7 +2196,6 @@ func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[str
 	}
 	return payload.Digests, true
 }
-
 func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
 	if h == nil || h.mirrors == nil {
 		return 0, errors.New("mirror manager unavailable")
@@ -2869,35 +2207,22 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 	if err := project.ValidateRemoteURL(base); err != nil {
 		return 0, err
 	}
-	parsedBase, perr := url.Parse(base)
-	if perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") ||
-		parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
-		return 0, &project.Error{
-			Code:    project.ErrCodeInvalidRemoteURL,
-			Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment",
-		}
+	if parsedBase, perr := url.Parse(base); perr != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" {
+		return 0, &project.Error{Code: project.ErrCodeInvalidRemoteURL, Message: "peerBaseURL must be an http:// or https:// URL without credentials, query, or fragment"}
 	}
-
 	projects := h.snapshotProjectConfigs()
 	if len(projects) == 0 {
 		return 0, nil
 	}
-
 	var extraEnv []string
 	tok := strings.TrimSpace(peerToken)
 	if strings.ContainsAny(tok, "\r\n\x00") {
 		return 0, errors.New("peer token contains invalid control characters")
 	}
 	if tok != "" {
-		extraEnv = append(extraEnv,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.extraHeader",
-			"GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok,
-		)
+		extraEnv = append(extraEnv, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Bearer "+tok)
 	}
-
 	peerDigests, hasPeerDigests := fetchPeerMirrorDigests(ctx, base, tok)
-
 	targets := make([]project.ProjectConfig, 0, len(projects))
 	for _, proj := range projects {
 		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
@@ -2918,28 +2243,22 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 	if len(targets) == 0 {
 		return 0, nil
 	}
-
 	workers := 4
 	if len(targets) < workers {
 		workers = len(targets)
 	}
-
 	baseEnv := filterMirrorGitEnv(os.Environ())
 	baseEnv = append(baseEnv, "GIT_TERMINAL_PROMPT=0")
 	baseEnv = append(baseEnv, extraEnv...)
-
-	var (
-		synced   atomic.Int64
-		errMu    sync.Mutex
-		firstErr error
-		jobs     = make(chan project.ProjectConfig, len(targets))
-		wg       sync.WaitGroup
-	)
+	var synced atomic.Int64
+	var errMu sync.Mutex
+	var firstErr error
+	var jobs = make(chan project.ProjectConfig, len(targets))
+	var wg sync.WaitGroup
 	for _, proj := range targets {
 		jobs <- proj
 	}
 	close(jobs)
-
 	recordErr := func(err error) {
 		if err == nil {
 			return
@@ -2950,7 +2269,6 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 		}
 		errMu.Unlock()
 	}
-
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
@@ -2968,16 +2286,7 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 				ns := proj.Relay.EffectiveRefNamespace()
 				beforeDigest, _ := h.mirrors.MirrorRefsDigest(proj.ID, ns)
 				peerGitURL := base + "/api/git/" + proj.ID + ".git"
-				args := []string{
-					"-c", "core.quotepath=false",
-					"-c", "core.hooksPath=" + os.DevNull,
-					"-c", "core.fsmonitor=false",
-					"-c", "protocol.ext.allow=never",
-					"-C", mirrorPath,
-					"fetch", "--prune", "--no-tags", peerGitURL,
-					fmt.Sprintf("+%s/*:%s/*", ns, ns),
-					fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix),
-				}
+				args := []string{"-c", "core.quotepath=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never", "-C", mirrorPath, "fetch", "--prune", "--no-tags", peerGitURL, fmt.Sprintf("+%s/*:%s/*", ns, ns), fmt.Sprintf("+%s/*:%s/*", project.UpstreamRefsPrefix, project.UpstreamRefsPrefix)}
 				cmd := exec.CommandContext(ctx, "git", args...)
 				cmd.Env = baseEnv
 				var stderr bytes.Buffer
@@ -2987,8 +2296,7 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 					if tok != "" && len(tok) >= 4 {
 						msg = strings.ReplaceAll(msg, tok, "[REDACTED]")
 					}
-					lower := strings.ToLower(msg)
-					if strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
+					if lower := strings.ToLower(msg); strings.Contains(lower, "404") || strings.Contains(lower, "not found") {
 						continue
 					}
 					recordErr(fmt.Errorf("sync mirror %q from peer: %s", proj.ID, msg))
@@ -3006,24 +2314,18 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 	wg.Wait()
 	return int(synced.Load()), firstErr
 }
-
 func filterMirrorGitEnv(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
-		case k == "GIT_DIR", k == "GIT_WORK_TREE", k == "GIT_INDEX_FILE", k == "GIT_OBJECT_DIRECTORY",
-			k == "GIT_ALTERNATE_OBJECT_DIRECTORIES", k == "GIT_TERMINAL_PROMPT",
-			k == "GIT_CONFIG_COUNT", k == "GIT_CONFIG_PARAMETERS", k == "GIT_EXTERNAL_DIFF",
-			k == "GIT_CURL_VERBOSE", k == "GIT_TRACE_CURL", k == "GIT_TRACE_CURL_NO_DATA",
-			strings.HasPrefix(k, "GIT_CONFIG_KEY_"), strings.HasPrefix(k, "GIT_CONFIG_VALUE_"):
+		case k == "GIT_DIR", k == "GIT_WORK_TREE", k == "GIT_INDEX_FILE", k == "GIT_OBJECT_DIRECTORY", k == "GIT_ALTERNATE_OBJECT_DIRECTORIES", k == "GIT_TERMINAL_PROMPT", k == "GIT_CONFIG_COUNT", k == "GIT_CONFIG_PARAMETERS", k == "GIT_EXTERNAL_DIFF", k == "GIT_CURL_VERBOSE", k == "GIT_TRACE_CURL", k == "GIT_TRACE_CURL_NO_DATA", strings.HasPrefix(k, "GIT_CONFIG_KEY_"), strings.HasPrefix(k, "GIT_CONFIG_VALUE_"):
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
 }
-
 func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (project.ProjectConfig, string, bool) {
 	if h == nil || h.cfg == nil {
 		return project.ProjectConfig{}, "", false
@@ -3033,15 +2335,13 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 		cleanDir = evalCleanPath(workdir)
 	}
 	wsID := strings.TrimSpace(workspaceID)
-
 	if h.isLocalNodeTarget(deviceID) {
 		for _, ws := range h.snapshotLocalWorkspaces() {
 			if strings.TrimSpace(ws.ProjectID) == "" {
 				continue
 			}
 			wsClean := evalCleanPath(ws.Path)
-			matched := (wsID != "" && ws.ID == wsID) ||
-				(cleanDir != "" && (cleanDir == wsClean || strings.HasPrefix(cleanDir, wsClean+string(os.PathSeparator))))
+			matched := (wsID != "" && ws.ID == wsID) || (cleanDir != "" && (cleanDir == wsClean || strings.HasPrefix(cleanDir, wsClean+string(os.PathSeparator))))
 			if matched {
 				if proj, ok := h.findProjectConfig(ws.ProjectID); ok {
 					return proj, ws.Path, true
@@ -3050,15 +2350,13 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 		}
 		return project.ProjectConfig{}, "", false
 	}
-
 	if h.nodes != nil {
 		if info, ok := h.nodes.Get(strings.TrimSpace(deviceID)); ok {
 			for _, ws := range info.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) == "" {
 					continue
 				}
-				matched := (wsID != "" && ws.ID == wsID) ||
-					(cleanDir != "" && filepath.Clean(ws.Path) == filepath.Clean(workdir))
+				matched := (wsID != "" && ws.ID == wsID) || (cleanDir != "" && filepath.Clean(ws.Path) == filepath.Clean(workdir))
 				if matched {
 					if proj, ok := h.findProjectConfig(ws.ProjectID); ok {
 						return proj, ws.Path, true
@@ -3069,15 +2367,12 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 	}
 	return project.ProjectConfig{}, "", false
 }
-
 func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef, deviceID, workspaceID, workdir string) (resolvedWSID, resolvedWorkdir string, err error) {
 	pid := strings.TrimSpace(projectID)
-	resolvedWSID = strings.TrimSpace(workspaceID)
-	resolvedWorkdir = strings.TrimSpace(workdir)
+	resolvedWSID, resolvedWorkdir = strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
 	if pid == "" {
 		return resolvedWSID, resolvedWorkdir, nil
 	}
-
 	proj, ok := h.findProjectConfig(pid)
 	if !ok {
 		return "", "", fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
@@ -3088,13 +2383,11 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 			return "", "", err
 		}
 	}
-
 	if srcNode := extractSourceNodeFromRef(ref, proj.Relay.EffectiveRefNamespace(), h.knownProjectNodes(proj.ID)); srcNode != "" {
 		pushCtx, pushCancel := context.WithTimeout(ctx, 20*time.Second)
 		h.bestEffortPushNodeForProject(pushCtx, proj, srcNode)
 		pushCancel()
 	}
-
 	if h.isLocalNodeTarget(deviceID) {
 		var matched *config.NodeWorkspaceConfig
 		for _, ws := range h.snapshotLocalWorkspaces() {
@@ -3112,31 +2405,17 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 			return "", "", fmt.Errorf("project %q is not mounted on local host", proj.ID)
 		}
 		if matched != nil {
-			if resolvedWorkdir == "" {
-				resolvedWorkdir = matched.Path
-			}
-			if resolvedWSID == "" {
-				resolvedWSID = matched.ID
-			}
+			resolvedWorkdir, resolvedWSID = cmp.Or(resolvedWorkdir, matched.Path), cmp.Or(resolvedWSID, matched.ID)
 		}
-
 		if resolvedWorkdir != "" {
 			if relayURL, credEnv, rErr := h.localRelayURLForProject(ctx, proj); rErr == nil {
 				fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
-				_, _ = project.FetchNodeRefs(fctx, project.FetchOptions{
-					Dir:          resolvedWorkdir,
-					SelfNodeID:   h.localProjectNodeID(),
-					RemoteName:   project.DefaultRemoteName,
-					RemoteURL:    relayURL,
-					RefNamespace: proj.Relay.EffectiveRefNamespace(),
-					CredEnvVar:   credEnv,
-				})
+				_, _ = project.FetchNodeRefs(fctx, project.FetchOptions{Dir: resolvedWorkdir, SelfNodeID: h.localProjectNodeID(), RemoteName: project.DefaultRemoteName, RemoteURL: relayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv})
 				fcancel()
 			}
 		}
 		return resolvedWSID, resolvedWorkdir, nil
 	}
-
 	if h.nodes == nil {
 		return "", "", fmt.Errorf("node %q is offline: %w", deviceID, ErrNodeOffline)
 	}
@@ -3161,39 +2440,18 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 		return "", "", fmt.Errorf("project %q is not mounted on node %q", proj.ID, deviceID)
 	}
 	if matchedWS != nil {
-		if resolvedWSID == "" {
-			resolvedWSID = matchedWS.ID
-		}
-		if resolvedWorkdir == "" {
-			resolvedWorkdir = matchedWS.Path
-		}
+		resolvedWSID, resolvedWorkdir = cmp.Or(resolvedWSID, matchedWS.ID), cmp.Or(resolvedWorkdir, matchedWS.Path)
 	}
-
 	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
-	_, _, _ = h.nodes.Call(fctx, info.ID, "project_sync", node.ProjectSyncArgs{
-		ProjectID:    proj.ID,
-		WorkspaceID:  resolvedWSID,
-		Path:         resolvedWorkdir,
-		Direction:    "fetch",
-		RemoteName:   project.DefaultRemoteName,
-		RelayMode:    proj.Relay.EffectiveMode(),
-		RelayURL:     proj.Relay.URL,
-		RefNamespace: proj.Relay.EffectiveRefNamespace(),
-		CredEnvVar:   proj.Relay.CredEnvVar,
-		ExpectedRoot: proj.RootCommit,
-	}, 30*time.Second)
+	_, _, _ = h.nodes.Call(fctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: resolvedWSID, Path: resolvedWorkdir, Direction: "fetch", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ExpectedRoot: proj.RootCommit}, 30*time.Second)
 	fcancel()
-
 	return resolvedWSID, resolvedWorkdir, nil
 }
-
 func (h *Hub) knownProjectNodes(projectID string) map[string]bool {
-	out := make(map[string]bool)
-	localID := h.localProjectNodeID()
+	out, localID := make(map[string]bool), h.localProjectNodeID()
 	for _, ws := range h.snapshotLocalWorkspaces() {
 		if strings.TrimSpace(ws.ProjectID) == projectID {
-			out[localID] = true
-			out["local"] = true
+			out[localID], out["local"] = true, true
 			break
 		}
 	}
@@ -3209,22 +2467,14 @@ func (h *Hub) knownProjectNodes(projectID string) map[string]bool {
 	}
 	return out
 }
-
 func extractSourceNodeFromRef(fromRef, refNamespace string, knownNodes map[string]bool) string {
 	ref := strings.TrimSpace(fromRef)
 	if ref == "" {
 		return ""
 	}
 	ns := strings.TrimRight(refNamespace, "/")
-	if ns == "" {
-		ns = project.DefaultRefNamespace
-	}
-	for _, prefix := range []string{
-		ns + "/",
-		project.DefaultRefNamespace + "/",
-		project.LocalNodeTrackingBase + "/",
-		"pebble/",
-	} {
+	ns = cmp.Or(ns, project.DefaultRefNamespace)
+	for _, prefix := range []string{ns + "/", project.DefaultRefNamespace + "/", project.LocalNodeTrackingBase + "/", "pebble/"} {
 		if strings.HasPrefix(ref, prefix) {
 			rest := strings.TrimPrefix(ref, prefix)
 			if nodeID, _, ok := strings.Cut(rest, "/"); ok && nodeID != "" {
@@ -3239,7 +2489,6 @@ func extractSourceNodeFromRef(fromRef, refNamespace string, knownNodes map[strin
 	}
 	return ""
 }
-
 func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.ProjectConfig, nodeID string) {
 	if h.isLocalNodeTarget(nodeID) {
 		localID := h.localProjectNodeID()
@@ -3255,16 +2504,7 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 			if ws.ShadowWIP != nil {
 				sw = *ws.ShadowWIP
 			}
-			pres, perr := project.PushNodeRefs(ctx, project.PushOptions{
-				Dir:          ws.Path,
-				NodeID:       localID,
-				RemoteName:   project.DefaultRemoteName,
-				RemoteURL:    relayURL,
-				RefNamespace: proj.Relay.EffectiveRefNamespace(),
-				CredEnvVar:   credEnv,
-				ShadowWIP:    sw,
-				ExpectedRoot: proj.RootCommit,
-			})
+			pres, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: ws.Path, NodeID: localID, RemoteName: project.DefaultRemoteName, RemoteURL: relayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: sw, ExpectedRoot: proj.RootCommit})
 			if perr == nil && pres != nil && pres.Pushed {
 				h.recordLocalMountDigest(proj.ID, localID, ws.Path, pres.RefsDigest)
 				h.notifyAfterPush(proj, localID, pres.PushedRefs)
@@ -3272,7 +2512,6 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 		}
 		return
 	}
-
 	if h.nodes == nil {
 		return
 	}
@@ -3288,21 +2527,9 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 		if ws.ShadowWIP != nil {
 			sw = *ws.ShadowWIP
 		}
-		_, _, _ = h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{
-			ProjectID:    proj.ID,
-			WorkspaceID:  ws.ID,
-			Direction:    "push",
-			RemoteName:   project.DefaultRemoteName,
-			RelayMode:    proj.Relay.EffectiveMode(),
-			RelayURL:     proj.Relay.URL,
-			RefNamespace: proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:   proj.Relay.CredEnvVar,
-			ShadowWIP:    &sw,
-			ExpectedRoot: proj.RootCommit,
-		}, 20*time.Second)
+		_, _, _ = h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: ws.ID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ExpectedRoot: proj.RootCommit}, 20*time.Second)
 	}
 }
-
 func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, workdir string) {
 	if h == nil || h.isClosed() {
 		return
@@ -3324,7 +2551,6 @@ func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, wor
 		h.bestEffortPushNodeForProject(pctx, proj, deviceID)
 	})
 }
-
 func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace string) (string, error) {
 	ref := strings.TrimSpace(fromRef)
 	if ref == "" {
@@ -3334,10 +2560,7 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 		return "", err
 	}
 	ns := strings.TrimRight(strings.TrimSpace(refNamespace), "/")
-	if ns == "" {
-		ns = project.DefaultRefNamespace
-	}
-
+	ns = cmp.Or(ns, project.DefaultRefNamespace)
 	candidates := []string{ref}
 	if strings.HasPrefix(ref, ns+"/") {
 		mapped := project.LocalNodeTrackingBase + "/" + strings.TrimPrefix(ref, ns+"/")
@@ -3359,25 +2582,14 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 	}
 	if strings.HasPrefix(ref, "upstream/") {
 		branch := strings.TrimPrefix(ref, "upstream/")
-		candidates = append([]string{
-			project.LocalUpstreamTrackingBase + "/heads/" + branch,
-			project.LocalUpstreamTrackingBase + "/" + branch,
-		}, candidates...)
+		candidates = append([]string{project.LocalUpstreamTrackingBase + "/heads/" + branch, project.LocalUpstreamTrackingBase + "/" + branch}, candidates...)
 	}
 	if !strings.HasPrefix(ref, "refs/") {
 		if nodeSeg, branchSeg, ok := strings.Cut(ref, "/"); ok && nodeSeg != "" && branchSeg != "" {
-			candidates = append([]string{
-				project.LocalNodeTrackingBase + "/" + nodeSeg + "/heads/" + branchSeg,
-				project.LocalNodeTrackingBase + "/" + nodeSeg + "/" + branchSeg,
-			}, candidates...)
+			candidates = append([]string{project.LocalNodeTrackingBase + "/" + nodeSeg + "/heads/" + branchSeg, project.LocalNodeTrackingBase + "/" + nodeSeg + "/" + branchSeg}, candidates...)
 		}
-		candidates = append(candidates,
-			"refs/heads/"+ref,
-			"refs/remotes/origin/"+ref,
-			project.LocalUpstreamTrackingBase+"/heads/"+ref,
-		)
+		candidates = append(candidates, "refs/heads/"+ref, "refs/remotes/origin/"+ref, project.LocalUpstreamTrackingBase+"/heads/"+ref)
 	}
-
 	seen := make(map[string]bool, len(candidates))
 	for _, cand := range candidates {
 		if cand == "" || seen[cand] {
@@ -3388,7 +2600,6 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 			return strings.TrimSpace(sha), nil
 		}
 	}
-
 	if !strings.HasPrefix(ref, "refs/") {
 		if out, err := runGit(ctx, repoRoot, []string{"GIT_OPTIONAL_LOCKS=0"}, "for-each-ref", "--format=%(refname) %(objectname)", project.LocalNodeTrackingBase); err == nil {
 			prefix := project.LocalNodeTrackingBase + "/"
@@ -3408,42 +2619,23 @@ func resolveTaskFromRef(ctx context.Context, repoRoot, fromRef, refNamespace str
 				return matches[0], nil
 			}
 			if len(matches) > 1 {
-				return "", &project.Error{
-					Code:    project.ErrCodeInvalidRef,
-					Message: fmt.Sprintf("fromRef %q is ambiguous across multiple nodes; specify <nodeId>/%s or full ref", ref, ref),
-				}
+				return "", &project.Error{Code: project.ErrCodeInvalidRef, Message: fmt.Sprintf("fromRef %q is ambiguous across multiple nodes; specify <nodeId>/%s or full ref", ref, ref)}
 			}
 		}
 	}
-
-	return "", &project.Error{
-		Code:    project.ErrCodeInvalidRef,
-		Message: fmt.Sprintf("fromRef %q could not be resolved in %q", ref, repoRoot),
-	}
+	return "", &project.Error{Code: project.ErrCodeInvalidRef, Message: fmt.Sprintf("fromRef %q could not be resolved in %q", ref, repoRoot)}
 }
 
-const (
-	projectsContextOpenTag     = `<pebble_projects_context kind="reference-data">`
-	projectsContextCloseTag    = `</pebble_projects_context>`
-	maxBotProjectsContextChars = 3000
-)
+const projectsContextOpenTag, projectsContextCloseTag, maxBotProjectsContextChars = `<pebble_projects_context kind="reference-data">`, `</pebble_projects_context>`, 3000
 
 func isActiveOrWaitingTaskStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case state.TaskStatusQueued,
-		state.TaskStatusRunning,
-		state.TaskStatusWaiting,
-		state.TaskStatusPausedQuota,
-		state.TaskStatusWaitingApproval,
-		state.TaskStatusWaitingQuestion,
-		state.TaskStatusWaitingSecret,
-		state.TaskStatusWaitingTakeover:
+	case state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaiting, state.TaskStatusPausedQuota, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
 		return true
 	default:
 		return false
 	}
 }
-
 func formatBoundedProjectsContext(body string, maxChars int) string {
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -3473,24 +2665,16 @@ func formatBoundedProjectsContext(body string, maxChars int) string {
 	}
 	return projectsContextOpenTag + "\n" + body + "\n" + projectsContextCloseTag
 }
-
-// BuildBotProjectsContext constructs a compact, static, deterministic catalog of
-// projects accessible to botID so Turn-1 prefix caches stay stable without live
-// git/worktree churn. Returns "" when no projects are accessible so users without
-// projects incur zero prompt token overhead.
 func (h *Hub) BuildBotProjectsContext(botID string) string {
 	if h == nil {
 		return ""
 	}
 	botID = strings.TrimSpace(botID)
-	var (
-		bot    config.BotConfig
-		hasBot bool
-	)
+	var bot config.BotConfig
+	var hasBot bool
 	if botID != "" {
 		bot, hasBot = h.GetBot(botID)
 	}
-
 	cfgs := h.snapshotProjectConfigs()
 	accessible := make([]project.ProjectConfig, 0, len(cfgs))
 	for _, p := range cfgs {
@@ -3499,16 +2683,11 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 		}
 		accessible = append(accessible, p)
 	}
-	sort.Slice(accessible, func(i, j int) bool {
-		return accessible[i].ID < accessible[j].ID
-	})
-
+	sort.Slice(accessible, func(i, j int) bool { return accessible[i].ID < accessible[j].ID })
 	if len(accessible) == 0 {
 		return ""
 	}
-
-	localID := h.localProjectNodeID()
-	localWorkspaces := h.snapshotLocalWorkspaces()
+	localID, localWorkspaces := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
 	var onlineNodes []node.NodeInfo
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
@@ -3516,11 +2695,8 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 				onlineNodes = append(onlineNodes, n)
 			}
 		}
-		sort.Slice(onlineNodes, func(i, j int) bool {
-			return onlineNodes[i].ID < onlineNodes[j].ID
-		})
+		sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
 	}
-
 	lines := make([]string, 0, len(accessible)*2+2)
 	lines = append(lines, "## Projects")
 	for _, proj := range accessible {
@@ -3536,36 +2712,23 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			header += " (" + strings.Join(meta, ", ") + ")"
 		}
 		lines = append(lines, header)
-
 		type mountSummary struct {
-			isLocal     bool
-			nodeID      string
-			workspaceID string
-			path        string
+			isLocal                   bool
+			nodeID, workspaceID, path string
 		}
 		var mounts []mountSummary
 		for _, ws := range localWorkspaces {
 			if strings.TrimSpace(ws.ProjectID) != proj.ID {
 				continue
 			}
-			mounts = append(mounts, mountSummary{
-				isLocal:     true,
-				nodeID:      localID,
-				workspaceID: ws.ID,
-				path:        ws.Path,
-			})
+			mounts = append(mounts, mountSummary{isLocal: true, nodeID: localID, workspaceID: ws.ID, path: ws.Path})
 		}
 		for _, n := range onlineNodes {
 			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
 				}
-				mounts = append(mounts, mountSummary{
-					isLocal:     false,
-					nodeID:      n.ID,
-					workspaceID: ws.ID,
-					path:        ws.Path,
-				})
+				mounts = append(mounts, mountSummary{isLocal: false, nodeID: n.ID, workspaceID: ws.ID, path: ws.Path})
 			}
 		}
 		sort.Slice(mounts, func(i, j int) bool {
@@ -3581,17 +2744,10 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 			return mounts[i].path < mounts[j].path
 		})
 		for _, m := range mounts {
-			locality := "online"
-			if m.isLocal {
-				locality = "local"
-			}
-			lines = append(lines, fmt.Sprintf(
-				"  - node=%s [%s] path=%s",
-				m.nodeID, locality, m.path,
-			))
+			locality := zzPick(m.isLocal, "local", "online")
+			lines = append(lines, fmt.Sprintf("  - node=%s [%s] path=%s", m.nodeID, locality, m.path))
 		}
 	}
 	lines = append(lines, "For live branch, dirty state, or active worktrees, run `pebble project status` or `pebble worktree list`.")
-
 	return formatBoundedProjectsContext(strings.Join(lines, "\n"), maxBotProjectsContextChars)
 }

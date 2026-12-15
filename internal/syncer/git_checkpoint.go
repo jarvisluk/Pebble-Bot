@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"bot-hub/internal/config"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,40 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
-const (
-	gitIgnoreBegin       = "# pebble-sync:begin"
-	gitIgnoreEnd         = "# pebble-sync:end"
-	legacyGitIgnoreBegin = "# bot-hub-sync:begin"
-	legacyGitIgnoreEnd   = "# bot-hub-sync:end"
-)
+const gitIgnoreBegin, gitIgnoreEnd, legacyGitIgnoreBegin, legacyGitIgnoreEnd = "# pebble-sync:begin", "# pebble-sync:end", "# bot-hub-sync:begin", "# bot-hub-sync:end"
 
-var managedIgnoreLines = []string{
-	".env",
-	".env.*",
-	"config/bots.json",
-	"state/",
-	"*.db",
-	"*.db-wal",
-	"*.db-shm",
-	"media/",
-	"bin/",
-	"**/.pebble/",
-	"**/opencode.json",
-	"**/.agents/mcp_config.json",
-	"**/.pi/mcp.json",
-	"**/PEBBLE.md",
-	"**/BOT_HUB.md",
-	"**/CLAUDE.md",
-	"**/.agents/skills/pebble-setup/SKILL.md",
-	"**/.claude/skills/pebble-setup/SKILL.md",
-	"workspaces/*/_shared",
-	"!workspaces/_shared/",
-	"*.conflict-*",
-}
+var managedIgnoreLines = []string{".env", ".env.*", "config/bots.json", "state/", "*.db", "*.db-wal", "*.db-shm", "media/", "bin/", "**/.pebble/", "**/opencode.json", "**/.agents/mcp_config.json", "**/.pi/mcp.json", "**/PEBBLE.md", "**/BOT_HUB.md", "**/CLAUDE.md", "**/.agents/skills/pebble-setup/SKILL.md", "**/.claude/skills/pebble-setup/SKILL.md", "workspaces/*/_shared", "!workspaces/_shared/", "*.conflict-*"}
 
 type CheckpointResult struct {
 	Committed bool   `json:"committed"`
@@ -53,7 +25,6 @@ type CheckpointResult struct {
 	CommitSHA string `json:"commitSha,omitempty"`
 	Message   string `json:"message,omitempty"`
 }
-
 type PullResult struct {
 	Pulled       bool     `json:"pulled"`
 	Branch       string   `json:"branch"`
@@ -66,22 +37,14 @@ func EnsureGitIgnore(projectRoot string) error {
 	if strings.TrimSpace(projectRoot) == "" {
 		return errors.New("projectRoot is required")
 	}
-	p := filepath.Join(projectRoot, ".gitignore")
-	existing := ""
+	p, existing := filepath.Join(projectRoot, ".gitignore"), ""
 	if raw, err := os.ReadFile(p); err == nil {
 		existing = string(raw)
 	}
-
-	block := gitIgnoreBegin + "\n" + strings.Join(managedIgnoreLines, "\n") + "\n" + gitIgnoreEnd
-	start := strings.Index(existing, gitIgnoreBegin)
-	end := strings.Index(existing, gitIgnoreEnd)
-	endMarkerLen := len(gitIgnoreEnd)
+	block, start, end, endMarkerLen := gitIgnoreBegin+"\n"+strings.Join(managedIgnoreLines, "\n")+"\n"+gitIgnoreEnd, strings.Index(existing, gitIgnoreBegin), strings.Index(existing, gitIgnoreEnd), len(gitIgnoreEnd)
 	if start < 0 || end <= start {
-		start = strings.Index(existing, legacyGitIgnoreBegin)
-		end = strings.Index(existing, legacyGitIgnoreEnd)
-		endMarkerLen = len(legacyGitIgnoreEnd)
+		start, end, endMarkerLen = strings.Index(existing, legacyGitIgnoreBegin), strings.Index(existing, legacyGitIgnoreEnd), len(legacyGitIgnoreEnd)
 	}
-
 	var updated string
 	if start >= 0 && end > start {
 		end += endMarkerLen
@@ -94,19 +57,15 @@ func EnsureGitIgnore(projectRoot string) error {
 			updated = trimmed + "\n\n" + block + "\n"
 		}
 	}
-	if !strings.HasSuffix(updated, "\n") {
-		updated += "\n"
-	}
+	zzIf(!strings.HasSuffix(updated, "\n"), func() { updated += "\n" })
 	if updated == existing {
 		return nil
 	}
 	return os.WriteFile(p, []byte(updated), 0o644)
 }
-
 func CheckpointPush(ctx context.Context, cfg *config.HubConfig, hostID string) (CheckpointResult, error) {
 	return CheckpointPushWithExport(ctx, cfg, hostID, nil)
 }
-
 func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID string, exportFn ExportPortableFunc) (CheckpointResult, error) {
 	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
 		return CheckpointResult{}, errors.New("hub config with projectRoot is required")
@@ -115,7 +74,6 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 	if err := EnsureGitIgnore(root); err != nil {
 		return CheckpointResult{}, err
 	}
-
 	portablePath := filepath.Join(root, "config", "portable.json")
 	if err := os.MkdirAll(filepath.Dir(portablePath), 0o755); err != nil {
 		return CheckpointResult{}, err
@@ -134,18 +92,14 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 	if err := atomicWriteFile(portablePath, raw, 0o644, time.Time{}); err != nil {
 		return CheckpointResult{}, err
 	}
-
-	branch := "main"
-	repoURL := ""
+	branch, repoURL := "main", ""
 	if cfg.Sync != nil && cfg.Sync.Git != nil {
 		branch = cfg.Sync.Git.EffectiveBranch()
 		repoURL = strings.TrimSpace(cfg.Sync.Git.RepoURL)
 	}
-
 	if err := ensureGitRepo(ctx, root, branch, repoURL); err != nil {
 		return CheckpointResult{}, err
 	}
-
 	if _, err := runGit(ctx, root, "add", "-A"); err != nil {
 		return CheckpointResult{}, err
 	}
@@ -156,7 +110,6 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 	if err != nil {
 		return CheckpointResult{}, err
 	}
-
 	res := CheckpointResult{Branch: branch}
 	if staged {
 		tag := sanitizeHostTag(hostID)
@@ -164,13 +117,11 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 		if _, err := runGit(ctx, root, "commit", "-m", msg); err != nil {
 			return CheckpointResult{}, err
 		}
-		res.Committed = true
-		res.Message = msg
+		res.Committed, res.Message = true, msg
 		if sha, err := runGit(ctx, root, "rev-parse", "--short", "HEAD"); err == nil {
 			res.CommitSHA = strings.TrimSpace(sha)
 		}
 	}
-
 	if hasOriginRemote(ctx, root) {
 		if _, err := runGit(ctx, root, "push", "-u", "origin", branch); err != nil {
 			return res, err
@@ -179,11 +130,9 @@ func CheckpointPushWithExport(ctx context.Context, cfg *config.HubConfig, hostID
 	}
 	return res, nil
 }
-
 func CheckpointPull(ctx context.Context, cfg *config.HubConfig) (PullResult, error) {
 	return CheckpointPullWithApply(ctx, cfg, nil)
 }
-
 func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn ApplyPortableFunc) (PullResult, error) {
 	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
 		return PullResult{}, errors.New("hub config with projectRoot is required")
@@ -192,9 +141,7 @@ func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn
 	if err := EnsureGitIgnore(root); err != nil {
 		return PullResult{}, err
 	}
-
-	branch := "main"
-	repoURL := ""
+	branch, repoURL := "main", ""
 	if cfg.Sync != nil && cfg.Sync.Git != nil {
 		branch = cfg.Sync.Git.EffectiveBranch()
 		repoURL = strings.TrimSpace(cfg.Sync.Git.RepoURL)
@@ -202,7 +149,6 @@ func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn
 	if err := ensureGitRepo(ctx, root, branch, repoURL); err != nil {
 		return PullResult{}, err
 	}
-
 	res := PullResult{Branch: branch}
 	if hasOriginRemote(ctx, root) {
 		if _, headErr := runGit(ctx, root, "rev-parse", "--verify", "HEAD"); headErr != nil {
@@ -216,60 +162,45 @@ func CheckpointPullWithApply(ctx context.Context, cfg *config.HubConfig, applyFn
 			_, pullErr := runGit(ctx, root, "pull", "--rebase", "--autostash", "origin", branch)
 			resolvedAny, resolveErr := resolveRebaseConflicts(ctx, root)
 			if resolveErr != nil {
-				if isRebaseInProgress(root) {
-					_, _ = runGit(ctx, root, "rebase", "--abort")
-				}
+				zzIf(isRebaseInProgress(root), func() { _, _ = runGit(ctx, root, "rebase", "--abort") })
 				if pullErr != nil {
 					return res, fmt.Errorf("%w (auto-resolve: %v)", pullErr, resolveErr)
 				}
 				return res, resolveErr
 			}
 			if pullErr != nil && (!resolvedAny || isRebaseInProgress(root)) {
-				if isRebaseInProgress(root) {
-					_, _ = runGit(ctx, root, "rebase", "--abort")
-				}
+				zzIf(isRebaseInProgress(root), func() { _, _ = runGit(ctx, root, "rebase", "--abort") })
 				return res, pullErr
 			}
 		}
 		res.Pulled = true
 	}
-
-	glueCfg := cfg
-	portablePath := filepath.Join(root, "config", "portable.json")
+	glueCfg, portablePath := cfg, filepath.Join(root, "config", "portable.json")
 	if raw, err := os.ReadFile(portablePath); err == nil {
 		var bundle config.PortableBundle
 		if err := json.Unmarshal(raw, &bundle); err != nil {
 			return res, fmt.Errorf("parse portable.json: %w", err)
 		}
-		var (
-			changed bool
-			added   []string
-			updated []string
-			aErr    error
-		)
+		var changed bool
+		var added, updated []string
+		var aErr error
 		if applyFn != nil {
 			var snap *config.HubConfig
 			changed, added, updated, snap, aErr = applyFn(bundle)
-			if snap != nil {
-				glueCfg = snap
-			}
+			zzIf(snap != nil, func() { glueCfg = snap })
 		} else {
 			changed, added, updated, aErr = config.ApplyPortable(cfg, bundle)
 		}
 		if aErr != nil {
 			return res, aErr
 		}
-		res.ConfigChange = changed
-		res.AddedBots = added
-		res.UpdatedBots = updated
+		res.ConfigChange, res.AddedBots, res.UpdatedBots = changed, added, updated
 	}
-
 	if err := RebuildWorkspaceGlue(glueCfg); err != nil {
 		return res, err
 	}
 	return res, nil
 }
-
 func ensureGitRepo(ctx context.Context, root, branch, repoURL string) error {
 	if _, err := os.Stat(filepath.Join(root, ".git")); os.IsNotExist(err) {
 		if _, err := runGit(ctx, root, "init", "-b", branch); err != nil {
@@ -298,12 +229,10 @@ func ensureGitRepo(ctx context.Context, root, branch, repoURL string) error {
 	}
 	return nil
 }
-
 func hasOriginRemote(ctx context.Context, root string) bool {
 	out, err := runGit(ctx, root, "remote", "get-url", "origin")
 	return err == nil && strings.TrimSpace(out) != ""
 }
-
 func isRebaseInProgress(root string) bool {
 	if _, err := os.Stat(filepath.Join(root, ".git", "rebase-merge")); err == nil {
 		return true
@@ -313,7 +242,6 @@ func isRebaseInProgress(root string) bool {
 	}
 	return false
 }
-
 func hasStagedChanges(ctx context.Context, root string) (bool, error) {
 	out, err := runGitBytes(ctx, root, "diff", "--cached", "--name-only")
 	if err != nil {
@@ -321,7 +249,6 @@ func hasStagedChanges(ctx context.Context, root string) (bool, error) {
 	}
 	return len(bytes.TrimSpace(out)) > 0, nil
 }
-
 func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 	resolvedAny := false
 	for step := 0; step < 10; step++ {
@@ -381,8 +308,7 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "GIT_EDITOR=true")
 		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if contErr := cmd.Run(); contErr == nil {
 			if !isRebaseInProgress(root) {
 				return resolvedAny, nil
@@ -398,7 +324,6 @@ func resolveRebaseConflicts(ctx context.Context, root string) (bool, error) {
 	}
 	return resolvedAny, errors.New("exceeded max rebase conflict resolution steps")
 }
-
 func isSensitiveGitPath(rel string) bool {
 	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
 	if p == "" {
@@ -414,19 +339,11 @@ func isSensitiveGitPath(rel string) bool {
 			return true
 		}
 	}
-	base := parts[len(parts)-1]
-	if base == "opencode.json" {
+	if base := parts[len(parts)-1]; base == "opencode.json" {
 		return true
 	}
-	if lower == ".agents/mcp_config.json" || strings.HasSuffix(lower, "/.agents/mcp_config.json") ||
-		strings.Contains(lower, "/.agents/mcp_config.json/") ||
-		lower == ".pi/mcp.json" || strings.HasSuffix(lower, "/.pi/mcp.json") ||
-		strings.Contains(lower, "/.pi/mcp.json/") {
-		return true
-	}
-	return false
+	return zzPick(lower == ".agents/mcp_config.json" || strings.HasSuffix(lower, "/.agents/mcp_config.json") || strings.Contains(lower, "/.agents/mcp_config.json/") || lower == ".pi/mcp.json" || strings.HasSuffix(lower, "/.pi/mcp.json") || strings.Contains(lower, "/.pi/mcp.json/"), true, false)
 }
-
 func unstageSensitiveCheckpointPaths(ctx context.Context, root string) error {
 	out, err := runGitBytes(ctx, root, "diff", "--cached", "--name-only", "-z")
 	if err != nil || len(out) == 0 {
@@ -438,9 +355,7 @@ func unstageSensitiveCheckpointPaths(ctx context.Context, root string) error {
 			continue
 		}
 		rel := string(raw)
-		if isSensitiveGitPath(rel) {
-			blocked = append(blocked, rel)
-		}
+		zzIf(isSensitiveGitPath(rel), func() { blocked = append(blocked, rel) })
 	}
 	if len(blocked) == 0 {
 		return nil
@@ -449,7 +364,6 @@ func unstageSensitiveCheckpointPaths(ctx context.Context, root string) error {
 	_, err = runGit(ctx, root, args...)
 	return err
 }
-
 func safeJoinAllowConfig(root, rel string) (string, error) {
 	clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "/")
 	if clean == "" || clean == "." || strings.HasPrefix(clean, "..") {
@@ -457,30 +371,24 @@ func safeJoinAllowConfig(root, rel string) (string, error) {
 	}
 	return rejectSymlinkComponents(root, clean)
 }
-
 func runGitBytes(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, err
 	}
 	return stdout.Bytes(), nil
 }
-
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
+		zzIf(msg == "", func() { msg = err.Error() })
 		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), msg)
 	}
 	return stdout.String(), nil

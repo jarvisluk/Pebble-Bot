@@ -9,11 +9,8 @@ import (
 	"strings"
 )
 
-const (
-	xauthFamilyLocal uint16 = 256
-	xauthFamilyWild  uint16 = 65535
-	xauthProtoName          = "MIT-MAGIC-COOKIE-1"
-)
+const xauthFamilyLocal, xauthFamilyWild uint16 = 256, 65535
+const xauthProtoName = "MIT-MAGIC-COOKIE-1"
 
 func encodeXAuthority(hostname, displayNum string, cookie []byte) []byte {
 	num := strings.TrimPrefix(strings.TrimSpace(displayNum), ":")
@@ -38,7 +35,6 @@ func encodeXAuthority(hostname, displayNum string, cookie []byte) []byte {
 	writeEntry(xauthFamilyWild, "")
 	return buf.Bytes()
 }
-
 func writeXAuthorityFile(display string) (string, error) {
 	num := strings.TrimPrefix(strings.TrimSpace(display), ":")
 	if num == "" {
@@ -50,7 +46,6 @@ func writeXAuthorityFile(display string) (string, error) {
 	}
 	host, _ := os.Hostname()
 	data := encodeXAuthority(host, num, cookie)
-
 	f, err := os.CreateTemp("", "pebble-xauth-*")
 	if err != nil {
 		return "", err

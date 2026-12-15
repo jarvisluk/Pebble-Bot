@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,11 +18,8 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
-
-	var (
-		srv *ocServer
-		err error
-	)
+	var srv *ocServer
+	var err error
 	if h.needsIsolatedServer(opts) {
 		var releaseServer func()
 		srv, releaseServer, err = h.acquireIsolatedServer(ctx, opts)
@@ -36,23 +34,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, err
 		}
 	}
-	api := h.apiClient(srv.baseURL, srv.password)
-	model := modelRef(bot.Model)
-	mode := EffectivePermissionMode(opts)
-	targetAgent := strings.TrimSpace(bot.Agent)
-	if mode == config.PermissionModePlan {
-		targetAgent = "plan"
-	}
-
+	api, model, mode, targetAgent := h.apiClient(srv.baseURL, srv.password), modelRef(bot.Model), EffectivePermissionMode(opts), strings.TrimSpace(bot.Agent)
+	zzSet(mode == config.PermissionModePlan, &targetAgent, "plan")
 	createSession := func() (string, error) {
 		title := "bot:" + bot.ID
 		if opts.Ephemeral {
 			title = "routine:" + bot.ID
 		}
-		body := map[string]any{
-			"title":    title,
-			"location": map[string]string{"directory": bot.Workspace},
-		}
+		body := map[string]any{"title": title, "location": map[string]string{"directory": bot.Workspace}}
 		if model != nil {
 			body["model"] = model
 		}
@@ -71,10 +60,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		h.appliedAgent.Store(out.Data.ID, targetAgent)
 		return out.Data.ID, nil
 	}
-
-	isCompactPrompt := IsCompactCommand(opts.Prompt)
-	sid := opts.SessionID
-	reusedKnown := false
+	isCompactPrompt, sid, reusedKnown := IsCompactCommand(opts.Prompt), opts.SessionID, false
 	if opts.Ephemeral {
 		sid = ""
 	} else if sid != "" {
@@ -101,8 +87,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					if isCompactPrompt {
 						return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
 					}
-					sid = ""
-					reusedKnown = false
+					sid, reusedKnown = "", false
 				} else {
 					return nil, fmt.Errorf("switch model: %w", err)
 				}
@@ -116,9 +101,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		prevAgent, _ := prevAgentRaw.(string)
 		if (hasPrevAgent && prevAgent != targetAgent) || (!hasPrevAgent && targetAgent != "") {
 			agentToApply := targetAgent
-			if agentToApply == "" && prevAgent == "plan" {
-				agentToApply = "build"
-			}
+			zzSet(agentToApply == "" && prevAgent == "plan", &agentToApply, "build")
 			if agentToApply != "" {
 				code, err := api.do(ctx, http.MethodPost, "/api/session/"+sid+"/agent", map[string]any{"agent": agentToApply}, nil)
 				if err != nil {
@@ -128,8 +111,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 						if isCompactPrompt {
 							return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
 						}
-						sid = ""
-						reusedKnown = false
+						sid, reusedKnown = "", false
 					} else if code == http.StatusNotFound && !reusedKnown {
 					} else {
 						return nil, fmt.Errorf("switch agent: %w", err)
@@ -162,19 +144,10 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			_, _ = api.do(dctx, http.MethodDelete, "/api/session/"+ephemeralSID, nil, nil)
 		}(sid)
 	}
-
 	initProv, initModel := splitProviderModel(bot.Model)
-	partial := &TurnResult{
-		BotID:     bot.ID,
-		SessionID: sid,
-		Provider:  initProv,
-		Model:     initModel,
-	}
-	sub := srv.subscribe(sid)
+	partial, sub := &TurnResult{BotID: bot.ID, SessionID: sid, Provider: initProv, Model: initModel}, srv.subscribe(sid)
 	defer func() { srv.unsubscribe(partial.SessionID, sub) }()
-	sseResync := srv.resyncChan()
-
-	caps := h.MediaCapabilities()
+	sseResync, caps := srv.resyncChan(), h.MediaCapabilities()
 	var ocFiles []map[string]any
 	imgCount := 0
 	for _, att := range opts.Attachments {
@@ -186,13 +159,9 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					filePath = prepareLocalImagePath(att, caps)
 				}
 			}
-			ocFiles = append(ocFiles, map[string]any{
-				"uri":  "file://" + filePath,
-				"name": att.Name,
-			})
+			ocFiles = append(ocFiles, map[string]any{"uri": "file://" + filePath, "name": att.Name})
 		}
 	}
-
 	sendTurn := func(targetSID string) (bool, int, string, error) {
 		if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok {
 			if strings.EqualFold(cmdName, "compact") {
@@ -202,10 +171,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 				return true, code, extractOpenCodeExecutionID(raw), nil
 			}
-			cmdBody := map[string]any{
-				"name": cmdName,
-				"text": cmdArgs,
-			}
+			cmdBody := map[string]any{"name": cmdName, "text": cmdArgs}
 			if len(ocFiles) > 0 {
 				cmdBody["files"] = ocFiles
 			}
@@ -236,7 +202,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 		return false, code, extractOpenCodeExecutionID(raw), nil
 	}
-
 	isCompact, code, turnExecID, err := sendTurn(sid)
 	if err != nil && code == http.StatusNotFound {
 		h.applied.Delete(sid)
@@ -261,16 +226,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	if err != nil {
 		return partial, err
 	}
-
-	var texts []string
-	var tools []string
+	var texts, tools []string
 	var lastStepText string
-	var stepSealed bool
-	var streamedText bool
-	var needTextBreak bool
+	var stepSealed, streamedText, needTextBreak bool
 	var usage Usage
-	sawTurnActivity := false
-	sawToolUse := false
+	sawTurnActivity, sawToolUse := false, false
 	finalText := func() string {
 		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
 			return cur
@@ -279,9 +239,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 	markStepBoundary := func() {
 		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
-			lastStepText = cur
-			stepSealed = true
-			needTextBreak = true
+			lastStepText, stepSealed, needTextBreak = cur, true, true
 		}
 	}
 	var formMu sync.Mutex
@@ -295,7 +253,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		formMu.Unlock()
 	}
 	defer cancelAllForms()
-
 	var permMu sync.Mutex
 	activePerms := make(map[string]*activePermEntry)
 	cancelAllPerms := func() {
@@ -307,7 +264,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		permMu.Unlock()
 	}
 	defer cancelAllPerms()
-
 	cancelForm := func(formID, msg string) {
 		path := "/api/session/" + sid + "/form/" + url.PathEscape(formID)
 		if msg != "" {
@@ -317,31 +273,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		defer ccancel()
 		_, _ = api.do(cctx, http.MethodDelete, path, nil, nil)
 	}
-
 	finishSuccess := func() *TurnResult {
-		dur := time.Since(started)
-		text := finalText()
-		if isCompact && text == "" {
-			text = "Session context compacted."
-		}
+		dur, text := time.Since(started), finalText()
+		zzSet(isCompact && text == "", &text, "Session context compacted.")
 		if usage.ContextWindowTokens == 0 {
 			if cw := h.lookupModelContextWindow(partial.Provider, partial.Model, bot.Model); cw > 0 {
 				usage.ContextWindowTokens = cw
 			}
 		}
-		return &TurnResult{
-			BotID:      bot.ID,
-			SessionID:  sid,
-			Provider:   partial.Provider,
-			Model:      partial.Model,
-			Text:       text,
-			Tools:      tools,
-			DurationMs: dur.Milliseconds(),
-			Duration:   dur,
-			Usage:      usage,
-		}
+		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage}
 	}
-
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
 		var d struct {
 			ID            string         `json:"id"`
@@ -430,14 +371,12 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			h.clearPendingInterrupt(sid)
 			if t := strings.TrimSpace(d.Text); t != "" {
 				if stepSealed {
-					texts = nil
-					stepSealed = false
+					texts, stepSealed = nil, false
 				}
 				texts = append(texts, t)
 			}
 		case "session.tool.input.started":
-			sawTurnActivity = true
-			sawToolUse = true
+			sawTurnActivity, sawToolUse = true, true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()
 			if name := strings.TrimSpace(d.Name); name != "" {
@@ -490,9 +429,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				return nil, nil, false
 			}
 			action := strings.TrimSpace(d.Action)
-			if action == "" {
-				action = strings.TrimSpace(d.Permission)
-			}
+			zzSet(action == "", &action, strings.TrimSpace(d.Permission))
 			resources := d.Resources
 			if len(resources) == 0 {
 				resources = d.Patterns
@@ -508,32 +445,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				rawInput["message"] = d.Message
 			}
 			toolName := action
-			if toolName == "" {
-				toolName = "tool"
-			}
+			toolName = cmp.Or(toolName, "tool")
 			summary := strings.TrimSpace(strings.Join(resources, ", "))
-			if summary == "" {
-				summary = strings.TrimSpace(d.Message)
-			}
-			if summary == "" {
-				summary = strings.TrimSpace(d.Title)
-			}
+			zzSet(summary == "", &summary, strings.TrimSpace(d.Message))
+			zzSet(summary == "", &summary, strings.TrimSpace(d.Title))
 			title := strings.TrimSpace(d.Title)
-			if title == "" {
-				title = strings.TrimSpace(d.Message)
-			}
-			if title == "" {
-				title = toolName
-			}
-			req := PermissionRequest{
-				ID:       permID,
-				ToolName: toolName,
-				Kind:     NormalizeToolKind(action, toolName),
-				Title:    title,
-				Summary:  summary,
-				RawInput: rawInput,
-				Options:  StandardPermissionOptions(true),
-			}
+			zzSet(title == "", &title, strings.TrimSpace(d.Message))
+			title = cmp.Or(title, toolName)
+			req := PermissionRequest{ID: permID, ToolName: toolName, Kind: NormalizeToolKind(action, toolName), Title: title, Summary: summary, RawInput: rawInput, Options: StandardPermissionOptions(true)}
 			pCtx, pCancel := context.WithCancel(ctx)
 			permEntry := &activePermEntry{cancel: pCancel}
 			permMu.Lock()
@@ -570,9 +489,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}()
 		case "permission.replied":
 			targetID := strings.TrimSpace(d.RequestID)
-			if targetID == "" {
-				targetID = strings.TrimSpace(d.ID)
-			}
+			zzSet(targetID == "", &targetID, strings.TrimSpace(d.ID))
 			if targetID != "" {
 				permMu.Lock()
 				if entry, ok := activePerms[targetID]; ok {
@@ -592,26 +509,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				if f.Hidden || f.Type == "external" {
 					continue
 				}
-				fields = append(fields, QuestionField{
-					Key:         f.Key,
-					Title:       f.Title,
-					Description: f.Description,
-					Type:        f.Type,
-					Required:    f.Required,
-					Placeholder: f.Placeholder,
-					Default:     f.Default,
-					Options:     f.Options,
-					Custom:      f.Custom,
-				})
+				fields = append(fields, QuestionField{Key: f.Key, Title: f.Title, Description: f.Description, Type: f.Type, Required: f.Required, Placeholder: f.Placeholder, Default: f.Default, Options: f.Options, Custom: f.Custom})
 			}
 			if opts.OnQuestion == nil || len(fields) == 0 {
 				go cancelForm(d.Form.ID, "non-interactive")
 				return nil, nil, false
 			}
 			qCtx, qCancel := context.WithCancel(ctx)
-			formID := d.Form.ID
-			formTitle := d.Form.Title
-			formEntry := &activePermEntry{cancel: qCancel}
+			formID, formTitle, formEntry := d.Form.ID, d.Form.Title, &activePermEntry{cancel: qCancel}
 			formMu.Lock()
 			if prev, ok := activeForms[formID]; ok {
 				prev.cancel()
@@ -620,11 +525,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			formMu.Unlock()
 			go func() {
 				defer qCancel()
-				resp, err := opts.OnQuestion(qCtx, QuestionRequest{
-					ID:     formID,
-					Title:  formTitle,
-					Fields: fields,
-				})
+				resp, err := opts.OnQuestion(qCtx, QuestionRequest{ID: formID, Title: formTitle, Fields: fields})
 				formMu.Lock()
 				if activeForms[formID] == formEntry {
 					delete(activeForms, formID)
@@ -647,9 +548,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if targetFormID == "" && d.Form != nil {
 				targetFormID = strings.TrimSpace(d.Form.ID)
 			}
-			if targetFormID == "" {
-				targetFormID = strings.TrimSpace(d.RequestID)
-			}
+			zzSet(targetFormID == "", &targetFormID, strings.TrimSpace(d.RequestID))
 			if targetFormID != "" {
 				formMu.Lock()
 				if entry, ok := activeForms[targetFormID]; ok {
@@ -678,7 +577,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 		return nil, nil, false
 	}
-
 	drainBuffered := func() (*TurnResult, error, bool) {
 		for {
 			select {
@@ -691,7 +589,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 		}
 	}
-
 	checkStatusOnResync := func() (*TurnResult, error, bool) {
 		if r, e, done := drainBuffered(); done {
 			return r, e, true
@@ -722,9 +619,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "failed":
 			h.clearPendingInterrupt(sid)
 			partial.Text = finalText()
-			if errMsg == "" {
-				errMsg = "unknown error"
-			}
+			errMsg = cmp.Or(errMsg, "unknown error")
 			return partial, fmt.Errorf("opencode failed for bot %q: %s", bot.ID, errMsg), true
 		case "interrupted":
 			if ctx.Err() == nil && !sawTurnActivity && h.consumePendingInterrupt(sid) {
@@ -750,15 +645,13 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				if !fetchedOK || !fetched.verifiedForTurn || fetched.text == "" {
 					return nil, nil, false
 				}
-				texts = []string{fetched.text}
-				stepSealed = false
+				texts, stepSealed = []string{fetched.text}, false
 				applyFetchedOpenCodeMeta(partial, &usage, fetched, sawToolUse)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
 			if fetchedOK && fetched.text != "" {
-				texts = []string{fetched.text}
-				stepSealed = false
+				texts, stepSealed = []string{fetched.text}, false
 				applyFetchedOpenCodeMeta(partial, &usage, fetched, sawToolUse)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
@@ -773,11 +666,8 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, nil, false
 		}
 	}
-
 	steerCh := opts.SteerCh
-	if isCompact || opts.isTextOnly() {
-		steerCh = nil
-	}
+	zzSet(isCompact || opts.isTextOnly(), &steerCh, nil)
 	for {
 		select {
 		case req, ok := <-steerCh:
@@ -796,10 +686,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 							filePath = prepareLocalImagePath(att, caps)
 						}
 					}
-					sFiles = append(sFiles, map[string]any{
-						"uri":  "file://" + filePath,
-						"name": att.Name,
-					})
+					sFiles = append(sFiles, map[string]any{"uri": "file://" + filePath, "name": att.Name})
 				}
 			}
 			steerBody := map[string]any{"text": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps)}
@@ -811,9 +698,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			scancel()
 			if steerErr == nil {
 				markStepBoundary()
-				if streamedText || len(texts) > 0 || lastStepText != "" {
-					needTextBreak = true
-				}
+				zzSet(streamedText || len(texts) > 0 || lastStepText != "", &needTextBreak, true)
 			}
 			if req.ResultCh != nil {
 				select {
@@ -826,7 +711,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			cancelAllPerms()
 			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID)
-
 		case <-ctx.Done():
 			cancelAllForms()
 			cancelAllPerms()
@@ -834,15 +718,12 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = api.do(ictx, http.MethodPost, "/api/session/"+sid+"/interrupt", nil, nil)
 			icancel()
-			sawTerminal := false
-			ackTimer := time.NewTimer(h.effectiveInterruptWait())
+			sawTerminal, ackTimer := false, time.NewTimer(h.effectiveInterruptWait())
 		waitAck:
 			for {
 				select {
 				case evt := <-sub.events:
-					if evt.Type == "session.execution.interrupted" ||
-						evt.Type == "session.execution.succeeded" ||
-						evt.Type == "session.execution.failed" {
+					if evt.Type == "session.execution.interrupted" || evt.Type == "session.execution.succeeded" || evt.Type == "session.execution.failed" {
 						var d struct {
 							ExecutionID string `json:"executionID"`
 						}
@@ -867,18 +748,15 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				h.markPendingInterrupt(sid)
 			}
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
-
 		case <-sseResync:
 			sseResync = srv.resyncChan()
 			if r, e, done := checkStatusOnResync(); done {
 				return r, e
 			}
-
 		case <-sub.resync:
 			if r, e, done := checkStatusOnResync(); done {
 				return r, e
 			}
-
 		case evt := <-sub.events:
 			if r, e, done := handleEvent(evt); done {
 				return r, e
@@ -886,7 +764,6 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 	}
 }
-
 func extractOpenCodeExecutionID(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
@@ -908,7 +785,6 @@ func extractOpenCodeExecutionID(raw []byte) string {
 	}
 	return ""
 }
-
 func parseOpenCodeSessionStatus(raw []byte) (state string, errMsg string) {
 	type payload struct {
 		Status          string `json:"status"`
@@ -935,12 +811,8 @@ func parseOpenCodeSessionStatus(raw []byte) (state string, errMsg string) {
 		errMsg = strings.TrimSpace(p.Error.Message)
 	}
 	rawState := strings.ToLower(strings.TrimSpace(p.ExecutionStatus))
-	if rawState == "" {
-		rawState = strings.ToLower(strings.TrimSpace(p.Status))
-	}
-	if rawState == "" {
-		rawState = strings.ToLower(strings.TrimSpace(p.State))
-	}
+	zzSet(rawState == "", &rawState, strings.ToLower(strings.TrimSpace(p.Status)))
+	zzSet(rawState == "", &rawState, strings.ToLower(strings.TrimSpace(p.State)))
 	switch rawState {
 	case "idle", "completed", "succeeded", "done", "ready":
 		return "idle", errMsg
@@ -967,16 +839,11 @@ func parseOpenCodeSessionStatus(raw []byte) (state string, errMsg string) {
 }
 
 type ocFetchedMessage struct {
-	text            string
-	providerID      string
-	modelID         string
-	cost            float64
-	hasTokens       bool
-	inputTokens     int
-	outputTokens    int
-	cacheRead       int
-	cacheWrite      int
-	verifiedForTurn bool
+	text, providerID, modelID                        string
+	cost                                             float64
+	hasTokens                                        bool
+	inputTokens, outputTokens, cacheRead, cacheWrite int
+	verifiedForTurn                                  bool
 }
 
 func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMessage, sawToolUse bool) {
@@ -994,18 +861,13 @@ func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMess
 		}
 		if m.hasTokens && (m.inputTokens > 0 || m.cacheRead > 0 || m.cacheWrite > 0) {
 			if sawToolUse {
-				usage.InputTokens = m.inputTokens
-				usage.OutputTokens = m.outputTokens
-				usage.CacheReadTokens = m.cacheRead
-				usage.CacheWriteTokens = m.cacheWrite
-				usage.AggregatedOnly = true
+				usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, usage.AggregatedOnly = m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite, true
 			} else {
 				usage.RecordStep(m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite)
 			}
 		}
 	}
 }
-
 func fetchLatestOpenCodeAssistantMessage(ctx context.Context, api *ocAPI, sid, turnExecID string, started time.Time) (ocFetchedMessage, bool) {
 	code, raw, err := api.doRaw(ctx, http.MethodGet, "/api/session/"+url.PathEscape(sid)+"/message", nil)
 	if err != nil || code < 200 || code >= 300 || len(raw) == 0 {
@@ -1013,7 +875,6 @@ func fetchLatestOpenCodeAssistantMessage(ctx context.Context, api *ocAPI, sid, t
 	}
 	return parseLatestOpenCodeAssistantMessage(raw, turnExecID, started)
 }
-
 func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started time.Time) (ocFetchedMessage, bool) {
 	type ocTokens struct {
 		Input  int `json:"input"`
@@ -1047,12 +908,10 @@ func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started 
 		Content string     `json:"content"`
 		Parts   []ocPart   `json:"parts"`
 	}
-
 	items, ok := decodeOpenCodeDataList[ocMsgEntry](raw)
 	if !ok || len(items) == 0 {
 		return ocFetchedMessage{}, false
 	}
-
 	for i := len(items) - 1; i >= 0; i-- {
 		it := items[i]
 		meta := it.ocMsgMeta
@@ -1073,12 +932,8 @@ func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started 
 			}
 		}
 		text := strings.Join(textParts, "\n")
-		if text == "" {
-			text = strings.TrimSpace(it.Text)
-		}
-		if text == "" {
-			text = strings.TrimSpace(it.Content)
-		}
+		zzSet(text == "", &text, strings.TrimSpace(it.Text))
+		zzSet(text == "", &text, strings.TrimSpace(it.Content))
 		verified := false
 		if turnExecID != "" && execID == turnExecID {
 			verified = true
@@ -1095,25 +950,14 @@ func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started 
 				verified = true
 			}
 		}
-		out := ocFetchedMessage{
-			text:            text,
-			providerID:      strings.TrimSpace(meta.ProviderID),
-			modelID:         strings.TrimSpace(meta.ModelID),
-			cost:            meta.Cost,
-			verifiedForTurn: verified,
-		}
+		out := ocFetchedMessage{text: text, providerID: strings.TrimSpace(meta.ProviderID), modelID: strings.TrimSpace(meta.ModelID), cost: meta.Cost, verifiedForTurn: verified}
 		if meta.Tokens != nil {
-			out.hasTokens = true
-			out.inputTokens = meta.Tokens.Input
-			out.outputTokens = meta.Tokens.Output
-			out.cacheRead = meta.Tokens.Cache.Read
-			out.cacheWrite = meta.Tokens.Cache.Write
+			out.hasTokens, out.inputTokens, out.outputTokens, out.cacheRead, out.cacheWrite = true, meta.Tokens.Input, meta.Tokens.Output, meta.Tokens.Cache.Read, meta.Tokens.Cache.Write
 		}
 		return out, true
 	}
 	return ocFetchedMessage{}, false
 }
-
 func parseOpenCodeTimestamp(v any) (time.Time, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -1170,7 +1014,6 @@ func emitOpenCodeTodos(todos []ocTodoItem, onPlan func(PlanProgress)) {
 	}
 	onPlan(PlanProgress{Done: done, Total: len(todos), Current: current})
 }
-
 func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1199,7 +1042,6 @@ func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) 
 	_, err = api.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
 	return err
 }
-
 func modelRef(model string) map[string]string {
 	provider, id, ok := strings.Cut(model, "/")
 	if !ok || provider == "" || id == "" {

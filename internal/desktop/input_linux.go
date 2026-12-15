@@ -20,31 +20,16 @@ import (
 
 func resolveLinuxX11Env(extraEnv []string) (display, xauthPath string, effectiveExtra []string) {
 	effectiveExtra = append([]string(nil), extraEnv...)
-
 	display = strings.TrimSpace(envValue(extraEnv, "DISPLAY"))
-	if display == "" {
-		display = strings.TrimSpace(os.Getenv("DISPLAY"))
-	}
-	if display == "" {
-		display = detectLinuxX11Display()
-	}
-	if envValue(effectiveExtra, "DISPLAY") == "" && display != "" {
-		effectiveExtra = append(effectiveExtra, "DISPLAY="+display)
-	}
-
+	zzIf(display == "", func() { display = strings.TrimSpace(os.Getenv("DISPLAY")) })
+	zzIf(display == "", func() { display = detectLinuxX11Display() })
+	zzIf(envValue(effectiveExtra, "DISPLAY") == "" && display != "", func() { effectiveExtra = append(effectiveExtra, "DISPLAY="+display) })
 	xauthPath = strings.TrimSpace(envValue(extraEnv, "XAUTHORITY"))
-	if xauthPath == "" {
-		xauthPath = strings.TrimSpace(os.Getenv("XAUTHORITY"))
-	}
-	if xauthPath == "" && envValue(extraEnv, "DISPLAY") == "" {
-		xauthPath = detectLinuxXAuthority()
-	}
-	if envValue(effectiveExtra, "XAUTHORITY") == "" && xauthPath != "" {
-		effectiveExtra = append(effectiveExtra, "XAUTHORITY="+xauthPath)
-	}
+	zzIf(xauthPath == "", func() { xauthPath = strings.TrimSpace(os.Getenv("XAUTHORITY")) })
+	zzIf(xauthPath == "" && envValue(extraEnv, "DISPLAY") == "", func() { xauthPath = detectLinuxXAuthority() })
+	zzIf(envValue(effectiveExtra, "XAUTHORITY") == "" && xauthPath != "", func() { effectiveExtra = append(effectiveExtra, "XAUTHORITY="+xauthPath) })
 	return display, xauthPath, effectiveExtra
 }
-
 func detectLinuxX11Display() string {
 	entries, err := os.ReadDir("/tmp/.X11-unix")
 	if err != nil {
@@ -66,7 +51,6 @@ func detectLinuxX11Display() string {
 	sort.Ints(nums)
 	return fmt.Sprintf(":%d", nums[0])
 }
-
 func detectLinuxXAuthority() string {
 	readable := func(p string) bool {
 		if p == "" {
@@ -83,31 +67,20 @@ func detectLinuxXAuthority() string {
 		_ = f.Close()
 		return true
 	}
-
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		p := filepath.Join(home, ".Xauthority")
-		if readable(p) {
+		if p := filepath.Join(home, ".Xauthority"); readable(p) {
 			return p
 		}
 	}
-	uid := os.Getuid()
-	runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
-	if runtimeDir == "" {
-		runtimeDir = fmt.Sprintf("/run/user/%d", uid)
-	}
-	candidates := []string{
-		filepath.Join(runtimeDir, "gdm", "Xauthority"),
-		filepath.Join(runtimeDir, "Xauthority"),
-	}
+	uid, runtimeDir := os.Getuid(), strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
+	zzIf(runtimeDir == "", func() { runtimeDir = fmt.Sprintf("/run/user/%d", uid) })
+	candidates := []string{filepath.Join(runtimeDir, "gdm", "Xauthority"), filepath.Join(runtimeDir, "Xauthority")}
 	for _, p := range candidates {
 		if readable(p) {
 			return p
 		}
 	}
-	for _, pattern := range []string{
-		filepath.Join(runtimeDir, ".mutter-Xwaylandauth.*"),
-		filepath.Join(runtimeDir, "xauth_*"),
-	} {
+	for _, pattern := range []string{filepath.Join(runtimeDir, ".mutter-Xwaylandauth.*"), filepath.Join(runtimeDir, "xauth_*")} {
 		if matches, err := filepath.Glob(pattern); err == nil {
 			sort.Strings(matches)
 			for _, m := range matches {
@@ -125,9 +98,7 @@ type linuxX11Pool struct {
 	sessions map[string]*x11Session
 }
 
-var globalLinuxX11Pool = &linuxX11Pool{
-	sessions: make(map[string]*x11Session),
-}
+var globalLinuxX11Pool = &linuxX11Pool{sessions: make(map[string]*x11Session)}
 
 func dialLinuxX11(ctx context.Context, target x11DisplayTarget) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 1500 * time.Millisecond}
@@ -142,7 +113,6 @@ func dialLinuxX11(ctx context.Context, target x11DisplayTarget) (net.Conn, error
 	}
 	return nil, err
 }
-
 func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11Session, error) {
 	key := display + "\x00" + xauthPath
 	p.mu.Lock()
@@ -151,7 +121,6 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 		return existing, nil
 	}
 	p.mu.Unlock()
-
 	target, err := parseX11Display(display)
 	if err != nil {
 		return nil, err
@@ -167,8 +136,7 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 		if authProto != "" {
 			if conn2, derr := dialLinuxX11(ctx, target); derr == nil {
 				if sess2, serr := newX11Session(ctx, conn2, "", nil, target.ScreenNum); serr == nil {
-					sess = sess2
-					err = nil
+					sess, err = sess2, nil
 				}
 			}
 		}
@@ -176,7 +144,6 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 			return nil, err
 		}
 	}
-
 	p.mu.Lock()
 	if existing := p.sessions[key]; existing != nil {
 		p.mu.Unlock()
@@ -187,19 +154,13 @@ func (p *linuxX11Pool) get(ctx context.Context, display, xauthPath string) (*x11
 	p.mu.Unlock()
 	return sess, nil
 }
-
 func (p *linuxX11Pool) evict(display, xauthPath string, sess *x11Session) {
 	key := display + "\x00" + xauthPath
 	p.mu.Lock()
-	if p.sessions[key] == sess {
-		delete(p.sessions, key)
-	}
+	zzIf(p.sessions[key] == sess, func() { delete(p.sessions, key) })
 	p.mu.Unlock()
-	if sess != nil {
-		_ = sess.Close()
-	}
+	zzIf(sess != nil, func() { _ = sess.Close() })
 }
-
 func x11DisplayDimensions(ctx context.Context, extraEnv []string) (int, int, bool) {
 	display, xauthPath, _ := resolveLinuxX11Env(extraEnv)
 	sess, err := globalLinuxX11Pool.get(ctx, display, xauthPath)
@@ -221,10 +182,8 @@ func x11DisplayDimensions(ctx context.Context, extraEnv []string) (int, int, boo
 	}
 	return w, h, w > 0 && h > 0
 }
-
 func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	display, xauthPath, effEnv := resolveLinuxX11Env(extraEnv)
-
 	tryOnce := func() (*x11Session, error) {
 		sess, err := globalLinuxX11Pool.get(ctx, display, xauthPath)
 		if err != nil {
@@ -239,25 +198,18 @@ func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev Unifie
 		}
 		return sess, err
 	}
-
 	sess, err := tryOnce()
 	if err == nil {
 		return nil
 	}
-	if sess == nil {
-		return err
-	}
-	if strings.Contains(err.Error(), "unsupported ") {
+	if sess == nil || strings.Contains(err.Error(), "unsupported ") {
 		return err
 	}
 	globalLinuxX11Pool.evict(display, xauthPath, sess)
 	sess2, err2 := tryOnce()
-	if err2 != nil && sess2 != nil {
-		globalLinuxX11Pool.evict(display, xauthPath, sess2)
-	}
+	zzIf(err2 != nil && sess2 != nil, func() { globalLinuxX11Pool.evict(display, xauthPath, sess2) })
 	return err2
 }
-
 func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) error {
 	env := mergeEnv(os.Environ(), extraEnv)
 	runStdin := func(detachOutput bool, bin string, args ...string) error {
@@ -268,23 +220,18 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, path, args...)
-		cmd.Env = env
-		cmd.Stdin = strings.NewReader(text)
+		cmd.Env, cmd.Stdin = env, strings.NewReader(text)
 		if detachOutput {
 			devNull, nerr := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 			if nerr == nil {
 				defer devNull.Close()
-				cmd.Stdout = devNull
-				cmd.Stderr = devNull
+				cmd.Stdout, cmd.Stderr = devNull, devNull
 			}
 			return cmd.Run()
 		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
+		if out, err := cmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = err.Error()
-			}
+			zzIf(msg == "", func() { msg = err.Error() })
 			return fmt.Errorf("%s failed: %s", bin, msg)
 		}
 		return nil
@@ -305,7 +252,6 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 	}
 	return errors.New("no clipboard tool available (install xclip or xsel)")
 }
-
 func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
 	bin, err := exec.LookPath("xdotool")
 	if err != nil {
@@ -318,24 +264,15 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		defer cancel()
 		cmd := exec.CommandContext(cctx, bin, args...)
 		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
+		if out, err := cmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = err.Error()
-			}
+			zzIf(msg == "", func() { msg = err.Error() })
 			return errors.New(msg)
 		}
 		return nil
 	}
-
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	x, y := 0, 0
-	hasXY := ev.X != nil && ev.Y != nil
-	if hasXY {
-		x = int(math.Round(*ev.X))
-		y = int(math.Round(*ev.Y))
-	}
+	kind, x, y, hasXY := strings.ToLower(strings.TrimSpace(ev.Kind)), 0, 0, ev.X != nil && ev.Y != nil
+	zzIf(hasXY, func() { x, y = int(math.Round(*ev.X)), int(math.Round(*ev.Y)) })
 	btnStr := func(b string) (string, error) {
 		switch strings.ToLower(strings.TrimSpace(b)) {
 		case "", "left":
@@ -348,7 +285,6 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return "", fmt.Errorf("unsupported mouse button %q", b)
 		}
 	}
-
 	switch kind {
 	case "move":
 		if !hasXY {
@@ -379,9 +315,7 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return err
 		}
 		repeat := ev.ClickCount
-		if repeat <= 0 {
-			repeat = 1
-		}
+		zzIf(repeat <= 0, func() { repeat = 1 })
 		if hasXY {
 			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "--repeat", strconv.Itoa(repeat), btn)
 		}
@@ -398,37 +332,19 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		return run("click", "3")
 	case "wheel", "scroll":
 		dy := ev.DY
-		if dy == 0 && ev.DeltaY != 0 {
-			dy = -ev.DeltaY * 40
-		}
+		zzIf(dy == 0 && ev.DeltaY != 0, func() { dy = -ev.DeltaY * 40 })
 		dx := ev.DX
-		if dx == 0 && ev.DeltaX != 0 {
-			dx = -ev.DeltaX * 40
-		}
+		zzIf(dx == 0 && ev.DeltaX != 0, func() { dx = -ev.DeltaX * 40 })
 		var args []string
-		if hasXY {
-			args = append(args, "mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y))
-		}
+		zzIf(hasXY, func() { args = append(args, "mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y)) })
 		if dy != 0 {
-			btn := "5"
-			if dy < 0 {
-				btn = "4"
-			}
-			steps := int(math.Round(math.Abs(dy) / 40))
-			if steps < 1 {
-				steps = 1
-			}
+			btn, steps := zzPick(dy < 0, "4", "5"), int(math.Round(math.Abs(dy)/40))
+			steps = max(steps, 1)
 			args = append(args, "click", "--repeat", strconv.Itoa(steps), btn)
 		}
 		if dx != 0 {
-			btn := "7"
-			if dx < 0 {
-				btn = "6"
-			}
-			steps := int(math.Round(math.Abs(dx) / 40))
-			if steps < 1 {
-				steps = 1
-			}
+			btn, steps := zzPick(dx < 0, "6", "7"), int(math.Round(math.Abs(dx)/40))
+			steps = max(steps, 1)
 			args = append(args, "click", "--repeat", strconv.Itoa(steps), btn)
 		}
 		if len(args) == 0 {
@@ -459,7 +375,6 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}
 }
-
 func buildXdotoolKeyCombo(ev UnifiedInput) string {
 	combo := buildLinuxKeyCombo(ev)
 	if combo == "" {

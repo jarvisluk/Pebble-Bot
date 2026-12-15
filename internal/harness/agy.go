@@ -15,37 +15,22 @@ import (
 var errLegacyStreamJSON = errors.New("agy emitted legacy stream-json instead of acp")
 
 type AgyHarness struct {
-	binary   string
-	stateDir string
-
-	pool    procPool[*agyProc]
-	acpPool procPool[*agyACPProc]
-
-	modelsMu   sync.Mutex
-	models     []string
-	modelNames map[string]string
-
-	acpProbeMu   sync.Mutex
-	acpSupported map[string]bool
-	probeTimeout time.Duration
-
-	commands acpCommandCache
+	binary, stateDir string
+	pool             procPool[*agyProc]
+	acpPool          procPool[*agyACPProc]
+	modelsMu         sync.Mutex
+	models           []string
+	modelNames       map[string]string
+	acpProbeMu       sync.Mutex
+	acpSupported     map[string]bool
+	probeTimeout     time.Duration
+	commands         acpCommandCache
 }
-
 type agyProc struct {
 	*lineProc
-	binary         string
-	workspace      string
-	model          string
-	sessionID      string
-	permissionMode string
-	envDigest      string
-	prevInput      int
-	prevOutput     int
-	prevCacheRead  int
-	prevCacheWrite int
+	binary, workspace, model, sessionID, permissionMode, envDigest string
+	prevInput, prevOutput, prevCacheRead, prevCacheWrite           int
 }
-
 type agyEvent struct {
 	Event          string `json:"event"`
 	ConversationID string `json:"conversation_id"`
@@ -72,18 +57,10 @@ type agyEvent struct {
 	} `json:"result"`
 }
 
-func NewAgyHarness() *AgyHarness {
-	return NewAgyHarnessWithStateDir("")
-}
-
+func NewAgyHarness() *AgyHarness { return NewAgyHarnessWithStateDir("") }
 func NewAgyHarnessWithStateDir(stateDir string) *AgyHarness {
-	return &AgyHarness{
-		binary:       resolveAgyBin(),
-		stateDir:     strings.TrimSpace(stateDir),
-		acpSupported: make(map[string]bool),
-	}
+	return &AgyHarness{binary: resolveAgyBin(), stateDir: strings.TrimSpace(stateDir), acpSupported: make(map[string]bool)}
 }
-
 func resolveAgyBin() string {
 	if v := strings.TrimSpace(os.Getenv("AGY_BIN")); v != "" {
 		return v
@@ -93,7 +70,6 @@ func resolveAgyBin() string {
 	}
 	return "agy"
 }
-
 func (h *AgyHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
 		return bin
@@ -103,15 +79,11 @@ func (h *AgyHarness) effectiveBinary() string {
 	}
 	return resolveAgyBin()
 }
-
 func (h *AgyHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("AGY_BIN", "agy", h.binary)
 }
-
-func (h *AgyHarness) Kind() string { return "agy" }
-
+func (h *AgyHarness) Kind() string  { return "agy" }
 func (h *AgyHarness) Label() string { return "Antigravity CLI" }
-
 func inferAgyProvider(model string) string {
 	if p, rest := splitProviderModel(model); p != "" {
 		_ = rest
@@ -121,46 +93,26 @@ func inferAgyProvider(model string) string {
 	switch {
 	case strings.HasPrefix(m, "claude"):
 		return "anthropic"
-	case strings.HasPrefix(m, "gpt-"),
-		strings.HasPrefix(m, "gpt4"),
-		strings.HasPrefix(m, "gpt5"),
-		strings.HasPrefix(m, "o1"),
-		strings.HasPrefix(m, "o3"),
-		strings.HasPrefix(m, "o4"),
-		strings.HasPrefix(m, "chatgpt"):
+	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "gpt4"), strings.HasPrefix(m, "gpt5"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "chatgpt"):
 		return "openai"
 	case strings.HasPrefix(m, "deepseek"):
 		return "deepseek"
 	case strings.HasPrefix(m, "grok"):
 		return "xai"
-	case strings.HasPrefix(m, "gemini"),
-		strings.HasPrefix(m, "hydrogen"),
-		strings.HasPrefix(m, "neon"),
-		strings.HasPrefix(m, "carbon"),
-		strings.HasPrefix(m, "argon"):
+	case strings.HasPrefix(m, "gemini"), strings.HasPrefix(m, "hydrogen"), strings.HasPrefix(m, "neon"), strings.HasPrefix(m, "carbon"), strings.HasPrefix(m, "argon"):
 		return "google"
 	default:
 		return "google"
 	}
 }
-
 func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
-
 func (h *AgyHarness) SupportsCompact() bool { return true }
-
-func (h *AgyHarness) SupportsSteer() bool { return true }
-
+func (h *AgyHarness) SupportsSteer() bool   { return true }
 func (h *AgyHarness) MediaCapabilities() MediaCapabilities {
-	return MediaCapabilities{
-		ImageDelivery:       ImageDeliveryInlineBase64,
-		MaxInlineImageBytes: 4 << 20,
-		MaxImageDimension:   2048,
-		MaxImagesPerTurn:    20,
-	}
+	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-
 func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
 	if h == nil {
 		return false
@@ -180,12 +132,10 @@ func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) b
 		return true
 	}
 	if override := lookupConfigDirOverride([]string{"PEBBLE_AGY_GEMINI_DIR", "AGY_GEMINI_DIR"}, RunOptions{Bot: bot}); override != "" {
-		return agySessionFilesExist(filepath.Join(override, agyAppDataDir), sid) ||
-			agySessionFilesExist(filepath.Join(override, "antigravity"), sid)
+		return agySessionFilesExist(filepath.Join(override, agyAppDataDir), sid) || agySessionFilesExist(filepath.Join(override, "antigravity"), sid)
 	}
 	geminiDir := effectiveHarnessStateDir(h.stateDir, "agy")
-	appDir := filepath.Join(geminiDir, agyAppDataDir)
-	if agySessionFilesExist(appDir, sid) {
+	if appDir := filepath.Join(geminiDir, agyAppDataDir); agySessionFilesExist(appDir, sid) {
 		return true
 	}
 	if home := hostUserHomeDir(); home != "" && findLegacyAgySessionDir(filepath.Join(home, ".gemini"), geminiDir, sid) != "" {
@@ -193,26 +143,9 @@ func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) b
 	}
 	return false
 }
-
 func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
-		{Name: "plan", Description: "Switch to plan mode", Source: "harness"},
-		{Name: "clear", Description: "Clear session context", Source: "harness"},
-		{Name: "goal", Description: "Start long-running goal execution", Source: "harness"},
-		{Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"},
-		{Name: "browser", Description: "Run browser interaction task", Source: "harness"},
-		{Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"},
-		{Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"},
-		{Name: "learn", Description: "Save lessons to configuration", Source: "harness"},
-		{Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"},
-		{Name: "plugin", Description: "Manage or create plugins", Source: "harness"},
-		{Name: "automation", Description: "Configure background automation", Source: "harness"},
-		{Name: "help", Description: "Show available commands", Source: "harness"},
-	}
-
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "clear", Description: "Clear session context", Source: "harness"}, {Name: "goal", Description: "Start long-running goal execution", Source: "harness"}, {Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"}, {Name: "browser", Description: "Run browser interaction task", Source: "harness"}, {Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"}, {Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"}, {Name: "learn", Description: "Save lessons to configuration", Source: "harness"}, {Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"}, {Name: "plugin", Description: "Manage or create plugins", Source: "harness"}, {Name: "automation", Description: "Configure background automation", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	cached := h.commands.get(bot.ID)
-
 	var local []SlashCommand
 	if bot.Workspace != "" {
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".agents", "workflows"), "workflow")...)
@@ -228,12 +161,9 @@ func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
-
 func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
-	if bot.Workspace != "" {
-		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".agents", "agents"))...)
-	}
+	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".agents", "agents"))...) })
 	if home, err := os.UserHomeDir(); err == nil {
 		local = append(local, scanAgentsDir(filepath.Join(home, ".gemini", "config", "agents"))...)
 	}
@@ -242,7 +172,6 @@ func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agen
 	}
 	return mergeAgents(local), nil
 }
-
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
@@ -272,7 +201,6 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	}
 	return append([]string(nil), h.models...), nil
 }
-
 func isAgyModelSlug(s string) bool {
 	if s == "" || strings.Contains(s, ":") {
 		return false
@@ -280,11 +208,9 @@ func isAgyModelSlug(s string) bool {
 	c := s[0]
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
-
 func parseAgyModelList(raw string) ([]string, map[string]string) {
 	var list []string
-	seen := make(map[string]struct{})
-	names := make(map[string]string)
+	seen, names := make(map[string]struct{}), make(map[string]string)
 	for _, line := range strings.Split(raw, "\n") {
 		if i := strings.LastIndexByte(line, '\r'); i >= 0 {
 			line = line[i+1:]
@@ -301,22 +227,18 @@ func parseAgyModelList(raw string) ([]string, map[string]string) {
 		if _, dup := seen[slug]; dup {
 			continue
 		}
-		seen[slug] = struct{}{}
-		list = append(list, slug)
+		seen[slug], list = struct{}{}, append(list, slug)
 		if label := strings.TrimSpace(trimmed[len(slug):]); label != "" && label != slug {
 			names[slug] = label
 		}
 	}
 	return list, names
 }
-
 func (h *AgyHarness) ModelDisplayNames(ctx context.Context) map[string]string {
 	h.modelsMu.Lock()
 	hasModels := len(h.models) > 0
 	h.modelsMu.Unlock()
-	if !hasModels {
-		_, _ = h.Models(ctx)
-	}
+	zzIf(!hasModels, func() { _, _ = h.Models(ctx) })
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
 	if len(h.modelNames) == 0 {
@@ -328,31 +250,26 @@ func (h *AgyHarness) ModelDisplayNames(ctx context.Context) map[string]string {
 	}
 	return out
 }
-
 func (h *AgyHarness) Close() {
 	h.pool.close()
 	h.acpPool.close()
 }
-
 func (h *AgyHarness) Reload() {
 	h.pool.clear()
 	h.acpPool.clear()
 	h.modelsMu.Lock()
-	h.models = nil
-	h.modelNames = nil
+	h.models, h.modelNames = nil, nil
 	h.modelsMu.Unlock()
 	h.acpProbeMu.Lock()
 	h.acpSupported = make(map[string]bool)
 	h.acpProbeMu.Unlock()
 }
-
 func (h *AgyHarness) effectiveProbeTimeout() time.Duration {
 	if h.probeTimeout > 0 {
 		return h.probeTimeout
 	}
 	return 3 * time.Second
 }
-
 func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) {
 	h.acpProbeMu.Lock()
 	if h.acpSupported != nil {
@@ -362,11 +279,9 @@ func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) 
 		}
 	}
 	h.acpProbeMu.Unlock()
-
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-
 	pctx, cancel := context.WithTimeout(ctx, h.effectiveProbeTimeout())
 	defer cancel()
 	probeCmd := exec.CommandContext(pctx, bin, "acp", "--help")
@@ -391,16 +306,12 @@ func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) 
 	h.setACPSupported(bin, supported)
 	return supported, nil
 }
-
 func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpProbeMu.Lock()
-	if h.acpSupported == nil {
-		h.acpSupported = make(map[string]bool)
-	}
+	zzIf(h.acpSupported == nil, func() { h.acpSupported = make(map[string]bool) })
 	h.acpSupported[bin] = supported
 	h.acpProbeMu.Unlock()
 }
-
 func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
@@ -409,15 +320,13 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	if err := upsertMCPConfigWithTimeout(filepath.Join(agentsDir, "mcp_config.json"), opts, -1); err != nil {
 		return err
 	}
-
 	if raw := readPlatformInstructions(opts.PlatformInstructionsPath); raw != "" {
 		rulesDir := filepath.Join(agentsDir, "rules")
 		if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 			return err
 		}
 		const header = "---\ntrigger: always_on\ndescription: \"Pebble workspace, MCP, and session management guide\"\n---\n\n"
-		content := header + raw + "\n"
-		rulePath := filepath.Join(rulesDir, "pebble.md")
+		content, rulePath := header+raw+"\n", filepath.Join(rulesDir, "pebble.md")
 		if cur, err := os.ReadFile(rulePath); err != nil || string(cur) != content {
 			if err := os.WriteFile(rulePath, []byte(content), 0o644); err != nil {
 				return err
@@ -427,21 +336,15 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 	}
 	return nil
 }
-
 func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
-	if opts.isTextOnly() {
-		return opts
-	}
-	if !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
+	if opts.isTextOnly() || !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
 		return opts
 	}
 	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
 		return opts
 	}
 	inst := strings.TrimSpace(opts.SystemPromptAppend)
-	if inst == "" && shouldAvoidWorkspaceMutation(opts) && !opts.isComputerUseRole() {
-		inst = readPlatformInstructions(opts.PlatformInstructionsPath)
-	}
+	zzIf(inst == "" && shouldAvoidWorkspaceMutation(opts) && !opts.isComputerUseRole(), func() { inst = readPlatformInstructions(opts.PlatformInstructionsPath) })
 	if inst == "" {
 		return opts
 	}
@@ -454,19 +357,13 @@ func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 	}
 	return opts
 }
-
 func (h *AgyHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
-	if opts.isTextOnly() {
-		opts.MCPCommand = nil
-		opts.MCPEnv = nil
-	}
+	zzIf(opts.isTextOnly(), func() { opts.MCPCommand, opts.MCPEnv = nil, nil })
 	opts = injectAgyPlatformInstructions(opts)
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
-	bot := opts.Bot
-
-	bin := h.effectiveBinary()
+	bot, bin := opts.Bot, h.effectiveBinary()
 	supported, probeErr := h.supportsACP(ctx, bin)
 	if probeErr != nil {
 		if ctx.Err() != nil {
@@ -475,8 +372,7 @@ func (h *AgyHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		return nil, probeErr
 	}
 	if supported {
-		res, fallback, err := h.runACPTurn(ctx, bin, opts, started)
-		if !fallback {
+		if res, fallback, err := h.runACPTurn(ctx, bin, opts, started); !fallback {
 			return res, err
 		}
 	}

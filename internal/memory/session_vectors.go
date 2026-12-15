@@ -11,28 +11,15 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	sessionTurnEmbedMaxRunes    = 2000
-	sessionTurnEmbedExcerptMax  = 320
-	sessionTurnEmbedBatchSize   = 16
-	sessionTurnEmbedScanCap     = 2000
-	sessionVecCacheMaxEntries   = 8192
-	sessionTurnDefaultMinScore  = 0.32
-	sessionTurnPreRecallMinSim  = 0.72
-	sessionTurnMaxIndexPerFlush = 64
-)
+const sessionTurnEmbedMaxRunes, sessionTurnEmbedExcerptMax, sessionTurnEmbedBatchSize, sessionTurnEmbedScanCap, sessionVecCacheMaxEntries, sessionTurnDefaultMinScore, sessionTurnPreRecallMinSim, sessionTurnMaxIndexPerFlush = 2000, 320, 16, 2000, 8192, 0.32, 0.72, 64
 
 type cachedSessionVec struct {
-	messageID string
-	sessionID string
-	botID     string
-	turn      int
-	excerpt   string
-	createdAt string
-	vec       []float32
-	norm      float64
+	messageID, sessionID, botID string
+	turn                        int
+	excerpt, createdAt          string
+	vec                         []float32
+	norm                        float64
 }
-
 type sessionVecCacheSnapshot struct {
 	model    string
 	entries  []cachedSessionVec
@@ -48,7 +35,6 @@ func (s *Store) invalidateSessionVecCache() {
 	s.sessionVecCache = nil
 	s.vecCacheMu.Unlock()
 }
-
 func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
 	model = strings.TrimSpace(model)
 	if s == nil || s.readerDB() == nil || model == "" {
@@ -62,37 +48,35 @@ func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*se
 	}
 	gen := s.sessionVecGen
 	s.vecCacheMu.RUnlock()
-
 	snap, err := s.loadSessionVecCacheFromDB(ctx, model)
 	if err != nil {
 		return nil, err
 	}
-
 	s.vecCacheMu.Lock()
-	if s.sessionVecGen == gen {
-		s.sessionVecCache = snap
-	}
+	zzIf(s.sessionVecGen == gen, func() { s.sessionVecCache = snap })
 	s.vecCacheMu.Unlock()
 	return snap, nil
 }
-
 func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
 	rdb := s.readerDB()
 	if rdb == nil {
 		return nil, nil
 	}
-	rows, err := rdb.QueryContext(ctx, `
+	rows, err := rdb.QueryContext(
+		ctx,
+		`
 		SELECT e.msg_uid, e.session_id, e.bot_id, e.turn, e.excerpt, e.vector, e.created_at
 		FROM session_turn_embeddings e
 		WHERE e.model = ?
 		ORDER BY e.created_at DESC
 		LIMIT ?
-	`, model, sessionVecCacheMaxEntries+1)
+	`,
+		model, sessionVecCacheMaxEntries+1,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var entries []cachedSessionVec
 	complete := true
 	for rows.Next() {
@@ -100,10 +84,8 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 			complete = false
 			break
 		}
-		var (
-			item   cachedSessionVec
-			rawVec []byte
-		)
+		var item cachedSessionVec
+		var rawVec []byte
 		if rows.Scan(&item.messageID, &item.sessionID, &item.botID, &item.turn, &item.excerpt, &rawVec, &item.createdAt) != nil {
 			continue
 		}
@@ -118,13 +100,8 @@ func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*s
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return &sessionVecCacheSnapshot{
-		model:    model,
-		entries:  entries,
-		complete: complete,
-	}, nil
+	return &sessionVecCacheSnapshot{model: model, entries: entries, complete: complete}, nil
 }
-
 func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUIDs []string) (map[string]string, error) {
 	if len(msgUIDs) == 0 || s == nil || s.readerDB() == nil {
 		return nil, nil
@@ -133,16 +110,12 @@ func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUI
 	const chunkSize = 400
 	for start := 0; start < len(msgUIDs); start += chunkSize {
 		end := start + chunkSize
-		if end > len(msgUIDs) {
-			end = len(msgUIDs)
-		}
+		zzIf(end > len(msgUIDs), func() { end = len(msgUIDs) })
 		chunk := msgUIDs[start:end]
-		ph := make([]string, len(chunk))
-		args := make([]any, 0, len(chunk)+1)
+		ph, args := make([]string, len(chunk)), make([]any, 0, len(chunk)+1)
 		args = append(args, model)
 		for i, uid := range chunk {
-			ph[i] = "?"
-			args = append(args, uid)
+			ph[i], args = "?", append(args, uid)
 		}
 		rows, err := s.readerDB().QueryContext(ctx, `
 			SELECT msg_uid, content_hash
@@ -154,9 +127,7 @@ func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUI
 		}
 		for rows.Next() {
 			var uid, hash string
-			if rows.Scan(&uid, &hash) == nil {
-				out[uid] = hash
-			}
+			zzIf(rows.Scan(&uid, &hash) == nil, func() { out[uid] = hash })
 		}
 		rErr := rows.Err()
 		_ = rows.Close()
@@ -168,18 +139,14 @@ func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUI
 }
 
 type SessionVectorSearchOpts struct {
-	Query            string
-	BotID            string
-	ExcludedBotIDs   []string
-	SessionID        string
-	ExcludeSessionID string
-	ExcludeMsgIDs    map[string]struct{}
-	Before           string
-	After            string
-	Limit            int
-	MinScore         float64
+	Query, BotID                string
+	ExcludedBotIDs              []string
+	SessionID, ExcludeSessionID string
+	ExcludeMsgIDs               map[string]struct{}
+	Before, After               string
+	Limit                       int
+	MinScore                    float64
 }
-
 type SessionVectorHit struct {
 	MessageID string  `json:"messageId"`
 	SessionID string  `json:"sessionId"`
@@ -197,7 +164,6 @@ func (s *Store) EmbeddingReady() bool {
 	_, client := s.runtimeConfig()
 	return client != nil && client.Ready()
 }
-
 func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, maxTurns int) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -210,48 +176,34 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 	if model == "" {
 		return 0, nil
 	}
-	if maxTurns <= 0 {
-		maxTurns = sessionTurnMaxIndexPerFlush
-	}
-
-	botID = strings.TrimSpace(botID)
-	sessionID = strings.TrimSpace(sessionID)
+	zzIf(maxTurns <= 0, func() { maxTurns = sessionTurnMaxIndexPerFlush })
+	botID, sessionID = strings.TrimSpace(botID), strings.TrimSpace(sessionID)
 	where := []string{"m.text != ''", "m.role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')"}
 	var args []any
-	if botID != "" {
-		where = append(where, "m.bot_id = ?")
-		args = append(args, botID)
-	}
-	if sessionID != "" {
-		where = append(where, "m.session_id = ?")
-		args = append(args, sessionID)
-	}
+	zzIf(botID != "", func() { where, args = append(where, "m.bot_id = ?"), append(args, botID) })
+	zzIf(sessionID != "", func() { where, args = append(where, "m.session_id = ?"), append(args, sessionID) })
 	rowLimit := maxTurns * 4
-	if rowLimit < 32 {
-		rowLimit = 32
-	}
+	rowLimit = max(rowLimit, 32)
 	args = append(args, rowLimit)
-
-	rows, err := s.readerDB().QueryContext(ctx, `
+	rows, err := s.readerDB().QueryContext(
+		ctx,
+		`
 		SELECT m.msg_uid, m.session_id, m.bot_id, m.turn, m.role, m.text, m.created_at
 		FROM messages m
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY m.id DESC
 		LIMIT ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-
 	type rawMsg struct {
-		msgUID    string
-		sessionID string
-		botID     string
-		turn      int
-		role      string
-		text      string
-		createdAt string
+		msgUID, sessionID, botID string
+		turn                     int
+		role, text, createdAt    string
 	}
 	var msgs []rawMsg
 	for rows.Next() {
@@ -267,36 +219,20 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
 	}
-
 	type turnDoc struct {
-		key       string
-		msgUID    string
-		sessionID string
-		botID     string
-		turn      int
-		parts     []string
-		excerpt   string
-		createdAt string
+		key, msgUID, sessionID, botID string
+		turn                          int
+		parts                         []string
+		excerpt, createdAt            string
 	}
-	order := make([]string, 0, len(msgs))
-	byKey := make(map[string]*turnDoc, len(msgs))
+	order, byKey := make([]string, 0, len(msgs)), make(map[string]*turnDoc, len(msgs))
 	for _, m := range msgs {
 		key := m.sessionID + "#" + itoa(m.turn)
-		if m.turn <= 0 {
-			key = m.sessionID + ":" + m.msgUID
-		}
+		zzIf(m.turn <= 0, func() { key = m.sessionID + ":" + m.msgUID })
 		doc, ok := byKey[key]
 		if !ok {
-			doc = &turnDoc{
-				key:       key,
-				msgUID:    m.msgUID,
-				sessionID: m.sessionID,
-				botID:     m.botID,
-				turn:      m.turn,
-				createdAt: m.createdAt,
-			}
-			byKey[key] = doc
-			order = append(order, key)
+			doc = &turnDoc{key: key, msgUID: m.msgUID, sessionID: m.sessionID, botID: m.botID, turn: m.turn, createdAt: m.createdAt}
+			byKey[key], order = doc, append(order, key)
 		}
 		roleLabel := "Assistant"
 		if m.role == "user" || m.role == "bot_in" {
@@ -307,23 +243,14 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			}
 		}
 		doc.parts = append(doc.parts, "["+roleLabel+"] "+trimRunesCompact(m.text, 900))
-		if m.createdAt > doc.createdAt {
-			doc.createdAt = m.createdAt
-		}
+		zzIf(m.createdAt > doc.createdAt, func() { doc.createdAt = m.createdAt })
 	}
-
 	type pendingItem struct {
-		msgUID    string
-		sessionID string
-		botID     string
-		turn      int
-		hash      string
-		text      string
-		excerpt   string
-		createdAt string
+		msgUID, sessionID, botID       string
+		turn                           int
+		hash, text, excerpt, createdAt string
 	}
-	candidates := make([]pendingItem, 0, len(order))
-	candidateUIDs := make([]string, 0, len(order))
+	candidates, candidateUIDs := make([]pendingItem, 0, len(order)), make([]string, 0, len(order))
 	for i := len(order) - 1; i >= 0; i-- {
 		doc := byKey[order[i]]
 		body := trimRunesCompact(strings.Join(doc.parts, "\n"), sessionTurnEmbedMaxRunes)
@@ -331,32 +258,17 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			continue
 		}
 		sum := sha256.Sum256([]byte(body))
-		hashHex := hex.EncodeToString(sum[:16])
-		excerpt := doc.excerpt
-		if excerpt == "" {
-			excerpt = trimRunesCompact(body, sessionTurnEmbedExcerptMax)
-		}
-		candidates = append(candidates, pendingItem{
-			msgUID:    doc.msgUID,
-			sessionID: doc.sessionID,
-			botID:     doc.botID,
-			turn:      doc.turn,
-			hash:      hashHex,
-			text:      body,
-			excerpt:   excerpt,
-			createdAt: doc.createdAt,
-		})
-		candidateUIDs = append(candidateUIDs, doc.msgUID)
+		hashHex, excerpt := hex.EncodeToString(sum[:16]), doc.excerpt
+		zzIf(excerpt == "", func() { excerpt = trimRunesCompact(body, sessionTurnEmbedExcerptMax) })
+		candidates, candidateUIDs = append(candidates, pendingItem{msgUID: doc.msgUID, sessionID: doc.sessionID, botID: doc.botID, turn: doc.turn, hash: hashHex, text: body, excerpt: excerpt, createdAt: doc.createdAt}), append(candidateUIDs, doc.msgUID)
 	}
 	if len(candidates) == 0 {
 		return 0, nil
 	}
-
 	existingHashes, err := s.lookupSessionTurnHashes(ctx, model, candidateUIDs)
 	if err != nil {
 		return 0, err
 	}
-
 	pending := make([]pendingItem, 0, min(len(candidates), maxTurns))
 	for _, cand := range candidates {
 		if existingHashes[cand.msgUID] == cand.hash {
@@ -370,14 +282,10 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 	if len(pending) == 0 {
 		return 0, nil
 	}
-
-	indexed := 0
-	nowStr := s.clock().UTC().Format(time.RFC3339Nano)
+	indexed, nowStr := 0, s.clock().UTC().Format(time.RFC3339Nano)
 	for start := 0; start < len(pending); start += sessionTurnEmbedBatchSize {
 		end := start + sessionTurnEmbedBatchSize
-		if end > len(pending) {
-			end = len(pending)
-		}
+		zzIf(end > len(pending), func() { end = len(pending) })
 		batch := pending[start:end]
 		inputs := make([]string, len(batch))
 		for i, item := range batch {
@@ -385,16 +293,12 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		}
 		vecs, err := client.Embed(ctx, inputs)
 		if err != nil {
-			if indexed > 0 {
-				s.invalidateSessionVecCache()
-			}
+			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 			return indexed, err
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
-			if indexed > 0 {
-				s.invalidateSessionVecCache()
-			}
+			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 			return indexed, err
 		}
 		batchWritten := 0
@@ -403,7 +307,9 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 				continue
 			}
 			rawVec := EncodeFloat32s(vecs[i])
-			if _, err := tx.ExecContext(ctx, `
+			if _, err := tx.ExecContext(
+				ctx,
+				`
 				INSERT INTO session_turn_embeddings(
 					msg_uid, session_id, bot_id, turn, model, content_hash,
 					excerpt, dims, vector, created_at, updated_at
@@ -418,30 +324,24 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 					vector       = excluded.vector,
 					created_at   = excluded.created_at,
 					updated_at   = excluded.updated_at
-			`, item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash,
-				item.excerpt, len(vecs[i]), rawVec, item.createdAt, nowStr); err != nil {
+			`,
+				item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash, item.excerpt, len(vecs[i]), rawVec, item.createdAt, nowStr,
+			); err != nil {
 				_ = tx.Rollback()
-				if indexed > 0 {
-					s.invalidateSessionVecCache()
-				}
+				zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 				return indexed, err
 			}
 			batchWritten++
 		}
 		if err := tx.Commit(); err != nil {
-			if indexed > 0 {
-				s.invalidateSessionVecCache()
-			}
+			zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 			return indexed, err
 		}
 		indexed += batchWritten
 	}
-	if indexed > 0 {
-		s.invalidateSessionVecCache()
-	}
+	zzIf(indexed > 0, func() { s.invalidateSessionVecCache() })
 	return indexed, nil
 }
-
 func (s *Store) SearchHistoryVector(ctx context.Context, opts SessionVectorSearchOpts) ([]SessionVectorHit, error) {
 	if s == nil || s.readerDB() == nil {
 		return nil, nil
@@ -466,43 +366,22 @@ func (s *Store) SearchHistoryVector(ctx context.Context, opts SessionVectorSearc
 	if qNorm == 0 {
 		return nil, nil
 	}
-
 	limit := opts.Limit
-	if limit <= 0 {
-		limit = 10
-	}
+	zzIf(limit <= 0, func() { limit = 10 })
 	minScore := opts.MinScore
-	if minScore <= 0 {
-		minScore = sessionTurnDefaultMinScore
-	}
-
+	zzIf(minScore <= 0, func() { minScore = sessionTurnDefaultMinScore })
 	if snap, snapErr := s.getOrLoadSessionVecCache(ctx, model); snapErr == nil && snap != nil {
 		if hits, ok := scanSessionVecCache(snap, qVec, qNorm, opts, limit, minScore); ok {
 			return hits, nil
 		}
 	}
-
 	return s.searchHistoryVectorSQL(ctx, model, qVec, qNorm, opts, limit, minScore)
 }
-
-func scanSessionVecCache(
-	snap *sessionVecCacheSnapshot,
-	qVec []float32,
-	qNorm float64,
-	opts SessionVectorSearchOpts,
-	limit int,
-	minScore float64,
-) ([]SessionVectorHit, bool) {
+func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm float64, opts SessionVectorSearchOpts, limit int, minScore float64) ([]SessionVectorHit, bool) {
 	botID := strings.TrimSpace(opts.BotID)
-	if botID == "*" {
-		botID = ""
-	}
-	sid := strings.TrimSpace(opts.SessionID)
-	exSid := strings.TrimSpace(opts.ExcludeSessionID)
-	after := strings.TrimSpace(opts.After)
-	before := strings.TrimSpace(opts.Before)
+	zzIf(botID == "*", func() { botID = "" })
+	sid, exSid, after, before := strings.TrimSpace(opts.SessionID), strings.TrimSpace(opts.ExcludeSessionID), strings.TrimSpace(opts.After), strings.TrimSpace(opts.Before)
 	hasSQLFilters := botID != "" || len(opts.ExcludedBotIDs) > 0 || sid != "" || exSid != "" || after != "" || before != ""
-
 	var excludedBots map[string]struct{}
 	if len(opts.ExcludedBotIDs) > 0 {
 		excludedBots = make(map[string]struct{}, len(opts.ExcludedBotIDs))
@@ -510,7 +389,6 @@ func scanSessionVecCache(
 			excludedBots[id] = struct{}{}
 		}
 	}
-
 	var hits []SessionVectorHit
 	matched := 0
 	for i := range snap.entries {
@@ -550,97 +428,69 @@ func scanSessionVecCache(
 		if len(e.vec) == len(qVec) && e.norm > 0 {
 			sim := cosineSimilarityWithNorms(qVec, qNorm, e.vec, e.norm)
 			if sim >= minScore {
-				hits = append(hits, SessionVectorHit{
-					MessageID: e.messageID,
-					SessionID: e.sessionID,
-					BotID:     e.botID,
-					Turn:      e.turn,
-					Excerpt:   e.excerpt,
-					Score:     math.Round(sim*10000) / 10000,
-					CreatedAt: e.createdAt,
-				})
+				hits = append(hits, SessionVectorHit{MessageID: e.messageID, SessionID: e.sessionID, BotID: e.botID, Turn: e.turn, Excerpt: e.excerpt, Score: math.Round(sim*10000) / 10000, CreatedAt: e.createdAt})
 			}
 		}
 		if matched >= sessionTurnEmbedScanCap {
 			break
 		}
 	}
-
 	if !snap.complete && hasSQLFilters && matched < sessionTurnEmbedScanCap {
 		return nil, false
 	}
-
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].Score != hits[j].Score {
 			return hits[i].Score > hits[j].Score
 		}
 		return hits[i].CreatedAt > hits[j].CreatedAt
 	})
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
+	zzIf(len(hits) > limit, func() { hits = hits[:limit] })
 	return hits, true
 }
-
-func (s *Store) searchHistoryVectorSQL(
-	ctx context.Context,
-	model string,
-	qVec []float32,
-	qNorm float64,
-	opts SessionVectorSearchOpts,
-	limit int,
-	minScore float64,
-) ([]SessionVectorHit, error) {
-	where := []string{"e.model = ?"}
-	args := []any{model}
+func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec []float32, qNorm float64, opts SessionVectorSearchOpts, limit int, minScore float64) ([]SessionVectorHit, error) {
+	where, args := []string{"e.model = ?"}, []any{model}
 	if botID := strings.TrimSpace(opts.BotID); botID != "" && botID != "*" {
-		where = append(where, "e.bot_id = ?")
-		args = append(args, botID)
+		where, args = append(where, "e.bot_id = ?"), append(args, botID)
 	}
 	if len(opts.ExcludedBotIDs) > 0 {
 		ph := make([]string, len(opts.ExcludedBotIDs))
 		for i, id := range opts.ExcludedBotIDs {
-			ph[i] = "?"
-			args = append(args, id)
+			ph[i], args = "?", append(args, id)
 		}
 		where = append(where, "e.bot_id NOT IN ("+strings.Join(ph, ",")+")")
 	}
 	if sid := strings.TrimSpace(opts.SessionID); sid != "" {
-		where = append(where, "e.session_id = ?")
-		args = append(args, sid)
+		where, args = append(where, "e.session_id = ?"), append(args, sid)
 	}
 	if exSid := strings.TrimSpace(opts.ExcludeSessionID); exSid != "" {
-		where = append(where, "e.session_id != ?")
-		args = append(args, exSid)
+		where, args = append(where, "e.session_id != ?"), append(args, exSid)
 	}
 	if after := strings.TrimSpace(opts.After); after != "" {
-		where = append(where, "e.created_at >= ?")
-		args = append(args, after)
+		where, args = append(where, "e.created_at >= ?"), append(args, after)
 	}
 	if before := strings.TrimSpace(opts.Before); before != "" {
-		where = append(where, "e.created_at < ?")
-		args = append(args, before)
+		where, args = append(where, "e.created_at < ?"), append(args, before)
 	}
 	args = append(args, sessionTurnEmbedScanCap)
-
-	rows, err := s.readerDB().QueryContext(ctx, `
+	rows, err := s.readerDB().QueryContext(
+		ctx,
+		`
 		SELECT e.msg_uid, e.session_id, e.bot_id, e.turn, e.excerpt, e.vector, e.created_at
 		FROM session_turn_embeddings e
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY e.created_at DESC
 		LIMIT ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var hits []SessionVectorHit
 	for rows.Next() {
-		var (
-			hit    SessionVectorHit
-			rawVec []byte
-		)
+		var hit SessionVectorHit
+		var rawVec []byte
 		if rows.Scan(&hit.MessageID, &hit.SessionID, &hit.BotID, &hit.Turn, &hit.Excerpt, &rawVec, &hit.CreatedAt) != nil {
 			continue
 		}
@@ -669,16 +519,10 @@ func (s *Store) searchHistoryVectorSQL(
 		}
 		return hits[i].CreatedAt > hits[j].CreatedAt
 	})
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
+	zzIf(len(hits) > limit, func() { hits = hits[:limit] })
 	return hits, nil
 }
-
-func PreRecallMinScore() float64 {
-	return sessionTurnPreRecallMinSim
-}
-
+func PreRecallMinScore() float64 { return sessionTurnPreRecallMinSim }
 func trimRunesCompact(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
@@ -687,15 +531,12 @@ func trimRunesCompact(s string, maxRunes int) string {
 	runes := []rune(s)
 	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
 }
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
 	}
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	zzIf(neg, func() { n = -n })
 	var buf [20]byte
 	i := len(buf)
 	for n > 0 {

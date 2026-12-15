@@ -3,9 +3,8 @@
 package mesh
 
 import (
-	"net"
-
 	"golang.org/x/sys/unix"
+	"net"
 )
 
 func setReuseSocketOptions(fd uintptr) error {
@@ -15,14 +14,12 @@ func setReuseSocketOptions(fd uintptr) error {
 	_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
 	return nil
 }
-
 func joinMDNSGroup(conn *net.UDPConn) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
 		return
 	}
-	mreq := &unix.IPMreq{Multiaddr: [4]byte{224, 0, 0, 251}}
-	lanIPs := CollectLANIPv4s()
+	mreq, lanIPs := &unix.IPMreq{Multiaddr: [4]byte{224, 0, 0, 251}}, CollectLANIPv4s()
 	_ = raw.Control(func(fd uintptr) {
 		joinedAny := false
 		for _, ip4 := range lanIPs {
@@ -31,9 +28,7 @@ func joinMDNSGroup(conn *net.UDPConn) {
 				continue
 			}
 			copy(mreq.Interface[:], v4)
-			if unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq) == nil {
-				joinedAny = true
-			}
+			zzIf(unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq) == nil, func() { joinedAny = true })
 		}
 		if !joinedAny {
 			mreq.Interface = [4]byte{0, 0, 0, 0}
@@ -43,7 +38,6 @@ func joinMDNSGroup(conn *net.UDPConn) {
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_LOOP, 1)
 	})
 }
-
 func writeMDNSMulticast(conn *net.UDPConn, pkt []byte, mcast *net.UDPAddr) {
 	if conn == nil || mcast == nil || len(pkt) == 0 {
 		return
@@ -75,7 +69,5 @@ func writeMDNSMulticast(conn *net.UDPConn, pkt []byte, mcast *net.UDPAddr) {
 			}
 		}
 	}
-	if !sentAny {
-		_, _ = conn.WriteToUDP(pkt, mcast)
-	}
+	zzIf(!sentAny, func() { _, _ = conn.WriteToUDP(pkt, mcast) })
 }

@@ -16,7 +16,6 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
-
 func isProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -24,7 +23,6 @@ func isProcessAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || !errors.Is(err, syscall.ESRCH)
 }
-
 func killProcessGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
@@ -35,7 +33,6 @@ func killProcessGroup(cmd *exec.Cmd) error {
 	}
 	return err
 }
-
 func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
 	if cmd == nil || cmd.Process == nil {
 		return
@@ -73,11 +70,5 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		}
 	}
 }
-
-func binaryCandidateNames(bin string) []string {
-	return []string{bin}
-}
-
-func platformExtraBinDirs() []string {
-	return []string{"/opt/homebrew/bin", "/usr/local/bin"}
-}
+func binaryCandidateNames(bin string) []string { return []string{bin} }
+func platformExtraBinDirs() []string           { return []string{"/opt/homebrew/bin", "/usr/local/bin"} }

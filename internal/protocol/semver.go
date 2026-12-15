@@ -6,25 +6,17 @@ import (
 	"strings"
 )
 
-const (
-	CompatCompatible   = "compatible"
-	CompatOutdated     = "outdated"
-	CompatIncompatible = "incompatible"
-)
+const CompatCompatible, CompatOutdated, CompatIncompatible = "compatible", "outdated", "incompatible"
 
 type SemVer struct {
-	Major      int
-	Minor      int
-	Patch      int
-	Prerelease []string
-	Normalized string
+	Major, Minor, Patch int
+	Prerelease          []string
+	Normalized          string
 }
 
 func ParseSemVer(raw string) (SemVer, bool) {
 	s := strings.TrimSpace(raw)
-	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
-		s = s[1:]
-	}
+	zzIf(len(s) > 0 && (s[0] == 'v' || s[0] == 'V'), func() { s = s[1:] })
 	if s == "" {
 		return SemVer{}, false
 	}
@@ -34,8 +26,7 @@ func ParseSemVer(raw string) (SemVer, bool) {
 	core := s
 	var preStr string
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
-		core = s[:dash]
-		preStr = s[dash+1:]
+		core, preStr = s[:dash], s[dash+1:]
 		if preStr == "" {
 			return SemVer{}, false
 		}
@@ -60,18 +51,9 @@ func ParseSemVer(raw string) (SemVer, bool) {
 		}
 	}
 	norm := strconv.Itoa(maj) + "." + strconv.Itoa(min) + "." + strconv.Itoa(pat)
-	if preStr != "" {
-		norm += "-" + preStr
-	}
-	return SemVer{
-		Major:      maj,
-		Minor:      min,
-		Patch:      pat,
-		Prerelease: pre,
-		Normalized: norm,
-	}, true
+	zzIf(preStr != "", func() { norm += "-" + preStr })
+	return SemVer{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: norm}, true
 }
-
 func parseSemVerUint(s string) (int, bool) {
 	if s == "" || (len(s) > 1 && s[0] == '0') {
 		return 0, false
@@ -84,7 +66,6 @@ func parseSemVerUint(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
 	return n, err == nil && n >= 0
 }
-
 func isValidSemVerPreID(id string) bool {
 	if id == "" {
 		return false
@@ -103,7 +84,6 @@ func isValidSemVerPreID(id string) bool {
 	}
 	return !(allDigits && len(id) > 1 && id[0] == '0')
 }
-
 func CompareSemVer(a, b SemVer) int {
 	if a.Major != b.Major {
 		return cmpSemVerInt(a.Major, b.Major)
@@ -125,9 +105,7 @@ func CompareSemVer(a, b SemVer) int {
 		return -1
 	}
 	limit := len(a.Prerelease)
-	if len(b.Prerelease) < limit {
-		limit = len(b.Prerelease)
-	}
+	zzIf(len(b.Prerelease) < limit, func() { limit = len(b.Prerelease) })
 	for i := 0; i < limit; i++ {
 		ai, bi := a.Prerelease[i], b.Prerelease[i]
 		if ai == bi {
@@ -150,17 +128,12 @@ func CompareSemVer(a, b SemVer) int {
 	}
 	return cmpSemVerInt(len(a.Prerelease), len(b.Prerelease))
 }
-
 func cmpSemVerInt(a, b int) int {
 	if a < b {
 		return -1
 	}
-	if a > b {
-		return 1
-	}
-	return 0
+	return zzPick(a > b, 1, 0)
 }
-
 func CompareVersionStrings(a, b string) (int, bool) {
 	va, okA := ParseSemVer(a)
 	vb, okB := ParseSemVer(b)
@@ -169,7 +142,6 @@ func CompareVersionStrings(a, b string) (int, bool) {
 	}
 	return CompareSemVer(va, vb), true
 }
-
 func IsVersionNewer(candidate, current string) bool {
 	cmp, ok := CompareVersionStrings(candidate, current)
 	return ok && cmp > 0
@@ -186,92 +158,49 @@ func EvaluatePeerCompat(peerVersion, peerMinPeerVersion, localVersion, localMinP
 	lv, hasLocal := ParseSemVer(localVersion)
 	lMin, hasLocalMin := ParseSemVer(localMinPeerVersion)
 	pMin, hasPeerMin := ParseSemVer(peerMinPeerVersion)
-
 	if hasPeer && hasLocalMin && CompareSemVer(pv, lMin) < 0 {
-		return VersionCompatResult{
-			Status:          CompatIncompatible,
-			Reason:          ErrCodePeerVersionTooOld,
-			RequiredVersion: lMin.Normalized,
-		}
+		return VersionCompatResult{Status: CompatIncompatible, Reason: ErrCodePeerVersionTooOld, RequiredVersion: lMin.Normalized}
 	}
 	if hasLocal && hasPeerMin && CompareSemVer(lv, pMin) < 0 {
-		return VersionCompatResult{
-			Status:          CompatIncompatible,
-			Reason:          ErrCodeLocalVersionTooOld,
-			RequiredVersion: pMin.Normalized,
-		}
+		return VersionCompatResult{Status: CompatIncompatible, Reason: ErrCodeLocalVersionTooOld, RequiredVersion: pMin.Normalized}
 	}
 	if hasPeer && hasLocal && CompareSemVer(pv, lv) < 0 {
-		return VersionCompatResult{
-			Status:          CompatOutdated,
-			RequiredVersion: lv.Normalized,
-		}
+		return VersionCompatResult{Status: CompatOutdated, RequiredVersion: lv.Normalized}
 	}
 	return VersionCompatResult{Status: CompatCompatible}
 }
-
 func EvaluateNodeCompat(nodeVersion, serverVersion, minNodeVersion string) VersionCompatResult {
 	nv, hasNode := ParseSemVer(nodeVersion)
 	sv, hasServer := ParseSemVer(serverVersion)
-	minV, hasMin := ParseSemVer(minNodeVersion)
-
-	if hasNode && hasMin && CompareSemVer(nv, minV) < 0 {
-		return VersionCompatResult{
-			Status:          CompatIncompatible,
-			Reason:          ErrCodeNodeVersionTooOld,
-			RequiredVersion: minV.Normalized,
-		}
+	if minV, hasMin := ParseSemVer(minNodeVersion); hasNode && hasMin && CompareSemVer(nv, minV) < 0 {
+		return VersionCompatResult{Status: CompatIncompatible, Reason: ErrCodeNodeVersionTooOld, RequiredVersion: minV.Normalized}
 	}
 	if hasNode && hasServer && CompareSemVer(nv, sv) < 0 {
-		return VersionCompatResult{
-			Status:          CompatOutdated,
-			RequiredVersion: sv.Normalized,
-		}
+		return VersionCompatResult{Status: CompatOutdated, RequiredVersion: sv.Normalized}
 	}
 	return VersionCompatResult{Status: CompatCompatible}
 }
-
 func CheckPeerVersion(peerVersion, minPeerVersion string) error {
 	pv, hasPeer := ParseSemVer(peerVersion)
 	minV, hasMin := ParseSemVer(minPeerVersion)
 	if !hasPeer || !hasMin || CompareSemVer(pv, minV) >= 0 {
 		return nil
 	}
-	return &UpgradeError{
-		Code:           ErrCodePeerVersionTooOld,
-		Message:        fmt.Sprintf("peer version %s is too old; minimum supported peer version is %s", pv.Normalized, minV.Normalized),
-		MinVersion:     minV.Normalized,
-		CurrentVersion: pv.Normalized,
-		ServerVersion:  AppVersion,
-	}
+	return &UpgradeError{Code: ErrCodePeerVersionTooOld, Message: fmt.Sprintf("peer version %s is too old; minimum supported peer version is %s", pv.Normalized, minV.Normalized), MinVersion: minV.Normalized, CurrentVersion: pv.Normalized, ServerVersion: AppVersion}
 }
-
 func CheckNodeVersion(nodeVersion, minNodeVersion string) error {
 	nv, hasNode := ParseSemVer(nodeVersion)
 	minV, hasMin := ParseSemVer(minNodeVersion)
 	if !hasNode || !hasMin || CompareSemVer(nv, minV) >= 0 {
 		return nil
 	}
-	return &UpgradeError{
-		Code:           ErrCodeNodeVersionTooOld,
-		Message:        fmt.Sprintf("node version %s is too old; minimum supported node version is %s", nv.Normalized, minV.Normalized),
-		MinVersion:     minV.Normalized,
-		CurrentVersion: nv.Normalized,
-		ServerVersion:  AppVersion,
-	}
+	return &UpgradeError{Code: ErrCodeNodeVersionTooOld, Message: fmt.Sprintf("node version %s is too old; minimum supported node version is %s", nv.Normalized, minV.Normalized), MinVersion: minV.Normalized, CurrentVersion: nv.Normalized, ServerVersion: AppVersion}
 }
-
 func CheckClientVersion(clientVersion, minClientVersion string) error {
 	cv, hasClient := ParseSemVer(clientVersion)
 	minV, hasMin := ParseSemVer(minClientVersion)
 	if !hasClient || !hasMin || CompareSemVer(cv, minV) >= 0 {
 		return nil
 	}
-	return &UpgradeError{
-		Code:           ErrCodeClientVersionTooOld,
-		Message:        fmt.Sprintf("client version %s is too old; minimum supported client version is %s", cv.Normalized, minV.Normalized),
-		MinVersion:     minV.Normalized,
-		CurrentVersion: cv.Normalized,
-		ServerVersion:  AppVersion,
-	}
+	return &UpgradeError{Code: ErrCodeClientVersionTooOld, Message: fmt.Sprintf("client version %s is too old; minimum supported client version is %s", cv.Normalized, minV.Normalized), MinVersion: minV.Normalized, CurrentVersion: cv.Normalized, ServerVersion: AppVersion}
 }

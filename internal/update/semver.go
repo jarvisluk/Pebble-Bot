@@ -6,18 +6,14 @@ import (
 )
 
 type Version struct {
-	Major      int
-	Minor      int
-	Patch      int
-	Prerelease []string
-	Normalized string
+	Major, Minor, Patch int
+	Prerelease          []string
+	Normalized          string
 }
 
 func ParseVersion(raw string) (Version, bool) {
 	s := strings.TrimSpace(raw)
-	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
-		s = s[1:]
-	}
+	zzIf(len(s) > 0 && (s[0] == 'v' || s[0] == 'V'), func() { s = s[1:] })
 	if s == "" {
 		return Version{}, false
 	}
@@ -27,13 +23,11 @@ func ParseVersion(raw string) (Version, bool) {
 	core := s
 	var preStr string
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
-		core = s[:dash]
-		preStr = s[dash+1:]
+		core, preStr = s[:dash], s[dash+1:]
 		if preStr == "" {
 			return Version{}, false
 		}
 	}
-
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
 		return Version{}, false
@@ -44,7 +38,6 @@ func ParseVersion(raw string) (Version, bool) {
 	if !ok1 || !ok2 || !ok3 {
 		return Version{}, false
 	}
-
 	var pre []string
 	if preStr != "" {
 		pre = strings.Split(preStr, ".")
@@ -54,25 +47,12 @@ func ParseVersion(raw string) (Version, bool) {
 			}
 		}
 	}
-
 	norm := strconv.Itoa(maj) + "." + strconv.Itoa(min) + "." + strconv.Itoa(pat)
-	if preStr != "" {
-		norm += "-" + preStr
-	}
-	return Version{
-		Major:      maj,
-		Minor:      min,
-		Patch:      pat,
-		Prerelease: pre,
-		Normalized: norm,
-	}, true
+	zzIf(preStr != "", func() { norm += "-" + preStr })
+	return Version{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: norm}, true
 }
-
 func parseNonNegInt(s string) (int, bool) {
-	if s == "" {
-		return 0, false
-	}
-	if len(s) > 1 && s[0] == '0' {
+	if s == "" || len(s) > 1 && s[0] == '0' {
 		return 0, false
 	}
 	for i := 0; i < len(s); i++ {
@@ -86,7 +66,6 @@ func parseNonNegInt(s string) (int, bool) {
 	}
 	return n, true
 }
-
 func isValidPrereleaseID(id string) bool {
 	if id == "" {
 		return false
@@ -103,12 +82,8 @@ func isValidPrereleaseID(id string) bool {
 		}
 		return false
 	}
-	if allDigits && len(id) > 1 && id[0] == '0' {
-		return false
-	}
-	return true
+	return zzPick(allDigits && len(id) > 1 && id[0] == '0', false, true)
 }
-
 func isNumericID(id string) (int, bool) {
 	if id == "" {
 		return 0, false
@@ -121,7 +96,6 @@ func isNumericID(id string) (int, bool) {
 	n, err := strconv.Atoi(id)
 	return n, err == nil
 }
-
 func Compare(a, b Version) int {
 	if a.Major != b.Major {
 		return cmpInt(a.Major, b.Major)
@@ -142,11 +116,8 @@ func Compare(a, b Version) int {
 	if aPre && !bPre {
 		return -1
 	}
-
 	limit := len(a.Prerelease)
-	if len(b.Prerelease) < limit {
-		limit = len(b.Prerelease)
-	}
+	zzIf(len(b.Prerelease) < limit, func() { limit = len(b.Prerelease) })
 	for i := 0; i < limit; i++ {
 		ai, bi := a.Prerelease[i], b.Prerelease[i]
 		if ai == bi {
@@ -169,17 +140,12 @@ func Compare(a, b Version) int {
 	}
 	return cmpInt(len(a.Prerelease), len(b.Prerelease))
 }
-
 func cmpInt(a, b int) int {
 	if a < b {
 		return -1
 	}
-	if a > b {
-		return 1
-	}
-	return 0
+	return zzPick(a > b, 1, 0)
 }
-
 func IsNewer(candidate, current string) bool {
 	cand, ok1 := ParseVersion(candidate)
 	cur, ok2 := ParseVersion(current)

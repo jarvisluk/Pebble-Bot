@@ -1,14 +1,1 @@
-import assert from 'node:assert/strict';
-import test from 'node:test';
-import { DOWNLOAD_LINKS } from './downloads.ts';
-
-test('DOWNLOAD_LINKS points Android Play Store to ai.pebble.android and uses HTTPS URLs', () => {
-  assert.equal(
-    DOWNLOAD_LINKS.androidPlayStore,
-    'https://play.google.com/store/apps/details?id=ai.pebble.android'
-  );
-  assert.ok(!DOWNLOAD_LINKS.androidPlayStore.includes('local.bothub.mobile'));
-  for (const [key, value] of Object.entries(DOWNLOAD_LINKS)) {
-    assert.ok(value.startsWith('https://'), `${key} must be an https URL`);
-  }
-});
+import assert from 'node:assert/strict'; import test from 'node:test'; import { DOWNLOAD_LINKS } from './downloads.ts'; test('DOWNLOAD_LINKS points Android Play Store to ai.pebble.android and uses HTTPS URLs', () => { assert.equal(DOWNLOAD_LINKS.androidPlayStore, 'https://play.google.com/store/apps/details?id=ai.pebble.android'); assert.ok(!DOWNLOAD_LINKS.androidPlayStore.includes('local.bothub.mobile')); for (const [key, value] of Object.entries(DOWNLOAD_LINKS)) { assert.ok(value.startsWith('https://'), `${key} must be an https URL`); } });

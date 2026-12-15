@@ -28,7 +28,6 @@ type Prefs struct {
 	PriorityTier      string `json:"priorityTier,omitempty"`
 	AutoUpdate        *bool  `json:"autoUpdate,omitempty"`
 }
-
 type Snapshot struct {
 	Mode             string                 `json:"mode"`
 	DataDir          string                 `json:"dataDir"`
@@ -44,7 +43,6 @@ type Snapshot struct {
 	PendingLANJoin   *tunnel.LANJoinPending `json:"pendingLanJoin,omitempty"`
 	DaemonProtocol   int                    `json:"daemonProtocol,omitempty"`
 }
-
 type Hooks struct {
 	ServeLocal      func(ctx context.Context, dir string) error
 	OnChange        func(Snapshot)
@@ -53,59 +51,36 @@ type Hooks struct {
 	OnOpenURL       func(url string)
 	OnUpdateRestart func(update.RestartRequest)
 }
-
 type Host struct {
-	dir   string
-	hooks Hooks
-
-	opMu              sync.Mutex
-	startCancelMu     sync.Mutex
-	activeStartCancel context.CancelFunc
-	lanJoinMu         sync.Mutex
-	lanJoinCancel     context.CancelFunc
-	lanJoinPending    *tunnel.LANJoinPending
-	saveMu            sync.Mutex
-
-	mu          sync.Mutex
-	prefs       Prefs
-	activeURL   string
-	activeToken string
-	status      string
-	statusState string
-	statusError string
-	stop        func()
-	localEmbed  *memory.LocalLlamaManager
-
-	browseLANFn   func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
-	joinInviteFn  func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
-	reqLANJoinFn  func(ctx context.Context, targetLink string, opts tunnel.MeshJoinClientOptions) (tunnel.LANJoinPending, error)
-	pollLANJoinFn func(ctx context.Context, pending tunnel.LANJoinPending, id *mesh.Identity) (tunnel.LANJoinPollResult, error)
+	dir                                                      string
+	hooks                                                    Hooks
+	opMu, startCancelMu                                      sync.Mutex
+	activeStartCancel                                        context.CancelFunc
+	lanJoinMu                                                sync.Mutex
+	lanJoinCancel                                            context.CancelFunc
+	lanJoinPending                                           *tunnel.LANJoinPending
+	saveMu, mu                                               sync.Mutex
+	prefs                                                    Prefs
+	activeURL, activeToken, status, statusState, statusError string
+	stop                                                     func()
+	localEmbed                                               *memory.LocalLlamaManager
+	browseLANFn                                              func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	joinInviteFn                                             func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
+	reqLANJoinFn                                             func(ctx context.Context, targetLink string, opts tunnel.MeshJoinClientOptions) (tunnel.LANJoinPending, error)
+	pollLANJoinFn                                            func(ctx context.Context, pending tunnel.LANJoinPending, id *mesh.Identity) (tunnel.LANJoinPollResult, error)
 }
 
-func New(dir string, hooks Hooks) *Host {
-	return &Host{dir: dir, hooks: hooks}
-}
-
-func (h *Host) Dir() string {
-	return h.dir
-}
-
+func New(dir string, hooks Hooks) *Host { return &Host{dir: dir, hooks: hooks} }
+func (h *Host) Dir() string             { return h.dir }
 func (h *Host) Prefs() Prefs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.prefs
 }
-
 func (h *Host) Snapshot() Snapshot {
 	h.mu.Lock()
-	p := h.prefs
-	activeURL := h.activeURL
-	activeToken := h.activeToken
-	status := h.status
-	statusState := h.statusState
-	statusError := h.statusError
+	p, activeURL, activeToken, status, statusState, statusError := h.prefs, h.activeURL, h.activeToken, h.status, h.statusState, h.statusError
 	h.mu.Unlock()
-
 	h.lanJoinMu.Lock()
 	var pendingCopy *tunnel.LANJoinPending
 	if h.lanJoinPending != nil {
@@ -114,35 +89,11 @@ func (h *Host) Snapshot() Snapshot {
 		pendingCopy = &cp
 	}
 	h.lanJoinMu.Unlock()
-
 	devName := strings.TrimSpace(p.DeviceName)
-	if devName == "" {
-		devName, _ = os.Hostname()
-	}
-
-	return Snapshot{
-		Mode:             p.Mode,
-		DataDir:          h.dir,
-		ActiveURL:        activeURL,
-		ActiveToken:      activeToken,
-		Status:           status,
-		StatusState:      statusState,
-		StatusError:      statusError,
-		HostID:           readLocalHostID(h.dir),
-		DeviceName:       devName,
-		PriorityTier:     protocol.EffectivePriorityTier(p.PriorityTier),
-		LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink),
-		PendingLANJoin:   pendingCopy,
-		DaemonProtocol:   protocol.CurrentProtocol,
-	}
+	zzIf(devName == "", func() { devName, _ = os.Hostname() })
+	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: readLocalHostID(h.dir), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, DaemonProtocol: protocol.CurrentProtocol}
 }
-
-func (h *Host) notify() {
-	if h.hooks.OnChange != nil {
-		h.hooks.OnChange(h.Snapshot())
-	}
-}
-
+func (h *Host) notify() { zzIf(h.hooks.OnChange != nil, func() { h.hooks.OnChange(h.Snapshot()) }) }
 func (h *Host) Load() {
 	h.mu.Lock()
 	if raw, err := os.ReadFile(filepath.Join(h.dir, "desktop.json")); err == nil {
@@ -154,10 +105,7 @@ func (h *Host) Load() {
 			h.prefs.LegacyRemoteLink = strings.TrimSpace(h.prefs.Link)
 			h.prefs.LegacyRemoteToken = strings.TrimSpace(h.prefs.RemoteToken)
 		}
-		h.prefs.Mode = ""
-		h.prefs.Link = ""
-		h.prefs.RemoteToken = ""
-		migrated = true
+		h.prefs.Mode, h.prefs.Link, h.prefs.RemoteToken, migrated = "", "", "", true
 	}
 	if strings.TrimSpace(h.prefs.DeviceName) == "" {
 		if hn, err := os.Hostname(); err == nil {
@@ -165,15 +113,11 @@ func (h *Host) Load() {
 		}
 	}
 	h.mu.Unlock()
-	if migrated {
-		h.Save()
-	}
+	zzIf(migrated, func() { h.Save() })
 }
-
 func (h *Host) Save() {
 	h.saveMu.Lock()
 	defer h.saveMu.Unlock()
-
 	h.mu.Lock()
 	raw, err := json.MarshalIndent(h.prefs, "", "  ")
 	h.mu.Unlock()
@@ -188,8 +132,7 @@ func (h *Host) Save() {
 	if err != nil {
 		return
 	}
-	tmpPath := tmp.Name()
-	committed := false
+	tmpPath, committed := tmp.Name(), false
 	defer func() {
 		if !committed {
 			_ = tmp.Close()
@@ -213,7 +156,6 @@ func (h *Host) Save() {
 	}
 	committed = true
 }
-
 func (h *Host) WarmupCaches() {
 	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -230,20 +172,14 @@ func (h *Host) WarmupCaches() {
 	}
 	wg.Wait()
 }
-
 func (h *Host) SetLocalToken(tok string) {
 	tok = strings.TrimSpace(tok)
 	h.mu.Lock()
 	changed := h.prefs.Mode == "local" && h.activeToken != tok
-	if changed {
-		h.activeToken = tok
-	}
+	zzIf(changed, func() { h.activeToken = tok })
 	h.mu.Unlock()
-	if changed {
-		h.notify()
-	}
+	zzIf(changed, func() { h.notify() })
 }
-
 func isLoopbackHost(hostport string) bool {
 	host := strings.TrimSpace(hostport)
 	if host == "" {
@@ -255,7 +191,6 @@ func isLoopbackHost(hostport string) bool {
 	host = strings.Trim(strings.ToLower(host), "[]")
 	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
-
 func requireLoopbackHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHost(r.Host) {
@@ -267,39 +202,27 @@ func requireLoopbackHost(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-
 func (h *Host) preemptActiveStart() {
 	h.startCancelMu.Lock()
 	cancel := h.activeStartCancel
 	h.startCancelMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	zzIf(cancel != nil, func() { cancel() })
 }
-
 func (h *Host) setActiveStartCancel(cancel context.CancelFunc) {
 	h.startCancelMu.Lock()
 	h.activeStartCancel = cancel
 	h.startCancelMu.Unlock()
 }
-
 func (h *Host) haltLocked() {
 	h.mu.Lock()
 	stop := h.stop
 	h.stop = nil
 	embedMgr := h.localEmbed
-	h.localEmbed = nil
-	h.activeURL = ""
-	h.activeToken = ""
+	h.localEmbed, h.activeURL, h.activeToken = nil, "", ""
 	h.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
-	if embedMgr != nil {
-		embedMgr.Close()
-	}
+	zzIf(stop != nil, func() { stop() })
+	zzIf(embedMgr != nil, func() { embedMgr.Close() })
 }
-
 func (h *Host) Halt() {
 	h.CancelLANJoinRequest()
 	h.preemptActiveStart()
@@ -308,46 +231,31 @@ func (h *Host) Halt() {
 	h.opMu.Unlock()
 	h.notify()
 }
-
 func (h *Host) Reset() {
 	h.CancelLANJoinRequest()
 	h.preemptActiveStart()
 	h.opMu.Lock()
 	h.haltLocked()
 	h.mu.Lock()
-	h.prefs.Mode = ""
-	h.activeURL = ""
-	h.activeToken = ""
-	h.status = ""
-	h.statusState = ""
-	h.statusError = ""
+	h.prefs.Mode, h.activeURL, h.activeToken, h.status, h.statusState, h.statusError = "", "", "", "", "", ""
 	h.mu.Unlock()
 	h.Save()
 	h.opMu.Unlock()
 	h.notify()
-	if h.hooks.OnReset != nil {
-		h.hooks.OnReset()
-	}
+	zzIf(h.hooks.OnReset != nil, func() { h.hooks.OnReset() })
 }
-
 func (h *Host) setStatus(s string) {
 	h.mu.Lock()
-	h.status = s
-	h.statusState = ""
-	h.statusError = ""
+	h.status, h.statusState, h.statusError = s, "", ""
 	h.mu.Unlock()
 	h.notify()
 }
-
 func (h *Host) setStatusState(state, errMsg string) {
 	h.mu.Lock()
-	h.status = ""
-	h.statusState = state
-	h.statusError = errMsg
+	h.status, h.statusState, h.statusError = "", state, errMsg
 	h.mu.Unlock()
 	h.notify()
 }
-
 func readLocalHostID(dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -365,7 +273,6 @@ func readLocalHostID(dir string) string {
 	}
 	return strings.TrimSpace(payload.HostID)
 }
-
 func WriteJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)

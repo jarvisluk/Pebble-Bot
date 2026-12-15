@@ -1,6 +1,11 @@
 package desktophost
 
 import (
+	"bot-hub/internal/channel"
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/update"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -16,11 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/channel"
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/update"
 )
 
 type DaemonOptions struct {
@@ -30,32 +30,22 @@ type DaemonOptions struct {
 	Out                   io.Writer
 	Stdin                 io.Reader
 }
-
 type sseClient struct {
 	ch chan sseEvent
 }
-
 type sseEvent struct {
-	name string
-	data string
+	name, data string
 }
-
 type controlServer struct {
-	host   *Host
-	secret string
-
+	host    *Host
+	secret  string
 	mu      sync.Mutex
 	clients map[*sseClient]struct{}
 }
 
 func newControlServer(host *Host, secret string) *controlServer {
-	return &controlServer{
-		host:    host,
-		secret:  secret,
-		clients: make(map[*sseClient]struct{}),
-	}
+	return &controlServer{host: host, secret: secret, clients: make(map[*sseClient]struct{})}
 }
-
 func (s *controlServer) broadcast(name string, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -79,7 +69,6 @@ func (s *controlServer) broadcast(name string, payload any) {
 	}
 	s.mu.Unlock()
 }
-
 func (s *controlServer) addClient() *sseClient {
 	c := &sseClient{ch: make(chan sseEvent, 32)}
 	s.mu.Lock()
@@ -87,26 +76,22 @@ func (s *controlServer) addClient() *sseClient {
 	s.mu.Unlock()
 	return c
 }
-
 func (s *controlServer) removeClient(c *sseClient) {
 	s.mu.Lock()
 	delete(s.clients, c)
 	s.mu.Unlock()
 }
-
 func (s *controlServer) authorize(w http.ResponseWriter, r *http.Request) bool {
 	if !isLoopbackHost(r.Host) {
 		http.Error(w, `{"error":"forbidden host"}`, http.StatusForbidden)
 		return false
 	}
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.secret)) != 1 {
+	if got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.secret)) != 1 {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return false
 	}
 	return true
 }
-
 func (s *controlServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/control/status", func(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +104,6 @@ func (s *controlServer) handler() http.Handler {
 		}
 		WriteJSON(w, s.host.Snapshot())
 	})
-
 	mux.HandleFunc("/control/events", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -136,15 +120,12 @@ func (s *controlServer) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
-
 		c := s.addClient()
 		defer s.removeClient(c)
-
 		if raw, err := json.Marshal(s.host.Snapshot()); err == nil {
 			fmt.Fprintf(w, "event: status\ndata: %s\n\n", raw)
 			flusher.Flush()
 		}
-
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -160,7 +141,6 @@ func (s *controlServer) handler() http.Handler {
 			}
 		}
 	})
-
 	mux.HandleFunc("/control/start", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -179,20 +159,14 @@ func (s *controlServer) handler() http.Handler {
 			return
 		}
 		mode := strings.ToLower(strings.TrimSpace(req.Mode))
-		if mode == "" {
-			mode = "local"
-		}
+		mode = cmp.Or(mode, "local")
 		if mode != "local" {
-			writeControlJSON(w, http.StatusBadRequest, map[string]any{
-				"error": "remote proxy mode has been removed; use /control/join to join an existing mesh as a peer",
-				"code":  "remote_mode_removed",
-			})
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": "remote proxy mode has been removed; use /control/join to join an existing mesh as a peer", "code": "remote_mode_removed"})
 			return
 		}
 		go s.host.StartCreateMesh(req.DeviceName, req.PriorityTier)
 		WriteJSON(w, map[string]any{"ok": true})
 	})
-
 	mux.HandleFunc("/control/join", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -209,7 +183,6 @@ func (s *controlServer) handler() http.Handler {
 		go s.host.StartJoinMesh(req)
 		WriteJSON(w, map[string]any{"ok": true})
 	})
-
 	mux.HandleFunc("/control/lan-peers", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -226,7 +199,6 @@ func (s *controlServer) handler() http.Handler {
 		}
 		WriteJSON(w, s.host.DiscoverLANPeers(r.Context(), timeout))
 	})
-
 	mux.HandleFunc("/control/lan-join/start", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -251,7 +223,6 @@ func (s *controlServer) handler() http.Handler {
 		}
 		WriteJSON(w, pending)
 	})
-
 	mux.HandleFunc("/control/lan-join/cancel", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -263,7 +234,6 @@ func (s *controlServer) handler() http.Handler {
 		s.host.CancelLANJoinRequest()
 		WriteJSON(w, map[string]any{"ok": true})
 	})
-
 	mux.HandleFunc("/control/retry", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -280,7 +250,6 @@ func (s *controlServer) handler() http.Handler {
 		go s.host.Start(p)
 		WriteJSON(w, map[string]any{"ok": true})
 	})
-
 	mux.HandleFunc("/control/reset", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -292,7 +261,6 @@ func (s *controlServer) handler() http.Handler {
 		go s.host.Reset()
 		WriteJSON(w, map[string]any{"ok": true})
 	})
-
 	mux.HandleFunc("/control/permissions", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -310,7 +278,6 @@ func (s *controlServer) handler() http.Handler {
 		}
 		WriteJSON(w, resp)
 	})
-
 	mux.HandleFunc("/control/permissions/request", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
@@ -330,27 +297,20 @@ func (s *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		res, err := desktop.RequestSystemPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
-			ID:           req.Permission,
-			OpenSettings: req.OpenSettings,
-			Reset:        req.Reset,
-		})
+		res, err := desktop.RequestSystemPermissionWithOptions(ctx, desktop.PermissionRequestOptions{ID: req.Permission, OpenSettings: req.OpenSettings, Reset: req.Reset})
 		if err != nil {
 			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		WriteJSON(w, res)
 	})
-
 	return mux
 }
-
 func writeControlJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
-
 func generateControlSecret() (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -358,7 +318,6 @@ func generateControlSecret() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
-
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	dir := opts.Dir
 	if dir == "" {
@@ -369,27 +328,18 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		}
 	}
 	out := opts.Out
-	if out == nil {
-		out = os.Stdout
-	}
+	zzIf(out == nil, func() { out = os.Stdout })
 	stdin := opts.Stdin
-	if stdin == nil {
-		stdin = os.Stdin
-	}
-
+	zzIf(stdin == nil, func() { stdin = os.Stdin })
 	secret, err := generateControlSecret()
 	if err != nil {
 		return err
 	}
-
 	dctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	var (
-		restartMu      sync.Mutex
-		pendingRestart *update.RestartRequest
-		cs             *controlServer
-	)
+	var restartMu sync.Mutex
+	var pendingRestart *update.RestartRequest
+	var cs *controlServer
 	triggerUpdateRestart := func(req update.RestartRequest) {
 		restartMu.Lock()
 		cp := req
@@ -401,87 +351,52 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		}
 		cancel()
 	}
-
 	serveLocal := opts.ServeLocal
 	if opts.ServeLocalWithRestart != nil {
 		serveLocal = func(sctx context.Context, dir string) error {
 			return opts.ServeLocalWithRestart(sctx, dir, triggerUpdateRestart)
 		}
 	}
-
 	host := New(dir, Hooks{
-		ServeLocal:      serveLocal,
-		OnUpdateRestart: triggerUpdateRestart,
-		OnChange: func(snap Snapshot) {
-			if cs != nil {
-				cs.broadcast("status", snap)
-			}
-		},
+		ServeLocal: serveLocal, OnUpdateRestart: triggerUpdateRestart,
+		OnChange: func(snap Snapshot) { zzIf(cs != nil, func() { cs.broadcast("status", snap) }) },
 		OnOpenURL: func(raw string) {
-			if cs != nil {
-				cs.broadcast("open_url", map[string]string{"url": raw})
-			}
+			zzIf(cs != nil, func() { cs.broadcast("open_url", map[string]string{"url": raw}) })
 		},
 	})
 	cs = newControlServer(host, secret)
 	host.Load()
-
 	channel.DesktopResetFunc = func() { go host.Reset() }
 	channel.OnAPITokenChanged = func(tok string) { host.SetLocalToken(tok) }
-	defer func() {
-		channel.DesktopResetFunc = nil
-		channel.OnAPITokenChanged = nil
-	}()
-
+	defer func() { channel.DesktopResetFunc, channel.OnAPITokenChanged = nil, nil }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{
-		Handler:           cs.handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
+	srv := &http.Server{Handler: cs.handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		_, _ = io.Copy(io.Discard, stdin)
 		cancel()
 	}()
-
 	errCh := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
-
-	handshake := map[string]any{
-		"url":             "http://" + ln.Addr().String(),
-		"token":           secret,
-		"dataDir":         dir,
-		"protocolVersion": protocol.CurrentProtocol,
-		"capabilities":    protocol.DaemonCapabilities(),
-		"version":         protocol.AppVersion,
-	}
+	handshake := map[string]any{"url": "http://" + ln.Addr().String(), "token": secret, "dataDir": dir, "protocolVersion": protocol.CurrentProtocol, "capabilities": protocol.DaemonCapabilities(), "version": protocol.AppVersion}
 	rawHS, _ := json.Marshal(handshake)
 	if _, err := fmt.Fprintf(out, "%s\n", rawHS); err != nil {
 		cancel()
 	}
-
 	p := host.Prefs()
 	if p.Mode == "local" {
 		go host.Start(p)
 	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
-		go host.StartJoinMesh(JoinMeshRequest{
-			Link:          p.LegacyRemoteLink,
-			Token:         p.LegacyRemoteToken,
-			DeviceName:    p.DeviceName,
-			PriorityTier:  p.PriorityTier,
-			LegacyMigrate: true,
-		})
+		go host.StartJoinMesh(JoinMeshRequest{Link: p.LegacyRemoteLink, Token: p.LegacyRemoteToken, DeviceName: p.DeviceName, PriorityTier: p.PriorityTier, LegacyMigrate: true})
 	} else {
 		go host.WarmupCaches()
 	}
-
 	select {
 	case <-dctx.Done():
 	case err := <-errCh:
@@ -489,12 +404,10 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 		host.Halt()
 		return err
 	}
-
 	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer scancel()
 	_ = srv.Shutdown(sctx)
 	host.Halt()
-
 	restartMu.Lock()
 	req := pendingRestart
 	restartMu.Unlock()

@@ -1,106 +1,58 @@
 package cli
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/mcp"
+	"bot-hub/internal/pebbleapi"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/mcp"
-	"bot-hub/internal/pebbleapi"
 )
 
 func findRepoRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
+	tbFailIf(t, err != nil, "getwd: %v", err)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
+		tbFailNowIf(t, parent == dir, "could not locate repo root containing go.mod")
 		dir = parent
 	}
 }
-
 func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 	root := findRepoRoot(t)
-	readmeENBytes, err := os.ReadFile(filepath.Join(root, "README.md"))
-	if err != nil {
-		t.Fatalf("read README.md: %v", err)
-	}
-	readmeZHBytes, err := os.ReadFile(filepath.Join(root, "README.zh-CN.md"))
-	if err != nil {
-		t.Fatalf("read README.zh-CN.md: %v", err)
-	}
-
-	docs := map[string]string{
-		"PEBBLE.md":    config.PlatformInstructionsText(),
-		"SKILL.md":     config.PebbleSetupSkillText(),
-		"README.md":    string(readmeENBytes),
-		"README.zh-CN": string(readmeZHBytes),
-	}
-
-	coreTools := mcp.CoreToolNames()
-	if len(coreTools) == 0 {
-		t.Fatal("mcp.CoreToolNames() must not be empty")
-	}
+	readmeENBytes, readmeZHBytes := tbVal(os.ReadFile(filepath.Join(root, "README.md")))(t, "read README.md: %v"), tbVal(os.ReadFile(filepath.Join(root, "README.zh-CN.md")))(t, "read README.zh-CN.md: %v")
+	docs, coreTools := map[string]string{"PEBBLE.md": config.PlatformInstructionsText(), "SKILL.md": config.PebbleSetupSkillText(), "README.md": string(readmeENBytes), "README.zh-CN": string(readmeZHBytes)}, mcp.CoreToolNames()
+	tbFailNowIf(t, len(coreTools) == 0, "mcp.CoreToolNames() must not be empty")
 	for _, tool := range coreTools {
 		for docName, body := range docs {
-			if !strings.Contains(body, tool) {
-				t.Errorf("%s is missing core MCP tool %q", docName, tool)
-			}
+			tbErrIf(t, !strings.Contains(body, tool), "%s is missing core MCP tool %q", docName, tool)
 		}
 	}
-
 	usage := usageText()
 	for _, group := range APICommandGroups() {
 		needle := "pebble " + group
-		if !strings.Contains(usage, needle) {
-			t.Errorf("usageText() is missing CLI group %q", needle)
-		}
-		if !strings.Contains(docs["PEBBLE.md"], needle) {
-			t.Errorf("PEBBLE.md is missing CLI group %q", needle)
-		}
-		if !strings.Contains(docs["SKILL.md"], needle) {
-			t.Errorf("SKILL.md is missing CLI group %q", needle)
-		}
+		tbErrIf(t, !strings.Contains(usage, needle), "usageText() is missing CLI group %q", needle)
+		tbErrIf(t, !strings.Contains(docs["PEBBLE.md"], needle), "PEBBLE.md is missing CLI group %q", needle)
+		tbErrIf(t, !strings.Contains(docs["SKILL.md"], needle), "SKILL.md is missing CLI group %q", needle)
 	}
-
-	toolToCap := map[string]pebbleapi.Capability{
-		"node_exec":        pebbleapi.CapNodeExec,
-		"node_file":        pebbleapi.CapNodeFile,
-		"request_takeover": pebbleapi.CapDesktopTakeover,
-		"request_secret":   pebbleapi.CapSecretRequest,
-	}
-	cuTools := mcp.ComputerUseToolNames()
-	cuCaps := pebbleapi.ComputerUseCapabilities()
-	if len(cuTools) != len(cuCaps) {
-		t.Fatalf("computer_use allowlist drift: MCP tools=%v vs pebbleapi caps=%v", cuTools, cuCaps)
-	}
+	toolToCap, cuTools, cuCaps := map[string]pebbleapi.Capability{"node_exec": pebbleapi.CapNodeExec, "node_file": pebbleapi.CapNodeFile, "request_takeover": pebbleapi.CapDesktopTakeover, "request_secret": pebbleapi.CapSecretRequest}, mcp.ComputerUseToolNames(), pebbleapi.ComputerUseCapabilities()
+	tbFailIf(t, len(cuTools) != len(cuCaps), "computer_use allowlist drift: MCP tools=%v vs pebbleapi caps=%v", cuTools, cuCaps)
 	capSet := make(map[pebbleapi.Capability]bool, len(cuCaps))
 	for _, c := range cuCaps {
 		capSet[c] = true
 	}
 	for _, tool := range cuTools {
 		capKind, ok := toolToCap[tool]
-		if !ok || !capSet[capKind] {
-			t.Fatalf("MCP computer_use tool %q has no matching pebbleapi capability in %v", tool, cuCaps)
-		}
+		tbFailIf(t, !ok || !capSet[capKind], "MCP computer_use tool %q has no matching pebbleapi capability in %v", tool, cuCaps)
 	}
-
 	for docName, body := range docs {
-		if strings.Contains(body, "node_desktop") {
-			t.Errorf("%s still contains stale reference to node_desktop", docName)
-		}
+		tbErrIf(t, strings.Contains(body, "node_desktop"), "%s still contains stale reference to node_desktop", docName)
 	}
-
 	const maxPebbleMDChars = 4500
 	if got := len(docs["PEBBLE.md"]); got > maxPebbleMDChars {
 		t.Errorf("PEBBLE.md grew to %d chars (budget <= %d); keep detailed flags in `pebble --help`", got, maxPebbleMDChars)

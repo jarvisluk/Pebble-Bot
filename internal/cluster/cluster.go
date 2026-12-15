@@ -19,21 +19,13 @@ import (
 
 type RoleState string
 
-const (
-	RoleStandalone   RoleState = "standalone"
-	RoleActive       RoleState = "active"
-	RoleStandby      RoleState = "standby"
-	RoleOfflineLocal RoleState = "offline_local"
-	RoleRejoining    RoleState = "rejoining"
-	RoleHandingBack  RoleState = "handing_back"
-)
+const RoleStandalone, RoleActive, RoleStandby, RoleOfflineLocal, RoleRejoining, RoleHandingBack RoleState = "standalone", "active", "standby", "offline_local", "rejoining", "handing_back"
 
 type HostIdentity struct {
 	HostID     string             `json:"hostId"`
 	PublicKey  ed25519.PublicKey  `json:"publicKey"`
 	PrivateKey ed25519.PrivateKey `json:"-"`
 }
-
 type persistedKeyFile struct {
 	HostID        string `json:"hostId"`
 	PublicKeyB64  string `json:"publicKey"`
@@ -48,21 +40,13 @@ func LoadOrCreateIdentity(keyPath, hostID string) (*HostIdentity, error) {
 		var f persistedKeyFile
 		if err := json.Unmarshal(raw, &f); err == nil {
 			pub, err1 := base64.StdEncoding.DecodeString(f.PublicKeyB64)
-			priv, err2 := base64.StdEncoding.DecodeString(f.PrivateKeyB64)
-			if err1 == nil && err2 == nil && len(pub) == ed25519.PublicKeySize && len(priv) == ed25519.PrivateKeySize {
+			if priv, err2 := base64.StdEncoding.DecodeString(f.PrivateKeyB64); err1 == nil && err2 == nil && len(pub) == ed25519.PublicKeySize && len(priv) == ed25519.PrivateKeySize {
 				id := strings.TrimSpace(f.HostID)
-				if id == "" {
-					id = strings.TrimSpace(hostID)
-				}
-				return &HostIdentity{
-					HostID:     id,
-					PublicKey:  ed25519.PublicKey(pub),
-					PrivateKey: ed25519.PrivateKey(priv),
-				}, nil
+				zzSet(id == "", &id, strings.TrimSpace(hostID))
+				return &HostIdentity{HostID: id, PublicKey: ed25519.PublicKey(pub), PrivateKey: ed25519.PrivateKey(priv)}, nil
 			}
 		}
 	}
-
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -70,11 +54,7 @@ func LoadOrCreateIdentity(keyPath, hostID string) (*HostIdentity, error) {
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
 		return nil, err
 	}
-	f := persistedKeyFile{
-		HostID:        strings.TrimSpace(hostID),
-		PublicKeyB64:  base64.StdEncoding.EncodeToString(pub),
-		PrivateKeyB64: base64.StdEncoding.EncodeToString(priv),
-	}
+	f := persistedKeyFile{HostID: strings.TrimSpace(hostID), PublicKeyB64: base64.StdEncoding.EncodeToString(pub), PrivateKeyB64: base64.StdEncoding.EncodeToString(priv)}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return nil, err
@@ -82,20 +62,14 @@ func LoadOrCreateIdentity(keyPath, hostID string) (*HostIdentity, error) {
 	if err := os.WriteFile(keyPath, data, 0o600); err != nil {
 		return nil, err
 	}
-	return &HostIdentity{
-		HostID:     f.HostID,
-		PublicKey:  pub,
-		PrivateKey: priv,
-	}, nil
+	return &HostIdentity{HostID: f.HostID, PublicKey: pub, PrivateKey: priv}, nil
 }
-
 func (h *HostIdentity) PublicKeyBase64() string {
 	if h == nil || len(h.PublicKey) == 0 {
 		return ""
 	}
 	return base64.StdEncoding.EncodeToString(h.PublicKey)
 }
-
 func (h *HostIdentity) Sign(payload []byte) string {
 	if h == nil || len(h.PrivateKey) != ed25519.PrivateKeySize {
 		return ""
@@ -113,7 +87,6 @@ type ManifestHost struct {
 	Addresses []string `json:"addresses,omitempty"`
 	PubKey    string   `json:"pubKey,omitempty"`
 }
-
 type ClusterManifest struct {
 	ClusterID      string         `json:"clusterId"`
 	Epoch          int64          `json:"epoch"`
@@ -127,8 +100,7 @@ type ClusterManifest struct {
 
 func (m ClusterManifest) CanonicalBytes() ([]byte, error) {
 	clone := m
-	clone.Signature = ""
-	clone.Hosts = append([]ManifestHost(nil), m.Hosts...)
+	clone.Signature, clone.Hosts = "", append([]ManifestHost(nil), m.Hosts...)
 	sort.Slice(clone.Hosts, func(i, j int) bool {
 		if clone.Hosts[i].Priority != clone.Hosts[j].Priority {
 			return clone.Hosts[i].Priority < clone.Hosts[j].Priority
@@ -139,7 +111,6 @@ func (m ClusterManifest) CanonicalBytes() ([]byte, error) {
 	sort.Strings(clone.RevokedHostIDs)
 	return json.Marshal(clone)
 }
-
 func (m ClusterManifest) Hash() (string, error) {
 	b, err := m.CanonicalBytes()
 	if err != nil {
@@ -148,7 +119,6 @@ func (m ClusterManifest) Hash() (string, error) {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:]), nil
 }
-
 func (m *ClusterManifest) SignWithRoot(rootPriv ed25519.PrivateKey) error {
 	if len(rootPriv) != ed25519.PrivateKeySize {
 		return errors.New("invalid root private key")
@@ -162,12 +132,9 @@ func (m *ClusterManifest) SignWithRoot(rootPriv ed25519.PrivateKey) error {
 	m.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(rootPriv, b))
 	return nil
 }
-
 func (m ClusterManifest) VerifyRootSignature(expectedRootPubKey string) error {
 	pubB64 := strings.TrimSpace(expectedRootPubKey)
-	if pubB64 == "" {
-		pubB64 = strings.TrimSpace(m.RootPubKey)
-	}
+	zzSet(pubB64 == "", &pubB64, strings.TrimSpace(m.RootPubKey))
 	if pubB64 == "" || strings.TrimSpace(m.Signature) == "" {
 		return errors.New("manifest signature or root public key missing")
 	}
@@ -188,7 +155,6 @@ func (m ClusterManifest) VerifyRootSignature(expectedRootPubKey string) error {
 	}
 	return nil
 }
-
 func VerifyManifestUpdate(cur, next ClusterManifest) error {
 	if cur.ClusterID != "" && next.ClusterID != cur.ClusterID {
 		return errors.New("cluster id mismatch")
@@ -208,7 +174,6 @@ func VerifyManifestUpdate(cur, next ClusterManifest) error {
 	}
 	return next.VerifyRootSignature(cur.RootPubKey)
 }
-
 func (m ClusterManifest) IsHostRevoked(hostID string) bool {
 	want := strings.TrimSpace(hostID)
 	for _, id := range m.RevokedHostIDs {
@@ -247,11 +212,9 @@ type PeerObservation struct {
 	Harnesses           []string  `json:"harnesses,omitempty"`
 	LastSeenAt          time.Time `json:"lastSeenAt"`
 }
-
 type OwnershipDecision struct {
-	State        RoleState
-	ActiveHostID string
-	Reason       string
+	State                RoleState
+	ActiveHostID, Reason string
 }
 
 func higherPriorityThan(prioA int, idA string, prioB int, idB string) bool {
@@ -260,20 +223,12 @@ func higherPriorityThan(prioA int, idA string, prioB int, idB string) bool {
 	}
 	return idA < idB
 }
-
 func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if len(peers) == 0 {
 		return OwnershipDecision{State: RoleStandalone, ActiveHostID: selfHostID, Reason: "single_host"}
 	}
-	if failoverGrace <= 0 {
-		failoverGrace = 25 * time.Second
-	}
-
-	prioByHost := map[string]int{selfHostID: selfPriority}
-	anyPeerReachable := false
-	bestHigherOnline := ""
-	bestHigherPrio := 0
-
+	zzSet(failoverGrace <= 0, &failoverGrace, 25*time.Second)
+	prioByHost, anyPeerReachable, bestHigherOnline, bestHigherPrio := map[string]int{selfHostID: selfPriority}, false, "", 0
 	for _, p := range peers {
 		prioByHost[p.HostID] = p.Priority
 		if p.Online {
@@ -283,17 +238,14 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 			}
 			if higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) {
 				if bestHigherOnline == "" || higherPriorityThan(p.Priority, p.HostID, bestHigherPrio, bestHigherOnline) {
-					bestHigherPrio = p.Priority
-					bestHigherOnline = p.HostID
+					bestHigherPrio, bestHigherOnline = p.Priority, p.HostID
 				}
 			}
 		}
 	}
-
 	if !anyPeerReachable {
 		return OwnershipDecision{State: RoleOfflineLocal, ActiveHostID: selfHostID, Reason: "all_peers_unreachable"}
 	}
-
 	for _, p := range peers {
 		if !p.Online || p.ActiveHostID == "" || p.ActiveHostID == selfHostID {
 			continue
@@ -306,59 +258,44 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		}
 		if ap, ok := prioByHost[p.ActiveHostID]; ok && higherPriorityThan(ap, p.ActiveHostID, selfPriority, selfHostID) {
 			if bestHigherOnline == "" || higherPriorityThan(ap, p.ActiveHostID, bestHigherPrio, bestHigherOnline) {
-				bestHigherPrio = ap
-				bestHigherOnline = p.ActiveHostID
+				bestHigherPrio, bestHigherOnline = ap, p.ActiveHostID
 			}
 		}
 	}
-
 	if bestHigherOnline != "" {
 		return OwnershipDecision{State: RoleStandby, ActiveHostID: bestHigherOnline, Reason: "higher_priority_online"}
 	}
-
-	bestGraceHost := ""
-	bestGracePrio := 0
+	bestGraceHost, bestGracePrio := "", 0
 	for _, p := range peers {
 		if !p.Online && higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) && !p.LastSeenAt.IsZero() && now.Sub(p.LastSeenAt) < failoverGrace {
 			if bestGraceHost == "" || higherPriorityThan(p.Priority, p.HostID, bestGracePrio, bestGraceHost) {
-				bestGraceHost = p.HostID
-				bestGracePrio = p.Priority
+				bestGraceHost, bestGracePrio = p.HostID, p.Priority
 			}
 		}
 	}
 	if bestGraceHost != "" {
 		return OwnershipDecision{State: RoleStandby, ActiveHostID: bestGraceHost, Reason: "failover_grace_wait"}
 	}
-
 	return OwnershipDecision{State: RoleActive, ActiveHostID: selfHostID, Reason: "highest_online_priority"}
 }
 
 type FleetRuntime struct {
-	mu               sync.RWMutex
-	roleState        RoleState
-	activeHostID     string
-	yieldedUntil     time.Time
-	lastMergeSummary string
-	lastMergedAt     string
+	mu                             sync.RWMutex
+	roleState                      RoleState
+	activeHostID                   string
+	yieldedUntil                   time.Time
+	lastMergeSummary, lastMergedAt string
 }
 
 func NewFleetRuntime(selfHostID string, hasPeers bool) *FleetRuntime {
-	st := RoleStandalone
-	if hasPeers {
-		st = RoleActive
-	}
-	return &FleetRuntime{
-		roleState:    st,
-		activeHostID: selfHostID,
-	}
+	st := zzPick(hasPeers, RoleActive, RoleStandalone)
+	return &FleetRuntime{roleState: st, activeHostID: selfHostID}
 }
-
 func (f *FleetRuntime) Snapshot() (RoleState, string, string, string) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.roleState, f.activeHostID, f.lastMergeSummary, f.lastMergedAt
 }
-
 func (f *FleetRuntime) SetState(st RoleState, activeHostID string) {
 	f.mu.Lock()
 	f.roleState = st
@@ -370,11 +307,8 @@ func (f *FleetRuntime) SetState(st RoleState, activeHostID string) {
 	}
 	f.mu.Unlock()
 }
-
 func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
-	if duration <= 0 {
-		duration = 30 * time.Second
-	}
+	zzSet(duration <= 0, &duration, 30*time.Second)
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -383,7 +317,6 @@ func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
 	f.yieldedUntil = now.Add(duration)
 	f.mu.Unlock()
 }
-
 func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if now.IsZero() {
 		now = time.Now()
@@ -405,7 +338,6 @@ func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []Pee
 	}
 	return decision
 }
-
 func (f *FleetRuntime) RecordMerge(summary string) {
 	f.mu.Lock()
 	f.lastMergeSummary = summary

@@ -21,15 +21,11 @@ import (
 )
 
 func boolPtrR3(v bool) *bool { return &v }
-
 func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeout(t *testing.T) {
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
 	reg := harness.NewRegistry()
 	reg.Register(&taskTestHarness{
 		kind: "r3fake",
@@ -37,143 +33,96 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 		},
 	})
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		Bots: []config.BotConfig{
-			{
-				ID:                    "ops",
-				Name:                  "Ops",
-				Workspace:             filepath.Join(tmp, "workspaces", "ops"),
-				Harness:               "r3fake",
-				PermissionMode:        config.PermissionModeAsk,
-				CoordinatorCanApprove: boolPtrR3(true),
-			},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "r3fake", PermissionMode: config.PermissionModeAsk, CoordinatorCanApprove: boolPtrR3(true)}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-
 	bot, _ := h.GetBot("ops")
-	req := harness.PermissionRequest{
-		ToolName: "bash",
-		Kind:     "shell",
-		Summary:  "echo hi",
-		Options: []harness.PermissionOption{
-			{ID: "real_once", Kind: "allow_once", Label: "Allow once"},
-			{ID: "session_allow", Kind: "allow_always", Label: "Allow for session"},
-			{ID: "deny", Kind: "reject", Label: "Deny"},
-		},
-	}
-
-	resCh := make(chan harness.PermissionResponse, 1)
+	req, resCh := harness.PermissionRequest{ToolName: "bash", Kind: "shell", Summary: "echo hi", Options: []harness.PermissionOption{{ID: "real_once", Kind: "allow_once", Label: "Allow once"}, {ID: "session_allow", Kind: "allow_always", Label: "Allow for session"}, {ID: "deny", Kind: "reject", Label: "Deny"}}}, make(chan harness.PermissionResponse, 1)
 	go func() {
 		r, _ := h.RequestApprovalForTask(context.Background(), bot, "tsk-coord", "local", config.PermissionModeAsk, req)
 		resCh <- r
 	}()
 	var aprID string
-	waitForHubCondition(t, 2*time.Second, func() bool {
-		list := h.ListApprovals("ops")
-		if len(list) == 1 {
-			aprID = list[0].ID
-			return true
-		}
-		return false
-	}, "pending coordinator approval")
-
+	waitForHubCondition(
+		t, 2*time.Second,
+		func() bool {
+			if list := h.ListApprovals("ops"); len(list) == 1 {
+				aprID = list[0].ID
+				return true
+			}
+			return false
+		},
+		"pending coordinator approval",
+	)
 	if _, err := h.ReplyApprovalAsCoordinator("ops", aprID, "allow_always", "session_allow", ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("expected ErrForbidden for coordinator allow_always, got %v", err)
 	}
-	if _, err := h.ReplyApprovalAsCoordinator("ops", aprID, "allow_once", "session_allow", ""); err != nil {
-		t.Fatalf("coordinator allow_once failed: %v", err)
-	}
+	tbMustf(t, tbDrop1(h.ReplyApprovalAsCoordinator("ops", aprID, "allow_once", "session_allow", "")), "coordinator allow_once failed: %v")
 	gotCoord := <-resCh
-	if gotCoord.Decision != "allow_once" || gotCoord.OptionID == "session_allow" {
-		t.Fatalf("unexpected coordinator approval response: %+v", gotCoord)
-	}
-
+	tbFailIf(t, gotCoord.Decision != "allow_once" || gotCoord.OptionID == "session_allow", "unexpected coordinator approval response: %+v", gotCoord)
 	humanDone := make(chan harness.PermissionResponse, 1)
 	go func() {
 		r, _ := h.RequestApprovalForTask(context.Background(), bot, "tsk-1", "local", config.PermissionModeAsk, req)
 		humanDone <- r
 	}()
 	var apr2 string
-	waitForHubCondition(t, 2*time.Second, func() bool {
-		list := h.ListApprovals("ops")
-		if len(list) == 1 {
-			apr2 = list[0].ID
-			return true
-		}
-		return false
-	}, "pending human approval")
-	if _, err := h.ReplyApproval(apr2, "allow_always", "session_allow", ""); err != nil {
-		t.Fatalf("human ReplyApproval allow_always failed: %v", err)
-	}
+	waitForHubCondition(
+		t, 2*time.Second,
+		func() bool {
+			if list := h.ListApprovals("ops"); len(list) == 1 {
+				apr2 = list[0].ID
+				return true
+			}
+			return false
+		},
+		"pending human approval",
+	)
+	tbMustf(t, tbDrop1(h.ReplyApproval(apr2, "allow_always", "session_allow", "")), "human ReplyApproval allow_always failed: %v")
 	<-humanDone
-
 	ctxFast, cancelFast := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancelFast()
 	autoResp, err := h.RequestApprovalForTask(ctxFast, bot, "tsk-1", "local", config.PermissionModeAsk, req)
-	if err != nil || autoResp.Decision != "allow_once" {
-		t.Fatalf("expected sessionAllow hit on same (bot, local, tsk-1), got %+v err=%v", autoResp, err)
-	}
-
+	tbFailIf(t, err != nil || autoResp.Decision != "allow_once", "expected sessionAllow hit on same (bot, local, tsk-1), got %+v err=%v", autoResp, err)
 	ctxMain, cancelMain := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelMain()
 	if _, err := h.RequestApproval(ctxMain, bot, config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected main lane to prompt (not inherit task sessionAllow), got err=%v", err)
 	}
-
 	ctxT2, cancelT2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelT2()
 	if _, err := h.RequestApprovalForTask(ctxT2, bot, "tsk-2", "local", config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected tsk-2 to prompt (not inherit tsk-1 sessionAllow), got err=%v", err)
 	}
-
 	ctxRem, cancelRem := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelRem()
 	if _, err := h.RequestApprovalForTask(ctxRem, bot, "tsk-1", "remote-mac", config.PermissionModeAsk, req); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected remote device to prompt (not inherit local sessionAllow), got err=%v", err)
 	}
-
 	qCtx, qCancel := context.WithCancel(context.Background())
 	qDone := make(chan struct {
 		resp harness.QuestionResponse
 		err  error
 	}, 1)
 	go func() {
-		qResp, qErr := h.AskQuestionForTask(qCtx, bot, "", "local", harness.QuestionRequest{
-			Title:  "Need input",
-			Fields: []harness.QuestionField{{Key: "k", Title: "K", Type: "string"}},
-		})
+		qResp, qErr := h.AskQuestionForTask(qCtx, bot, "", "local", harness.QuestionRequest{Title: "Need input", Fields: []harness.QuestionField{{Key: "k", Title: "K", Type: "string"}}})
 		qDone <- struct {
 			resp harness.QuestionResponse
 			err  error
 		}{resp: qResp, err: qErr}
 	}()
-	waitForHubCondition(t, 2*time.Second, func() bool {
-		return len(h.ListQuestions("ops")) == 1
-	}, "pending question registered")
+	waitForHubCondition(t, 2*time.Second, func() bool { return len(h.ListQuestions("ops")) == 1 }, "pending question registered")
 	time.Sleep(80 * time.Millisecond)
-	if len(h.ListQuestions("ops")) != 1 {
-		t.Fatalf("expected question to remain pending without auto-timeout, got %+v", h.ListQuestions("ops"))
-	}
+	tbLazyF(t, len(h.ListQuestions("ops")) != 1, "expected question to remain pending without auto-timeout, got %+v", func() []any { return []any{h.ListQuestions("ops")} })
 	qCancel()
-	qOut := <-qDone
-	if !errors.Is(qOut.err, context.Canceled) || !qOut.resp.Cancelled {
+	if qOut := <-qDone; !errors.Is(qOut.err, context.Canceled) || !qOut.resp.Cancelled {
 		t.Fatalf("expected context.Canceled after explicit cancel, got resp=%+v err=%v", qOut.resp, qOut.err)
 	}
-	if len(h.ListQuestions("ops")) != 0 {
-		t.Fatalf("expected cancelled question removed from hub, got %+v", h.ListQuestions("ops"))
-	}
+	tbLazyF(t, len(h.ListQuestions("ops")) != 0, "expected cancelled question removed from hub, got %+v", func() []any { return []any{h.ListQuestions("ops")} })
 }
-
 func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testing.T) {
 	t.Parallel()
-	turn1Started := make(chan struct{})
-	releaseTurn1 := make(chan struct{})
+	turn1Started, releaseTurn1 := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-
 	th := &taskTestHarness{
 		kind: "r3task",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -183,146 +132,59 @@ func TestM2P1_2_SendToTaskWorkerOnlyResetInjectedAtAndFinishingOnError(t *testin
 				<-releaseTurn1
 				return nil, errors.New("synthetic turn failure")
 			}
-			return &harness.TurnResult{
-				BotID:     opts.Bot.ID,
-				SessionID: fmt.Sprintf("ses-%d", n),
-				Text:      "ok:" + opts.Prompt,
-			}, nil
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: fmt.Sprintf("ses-%d", n), Text: "ok:" + opts.Prompt}, nil
 		},
 	}
 	h, store := newTaskTestHub(t, th, nil)
-
-	deskTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:          "ops",
-		Kind:           state.TaskKindDesktop,
-		Prompt:         "click button",
-		PermissionMode: config.PermissionModeAuto,
-		MCPRole:        "computer_use",
-		Delivery:       state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask desktop: %v", err)
-	}
-	if _, err := h.WaitTask(context.Background(), deskTask.ID); err != nil {
-		t.Fatalf("WaitTask desktop: %v", err)
-	}
-	if _, err := h.SendToTask(context.Background(), deskTask.ID, "escalate"); err == nil {
-		t.Fatal("expected SendToTask on desktop task to be rejected")
-	}
-
-	routineTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Kind:     state.TaskKindRoutine,
-		Prompt:   "daily digest",
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask routine: %v", err)
-	}
-	if _, err := h.WaitTask(context.Background(), routineTask.ID); err != nil {
-		t.Fatalf("WaitTask routine: %v", err)
-	}
-	if _, err := h.SendToTask(context.Background(), routineTask.ID, "followup"); err == nil {
-		t.Fatal("expected SendToTask on routine task to be rejected")
-	}
-
-	workerTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Kind:     state.TaskKindWorker,
-		Prompt:   "initial work",
-		Delivery: state.TaskDeliveryReceipt,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask worker: %v", err)
-	}
-	if _, err := h.WaitTask(context.Background(), workerTask.ID); err != nil {
-		t.Fatalf("WaitTask worker: %v", err)
-	}
-	if err := store.MarkReceiptsInjected([]string{workerTask.ID}); err != nil {
-		t.Fatalf("MarkReceiptsInjected: %v", err)
-	}
+	deskTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindDesktop, Prompt: "click button", PermissionMode: config.PermissionModeAuto, MCPRole: "computer_use", Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "SpawnTask desktop: %v", err)
+	tbMustf(t, tbDrop1(h.WaitTask(context.Background(), deskTask.ID)), "WaitTask desktop: %v")
+	tbFailNowIf(t, tbDrop1(h.SendToTask(context.Background(), deskTask.ID, "escalate")) == nil, "expected SendToTask on desktop task to be rejected")
+	routineTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Prompt: "daily digest", Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "SpawnTask routine: %v", err)
+	tbMustf(t, tbDrop1(h.WaitTask(context.Background(), routineTask.ID)), "WaitTask routine: %v")
+	tbFailNowIf(t, tbDrop1(h.SendToTask(context.Background(), routineTask.ID, "followup")) == nil, "expected SendToTask on routine task to be rejected")
+	workerTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "initial work", Delivery: state.TaskDeliveryReceipt})
+	tbFailIf(t, err != nil, "SpawnTask worker: %v", err)
+	tbMustf(t, tbDrop1(h.WaitTask(context.Background(), workerTask.ID)), "WaitTask worker: %v")
+	tbMustf(t, store.MarkReceiptsInjected([]string{workerTask.ID}), "MarkReceiptsInjected: %v")
 	before, _, _ := store.GetBotTask(workerTask.ID)
-	if before.InjectedAt == "" {
-		t.Fatal("expected InjectedAt to be set before reactivation")
-	}
+	tbFailNowIf(t, before.InjectedAt == "", "expected InjectedAt to be set before reactivation")
 	reactivated, err := h.SendToTask(context.Background(), workerTask.ID, "second pass")
-	if err != nil {
-		t.Fatalf("SendToTask worker: %v", err)
-	}
-	if reactivated.InjectedAt != "" {
-		t.Fatalf("expected InjectedAt reset on reactivation, got %q", reactivated.InjectedAt)
-	}
-	if _, err := h.WaitTask(context.Background(), workerTask.ID); err != nil {
-		t.Fatalf("WaitTask worker turn 2: %v", err)
-	}
-
-	failTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Kind:     state.TaskKindWorker,
-		Prompt:   "fail-turn-1",
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask fail-turn-1: %v", err)
-	}
+	tbFailIf(t, err != nil, "SendToTask worker: %v", err)
+	tbFailIf(t, reactivated.InjectedAt != "", "expected InjectedAt reset on reactivation, got %q", reactivated.InjectedAt)
+	tbMustf(t, tbDrop1(h.WaitTask(context.Background(), workerTask.ID)), "WaitTask worker turn 2: %v")
+	failTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "fail-turn-1", Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "SpawnTask fail-turn-1: %v", err)
 	<-turn1Started
-	if _, err := h.SendToTask(context.Background(), failTask.ID, "queued-while-failing"); err != nil {
-		t.Fatalf("SendToTask queued follow-up: %v", err)
-	}
+	tbMustf(t, tbDrop1(h.SendToTask(context.Background(), failTask.ID, "queued-while-failing")), "SendToTask queued follow-up: %v")
 	close(releaseTurn1)
 	failed, err := h.WaitTask(context.Background(), failTask.ID)
-	if err != nil || failed.Status != state.TaskStatusFailed {
-		t.Fatalf("expected failed status, got %+v err=%v", failed, err)
-	}
-	if !strings.Contains(failed.Error, "1 queued follow-up") {
-		t.Fatalf("expected dropped queued follow-up surfaced in error, got %q", failed.Error)
-	}
-	if _, err := h.SendToTask(context.Background(), failTask.ID, "recover-turn"); err != nil {
-		t.Fatalf("SendToTask after failure: %v", err)
-	}
+	tbFailIf(t, err != nil || failed.Status != state.TaskStatusFailed, "expected failed status, got %+v err=%v", failed, err)
+	tbLazyF(t, !strings.Contains(failed.Error, "1 queued follow-up"), "expected dropped queued follow-up surfaced in error, got %q", func() []any { return []any{failed.Error} })
+	tbMustf(t, tbDrop1(h.SendToTask(context.Background(), failTask.ID, "recover-turn")), "SendToTask after failure: %v")
 	recovered, err := h.WaitTask(context.Background(), failTask.ID)
-	if err != nil || recovered.Status != state.TaskStatusCompleted || recovered.Output != "ok:recover-turn" {
-		t.Fatalf("expected recovered completion, got %+v err=%v", recovered, err)
-	}
+	tbFailIf(t, err != nil || recovered.Status != state.TaskStatusCompleted || recovered.Output != "ok:recover-turn", "expected recovered completion, got %+v err=%v", recovered, err)
 }
-
 func runGitCmdR3(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=Tester",
-		"GIT_AUTHOR_EMAIL=test@local",
-		"GIT_COMMITTER_NAME=Tester",
-		"GIT_COMMITTER_EMAIL=test@local",
-	)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Tester", "GIT_AUTHOR_EMAIL=test@local", "GIT_COMMITTER_NAME=Tester", "GIT_COMMITTER_EMAIL=test@local")
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
-	}
+	tbFailIf(t, err != nil, "git %v failed: %v\n%s", args, err, string(out))
 	return strings.TrimSpace(string(out))
 }
-
 func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")
 	}
-
 	repo := t.TempDir()
 	runGitCmdR3(t, repo, "init")
-	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("line1\r\nline2\r\n\r\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "user.txt"), []byte("clean\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(repo, "base.txt"), []byte("line1\r\nline2\r\n\r\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "user.txt"), []byte("clean\n"), 0o644))
 	runGitCmdR3(t, repo, "add", "-A")
 	runGitCmdR3(t, repo, "commit", "--no-verify", "-m", "chore: initial")
-	baseSHA := runGitCmdR3(t, repo, "rev-parse", "HEAD")
-
-	blockRun := make(chan struct{})
-	runStarted := make(chan struct{})
-	binaryPayload := []byte{0x00, 0x01, 0x02, 0xff, 'P', 'N', 'G', 0x0d, 0x0a, 0x00, 0x7f}
-
+	baseSHA, blockRun, runStarted, binaryPayload := runGitCmdR3(t, repo, "rev-parse", "HEAD"), make(chan struct{}), make(chan struct{}), []byte{0x00, 0x01, 0x02, 0xff, 'P', 'N', 'G', 0x0d, 0x0a, 0x00, 0x7f}
 	th := &taskTestHarness{
 		kind: "wt3",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -336,15 +198,11 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 					return nil, fmt.Errorf("git add: %v %s", err, out)
 				}
 				cmd2 := exec.Command("git", "-C", opts.Bot.Workspace, "commit", "--no-verify", "-m", "chore: agent change")
-				cmd2.Env = append(os.Environ(),
-					"GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=a@local",
-					"GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=a@local",
-				)
+				cmd2.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=a@local", "GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=a@local")
 				if out, err := cmd2.CombinedOutput(); err != nil {
 					return nil, fmt.Errorf("git commit: %v %s", err, out)
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "committed"}, nil
-
 			case "current-binary-and-crlf":
 				if err := os.WriteFile(filepath.Join(opts.Bot.Workspace, "base.txt"), []byte("line1\r\nchanged\r\n\r\n\r\n"), 0o644); err != nil {
 					return nil, err
@@ -353,7 +211,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 					return nil, err
 				}
 				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "edited"}, nil
-
 			case "hold-active":
 				close(runStarted)
 				<-blockRun
@@ -363,76 +220,34 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		},
 	}
 	h, store := newTaskTestHub(t, th, nil)
-
-	wtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:     "ops",
-		Prompt:    "commit-in-worktree",
-		Workdir:   repo,
-		Isolation: state.TaskIsolationWorktree,
-		Delivery:  state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask worktree: %v", err)
-	}
+	wtTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "commit-in-worktree", Workdir: repo, Isolation: state.TaskIsolationWorktree, Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "SpawnTask worktree: %v", err)
 	doneWT, err := h.WaitTask(context.Background(), wtTask.ID)
-	if err != nil || doneWT.Status != state.TaskStatusCompleted {
-		t.Fatalf("WaitTask worktree: %+v err=%v", doneWT, err)
-	}
+	tbFailIf(t, err != nil || doneWT.Status != state.TaskStatusCompleted, "WaitTask worktree: %+v err=%v", doneWT, err)
 	diffWT, err := h.GetTaskDiff(context.Background(), wtTask.ID)
-	if err != nil {
-		t.Fatalf("GetTaskDiff worktree: %v", err)
-	}
-	if len(diffWT.Files) != 1 || diffWT.Files[0].Path != "committed.txt" {
-		t.Fatalf("expected committed.txt in worktree diff against baseline, got %+v", diffWT.Files)
-	}
-	if _, err := h.RollbackTask(context.Background(), wtTask.ID, false); err != nil {
-		t.Fatalf("RollbackTask(removeWorktree=false): %v", err)
-	}
+	tbFailIf(t, err != nil, "GetTaskDiff worktree: %v", err)
+	tbLazyF(t, len(diffWT.Files) != 1 || diffWT.Files[0].Path != "committed.txt", "expected committed.txt in worktree diff against baseline, got %+v", func() []any { return []any{diffWT.Files} })
+	tbMustf(t, tbDrop1(h.RollbackTask(context.Background(), wtTask.ID, false)), "RollbackTask(removeWorktree=false): %v")
 	if gotSHA := runGitCmdR3(t, doneWT.WorktreePath, "rev-parse", "HEAD"); gotSHA != baseSHA {
 		t.Fatalf("expected worktree HEAD reset to pre-task baseline %s, got %s", baseSHA, gotSHA)
 	}
 	if _, err := os.Stat(filepath.Join(doneWT.WorktreePath, "committed.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected committed.txt removed after rollback")
 	}
-
-	if _, err := h.RollbackTask(context.Background(), wtTask.ID, true); err != nil {
-		t.Fatalf("RollbackTask(removeWorktree=true): %v", err)
-	}
-	if _, err := h.SendToTask(context.Background(), wtTask.ID, "followup after remove"); err == nil {
-		t.Fatal("expected SendToTask rejected after worktree removal")
-	}
-
+	tbMustf(t, tbDrop1(h.RollbackTask(context.Background(), wtTask.ID, true)), "RollbackTask(removeWorktree=true): %v")
+	tbFailNowIf(t, tbDrop1(h.SendToTask(context.Background(), wtTask.ID, "followup after remove")) == nil, "expected SendToTask rejected after worktree removal")
 	dirtyContent := []byte("pre-existing user draft\n")
-	if err := os.WriteFile(filepath.Join(repo, "user.txt"), dirtyContent, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	curTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:     "ops",
-		Prompt:    "current-binary-and-crlf",
-		Workdir:   repo,
-		Isolation: state.TaskIsolationCurrent,
-		Delivery:  state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatalf("SpawnTask current: %v", err)
-	}
+	tbMust(t, os.WriteFile(filepath.Join(repo, "user.txt"), dirtyContent, 0o644))
+	curTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "current-binary-and-crlf", Workdir: repo, Isolation: state.TaskIsolationCurrent, Delivery: state.TaskDeliverySilent})
+	tbFailIf(t, err != nil, "SpawnTask current: %v", err)
 	doneCur, err := h.WaitTask(context.Background(), curTask.ID)
-	if err != nil || doneCur.Status != state.TaskStatusCompleted {
-		t.Fatalf("WaitTask current: %+v err=%v", doneCur, err)
-	}
+	tbFailIf(t, err != nil || doneCur.Status != state.TaskStatusCompleted, "WaitTask current: %+v err=%v", doneCur, err)
 	diffCur, err := h.GetTaskDiff(context.Background(), curTask.ID)
-	if err != nil {
-		t.Fatalf("GetTaskDiff current: %v", err)
-	}
+	tbFailIf(t, err != nil, "GetTaskDiff current: %v", err)
 	for _, f := range diffCur.Files {
-		if f.Path == "user.txt" {
-			t.Fatalf("pre-existing dirty user.txt must NOT appear in task diff: %+v", diffCur.Files)
-		}
+		tbLazyF(t, f.Path == "user.txt", "pre-existing dirty user.txt must NOT appear in task diff: %+v", func() []any { return []any{diffCur.Files} })
 	}
-	if !strings.Contains(diffCur.Patch, "GIT binary patch") {
-		t.Fatalf("expected --binary patch in GetTaskDiff, got:\n%s", diffCur.Patch)
-	}
-
+	tbLazyF(t, !strings.Contains(diffCur.Patch, "GIT binary patch"), "expected --binary patch in GetTaskDiff, got:\n%s", func() []any { return []any{diffCur.Patch} })
 	origCap := maxTaskDiffBytes
 	maxTaskDiffBytes = 16
 	truncDiff, err := h.GetTaskDiff(context.Background(), curTask.ID)
@@ -444,7 +259,6 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		maxTaskDiffBytes = origCap
 		t.Fatal("expected GetTaskDiff to report Truncated=true under small maxTaskDiffBytes")
 	}
-
 	if _, err := h.RollbackTask(context.Background(), curTask.ID, false); err != nil {
 		maxTaskDiffBytes = origCap
 		t.Fatalf("RollbackTask current binary/CRLF failed under small maxTaskDiffBytes: %v", err)
@@ -454,46 +268,17 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 		t.Fatal("expected blob.bin removed by binary rollback")
 	}
 	restoredBase, _ := os.ReadFile(filepath.Join(repo, "base.txt"))
-	if !bytes.Equal(restoredBase, []byte("line1\r\nline2\r\n\r\n")) {
-		t.Fatalf("expected exact CRLF base.txt restored, got %q", string(restoredBase))
-	}
+	tbFailIf(t, !bytes.Equal(restoredBase, []byte("line1\r\nline2\r\n\r\n")), "expected exact CRLF base.txt restored, got %q", string(restoredBase))
 	userAfter, _ := os.ReadFile(filepath.Join(repo, "user.txt"))
-	if !bytes.Equal(userAfter, dirtyContent) {
-		t.Fatalf("pre-existing dirty user.txt was clobbered: got %q", string(userAfter))
-	}
-
+	tbFailIf(t, !bytes.Equal(userAfter, dirtyContent), "pre-existing dirty user.txt was clobbered: got %q", string(userAfter))
 	badDir := filepath.Join(t.TempDir(), "missing-repo")
-	badTask, err := store.CreateBotTask(state.BotTask{
-		BotID:         "ops",
-		Kind:          state.TaskKindWorker,
-		Prompt:        "broken",
-		Status:        state.TaskStatusCompleted,
-		DeviceID:      "local",
-		Workdir:       badDir,
-		Isolation:     state.TaskIsolationCurrent,
-		CheckpointRef: "refs/pebble/checkpoints/does-not-exist",
-		Delivery:      state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.RollbackTask(context.Background(), badTask.ID, false); err == nil {
-		t.Fatal("expected RollbackTask to propagate error on inaccessible git workspace")
-	}
+	badTask, err := store.CreateBotTask(state.BotTask{BotID: "ops", Kind: state.TaskKindWorker, Prompt: "broken", Status: state.TaskStatusCompleted, DeviceID: "local", Workdir: badDir, Isolation: state.TaskIsolationCurrent, CheckpointRef: "refs/pebble/checkpoints/does-not-exist", Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
+	tbFailNowIf(t, tbDrop1(h.RollbackTask(context.Background(), badTask.ID, false)) == nil, "expected RollbackTask to propagate error on inaccessible git workspace")
 	badAfter, _, _ := store.GetBotTask(badTask.ID)
-	if badAfter.CheckpointRef == "" {
-		t.Fatal("expected CheckpointRef preserved on rollback error")
-	}
-
-	activeTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "ops",
-		Prompt:   "hold-active",
-		Workdir:  repo,
-		Delivery: state.TaskDeliverySilent,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailNowIf(t, badAfter.CheckpointRef == "", "expected CheckpointRef preserved on rollback error")
+	activeTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "hold-active", Workdir: repo, Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
 	<-runStarted
 	if _, err := h.RollbackTask(context.Background(), activeTask.ID, false); err == nil {
 		close(blockRun)
@@ -502,104 +287,56 @@ func TestM2P1_3_WorktreeBaselineBinaryDiffErrorPropagationAndRollbackLock(t *tes
 	close(blockRun)
 	_, _ = h.WaitTask(context.Background(), activeTask.ID)
 }
-
 func TestM2P1_4_CacheWindowProbeRestartIdentityCheck(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
 	reg := harness.NewRegistry()
 	var turnCount atomic.Int32
 	reg.Register(&taskTestHarness{
 		kind: "claude",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			n := turnCount.Add(1)
-			return &harness.TurnResult{
-				BotID:     opts.Bot.ID,
-				SessionID: fmt.Sprintf("probe-ses-%d", n),
-				Text:      "ok",
-				Usage: harness.Usage{
-					InputTokens:      5000,
-					CacheReadTokens:  0,
-					CacheWriteTokens: 0,
-				},
-			}, nil
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: fmt.Sprintf("probe-ses-%d", n), Text: "ok", Usage: harness.Usage{InputTokens: 5000, CacheReadTokens: 0, CacheWriteTokens: 0}}, nil
 		},
 	})
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "claude"}},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "claude"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-
-	dir1 := t.TempDir()
-	dir2 := t.TempDir()
-	meta1 := &probeRunMeta{
-		harnessKind: "claude",
-		sessionDirs: map[string]string{"s1": dir1},
-		sessionIDs:  map[string]struct{}{"s1": {}},
-	}
-	meta2 := &probeRunMeta{
-		harnessKind: "claude",
-		sessionDirs: map[string]string{"s2": dir2},
-		sessionIDs:  map[string]struct{}{"s2": {}},
-	}
-	key := cachewindow.NormalizeTarget("claude", "anthropic", "", "claude-sonnet-4-5").Key()
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	meta1, meta2, key := &probeRunMeta{harnessKind: "claude", sessionDirs: map[string]string{"s1": dir1}, sessionIDs: map[string]struct{}{"s1": {}}}, &probeRunMeta{harnessKind: "claude", sessionDirs: map[string]string{"s2": dir2}, sessionIDs: map[string]struct{}{"s2": {}}}, cachewindow.NormalizeTarget("claude", "anthropic", "", "claude-sonnet-4-5").Key()
 	h.probeRunner.registerRun(key, meta1)
 	h.probeRunner.registerRun(key, meta2)
-	if h.probeRunner.unregisterRun(key, meta1) {
-		t.Fatal("unregisterRun(key, meta1) must not remove meta2")
-	}
+	tbFailNowIf(t, h.probeRunner.unregisterRun(key, meta1), "unregisterRun(key, meta1) must not remove meta2")
 	if got := h.probeRunner.getRun(key); got != meta2 {
 		t.Fatalf("expected meta2 still registered, got %v", got)
 	}
 	runner, _ := reg.Get("claude")
 	meta1.cleanup(runner)
-	if _, err := os.Stat(dir2); err != nil {
-		t.Fatalf("meta1.cleanup must not remove meta2's temp workspace dir2: %v", err)
-	}
+	tbMustf(t, tbDrop1(os.Stat(dir2)), "meta1.cleanup must not remove meta2's temp workspace dir2: %v")
 	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
 		t.Fatalf("expected meta1's dir1 removed by meta1.cleanup")
 	}
-	if !h.probeRunner.unregisterRun(key, meta2) {
-		t.Fatal("expected unregisterRun(key, meta2) to succeed")
-	}
+	tbFailNowIf(t, !h.probeRunner.unregisterRun(key, meta2), "expected unregisterRun(key, meta2) to succeed")
 	meta2.cleanup(runner)
-
 	h.cacheProber.SleepFunc = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	h.probeOptsOverride = func() cachewindow.ProbeOptions {
-		return cachewindow.ProbeOptions{
-			SmokeDelaySec: 1,
-			AnchorsSec:    []int{2},
-		}
+		return cachewindow.ProbeOptions{SmokeDelaySec: 1, AnchorsSec: []int{2}}
 	}
 	for i := 0; i < 3; i++ {
-		_, err := h.StartCacheWindowProbe(StartCacheProbeRequest{
-			Harness:  "claude",
-			Provider: "anthropic",
-			Model:    "claude-sonnet-4-5",
-		})
-		if err != nil {
-			t.Fatalf("iteration %d StartCacheWindowProbe: %v", i, err)
-		}
+		_, err := h.StartCacheWindowProbe(StartCacheProbeRequest{Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5"})
+		tbFailIf(t, err != nil, "iteration %d StartCacheWindowProbe: %v", i, err)
 		waitForHubCondition(t, 3*time.Second, func() bool {
 			resp, _ := h.ListCacheWindows()
 			return len(resp.ActiveProbes) == 0
 		}, "probe finish")
 	}
 }
-
 func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 	t.Parallel()
-	started := make(chan struct{})
-	release := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	th := &taskTestHarness{
 		kind: "deskfake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -613,53 +350,31 @@ func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, nil)
-	h.cfg.DesktopHarness = "deskfake"
-	h.cfg.DesktopModel = "desk-fast"
-	selfHostID := h.HostID()
-
-	errCh := make(chan error, 1)
+	h.cfg.DesktopHarness, h.cfg.DesktopModel = "deskfake", "desk-fast"
+	selfHostID, errCh := h.HostID(), make(chan error, 1)
 	go func() {
-		_, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
-			BotID:  "ops",
-			Goal:   "open app",
-			Target: "local",
-		})
+		_, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "ops", Goal: "open app", Target: "local"})
 		errCh <- err
 	}()
 	<-started
-
 	if holder := h.ActiveDesktopTaskBot("host:" + selfHostID); holder != "ops" {
 		close(release)
 		t.Fatalf("ActiveDesktopTaskBot(host:%s) = %q, want ops", selfHostID, holder)
 	}
-	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{
-		BotID:  "ops",
-		Goal:   "conflicting task",
-		Target: "host:" + selfHostID,
-	}); !errors.Is(err, ErrDesktopTaskBusy) {
+	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "ops", Goal: "conflicting task", Target: "host:" + selfHostID}); !errors.Is(err, ErrDesktopTaskBusy) {
 		close(release)
 		t.Fatalf("expected ErrDesktopTaskBusy for host:%s alias, got %v", selfHostID, err)
 	}
-
 	close(release)
-	if err := <-errCh; err != nil {
-		t.Fatalf("RunDesktopTask failed: %v", err)
-	}
-	if holder := h.ActiveDesktopTaskBot("local"); holder != "" {
-		t.Fatalf("expected desktop lock cleared after completion, got %q", holder)
-	}
+	tbMustf(t, <-errCh, "RunDesktopTask failed: %v")
+	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected desktop lock cleared after completion, got %q")
 }
-
 func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	turnStarted := make(chan struct{})
-	releaseTurn := make(chan struct{})
-	reg := harness.NewRegistry()
+	tbMust(t, err)
+	turnStarted, releaseTurn, reg := make(chan struct{}), make(chan struct{}), harness.NewRegistry()
 	reg.Register(&taskTestHarness{
 		kind: "lanefake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -674,21 +389,12 @@ func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 		},
 	})
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		Bots: []config.BotConfig{
-			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "lanefake"},
-			{ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "lanefake"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "lanefake"}, {ID: "beta", Name: "Beta", Workspace: filepath.Join(tmp, "workspaces", "beta"), Harness: "lanefake"}}}
 	h := New(cfg, store, nil, reg)
-
 	go func() {
 		_, _ = h.Send(context.Background(), "beta", "block", SendOptions{Source: "web"})
 	}()
 	<-turnStarted
-
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -702,63 +408,46 @@ func TestCreateBotAfterCloseAndDeleteBotLaneWG(t *testing.T) {
 	}()
 	close(releaseTurn)
 	wg.Wait()
-
 	if _, err := h.CreateBot(CreateBotRequest{ID: "gamma", Name: "Gamma", Harness: "lanefake"}); !errors.Is(err, ErrHubClosed) {
 		t.Fatalf("expected ErrHubClosed from CreateBot after Close, got %v", err)
 	}
 }
-
 func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer store.Close()
-
 	reg := harness.NewRegistry()
 	reg.Register(&envCaptureHarness{})
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"}},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "fake"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
-
 	var mu sync.Mutex
 	var startCount int
 	var secondStartSession string
-
 	makeNode := func() func() {
-		return newTestRemoteNodeWS(t, h.Nodes(), "restart-mac", func(kind string, startReq *node.AgentStartRequest, sendReq *node.AgentSendRequest, emit func(node.AgentEvent)) {
-			if kind == "start" && startReq != nil {
-				mu.Lock()
-				startCount++
-				c := startCount
-				if c == 2 {
-					secondStartSession = startReq.SessionID
+		return newTestRemoteNodeWS(
+			t, h.Nodes(), "restart-mac",
+			func(kind string, startReq *node.AgentStartRequest, sendReq *node.AgentSendRequest, emit func(node.AgentEvent)) {
+				if kind == "start" && startReq != nil {
+					mu.Lock()
+					startCount++
+					c := startCount
+					tbIf(c == 2, func() { secondStartSession = startReq.SessionID })
+					mu.Unlock()
+					emit(node.AgentEvent{TaskID: startReq.TaskID, Type: node.AgentEventStatus, Status: "running"})
+					emit(node.AgentEvent{TaskID: startReq.TaskID, Type: node.AgentEventDone, Text: fmt.Sprintf("turn-%d", c), SessionID: "rs-persist"})
+					return
 				}
-				mu.Unlock()
-				emit(node.AgentEvent{TaskID: startReq.TaskID, Type: node.AgentEventStatus, Status: "running"})
-				emit(node.AgentEvent{TaskID: startReq.TaskID, Type: node.AgentEventDone, Text: fmt.Sprintf("turn-%d", c), SessionID: "rs-persist"})
-				return
-			}
-			if kind == "send" && sendReq != nil {
-				emit(node.AgentEvent{TaskID: sendReq.TaskID, Type: node.AgentEventError, Error: "unknown remote task"})
-			}
-		})
+				if kind == "send" && sendReq != nil {
+					emit(node.AgentEvent{TaskID: sendReq.TaskID, Type: node.AgentEventError, Error: "unknown remote task"})
+				}
+			},
+		)
 	}
-
 	stop1 := makeNode()
-	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:    "alpha",
-		Kind:     state.TaskKindWorker,
-		DeviceID: "restart-mac",
-		Prompt:   "first",
-		Delivery: state.TaskDeliverySilent,
-	})
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "alpha", Kind: state.TaskKindWorker, DeviceID: "restart-mac", Prompt: "first", Delivery: state.TaskDeliverySilent})
 	if err != nil {
 		stop1()
 		t.Fatalf("SpawnTask: %v", err)
@@ -767,34 +456,29 @@ func TestRemoteTaskBridgeCleanupOnReconnect(t *testing.T) {
 		stop1()
 		t.Fatalf("WaitTask turn 1: %+v err=%v", done1, err)
 	}
-
 	h.Nodes().Disconnect("restart-mac")
 	stop1()
 	stop2 := makeNode()
 	defer stop2()
-
-	waitForHubCondition(t, 2*time.Second, func() bool {
-		h.tasksMu.Lock()
-		_, stillCached := h.remoteTasks[tk.ID]
-		h.tasksMu.Unlock()
-		return !stillCached
-	}, "stale remoteTasks bridge evicted after reconnect")
-
-	if _, err := h.SendToTask(context.Background(), tk.ID, "after-restart"); err != nil {
-		t.Fatalf("SendToTask after node restart: %v", err)
-	}
-	done2, err := h.WaitTask(context.Background(), tk.ID)
-	if err != nil || done2.Status != state.TaskStatusCompleted || done2.Output != "turn-2" {
+	waitForHubCondition(
+		t, 2*time.Second,
+		func() bool {
+			h.tasksMu.Lock()
+			_, stillCached := h.remoteTasks[tk.ID]
+			h.tasksMu.Unlock()
+			return !stillCached
+		},
+		"stale remoteTasks bridge evicted after reconnect",
+	)
+	tbMustf(t, tbDrop1(h.SendToTask(context.Background(), tk.ID, "after-restart")), "SendToTask after node restart: %v")
+	if done2, err := h.WaitTask(context.Background(), tk.ID); err != nil || done2.Status != state.TaskStatusCompleted || done2.Output != "turn-2" {
 		t.Fatalf("expected clean turn-2 completion after node restart, got %+v err=%v", done2, err)
 	}
 	mu.Lock()
 	gotSess := secondStartSession
 	mu.Unlock()
-	if gotSess != "rs-persist" {
-		t.Fatalf("expected second StartAgentTask to resume session rs-persist, got %q", gotSess)
-	}
+	tbFailIf(t, gotSess != "rs-persist", "expected second StartAgentTask to resume session rs-persist, got %q", gotSess)
 }
-
 func TestSpawnTaskCallerHopAndMaxDepth(t *testing.T) {
 	t.Parallel()
 	block := make(chan struct{})
@@ -811,29 +495,13 @@ func TestSpawnTaskCallerHopAndMaxDepth(t *testing.T) {
 		},
 	}
 	h, _ := newTaskTestHub(t, th, nil)
-
 	parentID := ""
 	for depth := 0; depth <= MaxBotHopDepth; depth++ {
-		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-			BotID:        "ops",
-			CallerBotID:  "ops",
-			ParentTaskID: parentID,
-			Prompt:       fmt.Sprintf("depth-%d", depth),
-			Delivery:     state.TaskDeliverySilent,
-		})
-		if err != nil {
-			t.Fatalf("SpawnTask at depth %d failed unexpectedly: %v", depth, err)
-		}
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", CallerBotID: "ops", ParentTaskID: parentID, Prompt: fmt.Sprintf("depth-%d", depth), Delivery: state.TaskDeliverySilent})
+		tbFailIf(t, err != nil, "SpawnTask at depth %d failed unexpectedly: %v", depth, err)
 		parentID = tk.ID
 	}
-
-	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
-		BotID:        "ops",
-		CallerBotID:  "ops",
-		ParentTaskID: parentID,
-		Prompt:       "too-deep",
-		Delivery:     state.TaskDeliverySilent,
-	}); err == nil || !strings.Contains(err.Error(), "hop depth limit") {
+	if _, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", CallerBotID: "ops", ParentTaskID: parentID, Prompt: "too-deep", Delivery: state.TaskDeliverySilent}); err == nil || !strings.Contains(err.Error(), "hop depth limit") {
 		t.Fatalf("expected hop depth limit error, got %v", err)
 	}
 }

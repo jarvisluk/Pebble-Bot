@@ -24,7 +24,6 @@ func (s *Store) memoryDir(scope, botID, projectID string) (string, error) {
 		return filepath.Join(s.workspacesDir, strings.TrimSpace(botID), "memory"), nil
 	}
 }
-
 func (s *Store) indexPathAndLimit(scope, botID, projectID string) (absPath, relPath string, maxLines, maxBytes int, err error) {
 	normScope, err := NormalizeScopeWithProject(scope, botID, projectID)
 	if err != nil {
@@ -49,11 +48,9 @@ func (s *Store) indexPathAndLimit(scope, botID, projectID string) (absPath, relP
 		return absPath, relPath, BotIndexMaxLines, BotIndexMaxBytes, nil
 	}
 }
-
 func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
 	return s.ReadIndexFor(ctx, scope, botID, "")
 }
-
 func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string) (*IndexDoc, error) {
 	_ = ctx
 	_, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID, projectID)
@@ -72,18 +69,11 @@ func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string
 		return nil, err
 	}
 	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	return &IndexDoc{
-		Path:     safeRel,
-		Content:  content,
-		Lines:    countNonEmptyOrLines(content),
-		MaxLines: maxLines,
-	}, nil
+	return &IndexDoc{Path: safeRel, Content: content, Lines: countNonEmptyOrLines(content), MaxLines: maxLines}, nil
 }
-
 func (s *Store) WriteIndex(ctx context.Context, scope, botID, content string) (*IndexDoc, error) {
 	return s.WriteIndexFor(ctx, scope, botID, "", content)
 }
-
 func (s *Store) WriteIndexFor(ctx context.Context, scope, botID, projectID, content string) (*IndexDoc, error) {
 	if err := CheckSecret("content", content); err != nil {
 		return nil, err
@@ -93,9 +83,7 @@ func (s *Store) WriteIndexFor(ctx context.Context, scope, botID, projectID, cont
 		return nil, err
 	}
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	if norm != "" && !strings.HasSuffix(norm, "\n") {
-		norm += "\n"
-	}
+	zzIf(norm != "" && !strings.HasSuffix(norm, "\n"), func() { norm += "\n" })
 	lines := countNonEmptyOrLines(norm)
 	if lines > maxLines {
 		return nil, fmt.Errorf("%w: %d lines exceeds max %d for %s", ErrIndexTooLarge, lines, maxLines, relPath)
@@ -105,7 +93,6 @@ func (s *Store) WriteIndexFor(ctx context.Context, scope, botID, projectID, cont
 	}
 	return &IndexDoc{Path: relPath, Content: norm, Lines: lines, MaxLines: maxLines}, nil
 }
-
 func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	if id := strings.TrimSpace(opts.ID); id != "" {
 		absPath, relPath, fm, body, err := s.loadItemByID(ctx, id)
@@ -119,17 +106,8 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 		content, startL, endL, totalL, trunc := sliceLines(string(raw), opts.StartLine, opts.EndLine)
 		it := itemFromFrontmatter(fm, relPath, body, OriginMemory)
 		s.recordAccess(ctx, []string{fm.ID})
-		return &GetResult{
-			Item:       &it,
-			Path:       relPath,
-			Content:    content,
-			StartLine:  startL,
-			EndLine:    endL,
-			TotalLines: totalL,
-			Truncated:  trunc,
-		}, nil
+		return &GetResult{Item: &it, Path: relPath, Content: content, StartLine: startL, EndLine: endL, TotalLines: totalL, Truncated: trunc}, nil
 	}
-
 	rawPath := strings.TrimSpace(opts.Path)
 	if rawPath == "" {
 		return nil, fmt.Errorf("%w: either id or path is required", ErrInvalidRequest)
@@ -146,35 +124,20 @@ func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 		return nil, err
 	}
 	content, startL, endL, totalL, trunc := sliceLines(string(raw), opts.StartLine, opts.EndLine)
-
 	var itemPtr *Item
 	if strings.Contains(relPath, "/memory/items/") {
 		if fm, body, hasFM := ParseMarkdownItem(string(raw)); hasFM {
 			fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
 			it := itemFromFrontmatter(fm, relPath, body, OriginMemory)
 			itemPtr = &it
-			if fm.ID != "" {
-				s.recordAccess(ctx, []string{fm.ID})
-			}
+			zzIf(fm.ID != "", func() { s.recordAccess(ctx, []string{fm.ID}) })
 		}
 	} else if rdb := s.readerDB(); rdb != nil {
 		var docID string
-		if rdb.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ?`, relPath).Scan(&docID) == nil && docID != "" {
-			s.recordAccess(ctx, []string{docID})
-		}
+		zzIf(rdb.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ?`, relPath).Scan(&docID) == nil && docID != "", func() { s.recordAccess(ctx, []string{docID}) })
 	}
-
-	return &GetResult{
-		Item:       itemPtr,
-		Path:       relPath,
-		Content:    content,
-		StartLine:  startL,
-		EndLine:    endL,
-		TotalLines: totalL,
-		Truncated:  trunc,
-	}, nil
+	return &GetResult{Item: itemPtr, Path: relPath, Content: content, StartLine: startL, EndLine: endL, TotalLines: totalL, Truncated: trunc}, nil
 }
-
 func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
@@ -183,33 +146,18 @@ func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	docCount := 0
-	chunkCount := 0
+	docCount, chunkCount := 0, 0
 	if rdb := s.readerDB(); rdb != nil {
 		docCount = fmtDocCountQuery(rdb, ctx, "memory_docs")
 		chunkCount = fmtDocCountQuery(rdb, ctx, "memory_chunks")
 	}
 	magpie := s.DetectMagpieMemory(ctx)
 	var magpiePtr *MagpieStatus
-	if magpie.Installed || magpie.HasLegacyItems {
-		magpiePtr = &magpie
-	}
-	semantic := s.semanticStatus(ctx)
-	dreams := s.listRecentDreams(ctx, 10)
-
+	zzIf(magpie.Installed || magpie.HasLegacyItems, func() { magpiePtr = &magpie })
+	semantic, dreams := s.semanticStatus(ctx), s.listRecentDreams(ctx, 10)
 	cfg, _ := s.runtimeConfig()
-	return &StatusSummary{
-		Backend:      BackendPebble,
-		Config:       cfg.summary(),
-		DocCount:     docCount,
-		ChunkCount:   chunkCount,
-		Counts:       counts,
-		Semantic:     semantic,
-		Magpie:       magpiePtr,
-		RecentDreams: dreams,
-	}, nil
+	return &StatusSummary{Backend: BackendPebble, Config: cfg.summary(), DocCount: docCount, ChunkCount: chunkCount, Counts: counts, Semantic: semantic, Magpie: magpiePtr, RecentDreams: dreams}, nil
 }
-
 func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text string) bool {
 	if s == nil || s.readerDB() == nil {
 		return false
@@ -219,7 +167,6 @@ func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text strin
 	err := s.readerDB().QueryRowContext(ctx, `SELECT 1 FROM memory_dismissed WHERE fingerprint = ? LIMIT 1`, fp).Scan(&exists)
 	return err == nil
 }
-
 func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath string, fm Frontmatter, body string, err error) {
 	if syncErr := s.ensureSynced(ctx); syncErr != nil {
 		return "", "", Frontmatter{}, "", syncErr
@@ -231,8 +178,7 @@ func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath s
 			if safeErr != nil {
 				return "", "", Frontmatter{}, "", safeErr
 			}
-			relPath = safeRel
-			absPath = safeAbs
+			relPath, absPath = safeRel, safeAbs
 		}
 	}
 	if absPath == "" {
@@ -250,25 +196,21 @@ func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath s
 	fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
 	return absPath, relPath, fm, body, nil
 }
-
 func ownerFromRelPath(relPath string) (scope, botID, projectID string) {
 	cleaned := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))
 	if strings.HasPrefix(cleaned, "_shared/projects/") {
-		parts := strings.Split(cleaned, "/")
-		if len(parts) >= 4 && parts[2] != "" {
+		if parts := strings.Split(cleaned, "/"); len(parts) >= 4 && parts[2] != "" {
 			return ScopeProject, "", parts[2]
 		}
 	}
 	if cleaned == "_shared/USER.md" || strings.HasPrefix(cleaned, "_shared/") {
 		return ScopeGlobal, "", ""
 	}
-	parts := strings.Split(cleaned, "/")
-	if len(parts) > 0 && parts[0] != "" {
+	if parts := strings.Split(cleaned, "/"); len(parts) > 0 && parts[0] != "" {
 		return ScopeBot, parts[0], ""
 	}
 	return ScopeGlobal, "", ""
 }
-
 func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (absPath, relPath string, err error) {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
@@ -276,7 +218,6 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 	if strings.HasPrefix(p, "/") || strings.Contains(p, "\x00") {
 		return "", "", ErrPathOutsideJail
 	}
-
 	if strings.HasPrefix(p, "memory/") || p == "MEMORY.md" || strings.HasPrefix(p, "items/") || strings.HasPrefix(p, "daily/") || strings.HasPrefix(p, "dreams/") {
 		normScope, scopeErr := NormalizeScopeWithProject(scope, botID, projectID)
 		if scopeErr == nil && normScope != ScopeAll {
@@ -300,7 +241,6 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 			}
 		}
 	}
-
 	cleaned := filepath.ToSlash(filepath.Clean(p))
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", "", ErrPathOutsideJail
@@ -308,27 +248,18 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 	if strings.EqualFold(filepath.Base(cleaned), "AGENTS.md") {
 		return "", "", ErrProtectedFile
 	}
-
-	allowed := cleaned == "_shared/USER.md"
-	ownerRel := ""
-	isProjectPath := false
+	allowed, ownerRel, isProjectPath := cleaned == "_shared/USER.md", "", false
 	if !allowed {
 		parts := strings.Split(cleaned, "/")
 		if len(parts) >= 5 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" && validateProjectID(parts[2]) == nil {
-			allowed = true
-			isProjectPath = true
-			ownerRel = filepath.Join("_shared", "projects", parts[2])
+			allowed, isProjectPath, ownerRel = true, true, filepath.Join("_shared", "projects", parts[2])
 		} else if len(parts) >= 3 && parts[1] == "memory" && parts[0] != "" && parts[0] != "." && parts[0] != ".." {
-			if parts[0] == "_shared" || validateBotID(parts[0]) == nil {
-				allowed = true
-				ownerRel = parts[0]
-			}
+			zzIf(parts[0] == "_shared" || validateBotID(parts[0]) == nil, func() { allowed, ownerRel = true, parts[0] })
 		}
 	}
 	if !allowed {
 		return "", "", ErrPathOutsideJail
 	}
-
 	if rawScope := strings.TrimSpace(scope); rawScope != "" || strings.TrimSpace(projectID) != "" {
 		normScope, scopeErr := NormalizeScopeWithProject(rawScope, botID, projectID)
 		if scopeErr != nil {
@@ -357,13 +288,11 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 			}
 		}
 	}
-
 	candidate := filepath.Join(s.workspacesDir, filepath.FromSlash(cleaned))
 	absCandidate, err := filepath.Abs(candidate)
 	if err != nil || !isWithinDir(s.workspacesDir, absCandidate) {
 		return "", "", ErrPathOutsideJail
 	}
-
 	rootResolved, rErr := filepath.EvalSymlinks(s.workspacesDir)
 	if rErr != nil {
 		if !os.IsNotExist(rErr) {
@@ -372,7 +301,6 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 		rootResolved = s.workspacesDir
 	}
 	rootResolved = filepath.Clean(rootResolved)
-
 	if cleaned == "_shared/USER.md" {
 		expectedShared := filepath.Join(rootResolved, "_shared")
 		expectedTarget := filepath.Join(expectedShared, "USER.md")
@@ -397,7 +325,6 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 		}
 		return absCandidate, cleaned, nil
 	}
-
 	if isProjectPath {
 		for _, sub := range []string{"_shared", filepath.Join("_shared", "projects")} {
 			expected := filepath.Join(rootResolved, sub)
@@ -410,7 +337,6 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 			}
 		}
 	}
-
 	expectedOwnerDir := filepath.Join(rootResolved, ownerRel)
 	expectedJailDir := filepath.Join(expectedOwnerDir, "memory")
 	if resolved, err := filepath.EvalSymlinks(absCandidate); err == nil {
@@ -455,23 +381,25 @@ func (s *Store) resolveSafeReadPath(rawPath, scope, botID, projectID string) (ab
 	}
 	return absCandidate, cleaned, nil
 }
-
 func (s *Store) listRecentDreams(ctx context.Context, limit int) []DreamRecord {
 	if s.readerDB() == nil || limit <= 0 {
 		return nil
 	}
-	rows, err := s.readerDB().QueryContext(ctx, `
+	rows, err := s.readerDB().QueryContext(
+		ctx,
+		`
 		SELECT scope, bot_id, project_id, path, body, updated_at
 		FROM memory_docs
 		WHERE doc_type = ?
 		ORDER BY updated_at DESC, path DESC
 		LIMIT ?
-	`, DocTypeDream, limit)
+	`,
+		DocTypeDream, limit,
+	)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-
 	var out []DreamRecord
 	for rows.Next() {
 		var rec DreamRecord
@@ -485,35 +413,6 @@ func (s *Store) listRecentDreams(ctx context.Context, limit int) []DreamRecord {
 	}
 	return out
 }
-
 func itemFromFrontmatter(fm Frontmatter, relPath, body, origin string) Item {
-	return Item{
-		ID:               fm.ID,
-		Path:             relPath,
-		Scope:            fm.Scope,
-		BotID:            fm.BotID,
-		ProjectID:        fm.ProjectID,
-		Kind:             NormalizeKind(fm.Kind),
-		Title:            DeriveTitle(fm.Title, body),
-		Text:             body,
-		Snippet:          buildSnippet(body, "", 240),
-		Why:              fm.Why,
-		Tags:             NormalizeTags(fm.Tags),
-		Status:           NormalizeStatus(fm.Status),
-		Pin:              fm.Pin,
-		Explicit:         fm.Explicit,
-		Confidence:       fm.Confidence,
-		EvidenceCount:    fm.EvidenceCount,
-		EvidenceBots:     fm.EvidenceBots,
-		EvidenceSessions: fm.EvidenceSessions,
-		LastConfirmedAt:  fm.LastConfirmedAt,
-		ValidFrom:        fm.ValidFrom,
-		ValidUntil:       fm.ValidUntil,
-		SupersededBy:     fm.SupersededBy,
-		SourceSession:    fm.SourceSession,
-		SourceAuthor:     NormalizeAuthor(fm.SourceAuthor),
-		Origin:           origin,
-		CreatedAt:        fm.CreatedAt,
-		UpdatedAt:        fm.UpdatedAt,
-	}
+	return Item{ID: fm.ID, Path: relPath, Scope: fm.Scope, BotID: fm.BotID, ProjectID: fm.ProjectID, Kind: NormalizeKind(fm.Kind), Title: DeriveTitle(fm.Title, body), Text: body, Snippet: buildSnippet(body, "", 240), Why: fm.Why, Tags: NormalizeTags(fm.Tags), Status: NormalizeStatus(fm.Status), Pin: fm.Pin, Explicit: fm.Explicit, Confidence: fm.Confidence, EvidenceCount: fm.EvidenceCount, EvidenceBots: fm.EvidenceBots, EvidenceSessions: fm.EvidenceSessions, LastConfirmedAt: fm.LastConfirmedAt, ValidFrom: fm.ValidFrom, ValidUntil: fm.ValidUntil, SupersededBy: fm.SupersededBy, SourceSession: fm.SourceSession, SourceAuthor: NormalizeAuthor(fm.SourceAuthor), Origin: origin, CreatedAt: fm.CreatedAt, UpdatedAt: fm.UpdatedAt}
 }

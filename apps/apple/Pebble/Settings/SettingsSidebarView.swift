@@ -1,113 +1,51 @@
 import SwiftUI
-
 struct SettingsSidebarView: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(Router.self) private var router
-    @Environment(\.palette) private var p
-
-    var compact = true
-
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true
     var body: some View {
         if compact {
             List {
                 ForEach(SettingsGroup.allCases) { group in
                     Section {
                         ForEach(group.tabs) { tab in
-                            Button {
-                                router.selectSettingsTab(tab)
-                            } label: {
+                            Button { router.selectSettingsTab(tab) } label: {
                                 HStack(spacing: 8) {
-                                    tabLabel(tab)
-                                        .foregroundStyle(p.text)
+                                    tabLabel(tab).foregroundStyle(p.text)
                                     Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right")
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                        .foregroundStyle(p.mute)
-                                        .accessibilityHidden(true)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .listRowBackground(p.formCard)
+                                    Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.listRowBackground(p.formCard)
                         }
-                    } header: {
-                        Text(hub.t(group.titleKey))
-                            .font(AppFont.sectionHeader)
-                            .foregroundStyle(p.mute)
-                    }
+                    } header: { Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
                 }
-            }
-            .navigationDestination(item: Binding(
-                get: { compact && router.inSettings ? router.settingsTab : nil },
-                set: { router.settingsTab = $0 }
-            )) { tab in
-                SettingsView(tab: tab)
-            }
-            .hubColumnList(compact: true, page: p.page)
-            .hubListSectionSpacing(12)
-            .contentMargins(.top, 8, for: .scrollContent)
-            .navigationTitle(hub.t("settings"))
-            .inlineNavTitle()
+            }.navigationDestination(item: Binding(get: { compact && router.inSettings ? router.settingsTab : nil }, set: { router.settingsTab = $0 })) { tab in SettingsView(tab: tab) }.hubColumnList(compact: true, page: p.page).hubListSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent).navigationTitle(hub.t("settings")).inlineNavTitle()
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(SettingsGroup.allCases) { group in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(hub.t(group.titleKey))
-                                .font(AppFont.sectionHeader)
-                                .foregroundStyle(p.mute)
-                                .padding(.horizontal, 12)
-                                .padding(.top, 2)
+                            Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
                             ForEach(group.tabs) { tab in
                                 let active = (router.settingsTab ?? .general) == tab
-                                Button {
-                                    router.selectSettingsTab(tab)
-                                } label: {
-                                    tabLabel(tab)
-                                        .font(AppFont.font(.body, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? p.text : p.text2)
-                                        .padding(.vertical, 9)
-                                        .padding(.horizontal, 12)
-                                        .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                                .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
-                                .accessibilityAddTraits(active ? .isSelected : [])
+                                Button { router.selectSettingsTab(tab) } label: { tabLabel(tab).font(AppFont.font(.body, weight: active ? .semibold : .regular)).foregroundStyle(active ? p.text : p.text2).padding(.vertical, 9).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12)).accessibilityAddTraits(active ? .isSelected : [])
                             }
                         }
                     }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
-            }
-            .navigationTitle(hub.t("settings"))
-            .inlineNavTitle()
+                }.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
+            }.navigationTitle(hub.t("settings")).inlineNavTitle()
             .toolbar {
                 ToolbarItem(placement: .hubLeading) {
-                    Button {
-                        router.requestExitSettings()
-                    } label: {
-                        Label(hub.t("backToChat"), systemImage: "chevron.left")
-                    }
-                    .disabled(router.settingsSaving)
-                    .help(hub.t("backToChat"))
+                    Button { router.requestExitSettings() } label: { Label(hub.t("backToChat"), systemImage: "chevron.left") }.disabled(router.settingsSaving).help(hub.t("backToChat"))
                 }
-            }
-            .sensoryFeedback(.selection, trigger: router.settingsTab)
+            }.sensoryFeedback(.selection, trigger: router.settingsTab)
         }
     }
-
-    @ViewBuilder
-    private func tabLabel(_ tab: SettingsTab) -> some View {
+    @ViewBuilder private func tabLabel(_ tab: SettingsTab) -> some View {
         if tab == .routines && hub.totalRoutineErrors > 0 {
             HStack(spacing: 6) {
                 Label(hub.t(tab.titleKey), systemImage: tab.icon)
                 Spacer(minLength: 4)
                 Tag(text: "\(hub.totalRoutineErrors)", bg: p.pink, fg: p.pinkInk)
             }
-        } else {
-            Label(hub.t(tab.titleKey), systemImage: tab.icon)
-        }
+        } else { Label(hub.t(tab.titleKey), systemImage: tab.icon) }
     }
 }

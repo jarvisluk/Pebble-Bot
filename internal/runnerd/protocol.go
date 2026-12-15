@@ -12,51 +12,13 @@ import (
 	"sync"
 )
 
-const (
-	ProtocolVersion = 1
-	maxFrameBytes   = 16 << 20
-	frameIOBufSize  = 32 << 10
-)
+const ProtocolVersion, maxFrameBytes, frameIOBufSize = 1, 16 << 20, 32 << 10
 
-var (
-	ErrRunDetached = errors.New("detached from runner daemon")
-	ErrRunNotFound = errors.New("runner run not found")
-)
+var ErrRunDetached, ErrRunNotFound = errors.New("detached from runner daemon"), errors.New("runner run not found")
 
-const (
-	FrameHello               = "hello"
-	FramePing                = "ping"
-	FramePong                = "pong"
-	FrameListRuns            = "list_runs"
-	FrameRuns                = "runs"
-	FrameStartRun            = "start_run"
-	FrameAttachRun           = "attach_run"
-	FrameSteerRun            = "steer_run"
-	FrameSteerResp           = "steer_resp"
-	FrameCancelRun           = "cancel_run"
-	FrameAckRun              = "ack_run"
-	FrameReloadHarness       = "reload_harness"
-	FrameCleanupSession      = "cleanup_session"
-	FrameRequestUpgradeDrain = "request_upgrade_drain"
-	FrameOK                  = "ok"
-	FrameErr                 = "err"
-
-	FrameText           = "text"
-	FrameTextBreak      = "text_break"
-	FrameThought        = "thought"
-	FrameToolUse        = "tool_use"
-	FramePlan           = "plan"
-	FrameQuestionReq    = "question_req"
-	FrameQuestionResp   = "question_resp"
-	FramePermissionReq  = "permission_req"
-	FramePermissionResp = "permission_resp"
-	FrameDone           = "done"
-	FrameRunError       = "run_error"
-
-	RunStatusRunning = "running"
-	RunStatusDone    = "done"
-	RunStatusError   = "error"
-)
+const FrameHello, FramePing, FramePong, FrameListRuns, FrameRuns, FrameStartRun, FrameAttachRun, FrameSteerRun, FrameSteerResp, FrameCancelRun, FrameAckRun, FrameReloadHarness = "hello", "ping", "pong", "list_runs", "runs", "start_run", "attach_run", "steer_run", "steer_resp", "cancel_run", "ack_run", "reload_harness"
+const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "question_req", "question_resp", "permission_req"
+const FramePermissionResp, FrameDone, FrameRunError, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "running", "done", "error"
 
 type Meta struct {
 	PID             int    `json:"pid"`
@@ -69,7 +31,6 @@ type Meta struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 	StartedAt       string `json:"startedAt"`
 }
-
 type SerializableRunOptions struct {
 	Bot                      config.BotConfig     `json:"bot"`
 	Prompt                   string               `json:"prompt"`
@@ -94,7 +55,6 @@ type SerializableRunOptions struct {
 	HasPermission            bool                 `json:"hasPermission,omitempty"`
 	AllowSteer               bool                 `json:"allowSteer,omitempty"`
 }
-
 type StartRunRequest struct {
 	RunID       string                 `json:"runId"`
 	OwnerKind   string                 `json:"ownerKind"`
@@ -103,7 +63,6 @@ type StartRunRequest struct {
 	Options     SerializableRunOptions `json:"options"`
 	AfterSeq    int64                  `json:"afterSeq,omitempty"`
 }
-
 type RunSummary struct {
 	RunID            string `json:"runId"`
 	OwnerKind        string `json:"ownerKind"`
@@ -115,7 +74,6 @@ type RunSummary struct {
 	StartedAt        string `json:"startedAt"`
 	FinishedAt       string `json:"finishedAt,omitempty"`
 }
-
 type PingResult struct {
 	PID                int    `json:"pid"`
 	Version            string `json:"version"`
@@ -126,7 +84,6 @@ type PingResult struct {
 	BufferedRuns       int    `json:"bufferedRuns"`
 	DrainingForUpgrade bool   `json:"drainingForUpgrade"`
 }
-
 type Frame struct {
 	Kind           string                      `json:"kind"`
 	Token          string                      `json:"token,omitempty"`
@@ -159,7 +116,6 @@ type Frame struct {
 	Canceled       bool                        `json:"canceled,omitempty"`
 	CancelReason   string                      `json:"cancelReason,omitempty"`
 }
-
 type frameWriter struct {
 	mu sync.Mutex
 	bw *bufio.Writer
@@ -168,7 +124,6 @@ type frameWriter struct {
 func newFrameWriter(w io.Writer) *frameWriter {
 	return &frameWriter{bw: bufio.NewWriterSize(w, frameIOBufSize)}
 }
-
 func (fw *frameWriter) writeEncodedLocked(raw []byte) error {
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
@@ -182,7 +137,6 @@ func (fw *frameWriter) writeEncodedLocked(raw []byte) error {
 	}
 	return nil
 }
-
 func (fw *frameWriter) Write(f Frame) error {
 	raw, err := json.Marshal(f)
 	if err != nil {
@@ -198,7 +152,6 @@ func (fw *frameWriter) Write(f Frame) error {
 	}
 	return fw.bw.Flush()
 }
-
 func (fw *frameWriter) WriteBatch(frames []Frame) error {
 	if len(frames) == 0 {
 		return nil
@@ -223,14 +176,12 @@ func (fw *frameWriter) WriteBatch(frames []Frame) error {
 	}
 	return fw.bw.Flush()
 }
-
 func newFrameReader(r io.Reader) *bufio.Reader {
 	if br, ok := r.(*bufio.Reader); ok {
 		return br
 	}
 	return bufio.NewReaderSize(r, frameIOBufSize)
 }
-
 func readFrame(r io.Reader) (Frame, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {

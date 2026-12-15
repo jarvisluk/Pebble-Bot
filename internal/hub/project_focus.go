@@ -9,11 +9,7 @@ import (
 	"time"
 )
 
-const (
-	ProjectFocusScopeSession    = "session"
-	ProjectFocusScopePersistent = "persistent"
-	ProjectFocusScopeAll        = "all"
-)
+const ProjectFocusScopeSession, ProjectFocusScopePersistent, ProjectFocusScopeAll = "session", "persistent", "all"
 
 var ErrProjectForbidden = errors.New("project access forbidden")
 
@@ -27,7 +23,6 @@ type BotProjectFocus struct {
 	ContextDigest    string `json:"contextDigest,omitempty"`
 	ContextMarkdown  string `json:"contextMarkdown,omitempty"`
 }
-
 type SetBotProjectFocusRequest struct {
 	Target         string `json:"target,omitempty"`
 	Scope          string `json:"scope,omitempty"`
@@ -40,11 +35,9 @@ func (l *botLane) clearSessionProjectFocus() {
 		return
 	}
 	l.projCtxMu.Lock()
-	l.sessionProjTarget = ""
-	l.sessionProjSessID = ""
+	l.sessionProjTarget, l.sessionProjSessID = "", ""
 	l.projCtxMu.Unlock()
 }
-
 func (h *Hub) activeBotSessionID(botID string, lane *botLane) string {
 	if lane != nil {
 		lane.turnMu.Lock()
@@ -63,17 +56,13 @@ func (h *Hub) activeBotSessionID(botID string, lane *botLane) string {
 	}
 	return ""
 }
-
 func effectiveBotProjectTargetForSession(bot config.BotConfig, lane *botLane, sessID string) (effective, scope, persistent, session string) {
 	persistent = strings.TrimSpace(bot.ProjectTarget)
 	if lane != nil {
 		lane.projCtxMu.Lock()
-		st := strings.TrimSpace(lane.sessionProjTarget)
-		ss := strings.TrimSpace(lane.sessionProjSessID)
+		st, ss := strings.TrimSpace(lane.sessionProjTarget), strings.TrimSpace(lane.sessionProjSessID)
 		lane.projCtxMu.Unlock()
-		if st != "" && (ss == "" || ss == strings.TrimSpace(sessID)) {
-			session = st
-		}
+		zzIf(st != "" && (ss == "" || ss == strings.TrimSpace(sessID)), func() { session = st })
 	}
 	if session != "" {
 		return session, ProjectFocusScopeSession, persistent, session
@@ -83,7 +72,6 @@ func effectiveBotProjectTargetForSession(bot config.BotConfig, lane *botLane, se
 	}
 	return "", "", "", ""
 }
-
 func (h *Hub) EffectiveBotProjectTarget(botID string) string {
 	if h == nil {
 		return ""
@@ -91,9 +79,7 @@ func (h *Hub) EffectiveBotProjectTarget(botID string) string {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	var bot config.BotConfig
-	if ok {
-		bot = lane.bot
-	}
+	zzIf(ok, func() { bot = lane.bot })
 	h.lanesMu.RUnlock()
 	if !ok {
 		return ""
@@ -102,7 +88,6 @@ func (h *Hub) EffectiveBotProjectTarget(botID string) string {
 	eff, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sessID)
 	return eff
 }
-
 func (h *Hub) GetBotProjectFocus(botID string) (BotProjectFocus, error) {
 	if h == nil {
 		return BotProjectFocus{}, errors.New("hub unavailable")
@@ -110,25 +95,15 @@ func (h *Hub) GetBotProjectFocus(botID string) (BotProjectFocus, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	var bot config.BotConfig
-	if ok {
-		bot = lane.bot
-	}
+	zzIf(ok, func() { bot = lane.bot })
 	h.lanesMu.RUnlock()
 	if !ok {
 		return BotProjectFocus{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	sessID := h.activeBotSessionID(botID, lane)
 	eff, scope, persistent, session := effectiveBotProjectTargetForSession(bot, lane, sessID)
-	return BotProjectFocus{
-		BotID:            botID,
-		EffectiveTarget:  eff,
-		ActiveScope:      scope,
-		PersistentTarget: persistent,
-		SessionTarget:    session,
-		SessionID:        sessID,
-	}, nil
+	return BotProjectFocus{BotID: botID, EffectiveTarget: eff, ActiveScope: scope, PersistentTarget: persistent, SessionTarget: session, SessionID: sessID}, nil
 }
-
 func normalizeProjectFocusScope(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", ProjectFocusScopeSession:
@@ -141,35 +116,27 @@ func normalizeProjectFocusScope(raw string) (string, error) {
 		return "", fmt.Errorf("invalid project focus scope %q (expected session, persistent, or all)", raw)
 	}
 }
-
 func isClearProjectTarget(raw string) bool {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return s == "" || s == "off" || s == "clear" || s == "none"
 }
-
 func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotProjectFocusRequest) (BotProjectFocus, error) {
 	if h == nil {
 		return BotProjectFocus{}, errors.New("hub unavailable")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	scope, err := normalizeProjectFocusScope(req.Scope)
 	if err != nil {
 		return BotProjectFocus{}, err
 	}
-
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	var bot config.BotConfig
-	if ok {
-		bot = lane.bot
-	}
+	zzIf(ok, func() { bot = lane.bot })
 	h.lanesMu.RUnlock()
 	if !ok {
 		return BotProjectFocus{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-
 	if isClearProjectTarget(req.Target) {
 		switch scope {
 		case ProjectFocusScopeSession:
@@ -183,11 +150,9 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 		}
 		return h.GetBotProjectFocus(botID)
 	}
-
 	if scope == ProjectFocusScopeAll {
 		return BotProjectFocus{}, errors.New(`scope "all" is only valid when clearing project focus`)
 	}
-
 	norm, err := config.NormalizeProjectTarget(req.Target)
 	if err != nil {
 		return BotProjectFocus{}, err
@@ -203,9 +168,7 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 		}
 		ids := make([]string, 0, len(cfgs))
 		for _, c := range cfgs {
-			if bot.CanAccessProject(c.ID) {
-				ids = append(ids, c.ID)
-			}
+			zzIf(bot.CanAccessProject(c.ID), func() { ids = append(ids, c.ID) })
 		}
 		if len(ids) == 0 {
 			return BotProjectFocus{}, fmt.Errorf("project %q not found: %w", projID, ErrProjectNotFound)
@@ -223,7 +186,6 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 			return BotProjectFocus{}, fmt.Errorf("node %q is not known for project %q", nodeID, projID)
 		}
 	}
-
 	if scope == ProjectFocusScopePersistent {
 		lane.clearSessionProjectFocus()
 		if _, err := h.UpdateBot(botID, BotUpdate{ProjectTarget: &norm}); err != nil {
@@ -237,24 +199,17 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 			}
 		}
 		lane.projCtxMu.Lock()
-		lane.sessionProjTarget = norm
-		lane.sessionProjSessID = sessID
+		lane.sessionProjTarget, lane.sessionProjSessID = norm, sessID
 		lane.projCtxMu.Unlock()
 	}
-
 	res, err := h.GetBotProjectFocus(botID)
 	if err != nil {
 		return BotProjectFocus{}, err
 	}
-
 	includeCtx := req.IncludeContext == nil || *req.IncludeContext
 	if includeCtx {
 		pctxCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{
-			ProjectID: projID,
-			NodeID:    nodeID,
-			MaxChars:  req.MaxChars,
-		})
+		pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: projID, NodeID: nodeID, MaxChars: req.MaxChars})
 		cancel()
 		if pErr == nil && pctx != nil && !pctx.IsEmpty() {
 			res.ContextDigest = pctx.Digest
@@ -265,10 +220,7 @@ func (h *Hub) SetBotProjectFocus(ctx context.Context, botID string, req SetBotPr
 				lane.turnMu.Unlock()
 				if inFlightSess != "" {
 					lane.projCtxMu.Lock()
-					lane.lastProjSessID = inFlightSess
-					lane.lastProjHarness = bot.Harness
-					lane.lastProjTarget = norm
-					lane.lastProjDigest = pctx.Digest
+					lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest = inFlightSess, bot.Harness, norm, pctx.Digest
 					lane.projCtxMu.Unlock()
 				}
 			}

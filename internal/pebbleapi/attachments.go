@@ -21,7 +21,6 @@ type AttachmentMetadata struct {
 	ArchiveCount   int      `json:"archiveCount,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 }
-
 type AttachmentItem struct {
 	ID        string             `json:"id"`
 	BotID     string             `json:"botId"`
@@ -34,7 +33,6 @@ type AttachmentItem struct {
 	Meta      AttachmentMetadata `json:"meta,omitempty"`
 	CreatedAt string             `json:"createdAt"`
 }
-
 type MaterializedAttachment struct {
 	ID       string `json:"id"`
 	Filename string `json:"filename"`
@@ -50,9 +48,7 @@ type MaterializedAttachment struct {
 
 func (c *Client) ListAttachments(ctx context.Context, botID, sessionID string, limit int) ([]AttachmentItem, error) {
 	bid := strings.TrimSpace(botID)
-	if bid == "" {
-		bid = c.SelfBotID()
-	}
+	zzIf(bid == "", func() { bid = c.SelfBotID() })
 	if bid == "" {
 		return nil, fmt.Errorf("botId is required")
 	}
@@ -60,9 +56,7 @@ func (c *Client) ListAttachments(ctx context.Context, botID, sessionID string, l
 	if s := strings.TrimSpace(sessionID); s != "" {
 		q.Set("sessionId", s)
 	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
-	}
+	zzIf(limit > 0, func() { q.Set("limit", strconv.Itoa(limit)) })
 	path := "/api/bots/" + url.PathEscape(bid) + "/attachments"
 	if enc := q.Encode(); enc != "" {
 		path += "?" + enc
@@ -79,12 +73,9 @@ func (c *Client) ListAttachments(ctx context.Context, botID, sessionID string, l
 	}
 	return resp.Attachments, nil
 }
-
 func (c *Client) MaterializeAttachment(ctx context.Context, botID, attachmentID string) (*MaterializedAttachment, error) {
 	bid := strings.TrimSpace(botID)
-	if bid == "" {
-		bid = c.SelfBotID()
-	}
+	zzIf(bid == "", func() { bid = c.SelfBotID() })
 	if bid == "" {
 		return nil, fmt.Errorf("botId is required")
 	}

@@ -9,10 +9,8 @@ import (
 	"sync"
 )
 
-var (
-	linuxHEVCOnce sync.Once
-	linuxHEVCOK   bool
-)
+var linuxHEVCOnce sync.Once
+var linuxHEVCOK bool
 
 func hostSupportsDesktopWSHEVC() bool {
 	linuxHEVCOnce.Do(func() {

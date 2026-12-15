@@ -21,7 +21,6 @@ type botCommandsCacheEntry struct {
 	etag      string
 	expiresAt time.Time
 }
-
 type MentionCandidate struct {
 	Kind        string `json:"kind"`
 	Value       string `json:"value"`
@@ -41,7 +40,6 @@ func (h *Hub) InvalidateBotCommandsCache(botID string) {
 	}
 	h.cmdCacheMu.Unlock()
 }
-
 func cloneSlashCommands(in []harness.SlashCommand) []harness.SlashCommand {
 	if len(in) == 0 {
 		return []harness.SlashCommand{}
@@ -50,7 +48,6 @@ func cloneSlashCommands(in []harness.SlashCommand) []harness.SlashCommand {
 	copy(out, in)
 	return out
 }
-
 func computeBotCommandsETag(botID, cacheKey string, cmds []harness.SlashCommand) string {
 	hasher := fnv.New64a()
 	_, _ = hasher.Write([]byte(cacheKey))
@@ -66,43 +63,27 @@ func computeBotCommandsETag(botID, cacheKey string, cmds []harness.SlashCommand)
 	}
 	return fmt.Sprintf(`"cmd-%s-%016x"`, botID, hasher.Sum64())
 }
-
 func (h *Hub) ListBotCommands(ctx context.Context, botID string) ([]harness.SlashCommand, error) {
 	cmds, _, err := h.ListBotCommandsWithETag(ctx, botID)
 	return cmds, err
 }
-
 func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harness.SlashCommand, string, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
 		return nil, "", ErrBotNotFound
 	}
-	cacheKey := botID + "\x00" + bot.Harness + "\x00" + bot.Workspace
-	now := time.Now()
-
+	cacheKey, now := botID+"\x00"+bot.Harness+"\x00"+bot.Workspace, time.Now()
 	h.cmdCacheMu.RLock()
 	if entry, ok := h.cmdCache[botID]; ok && entry.cacheKey == cacheKey && now.Before(entry.expiresAt) {
-		cmds := cloneSlashCommands(entry.commands)
-		etag := entry.etag
+		cmds, etag := cloneSlashCommands(entry.commands), entry.etag
 		h.cmdCacheMu.RUnlock()
 		return cmds, etag, nil
 	}
 	h.cmdCacheMu.RUnlock()
-
-	hubBuiltins := []harness.SlashCommand{
-		{Name: "ripple", Description: "Show active Ripple status, or explicitly start a Ripple", ArgumentHint: "[task]", Source: "hub"},
-		{Name: "status", Description: "Show current session status and cost", Source: "hub"},
-		{Name: "bots", Description: "List all bots", Source: "hub"},
-		{Name: "mode", Description: "View or switch permission mode", ArgumentHint: "[auto|ask|plan]", Source: "hub"},
-		{Name: "project", Description: "View or bind focused project context", ArgumentHint: "[project[@node]|off]", Source: "hub"},
-		{Name: "ask", Description: "Delegate a task to another bot", ArgumentHint: "<bot> <message>", Source: "hub"},
-		{Name: "reset", Description: "Archive current session and start fresh", Source: "hub"},
-	}
-	hubSet := map[string]harness.SlashCommand{}
+	hubBuiltins, hubSet := []harness.SlashCommand{{Name: "ripple", Description: "Show active Ripple status, or explicitly start a Ripple", ArgumentHint: "[task]", Source: "hub"}, {Name: "status", Description: "Show current session status and cost", Source: "hub"}, {Name: "bots", Description: "List all bots", Source: "hub"}, {Name: "mode", Description: "View or switch permission mode", ArgumentHint: "[auto|ask|plan]", Source: "hub"}, {Name: "project", Description: "View or bind focused project context", ArgumentHint: "[project[@node]|off]", Source: "hub"}, {Name: "ask", Description: "Delegate a task to another bot", ArgumentHint: "<bot> <message>", Source: "hub"}, {Name: "reset", Description: "Archive current session and start fresh", Source: "hub"}}, map[string]harness.SlashCommand{}
 	for _, c := range hubBuiltins {
 		hubSet[c.Name] = c
 	}
-
 	var harnessCmds []harness.SlashCommand
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		if lister, ok := runner.(harness.CommandLister); ok {
@@ -113,9 +94,7 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 			}
 		}
 	}
-
-	seen := make(map[string]bool)
-	out := make([]harness.SlashCommand, 0, len(harnessCmds)+len(hubBuiltins))
+	seen, out := make(map[string]bool), make([]harness.SlashCommand, 0, len(harnessCmds)+len(hubBuiltins))
 	for _, c := range harnessCmds {
 		name := strings.TrimPrefix(strings.TrimSpace(c.Name), "/")
 		if name == "" || seen[name] {
@@ -124,41 +103,23 @@ func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harn
 		if _, isHub := hubSet[name]; isHub {
 			continue
 		}
-		c.Name = name
-		seen[name] = true
+		c.Name, seen[name] = name, true
 		out = append(out, c)
 	}
 	for _, c := range hubBuiltins {
 		if !seen[c.Name] {
-			seen[c.Name] = true
-			out = append(out, c)
+			seen[c.Name], out = true, append(out, c)
 		}
 	}
 	etag := computeBotCommandsETag(botID, cacheKey, out)
 	h.cmdCacheMu.Lock()
-	if h.cmdCache == nil {
-		h.cmdCache = make(map[string]botCommandsCacheEntry)
-	}
-	h.cmdCache[botID] = botCommandsCacheEntry{
-		cacheKey:  cacheKey,
-		commands:  cloneSlashCommands(out),
-		etag:      etag,
-		expiresAt: time.Now().Add(botCommandsCacheTTL),
-	}
+	zzIf(h.cmdCache == nil, func() { h.cmdCache = make(map[string]botCommandsCacheEntry) })
+	h.cmdCache[botID] = botCommandsCacheEntry{cacheKey: cacheKey, commands: cloneSlashCommands(out), etag: etag, expiresAt: time.Now().Add(botCommandsCacheTTL)}
 	h.cmdCacheMu.Unlock()
 	return out, etag, nil
 }
 
-var skipMentionDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	".uploads":     true,
-	"__pycache__":  true,
-	".next":        true,
-	"dist":         true,
-	"build":        true,
-	".venv":        true,
-}
+var skipMentionDirs = map[string]bool{".git": true, "node_modules": true, ".uploads": true, "__pycache__": true, ".next": true, "dist": true, "build": true, ".venv": true}
 
 func isWithinRoot(root, target string) bool {
 	if root == "" || target == "" {
@@ -170,23 +131,18 @@ func isWithinRoot(root, target string) bool {
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
-
 func scanWorkspaceMentionFiles(workspace string) []string {
 	if workspace == "" {
 		return nil
 	}
 	wsReal, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		wsReal = filepath.Clean(workspace)
-	}
+	zzIf(err != nil, func() { wsReal = filepath.Clean(workspace) })
 	var sharedReal string
 	if s, err := filepath.EvalSymlinks(filepath.Join(workspace, "_shared")); err == nil {
 		sharedReal = s
 	}
-
 	const maxEntries = 2000
 	const maxDepth = 6
-
 	var files []string
 	var walkDir func(absDir, relPrefix string, depth int, allowedRoot string)
 	walkDir = func(absDir, relPrefix string, depth int, allowedRoot string) {
@@ -206,21 +162,14 @@ func scanWorkspaceMentionFiles(workspace string) []string {
 				continue
 			}
 			relPath := name
-			if relPrefix != "" {
-				relPath = relPrefix + "/" + name
-			}
-			fullPath := filepath.Join(absDir, name)
-
-			isDir := ent.IsDir()
-			entryRoot := allowedRoot
+			zzIf(relPrefix != "", func() { relPath = relPrefix + "/" + name })
+			fullPath, isDir, entryRoot := filepath.Join(absDir, name), ent.IsDir(), allowedRoot
 			if ent.Type()&fs.ModeSymlink != 0 {
 				if depth == 0 && name == "_shared" && sharedReal != "" {
-					info, err := os.Stat(fullPath)
-					if err != nil || !info.IsDir() {
+					if info, err := os.Stat(fullPath); err != nil || !info.IsDir() {
 						continue
 					}
-					isDir = true
-					entryRoot = sharedReal
+					isDir, entryRoot = true, sharedReal
 				} else {
 					resolved, err := filepath.EvalSymlinks(fullPath)
 					if err != nil || !isWithinRoot(allowedRoot, resolved) {
@@ -233,7 +182,6 @@ func scanWorkspaceMentionFiles(workspace string) []string {
 					isDir = info.IsDir()
 				}
 			}
-
 			if isDir {
 				walkDir(fullPath, relPath, depth+1, entryRoot)
 			} else {
@@ -241,21 +189,16 @@ func scanWorkspaceMentionFiles(workspace string) []string {
 			}
 		}
 	}
-
 	walkDir(workspace, "", 0, wsReal)
 	return files
 }
-
 func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit int) ([]MentionCandidate, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
 		return nil, ErrBotNotFound
 	}
-	if limit <= 0 {
-		limit = 30
-	}
+	zzIf(limit <= 0, func() { limit = 30 })
 	q := strings.ToLower(strings.TrimSpace(query))
-
 	type scored struct {
 		item  MentionCandidate
 		score int
@@ -265,9 +208,7 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 		if q == "" {
 			return 0, true
 		}
-		lv := strings.ToLower(value)
-		ll := strings.ToLower(label)
-		base := strings.ToLower(filepath.Base(value))
+		lv, ll, base := strings.ToLower(value), strings.ToLower(label), strings.ToLower(filepath.Base(value))
 		switch {
 		case base == q || lv == q || ll == q:
 			return 4, true
@@ -281,16 +222,11 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 			return 0, false
 		}
 	}
-
 	for _, rm := range h.ListActiveRippleMentions(botID) {
 		if sc, ok := matchScore(rm.Value, rm.Label); ok {
-			all = append(all, scored{
-				item:  rm,
-				score: sc + 12,
-			})
+			all = append(all, scored{item: rm, score: sc + 12})
 		}
 	}
-
 	h.lanesMu.RLock()
 	for _, id := range h.order {
 		if id == botID {
@@ -302,19 +238,10 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 		}
 		b := lane.bot
 		if sc, ok := matchScore(b.ID, b.Name); ok {
-			all = append(all, scored{
-				item: MentionCandidate{
-					Kind:        "bot",
-					Value:       b.ID,
-					Label:       b.Name,
-					Description: b.Description,
-				},
-				score: sc + 10,
-			})
+			all = append(all, scored{item: MentionCandidate{Kind: "bot", Value: b.ID, Label: b.Name, Description: b.Description}, score: sc + 10})
 		}
 	}
 	h.lanesMu.RUnlock()
-
 	if runner, err := h.registry.Get(bot.Harness); err == nil {
 		if al, ok := runner.(harness.AgentLister); ok {
 			actx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -323,45 +250,24 @@ func (h *Hub) ListBotMentions(ctx context.Context, botID, query string, limit in
 			if err == nil {
 				for _, a := range agents {
 					if sc, ok := matchScore(a.Name, a.Name); ok {
-						all = append(all, scored{
-							item: MentionCandidate{
-								Kind:        "agent",
-								Value:       a.Name,
-								Label:       a.Name,
-								Description: a.Description,
-							},
-							score: sc + 8,
-						})
+						all = append(all, scored{item: MentionCandidate{Kind: "agent", Value: a.Name, Label: a.Name, Description: a.Description}, score: sc + 8})
 					}
 				}
 			}
 		}
 	}
-
 	for _, rel := range scanWorkspaceMentionFiles(bot.Workspace) {
 		if sc, ok := matchScore(rel, filepath.Base(rel)); ok {
-			all = append(all, scored{
-				item: MentionCandidate{
-					Kind:        "file",
-					Value:       rel,
-					Label:       filepath.Base(rel),
-					Description: rel,
-				},
-				score: sc,
-			})
+			all = append(all, scored{item: MentionCandidate{Kind: "file", Value: rel, Label: filepath.Base(rel), Description: rel}, score: sc})
 		}
 	}
-
 	sort.SliceStable(all, func(i, j int) bool {
 		if all[i].score != all[j].score {
 			return all[i].score > all[j].score
 		}
 		return all[i].item.Value < all[j].item.Value
 	})
-
-	if len(all) > limit {
-		all = all[:limit]
-	}
+	zzIf(len(all) > limit, func() { all = all[:limit] })
 	out := make([]MentionCandidate, 0, len(all))
 	for _, s := range all {
 		out = append(out, s.item)

@@ -12,7 +12,6 @@ import (
 const DefaultMaxVirtualSlots = 16
 
 var ErrMaxVirtualSlots = errors.New("maximum virtual screen slots reached")
-
 var validVirtualSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type VirtualSlotSnapshot struct {
@@ -22,12 +21,10 @@ type VirtualSlotSnapshot struct {
 	Virtual    bool       `json:"virtual"`
 	KeepAwake  bool       `json:"keepAwake"`
 }
-
 type EnginePool struct {
-	cfg        VirtualConfig
-	newBackend func() virtualBackend
-	defaultEng *Engine
-
+	cfg         VirtualConfig
+	newBackend  func() virtualBackend
+	defaultEng  *Engine
 	mu          sync.Mutex
 	slots       map[string]*Engine
 	maxSlots    int
@@ -35,37 +32,24 @@ type EnginePool struct {
 	hasTakeover func(target string) bool
 }
 
-func NewEnginePool(cfg VirtualConfig) *EnginePool {
-	return NewEnginePoolWithFactory(cfg, nil)
-}
-
+func NewEnginePool(cfg VirtualConfig) *EnginePool { return NewEnginePoolWithFactory(cfg, nil) }
 func NewEnginePoolWithFactory(cfg VirtualConfig, factory func() virtualBackend) *EnginePool {
 	var defBackend virtualBackend
-	if factory != nil {
-		defBackend = factory()
-	}
-	return &EnginePool{
-		cfg:        cfg,
-		newBackend: factory,
-		defaultEng: NewEngineWithBackend(cfg, defBackend),
-		slots:      make(map[string]*Engine),
-	}
+	zzIf(factory != nil, func() { defBackend = factory() })
+	return &EnginePool{cfg: cfg, newBackend: factory, defaultEng: NewEngineWithBackend(cfg, defBackend), slots: make(map[string]*Engine)}
 }
-
 func (p *EnginePool) Default() *Engine {
 	if p == nil {
 		return nil
 	}
 	return p.defaultEng
 }
-
 func (p *EnginePool) VirtualSupported() bool {
 	if p == nil || p.defaultEng == nil {
 		return false
 	}
 	return p.defaultEng.VirtualSupported()
 }
-
 func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 	if p == nil {
 		return
@@ -77,7 +61,6 @@ func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 		slotsCopy[k] = v
 	}
 	p.mu.Unlock()
-
 	if p.defaultEng != nil {
 		if fn != nil {
 			p.defaultEng.SetHasTakeover(func() bool { return fn("local") })
@@ -94,7 +77,6 @@ func (p *EnginePool) SetHasTakeover(fn func(target string) bool) {
 		}
 	}
 }
-
 func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	if p == nil {
 		return nil, errors.New("desktop engine unavailable")
@@ -109,7 +91,6 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	if !p.VirtualSupported() {
 		return nil, errors.New("this host does not support dedicated virtual screens (Linux only)")
 	}
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -119,30 +100,23 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		return eng, nil
 	}
 	limit := p.maxSlots
-	if limit <= 0 {
-		limit = DefaultMaxVirtualSlots
-	}
+	zzIf(limit <= 0, func() { limit = DefaultMaxVirtualSlots })
 	if len(p.slots) >= limit {
 		return nil, fmt.Errorf("%w (%d)", ErrMaxVirtualSlots, limit)
 	}
 	slotCfg := p.cfg
 	slotCfg.Mode = "virtual"
 	var backend virtualBackend
-	if p.newBackend != nil {
-		backend = p.newBackend()
-	}
+	zzIf(p.newBackend != nil, func() { backend = p.newBackend() })
 	eng := NewEngineWithBackend(slotCfg, backend)
 	if fn := p.hasTakeover; fn != nil {
 		target := "virtual:" + s
 		eng.SetHasTakeover(func() bool { return fn(target) })
 	}
-	if p.slots == nil {
-		p.slots = make(map[string]*Engine)
-	}
+	zzIf(p.slots == nil, func() { p.slots = make(map[string]*Engine) })
 	p.slots[s] = eng
 	return eng, nil
 }
-
 func (p *EnginePool) PeekSlot(slot string) *Engine {
 	if p == nil {
 		return nil
@@ -155,7 +129,6 @@ func (p *EnginePool) PeekSlot(slot string) *Engine {
 	defer p.mu.Unlock()
 	return p.slots[s]
 }
-
 func (p *EnginePool) SlotEnv(slot string) []string {
 	if p == nil {
 		return nil
@@ -173,7 +146,6 @@ func (p *EnginePool) SlotEnv(slot string) []string {
 	}
 	return eng.Env()
 }
-
 func (p *EnginePool) ListSlots() []VirtualSlotSnapshot {
 	if p == nil {
 		return nil
@@ -189,21 +161,13 @@ func (p *EnginePool) ListSlots() []VirtualSlotSnapshot {
 		engines[i] = p.slots[k]
 	}
 	p.mu.Unlock()
-
 	out := make([]VirtualSlotSnapshot, 0, len(keys))
 	for i, k := range keys {
 		vst := engines[i].VirtualStatus()
-		out = append(out, VirtualSlotSnapshot{
-			Slot:       k,
-			Target:     "virtual:" + k,
-			PowerState: vst.PowerState,
-			Virtual:    vst.Virtual,
-			KeepAwake:  vst.KeepAwake,
-		})
+		out = append(out, VirtualSlotSnapshot{Slot: k, Target: "virtual:" + k, PowerState: vst.PowerState, Virtual: vst.Virtual, KeepAwake: vst.KeepAwake})
 	}
 	return out
 }
-
 func (p *EnginePool) RemoveSlot(slot string) {
 	if p == nil {
 		return
@@ -216,11 +180,8 @@ func (p *EnginePool) RemoveSlot(slot string) {
 	eng := p.slots[s]
 	delete(p.slots, s)
 	p.mu.Unlock()
-	if eng != nil {
-		eng.Close()
-	}
+	zzIf(eng != nil, func() { eng.Close() })
 }
-
 func (p *EnginePool) Close() {
 	if p == nil {
 		return
@@ -233,13 +194,8 @@ func (p *EnginePool) Close() {
 		delete(p.slots, k)
 	}
 	p.mu.Unlock()
-
 	for _, eng := range slots {
-		if eng != nil {
-			eng.Close()
-		}
+		zzIf(eng != nil, func() { eng.Close() })
 	}
-	if p.defaultEng != nil {
-		p.defaultEng.Close()
-	}
+	zzIf(p.defaultEng != nil, func() { p.defaultEng.Close() })
 }

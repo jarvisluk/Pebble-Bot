@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,32 +21,10 @@ import (
 	"time"
 )
 
-const (
-	SecretPresetWebsiteLogin = "website_login"
-	SecretPresetTerminal     = "terminal_secret"
-	SecretPresetOTP          = "otp"
-	SecretPresetAPIToken     = "api_token"
+const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested, defaultSecretTimeoutSec = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "saved", "declined", "cancelled", "timed_out", "takeover_requested", 600
+const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
 
-	SecretDeliveryFile = "file"
-	SecretDeliveryRef  = "secretRef"
-
-	SecretStatusSaved             = "saved"
-	SecretStatusDeclined          = "declined"
-	SecretStatusCancelled         = "cancelled"
-	SecretStatusTimedOut          = "timed_out"
-	SecretStatusTakeoverRequested = "takeover_requested"
-
-	defaultSecretTimeoutSec = 600
-	maxSecretTimeoutSec     = 3600
-	minSecretTimeoutSec     = 10
-	maxSecretFields         = 8
-)
-
-var (
-	ErrSecretNotFound               = errors.New("secret request not found")
-	ErrSecretAlreadyResolved        = errors.New("secret request is already resolved")
-	ErrInteractiveSecretUnavailable = errors.New("interactive_secret_unavailable")
-)
+var ErrSecretNotFound, ErrSecretAlreadyResolved, ErrInteractiveSecretUnavailable = errors.New("secret request not found"), errors.New("secret request is already resolved"), errors.New("interactive_secret_unavailable")
 
 type SecretFieldSpec struct {
 	Name        string `json:"name"`
@@ -55,7 +34,6 @@ type SecretFieldSpec struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Required    bool   `json:"required"`
 }
-
 type SecretFieldInput struct {
 	Name        string `json:"name"`
 	Label       string `json:"label"`
@@ -64,7 +42,6 @@ type SecretFieldInput struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Required    *bool  `json:"required,omitempty"`
 }
-
 type PendingSecretRequest struct {
 	ID              string                      `json:"id"`
 	BotID           string                      `json:"botId"`
@@ -91,7 +68,6 @@ type PendingSecretRequest struct {
 	ExpiresAt       string                      `json:"expiresAt,omitempty"`
 	CreatedAt       string                      `json:"createdAt"`
 }
-
 type SecretRequestParams struct {
 	TaskID          string             `json:"taskId,omitempty"`
 	Label           string             `json:"label"`
@@ -111,7 +87,6 @@ type SecretRequestParams struct {
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
 	ForceFileOnly   bool               `json:"-"`
 }
-
 type SecretRequestResult struct {
 	Status    string            `json:"status"`
 	SecretID  string            `json:"secretId,omitempty"`
@@ -122,7 +97,6 @@ type SecretRequestResult struct {
 	ExpiresAt string            `json:"expiresAt,omitempty"`
 	Note      string            `json:"note,omitempty"`
 }
-
 type SecretRespondParams struct {
 	Action   string            `json:"action"`
 	Value    string            `json:"value,omitempty"`
@@ -131,7 +105,6 @@ type SecretRespondParams struct {
 	ItemID   string            `json:"itemId,omitempty"`
 	Note     string            `json:"note,omitempty"`
 }
-
 type pendingSecretEntry struct {
 	item            PendingSecretRequest
 	clientRequestID string
@@ -144,7 +117,6 @@ func newSecretID() string {
 	_, _ = rand.Read(b)
 	return "sec_" + hex.EncodeToString(b)
 }
-
 func (h *Hub) ensureSecretStore() (*secretstore.Store, error) {
 	h.secretStoreMu.Lock()
 	defer h.secretStoreMu.Unlock()
@@ -158,7 +130,6 @@ func (h *Hub) ensureSecretStore() (*secretstore.Store, error) {
 	h.secretStore = st
 	return st, nil
 }
-
 func normalizeSecretPreset(raw string, hasURL bool, fields []SecretFieldSpec) string {
 	p := strings.ToLower(strings.TrimSpace(raw))
 	switch p {
@@ -176,7 +147,6 @@ func normalizeSecretPreset(raw string, hasURL bool, fields []SecretFieldSpec) st
 		return SecretPresetTerminal
 	}
 }
-
 func normalizeSecretFieldKind(raw string, isSecret bool) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "username", "email", "password", "otp", "token", "text":
@@ -188,7 +158,6 @@ func normalizeSecretFieldKind(raw string, isSecret bool) string {
 		return "text"
 	}
 }
-
 func normalizeSecretURL(raw string) (string, string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -200,7 +169,6 @@ func normalizeSecretURL(raw string) (string, string, error) {
 	}
 	return u.String(), strings.ToLower(strings.TrimSpace(u.Hostname())), nil
 }
-
 func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error) {
 	if len(inputs) == 0 {
 		return nil, nil
@@ -208,8 +176,7 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 	if len(inputs) > maxSecretFields {
 		return nil, fmt.Errorf("at most %d fields are allowed", maxSecretFields)
 	}
-	seen := make(map[string]bool, len(inputs))
-	out := make([]SecretFieldSpec, 0, len(inputs))
+	seen, out := make(map[string]bool, len(inputs)), make([]SecretFieldSpec, 0, len(inputs))
 	for _, in := range inputs {
 		name := strings.TrimSpace(in.Name)
 		if name == "" {
@@ -219,11 +186,7 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 			return nil, fmt.Errorf("duplicate field name %q", name)
 		}
 		seen[name] = true
-		label := strings.TrimSpace(in.Label)
-		if label == "" {
-			label = name
-		}
-		isSecret := true
+		label, isSecret := cmp.Or(strings.TrimSpace(in.Label), name), true
 		if in.Secret != nil {
 			isSecret = *in.Secret
 		}
@@ -231,18 +194,10 @@ func normalizeSecretFields(inputs []SecretFieldInput) ([]SecretFieldSpec, error)
 		if in.Required != nil {
 			required = *in.Required
 		}
-		out = append(out, SecretFieldSpec{
-			Name:        name,
-			Label:       label,
-			Kind:        normalizeSecretFieldKind(in.Kind, isSecret),
-			Secret:      isSecret,
-			Placeholder: strings.TrimSpace(in.Placeholder),
-			Required:    required,
-		})
+		out = append(out, SecretFieldSpec{Name: name, Label: label, Kind: normalizeSecretFieldKind(in.Kind, isSecret), Secret: isSecret, Placeholder: strings.TrimSpace(in.Placeholder), Required: required})
 	}
 	return out, nil
 }
-
 func (h *Hub) resolveSecretNodeTarget(nodeID, taskID string) (string, string, error) {
 	target := strings.TrimSpace(nodeID)
 	if target == "" && taskID != "" && h.store != nil {
@@ -260,9 +215,7 @@ func (h *Hub) resolveSecretNodeTarget(nodeID, taskID string) (string, string, er
 		return "local", "", nil
 	}
 	lookupID := strings.TrimSpace(spec.NodeID)
-	if lookupID == "" && spec.Kind == desktop.TargetKindHost {
-		lookupID = strings.TrimSpace(spec.HostID)
-	}
+	zzSet(lookupID == "" && spec.Kind == desktop.TargetKindHost, &lookupID, strings.TrimSpace(spec.HostID))
 	if lookupID == "" {
 		return "local", "", nil
 	}
@@ -273,21 +226,11 @@ func (h *Hub) resolveSecretNodeTarget(nodeID, taskID string) (string, string, er
 	if !ok {
 		return "", "", fmt.Errorf("remote node %q is offline", lookupID)
 	}
-	name := strings.TrimSpace(info.Name)
-	if name == "" {
-		name = info.ID
-	}
+	name := cmp.Or(strings.TrimSpace(info.Name), info.ID)
 	return info.ID, name, nil
 }
-
 func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, preset string, explicit *bool) bool {
-	if explicit != nil && !*explicit {
-		return false
-	}
-	if explicit == nil && preset != SecretPresetWebsiteLogin {
-		return false
-	}
-	if h.desktop == nil {
+	if explicit != nil && !*explicit || explicit == nil && preset != SecretPresetWebsiteLogin || h.desktop == nil {
 		return false
 	}
 	if nodeID != "" && nodeID != "local" {
@@ -304,7 +247,6 @@ func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, prese
 	}
 	return strings.TrimSpace(bot.DesktopTarget) != ""
 }
-
 func (h *Hub) listSecretsLocked(botID string) []PendingSecretRequest {
 	items := make([]PendingSecretRequest, 0, len(h.secrets))
 	for _, entry := range h.secrets {
@@ -321,21 +263,15 @@ func (h *Hub) listSecretsLocked(botID string) []PendingSecretRequest {
 	})
 	return items
 }
-
 func (h *Hub) ListSecrets(botID string) []PendingSecretRequest {
 	h.secretsMu.Lock()
 	defer h.secretsMu.Unlock()
 	return h.listSecretsLocked(botID)
 }
-
 func (h *Hub) broadcastSecrets(items []PendingSecretRequest) {
-	h.broadcast(Event{
-		Type:    "secret_requests",
-		Payload: map[string]any{"items": items},
-	})
+	h.broadcast(Event{Type: "secret_requests", Payload: map[string]any{"items": items}})
 	h.notifyDrainState()
 }
-
 func (h *Hub) hasPendingSecretForTask(taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -350,7 +286,6 @@ func (h *Hub) hasPendingSecretForTask(taskID string) bool {
 	}
 	return false
 }
-
 func (h *Hub) writeSecretToTarget(ctx context.Context, secretID, botID, nodeID, delivery string, ttl time.Duration, value string, values map[string]string) (SecretRequestResult, error) {
 	if delivery == SecretDeliveryRef {
 		st, err := h.ensureSecretStore()
@@ -362,23 +297,13 @@ func (h *Hub) writeSecretToTarget(ctx context.Context, secretID, botID, nodeID, 
 			return SecretRequestResult{}, err
 		}
 		h.recordSecretNode(secretID, "local")
-		return SecretRequestResult{
-			Status:    SecretStatusSaved,
-			SecretID:  secretID,
-			NodeID:    "local",
-			SecretRef: ref,
-			ExpiresAt: exp.Format(time.RFC3339),
-		}, nil
+		return SecretRequestResult{Status: SecretStatusSaved, SecretID: secretID, NodeID: "local", SecretRef: ref, ExpiresAt: exp.Format(time.RFC3339)}, nil
 	}
-
 	if nodeID != "" && nodeID != "local" {
 		if h.nodes == nil {
 			return SecretRequestResult{}, fmt.Errorf("remote node %q is unavailable", nodeID)
 		}
-		args := node.SecretWriteArgs{
-			SecretID: secretID,
-			TTLSec:   int(secretstore.NormalizeTTL(ttl).Seconds()),
-		}
+		args := node.SecretWriteArgs{SecretID: secretID, TTLSec: int(secretstore.NormalizeTTL(ttl).Seconds())}
 		if len(values) > 0 {
 			args.Values = values
 		} else {
@@ -398,16 +323,8 @@ func (h *Hub) writeSecretToTarget(ctx context.Context, secretID, botID, nodeID, 
 			return SecretRequestResult{}, fmt.Errorf("parse node secret_write result: %w", err)
 		}
 		h.recordSecretNode(secretID, nodeID)
-		return SecretRequestResult{
-			Status:    SecretStatusSaved,
-			SecretID:  secretID,
-			NodeID:    nodeID,
-			File:      out.File,
-			Files:     out.Files,
-			ExpiresAt: out.ExpiresAt,
-		}, nil
+		return SecretRequestResult{Status: SecretStatusSaved, SecretID: secretID, NodeID: nodeID, File: out.File, Files: out.Files, ExpiresAt: out.ExpiresAt}, nil
 	}
-
 	st, err := h.ensureSecretStore()
 	if err != nil {
 		return SecretRequestResult{}, err
@@ -418,28 +335,15 @@ func (h *Hub) writeSecretToTarget(ctx context.Context, secretID, botID, nodeID, 
 			return SecretRequestResult{}, err
 		}
 		h.recordSecretNode(secretID, "local")
-		return SecretRequestResult{
-			Status:    SecretStatusSaved,
-			SecretID:  secretID,
-			NodeID:    "local",
-			Files:     files,
-			ExpiresAt: exp.Format(time.RFC3339),
-		}, nil
+		return SecretRequestResult{Status: SecretStatusSaved, SecretID: secretID, NodeID: "local", Files: files, ExpiresAt: exp.Format(time.RFC3339)}, nil
 	}
 	path, exp, err := st.WriteFile(secretID, value, ttl)
 	if err != nil {
 		return SecretRequestResult{}, err
 	}
 	h.recordSecretNode(secretID, "local")
-	return SecretRequestResult{
-		Status:    SecretStatusSaved,
-		SecretID:  secretID,
-		NodeID:    "local",
-		File:      path,
-		ExpiresAt: exp.Format(time.RFC3339),
-	}, nil
+	return SecretRequestResult{Status: SecretStatusSaved, SecretID: secretID, NodeID: "local", File: path, ExpiresAt: exp.Format(time.RFC3339)}, nil
 }
-
 func (h *Hub) recordSecretNode(secretID, nodeID string) {
 	h.secretsMu.Lock()
 	if h.secretNodes == nil {
@@ -448,7 +352,6 @@ func (h *Hub) recordSecretNode(secretID, nodeID string) {
 	h.secretNodes[secretID] = nodeID
 	h.secretsMu.Unlock()
 }
-
 func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequestParams) (SecretRequestResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -464,7 +367,6 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if !ok {
 		return SecretRequestResult{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-
 	taskID := strings.TrimSpace(params.TaskID)
 	fields, err := normalizeSecretFields(params.Fields)
 	if err != nil {
@@ -474,11 +376,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if err != nil {
 		return SecretRequestResult{}, err
 	}
-	ttl := secretstore.NormalizeTTL(time.Duration(params.TTLSec) * time.Second)
-	delivery := strings.TrimSpace(params.Delivery)
-	if delivery == "" {
-		delivery = SecretDeliveryFile
-	}
+	ttl, delivery := secretstore.NormalizeTTL(time.Duration(params.TTLSec)*time.Second), cmp.Or(strings.TrimSpace(params.Delivery), SecretDeliveryFile)
 	if delivery != SecretDeliveryFile && delivery != SecretDeliveryRef {
 		return SecretRequestResult{}, fmt.Errorf("invalid delivery %q (expected file or secretRef)", delivery)
 	}
@@ -488,17 +386,14 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if len(fields) > 0 || params.Value != "" || len(params.Values) > 0 {
 		delivery = SecretDeliveryFile
 	}
-
 	nodeID, nodeName, err := h.resolveSecretNodeTarget(params.NodeID, taskID)
 	if err != nil {
 		return SecretRequestResult{}, err
 	}
-
 	if params.Value != "" || len(params.Values) > 0 {
 		secID := newSecretID()
 		return h.writeSecretToTarget(ctx, secID, botID, nodeID, SecretDeliveryFile, ttl, params.Value, params.Values)
 	}
-
 	label := strings.TrimSpace(params.Label)
 	if label == "" {
 		return SecretRequestResult{}, fmt.Errorf("label is required")
@@ -508,19 +403,10 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			return SecretRequestResult{}, ErrInteractiveSecretUnavailable
 		}
 	}
-
-	preset := normalizeSecretPreset(params.Preset, normURL != "", fields)
-	timeoutSec := params.TimeoutSec
-	if timeoutSec <= 0 {
-		timeoutSec = defaultSecretTimeoutSec
-	}
-	if timeoutSec < minSecretTimeoutSec {
-		timeoutSec = minSecretTimeoutSec
-	}
-	if timeoutSec > maxSecretTimeoutSec {
-		timeoutSec = maxSecretTimeoutSec
-	}
-
+	preset, timeoutSec := normalizeSecretPreset(params.Preset, normURL != "", fields), params.TimeoutSec
+	zzSet(timeoutSec <= 0, &timeoutSec, defaultSecretTimeoutSec)
+	timeoutSec = max(timeoutSec, minSecretTimeoutSec)
+	timeoutSec = min(timeoutSec, maxSecretTimeoutSec)
 	clientReqID := strings.TrimSpace(params.ClientRequestID)
 	if clientReqID != "" {
 		h.secretsMu.Lock()
@@ -539,59 +425,17 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		}
 		h.secretsMu.Unlock()
 	}
-
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-	id := newSecretID()
-	now := time.Now().UTC()
-	canTakeover := h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
-
-	item := PendingSecretRequest{
-		ID:          id,
-		BotID:       botCfg.ID,
-		BotName:     botCfg.Name,
-		TaskID:      taskID,
-		TaskAlias:   taskAlias,
-		TaskTitle:   taskTitle,
-		RippleID:    rippleID,
-		NodeID:      nodeID,
-		NodeName:    nodeName,
-		Label:       label,
-		Reason:      strings.TrimSpace(params.Reason),
-		Preset:      preset,
-		Delivery:    delivery,
-		URL:         normURL,
-		Host:        host,
-		Placeholder: strings.TrimSpace(params.Placeholder),
-		Multiline:   params.Multiline && len(fields) == 0,
-		Fields:      fields,
-		CanTakeover: canTakeover,
-		TTLSec:      int(ttl.Seconds()),
-		TimeoutSec:  timeoutSec,
-		ExpiresAt:   now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339),
-		CreatedAt:   now.Format(time.RFC3339Nano),
-	}
-
+	id, now, canTakeover := newSecretID(), time.Now().UTC(), h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
+	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339), CreatedAt: now.Format(time.RFC3339Nano)}
 	waitCh := make(chan SecretRequestResult, 1)
-	entry := &pendingSecretEntry{
-		item:            item,
-		clientRequestID: clientReqID,
-		ttl:             ttl,
-		waiters:         []chan SecretRequestResult{waitCh},
-	}
-
+	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
 	h.secretsMu.Lock()
 	h.secrets[id] = entry
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
-
 	if taskID != "" {
-		evPayload := map[string]any{
-			"secretId": id,
-			"label":    label,
-			"preset":   preset,
-			"nodeId":   nodeID,
-			"status":   "pending",
-		}
+		evPayload := map[string]any{"secretId": id, "label": label, "preset": preset, "nodeId": nodeID, "status": "pending"}
 		if taskAlias != "" {
 			evPayload["taskAlias"] = taskAlias
 		}
@@ -604,11 +448,9 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		h.setTaskWaitingState(taskID, botCfg.ID, state.TaskStatusWaitingSecret, state.TaskEventSecret, evPayload)
 	}
 	h.broadcastSecrets(items)
-
 	if preset == SecretPresetWebsiteLogin && normURL != "" {
 		go h.populateSecretProviderMatches(id, normURL)
 	}
-
 	defer func() {
 		h.secretsMu.Lock()
 		_, existed := h.secrets[id]
@@ -624,15 +466,12 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			h.restoreTaskRunningState(taskID, botCfg.ID, state.TaskStatusWaitingSecret)
 		}
 	}()
-
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
 	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
 	defer resumeWaitTimeout()
-
 	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
 	defer timer.Stop()
-
 	select {
 	case res := <-waitCh:
 		return res, nil
@@ -648,7 +487,6 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		return SecretRequestResult{Status: SecretStatusCancelled, SecretID: id}, ctx.Err()
 	}
 }
-
 func (h *Hub) populateSecretProviderMatches(id, rawURL string) {
 	ctx, cancel := context.WithTimeout(h.bgCtx, 4*time.Second)
 	defer cancel()
@@ -667,7 +505,6 @@ func (h *Hub) populateSecretProviderMatches(id, rawURL string) {
 	h.secretsMu.Unlock()
 	h.broadcastSecrets(items)
 }
-
 func (h *Hub) expirePendingSecret(id string) bool {
 	h.secretsMu.Lock()
 	entry, ok := h.secrets[id]
@@ -682,7 +519,6 @@ func (h *Hub) expirePendingSecret(id string) bool {
 	h.broadcastSecrets(items)
 	return true
 }
-
 func (h *Hub) cancelPendingSecretOnContext(id string) bool {
 	h.secretsMu.Lock()
 	entry, ok := h.secrets[id]
@@ -697,7 +533,6 @@ func (h *Hub) cancelPendingSecretOnContext(id string) bool {
 	h.broadcastSecrets(items)
 	return true
 }
-
 func deliverSecretResult(entry *pendingSecretEntry, res SecretRequestResult) {
 	if entry == nil {
 		return
@@ -709,7 +544,6 @@ func deliverSecretResult(entry *pendingSecretEntry, res SecretRequestResult) {
 		}
 	}
 }
-
 func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespondParams) ([]PendingSecretRequest, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -719,54 +553,30 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		return nil, ErrSecretNotFound
 	}
 	action := strings.ToLower(strings.TrimSpace(params.Action))
-	if action == "" {
-		action = "submit"
-	}
-
+	action = cmp.Or(action, "submit")
 	h.secretsMu.Lock()
 	entry, ok := h.secrets[id]
 	if !ok {
 		h.secretsMu.Unlock()
 		return nil, ErrSecretNotFound
 	}
-	item := entry.item
-	ttl := entry.ttl
+	item, ttl := entry.item, entry.ttl
 	h.secretsMu.Unlock()
-
-	var (
-		res    SecretRequestResult
-		status string
-		err    error
-	)
-
+	var res SecretRequestResult
+	var status string
+	var err error
 	switch action {
 	case "decline":
-		status = SecretStatusDeclined
-		res = SecretRequestResult{
-			Status:   SecretStatusDeclined,
-			SecretID: id,
-			NodeID:   item.NodeID,
-			Note:     strings.TrimSpace(params.Note),
-		}
+		status, res = SecretStatusDeclined, SecretRequestResult{Status: SecretStatusDeclined, SecretID: id, NodeID: item.NodeID, Note: strings.TrimSpace(params.Note)}
 	case "takeover":
-		status = SecretStatusTakeoverRequested
-		res = SecretRequestResult{
-			Status:   SecretStatusTakeoverRequested,
-			SecretID: id,
-			NodeID:   item.NodeID,
-			Note:     strings.TrimSpace(params.Note),
-		}
+		status, res = SecretStatusTakeoverRequested, SecretRequestResult{Status: SecretStatusTakeoverRequested, SecretID: id, NodeID: item.NodeID, Note: strings.TrimSpace(params.Note)}
 	case "provider":
 		if !strings.EqualFold(strings.TrimSpace(params.Provider), "onepassword") {
 			return nil, fmt.Errorf("unsupported secret provider %q", params.Provider)
 		}
 		mappings := make([]secretstore.FieldMapping, 0, len(item.Fields))
 		for _, f := range item.Fields {
-			mappings = append(mappings, secretstore.FieldMapping{
-				Name:   f.Name,
-				Kind:   f.Kind,
-				Secret: f.Secret,
-			})
+			mappings = append(mappings, secretstore.FieldMapping{Name: f.Name, Kind: f.Kind, Secret: f.Secret})
 		}
 		loaded, pErr := secretstore.ReadOnePasswordItem(ctx, params.ItemID, mappings)
 		if pErr != nil {
@@ -805,7 +615,6 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	default:
 		return nil, fmt.Errorf("unsupported action %q", params.Action)
 	}
-
 	h.secretsMu.Lock()
 	current, stillPending := h.secrets[id]
 	if !stillPending {
@@ -818,13 +627,11 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	delete(h.secrets, id)
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
-
 	deliverSecretResult(current, res)
 	h.appendSecretReceipt(item, status)
 	h.broadcastSecrets(items)
 	return items, nil
 }
-
 func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -833,12 +640,10 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	if secretID == "" {
 		return 0, fmt.Errorf("secretId is required")
 	}
-
 	h.secretsMu.Lock()
 	nodeID := h.secretNodes[secretID]
 	delete(h.secretNodes, secretID)
 	h.secretsMu.Unlock()
-
 	removed := 0
 	if nodeID != "" && nodeID != "local" && h.nodes != nil {
 		rpcCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -852,7 +657,6 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 			}
 		}
 	}
-
 	h.secretStoreMu.Lock()
 	st := h.secretStore
 	h.secretStoreMu.Unlock()
@@ -861,7 +665,6 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	}
 	return removed, nil
 }
-
 func (h *Hub) ConsumeSecretRef(ref, botID string) (string, error) {
 	h.secretStoreMu.Lock()
 	st := h.secretStore
@@ -871,7 +674,6 @@ func (h *Hub) ConsumeSecretRef(ref, botID string) (string, error) {
 	}
 	return st.ConsumeRef(ref, botID)
 }
-
 func (h *Hub) CancelSecretsByBot(botID string) int {
 	botID = strings.TrimSpace(botID)
 	h.secretsMu.Lock()
@@ -893,7 +695,6 @@ func (h *Hub) CancelSecretsByBot(botID string) int {
 	}
 	return len(cancelled)
 }
-
 func (h *Hub) CancelSecretsByTask(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -918,7 +719,6 @@ func (h *Hub) CancelSecretsByTask(taskID string) int {
 	}
 	return len(cancelled)
 }
-
 func (h *Hub) cancelMainSessionSecretsByBot(botID string) int {
 	botID = strings.TrimSpace(botID)
 	if botID == "" {
@@ -943,7 +743,6 @@ func (h *Hub) cancelMainSessionSecretsByBot(botID string) int {
 	}
 	return len(cancelled)
 }
-
 func secretReceiptFallbackLabel(status string) string {
 	switch status {
 	case SecretStatusSaved:
@@ -958,21 +757,13 @@ func secretReceiptFallbackLabel(status string) string {
 		return "Cancelled"
 	}
 }
-
 func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
 	if h == nil || h.store == nil || strings.TrimSpace(item.BotID) == "" {
 		return
 	}
 	if item.TaskID != "" {
-		_, _ = h.store.AppendBotTaskEvent(item.TaskID, item.BotID, state.TaskEventSecret, map[string]any{
-			"secretId": item.ID,
-			"label":    item.Label,
-			"status":   status,
-			"nodeId":   item.NodeID,
-			"nodeName": item.NodeName,
-		})
+		_, _ = h.store.AppendBotTaskEvent(item.TaskID, item.BotID, state.TaskEventSecret, map[string]any{"secretId": item.ID, "label": item.Label, "status": status, "nodeId": item.NodeID, "nodeName": item.NodeName})
 	}
-
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[item.BotID]
 	var botCfg config.BotConfig
@@ -983,19 +774,15 @@ func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
 	if !ok {
 		return
 	}
-
 	lane.turnMu.Lock()
-	sessID := lane.activeSessionID
-	turn := lane.activeTurn
+	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
 	if sessID == "" {
 		if sess, err := h.store.EnsureActiveSession(item.BotID, botCfg.Harness, botCfg.Model); err == nil {
 			h.onActiveSessionEnsured(item.BotID, sess, botCfg.Harness, botCfg.Model)
-			sessID = sess.ID
-			turn = sess.TurnCount
+			sessID, turn = sess.ID, sess.TurnCount
 		}
 	}
-
 	cardStatus := state.ChatCardStatusDismissed
 	if status == SecretStatusSaved {
 		cardStatus = state.ChatCardStatusConfirmed
@@ -1006,27 +793,7 @@ func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
 	} else if item.NodeName != "" {
 		badge = item.NodeName
 	}
-
 	fallbackLbl := secretReceiptFallbackLabel(status)
-	card := state.ChatCard{
-		ID:               "rcpt_" + item.ID,
-		Kind:             "secret_receipt",
-		Badge:            badge,
-		Title:            item.Label,
-		Status:           cardStatus,
-		ResolvedActionID: status,
-		ResolvedLabel:    fallbackLbl,
-		ResolvedAt:       time.Now().UTC().Format(time.RFC3339Nano),
-	}
-
-	h.appendMessage(state.ChatMessage{
-		ID:        card.ID,
-		BotID:     item.BotID,
-		SessionID: sessID,
-		Turn:      turn,
-		Role:      "card",
-		From:      "bot:" + item.BotID,
-		Text:      fmt.Sprintf("[Secret] %s: %s", item.Label, fallbackLbl),
-		Card:      &card,
-	})
+	card := state.ChatCard{ID: "rcpt_" + item.ID, Kind: "secret_receipt", Badge: badge, Title: item.Label, Status: cardStatus, ResolvedActionID: status, ResolvedLabel: fallbackLbl, ResolvedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	h.appendMessage(state.ChatMessage{ID: card.ID, BotID: item.BotID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + item.BotID, Text: fmt.Sprintf("[Secret] %s: %s", item.Label, fallbackLbl), Card: &card})
 }

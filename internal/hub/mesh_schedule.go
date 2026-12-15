@@ -15,10 +15,7 @@ import (
 	"time"
 )
 
-const (
-	meshDeviceScheduleStreamID  = "mesh:device_schedule"
-	meshDeviceScheduleEventKind = "mesh.device_schedule.updated"
-)
+const meshDeviceScheduleStreamID, meshDeviceScheduleEventKind = "mesh:device_schedule", "mesh.device_schedule.updated"
 
 type MeshDeviceSchedule struct {
 	DeviceOrder     []string `json:"deviceOrder,omitempty"`
@@ -36,13 +33,11 @@ func canonicalizeScheduleDeviceID(raw, selfHostID string) string {
 	}
 	return trimmed
 }
-
 func normalizeScheduleList(in []string, selfHostID string, exclude map[string]bool) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(in))
-	out := make([]string, 0, len(in))
+	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
 	for _, raw := range in {
 		id := canonicalizeScheduleDeviceID(raw, selfHostID)
 		if id == "" {
@@ -52,15 +47,13 @@ func normalizeScheduleList(in []string, selfHostID string, exclude map[string]bo
 		if exclude[key] || seen[key] {
 			continue
 		}
-		seen[key] = true
-		out = append(out, id)
+		seen[key], out = true, append(out, id)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
 }
-
 func normalizeMeshDeviceSchedule(order, onDemand []string, updatedAt, selfHostID string) MeshDeviceSchedule {
 	normOnDemand := normalizeScheduleList(onDemand, selfHostID, nil)
 	onDemandSet := make(map[string]bool, len(normOnDemand))
@@ -68,13 +61,8 @@ func normalizeMeshDeviceSchedule(order, onDemand []string, updatedAt, selfHostID
 		onDemandSet[strings.ToLower(id)] = true
 	}
 	normOrder := normalizeScheduleList(order, selfHostID, onDemandSet)
-	return MeshDeviceSchedule{
-		DeviceOrder:     normOrder,
-		OnDemandDevices: normOnDemand,
-		UpdatedAt:       strings.TrimSpace(updatedAt),
-	}
+	return MeshDeviceSchedule{DeviceOrder: normOrder, OnDemandDevices: normOnDemand, UpdatedAt: strings.TrimSpace(updatedAt)}
 }
-
 func parseMeshScheduleTime(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -85,7 +73,6 @@ func parseMeshScheduleTime(raw string) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-
 func isScheduleNewer(candidate, baseline string) (newer bool, equal bool) {
 	ct, cok := parseMeshScheduleTime(candidate)
 	bt, bok := parseMeshScheduleTime(baseline)
@@ -106,7 +93,6 @@ func isScheduleNewer(candidate, baseline string) (newer bool, equal bool) {
 	}
 	return false, false
 }
-
 func scheduleSliceEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -118,7 +104,6 @@ func scheduleSliceEqual(a, b []string) bool {
 	}
 	return true
 }
-
 func persistMeshConfigLocked(cfg *config.HubConfig, mutateRaw func(mc *config.MeshConfig)) error {
 	if cfg == nil || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return nil
@@ -139,7 +124,6 @@ func persistMeshConfigLocked(cfg *config.HubConfig, mutateRaw func(mc *config.Me
 	}
 	return err
 }
-
 func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule, bool) {
 	if h == nil {
 		return MeshDeviceSchedule{}, false
@@ -163,8 +147,7 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 		}
 		norm := normalizeMeshDeviceSchedule(s.DeviceOrder, s.OnDemandDevices, s.UpdatedAt, selfHostID)
 		if !found {
-			best = norm
-			found = true
+			best, found = norm, true
 			continue
 		}
 		newer, equal := isScheduleNewer(norm.UpdatedAt, best.UpdatedAt)
@@ -174,36 +157,27 @@ func (h *Hub) latestEventLogMeshSchedule(selfHostID string) (MeshDeviceSchedule,
 	}
 	return best, found
 }
-
 func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {
 	if h == nil {
 		return MeshDeviceSchedule{}
 	}
 	selfHostID := h.HostID()
-
 	h.lanesMu.RLock()
 	var cfgOrder, cfgOnDemand []string
 	var cfgUpdatedAt string
 	if h.cfg != nil && h.cfg.Mesh != nil {
-		cfgOrder = h.cfg.Mesh.DeviceOrder
-		cfgOnDemand = h.cfg.Mesh.OnDemandDevices
-		cfgUpdatedAt = h.cfg.Mesh.DeviceOrderUpdatedAt
+		cfgOrder, cfgOnDemand, cfgUpdatedAt = h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt
 	}
 	h.lanesMu.RUnlock()
-
 	cfgSched := normalizeMeshDeviceSchedule(cfgOrder, cfgOnDemand, cfgUpdatedAt, selfHostID)
 	evSched, hasEv := h.latestEventLogMeshSchedule(selfHostID)
 	if !hasEv {
 		return cfgSched
 	}
-
-	evEmpty := len(evSched.DeviceOrder) == 0 && len(evSched.OnDemandDevices) == 0 && evSched.UpdatedAt == ""
-	if evEmpty {
+	if evEmpty := len(evSched.DeviceOrder) == 0 && len(evSched.OnDemandDevices) == 0 && evSched.UpdatedAt == ""; evEmpty {
 		return cfgSched
 	}
-
-	adopt := false
-	cfgEmpty := len(cfgSched.DeviceOrder) == 0 && len(cfgSched.OnDemandDevices) == 0 && cfgSched.UpdatedAt == ""
+	adopt, cfgEmpty := false, len(cfgSched.DeviceOrder) == 0 && len(cfgSched.OnDemandDevices) == 0 && cfgSched.UpdatedAt == ""
 	if cfgEmpty {
 		adopt = true
 	} else {
@@ -217,25 +191,19 @@ func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {
 	if !adopt {
 		return cfgSched
 	}
-
 	h.lanesMu.Lock()
 	if h.cfg != nil && !h.isClosed() {
 		if h.cfg.Mesh == nil {
 			h.cfg.Mesh = &config.MeshConfig{}
 		}
-		h.cfg.Mesh.DeviceOrder = append([]string(nil), evSched.DeviceOrder...)
-		h.cfg.Mesh.OnDemandDevices = append([]string(nil), evSched.OnDemandDevices...)
-		h.cfg.Mesh.DeviceOrderUpdatedAt = evSched.UpdatedAt
+		h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt = append([]string(nil), evSched.DeviceOrder...), append([]string(nil), evSched.OnDemandDevices...), evSched.UpdatedAt
 		_ = persistMeshConfigLocked(h.cfg, func(mc *config.MeshConfig) {
-			mc.DeviceOrder = append([]string(nil), evSched.DeviceOrder...)
-			mc.OnDemandDevices = append([]string(nil), evSched.OnDemandDevices...)
-			mc.DeviceOrderUpdatedAt = evSched.UpdatedAt
+			mc.DeviceOrder, mc.OnDemandDevices, mc.DeviceOrderUpdatedAt = append([]string(nil), evSched.DeviceOrder...), append([]string(nil), evSched.OnDemandDevices...), evSched.UpdatedAt
 		})
 	}
 	h.lanesMu.Unlock()
 	return evSched
 }
-
 func (h *Hub) recordMeshScheduleToEventLog(sched MeshDeviceSchedule) {
 	if h == nil {
 		return
@@ -252,28 +220,22 @@ func (h *Hub) recordMeshScheduleToEventLog(sched MeshDeviceSchedule) {
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshDeviceScheduleStreamID, meshDeviceScheduleEventKind, raw)
 }
-
 func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]string) (MeshDeviceSchedule, error) {
 	if h == nil || h.cfg == nil {
 		return MeshDeviceSchedule{}, errors.New("hub unavailable")
 	}
-	selfHostID := h.HostID()
-	cur := h.MeshDeviceScheduleSnapshot()
-
+	selfHostID, cur := h.HostID(), h.MeshDeviceScheduleSnapshot()
 	var rawOnDemand []string
 	if onDemandDevices != nil {
 		rawOnDemand = *onDemandDevices
 	} else {
 		rawOnDemand = cur.OnDemandDevices
 	}
-	next := normalizeMeshDeviceSchedule(deviceOrder, rawOnDemand, "", selfHostID)
-
-	now := time.Now().UTC()
+	next, now := normalizeMeshDeviceSchedule(deviceOrder, rawOnDemand, "", selfHostID), time.Now().UTC()
 	if prevTime, ok := parseMeshScheduleTime(cur.UpdatedAt); ok && !now.After(prevTime) {
 		now = prevTime.Add(time.Nanosecond)
 	}
 	next.UpdatedAt = now.Format(state.FixedWidthUTCFormat)
-
 	onDemandSet := make(map[string]bool, len(next.OnDemandDevices))
 	for _, id := range next.OnDemandDevices {
 		onDemandSet[strings.ToLower(id)] = true
@@ -283,7 +245,6 @@ func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]str
 		orderRank[strings.ToLower(id)] = i
 	}
 	selfKey := strings.ToLower(strings.TrimSpace(selfHostID))
-
 	h.lanesMu.Lock()
 	if h.isClosed() {
 		h.lanesMu.Unlock()
@@ -295,26 +256,16 @@ func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]str
 		cp := *h.cfg.Node
 		prevNode = &cp
 	}
-
 	if h.cfg.Mesh == nil {
 		h.cfg.Mesh = &config.MeshConfig{}
 	}
-	h.cfg.Mesh.DeviceOrder = append([]string(nil), next.DeviceOrder...)
-	h.cfg.Mesh.OnDemandDevices = append([]string(nil), next.OnDemandDevices...)
-	h.cfg.Mesh.DeviceOrderUpdatedAt = next.UpdatedAt
-
-	nextLocalTier := ""
-	nextLocalWeight := 0
-	syncLocalNode := false
+	h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt = append([]string(nil), next.DeviceOrder...), append([]string(nil), next.OnDemandDevices...), next.UpdatedAt
+	nextLocalTier, nextLocalWeight, syncLocalNode := "", 0, false
 	if selfKey != "" && (h.cfg.Node == nil || h.cfg.Node.EffectivePriorityTier() != protocol.PeerPriorityClientOnly) {
 		if onDemandSet[selfKey] {
-			syncLocalNode = true
-			nextLocalTier = protocol.PeerPriorityOnDemand
-			nextLocalWeight = protocol.DefaultWeightOnDemand
+			syncLocalNode, nextLocalTier, nextLocalWeight = true, protocol.PeerPriorityOnDemand, protocol.DefaultWeightOnDemand
 		} else if idx, ok := orderRank[selfKey]; ok {
-			syncLocalNode = true
-			nextLocalTier = protocol.PeerPriorityPrimary
-			nextLocalWeight = protocol.MaxPeerPriorityWeight - idx
+			syncLocalNode, nextLocalTier, nextLocalWeight = true, protocol.PeerPriorityPrimary, protocol.MaxPeerPriorityWeight-idx
 			if nextLocalWeight < protocol.DefaultWeightPrimary {
 				nextLocalWeight = protocol.DefaultWeightPrimary
 			}
@@ -324,27 +275,18 @@ func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]str
 		if h.cfg.Node == nil {
 			h.cfg.Node = &config.NodeConfig{}
 		}
-		h.cfg.Node.PriorityTier = nextLocalTier
-		h.cfg.Node.PriorityWeight = nextLocalWeight
+		h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextLocalTier, nextLocalWeight
 	}
-
 	if err := h.persistMeshAndNodeScheduleLocked(next, syncLocalNode, nextLocalTier, nextLocalWeight); err != nil {
-		h.cfg.Mesh = prevMesh
-		h.cfg.Node = prevNode
+		h.cfg.Mesh, h.cfg.Node = prevMesh, prevNode
 		h.lanesMu.Unlock()
 		return MeshDeviceSchedule{}, fmt.Errorf("save config: %w", err)
 	}
 	h.lanesMu.Unlock()
-
 	h.recordMeshScheduleToEventLog(next)
-	h.BroadcastEvent("cluster_status", "", map[string]any{
-		"selfHostId":      selfHostID,
-		"deviceOrder":     next.DeviceOrder,
-		"onDemandDevices": next.OnDemandDevices,
-	})
+	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHostID, "deviceOrder": next.DeviceOrder, "onDemandDevices": next.OnDemandDevices})
 	return next, nil
 }
-
 func (h *Hub) persistMeshAndNodeScheduleLocked(sched MeshDeviceSchedule, syncNode bool, tier string, weight int) error {
 	if h.cfg == nil || strings.TrimSpace(h.cfg.ConfigPath) == "" {
 		return nil
@@ -353,15 +295,12 @@ func (h *Hub) persistMeshAndNodeScheduleLocked(sched MeshDeviceSchedule, syncNod
 		if raw.Mesh == nil {
 			raw.Mesh = &config.MeshConfig{}
 		}
-		raw.Mesh.DeviceOrder = append([]string(nil), sched.DeviceOrder...)
-		raw.Mesh.OnDemandDevices = append([]string(nil), sched.OnDemandDevices...)
-		raw.Mesh.DeviceOrderUpdatedAt = sched.UpdatedAt
+		raw.Mesh.DeviceOrder, raw.Mesh.OnDemandDevices, raw.Mesh.DeviceOrderUpdatedAt = append([]string(nil), sched.DeviceOrder...), append([]string(nil), sched.OnDemandDevices...), sched.UpdatedAt
 		if syncNode {
 			if raw.Node == nil {
 				raw.Node = &config.NodeConfig{}
 			}
-			raw.Node.PriorityTier = tier
-			raw.Node.PriorityWeight = weight
+			raw.Node.PriorityTier, raw.Node.PriorityWeight = tier, weight
 		}
 		return nil
 	})
@@ -374,7 +313,6 @@ func (h *Hub) persistMeshAndNodeScheduleLocked(sched MeshDeviceSchedule, syncNod
 	}
 	return err
 }
-
 func (h *Hub) SetPeerScheduleMode(peerID, mode string, knownAutoPeers []string) (MeshDeviceSchedule, error) {
 	if h == nil || h.cfg == nil {
 		return MeshDeviceSchedule{}, errors.New("hub unavailable")
@@ -388,17 +326,14 @@ func (h *Hub) SetPeerScheduleMode(peerID, mode string, knownAutoPeers []string) 
 	if normMode != "auto" && normMode != protocol.PeerPriorityOnDemand {
 		return MeshDeviceSchedule{}, fmt.Errorf("invalid schedule mode %q", mode)
 	}
-
 	if strings.EqualFold(targetID, selfHostID) && h.NodeSettings().PriorityTier == protocol.PeerPriorityClientOnly {
 		return MeshDeviceSchedule{}, errors.New("client_only peer cannot change scheduling mode")
 	}
-
 	cur := h.MeshDeviceScheduleSnapshot()
 	onDemandSet := make(map[string]bool, len(cur.OnDemandDevices))
 	for _, id := range cur.OnDemandDevices {
 		onDemandSet[strings.ToLower(id)] = true
 	}
-
 	order := append([]string(nil), cur.DeviceOrder...)
 	seenOrder := make(map[string]bool, len(order))
 	for _, id := range order {
@@ -413,12 +348,9 @@ func (h *Hub) SetPeerScheduleMode(peerID, mode string, knownAutoPeers []string) 
 		if onDemandSet[kkey] || seenOrder[kkey] {
 			continue
 		}
-		seenOrder[kkey] = true
-		order = append(order, kid)
+		seenOrder[kkey], order = true, append(order, kid)
 	}
-
-	targetKey := strings.ToLower(targetID)
-	nextOrder := make([]string, 0, len(order)+1)
+	targetKey, nextOrder := strings.ToLower(targetID), make([]string, 0, len(order)+1)
 	for _, id := range order {
 		if !strings.EqualFold(id, targetKey) {
 			nextOrder = append(nextOrder, id)
@@ -430,16 +362,13 @@ func (h *Hub) SetPeerScheduleMode(peerID, mode string, knownAutoPeers []string) 
 			nextOnDemand = append(nextOnDemand, id)
 		}
 	}
-
 	if normMode == protocol.PeerPriorityOnDemand {
 		nextOnDemand = append(nextOnDemand, targetID)
 	} else {
 		nextOrder = append(nextOrder, targetID)
 	}
-
 	return h.SetMeshDeviceSchedule(nextOrder, &nextOnDemand)
 }
-
 func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execplane.PeerCapability {
 	if h == nil || len(peers) == 0 {
 		return peers
@@ -448,11 +377,8 @@ func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execp
 	if len(sched.DeviceOrder) == 0 && len(sched.OnDemandDevices) == 0 {
 		return peers
 	}
-
 	selfHostID := strings.TrimSpace(h.HostID())
-	selfKey := strings.ToLower(selfHostID)
-
-	orderRank := make(map[string]int, len(sched.DeviceOrder))
+	selfKey, orderRank := strings.ToLower(selfHostID), make(map[string]int, len(sched.DeviceOrder))
 	for i, id := range sched.DeviceOrder {
 		key := strings.ToLower(strings.TrimSpace(id))
 		if key != "" {
@@ -466,14 +392,12 @@ func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execp
 			onDemandSet[key] = true
 		}
 	}
-
 	out := make([]execplane.PeerCapability, len(peers))
 	copy(out, peers)
 	for i := range out {
 		p := out[i]
 		if p.EffectiveTier() == execplane.PriorityClientOnly {
-			p.PriorityTier = execplane.PriorityClientOnly
-			p.PriorityWeight = 0
+			p.PriorityTier, p.PriorityWeight = execplane.PriorityClientOnly, 0
 			out[i] = p
 			continue
 		}
@@ -484,8 +408,7 @@ func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execp
 			}
 		}
 		if onDemandSet[key] {
-			p.PriorityTier = execplane.PriorityOnDemand
-			p.PriorityWeight = execplane.DefaultWeightOnDemand
+			p.PriorityTier, p.PriorityWeight = execplane.PriorityOnDemand, execplane.DefaultWeightOnDemand
 		} else if idx, ok := orderRank[key]; ok {
 			p.PriorityTier = execplane.PriorityPrimary
 			weight := protocol.MaxPeerPriorityWeight - idx
@@ -494,11 +417,9 @@ func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execp
 			}
 			p.PriorityWeight = weight
 		} else if p.EffectiveTier() == execplane.PriorityOnDemand {
-			p.PriorityTier = execplane.PriorityOnDemand
-			p.PriorityWeight = execplane.DefaultWeightOnDemand
+			p.PriorityTier, p.PriorityWeight = execplane.PriorityOnDemand, execplane.DefaultWeightOnDemand
 		} else {
-			p.PriorityTier = execplane.PriorityStandard
-			p.PriorityWeight = execplane.DefaultWeightStandard
+			p.PriorityTier, p.PriorityWeight = execplane.PriorityStandard, execplane.DefaultWeightStandard
 		}
 		out[i] = p
 	}

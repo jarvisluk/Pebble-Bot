@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,19 +20,8 @@ import (
 
 type ImageDeliveryMode string
 
-const (
-	ImageDeliveryNone         ImageDeliveryMode = "none"
-	ImageDeliveryInlineBase64 ImageDeliveryMode = "inline_base64"
-	ImageDeliveryLocalPath    ImageDeliveryMode = "local_path"
-	ImageDeliveryFileURI      ImageDeliveryMode = "file_uri"
-)
-
-const (
-	defaultMaxInlineImageBytes    = 4 << 20
-	defaultMaxImageDimension      = 2048
-	defaultMaxImagesPerTurn       = 20
-	defaultMaxNativeDocumentBytes = 10 << 20
-)
+const ImageDeliveryNone, ImageDeliveryInlineBase64, ImageDeliveryLocalPath, ImageDeliveryFileURI ImageDeliveryMode = "none", "inline_base64", "local_path", "file_uri"
+const defaultMaxInlineImageBytes, defaultMaxImageDimension, defaultMaxImagesPerTurn, defaultMaxNativeDocumentBytes = 4 << 20, 2048, 20, 10 << 20
 
 type MediaCapabilities struct {
 	ImageDelivery          ImageDeliveryMode `json:"imageDelivery"`
@@ -51,28 +41,24 @@ func (c MediaCapabilities) SupportsNativeDocument(mimeType string) bool {
 	}
 	return false
 }
-
 func (c MediaCapabilities) effectiveMaxInlineBytes() int64 {
 	if c.MaxInlineImageBytes > 0 {
 		return c.MaxInlineImageBytes
 	}
 	return defaultMaxInlineImageBytes
 }
-
 func (c MediaCapabilities) effectiveMaxDimension() int {
 	if c.MaxImageDimension > 0 {
 		return c.MaxImageDimension
 	}
 	return defaultMaxImageDimension
 }
-
 func (c MediaCapabilities) effectiveMaxImages() int {
 	if c.MaxImagesPerTurn > 0 {
 		return c.MaxImagesPerTurn
 	}
 	return defaultMaxImagesPerTurn
 }
-
 func (c MediaCapabilities) effectiveMaxNativeDocBytes() int64 {
 	if c.MaxNativeDocumentBytes > 0 {
 		return c.MaxNativeDocumentBytes
@@ -95,9 +81,7 @@ func MediaCapabilitiesOf(h Harness) MediaCapabilities {
 }
 
 type documentAttachment struct {
-	Name     string
-	MimeType string
-	DataB64  string
+	Name, MimeType, DataB64 string
 }
 
 func formatAttachmentSize(n int64) string {
@@ -112,29 +96,22 @@ func formatAttachmentSize(n int64) string {
 		return ""
 	}
 }
-
 func AppendAttachmentContextWithCaps(prompt string, atts []Attachment, caps MediaCapabilities) string {
 	trimmed := strings.TrimSpace(prompt)
 	if len(atts) == 0 {
 		return prompt
 	}
-	if trimmed == "" {
-		trimmed = "Please check the attached file(s)."
-	}
+	trimmed = cmp.Or(trimmed, "Please check the attached file(s).")
 	var lines []string
 	imgCount := 0
 	for i, a := range atts {
 		p := a.WorkspacePath
-		if p == "" {
-			p = a.Path
-		}
+		p = cmp.Or(p, a.Path)
 		if p == "" && a.Name == "" {
 			continue
 		}
 		name := strings.TrimSpace(a.Name)
-		if name == "" && p != "" {
-			name = filepath.Base(p)
-		}
+		zzSet(name == "" && p != "", &name, filepath.Base(p))
 		var metaParts []string
 		if mt := strings.TrimSpace(a.MimeType); mt != "" {
 			metaParts = append(metaParts, mt)
@@ -170,14 +147,11 @@ func AppendAttachmentContextWithCaps(prompt string, atts []Attachment, caps Medi
 	}
 	return fmt.Sprintf("%s\n\n[Attached files]\n%s", trimmed, strings.Join(lines, "\n"))
 }
-
 func readImageAttachmentsWithCaps(atts []Attachment, caps MediaCapabilities) []imageAttachment {
 	if caps.ImageDelivery == ImageDeliveryNone {
 		return nil
 	}
-	maxImages := caps.effectiveMaxImages()
-	maxDim := caps.effectiveMaxDimension()
-	maxBytes := caps.effectiveMaxInlineBytes()
+	maxImages, maxDim, maxBytes := caps.effectiveMaxImages(), caps.effectiveMaxDimension(), caps.effectiveMaxInlineBytes()
 	var out []imageAttachment
 	for _, att := range atts {
 		if att.Kind != "image" || att.Path == "" {
@@ -190,14 +164,10 @@ func readImageAttachmentsWithCaps(atts []Attachment, caps MediaCapabilities) []i
 		if err != nil || len(raw) == 0 {
 			continue
 		}
-		out = append(out, imageAttachment{
-			MimeType: mimeType,
-			DataB64:  base64.StdEncoding.EncodeToString(raw),
-		})
+		out = append(out, imageAttachment{MimeType: mimeType, DataB64: base64.StdEncoding.EncodeToString(raw)})
 	}
 	return out
 }
-
 func readNativeDocumentAttachments(atts []Attachment, caps MediaCapabilities) []documentAttachment {
 	if len(caps.NativeDocumentMIMEs) == 0 {
 		return nil
@@ -217,21 +187,15 @@ func readNativeDocumentAttachments(atts []Attachment, caps MediaCapabilities) []
 			continue
 		}
 		baseMIME := strings.ToLower(strings.TrimSpace(strings.Split(att.MimeType, ";")[0]))
-		out = append(out, documentAttachment{
-			Name:     att.Name,
-			MimeType: baseMIME,
-			DataB64:  base64.StdEncoding.EncodeToString(raw),
-		})
+		out = append(out, documentAttachment{Name: att.Name, MimeType: baseMIME, DataB64: base64.StdEncoding.EncodeToString(raw)})
 	}
 	return out
 }
-
 func prepareLocalImagePath(att Attachment, caps MediaCapabilities) string {
 	if att.Path == "" {
 		return ""
 	}
-	maxDim := caps.effectiveMaxDimension()
-	maxBytes := caps.effectiveMaxInlineBytes()
+	maxDim, maxBytes := caps.effectiveMaxDimension(), caps.effectiveMaxInlineBytes()
 	needsDerive, origRaw, err := imageNeedsDerivative(att.Path, att.MimeType, maxDim, maxBytes)
 	if err != nil || !needsDerive {
 		return att.Path
@@ -240,12 +204,7 @@ func prepareLocalImagePath(att Attachment, caps MediaCapabilities) string {
 	if err != nil || len(derived) == 0 {
 		return att.Path
 	}
-	ext := ".jpg"
-	if derivedMIME == "image/png" {
-		ext = ".png"
-	}
-	sum := sha256.Sum256(origRaw)
-	cacheDir := filepath.Join(os.TempDir(), "pebble-model-img-cache")
+	ext, sum, cacheDir := zzPick(derivedMIME == "image/png", ".png", ".jpg"), sha256.Sum256(origRaw), filepath.Join(os.TempDir(), "pebble-model-img-cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return att.Path
 	}
@@ -258,7 +217,6 @@ func prepareLocalImagePath(att Attachment, caps MediaCapabilities) string {
 	}
 	return cachePath
 }
-
 func PrepareImageBytesForModel(path, mimeType string, maxDim int, maxBytes int64) ([]byte, string, error) {
 	needsDerive, origRaw, err := imageNeedsDerivative(path, mimeType, maxDim, maxBytes)
 	if err != nil {
@@ -277,7 +235,6 @@ func PrepareImageBytesForModel(path, mimeType string, maxDim int, maxBytes int64
 	}
 	return derived, derivedMIME, nil
 }
-
 func normalizeImageMIME(mimeType string, raw []byte) string {
 	base := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
 	switch base {
@@ -290,12 +247,8 @@ func normalizeImageMIME(mimeType string, raw []byte) string {
 	if len(raw) >= 3 && raw[0] == 0xff && raw[1] == 0xd8 && raw[2] == 0xff {
 		return "image/jpeg"
 	}
-	if len(raw) >= 6 && (string(raw[:6]) == "GIF87a" || string(raw[:6]) == "GIF89a") {
-		return "image/gif"
-	}
-	return "image/png"
+	return zzPick(len(raw) >= 6 && (string(raw[:6]) == "GIF87a" || string(raw[:6]) == "GIF89a"), "image/gif", "image/png")
 }
-
 func jpegHasEXIF(raw []byte) bool {
 	if len(raw) < 4 || raw[0] != 0xff || raw[1] != 0xd8 {
 		return false
@@ -320,7 +273,6 @@ func jpegHasEXIF(raw []byte) bool {
 	}
 	return false
 }
-
 func imageNeedsDerivative(path, mimeType string, maxDim int, maxBytes int64) (bool, []byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -333,10 +285,7 @@ func imageNeedsDerivative(path, mimeType string, maxDim int, maxBytes int64) (bo
 	if mt == "image/webp" {
 		return false, raw, nil
 	}
-	if maxBytes > 0 && int64(len(raw)) > maxBytes {
-		return true, raw, nil
-	}
-	if mt == "image/jpeg" && jpegHasEXIF(raw) {
+	if maxBytes > 0 && int64(len(raw)) > maxBytes || mt == "image/jpeg" && jpegHasEXIF(raw) {
 		return true, raw, nil
 	}
 	if maxDim > 0 {
@@ -348,7 +297,6 @@ func imageNeedsDerivative(path, mimeType string, maxDim int, maxBytes int64) (bo
 	}
 	return false, raw, nil
 }
-
 func decodeStandardImage(raw []byte, mimeType string) (image.Image, error) {
 	switch mimeType {
 	case "image/png":
@@ -362,59 +310,40 @@ func decodeStandardImage(raw []byte, mimeType string) (image.Image, error) {
 		return img, err
 	}
 }
-
 func hasTransparency(img image.Image) bool {
 	b := img.Bounds()
-	stepX := max(1, b.Dx()/64)
-	stepY := max(1, b.Dy()/64)
+	stepX, stepY := max(1, b.Dx()/64), max(1, b.Dy()/64)
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
-			_, _, _, a := img.At(x, y).RGBA()
-			if a < 0xffff {
+			if _, _, _, a := img.At(x, y).RGBA(); a < 0xffff {
 				return true
 			}
 		}
 	}
 	return false
 }
-
 func resizeBilinear(src image.Image, dstW, dstH int) *image.RGBA {
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
-	if dstW <= 0 {
-		dstW = 1
-	}
-	if dstH <= 0 {
-		dstH = 1
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	xRatio := float64(sw) / float64(dstW)
-	yRatio := float64(sh) / float64(dstH)
+	zzSet(dstW <= 0, &dstW, 1)
+	zzSet(dstH <= 0, &dstH, 1)
+	dst, xRatio, yRatio := image.NewRGBA(image.Rect(0, 0, dstW, dstH)), float64(sw)/float64(dstW), float64(sh)/float64(dstH)
 	for y := 0; y < dstH; y++ {
 		sy := (float64(y)+0.5)*yRatio - 0.5
-		if sy < 0 {
-			sy = 0
-		}
+		sy = max(sy, 0)
 		y0 := int(math.Floor(sy))
-		y1 := min(y0+1, sh-1)
-		fy := sy - float64(y0)
+		y1, fy := min(y0+1, sh-1), sy-float64(y0)
 		for x := 0; x < dstW; x++ {
 			sx := (float64(x)+0.5)*xRatio - 0.5
-			if sx < 0 {
-				sx = 0
-			}
+			sx = max(sx, 0)
 			x0 := int(math.Floor(sx))
-			x1 := min(x0+1, sw-1)
-			fx := sx - float64(x0)
-
+			x1, fx := min(x0+1, sw-1), sx-float64(x0)
 			r00, g00, b00, a00 := src.At(sb.Min.X+x0, sb.Min.Y+y0).RGBA()
 			r10, g10, b10, a10 := src.At(sb.Min.X+x1, sb.Min.Y+y0).RGBA()
 			r01, g01, b01, a01 := src.At(sb.Min.X+x0, sb.Min.Y+y1).RGBA()
 			r11, g11, b11, a11 := src.At(sb.Min.X+x1, sb.Min.Y+y1).RGBA()
-
 			blend := func(c00, c10, c01, c11 uint32) uint8 {
-				top := float64(c00)*(1-fx) + float64(c10)*fx
-				bot := float64(c01)*(1-fx) + float64(c11)*fx
+				top, bot := float64(c00)*(1-fx)+float64(c10)*fx, float64(c01)*(1-fx)+float64(c11)*fx
 				v := (top*(1-fy) + bot*fy) / 257.0
 				if v < 0 {
 					return 0
@@ -424,18 +353,11 @@ func resizeBilinear(src image.Image, dstW, dstH int) *image.RGBA {
 				}
 				return uint8(math.Round(v))
 			}
-
-			dst.SetRGBA(x, y, color.RGBA{
-				R: blend(r00, r10, r01, r11),
-				G: blend(g00, g10, g01, g11),
-				B: blend(b00, b10, b01, b11),
-				A: blend(a00, a10, a01, a11),
-			})
+			dst.SetRGBA(x, y, color.RGBA{R: blend(r00, r10, r01, r11), G: blend(g00, g10, g01, g11), B: blend(b00, b10, b01, b11), A: blend(a00, a10, a01, a11)})
 		}
 	}
 	return dst
 }
-
 func deriveImageBytes(raw []byte, mimeType string, maxDim int, maxBytes int64) ([]byte, string, error) {
 	img, err := decodeStandardImage(raw, mimeType)
 	if err != nil {
@@ -449,12 +371,10 @@ func deriveImageBytes(raw []byte, mimeType string, maxDim int, maxBytes int64) (
 	curImg := img
 	if maxDim > 0 && (w > maxDim || h > maxDim) {
 		scale := float64(maxDim) / float64(max(w, h))
-		nw := max(1, int(math.Round(float64(w)*scale)))
-		nh := max(1, int(math.Round(float64(h)*scale)))
+		nw, nh := max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))
 		curImg = resizeBilinear(img, nw, nh)
 		w, h = nw, nh
 	}
-
 	transparent := mimeType == "image/png" && hasTransparency(curImg)
 	if transparent {
 		var buf bytes.Buffer
@@ -465,7 +385,6 @@ func deriveImageBytes(raw []byte, mimeType string, maxDim int, maxBytes int64) (
 			}
 		}
 	}
-
 	qualities := []int{86, 76, 65}
 	for attempt := 0; attempt < 3; attempt++ {
 		for _, q := range qualities {
@@ -480,25 +399,18 @@ func deriveImageBytes(raw []byte, mimeType string, maxDim int, maxBytes int64) (
 		if w <= 320 || h <= 320 {
 			break
 		}
-		w = max(1, int(math.Round(float64(w)*0.75)))
-		h = max(1, int(math.Round(float64(h)*0.75)))
+		w, h = max(1, int(math.Round(float64(w)*0.75))), max(1, int(math.Round(float64(h)*0.75)))
 		curImg = resizeBilinear(curImg, w, h)
 	}
-
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, curImg, &jpeg.Options{Quality: 60}); err != nil {
 		return nil, "", err
 	}
 	return buf.Bytes(), "image/jpeg", nil
 }
-
 func RenderThumbnailJPEG(path, mimeType string, maxDim int) ([]byte, string, error) {
-	if maxDim < 64 {
-		maxDim = 64
-	}
-	if maxDim > 1024 {
-		maxDim = 1024
-	}
+	maxDim = max(maxDim, 64)
+	maxDim = min(maxDim, 1024)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, "", err
@@ -519,8 +431,7 @@ func RenderThumbnailJPEG(path, mimeType string, maxDim int) ([]byte, string, err
 	outImg := img
 	if w > maxDim || h > maxDim {
 		scale := float64(maxDim) / float64(max(w, h))
-		nw := max(1, int(math.Round(float64(w)*scale)))
-		nh := max(1, int(math.Round(float64(h)*scale)))
+		nw, nh := max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))
 		outImg = resizeBilinear(img, nw, nh)
 	}
 	var buf bytes.Buffer

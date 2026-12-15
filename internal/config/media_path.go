@@ -26,35 +26,23 @@ func StateDir(cfg *HubConfig, dbPath string) string {
 	}
 	return ""
 }
-
-func MediaDir(cfg *HubConfig) string {
-	return MediaDirWithDB(cfg, "")
-}
-
+func MediaDir(cfg *HubConfig) string { return MediaDirWithDB(cfg, "") }
 func MediaDirWithDB(cfg *HubConfig, dbPath string) string {
 	if sd := StateDir(cfg, dbPath); sd != "" {
 		return filepath.Join(sd, "media")
 	}
 	return filepath.Join(os.TempDir(), "pebble-media")
 }
-
-func MediaRelDir(cfg *HubConfig) string {
-	return MediaRelDirWithDB(cfg, "")
-}
-
+func MediaRelDir(cfg *HubConfig) string { return MediaRelDirWithDB(cfg, "") }
 func MediaRelDirWithDB(cfg *HubConfig, dbPath string) string {
 	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
 		return DefaultMediaRelDir
 	}
-	root := filepath.Clean(strings.TrimSpace(cfg.ProjectRoot))
-	mediaAbs := MediaDirWithDB(cfg, dbPath)
+	root, mediaAbs := filepath.Clean(strings.TrimSpace(cfg.ProjectRoot)), MediaDirWithDB(cfg, dbPath)
 	relOS, err := filepath.Rel(root, mediaAbs)
 	if err != nil {
 		return DefaultMediaRelDir
 	}
 	rel := path.Clean(filepath.ToSlash(relOS))
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
-		return DefaultMediaRelDir
-	}
-	return rel
+	return zzPick(rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/"), DefaultMediaRelDir, rel)
 }

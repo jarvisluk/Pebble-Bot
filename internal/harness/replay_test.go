@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"errors"
 	"os"
@@ -8,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 func TestClassifyError(t *testing.T) {
@@ -20,137 +19,47 @@ func TestClassifyError(t *testing.T) {
 		stderr    string
 		wantKind  ErrorKind
 		retryable bool
-	}{
-		{
-			name:     "nil and empty stderr",
-			wantKind: ErrorKindNone,
-		},
-		{
-			name:      "http 429 rate limit",
-			err:       errors.New("claude failed: API error 429 Too Many Requests"),
-			wantKind:  ErrorKindUsageLimit,
-			retryable: true,
-		},
-		{
-			name:      "usage limit in stderr",
-			err:       errors.New("process exited"),
-			stderr:    "Error: You've hit your usage limit; resets at 18:00 UTC",
-			wantKind:  ErrorKindUsageLimit,
-			retryable: true,
-		},
-		{
-			name:      "insufficient quota",
-			err:       errors.New("insufficient_quota: credit balance is too low"),
-			wantKind:  ErrorKindUsageLimit,
-			retryable: true,
-		},
-		{
-			name:     "auth required 401",
-			err:      errors.New("HTTP 401 Unauthorized: invalid API key"),
-			wantKind: ErrorKindAuthRequired,
-		},
-		{
-			name:     "login required in stderr",
-			err:      errors.New("exit status 1"),
-			stderr:   "Not logged in. Please login first.",
-			wantKind: ErrorKindAuthRequired,
-		},
-		{
-			name:      "context deadline exceeded",
-			err:       context.DeadlineExceeded,
-			wantKind:  ErrorKindTimeout,
-			retryable: true,
-		},
-		{
-			name:      "timeout text",
-			err:       errors.New("bot timed out after 30s"),
-			wantKind:  ErrorKindTimeout,
-			retryable: true,
-		},
-		{
-			name:     "context canceled",
-			err:      context.Canceled,
-			wantKind: ErrorKindCancelled,
-		},
-		{
-			name:     "interrupted text",
-			err:      errors.New("bot interrupted"),
-			wantKind: ErrorKindCancelled,
-		},
-		{
-			name:     "generic runtime error",
-			err:      errors.New("segmentation fault in worker"),
-			wantKind: ErrorKindRuntime,
-		},
-	}
-
+	}{{name: "nil and empty stderr", wantKind: ErrorKindNone}, {name: "http 429 rate limit", err: errors.New("claude failed: API error 429 Too Many Requests"), wantKind: ErrorKindUsageLimit, retryable: true}, {name: "usage limit in stderr", err: errors.New("process exited"), stderr: "Error: You've hit your usage limit; resets at 18:00 UTC", wantKind: ErrorKindUsageLimit, retryable: true}, {name: "insufficient quota", err: errors.New("insufficient_quota: credit balance is too low"), wantKind: ErrorKindUsageLimit, retryable: true}, {name: "auth required 401", err: errors.New("HTTP 401 Unauthorized: invalid API key"), wantKind: ErrorKindAuthRequired}, {name: "login required in stderr", err: errors.New("exit status 1"), stderr: "Not logged in. Please login first.", wantKind: ErrorKindAuthRequired}, {name: "context deadline exceeded", err: context.DeadlineExceeded, wantKind: ErrorKindTimeout, retryable: true}, {name: "timeout text", err: errors.New("bot timed out after 30s"), wantKind: ErrorKindTimeout, retryable: true}, {name: "context canceled", err: context.Canceled, wantKind: ErrorKindCancelled}, {name: "interrupted text", err: errors.New("bot interrupted"), wantKind: ErrorKindCancelled}, {name: "generic runtime error", err: errors.New("segmentation fault in worker"), wantKind: ErrorKindRuntime}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ClassifyError(tc.err, tc.stderr)
-			if got.Kind != tc.wantKind {
-				t.Fatalf("Kind = %q, want %q (msg=%q)", got.Kind, tc.wantKind, got.Message)
-			}
-			if got.Retryable != tc.retryable {
-				t.Fatalf("Retryable = %v, want %v", got.Retryable, tc.retryable)
-			}
-			if tc.err != nil && !errors.Is(got, tc.err) {
-				t.Fatalf("expected Unwrap to preserve original error %v", tc.err)
-			}
+			tbFailIf(t, got.Kind != tc.wantKind, "Kind = %q, want %q (msg=%q)", got.Kind, tc.wantKind, got.Message)
+			tbFailIf(t, got.Retryable != tc.retryable, "Retryable = %v, want %v", got.Retryable, tc.retryable)
+			tbFailIf(t, tc.err != nil && !errors.Is(got, tc.err), "expected Unwrap to preserve original error %v", tc.err)
 		})
 	}
 }
 
 type minimalHarness struct{}
 
-func (minimalHarness) Kind() string  { return "minimal" }
-func (minimalHarness) Label() string { return "Minimal" }
-func (minimalHarness) RunTurn(context.Context, RunOptions) (*TurnResult, error) {
-	return nil, nil
-}
-func (minimalHarness) Models(context.Context) ([]string, error) { return nil, nil }
-func (minimalHarness) Close()                                   {}
-
+func (minimalHarness) Kind() string                                             { return "minimal" }
+func (minimalHarness) Label() string                                            { return "Minimal" }
+func (minimalHarness) RunTurn(context.Context, RunOptions) (*TurnResult, error) { return nil, nil }
+func (minimalHarness) Models(context.Context) ([]string, error)                 { return nil, nil }
+func (minimalHarness) Close()                                                   {}
 func TestHarnessCapabilitiesOf(t *testing.T) {
 	t.Parallel()
 	cl := NewClaudeHarness()
 	defer cl.Close()
 	cCaps := HarnessCapabilitiesOf(cl)
-	if !cCaps.Streaming || !cCaps.Interrupt || !cCaps.SessionResume || !cCaps.UsageLimitAware {
-		t.Fatalf("unexpected Claude capabilities: %+v", cCaps)
-	}
-	if len(cCaps.PermissionModes) != 3 {
-		t.Fatalf("expected all 3 permission modes for Claude, got %v", cCaps.PermissionModes)
-	}
-
+	tbFailIf(t, !cCaps.Streaming || !cCaps.Interrupt || !cCaps.SessionResume || !cCaps.UsageLimitAware, "unexpected Claude capabilities: %+v", cCaps)
+	tbLazyF(t, len(cCaps.PermissionModes) != 3, "expected all 3 permission modes for Claude, got %v", func() []any { return []any{cCaps.PermissionModes} })
 	acp := NewCodeBuddyHarness()
 	defer acp.Close()
 	aCaps := HarnessCapabilitiesOf(acp)
-	if !aCaps.Streaming || !aCaps.Interrupt || !aCaps.SessionResume || !aCaps.UsageLimitAware {
-		t.Fatalf("unexpected ACP capabilities: %+v", aCaps)
-	}
-
+	tbFailIf(t, !aCaps.Streaming || !aCaps.Interrupt || !aCaps.SessionResume || !aCaps.UsageLimitAware, "unexpected ACP capabilities: %+v", aCaps)
 	minCaps := HarnessCapabilitiesOf(minimalHarness{})
-	if !minCaps.Streaming || len(minCaps.PermissionModes) != 1 || minCaps.PermissionModes[0] != config.PermissionModeAuto || minCaps.UsageLimitAware {
-		t.Fatalf("unexpected minimal fallback capabilities: %+v", minCaps)
-	}
-
+	tbFailIf(t, !minCaps.Streaming || len(minCaps.PermissionModes) != 1 || minCaps.PermissionModes[0] != config.PermissionModeAuto || minCaps.UsageLimitAware, "unexpected minimal fallback capabilities: %+v", minCaps)
 	zeroCaps := HarnessCapabilitiesOf(nil)
-	if zeroCaps.Streaming || zeroCaps.Interrupt || len(zeroCaps.PermissionModes) != 0 {
-		t.Fatalf("expected zero capabilities for nil harness, got %+v", zeroCaps)
-	}
+	tbFailIf(t, zeroCaps.Streaming || zeroCaps.Interrupt || len(zeroCaps.PermissionModes) != 0, "expected zero capabilities for nil harness, got %+v", zeroCaps)
 }
-
 func TestReplayACPStreamFixtures(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	wireLog := filepath.Join(tmp, "acp-wire.log")
-	script := filepath.Join(tmp, "replay-acp")
-
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	wireLog, script := filepath.Join(tmp, "acp-wire.log"), filepath.Join(tmp, "replay-acp")
 	fixtureScript := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -195,64 +104,33 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(fixtureScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	h := NewACPHarness(ACPOptions{
-		Kind:      "codebuddy",
-		Label:     "CodeBuddy CLI",
-		Binaries:  []string{script},
-		EnvPrefix: "CODEBUDDY",
-	})
+	tbMust(t, os.WriteFile(script, []byte(fixtureScript), 0o755))
+	h := NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{script}, EnvPrefix: "CODEBUDDY"})
 	defer h.Close()
-
-	var chunks []string
-	var tools []string
+	var chunks, tools []string
 	var permSeen PermissionRequest
 	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:            config.BotConfig{ID: "r1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
-		Prompt:         "replay_ok",
-		PermissionMode: config.PermissionModeAsk,
-		OnText:         func(c string) { chunks = append(chunks, c) },
-		OnToolUse:      func(tool string) { tools = append(tools, tool) },
+		Bot: config.BotConfig{ID: "r1", Workspace: ws, PermissionMode: config.PermissionModeAsk}, Prompt: "replay_ok", PermissionMode: config.PermissionModeAsk, OnText: func(c string) { chunks = append(chunks, c) }, OnToolUse: func(tool string) { tools = append(tools, tool) },
 		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
 			permSeen = req
 			return PermissionResponse{Decision: "allow_once"}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("ACP replay_ok failed: %v", err)
-	}
-	if res.SessionID != "acp-replay-1" || res.Text != "Part 1. Part 2." {
-		t.Fatalf("unexpected ACP TurnResult: %+v", res)
-	}
-	if strings.Join(chunks, "") != "Part 1. Part 2." {
-		t.Fatalf("unexpected chunks: %v", chunks)
-	}
-	if len(tools) != 2 || tools[0] != "read_file" || tools[1] != "grep" {
-		t.Fatalf("unexpected tools: %v", tools)
-	}
-	if permSeen.ToolName != "Bash" || permSeen.Kind != "shell" {
-		t.Fatalf("unexpected permission request: %+v", permSeen)
-	}
-	cmds, err := h.ListCommands(context.Background(), config.BotConfig{ID: "r1", Workspace: ws})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil, "ACP replay_ok failed: %v", err)
+	tbFailIf(t, res.SessionID != "acp-replay-1" || res.Text != "Part 1. Part 2.", "unexpected ACP TurnResult: %+v", res)
+	tbFailIf(t, strings.Join(chunks, "") != "Part 1. Part 2.", "unexpected chunks: %v", chunks)
+	tbFailIf(t, len(tools) != 2 || tools[0] != "read_file" || tools[1] != "grep", "unexpected tools: %v", tools)
+	tbFailIf(t, permSeen.ToolName != "Bash" || permSeen.Kind != "shell", "unexpected permission request: %+v", permSeen)
+	cmds := tbVal(h.ListCommands(context.Background(), config.BotConfig{ID: "r1", Workspace: ws}))(t)
 	assertHasCommand(t, cmds, "audit")
-
 	cancelCtx, cancel := context.WithCancel(context.Background())
-	permStarted := make(chan struct{})
-	permCancelled := make(chan struct{})
+	permStarted, permCancelled := make(chan struct{}), make(chan struct{})
 	go func() {
 		<-permStarted
 		cancel()
 	}()
 	partialRes, cancelErr := h.RunTurn(cancelCtx, RunOptions{
-		Bot:            config.BotConfig{ID: "r1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
-		Prompt:         "replay_cancel",
-		PermissionMode: config.PermissionModeAsk,
+		Bot: config.BotConfig{ID: "r1", Workspace: ws, PermissionMode: config.PermissionModeAsk}, Prompt: "replay_cancel", PermissionMode: config.PermissionModeAsk,
 		OnPermission: func(pCtx context.Context, _ PermissionRequest) (PermissionResponse, error) {
 			close(permStarted)
 			<-pCtx.Done()
@@ -260,46 +138,28 @@ done
 			return PermissionResponse{Decision: "cancelled"}, pCtx.Err()
 		},
 	})
-	if cancelErr == nil || ClassifyError(cancelErr, "").Kind != ErrorKindCancelled {
-		t.Fatalf("expected cancelled classification, got err=%v classified=%+v", cancelErr, ClassifyError(cancelErr, ""))
-	}
-	if partialRes == nil || partialRes.Text != "partial-acp" {
-		t.Fatalf("expected partial text 'partial-acp', got %+v", partialRes)
-	}
+	tbLazyF(t, cancelErr == nil || ClassifyError(cancelErr, "").Kind != ErrorKindCancelled, "expected cancelled classification, got err=%v classified=%+v", func() []any { return []any{cancelErr, ClassifyError(cancelErr, "")} })
+	tbFailIf(t, partialRes == nil || partialRes.Text != "partial-acp", "expected partial text 'partial-acp', got %+v", partialRes)
 	select {
 	case <-permCancelled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("permission prompt context was not cancelled")
 	}
-
-	_, rlErr := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "r1", Workspace: ws},
-		Prompt:    "replay_rate_limit",
-		Ephemeral: true,
-	})
+	_, rlErr := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "r1", Workspace: ws}, Prompt: "replay_rate_limit", Ephemeral: true})
 	classified := ClassifyError(rlErr, "")
-	if classified.Kind != ErrorKindUsageLimit || !classified.Retryable {
-		t.Fatalf("expected usage_limit retryable error, got %+v (err=%v)", classified, rlErr)
-	}
-
+	tbFailIf(t, classified.Kind != ErrorKindUsageLimit || !classified.Retryable, "expected usage_limit retryable error, got %+v (err=%v)", classified, rlErr)
 	wireRaw, _ := os.ReadFile(wireLog)
-	wire := string(wireRaw)
-	if !strings.Contains(wire, `"optionId":"opt-once"`) || !strings.Contains(wire, `"method":"session/cancel"`) {
+	if wire := string(wireRaw); !strings.Contains(wire, `"optionId":"opt-once"`) || !strings.Contains(wire, `"method":"session/cancel"`) {
 		t.Fatalf("expected wire log to contain selected optionId and session/cancel:\n%s", wire)
 	}
 }
-
 func TestReplayClaudeStreamJSONFixtures(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	respLog := filepath.Join(tmp, "claude-replay-resp.log")
-	fakeClaude := filepath.Join(tmp, "claude")
-
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	respLog, fakeClaude := filepath.Join(tmp, "claude-replay-resp.log"), filepath.Join(tmp, "claude")
 	script := `#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
@@ -319,53 +179,23 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	h := &ClaudeHarness{
-		binary:   fakeClaude,
-		cmdCache: make(map[string][]SlashCommand),
-	}
+	tbMust(t, os.WriteFile(fakeClaude, []byte(script), 0o755))
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
-
-	var chunks []string
-	var tools []string
+	var chunks, tools []string
 	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:            config.BotConfig{ID: "c-replay", Workspace: ws, PermissionMode: config.PermissionModeAsk},
-		Prompt:         "replay_success",
-		PermissionMode: config.PermissionModeAsk,
-		OnText:         func(c string) { chunks = append(chunks, c) },
-		OnToolUse:      func(name string) { tools = append(tools, name) },
+		Bot: config.BotConfig{ID: "c-replay", Workspace: ws, PermissionMode: config.PermissionModeAsk}, Prompt: "replay_success", PermissionMode: config.PermissionModeAsk, OnText: func(c string) { chunks = append(chunks, c) }, OnToolUse: func(name string) { tools = append(tools, name) },
 		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
-			if req.ToolName != "Bash" {
-				t.Errorf("unexpected permission tool: %+v", req)
-			}
+			tbErrIf(t, req.ToolName != "Bash", "unexpected permission tool: %+v", req)
 			return PermissionResponse{Decision: "allow_once"}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("Claude replay_success failed: %v", err)
-	}
-	if res.SessionID != "cl-replay-1" || res.Usage.CostUSD != 0.0125 || res.Usage.InputTokens != 120 || res.Usage.OutputTokens != 45 || res.Usage.CacheReadTokens != 80 {
-		t.Fatalf("unexpected Claude replay TurnResult: %+v", res)
-	}
-	if len(chunks) != 2 || len(tools) != 1 || tools[0] != "Read" {
-		t.Fatalf("unexpected Claude stream callbacks: chunks=%v tools=%v", chunks, tools)
-	}
-	cmds, err := h.ListCommands(context.Background(), config.BotConfig{ID: "c-replay", Workspace: ws})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil, "Claude replay_success failed: %v", err)
+	tbFailIf(t, res.SessionID != "cl-replay-1" || res.Usage.CostUSD != 0.0125 || res.Usage.InputTokens != 120 || res.Usage.OutputTokens != 45 || res.Usage.CacheReadTokens != 80, "unexpected Claude replay TurnResult: %+v", res)
+	tbFailIf(t, len(chunks) != 2 || len(tools) != 1 || tools[0] != "Read", "unexpected Claude stream callbacks: chunks=%v tools=%v", chunks, tools)
+	cmds := tbVal(h.ListCommands(context.Background(), config.BotConfig{ID: "c-replay", Workspace: ws}))(t)
 	assertHasCommand(t, cmds, "deploy-skill")
-
-	_, ulErr := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "c-replay", Workspace: ws},
-		Prompt:    "replay_usage_limit",
-		Ephemeral: true,
-	})
+	_, ulErr := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "c-replay", Workspace: ws}, Prompt: "replay_usage_limit", Ephemeral: true})
 	classified := ClassifyError(ulErr, "")
-	if classified.Kind != ErrorKindUsageLimit || !classified.Retryable {
-		t.Fatalf("expected usage_limit retryable error, got %+v (err=%v)", classified, ulErr)
-	}
+	tbFailIf(t, classified.Kind != ErrorKindUsageLimit || !classified.Retryable, "expected usage_limit retryable error, got %+v (err=%v)", classified, ulErr)
 }

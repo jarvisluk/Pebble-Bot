@@ -12,17 +12,14 @@ import (
 
 func (s *HTTPServer) handleContextStats(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	botID := strings.TrimSpace(q.Get("botId"))
-	days := 30
+	botID, days := strings.TrimSpace(q.Get("botId")), 30
 	if rawDays := strings.TrimSpace(q.Get("days")); rawDays != "" {
 		v, err := strconv.Atoi(rawDays)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid days parameter"})
 			return
 		}
-		if v > 0 {
-			days = v
-		}
+		zzIf(v > 0, func() { days = v })
 	}
 	limit := 20
 	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
@@ -31,9 +28,7 @@ func (s *HTTPServer) handleContextStats(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid limit parameter"})
 			return
 		}
-		if v > 0 {
-			limit = v
-		}
+		zzIf(v > 0, func() { limit = v })
 	}
 	res, err := s.hub.ContextStats(botID, days, limit)
 	if err != nil {
@@ -42,7 +37,6 @@ func (s *HTTPServer) handleContextStats(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleListCacheWindows(w http.ResponseWriter, _ *http.Request) {
 	res, err := s.hub.ListCacheWindows()
 	if err != nil {
@@ -51,7 +45,6 @@ func (s *HTTPServer) handleListCacheWindows(w http.ResponseWriter, _ *http.Reque
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleStartCacheProbe(w http.ResponseWriter, r *http.Request) {
 	var req hub.StartCacheProbeRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
@@ -74,7 +67,6 @@ func (s *HTTPServer) handleStartCacheProbe(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusAccepted, job)
 }
-
 func (s *HTTPServer) handleCancelCacheProbe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProfileKey string `json:"profileKey"`
@@ -90,7 +82,6 @@ func (s *HTTPServer) handleCancelCacheProbe(w http.ResponseWriter, r *http.Reque
 	cancelled := s.hub.CancelCacheWindowProbe(req.ProfileKey)
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
 }
-
 func (s *HTTPServer) handleDeleteCacheProfile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProfileKey string `json:"profileKey"`

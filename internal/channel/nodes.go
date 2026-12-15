@@ -1,20 +1,6 @@
 package channel
 
 import (
-	"context"
-	"encoding/base64"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-
-	"github.com/coder/websocket"
-
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/execplane"
@@ -22,6 +8,19 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/coder/websocket"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 )
 
 func (s *HTTPServer) nodes() *node.Registry {
@@ -29,23 +28,13 @@ func (s *HTTPServer) nodes() *node.Registry {
 	if s.hub != nil && s.hub.Nodes() != nil {
 		reg = s.hub.Nodes()
 	} else {
-		s.nodesOnce.Do(func() {
-			s.fallbackNodes = node.NewRegistry(nil)
-		})
+		s.nodesOnce.Do(func() { s.fallbackNodes = node.NewRegistry(nil) })
 		reg = s.fallbackNodes
 	}
 	reg.SetUpdateOfferProvider(func() node.NodeUpdateOffer {
 		mgr := s.updateManager()
 		target := mgr.InstallTarget()
-		return node.NodeUpdateOffer{
-			Version:             mgr.CurrentVersion(),
-			Commit:              protocol.BuildCommit,
-			OS:                  runtime.GOOS,
-			Arch:                runtime.GOARCH,
-			InstallKind:         target.Kind,
-			MinNodeVersion:      protocol.MinNodeVersion,
-			SelfBundleAvailable: target.Supported,
-		}
+		return node.NodeUpdateOffer{Version: mgr.CurrentVersion(), Commit: protocol.BuildCommit, OS: runtime.GOOS, Arch: runtime.GOARCH, InstallKind: target.Kind, MinNodeVersion: protocol.MinNodeVersion, SelfBundleAvailable: target.Supported}
 	})
 	reg.SetDiagLogHandler(func(nodeID, nodeName string, entries []diaglog.Entry) {
 		st := s.diagLogs()
@@ -55,28 +44,19 @@ func (s *HTTPServer) nodes() *node.Registry {
 		batch := make([]diaglog.Entry, len(entries))
 		copy(batch, entries)
 		for i := range batch {
-			batch[i].Source = "node"
-			batch[i].SourceID = nodeID
-			if strings.TrimSpace(batch[i].SourceName) == "" {
-				batch[i].SourceName = nodeName
-			}
+			batch[i].Source, batch[i].SourceID = "node", nodeID
+			zzIf(strings.TrimSpace(batch[i].SourceName) == "", func() { batch[i].SourceName = nodeName })
 		}
 		st.AppendBatch(batch)
 	})
 	return reg
 }
-
 func (s *HTTPServer) handleNodes(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": s.nodes().List()})
 }
-
 func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
-	p := authPrincipalFromRequest(r)
-	if p.Kind != principalAdmin && (p.Kind != principalDevice || p.isRestrictedDeviceToken()) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "updating node priority requires admin privileges",
-			"code":  "forbidden",
-		})
+	if p := authPrincipalFromRequest(r); p.Kind != principalAdmin && (p.Kind != principalDevice || p.isRestrictedDeviceToken()) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "updating node priority requires admin privileges", "code": "forbidden"})
 		return
 	}
 	nodeID := strings.TrimSpace(r.PathValue("id"))
@@ -108,7 +88,6 @@ func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	isLocalTarget := strings.EqualFold(nodeID, "local")
 	if !isLocalTarget && s.hub != nil {
 		ns := s.hub.NodeSettings()
@@ -129,19 +108,10 @@ func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		}
 		ns := s.hub.NodeSettings()
 		id := ns.ID
-		if id == "" {
-			id = "local"
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"id":             id,
-			"name":           ns.Name,
-			"isLocal":        true,
-			"priorityTier":   ns.PriorityTier,
-			"priorityWeight": ns.PriorityWeight,
-		})
+		id = cmp.Or(id, "local")
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": ns.Name, "isLocal": true, "priorityTier": ns.PriorityTier, "priorityWeight": ns.PriorityWeight})
 		return
 	}
-
 	updated, err := s.nodes().SetPriority(nodeID, req.PriorityTier, req.PriorityWeight)
 	if err != nil {
 		if errors.Is(err, node.ErrNodeNotFound) {
@@ -153,13 +123,11 @@ func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, updated)
 }
-
 func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceNodeProtocol(w, r, 0) {
 		return
 	}
-	auth := s.nodeAuthForRequest(r)
-	resetCh := s.sseResetChan()
+	auth, resetCh := s.nodeAuthForRequest(r), s.sseResetChan()
 	if auth.TokenID == "" {
 		select {
 		case <-resetCh:
@@ -168,16 +136,12 @@ func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 	}
-
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
-
 	wsCtx, wsCancel := context.WithCancel(r.Context())
 	defer wsCancel()
 	if auth.TokenID == "" {
@@ -192,11 +156,9 @@ func (s *HTTPServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.nodes().ServeWSWithAuth(wsCtx, conn, auth)
 }
-
 func (s *HTTPServer) handleLocalNodeStub(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"available": false})
 }
-
 func (s *HTTPServer) handleNodePoll(w http.ResponseWriter, r *http.Request) {
 	var req node.PollRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
@@ -212,9 +174,7 @@ func (s *HTTPServer) handleNodePoll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "credential") || strings.Contains(err.Error(), "bound to node") {
-			status = http.StatusForbidden
-		}
+		zzIf(strings.Contains(err.Error(), "credential") || strings.Contains(err.Error(), "bound to node"), func() { status = http.StatusForbidden })
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
@@ -224,7 +184,6 @@ func (s *HTTPServer) handleNodePoll(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, cmd)
 }
-
 func (s *HTTPServer) handleNodeResult(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceNodeProtocol(w, r, 0) {
 		return
@@ -245,13 +204,11 @@ func (s *HTTPServer) handleNodeResult(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "result nodeId does not match authenticated device"})
 			return
 		}
-		senderNodeID = boundID
-		res.NodeID = boundID
+		senderNodeID, res.NodeID = boundID, boundID
 	}
 	ok := s.nodes().DeliverFromNode(senderNodeID, res)
 	writeJSON(w, http.StatusOK, map[string]any{"delivered": ok})
 }
-
 func (s *HTTPServer) handleNodeDisconnect(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID string `json:"id"`
@@ -263,14 +220,10 @@ func (s *HTTPServer) handleNodeDisconnect(w http.ResponseWriter, r *http.Request
 	s.nodes().Disconnect(req.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) resolveTargetNodeInfo(nodeID string) (node.NodeInfo, bool) {
 	if id := strings.TrimSpace(nodeID); id != "" {
-		lookup := id
-		spec := desktop.ParseTarget(id)
-		if spec.Kind == desktop.TargetKindNode && strings.TrimSpace(spec.NodeID) != "" {
-			lookup = strings.TrimSpace(spec.NodeID)
-		}
+		lookup, spec := id, desktop.ParseTarget(id)
+		zzIf(spec.Kind == desktop.TargetKindNode && strings.TrimSpace(spec.NodeID) != "", func() { lookup = strings.TrimSpace(spec.NodeID) })
 		if info, ok := s.nodes().ResolveConnected(lookup); ok {
 			return info, true
 		}
@@ -292,12 +245,9 @@ func (s *HTTPServer) resolveTargetNodeInfo(nodeID string) (node.NodeInfo, bool) 
 	}
 	return node.NodeInfo{}, false
 }
-
 func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	nodeID := r.PathValue("id")
-	if nodeID == "_default" {
-		nodeID = ""
-	}
+	zzIf(nodeID == "_default", func() { nodeID = "" })
 	if nodeID != "" {
 		if info, ok := s.resolveTargetNodeInfo(nodeID); ok && info.Connected {
 			nodeID = info.ID
@@ -313,21 +263,14 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	p := authPrincipalFromRequest(r)
-	action := strings.TrimSpace(req.Action)
+	p, action := authPrincipalFromRequest(r), strings.TrimSpace(req.Action)
 	if p.Kind == principalDevice && (strings.HasPrefix(action, "project_") || strings.HasPrefix(action, "worktree_")) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "device token is not permitted to invoke project or worktree RPCs",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "device token is not permitted to invoke project or worktree RPCs", "code": "forbidden"})
 		return
 	}
 	isScoped := p.Kind == principalScoped
 	if isScoped && strings.HasPrefix(action, "worktree_") {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "worktree RPCs are internal; use task, ripple, or worktree APIs instead",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "worktree RPCs are internal; use task, ripple, or worktree APIs instead", "code": "forbidden"})
 		return
 	}
 	var enforcedSlot string
@@ -355,18 +298,13 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		} else {
 			switch action {
 			case "project_attach", "project_checkout":
-				writeJSON(w, http.StatusForbidden, map[string]any{
-					"error": "action requires admin privileges",
-					"code":  "forbidden",
-				})
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "action requires admin privileges", "code": "forbidden"})
 				return
 			}
 		}
 	}
 	timeout := time.Duration(req.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
+	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
 	callArgs := req.Args
 	if isScoped && action == "project_sync" {
 		if s.hub == nil {
@@ -380,43 +318,21 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 		}
 		proj, ok := s.hub.ProjectConfig(syncArgs.ProjectID)
 		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]any{
-				"error": fmt.Sprintf("project %q not found", syncArgs.ProjectID),
-				"code":  "project_not_found",
-			})
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("project %q not found", syncArgs.ProjectID), "code": "project_not_found"})
 			return
 		}
 		if !p.canAccessProject(proj.ID) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "bot is not permitted to access this project",
-				"code":  "project_forbidden",
-			})
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot is not permitted to access this project", "code": "project_forbidden"})
 			return
 		}
 		dir := strings.ToLower(strings.TrimSpace(syncArgs.Direction))
 		switch dir {
 		case "", "both", "push", "fetch":
 		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"error": fmt.Sprintf("invalid sync direction %q", syncArgs.Direction),
-				"code":  project.ErrCodeInvalidConfig,
-			})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid sync direction %q", syncArgs.Direction), "code": project.ErrCodeInvalidConfig})
 			return
 		}
-		sanitized := node.ProjectSyncArgs{
-			ProjectID:       proj.ID,
-			WorkspaceID:     strings.TrimSpace(syncArgs.WorkspaceID),
-			Path:            "",
-			Direction:       dir,
-			RemoteName:      project.DefaultRemoteName,
-			RelayMode:       proj.Relay.EffectiveMode(),
-			RelayURL:        proj.Relay.URL,
-			RefNamespace:    proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:      proj.Relay.CredEnvVar,
-			ShadowWIP:       nil,
-			AutoFastForward: proj.Sync.EffectiveAutoFastForward(),
-			ExpectedRoot:    proj.RootCommit,
-		}
+		sanitized := node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: strings.TrimSpace(syncArgs.WorkspaceID), Path: "", Direction: dir, RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: nil, AutoFastForward: proj.Sync.EffectiveAutoFastForward(), ExpectedRoot: proj.RootCommit}
 		b, err := json.Marshal(sanitized)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to encode project_sync args"})
@@ -426,25 +342,16 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BotID != "" && s.hub != nil {
 		session, isolated, boundNodeID, boundSlot := s.hub.GetBotBrowserInfo(req.BotID)
-		if nodeID == "" && boundNodeID != "" {
-			nodeID = boundNodeID
-		}
+		zzIf(nodeID == "" && boundNodeID != "", func() { nodeID = boundNodeID })
 		targetNode, hasTargetNode := s.resolveTargetNodeInfo(nodeID)
 		if boundSlot != "" && (nodeID == "" || nodeID == boundNodeID) && hasTargetNode && !targetNode.HasCapability(protocol.CapNodeVirtualSlots) {
-			writeNodeUpgradeErr(
-				w,
-				http.StatusUnprocessableEntity,
-				fmt.Sprintf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details", targetNode.ID),
-				protocol.CapNodeVirtualSlots,
-			)
+			writeNodeUpgradeErr(w, http.StatusUnprocessableEntity, fmt.Sprintf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details", targetNode.ID), protocol.CapNodeVirtualSlots)
 			return
 		}
 		if req.Action == "exec" {
 			var m map[string]any
 			if len(callArgs) == 0 || json.Unmarshal(callArgs, &m) == nil {
-				if m == nil {
-					m = make(map[string]any)
-				}
+				zzIf(m == nil, func() { m = make(map[string]any) })
 				if isScoped {
 					if envMap, ok := m["env"].(map[string]any); ok && envMap != nil {
 						delete(envMap, "AGENT_BROWSER_PROFILE")
@@ -455,9 +362,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 				}
 				if !hasTargetNode || targetNode.HasCapability(protocol.CapNodeExecEnv) {
 					envMap, _ := m["env"].(map[string]any)
-					if envMap == nil {
-						envMap = make(map[string]any)
-					}
+					zzIf(envMap == nil, func() { envMap = make(map[string]any) })
 					if isScoped {
 						envMap["PEBBLE_BOT_ID"] = req.BotID
 						delete(envMap, "BOT_HUB_BOT_ID")
@@ -486,10 +391,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 						m["browserProfileBotId"] = req.BotID
 					}
 				}
-				effectiveSlot := boundSlot
-				if enforcedSlot != "" {
-					effectiveSlot = enforcedSlot
-				}
+				effectiveSlot := zzPick(enforcedSlot != "", enforcedSlot, boundSlot)
 				if effectiveSlot != "" && (enforcedSlot != "" || nodeID == "" || nodeID == boundNodeID) && (!hasTargetNode || targetNode.HasCapability(protocol.CapNodeVirtualSlots)) {
 					if isScoped {
 						m["desktopSlot"] = effectiveSlot
@@ -515,9 +417,7 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			DesktopSlot         string            `json:"desktopSlot"`
 			BrowserProfileBotID string            `json:"browserProfileBotId"`
 		}
-		if json.Unmarshal(callArgs, &execArgs) == nil &&
-			strings.TrimSpace(execArgs.DesktopSlot) == "" &&
-			strings.TrimSpace(execArgs.BrowserProfileBotID) == "" {
+		if json.Unmarshal(callArgs, &execArgs) == nil && strings.TrimSpace(execArgs.DesktopSlot) == "" && strings.TrimSpace(execArgs.BrowserProfileBotID) == "" {
 			effNodeID := strings.TrimSpace(nodeID)
 			if effNodeID == "" {
 				if sole, ok := s.resolveTargetNodeInfo(""); ok {
@@ -526,31 +426,17 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			}
 			if effNodeID != "" && s.hub.HasRemoteMeshPeer(effNodeID) {
 				cwd := strings.TrimSpace(execArgs.Cwd)
-				if cwd == "" {
-					cwd = strings.TrimSpace(execArgs.Workdir)
-				}
-				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, execplane.ShellRequest{
-					Command:    execArgs.Command,
-					Cwd:        cwd,
-					Env:        execArgs.Env,
-					TimeoutSec: req.TimeoutSec,
-				})
+				zzIf(cwd == "", func() { cwd = strings.TrimSpace(execArgs.Workdir) })
+				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, execplane.ShellRequest{Command: execArgs.Command, Cwd: cwd, Env: execArgs.Env, TimeoutSec: req.TimeoutSec})
 				if shellErr == nil && sr != nil {
-					writeJSON(w, http.StatusOK, &node.Result{
-						NodeID:   effNodeID,
-						OK:       sr.OK,
-						Output:   sr.Output,
-						ExitCode: sr.ExitCode,
-						Error:    sr.Error,
-					})
+					writeJSON(w, http.StatusOK, &node.Result{NodeID: effNodeID, OK: sr.OK, Output: sr.Output, ExitCode: sr.ExitCode, Error: sr.Error})
 					return
 				}
 				if errors.Is(shellErr, hub.ErrMeshPolicyDenied) {
 					writeJSON(w, http.StatusForbidden, map[string]any{"error": shellErr.Error()})
 					return
 				}
-				info, hasWSNode := s.nodes().Get(effNodeID)
-				if !hasWSNode || !info.Connected {
+				if info, hasWSNode := s.nodes().Get(effNodeID); !hasWSNode || !info.Connected {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": shellErr.Error()})
 					return
 				}
@@ -569,13 +455,11 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	}
 	if res != nil && res.OK && res.DataBase64 != "" {
 		if path, saveErr := s.saveNodeBinary(req.BotID, resolvedID, res); saveErr == nil {
-			res.SavedPath = path
-			res.DataBase64 = ""
+			res.SavedPath, res.DataBase64 = path, ""
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) saveNodeBinary(botID, nodeID string, res *node.Result) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(res.DataBase64)
 	if err != nil {
@@ -592,10 +476,7 @@ func (s *HTTPServer) saveNodeBinary(botID, nodeID string, res *node.Result) (str
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	ext := ".jpg"
-	if res.MimeType == "image/png" {
-		ext = ".png"
-	}
+	ext := zzPick(res.MimeType == "image/png", ".png", ".jpg")
 	name := fmt.Sprintf("%s-%d%s", filepath.Base(nodeID), time.Now().UnixMilli(), ext)
 	fullPath := filepath.Join(dir, name)
 	if err := os.WriteFile(fullPath, raw, 0o600); err != nil {

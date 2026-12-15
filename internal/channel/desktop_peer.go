@@ -1,12 +1,19 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/tunnel"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"io"
 	"net"
 	"net/http"
@@ -16,14 +23,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/mesh"
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/tunnel"
 )
 
 func (s *HTTPServer) selfHostID() string {
@@ -32,69 +31,47 @@ func (s *HTTPServer) selfHostID() string {
 	}
 	host, _ := os.Hostname()
 	host = strings.TrimSpace(host)
-	if host == "" {
-		return "pebble"
-	}
-	return host
+	return cmp.Or(host, "pebble")
 }
-
 func (s *HTTPServer) peerDesktopViewAllowed() bool {
 	if s.hub == nil || s.hub.Config() == nil {
 		return true
 	}
 	return s.hub.Config().Desktop.ShouldAllowPeerView()
 }
-
 func (s *HTTPServer) peerDesktopControlAllowed() bool {
 	if s.hub == nil || s.hub.Config() == nil {
 		return true
 	}
 	return s.hub.Config().Desktop.ShouldAllowPeerControl()
 }
-
 func (s *HTTPServer) configuredPeerHosts() []config.SyncPeerConfig {
 	if s.hub == nil {
 		return nil
 	}
 	_, peers, peerURL, peerToken := s.hub.ClusterSyncSnapshot()
-	out := make([]config.SyncPeerConfig, 0, len(peers)+1)
-	seen := make(map[string]bool)
+	out, seen := make([]config.SyncPeerConfig, 0, len(peers)+1), make(map[string]bool)
 	for _, p := range peers {
 		u := strings.TrimRight(strings.TrimSpace(p.URL), "/")
 		if u == "" {
 			continue
 		}
 		id := strings.TrimSpace(p.ID)
-		if id == "" {
-			id = strings.TrimSpace(p.Label)
-		}
-		if id == "" {
-			id = u
-		}
+		zzIf(id == "", func() { id = strings.TrimSpace(p.Label) })
+		id = cmp.Or(id, u)
 		if seen[id] {
 			continue
 		}
-		seen[id] = true
-		p.ID = id
-		p.URL = u
-		if p.Priority <= 0 {
-			p.Priority = 20
-		}
+		seen[id], p.ID, p.URL = true, id, u
+		zzIf(p.Priority <= 0, func() { p.Priority = 20 })
 		out = append(out, p)
 	}
 	if len(out) == 0 && strings.TrimSpace(peerURL) != "" {
 		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
-		out = append(out, config.SyncPeerConfig{
-			ID:       "peer",
-			Label:    "Peer Host",
-			URL:      u,
-			Token:    peerToken,
-			Priority: 20,
-		})
+		out = append(out, config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20})
 	}
 	return out
 }
-
 func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 	want := strings.TrimSpace(hostID)
 	if want == "" {
@@ -108,47 +85,32 @@ func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 	return config.SyncPeerConfig{}, false
 }
 
-const (
-	defaultPeerPoolIdleTTL       = 2 * time.Minute
-	defaultPeerPoolSweepInterval = 30 * time.Second
-	defaultPeerPoolDialTimeout   = 30 * time.Second
-)
+const defaultPeerPoolIdleTTL, defaultPeerPoolSweepInterval, defaultPeerPoolDialTimeout = 2 * time.Minute, 30 * time.Second, 30 * time.Second
 
 type peerTailcatConnectFunc func(ctx context.Context, link string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
-
 type peerTunnelPoolOptions struct {
-	baseCtx        context.Context
-	idleTTL        time.Duration
-	sweepInterval  time.Duration
-	dialTimeout    time.Duration
-	tailcatConnect peerTailcatConnectFunc
-	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
-	meshNode       func() *mesh.Node
-	now            func() time.Time
+	baseCtx                             context.Context
+	idleTTL, sweepInterval, dialTimeout time.Duration
+	tailcatConnect                      peerTailcatConnectFunc
+	tailscaleDial                       func(ctx context.Context, addr string) (net.Conn, error)
+	meshNode                            func() *mesh.Node
+	now                                 func() time.Time
 }
-
 type peerTunnelEntry struct {
-	key       string
-	baseURL   string
-	transport *http.Transport
-	closeFn   func() error
-
-	active   int
-	lastUsed time.Time
-	evicted  bool
-	closed   bool
+	key, baseURL    string
+	transport       *http.Transport
+	closeFn         func() error
+	active          int
+	lastUsed        time.Time
+	evicted, closed bool
 }
 
 func (e *peerTunnelEntry) closeNow() {
 	if e == nil {
 		return
 	}
-	if e.transport != nil {
-		e.transport.CloseIdleConnections()
-	}
-	if e.closeFn != nil {
-		_ = e.closeFn()
-	}
+	zzIf(e.transport != nil, func() { e.transport.CloseIdleConnections() })
+	zzIf(e.closeFn != nil, func() { _ = e.closeFn() })
 }
 
 type peerDialCall struct {
@@ -156,80 +118,46 @@ type peerDialCall struct {
 	entry *peerTunnelEntry
 	err   error
 }
-
 type peerTunnelPool struct {
-	ctx            context.Context
-	cancel         context.CancelFunc
-	idleTTL        time.Duration
-	sweepInterval  time.Duration
-	dialTimeout    time.Duration
-	tailcatConnect peerTailcatConnectFunc
-	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
-	meshNode       func() *mesh.Node
-	now            func() time.Time
-
-	mu         sync.Mutex
-	closed     bool
-	entries    map[string]*peerTunnelEntry
-	inflight   map[string]*peerDialCall
-	sweepTimer *time.Timer
+	ctx                                 context.Context
+	cancel                              context.CancelFunc
+	idleTTL, sweepInterval, dialTimeout time.Duration
+	tailcatConnect                      peerTailcatConnectFunc
+	tailscaleDial                       func(ctx context.Context, addr string) (net.Conn, error)
+	meshNode                            func() *mesh.Node
+	now                                 func() time.Time
+	mu                                  sync.Mutex
+	closed                              bool
+	entries                             map[string]*peerTunnelEntry
+	inflight                            map[string]*peerDialCall
+	sweepTimer                          *time.Timer
 }
 
 func newPeerTunnelPool(opts peerTunnelPoolOptions) *peerTunnelPool {
 	baseCtx := opts.baseCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
+	zzIf(baseCtx == nil, func() { baseCtx = context.Background() })
 	ctx, cancel := context.WithCancel(baseCtx)
 	idleTTL := opts.idleTTL
-	if idleTTL <= 0 {
-		idleTTL = defaultPeerPoolIdleTTL
-	}
+	zzIf(idleTTL <= 0, func() { idleTTL = defaultPeerPoolIdleTTL })
 	sweepInterval := opts.sweepInterval
-	if sweepInterval <= 0 {
-		sweepInterval = defaultPeerPoolSweepInterval
-	}
-	if sweepInterval > idleTTL {
-		sweepInterval = idleTTL
-	}
+	zzIf(sweepInterval <= 0, func() { sweepInterval = defaultPeerPoolSweepInterval })
+	sweepInterval = min(sweepInterval, idleTTL)
 	dialTimeout := opts.dialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = defaultPeerPoolDialTimeout
-	}
+	zzIf(dialTimeout <= 0, func() { dialTimeout = defaultPeerPoolDialTimeout })
 	tailcatConnect := opts.tailcatConnect
-	if tailcatConnect == nil {
-		tailcatConnect = tunnel.Connect
-	}
+	zzIf(tailcatConnect == nil, func() { tailcatConnect = tunnel.Connect })
 	nowFn := opts.now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	return &peerTunnelPool{
-		ctx:            ctx,
-		cancel:         cancel,
-		idleTTL:        idleTTL,
-		sweepInterval:  sweepInterval,
-		dialTimeout:    dialTimeout,
-		tailcatConnect: tailcatConnect,
-		tailscaleDial:  opts.tailscaleDial,
-		meshNode:       opts.meshNode,
-		now:            nowFn,
-		entries:        make(map[string]*peerTunnelEntry),
-		inflight:       make(map[string]*peerDialCall),
-	}
+	zzIf(nowFn == nil, func() { nowFn = time.Now })
+	return &peerTunnelPool{ctx: ctx, cancel: cancel, idleTTL: idleTTL, sweepInterval: sweepInterval, dialTimeout: dialTimeout, tailcatConnect: tailcatConnect, tailscaleDial: opts.tailscaleDial, meshNode: opts.meshNode, now: nowFn, entries: make(map[string]*peerTunnelEntry), inflight: make(map[string]*peerDialCall)}
 }
-
 func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, baseURL, token string, err error) {
 	rawURL := strings.TrimSpace(peer.URL)
 	if rawURL == "" {
 		return "", "", "", "", "", errors.New("peer url is empty")
 	}
 	cleanLink, linkTok := tunnel.ExtractTokenFromLink(rawURL)
-	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
-	token = strings.TrimSpace(peer.Token)
-	if token == "" {
-		token = strings.TrimSpace(linkTok)
-	}
+	cleanLink, token = strings.TrimRight(strings.TrimSpace(cleanLink), "/"), strings.TrimSpace(peer.Token)
+	zzIf(token == "", func() { token = strings.TrimSpace(linkTok) })
 	lower := strings.ToLower(cleanLink)
 	if strings.HasPrefix(lower, "mesh://") {
 		if _, _, merr := tunnel.ParseMeshLink(cleanLink); merr != nil {
@@ -257,14 +185,12 @@ func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, bas
 	}
 	return cleanLink, "http", "", cleanLink, token, nil
 }
-
 func (p *peerTunnelPool) ensureSweepTimerLocked() {
 	if p.closed || len(p.entries) == 0 || p.sweepTimer != nil {
 		return
 	}
 	p.sweepTimer = time.AfterFunc(p.sweepInterval, p.sweepIdle)
 }
-
 func (p *peerTunnelPool) collectExpiredLocked() []*peerTunnelEntry {
 	now := p.now()
 	var expired []*peerTunnelEntry
@@ -272,15 +198,11 @@ func (p *peerTunnelPool) collectExpiredLocked() []*peerTunnelEntry {
 		if e.active == 0 && !e.lastUsed.IsZero() && now.Sub(e.lastUsed) >= p.idleTTL {
 			delete(p.entries, k)
 			e.evicted = true
-			if !e.closed {
-				e.closed = true
-				expired = append(expired, e)
-			}
+			zzIf(!e.closed, func() { e.closed = true; expired = append(expired, e) })
 		}
 	}
 	return expired
 }
-
 func (p *peerTunnelPool) sweepIdle() {
 	p.mu.Lock()
 	p.sweepTimer = nil
@@ -289,35 +211,24 @@ func (p *peerTunnelPool) sweepIdle() {
 		return
 	}
 	expired := p.collectExpiredLocked()
-	if len(p.entries) > 0 {
-		p.ensureSweepTimerLocked()
-	}
+	zzIf(len(p.entries) > 0, func() { p.ensureSweepTimerLocked() })
 	p.mu.Unlock()
-
 	for _, e := range expired {
 		e.closeNow()
 	}
 }
-
 func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peerTunnelEntry, error) {
 	dialCtx, cancel := context.WithTimeout(p.ctx, p.dialTimeout)
 	defer cancel()
-
 	switch kind {
 	case "mesh":
-		var (
-			dial    func(context.Context) (net.Conn, error)
-			closeFn func() error
-			err     error
-		)
+		var dial func(context.Context) (net.Conn, error)
+		var closeFn func() error
+		var err error
 		if p.meshNode != nil {
 			if mn := p.meshNode(); mn != nil {
 				var mtr *tunnel.MeshTransport
-				mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{
-					Node:       mn,
-					OwnsNode:   false,
-					StreamKind: mesh.StreamHTTP,
-				})
+				mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: mn, OwnsNode: false, StreamKind: mesh.StreamHTTP})
 				if err == nil {
 					if _, derr := mtr.Node().DialTarget(dialCtx, dialTarget); derr != nil {
 						_ = mtr.Close()
@@ -330,107 +241,47 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 			}
 		}
 		if dial == nil && err == nil {
-			dial, closeFn, err = tunnel.ConnectMesh(dialCtx, dialTarget, tunnel.MeshTransportOptions{
-				StreamKind: mesh.StreamHTTP,
-			})
+			dial, closeFn, err = tunnel.ConnectMesh(dialCtx, dialTarget, tunnel.MeshTransportOptions{StreamKind: mesh.StreamHTTP})
 		}
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{
-			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
-		}
-		return &peerTunnelEntry{
-			key:       key,
-			baseURL:   baseURL,
-			transport: tr,
-			closeFn:   closeFn,
-			lastUsed:  p.now(),
-		}, nil
-
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{
-			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
-		}
-		return &peerTunnelEntry{
-			key:       key,
-			baseURL:   baseURL,
-			transport: tr,
-			closeFn:   closeFn,
-			lastUsed:  p.now(),
-		}, nil
-
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailscale":
-		tr := &http.Transport{
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
-		}
+		tr := &http.Transport{MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
 		if p.tailscaleDial != nil {
-			targetAddr := dialTarget
-			dialFn := p.tailscaleDial
-			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
-				return dialFn(dctx, targetAddr)
-			}
+			targetAddr, dialFn := dialTarget, p.tailscaleDial
+			tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) { return dialFn(dctx, targetAddr) }
 		}
-		return &peerTunnelEntry{
-			key:       key,
-			baseURL:   baseURL,
-			transport: tr,
-			lastUsed:  p.now(),
-		}, nil
-
+		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	default:
-		tr := &http.Transport{
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
-		}
-		return &peerTunnelEntry{
-			key:       key,
-			baseURL:   baseURL,
-			transport: tr,
-			lastUsed:  p.now(),
-		}, nil
+		tr := &http.Transport{MaxIdleConns: 16, MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024}
+		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, lastUsed: p.now()}, nil
 	}
 }
-
 func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig) (*peerTunnelEntry, string, error) {
 	key, kind, dialTarget, baseURL, token, err := normalizePeerTarget(peer)
 	if err != nil {
 		return nil, "", err
 	}
-
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
 			return nil, "", errors.New("peer tunnel pool is closed")
 		}
 		expired := p.collectExpiredLocked()
-
 		if e := p.entries[key]; e != nil && !e.evicted {
 			e.active++
 			e.lastUsed = p.now()
@@ -440,25 +291,19 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 			}
 			return e, token, nil
 		}
-
-		call := p.inflight[key]
-		leader := false
+		call, leader := p.inflight[key], false
 		if call == nil {
 			call = &peerDialCall{done: make(chan struct{})}
-			p.inflight[key] = call
-			leader = true
+			p.inflight[key], leader = call, true
 		}
 		p.mu.Unlock()
-
 		for _, ex := range expired {
 			ex.closeNow()
 		}
-
 		if leader {
 			go func() {
 				entry, derr := p.dialEntry(kind, key, dialTarget, baseURL)
 				var closeAfterUnlock *peerTunnelEntry
-
 				p.mu.Lock()
 				delete(p.inflight, key)
 				if derr != nil {
@@ -476,13 +321,9 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 				}
 				close(call.done)
 				p.mu.Unlock()
-
-				if closeAfterUnlock != nil {
-					closeAfterUnlock.closeNow()
-				}
+				zzIf(closeAfterUnlock != nil, func() { closeAfterUnlock.closeNow() })
 			}()
 		}
-
 		select {
 		case <-call.done:
 			if call.err != nil {
@@ -495,53 +336,34 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 		}
 	}
 }
-
 func (p *peerTunnelPool) release(entry *peerTunnelEntry) {
 	if p == nil || entry == nil {
 		return
 	}
 	var shouldClose bool
 	p.mu.Lock()
-	if entry.active > 0 {
-		entry.active--
-	}
+	zzIf(entry.active > 0, func() { entry.active-- })
 	entry.lastUsed = p.now()
-	if entry.evicted && entry.active == 0 && !entry.closed {
-		entry.closed = true
-		shouldClose = true
-	}
+	zzIf(entry.evicted && entry.active == 0 && !entry.closed, func() { entry.closed, shouldClose = true, true })
 	p.mu.Unlock()
-
-	if shouldClose {
-		entry.closeNow()
-	}
+	zzIf(shouldClose, func() { entry.closeNow() })
 }
-
 func (p *peerTunnelPool) evict(entry *peerTunnelEntry) {
 	if p == nil || entry == nil {
 		return
 	}
 	var shouldClose bool
 	p.mu.Lock()
-	if p.entries[entry.key] == entry {
-		delete(p.entries, entry.key)
-	}
+	zzIf(p.entries[entry.key] == entry, func() { delete(p.entries, entry.key) })
 	entry.evicted = true
-	if entry.active == 0 && !entry.closed {
-		entry.closed = true
-		shouldClose = true
-	}
+	zzIf(entry.active == 0 && !entry.closed, func() { entry.closed, shouldClose = true, true })
 	if len(p.entries) == 0 && p.sweepTimer != nil {
 		p.sweepTimer.Stop()
 		p.sweepTimer = nil
 	}
 	p.mu.Unlock()
-
-	if shouldClose {
-		entry.closeNow()
-	}
+	zzIf(shouldClose, func() { entry.closeNow() })
 }
-
 func (p *peerTunnelPool) Close() {
 	if p == nil {
 		return
@@ -560,19 +382,14 @@ func (p *peerTunnelPool) Close() {
 	for k, e := range p.entries {
 		delete(p.entries, k)
 		e.evicted = true
-		if !e.closed {
-			e.closed = true
-			toClose = append(toClose, e)
-		}
+		zzIf(!e.closed, func() { e.closed = true; toClose = append(toClose, e) })
 	}
 	p.mu.Unlock()
-
 	p.cancel()
 	for _, e := range toClose {
 		e.closeNow()
 	}
 }
-
 func (p *peerTunnelPool) len() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -587,25 +404,17 @@ type peerRoundTripper struct {
 func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req != nil && (req.Header.Get(protocol.HeaderProtocol) == "" || req.Header.Get(protocol.HeaderVersion) == "") {
 		clone := req.Clone(req.Context())
-		if clone.Header.Get(protocol.HeaderProtocol) == "" {
-			clone.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
-		}
-		if clone.Header.Get(protocol.HeaderVersion) == "" {
-			clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion)
-		}
+		zzIf(clone.Header.Get(protocol.HeaderProtocol) == "", func() { clone.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol)) })
+		zzIf(clone.Header.Get(protocol.HeaderVersion) == "", func() { clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion) })
 		req = clone
 	}
 	resp, err := rt.entry.transport.RoundTrip(req)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		rt.pool.evict(rt.entry)
-	}
+	zzIf(err != nil && !errors.Is(err, context.Canceled), func() { rt.pool.evict(rt.entry) })
 	return resp, err
 }
 
-var (
-	serverPeerPoolsMu sync.Mutex
-	serverPeerPools   = make(map[*HTTPServer]*peerTunnelPool)
-)
+var serverPeerPoolsMu sync.Mutex
+var serverPeerPools = make(map[*HTTPServer]*peerTunnelPool)
 
 func (s *HTTPServer) peerPool() *peerTunnelPool {
 	serverPeerPoolsMu.Lock()
@@ -635,19 +444,15 @@ func (s *HTTPServer) peerPool() *peerTunnelPool {
 	})
 	serverPeerPools[s] = p
 	serverPeerPoolsMu.Unlock()
-
 	go func() {
 		<-baseCtx.Done()
 		p.Close()
 		serverPeerPoolsMu.Lock()
-		if serverPeerPools[s] == p {
-			delete(serverPeerPools, s)
-		}
+		zzIf(serverPeerPools[s] == p, func() { delete(serverPeerPools, s) })
 		serverPeerPoolsMu.Unlock()
 	}()
 	return p
 }
-
 func (s *HTTPServer) setPeerPoolForTest(p *peerTunnelPool) func() {
 	serverPeerPoolsMu.Lock()
 	prev := serverPeerPools[s]
@@ -666,51 +471,26 @@ func (s *HTTPServer) setPeerPoolForTest(p *peerTunnelPool) func() {
 		serverPeerPoolsMu.Unlock()
 	}
 }
-
 func (s *HTTPServer) dialPeerHTTP(ctx context.Context, peer config.SyncPeerConfig, timeout time.Duration) (*http.Client, string, string, func(), error) {
-	if timeout <= 0 {
-		timeout = 6 * time.Second
-	}
+	zzIf(timeout <= 0, func() { timeout = 6 * time.Second })
 	pool := s.peerPool()
 	entry, peerToken, err := pool.acquire(ctx, peer)
 	if err != nil {
 		return nil, "", "", func() {}, err
 	}
-	cli := &http.Client{
-		Timeout: timeout,
-		Transport: &peerRoundTripper{
-			pool:  pool,
-			entry: entry,
-		},
-	}
+	cli := &http.Client{Timeout: timeout, Transport: &peerRoundTripper{pool: pool, entry: entry}}
 	var releaseOnce sync.Once
-	cleanup := func() {
-		releaseOnce.Do(func() {
-			pool.release(entry)
-		})
-	}
+	cleanup := func() { releaseOnce.Do(func() { pool.release(entry) }) }
 	return cli, entry.baseURL, peerToken, cleanup, nil
 }
-
-func (s *HTTPServer) dialPeerWebSocket(
-	ctx context.Context,
-	hostID string,
-	endpointPath string,
-	extraHeaders http.Header,
-) (*websocket.Conn, *http.Response, func(), error) {
+func (s *HTTPServer) dialPeerWebSocket(ctx context.Context, hostID, endpointPath string, extraHeaders http.Header) (*websocket.Conn, *http.Response, func(), error) {
 	peer, ok := s.findPeerHost(hostID)
 	if !ok {
 		return nil, nil, func() {}, fmt.Errorf("peer host %q not configured", hostID)
 	}
 	return s.dialPeerWebSocketConfig(ctx, peer, endpointPath, extraHeaders)
 }
-
-func (s *HTTPServer) dialPeerWebSocketConfig(
-	ctx context.Context,
-	peer config.SyncPeerConfig,
-	endpointPath string,
-	extraHeaders http.Header,
-) (*websocket.Conn, *http.Response, func(), error) {
+func (s *HTTPServer) dialPeerWebSocketConfig(ctx context.Context, peer config.SyncPeerConfig, endpointPath string, extraHeaders http.Header) (*websocket.Conn, *http.Response, func(), error) {
 	pool := s.peerPool()
 	entry, peerToken, err := pool.acquire(ctx, peer)
 	if err != nil {
@@ -720,55 +500,30 @@ func (s *HTTPServer) dialPeerWebSocketConfig(
 	for k, vals := range extraHeaders {
 		hdr[k] = append([]string(nil), vals...)
 	}
-	if hdr.Get(protocol.HeaderProtocol) == "" {
-		hdr.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
-	}
-	if peerToken != "" && hdr.Get("Authorization") == "" {
-		hdr.Set("Authorization", "Bearer "+peerToken)
-	}
-	if endpointPath != "" && !strings.HasPrefix(endpointPath, "/") {
-		endpointPath = "/" + endpointPath
-	}
-	wsClient := &http.Client{
-		Transport: entry.transport,
-	}
-	conn, resp, err := websocket.Dial(ctx, entry.baseURL+endpointPath, &websocket.DialOptions{
-		HTTPClient: wsClient,
-		HTTPHeader: hdr,
-	})
+	zzIf(hdr.Get(protocol.HeaderProtocol) == "", func() { hdr.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol)) })
+	zzIf(peerToken != "" && hdr.Get("Authorization") == "", func() { hdr.Set("Authorization", "Bearer "+peerToken) })
+	zzIf(endpointPath != "" && !strings.HasPrefix(endpointPath, "/"), func() { endpointPath = "/" + endpointPath })
+	wsClient := &http.Client{Transport: entry.transport}
+	conn, resp, err := websocket.Dial(ctx, entry.baseURL+endpointPath, &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: hdr})
 	if err != nil {
-		if resp == nil && !errors.Is(err, context.Canceled) {
-			pool.evict(entry)
-		}
+		zzIf(resp == nil && !errors.Is(err, context.Canceled), func() { pool.evict(entry) })
 		pool.release(entry)
 		return nil, resp, func() {}, err
 	}
 	var releaseOnce sync.Once
-	cleanup := func() {
-		releaseOnce.Do(func() {
-			pool.release(entry)
-		})
-	}
+	cleanup := func() { releaseOnce.Do(func() { pool.release(entry) }) }
 	return conn, resp, cleanup, nil
 }
-
 func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.Conn, clientReadLimit, peerReadLimit int64) error {
-	if clientReadLimit > 0 {
-		clientConn.SetReadLimit(clientReadLimit)
-	}
-	if peerReadLimit > 0 {
-		peerConn.SetReadLimit(peerReadLimit)
-	}
-
+	zzIf(clientReadLimit > 0, func() { clientConn.SetReadLimit(clientReadLimit) })
+	zzIf(peerReadLimit > 0, func() { peerConn.SetReadLimit(peerReadLimit) })
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
 	type pumpResult struct {
 		err      error
 		fromPeer bool
 	}
 	resCh := make(chan pumpResult, 2)
-
 	pump := func(src, dst *websocket.Conn, fromPeer bool) {
 		for {
 			typ, data, err := src.Read(sctx)
@@ -782,18 +537,12 @@ func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.C
 			}
 		}
 	}
-
 	go pump(peerConn, clientConn, true)
 	go pump(clientConn, peerConn, false)
-
 	first := <-resCh
 	if code := websocket.CloseStatus(first.err); isValidWireCloseCode(code) {
 		var dst *websocket.Conn
-		if first.fromPeer {
-			dst = clientConn
-		} else {
-			dst = peerConn
-		}
+		dst = zzPick(first.fromPeer, clientConn, peerConn)
 		doneClose := make(chan struct{})
 		go func() {
 			defer close(doneClose)
@@ -810,7 +559,6 @@ func splicePeerWebSockets(ctx context.Context, clientConn, peerConn *websocket.C
 	_ = clientConn.CloseNow()
 	_ = peerConn.CloseNow()
 	<-resCh
-
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -825,55 +573,34 @@ type peerVideoFrame struct {
 	data []byte
 }
 
-func splicePeerV2VideoWebSockets(
-	ctx context.Context,
-	clientConn, peerConn *websocket.Conn,
-	clientReadLimit, peerReadLimit int64,
-	writeTimeout time.Duration,
-) error {
-	if clientReadLimit > 0 {
-		clientConn.SetReadLimit(clientReadLimit)
-	}
-	if peerReadLimit > 0 {
-		peerConn.SetReadLimit(peerReadLimit)
-	}
-	if writeTimeout <= 0 {
-		writeTimeout = v2VideoWriteTimeout
-	}
-
+func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *websocket.Conn, clientReadLimit, peerReadLimit int64, writeTimeout time.Duration) error {
+	zzIf(clientReadLimit > 0, func() { clientConn.SetReadLimit(clientReadLimit) })
+	zzIf(peerReadLimit > 0, func() { peerConn.SetReadLimit(peerReadLimit) })
+	zzIf(writeTimeout <= 0, func() { writeTimeout = v2VideoWriteTimeout })
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
 	type pumpResult struct {
 		err      error
 		fromPeer bool
 	}
 	resCh := make(chan pumpResult, 2)
-
-	var (
-		qMu          sync.Mutex
-		ctrlQueue    []peerVideoFrame
-		cfgFrame     *peerVideoFrame
-		keyFrame     *peerVideoFrame
-		stillFrame   *peerVideoFrame
-		deltaQueue   []peerVideoFrame
-		needKey      bool
-		peerDone     bool
-		peerErr      error
-		peerWriteMu  sync.Mutex
-		lastKeyReqAt time.Time
-		qNotify      = make(chan struct{}, 1)
-		readerWG     sync.WaitGroup
-	)
+	var qMu sync.Mutex
+	var ctrlQueue []peerVideoFrame
+	var cfgFrame, keyFrame, stillFrame *peerVideoFrame
+	var deltaQueue []peerVideoFrame
+	var needKey, peerDone bool
+	var peerErr error
+	var peerWriteMu sync.Mutex
+	var lastKeyReqAt time.Time
+	var qNotify = make(chan struct{}, 1)
+	var readerWG sync.WaitGroup
 	const maxPeerSpliceDeltas = 3
-
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
 		default:
 		}
 	}
-
 	writeToPeer := func(typ websocket.MessageType, data []byte) error {
 		peerWriteMu.Lock()
 		defer peerWriteMu.Unlock()
@@ -881,7 +608,6 @@ func splicePeerV2VideoWebSockets(
 		defer wcancel()
 		return peerConn.Write(wctx, typ, data)
 	}
-
 	requestPeerKeyframe := func() {
 		now := time.Now()
 		qMu.Lock()
@@ -895,7 +621,6 @@ func splicePeerV2VideoWebSockets(
 			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
 		}()
 	}
-
 	popNext := func() (peerVideoFrame, bool, bool, error) {
 		qMu.Lock()
 		defer qMu.Unlock()
@@ -926,7 +651,6 @@ func splicePeerV2VideoWebSockets(
 		}
 		return peerVideoFrame{}, false, peerDone, peerErr
 	}
-
 	readerWG.Add(1)
 	go func() {
 		defer readerWG.Done()
@@ -934,8 +658,7 @@ func splicePeerV2VideoWebSockets(
 			typ, data, err := peerConn.Read(sctx)
 			if err != nil {
 				qMu.Lock()
-				peerDone = true
-				peerErr = err
+				peerDone, peerErr = true, err
 				qMu.Unlock()
 				notifyWriter()
 				return
@@ -961,37 +684,29 @@ func splicePeerV2VideoWebSockets(
 			switch hdr.MsgType {
 			case V2MsgCodecConfig:
 				cp := f
-				cfgFrame = &cp
-				deltaQueue = deltaQueue[:0]
+				cfgFrame, deltaQueue = &cp, deltaQueue[:0]
 			case V2MsgStillJPEG:
 				cp := f
 				stillFrame = &cp
 			case V2MsgVideoFrame:
 				if hdr.Flags&V2FlagKey != 0 {
 					cp := f
-					keyFrame = &cp
-					deltaQueue = deltaQueue[:0]
-					needKey = false
+					keyFrame, deltaQueue, needKey = &cp, deltaQueue[:0], false
 				} else if !needKey {
 					if len(deltaQueue) < maxPeerSpliceDeltas {
 						deltaQueue = append(deltaQueue, f)
 					} else {
-						deltaQueue = deltaQueue[:0]
-						needKey = true
-						wantKey = true
+						deltaQueue, needKey, wantKey = deltaQueue[:0], true, true
 					}
 				}
 			default:
 				ctrlQueue = append(ctrlQueue, f)
 			}
 			qMu.Unlock()
-			if wantKey {
-				requestPeerKeyframe()
-			}
+			zzIf(wantKey, func() { requestPeerKeyframe() })
 			notifyWriter()
 		}
 	}()
-
 	go func() {
 		for {
 			for {
@@ -1019,7 +734,6 @@ func splicePeerV2VideoWebSockets(
 			}
 		}
 	}()
-
 	go func() {
 		for {
 			typ, data, err := clientConn.Read(sctx)
@@ -1033,15 +747,10 @@ func splicePeerV2VideoWebSockets(
 			}
 		}
 	}()
-
 	first := <-resCh
 	if code := websocket.CloseStatus(first.err); isValidWireCloseCode(code) {
 		var dst *websocket.Conn
-		if first.fromPeer {
-			dst = clientConn
-		} else {
-			dst = peerConn
-		}
+		dst = zzPick(first.fromPeer, clientConn, peerConn)
 		doneClose := make(chan struct{})
 		go func() {
 			defer close(doneClose)
@@ -1059,7 +768,6 @@ func splicePeerV2VideoWebSockets(
 	_ = peerConn.CloseNow()
 	<-resCh
 	readerWG.Wait()
-
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -1068,16 +776,9 @@ func splicePeerV2VideoWebSockets(
 	}
 	return first.err
 }
-
 func isValidWireCloseCode(code websocket.StatusCode) bool {
 	switch code {
-	case websocket.StatusNormalClosure,
-		websocket.StatusGoingAway,
-		websocket.StatusProtocolError,
-		websocket.StatusUnsupportedData,
-		websocket.StatusPolicyViolation,
-		websocket.StatusMessageTooBig,
-		websocket.StatusInternalError:
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusProtocolError, websocket.StatusUnsupportedData, websocket.StatusPolicyViolation, websocket.StatusMessageTooBig, websocket.StatusInternalError:
 		return true
 	default:
 		return code >= 3000 && code <= 4999
@@ -1085,9 +786,8 @@ func isValidWireCloseCode(code websocket.StatusCode) bool {
 }
 
 type peerHTTPError struct {
-	Status int
-	Code   string
-	Msg    string
+	Status    int
+	Code, Msg string
 }
 
 func (e *peerHTTPError) Error() string {
@@ -1096,8 +796,7 @@ func (e *peerHTTPError) Error() string {
 	}
 	return fmt.Sprintf("peer desktop request failed (http %d)", e.Status)
 }
-
-func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, endpointPath string, body any, out any) error {
+func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, endpointPath string, body, out any) error {
 	peer, ok := s.findPeerHost(hostID)
 	if !ok {
 		return fmt.Errorf("peer host %q not configured", hostID)
@@ -1107,7 +806,6 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 		return err
 	}
 	defer cleanup()
-
 	var reader io.Reader
 	if body != nil {
 		b, merr := json.Marshal(body)
@@ -1120,12 +818,8 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 	if err != nil {
 		return err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
+	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
+	zzIf(tok != "", func() { req.Header.Set("Authorization", "Bearer "+tok) })
 	resp, err := cli.Do(req)
 	if err != nil {
 		return err
@@ -1141,37 +835,19 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 			Code  string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &errPayload)
-		return &peerHTTPError{
-			Status: resp.StatusCode,
-			Code:   errPayload.Code,
-			Msg:    strings.TrimSpace(errPayload.Error),
-		}
+		return &peerHTTPError{Status: resp.StatusCode, Code: errPayload.Code, Msg: strings.TrimSpace(errPayload.Error)}
 	}
 	if out != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, out)
 	}
 	return nil
 }
-
-func (s *HTTPServer) fetchPeerGridThumb(
-	ctx context.Context,
-	hostID, slot string,
-	maxDim, quality int,
-	ifNoneMatchHash string,
-) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
+func (s *HTTPServer) fetchPeerGridThumb(ctx context.Context, hostID, slot string, maxDim, quality int, ifNoneMatchHash string) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
 	q := url.Values{}
-	if slot != "" {
-		q.Set("slot", slot)
-	}
-	if maxDim > 0 {
-		q.Set("maxDim", strconv.Itoa(maxDim))
-	}
-	if quality > 0 {
-		q.Set("quality", strconv.Itoa(quality))
-	}
-	if ifNoneMatchHash != "" {
-		q.Set("ifNoneMatchHash", ifNoneMatchHash)
-	}
+	zzIf(slot != "", func() { q.Set("slot", slot) })
+	zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
+	zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
+	zzIf(ifNoneMatchHash != "", func() { q.Set("ifNoneMatchHash", ifNoneMatchHash) })
 	var resp struct {
 		Asleep     bool   `json:"asleep"`
 		Unchanged  bool   `json:"unchanged"`
@@ -1189,15 +865,10 @@ func (s *HTTPServer) fetchPeerGridThumb(
 	}
 	if resp.Asleep {
 		st := resp.PowerState
-		if st == "" {
-			st = "frozen"
-		}
+		st = cmp.Or(st, "frozen")
 		return nil, "", st, false, nil
 	}
-	if resp.Unchanged {
-		return nil, resp.Hash, "live", true, nil
-	}
-	if resp.JPEGBase64 == "" {
+	if resp.Unchanged || resp.JPEGBase64 == "" {
 		return nil, resp.Hash, "live", true, nil
 	}
 	raw, derr := base64.StdEncoding.DecodeString(resp.JPEGBase64)
@@ -1205,33 +876,22 @@ func (s *HTTPServer) fetchPeerGridThumb(
 		return nil, "", "live", false, derr
 	}
 	h := resp.Hash
-	if h == "" {
-		h = desktop.FrameBytesHash(raw)
-	}
+	zzIf(h == "", func() { h = desktop.FrameBytesHash(raw) })
 	return raw, h, "live", false, nil
 }
-
 func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  "peer_view_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
 	maxDim, _ := strconv.Atoi(r.URL.Query().Get("maxDim"))
 	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
 	ifNone := strings.TrimSpace(r.URL.Query().Get("ifNoneMatchHash"))
-	if maxDim <= 0 {
-		maxDim = 640
-	}
-	if quality <= 0 {
-		quality = 62
-	}
+	zzIf(maxDim <= 0, func() { maxDim = 640 })
+	zzIf(quality <= 0, func() { quality = 62 })
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -1239,50 +899,26 @@ func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Reque
 	}
 	fr, hash, pState, err := eng.FrameIfAwake(ctx, maxDim, quality)
 	if errors.Is(err, desktop.ErrVirtualScreenAsleep) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"asleep":     true,
-			"powerState": string(pState),
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"asleep": true, "powerState": string(pState)})
 		return
 	}
 	if err != nil {
-		status := http.StatusBadRequest
-		payload := map[string]any{"error": err.Error()}
+		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		if desktop.IsScreenRecordingDeniedError(err) {
-			status = http.StatusForbidden
-			payload["code"] = "screen_recording_denied"
+			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
 		}
 		writeJSON(w, status, payload)
 		return
 	}
 	if ifNone != "" && hash == ifNone {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"unchanged":  true,
-			"hash":       hash,
-			"powerState": string(pState),
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"unchanged": true, "hash": hash, "powerState": string(pState)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"jpegBase64":    fr.JPEGBase64,
-		"imageWidth":    fr.ImageWidth,
-		"imageHeight":   fr.ImageHeight,
-		"logicalX":      fr.LogicalX,
-		"logicalY":      fr.LogicalY,
-		"logicalWidth":  fr.LogicalWidth,
-		"logicalHeight": fr.LogicalHeight,
-		"hash":          hash,
-		"powerState":    string(pState),
-		"timestamp":     fr.Timestamp,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(pState), "timestamp": fr.Timestamp})
 }
-
 func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  "peer_view_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
@@ -1300,33 +936,21 @@ func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Reque
 	}
 	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil && st != nil {
 		m := hooks.displayMetrics(ctx, slot)
-		st.LogicalX = m.LogicalX
-		st.LogicalY = m.LogicalY
-		st.LogicalWidth = m.LogicalWidth
-		st.LogicalHeight = m.LogicalHeight
+		st.LogicalX, st.LogicalY, st.LogicalWidth, st.LogicalHeight = m.LogicalX, m.LogicalY, m.LogicalWidth, m.LogicalHeight
 	}
-	respPayload := map[string]any{
-		"status":           st,
-		"allowPeerView":    s.peerDesktopViewAllowed(),
-		"allowPeerControl": s.peerDesktopControlAllowed(),
-	}
+	respPayload := map[string]any{"status": st, "allowPeerView": s.peerDesktopViewAllowed(), "allowPeerControl": s.peerDesktopControlAllowed()}
 	if bridge := s.DesktopMeshBridge(); bridge != nil {
 		respPayload["meshEnabled"] = true
 		respPayload["meshDisplaySlot"] = bridge.ResolveOrAssignDisplaySlot(slot)
 	}
 	writeJSON(w, http.StatusOK, respPayload)
 }
-
 func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  "peer_view_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
-	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
-	winID := strings.TrimSpace(r.URL.Query().Get("windowId"))
+	slot, winID := strings.TrimSpace(r.URL.Query().Get("slot")), strings.TrimSpace(r.URL.Query().Get("windowId"))
 	maxDim, _ := strconv.Atoi(r.URL.Query().Get("maxDim"))
 	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -1338,24 +962,18 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 	}
 	fr, err := eng.Frame(ctx, winID, maxDim, quality)
 	if err != nil {
-		status := http.StatusBadRequest
-		payload := map[string]any{"error": err.Error()}
+		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		if desktop.IsScreenRecordingDeniedError(err) {
-			status = http.StatusForbidden
-			payload["code"] = "screen_recording_denied"
+			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
 		}
 		writeJSON(w, status, payload)
 		return
 	}
 	writeJSON(w, http.StatusOK, fr)
 }
-
 func (s *HTTPServer) handlePeerDesktopWindows(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  "peer_view_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
@@ -1371,18 +989,12 @@ func (s *HTTPServer) handlePeerDesktopWindows(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if wins == nil {
-		wins = []desktop.WindowInfo{}
-	}
+	zzIf(wins == nil, func() { wins = []desktop.WindowInfo{} })
 	writeJSON(w, http.StatusOK, map[string]any{"windows": wins})
 }
-
 func (s *HTTPServer) handlePeerDesktopFocus(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopControlAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer desktop control is disabled on this host",
-			"code":  "peer_control_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer desktop control is disabled on this host", "code": "peer_control_disabled"})
 		return
 	}
 	var body struct {
@@ -1407,13 +1019,9 @@ func (s *HTTPServer) handlePeerDesktopFocus(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handlePeerDesktopInput(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopControlAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer desktop control is disabled on this host",
-			"code":  "peer_control_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer desktop control is disabled on this host", "code": "peer_control_disabled"})
 		return
 	}
 	var body struct {
@@ -1437,13 +1045,9 @@ func (s *HTTPServer) handlePeerDesktopInput(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer screen viewing is disabled on this host",
-			"code":  "peer_view_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
@@ -1460,21 +1064,13 @@ func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http
 		return
 	}
 	var resp desktop.PermissionsResponse
-	if lp != nil {
-		resp = *lp
-	}
-	if resp.Items == nil {
-		resp.Items = []desktop.PermissionItem{}
-	}
+	zzIf(lp != nil, func() { resp = *lp })
+	zzIf(resp.Items == nil, func() { resp.Items = []desktop.PermissionItem{} })
 	writeJSON(w, http.StatusOK, resp)
 }
-
 func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopControlAllowed() {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "peer desktop control is disabled on this host",
-			"code":  "peer_control_disabled",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer desktop control is disabled on this host", "code": "peer_control_disabled"})
 		return
 	}
 	var body struct {
@@ -1494,21 +1090,13 @@ func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	rp, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
-		ID:           body.Permission,
-		OpenSettings: body.OpenSettings,
-		Reset:        body.Reset,
-	})
+	rp, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{ID: body.Permission, OpenSettings: body.OpenSettings, Reset: body.Reset})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	var res desktop.PermissionRequestResult
-	if rp != nil {
-		res = *rp
-	}
-	if res.Items == nil {
-		res.Items = []desktop.PermissionItem{}
-	}
+	zzIf(rp != nil, func() { res = *rp })
+	zzIf(res.Items == nil, func() { res.Items = []desktop.PermissionItem{} })
 	writeJSON(w, http.StatusOK, res)
 }

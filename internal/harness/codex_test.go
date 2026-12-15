@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"os"
@@ -8,16 +9,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 func TestCodexHarnessRunTurn(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	script := filepath.Join(dir, "mock-codex")
-	argsLog := filepath.Join(dir, "args.txt")
+	script, argsLog := filepath.Join(dir, "mock-codex"), filepath.Join(dir, "args.txt")
 	body := `#!/bin/sh
 echo "$*" >> "` + argsLog + `"
 cat >/dev/null
@@ -27,51 +25,24 @@ echo '{"type":"item.updated","item":{"id":"i2","type":"agent_message","text":"he
 echo '{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"hello codex"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5,"cached_input_tokens":2}}'
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}
 	var streamed strings.Builder
 	var tools []string
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "b1", Workspace: dir, Model: "gpt-5.4"},
-		Prompt:    "ping",
-		SessionID: "th-prev",
-		OnText:    func(c string) { streamed.WriteString(c) },
-		OnToolUse: func(n string) { tools = append(tools, n) },
-	})
-	if err != nil {
-		t.Fatalf("RunTurn error: %v", err)
-	}
-	if res.SessionID != "th-123" {
-		t.Fatalf("SessionID = %q, want th-123", res.SessionID)
-	}
-	if res.Text != "hello codex" {
-		t.Fatalf("Text = %q, want 'hello codex'", res.Text)
-	}
-	if streamed.String() != "hello codex" {
-		t.Fatalf("streamed = %q, want 'hello codex'", streamed.String())
-	}
-	if len(tools) != 1 || tools[0] != "shell" {
-		t.Fatalf("tools = %v, want [shell]", tools)
-	}
-	if res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 || res.Usage.CacheReadTokens != 2 {
-		t.Fatalf("usage = %+v", res.Usage)
-	}
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir, Model: "gpt-5.4"}, Prompt: "ping", SessionID: "th-prev", OnText: func(c string) { streamed.WriteString(c) }, OnToolUse: func(n string) { tools = append(tools, n) }}))(t, "RunTurn error: %v")
+	tbFailIf(t, res.SessionID != "th-123", "SessionID = %q, want th-123", res.SessionID)
+	tbFailIf(t, res.Text != "hello codex", "Text = %q, want 'hello codex'", res.Text)
+	tbLazyF(t, streamed.String() != "hello codex", "streamed = %q, want 'hello codex'", func() []any { return []any{streamed.String()} })
+	tbFailIf(t, len(tools) != 1 || tools[0] != "shell", "tools = %v, want [shell]", tools)
+	tbFailIf(t, res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 || res.Usage.CacheReadTokens != 2, "usage = %+v", res.Usage)
 	rawArgs, _ := os.ReadFile(argsLog)
-	if !strings.Contains(string(rawArgs), "exec resume th-prev --json --full-auto --model gpt-5.4 -") {
-		t.Fatalf("unexpected args: %q", string(rawArgs))
-	}
+	tbFailIf(t, !strings.Contains(string(rawArgs), "exec resume th-prev --json --full-auto --model gpt-5.4 -"), "unexpected args: %q", string(rawArgs))
 }
-
 func TestCodexEphemeralAndBotEnv(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	script := filepath.Join(dir, "mock-codex")
-	argsLog := filepath.Join(dir, "args.txt")
-	envLog := filepath.Join(dir, "env.txt")
+	script, argsLog, envLog := filepath.Join(dir, "mock-codex"), filepath.Join(dir, "args.txt"), filepath.Join(dir, "env.txt")
 	body := `#!/bin/sh
 echo "$*" >> "` + argsLog + `"
 echo "$BOT_ONLY_VAR" > "` + envLog + `"
@@ -80,87 +51,40 @@ echo '{"type":"thread.started","thread_id":"th-eph"}'
 echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"done"}}'
 echo '{"type":"turn.completed"}'
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{
-			ID:        "b1",
-			Workspace: dir,
-			Env:       map[string]string{"BOT_ONLY_VAR": "from-bot"},
-		},
-		Prompt:    "ping",
-		SessionID: "th-prev",
-		Ephemeral: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Text != "done" {
-		t.Fatalf("Text = %q, want done", res.Text)
-	}
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: dir, Env: map[string]string{"BOT_ONLY_VAR": "from-bot"}}, Prompt: "ping", SessionID: "th-prev", Ephemeral: true}))(t)
+	tbFailIf(t, res.Text != "done", "Text = %q, want done", res.Text)
 	rawArgs, _ := os.ReadFile(argsLog)
-	if strings.Contains(string(rawArgs), "resume") {
-		t.Fatalf("ephemeral codex run must not resume session, got %q", string(rawArgs))
-	}
+	tbFailIf(t, strings.Contains(string(rawArgs), "resume"), "ephemeral codex run must not resume session, got %q", string(rawArgs))
 	rawEnv, _ := os.ReadFile(envLog)
-	if strings.TrimSpace(string(rawEnv)) != "from-bot" {
-		t.Fatalf("expected BOT_ONLY_VAR=from-bot, got %q", string(rawEnv))
-	}
+	tbFailIf(t, strings.TrimSpace(string(rawEnv)) != "from-bot", "expected BOT_ONLY_VAR=from-bot, got %q", string(rawEnv))
 }
-
 func TestCodexListCommandsAndAgents(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	ws := t.TempDir()
-
-	if err := os.MkdirAll(filepath.Join(ws, ".codex", "prompts"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".codex", "prompts", "audit.md"), []byte("---\ndescription: 安全审计\n---\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(ws, ".codex", "agents"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".codex", "agents", "rev.toml"), []byte("name = \"reviewer\"\ndescription = \"评审\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	h := NewCodexHarness()
-	bot := config.BotConfig{ID: "b1", Workspace: ws}
-	cmds, err := h.ListCommands(context.Background(), bot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".codex", "prompts"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".codex", "prompts", "audit.md"), []byte("---\ndescription: 安全审计\n---\n"), 0o644))
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".codex", "agents"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".codex", "agents", "rev.toml"), []byte("name = \"reviewer\"\ndescription = \"评审\"\n"), 0o644))
+	h, bot := NewCodexHarness(), config.BotConfig{ID: "b1", Workspace: ws}
+	cmds := tbVal(h.ListCommands(context.Background(), bot))(t)
 	assertHasCommand(t, cmds, "compact")
 	assertHasCommand(t, cmds, "review")
 	assertHasCommand(t, cmds, "audit")
-
-	agents, err := h.ListAgents(context.Background(), bot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	agents := tbVal(h.ListAgents(context.Background(), bot))(t)
 	assertHasAgent(t, agents, "reviewer")
 }
-
 func TestCodexAppServerApprovalAndModes(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(ws, 0o755))
 	outsideDir := filepath.Join(dir, "outside")
 	_ = os.MkdirAll(outsideDir, 0o755)
-
-	script := filepath.Join(dir, "mock-codex")
-	logFile := filepath.Join(dir, "app.log")
-	pidLog := filepath.Join(dir, "pids.log")
-
+	script, logFile, pidLog := filepath.Join(dir, "mock-codex"), filepath.Join(dir, "app.log"), filepath.Join(dir, "pids.log")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -221,18 +145,12 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
-	h.binary = script
-	h.appServerSupported = map[string]bool{script: true}
+	h.binary, h.appServerSupported = script, map[string]bool{script: true}
 	defer h.Close()
-
 	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cx1", Workspace: ws, Model: "gpt-5.4", PermissionMode: config.PermissionModeAsk},
-		Prompt: "cmd_approve",
+		Bot: config.BotConfig{ID: "cx1", Workspace: ws, Model: "gpt-5.4", PermissionMode: config.PermissionModeAsk}, Prompt: "cmd_approve",
 		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
 			if req.ToolName == "permissions" {
 				return PermissionResponse{Decision: "allow_always"}, nil
@@ -243,49 +161,25 @@ done
 			return QuestionResponse{Answers: map[string]any{"q1": "prod"}}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("Turn 1 error: %v", err)
-	}
-	if res1.SessionID != "th-app-1" || res1.Text != "hello app-server" {
-		t.Fatalf("unexpected Turn 1 result: %+v", res1)
-	}
-	if res1.Usage.InputTokens != 20 || res1.Usage.OutputTokens != 7 || res1.Usage.CacheReadTokens != 5 {
-		t.Fatalf("unexpected Turn 1 usage: %+v", res1.Usage)
-	}
-
+	tbFailIf(t, err != nil, "Turn 1 error: %v", err)
+	tbFailIf(t, res1.SessionID != "th-app-1" || res1.Text != "hello app-server", "unexpected Turn 1 result: %+v", res1)
+	tbFailIf(t, res1.Usage.InputTokens != 20 || res1.Usage.OutputTokens != 7 || res1.Usage.CacheReadTokens != 5, "unexpected Turn 1 usage: %+v", res1.Usage)
 	var promptedOutside bool
 	res2, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: "edit"},
-		SessionID: res1.SessionID,
-		Prompt:    "file_outside",
+		Bot: config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: "edit"}, SessionID: res1.SessionID, Prompt: "file_outside",
 		OnPermission: func(_ context.Context, req PermissionRequest) (PermissionResponse, error) {
 			promptedOutside = true
 			return PermissionResponse{Decision: "reject"}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("Turn 2 error: %v", err)
-	}
-	if !promptedOutside {
-		t.Fatal("expected legacy edit mode (normalized to ask) file_change with outside grantRoot to prompt user")
-	}
-	if res2.SessionID != "th-app-1" {
-		t.Fatalf("unexpected Turn 2 session: %+v", res2)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: config.PermissionModePlan},
-		SessionID: res1.SessionID,
-		Prompt:    "read only plan",
-	}); err != nil {
-		t.Fatalf("Turn 3 error: %v", err)
-	}
-
+	tbFailIf(t, err != nil, "Turn 2 error: %v", err)
+	tbFailNowIf(t, !promptedOutside, "expected legacy edit mode (normalized to ask) file_change with outside grantRoot to prompt user")
+	tbFailIf(t, res2.SessionID != "th-app-1", "unexpected Turn 2 session: %+v", res2)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: config.PermissionModePlan}, SessionID: res1.SessionID, Prompt: "read only plan"})), "Turn 3 error: %v")
 	pidRaw, _ := os.ReadFile(pidLog)
 	if lines := strings.Split(strings.TrimSpace(string(pidRaw)), "\n"); len(lines) != 2 {
 		t.Fatalf("expected 2 pooled codex app-servers (1 reused across ask->legacy edit, recycled on ->plan), got %d:\n%s", len(lines), pidRaw)
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	permStarted := make(chan struct{})
 	go func() {
@@ -293,53 +187,28 @@ done
 		cancel()
 	}()
 	_, intErr := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: config.PermissionModeAsk},
-		SessionID: res1.SessionID,
-		Prompt:    "hang_turn",
+		Bot: config.BotConfig{ID: "cx1", Workspace: ws, PermissionMode: config.PermissionModeAsk}, SessionID: res1.SessionID, Prompt: "hang_turn",
 		OnPermission: func(pCtx context.Context, _ PermissionRequest) (PermissionResponse, error) {
 			close(permStarted)
 			<-pCtx.Done()
 			return PermissionResponse{Decision: "cancelled"}, pCtx.Err()
 		},
 	})
-	if intErr == nil || !strings.Contains(intErr.Error(), "interrupted") {
-		t.Fatalf("expected interrupted error, got %v", intErr)
-	}
-
+	tbFailIf(t, intErr == nil || !strings.Contains(intErr.Error(), "interrupted"), "expected interrupted error, got %v", intErr)
 	logRaw, _ := os.ReadFile(logFile)
 	sLog := string(logRaw)
-	for _, want := range []string{
-		"INITIALIZED",
-		`CMD_DECISION:{"id":"srv-cmd","jsonrpc":"2.0","result":{"decision":"accept"}}`,
-		`"scope":"session"`,
-		`"answers":{"q1":{"answers":["prod"]}}`,
-		`FC_DECISION:{"id":"srv-fc","jsonrpc":"2.0","result":{"decision":"decline"}}`,
-		`"approvalPolicy":"untrusted"`,
-		`"sandboxPolicy":{"type":"workspaceWrite"}`,
-		`"approvalPolicy":"never"`,
-		`"sandboxPolicy":{"type":"readOnly"}`,
-		`"method":"turn/interrupt"`,
-	} {
-		if !strings.Contains(sLog, want) {
-			t.Fatalf("app-server log missing %q:\n%s", want, sLog)
-		}
+	for _, want := range []string{"INITIALIZED", `CMD_DECISION:{"id":"srv-cmd","jsonrpc":"2.0","result":{"decision":"accept"}}`, `"scope":"session"`, `"answers":{"q1":{"answers":["prod"]}}`, `FC_DECISION:{"id":"srv-fc","jsonrpc":"2.0","result":{"decision":"decline"}}`, `"approvalPolicy":"untrusted"`, `"sandboxPolicy":{"type":"workspaceWrite"}`, `"approvalPolicy":"never"`, `"sandboxPolicy":{"type":"readOnly"}`, `"method":"turn/interrupt"`} {
+		tbFailIf(t, !strings.Contains(sLog, want), "app-server log missing %q:\n%s", want, sLog)
 	}
-	if strings.Contains(sLog, `"approvalPolicy":"on-request"`) {
-		t.Fatalf("unexpected legacy on-request approvalPolicy in log:\n%s", sLog)
-	}
+	tbFailIf(t, strings.Contains(sLog, `"approvalPolicy":"on-request"`), "unexpected legacy on-request approvalPolicy in log:\n%s", sLog)
 }
-
 func TestCodexCompactPassthroughAndWindow(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	script := filepath.Join(dir, "mock-codex")
-	logFile := filepath.Join(dir, "app.log")
-
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	script, logFile := filepath.Join(dir, "mock-codex"), filepath.Join(dir, "app.log")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -374,60 +243,26 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
-	h.binary = script
-	h.appServerSupported = map[string]bool{script: true}
+	h.binary, h.appServerSupported = script, map[string]bool{script: true}
 	defer h.Close()
-
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cx", Workspace: ws},
-		Prompt: "/compact focus on the bugfix",
-	})
-	if err != nil {
-		t.Fatalf("compact error: %v", err)
-	}
-	if res.Text != "Session context compacted." {
-		t.Fatalf("expected fallback compact text, got %q", res.Text)
-	}
-	if res.Usage.ContextWindowTokens != 272000 {
-		t.Fatalf("expected context window 272000, got %d", res.Usage.ContextWindowTokens)
-	}
-	if res.Usage.ContextUsedTokens != 0 {
-		t.Fatalf("expected no context used tokens from compact, got %d", res.Usage.ContextUsedTokens)
-	}
-
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx", Workspace: ws}, Prompt: "/compact focus on the bugfix"}))(t, "compact error: %v")
+	tbFailIf(t, res.Text != "Session context compacted.", "expected fallback compact text, got %q", res.Text)
+	tbFailIf(t, res.Usage.ContextWindowTokens != 272000, "expected context window 272000, got %d", res.Usage.ContextWindowTokens)
+	tbFailIf(t, res.Usage.ContextUsedTokens != 0, "expected no context used tokens from compact, got %d", res.Usage.ContextUsedTokens)
 	logRaw, _ := os.ReadFile(logFile)
 	sLog := string(logRaw)
-	if !strings.Contains(sLog, `"method":"thread/compact/start"`) {
-		t.Fatalf("compact log missing thread/compact/start:\n%s", sLog)
-	}
-
-	res2, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cx", Workspace: ws},
-		SessionID: res.SessionID,
-		Prompt:    "hello",
-	})
-	if err != nil {
-		t.Fatalf("post-compact turn error: %v", err)
-	}
-	if res2.Text != "done" {
-		t.Fatalf("unexpected post-compact text: %q", res2.Text)
-	}
+	tbFailIf(t, !strings.Contains(sLog, `"method":"thread/compact/start"`), "compact log missing thread/compact/start:\n%s", sLog)
+	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx", Workspace: ws}, SessionID: res.SessionID, Prompt: "hello"}))(t, "post-compact turn error: %v")
+	tbFailIf(t, res2.Text != "done", "unexpected post-compact text: %q", res2.Text)
 }
-
 func TestCodexCompactFailureAndInterruptUseTurnStartedID(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.MkdirAll(ws, 0o755))
 	t.Run("turn failed after contextCompaction item returns error", func(t *testing.T) {
 		script := filepath.Join(dir, "mock-codex-fail")
 		body := `#!/bin/sh
@@ -450,27 +285,15 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
-		h.binary = script
-		h.appServerSupported = map[string]bool{script: true}
+		h.binary, h.appServerSupported = script, map[string]bool{script: true}
 		defer h.Close()
-
-		_, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:    config.BotConfig{ID: "cx-fail", Workspace: ws},
-			Prompt: "/compact",
-		})
-		if err == nil || !strings.Contains(err.Error(), "compact provider rejected") {
-			t.Fatalf("expected compact failure error, got %v", err)
-		}
+		_, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-fail", Workspace: ws}, Prompt: "/compact"})
+		tbFailIf(t, err == nil || !strings.Contains(err.Error(), "compact provider rejected"), "expected compact failure error, got %v", err)
 	})
-
 	t.Run("ctx cancel during compact sends turn/interrupt with turn/started id", func(t *testing.T) {
-		logFile := filepath.Join(dir, "interrupt.log")
-		readyFile := filepath.Join(dir, "compact-started")
-		script := filepath.Join(dir, "mock-codex-int")
+		logFile, readyFile, script := filepath.Join(dir, "interrupt.log"), filepath.Join(dir, "compact-started"), filepath.Join(dir, "mock-codex-int")
 		body := `#!/bin/sh
 while IFS= read -r line; do
   echo "$line" >> "` + logFile + `"
@@ -494,14 +317,10 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
-		h.binary = script
-		h.appServerSupported = map[string]bool{script: true}
+		h.binary, h.appServerSupported = script, map[string]bool{script: true}
 		defer h.Close()
-
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
 			deadline := time.Now().Add(5 * time.Second)
@@ -515,21 +334,13 @@ done
 			}
 			cancel()
 		}()
-
-		_, err := h.RunTurn(ctx, RunOptions{
-			Bot:    config.BotConfig{ID: "cx-int", Workspace: ws},
-			Prompt: "/compact",
-		})
-		if err == nil || !strings.Contains(err.Error(), "interrupted") {
-			t.Fatalf("expected interrupted error, got %v", err)
-		}
-		raw, _ := os.ReadFile(logFile)
-		if !strings.Contains(string(raw), `"method":"turn/interrupt"`) || !strings.Contains(string(raw), `"turnId":"c-int-99"`) {
+		_, err := h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "cx-int", Workspace: ws}, Prompt: "/compact"})
+		tbFailIf(t, err == nil || !strings.Contains(err.Error(), "interrupted"), "expected interrupted error, got %v", err)
+		if raw, _ := os.ReadFile(logFile); !strings.Contains(string(raw), `"method":"turn/interrupt"`) || !strings.Contains(string(raw), `"turnId":"c-int-99"`) {
 			t.Fatalf("expected turn/interrupt with turn/started turnId c-int-99, got:\n%s", raw)
 		}
 	})
 }
-
 func TestCodexCompactRequiresAppServer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -540,28 +351,18 @@ if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
 fi
 exit 0
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
-	h.binary = script
-	h.appServerSupported = map[string]bool{script: false}
+	h.binary, h.appServerSupported = script, map[string]bool{script: false}
 	defer h.Close()
-	_, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cx", Workspace: dir},
-		Prompt: "/compact",
-	})
-	if err == nil || !strings.Contains(err.Error(), "requires codex app-server mode") {
-		t.Fatalf("expected requires app-server error, got %v", err)
-	}
+	_, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx", Workspace: dir}, Prompt: "/compact"})
+	tbFailIf(t, err == nil || !strings.Contains(err.Error(), "requires codex app-server mode"), "expected requires app-server error, got %v", err)
 }
-
 func TestCodexExecFallbackModes(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	argsLog := filepath.Join(dir, "args.log")
-	script := filepath.Join(dir, "old-codex")
+	argsLog, script := filepath.Join(dir, "args.log"), filepath.Join(dir, "old-codex")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "unknown subcommand" >&2
@@ -573,110 +374,48 @@ echo '{"type":"thread.started","thread_id":"th-old"}'
 echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"exec ok"}}'
 echo '{"type":"turn.completed"}'
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
 	h.binary = script
 	defer h.Close()
-
-	for _, mode := range []string{
-		config.PermissionModeAuto,
-		"edit",
-		config.PermissionModeAsk,
-		config.PermissionModePlan,
-	} {
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:    config.BotConfig{ID: "cx-old", Workspace: dir, PermissionMode: mode},
-			Prompt: "hi",
-		}); err != nil {
+	for _, mode := range []string{config.PermissionModeAuto, "edit", config.PermissionModeAsk, config.PermissionModePlan} {
+		if _, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-old", Workspace: dir, PermissionMode: mode}, Prompt: "hi"}); err != nil {
 			t.Fatalf("mode %s fallback failed: %v", mode, err)
 		}
 	}
-
 	raw, _ := os.ReadFile(argsLog)
 	s := string(raw)
-	for _, want := range []string{
-		"exec --json --full-auto -",
-		"exec --json --sandbox workspace-write -",
-		"exec --json --sandbox read-only -",
-	} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("exec fallback args missing %q:\n%s", want, s)
-		}
+	for _, want := range []string{"exec --json --full-auto -", "exec --json --sandbox workspace-write -", "exec --json --sandbox read-only -"} {
+		tbFailIf(t, !strings.Contains(s, want), "exec fallback args missing %q:\n%s", want, s)
 	}
-	if strings.Contains(s, "--approve-for-me") {
-		t.Fatalf("unexpected legacy --approve-for-me flag:\n%s", s)
-	}
+	tbFailIf(t, strings.Contains(s, "--approve-for-me"), "unexpected legacy --approve-for-me flag:\n%s", s)
 	if count := strings.Count(s, "exec --json --sandbox workspace-write -"); count != 2 {
 		t.Fatalf("expected legacy edit and ask to both emit workspace-write (count=2), got %d:\n%s", count, s)
 	}
 }
-
 func TestCodexAppServerFailClosedWithoutActiveTurn(t *testing.T) {
 	t.Parallel()
 	var out nopWriteCloser
-	p := &codexAppProc{
-		lineProc: &lineProc{
-			stdin: &out,
-			done:  make(chan struct{}),
-		},
-	}
-
-	p.handleServerRequest(rpcMessage{
-		ID:     json.RawMessage(`"cmd-before"`),
-		Method: "item/commandExecution/requestApproval",
-		Params: json.RawMessage(`{"itemId":"i1","command":"rm -rf /tmp/x"}`),
-	})
-	if !strings.Contains(out.String(), `"decision":"decline"`) || strings.Contains(out.String(), `"accept"`) {
-		t.Fatalf("expected decline before setTurn, got: %s", out.String())
-	}
-
+	p := &codexAppProc{lineProc: &lineProc{stdin: &out, done: make(chan struct{})}}
+	p.handleServerRequest(rpcMessage{ID: json.RawMessage(`"cmd-before"`), Method: "item/commandExecution/requestApproval", Params: json.RawMessage(`{"itemId":"i1","command":"rm -rf /tmp/x"}`)})
+	tbLazyF(t, !strings.Contains(out.String(), `"decision":"decline"`) || strings.Contains(out.String(), `"accept"`), "expected decline before setTurn, got: %s", func() []any { return []any{out.String()} })
 	out.Reset()
-	p.setTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{ID: "cx-fc", PermissionMode: config.PermissionModeAuto},
-	})
+	p.setTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-fc", PermissionMode: config.PermissionModeAuto}})
 	p.clearTurn()
-
-	p.handleServerRequest(rpcMessage{
-		ID:     json.RawMessage(`"fc-after"`),
-		Method: "item/fileChange/requestApproval",
-		Params: json.RawMessage(`{"itemId":"f1","reason":"write"}`),
-	})
-	p.handleServerRequest(rpcMessage{
-		ID:     json.RawMessage(`"perm-after"`),
-		Method: "item/permissions/requestApproval",
-		Params: json.RawMessage(`{"itemId":"p1","permissions":{"network":true}}`),
-	})
-	p.handleServerRequest(rpcMessage{
-		ID:     json.RawMessage(`"ui-after"`),
-		Method: "item/tool/requestUserInput",
-		Params: json.RawMessage(`{"questions":[{"id":"q1","question":"Name?"}]}`),
-	})
-
+	p.handleServerRequest(rpcMessage{ID: json.RawMessage(`"fc-after"`), Method: "item/fileChange/requestApproval", Params: json.RawMessage(`{"itemId":"f1","reason":"write"}`)})
+	p.handleServerRequest(rpcMessage{ID: json.RawMessage(`"perm-after"`), Method: "item/permissions/requestApproval", Params: json.RawMessage(`{"itemId":"p1","permissions":{"network":true}}`)})
+	p.handleServerRequest(rpcMessage{ID: json.RawMessage(`"ui-after"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"questions":[{"id":"q1","question":"Name?"}]}`)})
 	got := out.String()
-	if !strings.Contains(got, `"decision":"decline"`) || strings.Contains(got, `"accept"`) {
-		t.Fatalf("expected decline after clearTurn, got: %s", got)
-	}
-	if !strings.Contains(got, `"permissions":{}`) {
-		t.Fatalf("expected empty permissions grant after clearTurn, got: %s", got)
-	}
-	if !strings.Contains(got, `"answers":{}`) {
-		t.Fatalf("expected empty answers for user input after clearTurn, got: %s", got)
-	}
+	tbFailIf(t, !strings.Contains(got, `"decision":"decline"`) || strings.Contains(got, `"accept"`), "expected decline after clearTurn, got: %s", got)
+	tbFailIf(t, !strings.Contains(got, `"permissions":{}`), "expected empty permissions grant after clearTurn, got: %s", got)
+	tbFailIf(t, !strings.Contains(got, `"answers":{}`), "expected empty answers for user input after clearTurn, got: %s", got)
 }
-
 func TestCodexTransientCancelAndTimeoutDoNotPoisonAppServerCache(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-
 	t.Run("initialize ctx cancel does not cache false or fall back to exec", func(t *testing.T) {
 		dir := t.TempDir()
-		execMarker := filepath.Join(dir, "exec-called")
-		initStarted := filepath.Join(dir, "init-started")
-		attemptFile := filepath.Join(dir, "attempt")
-		script := filepath.Join(dir, "mock-codex-cancel")
+		execMarker, initStarted, attemptFile, script := filepath.Join(dir, "exec-called"), filepath.Join(dir, "init-started"), filepath.Join(dir, "attempt"), filepath.Join(dir, "mock-codex-cancel")
 		body := `#!/bin/sh
 if [ "$1" = "exec" ]; then
   : > "` + execMarker + `"
@@ -711,14 +450,10 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
 		h.binary = script
 		defer h.Close()
-
 		ctx1, cancel1 := context.WithCancel(context.Background())
 		go func() {
 			deadline := time.Now().Add(5 * time.Second)
@@ -731,38 +466,21 @@ done
 			}
 			cancel1()
 		}()
-
-		_, err1 := h.RunTurn(ctx1, RunOptions{
-			Bot:    config.BotConfig{ID: "cx-c", Workspace: dir, PermissionMode: config.PermissionModeAsk},
-			Prompt: "hi",
-		})
-		if err1 == nil || !strings.Contains(err1.Error(), "interrupted") {
-			t.Fatalf("expected interrupted error on cancelled initialize, got %v", err1)
-		}
+		_, err1 := h.RunTurn(ctx1, RunOptions{Bot: config.BotConfig{ID: "cx-c", Workspace: dir, PermissionMode: config.PermissionModeAsk}, Prompt: "hi"})
+		tbFailIf(t, err1 == nil || !strings.Contains(err1.Error(), "interrupted"), "expected interrupted error on cancelled initialize, got %v", err1)
 		if _, err := os.Stat(execMarker); !os.IsNotExist(err) {
 			t.Fatal("cancelled app-server initialize must never fall back to codex exec")
 		}
-
 		h.probeMu.Lock()
 		cachedVal, cached := h.appServerSupported[script]
 		h.probeMu.Unlock()
-		if cached && !cachedVal {
-			t.Fatal("cancelled app-server initialize poisoned appServerSupported cache with false")
-		}
-
-		res2, err2 := h.RunTurn(context.Background(), RunOptions{
-			Bot:    config.BotConfig{ID: "cx-c", Workspace: dir, PermissionMode: config.PermissionModeAsk},
-			Prompt: "second",
-		})
-		if err2 != nil || res2.Text != "app-server ok" {
-			t.Fatalf("expected Turn 2 to still use app-server, got res=%+v err=%v", res2, err2)
-		}
+		tbFailNowIf(t, cached && !cachedVal, "cancelled app-server initialize poisoned appServerSupported cache with false")
+		res2, err2 := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-c", Workspace: dir, PermissionMode: config.PermissionModeAsk}, Prompt: "second"})
+		tbFailIf(t, err2 != nil || res2.Text != "app-server ok", "expected Turn 2 to still use app-server, got res=%+v err=%v", res2, err2)
 	})
-
 	t.Run("initialize timeout and probe timeout do not poison cache", func(t *testing.T) {
 		dir := t.TempDir()
-		execMarker := filepath.Join(dir, "exec-called")
-		script := filepath.Join(dir, "mock-codex-slow")
+		execMarker, script := filepath.Join(dir, "exec-called"), filepath.Join(dir, "mock-codex-slow")
 		body := `#!/bin/sh
 if [ "$1" = "exec" ]; then
   : > "` + execMarker + `"
@@ -775,39 +493,24 @@ fi
 # Hang initialize until initTimeout expires.
 sleep 30
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
-		h.binary = script
-		h.probeTimeout = 80 * time.Millisecond
-		h.initTimeout = 100 * time.Millisecond
+		h.binary, h.probeTimeout, h.initTimeout = script, 80*time.Millisecond, 100*time.Millisecond
 		defer h.Close()
-
-		_, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:    config.BotConfig{ID: "cx-to", Workspace: dir, PermissionMode: config.PermissionModeAsk},
-			Prompt: "hi",
-		})
-		if err == nil {
-			t.Fatal("expected timeout error from slow initialize")
-		}
+		_, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-to", Workspace: dir, PermissionMode: config.PermissionModeAsk}, Prompt: "hi"})
+		tbFailNowIf(t, err == nil, "expected timeout error from slow initialize")
 		if _, statErr := os.Stat(execMarker); !os.IsNotExist(statErr) {
 			t.Fatal("initialize/probe timeout must never fall back to non-interactive codex exec")
 		}
 		h.probeMu.Lock()
 		cachedVal, cached := h.appServerSupported[script]
 		h.probeMu.Unlock()
-		if cached && !cachedVal {
-			t.Fatal("transient probe/init timeout poisoned appServerSupported cache with false")
-		}
+		tbFailNowIf(t, cached && !cachedVal, "transient probe/init timeout poisoned appServerSupported cache with false")
 	})
 }
-
 func TestCodexTransientErrorRecoveryAndInterruptedUsageBaseline(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-
 	t.Run("app-server recovers after transient error and updates usage baseline on interrupted turn", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -848,45 +551,20 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
 		h.binary = script
 		defer h.Close()
-
 		bot := config.BotConfig{ID: "cx-p1-10", Workspace: dir, PermissionMode: config.PermissionModeAuto}
-
 		res1, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "case_retry_recover"})
-		if err != nil {
-			t.Fatalf("Turn 1 after transient retry errors failed: %v", err)
-		}
-		if res1.Text != "recovered answer" || res1.Usage.InputTokens != 100 || res1.Usage.OutputTokens != 20 {
-			t.Fatalf("unexpected Turn 1 result: %+v", res1)
-		}
-
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:       bot,
-			SessionID: res1.SessionID,
-			Prompt:    "case_interrupted",
-		}); err == nil || !strings.Contains(err.Error(), "interrupted") {
+		tbFailIf(t, err != nil, "Turn 1 after transient retry errors failed: %v", err)
+		tbFailIf(t, res1.Text != "recovered answer" || res1.Usage.InputTokens != 100 || res1.Usage.OutputTokens != 20, "unexpected Turn 1 result: %+v", res1)
+		if _, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "case_interrupted"}); err == nil || !strings.Contains(err.Error(), "interrupted") {
 			t.Fatalf("Turn 2 expected interrupted error, got %v", err)
 		}
-
-		res3, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:       bot,
-			SessionID: res1.SessionID,
-			Prompt:    "case_after_interrupt",
-		})
-		if err != nil {
-			t.Fatalf("Turn 3 failed: %v", err)
-		}
-		if res3.Usage.InputTokens != 200 || res3.Usage.OutputTokens != 50 || res3.Usage.CacheReadTokens != 50 {
-			t.Fatalf("Turn 3 double-charged interrupted turn tokens: got %+v, want in=200 out=50 cached=50", res3.Usage)
-		}
+		res3 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "case_after_interrupt"}))(t, "Turn 3 failed: %v")
+		tbFailIf(t, res3.Usage.InputTokens != 200 || res3.Usage.OutputTokens != 50 || res3.Usage.CacheReadTokens != 50, "Turn 3 double-charged interrupted turn tokens: got %+v, want in=200 out=50 cached=50", res3.Usage)
 	})
-
 	t.Run("exec fallback recovers after transient retry error", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -902,36 +580,20 @@ printf '{"type":"error","message":"temporary glitch"}\n'
 printf '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"exec recovered"}}\n'
 printf '{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":10,"cached_input_tokens":5}}\n'
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
 		h.binary = script
 		defer h.Close()
-
-		res, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:    config.BotConfig{ID: "cx-exec-r", Workspace: dir, PermissionMode: config.PermissionModeAuto},
-			Prompt: "hi",
-		})
-		if err != nil {
-			t.Fatalf("exec turn after transient retry error failed: %v", err)
-		}
-		if res.Text != "exec recovered" || res.Usage.InputTokens != 40 || res.Usage.OutputTokens != 10 {
-			t.Fatalf("unexpected exec recovery result: %+v", res)
-		}
+		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-exec-r", Workspace: dir, PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "exec turn after transient retry error failed: %v")
+		tbFailIf(t, res.Text != "exec recovered" || res.Usage.InputTokens != 40 || res.Usage.OutputTokens != 10, "unexpected exec recovery result: %+v", res)
 	})
 }
-
 func TestCodexTransientInitializeDoesNotPoisonAndDuplicateUsageNotInflated(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-
 	dir := t.TempDir()
 	failOnce := filepath.Join(dir, "fail-once")
-	if err := os.WriteFile(failOnce, []byte("1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(failOnce, []byte("1"), 0o644))
 	script := filepath.Join(dir, "fake-codex-p2.sh")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
@@ -967,49 +629,24 @@ fi
 echo "EXEC_SHOULD_NOT_RUN" >&2
 exit 1
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
 	h.binary = script
 	defer h.Close()
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto},
-		Prompt: "first",
-	}); err == nil {
-		t.Fatal("expected first turn to fail on transient initialize error")
-	}
+	tbFailNowIf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto}, Prompt: "first"})) == nil, "expected first turn to fail on transient initialize error")
 	if ok, supErr := h.supportsAppServer(context.Background(), script); !ok || supErr != nil {
 		t.Fatalf("transient initialize error poisoned appServerSupported=false: ok=%v err=%v", ok, supErr)
 	}
-
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto},
-		Prompt: "second",
-	})
-	if err != nil {
-		t.Fatalf("second turn failed: %v", err)
-	}
-	if res.Text != "ok" {
-		t.Fatalf("res.Text = %q, want ok", res.Text)
-	}
-	if res.Usage.Steps != 1 {
-		t.Fatalf("duplicate tokenUsage notification inflated Steps=%d, want 1 (usage=%+v)", res.Usage.Steps, res.Usage)
-	}
-	if res.Usage.InputTokens != 100 || res.Usage.OutputTokens != 30 {
-		t.Fatalf("duplicate tokenUsage inflated tokens: %+v", res.Usage)
-	}
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p2", Workspace: dir, PermissionMode: config.PermissionModeAuto}, Prompt: "second"}))(t, "second turn failed: %v")
+	tbFailIf(t, res.Text != "ok", "res.Text = %q, want ok", res.Text)
+	tbFailIf(t, res.Usage.Steps != 1, "duplicate tokenUsage notification inflated Steps=%d, want 1 (usage=%+v)", res.Usage.Steps, res.Usage)
+	tbFailIf(t, res.Usage.InputTokens != 100 || res.Usage.OutputTokens != 30, "duplicate tokenUsage inflated tokens: %+v", res.Usage)
 }
-
 func TestCodexAppServerPoolRecyclesOnEnvAndPermissionChange(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	pidLog := filepath.Join(dir, "pids.log")
-	envLog := filepath.Join(dir, "env.log")
-	script := filepath.Join(dir, "mock-codex-pool")
+	pidLog, envLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "env.log"), filepath.Join(dir, "mock-codex-pool")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -1034,103 +671,35 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
-	h.binary = script
-	h.appServerSupported = map[string]bool{script: true}
+	h.binary, h.appServerSupported = script, map[string]bool{script: true}
 	defer h.Close()
-
-	bot := config.BotConfig{
-		ID:             "cx-pool",
-		Workspace:      dir,
-		PermissionMode: config.PermissionModeAuto,
-		Env:            map[string]string{"BOT_CUSTOM": "v1"},
-	}
-	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:      bot,
-		Prompt:   "turn 1",
-		ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "0"},
-		MCPEnv:   map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
-	})
-	if err != nil {
-		t.Fatalf("turn 1: %v", err)
-	}
-
-	// Changing only transient PEBBLE_HOP must reuse pooled proc (still 1 PID).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       bot,
-		SessionID: res1.SessionID,
-		Prompt:    "turn 2 same pool",
-		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
-	}); err != nil {
-		t.Fatalf("turn 2: %v", err)
-	}
-
-	// Rotating scoped token must recycle pooled proc (2 PIDs).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       bot,
-		SessionID: res1.SessionID,
-		Prompt:    "turn 3 rotated token",
-		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-	}); err != nil {
-		t.Fatalf("turn 3: %v", err)
-	}
-
-	// Changing permission mode must recycle pooled proc (3 PIDs).
+	bot := config.BotConfig{ID: "cx-pool", Workspace: dir, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"BOT_CUSTOM": "v1"}}
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "turn 1", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "0"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1"}}))(t, "turn 1: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "turn 2 same pool", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_HOP": "2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1"}})), "turn 2: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "turn 3 rotated token", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}})), "turn 3: %v")
 	botAsk := bot
 	botAsk.PermissionMode = config.PermissionModeAsk
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       botAsk,
-		SessionID: res1.SessionID,
-		Prompt:    "turn 4 ask mode",
-		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-	}); err != nil {
-		t.Fatalf("turn 4: %v", err)
-	}
-
-	// Changing Bot.Env must recycle pooled proc (4 PIDs).
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: botAsk, SessionID: res1.SessionID, Prompt: "turn 4 ask mode", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}})), "turn 4: %v")
 	botEnv2 := botAsk
 	botEnv2.Env = map[string]string{"BOT_CUSTOM": "v2"}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       botEnv2,
-		SessionID: res1.SessionID,
-		Prompt:    "turn 5 env v2",
-		ExtraEnv:  map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-	}); err != nil {
-		t.Fatalf("turn 5: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: botEnv2, SessionID: res1.SessionID, Prompt: "turn 5 env v2", ExtraEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}})), "turn 5: %v")
 	pidRaw, _ := os.ReadFile(pidLog)
 	pids := strings.Split(strings.TrimSpace(string(pidRaw)), "\n")
-	if len(pids) != 4 {
-		t.Fatalf("expected 4 codex app-server starts (reuse on PEBBLE_HOP, recycle on token/perm/env), got %d:\n%s", len(pids), pidRaw)
-	}
+	tbFailIf(t, len(pids) != 4, "expected 4 codex app-server starts (reuse on PEBBLE_HOP, recycle on token/perm/env), got %d:\n%s", len(pids), pidRaw)
 	envRaw, _ := os.ReadFile(envLog)
-	if !strings.Contains(string(envRaw), "TOK=tok-2") || !strings.Contains(string(envRaw), "CUSTOM=v2") {
-		t.Fatalf("recycled codex app-server missing updated env:\n%s", envRaw)
-	}
+	tbFailIf(t, !strings.Contains(string(envRaw), "TOK=tok-2") || !strings.Contains(string(envRaw), "CUSTOM=v2"), "recycled codex app-server missing updated env:\n%s", envRaw)
 }
-
 func TestCodexSystemPromptAppendAndPlatformInstructions(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-
 	t.Run("app-server injects SystemPromptAppend on Turn 1 only and honors PlatformInstructionsPath fallback", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		platPath := filepath.Join(dir, "PEBBLE.md")
-		if err := os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		promptLog := filepath.Join(dir, "prompts.log")
-		script := filepath.Join(dir, "mock-codex-inst")
+		tbMust(t, os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644))
+		promptLog, script := filepath.Join(dir, "prompts.log"), filepath.Join(dir, "mock-codex-inst")
 		body := `#!/bin/sh
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -1153,96 +722,29 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 		h := NewCodexHarness()
-		h.binary = script
-		h.appServerSupported = map[string]bool{script: true}
+		h.binary, h.appServerSupported = script, map[string]bool{script: true}
 		defer h.Close()
-
 		bot := config.BotConfig{ID: "cx-inst", Workspace: dir, PermissionMode: config.PermissionModeAuto}
-
-		// Turn 1 with SystemPromptAppend must inject SystemPromptAppend (NOT PlatformInstructionsPath).
-		res1, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                      bot,
-			Prompt:                   "worker turn 1",
-			SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
-			PlatformInstructionsPath: platPath,
-		})
-		if err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-		// Turn 2 on same session must NOT duplicate instructions.
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                      bot,
-			SessionID:                res1.SessionID,
-			Prompt:                   "worker turn 2",
-			SystemPromptAppend:       "# Pebble Sub-bot Worker Guide",
-			PlatformInstructionsPath: platPath,
-		}); err != nil {
-			t.Fatalf("turn 2: %v", err)
-		}
-		// Fresh main-bot turn with PlatformInstructionsPath only falls back to PEBBLE.md.
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                      bot,
-			Prompt:                   "main turn 1",
-			PlatformInstructionsPath: platPath,
-		}); err != nil {
-			t.Fatalf("main turn 1: %v", err)
-		}
-		// TextOnly turn must NOT inject either SystemPromptAppend or PlatformInstructionsPath.
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                      bot,
-			Prompt:                   "text only turn",
-			TextOnly:                 true,
-			SystemPromptAppend:       "MUST_NOT_INJECT",
-			PlatformInstructionsPath: platPath,
-		}); err != nil {
-			t.Fatalf("text only turn: %v", err)
-		}
-		// computer_use turn must NOT fall back to PlatformInstructionsPath.
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                      bot,
-			Prompt:                   "cu turn",
-			Ephemeral:                true,
-			PlatformInstructionsPath: platPath,
-			MCPEnv:                   map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
-		}); err != nil {
-			t.Fatalf("computer_use turn: %v", err)
-		}
-
-		raw, err := os.ReadFile(promptLog)
-		if err != nil {
-			t.Fatal(err)
-		}
+		res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "worker turn 1", SystemPromptAppend: "# Pebble Sub-bot Worker Guide", PlatformInstructionsPath: platPath}))(t, "turn 1: %v")
+		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "worker turn 2", SystemPromptAppend: "# Pebble Sub-bot Worker Guide", PlatformInstructionsPath: platPath})), "turn 2: %v")
+		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "main turn 1", PlatformInstructionsPath: platPath})), "main turn 1: %v")
+		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "text only turn", TextOnly: true, SystemPromptAppend: "MUST_NOT_INJECT", PlatformInstructionsPath: platPath})), "text only turn: %v")
+		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "cu turn", Ephemeral: true, PlatformInstructionsPath: platPath, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})), "computer_use turn: %v")
+		raw := tbVal(os.ReadFile(promptLog))(t)
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		if len(lines) != 5 {
-			t.Fatalf("expected 5 turn/start lines, got %d:\n%s", len(lines), raw)
-		}
-		if !strings.Contains(lines[0], "[Pebble Platform Instructions]") || !strings.Contains(lines[0], "# Pebble Sub-bot Worker Guide") || strings.Contains(lines[0], "Main Platform Guide") {
-			t.Fatalf("turn 1 should inject SystemPromptAppend only:\n%s", lines[0])
-		}
-		if strings.Contains(lines[1], "[Pebble Platform Instructions]") {
-			t.Fatalf("turn 2 must not duplicate instructions:\n%s", lines[1])
-		}
-		if !strings.Contains(lines[2], "[Pebble Platform Instructions]") || !strings.Contains(lines[2], "# Main Platform Guide") {
-			t.Fatalf("main turn 1 missing PlatformInstructionsPath fallback:\n%s", lines[2])
-		}
-		if strings.Contains(lines[3], "MUST_NOT_INJECT") || strings.Contains(lines[3], "Main Platform Guide") {
-			t.Fatalf("TextOnly turn leaked instructions:\n%s", lines[3])
-		}
-		if strings.Contains(lines[4], "Main Platform Guide") {
-			t.Fatalf("computer_use turn leaked PlatformInstructionsPath:\n%s", lines[4])
-		}
+		tbFailIf(t, len(lines) != 5, "expected 5 turn/start lines, got %d:\n%s", len(lines), raw)
+		tbLazyF(t, !strings.Contains(lines[0], "[Pebble Platform Instructions]") || !strings.Contains(lines[0], "# Pebble Sub-bot Worker Guide") || strings.Contains(lines[0], "Main Platform Guide"), "turn 1 should inject SystemPromptAppend only:\n%s", func() []any { return []any{lines[0]} })
+		tbLazyF(t, strings.Contains(lines[1], "[Pebble Platform Instructions]"), "turn 2 must not duplicate instructions:\n%s", func() []any { return []any{lines[1]} })
+		tbLazyF(t, !strings.Contains(lines[2], "[Pebble Platform Instructions]") || !strings.Contains(lines[2], "# Main Platform Guide"), "main turn 1 missing PlatformInstructionsPath fallback:\n%s", func() []any { return []any{lines[2]} })
+		tbLazyF(t, strings.Contains(lines[3], "MUST_NOT_INJECT") || strings.Contains(lines[3], "Main Platform Guide"), "TextOnly turn leaked instructions:\n%s", func() []any { return []any{lines[3]} })
+		tbLazyF(t, strings.Contains(lines[4], "Main Platform Guide"), "computer_use turn leaked PlatformInstructionsPath:\n%s", func() []any { return []any{lines[4]} })
 	})
-
 	t.Run("exec fallback injects on fresh/ephemeral turns only", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		stdinLog := filepath.Join(dir, "stdin.log")
-		script := filepath.Join(dir, "mock-codex-exec-inst")
+		stdinLog, script := filepath.Join(dir, "stdin.log"), filepath.Join(dir, "mock-codex-exec-inst")
 		body := `#!/bin/sh
 echo "===TURN===" >> "` + stdinLog + `"
 cat >> "` + stdinLog + `"
@@ -1251,43 +753,14 @@ echo '{"type":"thread.started","thread_id":"th-exec-inst"}'
 echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"ok"}}'
 echo '{"type":"turn.completed"}'
 `
-		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-
-		h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}
-		bot := config.BotConfig{ID: "cx-ex", Workspace: dir}
-
-		res1, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                bot,
-			Prompt:             "exec fresh",
-			SystemPromptAppend: "# Subtask Exec Guide",
-		})
-		if err != nil {
-			t.Fatalf("exec turn 1: %v", err)
-		}
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:                bot,
-			SessionID:          res1.SessionID,
-			Prompt:             "exec resumed",
-			SystemPromptAppend: "# Subtask Exec Guide",
-		}); err != nil {
-			t.Fatalf("exec turn 2: %v", err)
-		}
-
-		raw, err := os.ReadFile(stdinLog)
-		if err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h, bot := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}, config.BotConfig{ID: "cx-ex", Workspace: dir}
+		res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "exec fresh", SystemPromptAppend: "# Subtask Exec Guide"}))(t, "exec turn 1: %v")
+		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "exec resumed", SystemPromptAppend: "# Subtask Exec Guide"})), "exec turn 2: %v")
+		raw := tbVal(os.ReadFile(stdinLog))(t)
 		sections := strings.Split(string(raw), "===TURN===")
-		if len(sections) != 3 {
-			t.Fatalf("expected 2 exec turns, got:\n%s", raw)
-		}
-		if !strings.Contains(sections[1], "[Pebble Platform Instructions]") || !strings.Contains(sections[1], "# Subtask Exec Guide") {
-			t.Fatalf("exec turn 1 missing SystemPromptAppend:\n%s", sections[1])
-		}
-		if strings.Contains(sections[2], "[Pebble Platform Instructions]") {
-			t.Fatalf("exec resumed turn 2 duplicated instructions:\n%s", sections[2])
-		}
+		tbFailIf(t, len(sections) != 3, "expected 2 exec turns, got:\n%s", raw)
+		tbLazyF(t, !strings.Contains(sections[1], "[Pebble Platform Instructions]") || !strings.Contains(sections[1], "# Subtask Exec Guide"), "exec turn 1 missing SystemPromptAppend:\n%s", func() []any { return []any{sections[1]} })
+		tbLazyF(t, strings.Contains(sections[2], "[Pebble Platform Instructions]"), "exec resumed turn 2 duplicated instructions:\n%s", func() []any { return []any{sections[2]} })
 	})
 }

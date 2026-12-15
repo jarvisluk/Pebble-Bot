@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/protocol"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -23,19 +24,10 @@ type NodeSettingsSnapshot struct {
 func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	h.lanesMu.RLock()
 	var nc *config.NodeConfig
-	if h.cfg != nil {
-		nc = h.cfg.Node
-	}
-	snap := NodeSettingsSnapshot{
-		PriorityTier:   nc.EffectivePriorityTier(),
-		PriorityWeight: nc.EffectivePriorityWeight(),
-	}
-	if nc != nil {
-		snap.ID = strings.TrimSpace(nc.ID)
-		snap.Name = strings.TrimSpace(nc.Name)
-	}
+	zzIf(h.cfg != nil, func() { nc = h.cfg.Node })
+	snap := NodeSettingsSnapshot{PriorityTier: nc.EffectivePriorityTier(), PriorityWeight: nc.EffectivePriorityWeight()}
+	zzIf(nc != nil, func() { snap.ID, snap.Name = strings.TrimSpace(nc.ID), strings.TrimSpace(nc.Name) })
 	h.lanesMu.RUnlock()
-
 	if snap.Name == "" {
 		if snap.ID != "" {
 			snap.Name = snap.ID
@@ -45,7 +37,6 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	}
 	return snap
 }
-
 func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 	if tier == nil && weight == nil {
 		return nil
@@ -57,57 +48,36 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 		if err != nil {
 			return err
 		}
-		if normTier == "" {
-			normTier = protocol.PeerPriorityStandard
-		}
+		normTier = cmp.Or(normTier, protocol.PeerPriorityStandard)
 	}
 	if weight != nil {
 		if err := protocol.ValidatePriorityWeight(*weight); err != nil {
 			return err
 		}
 	}
-
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
-
-	nextTier := h.cfg.Node.EffectivePriorityTier()
-	nextWeight := 0
-	if h.cfg.Node != nil {
-		nextWeight = h.cfg.Node.PriorityWeight
-	}
+	nextTier, nextWeight := h.cfg.Node.EffectivePriorityTier(), 0
+	zzIf(h.cfg.Node != nil, func() { nextWeight = h.cfg.Node.PriorityWeight })
 	if tier != nil {
 		nextTier = normTier
-		if weight == nil {
-			nextWeight = 0
-		}
+		zzIf(weight == nil, func() { nextWeight = 0 })
 	}
-	if weight != nil {
-		nextWeight = *weight
-	}
-	if nextTier == protocol.PeerPriorityClientOnly {
-		nextWeight = 0
-	}
-
+	zzIf(weight != nil, func() { nextWeight = *weight })
+	zzIf(nextTier == protocol.PeerPriorityClientOnly, func() { nextWeight = 0 })
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			if raw.Node == nil {
-				raw.Node = &config.NodeConfig{}
-			}
-			raw.Node.PriorityTier = nextTier
-			raw.Node.PriorityWeight = nextWeight
+			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
+			raw.Node.PriorityTier, raw.Node.PriorityWeight = nextTier, nextWeight
 			return nil
 		}); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	if h.cfg.Node == nil {
-		h.cfg.Node = &config.NodeConfig{}
-	}
-	h.cfg.Node.PriorityTier = nextTier
-	h.cfg.Node.PriorityWeight = nextWeight
+	zzIf(h.cfg.Node == nil, func() { h.cfg.Node = &config.NodeConfig{} })
+	h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextTier, nextWeight
 	return nil
 }
-
 func (h *Hub) SetNodeName(name string) error {
 	clean := strings.TrimSpace(name)
 	if len(clean) > 64 {
@@ -117,22 +87,17 @@ func (h *Hub) SetNodeName(name string) error {
 	defer h.lanesMu.Unlock()
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			if raw.Node == nil {
-				raw.Node = &config.NodeConfig{}
-			}
+			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
 			raw.Node.Name = clean
 			return nil
 		}); err != nil {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	if h.cfg.Node == nil {
-		h.cfg.Node = &config.NodeConfig{}
-	}
+	zzIf(h.cfg.Node == nil, func() { h.cfg.Node = &config.NodeConfig{} })
 	h.cfg.Node.Name = clean
 	return nil
 }
-
 func (h *Hub) DefaultHarness() string {
 	h.lanesMu.RLock()
 	explicit := strings.TrimSpace(h.cfg.DefaultHarness)
@@ -150,7 +115,6 @@ func (h *Hub) DefaultHarness() string {
 	}
 	return "opencode"
 }
-
 func (h *Hub) SetDefaultHarness(harness string) error {
 	harness = strings.TrimSpace(harness)
 	if harness != "" {
@@ -173,17 +137,11 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	var changedSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
-		prevHarness := b.Harness
-		prevModel := b.Model
-		if b.HarnessInherited {
-			b.Harness = effHarness
-		}
-		if b.ModelInherited {
-			b.Model = h.cfg.DefaultModelFor(b.Harness)
-		}
+		prevHarness, prevModel := b.Harness, b.Model
+		zzIf(b.HarnessInherited, func() { b.Harness = effHarness })
+		zzIf(b.ModelInherited, func() { b.Model = h.cfg.DefaultModelFor(b.Harness) })
 		if lane := h.lanes[b.ID]; lane != nil {
-			lane.bot.Harness = b.Harness
-			lane.bot.Model = b.Model
+			lane.bot.Harness, lane.bot.Model = b.Harness, b.Model
 			if b.Harness != prevHarness || b.Model != prevModel {
 				lane.sessionGen.Add(1)
 				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
@@ -192,25 +150,19 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	}
 	h.lanesMu.Unlock()
 	for _, snap := range changedSnaps {
-		if h.store != nil {
-			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
-		}
+		zzIf(h.store != nil, func() { _ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID) })
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
-		if err != nil {
-			st = h.buildBotStatus(snap)
-		}
+		zzIf(err != nil, func() { st = h.buildBotStatus(snap) })
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil
 }
-
 func (h *Hub) DefaultRunningSendMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.EffectiveDefaultRunningSendMode()
 }
-
 func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 	norm, err := config.NormalizeRunningSendMode(mode)
 	if err != nil {
@@ -229,13 +181,11 @@ func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 	h.cfg.DefaultRunningSendMode = norm
 	return nil
 }
-
 func (h *Hub) DefaultPermissionMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.EffectiveDefaultPermissionMode()
 }
-
 func (h *Hub) SetDefaultPermissionMode(mode string) error {
 	norm, err := config.NormalizePermissionMode(mode)
 	if err != nil {
@@ -254,7 +204,6 @@ func (h *Hub) SetDefaultPermissionMode(mode string) error {
 	h.cfg.DefaultPermissionMode = norm
 	return nil
 }
-
 func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -264,7 +213,6 @@ func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
 	}
 	return h.cfg.DefaultModel, m
 }
-
 func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string) error {
 	defaultModel = strings.TrimSpace(defaultModel)
 	if err := config.ValidateModelID(defaultModel); err != nil {
@@ -283,13 +231,10 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 		}
 	}
 	h.lanesMu.Lock()
-	prevDefault := h.cfg.DefaultModel
-	prevModels := h.cfg.DefaultModels
+	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
-				raw.DefaultModel = defaultModel
-			}
+			zzIf(!(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)), func() { raw.DefaultModel = defaultModel })
 			if len(clean) == 0 {
 				raw.DefaultModels = nil
 			} else {
@@ -310,8 +255,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	h.cfg.DefaultModel = defaultModel
-	h.cfg.DefaultModels = clean
+	h.cfg.DefaultModel, h.cfg.DefaultModels = defaultModel, clean
 	var changedSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
@@ -329,25 +273,19 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	}
 	h.lanesMu.Unlock()
 	for _, snap := range changedSnaps {
-		if h.store != nil {
-			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
-		}
+		zzIf(h.store != nil, func() { _ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID) })
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
-		if err != nil {
-			st = h.buildBotStatus(snap)
-		}
+		zzIf(err != nil, func() { st = h.buildBotStatus(snap) })
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil
 }
-
 func (h *Hub) OnboardingCompleted() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.OnboardingCompleted
 }
-
 func (h *Hub) SetOnboardingCompleted(done bool) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
@@ -360,12 +298,9 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 		}
 	}
 	h.cfg.OnboardingCompleted = done
-	if done && h.store != nil {
-		_ = h.store.SetMeta(localSetupCompletedMetaKey, "1")
-	}
+	zzIf(done && h.store != nil, func() { _ = h.store.SetMeta(localSetupCompletedMetaKey, "1") })
 	return nil
 }
-
 func (h *Hub) LocalSetupCompleted() bool {
 	if h == nil {
 		return true
@@ -380,15 +315,11 @@ func (h *Hub) LocalSetupCompleted() bool {
 	}
 	return h.OnboardingCompleted() || h.HasAnyConversation()
 }
-
 func (h *Hub) SetLocalSetupCompleted(done bool) error {
 	if h == nil {
 		return errors.New("hub unavailable")
 	}
-	val := "0"
-	if done {
-		val = "1"
-	}
+	val := zzPick(done, "1", "0")
 	if h.store != nil {
 		if err := h.store.SetMeta(localSetupCompletedMetaKey, val); err != nil {
 			return err
@@ -399,23 +330,18 @@ func (h *Hub) SetLocalSetupCompleted(done bool) error {
 	}
 	return nil
 }
-
-func (h *Hub) RecommendedPriorityTier(hasOtherPrimary bool, onBattery bool) string {
+func (h *Hub) RecommendedPriorityTier(hasOtherPrimary, onBattery bool) string {
 	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
 		if hasOtherPrimary {
 			return protocol.PeerPriorityOnDemand
 		}
 		return protocol.PeerPriorityPrimary
 	}
-	if hasOtherPrimary {
-		return protocol.PeerPriorityStandard
-	}
-	if onBattery {
+	if hasOtherPrimary || onBattery {
 		return protocol.PeerPriorityStandard
 	}
 	return protocol.PeerPriorityPrimary
 }
-
 func (h *Hub) HasAnyConversation() bool {
 	if h.store != nil {
 		return h.store.HasAnyConversation()
@@ -433,7 +359,6 @@ func (h *Hub) HasAnyConversation() bool {
 	}
 	return false
 }
-
 func (h *Hub) SharedUserMD() string {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -447,7 +372,6 @@ func (h *Hub) SharedUserMD() string {
 	}
 	return string(raw)
 }
-
 func (h *Hub) SetSharedUserMD(content string) error {
 	h.lanesMu.RLock()
 	sharedDir := h.cfg.SharedDir
@@ -459,21 +383,16 @@ func (h *Hub) SetSharedUserMD(content string) error {
 		return err
 	}
 	trimmed := strings.TrimRight(content, " \t\r\n")
-	if trimmed != "" {
-		trimmed += "\n"
-	}
+	zzIf(trimmed != "", func() { trimmed += "\n" })
 	return writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644)
 }
-
 func (h *Hub) DesktopWorkerSnapshot() (string, string) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	return h.cfg.DesktopHarness, h.cfg.DesktopModel
 }
-
 func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
-	harnessKind = strings.TrimSpace(harnessKind)
-	model = strings.TrimSpace(model)
+	harnessKind, model = strings.TrimSpace(harnessKind), strings.TrimSpace(model)
 	if err := config.ValidateModelID(model); err != nil {
 		return err
 	}
@@ -482,7 +401,6 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 			return err
 		}
 	}
-
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	prevExpandedModel := h.cfg.DesktopModel
@@ -498,38 +416,17 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	h.cfg.DesktopHarness = harnessKind
-	h.cfg.DesktopModel = model
+	h.cfg.DesktopHarness, h.cfg.DesktopModel = harnessKind, model
 	return nil
 }
-
 func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext
 	h.lanesMu.RUnlock()
-
-	autoRotate := sc.IsAutoRotate()
-	recent := sc.EffectiveRecentMessages()
-	showStats := sc.ShouldShowContextStats()
-	autoCompact := sc.IsAutoCompact()
-	explicitWindow := 0
-	if sc != nil && sc.HasExplicitContextWindow() {
-		explicitWindow = sc.ContextWindowTokens
-	}
-	return &config.SessionContextConfig{
-		AutoRotate:              &autoRotate,
-		RecentMessages:          &recent,
-		MinRotateTokens:         sc.EffectiveMinRotateTokens(),
-		SeedMaxChars:            sc.EffectiveSeedMaxChars(),
-		FallbackTTLSec:          sc.EffectiveFallbackTTLSec(),
-		ShowContextStats:        &showStats,
-		ContextWindowTokens:     explicitWindow,
-		AutoCompact:             &autoCompact,
-		AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct(),
-		AutoCompactHarnesses:    sc.EffectiveAutoCompactHarnesses(),
-	}
+	autoRotate, recent, showStats, autoCompact, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), sc.IsAutoCompact(), 0
+	zzIf(sc != nil && sc.HasExplicitContextWindow(), func() { explicitWindow = sc.ContextWindowTokens })
+	return &config.SessionContextConfig{AutoRotate: &autoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompact: &autoCompact, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct(), AutoCompactHarnesses: sc.EffectiveAutoCompactHarnesses()}
 }
-
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {
 		return nil
@@ -543,7 +440,6 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		}
 	}
 	h.lanesMu.Lock()
-
 	merged := h.cfg.SessionContext.Merge(patch)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
@@ -581,12 +477,8 @@ func (h *Hub) DesktopSharingSnapshot() DesktopSharingSettings {
 	h.lanesMu.RLock()
 	dc := h.cfg.Desktop
 	h.lanesMu.RUnlock()
-	return DesktopSharingSettings{
-		AllowPeerView:    dc.ShouldAllowPeerView(),
-		AllowPeerControl: dc.ShouldAllowPeerControl(),
-	}
+	return DesktopSharingSettings{AllowPeerView: dc.ShouldAllowPeerView(), AllowPeerControl: dc.ShouldAllowPeerControl()}
 }
-
 func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopSharingSettings, error) {
 	if allowPeerView == nil && allowPeerControl == nil {
 		return h.DesktopSharingSnapshot(), nil
@@ -594,53 +486,31 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 	if h == nil || h.cfg == nil {
 		return DesktopSharingSettings{}, errors.New("hub unavailable")
 	}
-
 	h.lanesMu.Lock()
-	nextView := h.cfg.Desktop.ShouldAllowPeerView()
-	nextControl := h.cfg.Desktop.ShouldAllowPeerControl()
+	nextView, nextControl := h.cfg.Desktop.ShouldAllowPeerView(), h.cfg.Desktop.ShouldAllowPeerControl()
 	if allowPeerView != nil && !*allowPeerView {
-		nextView = false
-		nextControl = false
+		nextView, nextControl = false, false
 	} else {
-		if allowPeerView != nil {
-			nextView = *allowPeerView
-		}
+		zzIf(allowPeerView != nil, func() { nextView = *allowPeerView })
 		if allowPeerControl != nil {
 			nextControl = *allowPeerControl
-			if nextControl {
-				nextView = true
-			}
+			zzIf(nextControl, func() { nextView = true })
 		}
-		if !nextView {
-			nextControl = false
-		}
+		zzIf(!nextView, func() { nextControl = false })
 	}
-
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			v := nextView
-			c := nextControl
-			raw.Desktop.AllowPeerView = &v
-			raw.Desktop.AllowPeerControl = &c
+			v, c := nextView, nextControl
+			raw.Desktop.AllowPeerView, raw.Desktop.AllowPeerControl = &v, &c
 			return nil
 		}); err != nil {
 			h.lanesMu.Unlock()
 			return DesktopSharingSettings{}, fmt.Errorf("save config: %w", err)
 		}
 	}
-	v := nextView
-	c := nextControl
-	h.cfg.Desktop.AllowPeerView = &v
-	h.cfg.Desktop.AllowPeerControl = &c
+	v, c := nextView, nextControl
+	h.cfg.Desktop.AllowPeerView, h.cfg.Desktop.AllowPeerControl = &v, &c
 	h.lanesMu.Unlock()
-
-	h.BroadcastEvent("cluster_status", "", map[string]any{
-		"selfHostId":       h.HostID(),
-		"allowPeerView":    nextView,
-		"allowPeerControl": nextControl,
-	})
-	return DesktopSharingSettings{
-		AllowPeerView:    nextView,
-		AllowPeerControl: nextControl,
-	}, nil
+	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": h.HostID(), "allowPeerView": nextView, "allowPeerControl": nextControl})
+	return DesktopSharingSettings{AllowPeerView: nextView, AllowPeerControl: nextControl}, nil
 }

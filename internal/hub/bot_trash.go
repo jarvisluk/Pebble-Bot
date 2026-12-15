@@ -15,13 +15,9 @@ import (
 )
 
 const BotTrashRetention = 7 * 24 * time.Hour
-
 const botTrashGCInterval = time.Hour
 
-var (
-	ErrCannotDeletePrimaryBot = errors.New("cannot delete the primary bot; assign another primary bot first")
-	ErrTrashedBotNotFound     = errors.New("trashed bot not found")
-)
+var ErrCannotDeletePrimaryBot, ErrTrashedBotNotFound = errors.New("cannot delete the primary bot; assign another primary bot first"), errors.New("trashed bot not found")
 
 type TrashedBotSummary struct {
 	ID              string `json:"id"`
@@ -50,7 +46,6 @@ func (h *Hub) isPrimaryBotLocked(botID string) bool {
 	}
 	return h.cfg.EffectivePrimaryBotID() == id
 }
-
 func (h *Hub) PrimaryBotID() string {
 	if h == nil {
 		return ""
@@ -62,12 +57,10 @@ func (h *Hub) PrimaryBotID() string {
 	}
 	return h.cfg.EffectivePrimaryBotID()
 }
-
 func (h *Hub) IsPrimaryBot(botID string) bool {
 	id := strings.TrimSpace(botID)
 	return id != "" && h.PrimaryBotID() == id
 }
-
 func (h *Hub) SetPrimaryBotID(botID string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
@@ -76,7 +69,6 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 	if target == "" {
 		return errors.New("primaryBotId is required")
 	}
-
 	h.lanesMu.Lock()
 	if h.isClosed() {
 		h.lanesMu.Unlock()
@@ -97,7 +89,6 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 		}
 	}
 	h.cfg.PrimaryBotID = target
-
 	var affectedSnaps []botLaneSnapshot
 	if prev != "" && prev != target {
 		if lane, ok := h.lanes[prev]; ok {
@@ -108,28 +99,20 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 		affectedSnaps = append(affectedSnaps, h.snapshotLaneLocked(lane))
 	}
 	h.lanesMu.Unlock()
-
 	if h.store != nil {
 		nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
 		_, _ = h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
-			meta.PrimaryBotID = target
-			meta.PrimaryBotUpdatedAt = nowStr
+			meta.PrimaryBotID, meta.PrimaryBotUpdatedAt = target, nowStr
 			return nil
 		})
 	}
-
 	for _, snap := range affectedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st := h.buildBotStatus(snap)
-		h.broadcast(Event{
-			Type:    "bot_status",
-			BotID:   st.ID,
-			Payload: st,
-		})
+		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	return nil
 }
-
 func (h *Hub) canBotManageBotsNow(botID string) bool {
 	if h == nil {
 		return false
@@ -150,20 +133,15 @@ func (h *Hub) canBotManageBotsNow(botID string) bool {
 	}
 	return lane.directUserTurn.Load()
 }
-
 func isPrimaryBotManageSource(opts SendOptions) bool {
 	if !isUserDirectSource(opts) || opts.Hop > 0 {
 		return false
 	}
-	src := strings.TrimSpace(opts.Source)
-	if src == "system" || strings.HasPrefix(src, "system:") ||
-		src == "memory_dream" || src == "memory_flush" ||
-		src == "desktop_task" {
+	if src := strings.TrimSpace(opts.Source); src == "system" || strings.HasPrefix(src, "system:") || src == "memory_dream" || src == "memory_flush" || src == "desktop_task" {
 		return false
 	}
 	return true
 }
-
 func (h *Hub) clearBotDirectUserTurn(botID string) {
 	if h == nil {
 		return
@@ -175,46 +153,23 @@ func (h *Hub) clearBotDirectUserTurn(botID string) {
 	h.lanesMu.RLock()
 	lane := h.lanes[id]
 	h.lanesMu.RUnlock()
-	if lane != nil {
-		lane.directUserTurn.Store(false)
-	}
+	zzIf(lane != nil, func() { lane.directUserTurn.Store(false) })
 }
-
 func summarizeTrashedBot(rec state.TrashedBotRecord, now time.Time) (TrashedBotSummary, config.BotConfig, error) {
 	var b config.BotConfig
 	if err := json.Unmarshal([]byte(rec.BotJSON), &b); err != nil {
 		return TrashedBotSummary{}, config.BotConfig{}, err
 	}
-	if strings.TrimSpace(b.ID) == "" {
-		b.ID = rec.ID
-	}
-	if strings.TrimSpace(b.Name) == "" {
-		b.Name = b.ID
-	}
+	zzIf(strings.TrimSpace(b.ID) == "", func() { b.ID = rec.ID })
+	zzIf(strings.TrimSpace(b.Name) == "", func() { b.Name = b.ID })
 	var remSec int64
 	if exp, err := time.Parse(time.RFC3339Nano, rec.ExpiresAt); err == nil {
 		if d := exp.Sub(now); d > 0 {
 			remSec = int64(d.Seconds())
 		}
 	}
-	return TrashedBotSummary{
-		ID:              b.ID,
-		Name:            b.Name,
-		Tag:             b.Tag,
-		Description:     b.Description,
-		Avatar:          b.Avatar,
-		Color:           b.Color,
-		Harness:         b.Harness,
-		Model:           b.Model,
-		Workspace:       b.Workspace,
-		PrivateSessions: b.PrivateSessions,
-		DeletedAt:       rec.DeletedAt,
-		ExpiresAt:       rec.ExpiresAt,
-		DeletedBy:       rec.DeletedBy,
-		RemainingSec:    remSec,
-	}, b, nil
+	return TrashedBotSummary{ID: b.ID, Name: b.Name, Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, Harness: b.Harness, Model: b.Model, Workspace: b.Workspace, PrivateSessions: b.PrivateSessions, DeletedAt: rec.DeletedAt, ExpiresAt: rec.ExpiresAt, DeletedBy: rec.DeletedBy, RemainingSec: remSec}, b, nil
 }
-
 func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	h.lanesMu.Lock()
 	lane, ok := h.lanes[botID]
@@ -230,16 +185,13 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		h.lanesMu.Unlock()
 		return ErrCannotDeletePrimaryBot
 	}
-
 	rawBotSnapshot := lane.bot
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			filtered := make([]config.BotConfig, 0, len(raw.Bots))
-			found := false
+			filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
 			for _, rb := range raw.Bots {
 				if rb.ID == botID {
-					rawBotSnapshot = rb
-					found = true
+					rawBotSnapshot, found = rb, true
 					continue
 				}
 				filtered = append(filtered, rb)
@@ -255,89 +207,58 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-
 	deletedWorkspace := strings.TrimSpace(lane.bot.Workspace)
 	delete(h.lanes, botID)
 	nextOrder := make([]string, 0, len(h.order)-1)
 	for _, id := range h.order {
-		if id != botID {
-			nextOrder = append(nextOrder, id)
-		}
+		zzIf(id != botID, func() { nextOrder = append(nextOrder, id) })
 	}
 	h.order = nextOrder
 	nextBots := make([]config.BotConfig, 0, len(h.cfg.Bots))
 	for _, b := range h.cfg.Bots {
-		if b.ID != botID {
-			nextBots = append(nextBots, b)
-		}
+		zzIf(b.ID != botID, func() { nextBots = append(nextBots, b) })
 	}
 	h.cfg.Bots = nextBots
 	lane.beginStop(errTurnUserStopped)
 	h.lanesMu.Unlock()
-
 	h.cancelIsolatedByBot(botID)
 	h.cancelTasksByBot(botID)
 	h.cleanupBotRipplesAndWorktrees(botID, deletedWorkspace)
-	if h.desktop != nil {
-		h.desktop.CancelTakeoversByBot(botID)
-	}
+	zzIf(h.desktop != nil, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.CancelQuestionsByBot(botID)
 	h.CancelSecretsByBot(botID)
 	h.clearSessionAllow(botID)
 	h.RevokeBotToken(botID)
-	if h.localDeskPool != nil {
-		h.localDeskPool.RemoveSlot(botID)
-	}
+	zzIf(h.localDeskPool != nil, func() { h.localDeskPool.RemoveSlot(botID) })
 	go closeBotBrowserSession(botID)
 	lane.waitStopped()
-
 	var instrBackup string
 	if deletedWorkspace != "" {
 		if raw, err := os.ReadFile(filepath.Join(deletedWorkspace, "AGENTS.md")); err == nil {
 			instrBackup = string(raw)
 		}
 	}
-
 	if h.store != nil {
 		_, _, _ = h.store.Reset(botID)
 		_ = h.store.DeleteBotLatestStage(botID)
 		if botJSON, err := json.Marshal(rawBotSnapshot); err == nil {
 			now := time.Now().UTC()
-			_ = h.store.PutTrashedBot(state.TrashedBotRecord{
-				ID:           botID,
-				BotJSON:      string(botJSON),
-				Instructions: instrBackup,
-				DeletedAt:    now.Format(state.FixedWidthUTCFormat),
-				ExpiresAt:    now.Add(BotTrashRetention).Format(state.FixedWidthUTCFormat),
-				DeletedBy:    strings.TrimSpace(deletedBy),
-			})
+			_ = h.store.PutTrashedBot(state.TrashedBotRecord{ID: botID, BotJSON: string(botJSON), Instructions: instrBackup, DeletedAt: now.Format(state.FixedWidthUTCFormat), ExpiresAt: now.Add(BotTrashRetention).Format(state.FixedWidthUTCFormat), DeletedBy: strings.TrimSpace(deletedBy)})
 		}
 	}
-
 	h.InvalidateBotStatusCache(botID)
 	h.InvalidateBotCommandsCache(botID)
 	h.stageMu.Lock()
 	delete(h.latestStages, botID)
-	if h.stageGen == nil {
-		h.stageGen = make(map[string]uint64)
-	}
+	zzIf(h.stageGen == nil, func() { h.stageGen = make(map[string]uint64) })
 	h.stageGen[botID]++
 	h.stageMu.Unlock()
-	h.broadcast(Event{
-		Type:    "bot_deleted",
-		BotID:   botID,
-		Payload: map[string]any{"id": botID, "trashed": true},
-	})
-	h.broadcast(Event{
-		Type:    "bot_trash_updated",
-		BotID:   botID,
-		Payload: map[string]any{"id": botID, "action": "trashed"},
-	})
+	h.broadcast(Event{Type: "bot_deleted", BotID: botID, Payload: map[string]any{"id": botID, "trashed": true}})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: botID, Payload: map[string]any{"id": botID, "action": "trashed"}})
 	h.notifySchedulesChanged()
 	return nil
 }
-
 func (h *Hub) ListTrashedBots() ([]TrashedBotSummary, error) {
 	if h == nil || h.store == nil {
 		return []TrashedBotSummary{}, nil
@@ -358,7 +279,6 @@ func (h *Hub) ListTrashedBots() ([]TrashedBotSummary, error) {
 	}
 	return out, nil
 }
-
 func (h *Hub) GetTrashedBot(botID string) (TrashedBotSummary, config.BotConfig, bool, error) {
 	if h == nil || h.store == nil {
 		return TrashedBotSummary{}, config.BotConfig{}, false, nil
@@ -373,7 +293,6 @@ func (h *Hub) GetTrashedBot(botID string) (TrashedBotSummary, config.BotConfig, 
 	}
 	return sum, cfgBot, true, nil
 }
-
 func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	if h == nil || h.store == nil {
 		return nil, ErrTrashedBotNotFound
@@ -395,12 +314,8 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		return nil, fmt.Errorf("decode trashed bot %q: %w", id, err)
 	}
 	rawBot.ID = id
-	if strings.TrimSpace(rawBot.Name) == "" {
-		rawBot.Name = id
-	}
-	if strings.TrimSpace(rawBot.Harness) == "" {
-		rawBot.Harness = h.DefaultHarness()
-	}
+	zzIf(strings.TrimSpace(rawBot.Name) == "", func() { rawBot.Name = id })
+	zzIf(strings.TrimSpace(rawBot.Harness) == "", func() { rawBot.Harness = h.DefaultHarness() })
 	runner, err := h.registry.Get(rawBot.Harness)
 	if err != nil {
 		rawBot.Harness = h.DefaultHarness()
@@ -409,7 +324,6 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 			return nil, err
 		}
 	}
-
 	h.lanesMu.Lock()
 	if h.isClosed() {
 		h.lanesMu.Unlock()
@@ -419,24 +333,16 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		h.lanesMu.Unlock()
 		return nil, fmt.Errorf("bot %q already exists", id)
 	}
-
 	runtimeBot := cloneBotsSlice([]config.BotConfig{rawBot})[0]
 	config.NormalizeAndExpandBot(&runtimeBot, h.cfg)
-	if !harness.CapabilitiesOf(runner).SupportsMode(runtimeBot.EffectivePermissionMode()) {
-		runtimeBot.PermissionMode = config.PermissionModeAuto
-	}
-	if runtimeBot.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox {
-		runtimeBot.WorkspaceSandbox = false
-		rawBot.WorkspaceSandbox = false
-	}
-
+	zzIf(!harness.CapabilitiesOf(runner).SupportsMode(runtimeBot.EffectivePermissionMode()), func() { runtimeBot.PermissionMode = config.PermissionModeAuto })
+	zzIf(runtimeBot.WorkspaceSandbox && !harness.CapabilitiesOf(runner).SupportsNativeSandbox, func() { runtimeBot.WorkspaceSandbox, rawBot.WorkspaceSandbox = false, false })
 	scopedTok := h.GetOrIssueBotToken(runtimeBot.ID)
 	if err := config.EnsureWorkspaceWithToken(&runtimeBot, h.cfg, rec.Instructions, scopedTok); err != nil {
 		h.RevokeBotToken(runtimeBot.ID)
 		h.lanesMu.Unlock()
 		return nil, fmt.Errorf("restore workspace for %q: %w", id, err)
 	}
-
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			for _, existing := range raw.Bots {
@@ -452,43 +358,28 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 			return nil, fmt.Errorf("save config: %w", err)
 		}
 	}
-
 	h.cfg.Bots = append(h.cfg.Bots, runtimeBot)
 	h.startLaneLocked(runtimeBot)
 	snap := h.snapshotLaneLocked(h.lanes[runtimeBot.ID])
 	h.lanesMu.Unlock()
-
 	_, _ = h.store.DeleteTrashedBot(id)
-
 	h.InvalidateBotStatusCache(id)
 	h.InvalidateBotCommandsCache(id)
 	st := h.buildBotStatus(snap)
-	h.broadcast(Event{
-		Type:    "bot_created",
-		BotID:   id,
-		Payload: st,
-	})
-	h.broadcast(Event{
-		Type:    "bot_trash_updated",
-		BotID:   id,
-		Payload: map[string]any{"id": id, "action": "restored"},
-	})
+	h.broadcast(Event{Type: "bot_created", BotID: id, Payload: st})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "restored"}})
 	h.notifySchedulesChanged()
 	return &st, nil
 }
-
 func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {
 	if h == nil || h.cfg == nil {
 		return "", false
 	}
-	root := strings.TrimSpace(h.cfg.ProjectRoot)
-	ws := strings.TrimSpace(workspacePath)
+	root, ws := strings.TrimSpace(h.cfg.ProjectRoot), strings.TrimSpace(workspacePath)
 	if root == "" || ws == "" {
 		return "", false
 	}
-	if !filepath.IsAbs(ws) {
-		ws = filepath.Join(root, ws)
-	}
+	zzIf(!filepath.IsAbs(ws), func() { ws = filepath.Join(root, ws) })
 	wsAbs, err := filepath.Abs(ws)
 	if err != nil {
 		return "", false
@@ -497,12 +388,10 @@ func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel, err := filepath.Rel(workspacesRoot, wsAbs)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel, err := filepath.Rel(workspacesRoot, wsAbs); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
 	}
-	base := filepath.Base(wsAbs)
-	if base == "" || base == "." || base == ".." || base == "_shared" {
+	if base := filepath.Base(wsAbs); base == "" || base == "." || base == ".." || base == "_shared" {
 		return "", false
 	}
 	if info, lerr := os.Lstat(wsAbs); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -510,7 +399,6 @@ func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {
 	}
 	return wsAbs, true
 }
-
 func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 	if h == nil || h.store == nil {
 		return nil
@@ -518,11 +406,9 @@ func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 	id := strings.TrimSpace(rec.ID)
 	var b config.BotConfig
 	_ = json.Unmarshal([]byte(rec.BotJSON), &b)
-
 	if _, err := h.store.DeleteTrashedBot(id); err != nil {
 		return err
 	}
-
 	h.lanesMu.RLock()
 	_, active := h.lanes[id]
 	wsInUse := false
@@ -536,7 +422,6 @@ func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 		}
 	}
 	h.lanesMu.RUnlock()
-
 	if !active {
 		_ = h.store.PurgeBotData(id)
 		if managed && !wsInUse {
@@ -547,7 +432,6 @@ func (h *Hub) purgeTrashedRecord(rec state.TrashedBotRecord) error {
 	}
 	return nil
 }
-
 func (h *Hub) PurgeTrashedBot(botID string) error {
 	if h == nil || h.store == nil {
 		return ErrTrashedBotNotFound
@@ -563,21 +447,14 @@ func (h *Hub) PurgeTrashedBot(botID string) error {
 	if err := h.purgeTrashedRecord(rec); err != nil {
 		return err
 	}
-	h.broadcast(Event{
-		Type:    "bot_trash_updated",
-		BotID:   id,
-		Payload: map[string]any{"id": id, "action": "purged"},
-	})
+	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "purged"}})
 	return nil
 }
-
 func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {
 	if h == nil || h.store == nil {
 		return 0
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
+	zzIf(now.IsZero(), func() { now = time.Now().UTC() })
 	expired, err := h.store.ListExpiredTrashedBots(now)
 	if err != nil || len(expired) == 0 {
 		return 0
@@ -586,16 +463,11 @@ func (h *Hub) PurgeExpiredTrashedBots(now time.Time) int {
 	for _, rec := range expired {
 		if err := h.purgeTrashedRecord(rec); err == nil {
 			purged++
-			h.broadcast(Event{
-				Type:    "bot_trash_updated",
-				BotID:   rec.ID,
-				Payload: map[string]any{"id": rec.ID, "action": "expired"},
-			})
+			h.broadcast(Event{Type: "bot_trash_updated", BotID: rec.ID, Payload: map[string]any{"id": rec.ID, "action": "expired"}})
 		}
 	}
 	return purged
 }
-
 func (h *Hub) startBotTrashGCLoop() {
 	if h == nil || h.store == nil {
 		return

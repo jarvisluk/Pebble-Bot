@@ -3,6 +3,7 @@ package node
 import (
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -26,7 +27,6 @@ func (r *Registry) BroadcastUpdateAvailable(ctx context.Context, offer NodeUpdat
 		}
 	}
 	r.mu.Unlock()
-
 	sent := 0
 	for _, wsc := range targets {
 		if err := wsc.writeFrame(ctx, FrameUpdateAvailable, offer); err == nil {
@@ -35,33 +35,24 @@ func (r *Registry) BroadcastUpdateAvailable(ctx context.Context, offer NodeUpdat
 	}
 	return sent
 }
-
 func (a *Agent) nodeInstallTarget() update.InstallTarget {
 	return update.DetectInstallTarget(a.updateTargetPath)
 }
-
 func (a *Agent) activeWorkCount() int {
 	a.tasksMu.Lock()
 	n := len(a.tasks)
 	a.tasksMu.Unlock()
 	return n
 }
-
 func (a *Agent) ensureNodeUpdater() *update.Manager {
 	a.updMu.Lock()
 	defer a.updMu.Unlock()
 	if a.updater != nil {
 		return a.updater
 	}
-	curVer := strings.TrimSpace(a.versionOverride)
-	if curVer == "" {
-		curVer = protocol.AppVersion
-	}
+	curVer := cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion)
 	a.updater = update.NewManager(update.Options{
-		StateDir:           a.updateStateDir,
-		CurrentVersion:     curVer,
-		InstallTargetPath:  a.updateTargetPath,
-		SkipCodesignVerify: a.skipCodesignVerify,
+		StateDir: a.updateStateDir, CurrentVersion: curVer, InstallTargetPath: a.updateTargetPath, SkipCodesignVerify: a.skipCodesignVerify,
 		Drain: &update.DrainHooks{
 			WaitIdle: func(ctx context.Context, quiet time.Duration, onChange func(update.DrainStatus)) error {
 				if quiet <= 0 {
@@ -98,19 +89,12 @@ func (a *Agent) ensureNodeUpdater() *update.Manager {
 			a.mu.Lock()
 			a.updateState = st.State
 			a.mu.Unlock()
-			a.sendUpdateStatusFrame(NodeUpdateStatusPayload{
-				State:         st.State,
-				TargetVersion: st.TargetVersion,
-				Progress:      st.Progress,
-				Error:         st.Error,
-				ErrorCode:     st.ErrorCode,
-			})
+			a.sendUpdateStatusFrame(NodeUpdateStatusPayload{State: st.State, TargetVersion: st.TargetVersion, Progress: st.Progress, Error: st.Error, ErrorCode: st.ErrorCode})
 			a.notifyState()
 		},
 	})
 	return a.updater
 }
-
 func (a *Agent) sendUpdateStatusFrame(payload NodeUpdateStatusPayload) {
 	a.wsMu.Lock()
 	wsc := a.wsActive
@@ -120,24 +104,17 @@ func (a *Agent) sendUpdateStatusFrame(payload NodeUpdateStatusPayload) {
 	}
 	_ = wsc.writeFrame(context.Background(), FrameUpdateStatus, payload)
 }
-
 func (a *Agent) handleHubUpdateOffer(ctx context.Context, offer NodeUpdateOffer) {
 	if !a.autoUpdate || strings.TrimSpace(offer.Version) == "" {
 		return
 	}
-	curVer := strings.TrimSpace(a.versionOverride)
-	if curVer == "" {
-		curVer = protocol.AppVersion
-	}
-	if !update.IsNewer(offer.Version, curVer) {
+	if curVer := cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion); !update.IsNewer(offer.Version, curVer) {
 		return
 	}
 	if a.onUpdateRestart == nil && !a.updateNoRestart {
 		return
 	}
-	mgr := a.ensureNodeUpdater()
-	idleWait := a.updateIdleWait
-	idleSec := update.DefaultPeerIdleSeconds
+	mgr, idleWait, idleSec := a.ensureNodeUpdater(), a.updateIdleWait, update.DefaultPeerIdleSeconds
 	if idleWait > 0 {
 		idleSec = 0
 	} else if a.updateIdleSeconds > 0 {
@@ -145,20 +122,10 @@ func (a *Agent) handleHubUpdateOffer(ctx context.Context, offer NodeUpdateOffer)
 	} else if a.updateIdleSeconds < 0 {
 		idleSec = 0
 	}
-
 	_, _, token := a.snapshot()
-	baseURL := a.baseURL
-	client := a.client
-
+	baseURL, client := a.baseURL, a.client
 	_, _ = mgr.StartApplyFromPeer(ctx, update.PeerApplyOptions{
-		PeerID:           "hub",
-		PeerName:         "Hub",
-		Version:          offer.Version,
-		AutoTriggered:    true,
-		IdleSeconds:      idleSec,
-		IdleWait:         idleWait,
-		NoRestart:        a.updateNoRestart,
-		FallbackToGitHub: true,
+		PeerID: "hub", PeerName: "Hub", Version: offer.Version, AutoTriggered: true, IdleSeconds: idleSec, IdleWait: idleWait, NoRestart: a.updateNoRestart, FallbackToGitHub: true,
 		FetchBundle: func(fctx context.Context, target update.InstallTarget, destPath string, onProgress func(int)) (update.BundleMeta, string, error) {
 			q := url.Values{}
 			q.Set("os", runtime.GOOS)

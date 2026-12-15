@@ -1,28 +1,21 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/tunnel"
 	"net"
 	"net/http"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/tunnel"
 )
 
-const (
-	headerClientPlatform = "X-Pebble-Client-Platform"
-	headerClientHostID   = "X-Pebble-Client-Host-Id"
-	headerClientNodeID   = "X-Pebble-Client-Node-Id"
-)
+const headerClientPlatform, headerClientHostID, headerClientNodeID = "X-Pebble-Client-Platform", "X-Pebble-Client-Host-Id", "X-Pebble-Client-Node-Id"
 
-var (
-	localInterfaceIPsMu     sync.Mutex
-	localInterfaceIPsCache  map[string]struct{}
-	localInterfaceIPsLoaded time.Time
-)
+var localInterfaceIPsMu sync.Mutex
+var localInterfaceIPsCache map[string]struct{}
+var localInterfaceIPsLoaded time.Time
 
 func localInterfaceIPSet() map[string]struct{} {
 	localInterfaceIPsMu.Lock()
@@ -50,11 +43,9 @@ func localInterfaceIPSet() map[string]struct{} {
 			}
 		}
 	}
-	localInterfaceIPsCache = next
-	localInterfaceIPsLoaded = time.Now()
+	localInterfaceIPsCache, localInterfaceIPsLoaded = next, time.Now()
 	return next
 }
-
 func normalizeIPKey(ip net.IP) string {
 	if ip == nil {
 		return ""
@@ -64,13 +55,8 @@ func normalizeIPKey(ip net.IP) string {
 	}
 	return ip.String()
 }
-
 func isSameMachineDirectIP(r *http.Request) bool {
-	if r == nil || viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r) {
-		return false
-	}
-	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
-		strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
+	if r == nil || viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r) || strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" || strings.TrimSpace(r.Header.Get("Forwarded")) != "" {
 		return false
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
@@ -88,26 +74,14 @@ func isSameMachineDirectIP(r *http.Request) bool {
 	_, matched := localInterfaceIPSet()[normalizeIPKey(ip)]
 	return matched
 }
-
 func isMobileUserAgent(ua string) bool {
 	l := strings.ToLower(ua)
-	return strings.Contains(l, "iphone") ||
-		strings.Contains(l, "ipad") ||
-		strings.Contains(l, "ipod") ||
-		strings.Contains(l, "android") ||
-		strings.Contains(l, "mobile")
+	return strings.Contains(l, "iphone") || strings.Contains(l, "ipad") || strings.Contains(l, "ipod") || strings.Contains(l, "android") || strings.Contains(l, "mobile")
 }
-
 func isBrowserUserAgent(ua string) bool {
 	l := strings.ToLower(ua)
-	return strings.Contains(l, "mozilla/") ||
-		strings.Contains(l, "applewebkit/") ||
-		strings.Contains(l, "chrome/") ||
-		strings.Contains(l, "safari/") ||
-		strings.Contains(l, "firefox/") ||
-		strings.Contains(l, "edg/")
+	return strings.Contains(l, "mozilla/") || strings.Contains(l, "applewebkit/") || strings.Contains(l, "chrome/") || strings.Contains(l, "safari/") || strings.Contains(l, "firefox/") || strings.Contains(l, "edg/")
 }
-
 func browserUserAgentOS(ua string) string {
 	l := strings.ToLower(ua)
 	switch {
@@ -125,7 +99,6 @@ func browserUserAgentOS(ua string) string {
 		return ""
 	}
 }
-
 func normalizeClientPlatformOS(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "macos", "darwin", "osx":
@@ -142,29 +115,23 @@ func normalizeClientPlatformOS(raw string) string {
 		return ""
 	}
 }
-
 func isNonMobileClient(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client")))
-	if client == "android" || client == "ios" || client == "ipados" {
+	if client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client"))); client == "android" || client == "ios" || client == "ipados" {
 		return false
 	}
-	platOS := normalizeClientPlatformOS(r.Header.Get(headerClientPlatform))
-	if platOS == "ios" || platOS == "android" {
+	if platOS := normalizeClientPlatformOS(r.Header.Get(headerClientPlatform)); platOS == "ios" || platOS == "android" {
 		return false
 	}
 	return !isMobileUserAgent(r.UserAgent())
 }
-
 func isSameMachineInteractiveClient(r *http.Request) bool {
 	if !isNonMobileClient(r) {
 		return false
 	}
-	client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client")))
-	platOS := normalizeClientPlatformOS(r.Header.Get(headerClientPlatform))
-	ua := r.UserAgent()
+	client, platOS, ua := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client"))), normalizeClientPlatformOS(r.Header.Get(headerClientPlatform)), r.UserAgent()
 	if platOS != "" {
 		if platOS != runtime.GOOS {
 			return false
@@ -185,19 +152,16 @@ func isSameMachineInteractiveClient(r *http.Request) bool {
 	}
 	return false
 }
-
 func (s *HTTPServer) isSameHostInteractiveClient(r *http.Request) bool {
 	if r == nil || !isNonMobileClient(r) {
 		return false
 	}
 	selfHostID := strings.TrimSpace(s.selfHostID())
-	clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID))
-	if clientHostID != "" && selfHostID != "" {
+	if clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID)); clientHostID != "" && selfHostID != "" {
 		return strings.EqualFold(clientHostID, selfHostID)
 	}
 	return isSameMachineInteractiveClient(r)
 }
-
 func (s *HTTPServer) localDefaultIsVirtual() bool {
 	if s == nil {
 		return false
@@ -208,7 +172,6 @@ func (s *HTTPServer) localDefaultIsVirtual() bool {
 	}
 	return eng.VirtualStatus().Virtual
 }
-
 func (s *HTTPServer) isSelfControlTarget(r *http.Request, target string) bool {
 	if r == nil || !isNonMobileClient(r) {
 		return false
@@ -217,10 +180,7 @@ func (s *HTTPServer) isSelfControlTarget(r *http.Request, target string) bool {
 	if spec.IsVirtualSlot() {
 		return false
 	}
-	selfHostID := strings.TrimSpace(s.selfHostID())
-	clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID))
-	clientNodeID := strings.TrimSpace(r.Header.Get(headerClientNodeID))
-
+	selfHostID, clientHostID, clientNodeID := strings.TrimSpace(s.selfHostID()), strings.TrimSpace(r.Header.Get(headerClientHostID)), strings.TrimSpace(r.Header.Get(headerClientNodeID))
 	if spec.IsLocalFor(selfHostID) {
 		if s.localDefaultIsVirtual() {
 			return false
@@ -235,10 +195,6 @@ func (s *HTTPServer) isSelfControlTarget(r *http.Request, target string) bool {
 	}
 	return false
 }
-
 func writeSelfControlBlockedErr(w http.ResponseWriter) {
-	writeJSON(w, http.StatusForbidden, map[string]any{
-		"error": V2ErrorMessage(ErrCodeSelfControlBlocked),
-		"code":  ErrCodeSelfControlBlocked,
-	})
+	writeJSON(w, http.StatusForbidden, map[string]any{"error": V2ErrorMessage(ErrCodeSelfControlBlocked), "code": ErrCodeSelfControlBlocked})
 }

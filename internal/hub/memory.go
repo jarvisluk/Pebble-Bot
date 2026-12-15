@@ -23,7 +23,6 @@ type MemoryStatusResponse struct {
 	Magpie       *memory.MagpieStatus     `json:"magpie,omitempty"`
 	RecentDreams []memory.DreamRecord     `json:"recentDreams,omitempty"`
 }
-
 type MemorySaveRequest struct {
 	memory.SaveReq
 	Supersedes string `json:"supersedes,omitempty"`
@@ -44,47 +43,21 @@ func resolveWorkspacesDir(cfg *config.HubConfig) string {
 	}
 	return ""
 }
-
 func mapMemoryCoexistence(m *config.MemoryConfig) string {
 	if m.EffectiveCoexistence() == config.MemoryCoexistenceIsolated {
 		return memory.CoexistenceIsolated
 	}
 	return memory.CoexistenceAuto
 }
-
 func buildMemoryEngineConfig(m *config.MemoryConfig, localEmbedDir string) memory.Config {
 	return buildMemoryEngineConfigWithDreamLabel(m, localEmbedDir, "")
 }
-
 func buildMemoryEngineConfigWithDreamLabel(m *config.MemoryConfig, localEmbedDir, effectiveDreamLabel string) memory.Config {
-	emb := m.EffectiveEmbedding()
-	dreamModel := strings.TrimSpace(effectiveDreamLabel)
-	if dreamModel == "" {
-		dreamModel = m.EffectiveDreamModel()
-	}
-	return memory.Config{
-		Coexistence: mapMemoryCoexistence(m),
-		Semantic: memory.EmbeddingConfig{
-			Enabled:        emb.Enabled,
-			Provider:       emb.Provider,
-			LocalModel:     emb.LocalModel,
-			IdleTimeoutSec: emb.IdleTimeoutSec,
-			MirrorURL:      emb.MirrorURL,
-			BaseURL:        emb.BaseURL,
-			APIKey:         emb.APIKey,
-			Model:          emb.Model,
-		},
-		SnapshotMaxChars: m.EffectiveSnapshotMaxChars(),
-		DreamEnabled:     m.DreamEnabled(),
-		DreamModel:       dreamModel,
-		LocalEmbedDir:    localEmbedDir,
-	}
+	emb, dreamModel := m.EffectiveEmbedding(), strings.TrimSpace(effectiveDreamLabel)
+	zzIf(dreamModel == "", func() { dreamModel = m.EffectiveDreamModel() })
+	return memory.Config{Coexistence: mapMemoryCoexistence(m), Semantic: memory.EmbeddingConfig{Enabled: emb.Enabled, Provider: emb.Provider, LocalModel: emb.LocalModel, IdleTimeoutSec: emb.IdleTimeoutSec, MirrorURL: emb.MirrorURL, BaseURL: emb.BaseURL, APIKey: emb.APIKey, Model: emb.Model}, SnapshotMaxChars: m.EffectiveSnapshotMaxChars(), DreamEnabled: m.DreamEnabled(), DreamModel: dreamModel, LocalEmbedDir: localEmbedDir}
 }
-
-func (h *Hub) Memory() *memory.Store {
-	return h.memory
-}
-
+func (h *Hub) Memory() *memory.Store { return h.memory }
 func (h *Hub) memoryEnabled() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -93,7 +66,6 @@ func (h *Hub) memoryEnabled() bool {
 	}
 	return h.cfg.Memory.IsEnabled()
 }
-
 func (h *Hub) memoryDreamEnabled() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -102,7 +74,6 @@ func (h *Hub) memoryDreamEnabled() bool {
 	}
 	return h.cfg.Memory.DreamEnabled()
 }
-
 func (h *Hub) memoryDisableClaudeAutoMemory() bool {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -111,7 +82,6 @@ func (h *Hub) memoryDisableClaudeAutoMemory() bool {
 	}
 	return h.cfg.Memory.ShouldDisableClaudeAutoMemory()
 }
-
 func (h *Hub) memorySnapshotMaxChars() int {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -120,7 +90,6 @@ func (h *Hub) memorySnapshotMaxChars() int {
 	}
 	return h.cfg.Memory.EffectiveSnapshotMaxChars()
 }
-
 func (h *Hub) buildMemorySnapshot(ctx context.Context, bot config.BotConfig, maxCharsOverride int) string {
 	if h.memory == nil || !h.memoryEnabled() {
 		return ""
@@ -128,55 +97,32 @@ func (h *Hub) buildMemorySnapshot(ctx context.Context, bot config.BotConfig, max
 	h.lanesMu.RLock()
 	memCfg := h.cfg.Memory
 	h.lanesMu.RUnlock()
-
 	maxChars := memCfg.EffectiveSnapshotMaxChars()
-	if maxCharsOverride > 0 && maxCharsOverride < maxChars {
-		maxChars = maxCharsOverride
-	}
-	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{
-		BotID:           bot.ID,
-		Harness:         bot.Harness,
-		PrivateSessions: bot.PrivateSessions,
-		Coexistence:     mapMemoryCoexistence(memCfg),
-		MaxChars:        maxChars,
-	})
+	zzIf(maxCharsOverride > 0 && maxCharsOverride < maxChars, func() { maxChars = maxCharsOverride })
+	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{BotID: bot.ID, Harness: bot.Harness, PrivateSessions: bot.PrivateSessions, Coexistence: mapMemoryCoexistence(memCfg), MaxChars: maxChars})
 	if err != nil {
 		log.Printf("[memory] build snapshot for %s failed: %v", bot.ID, err)
 		return ""
 	}
 	return snap
 }
-
 func (h *Hub) buildProjectMemorySnapshot(ctx context.Context, bot config.BotConfig, projectID string, maxCharsOverride int) string {
 	projectID = strings.TrimSpace(projectID)
-	if h.memory == nil || !h.memoryEnabled() || projectID == "" {
-		return ""
-	}
-	if !bot.CanAccessProject(projectID) {
+	if h.memory == nil || !h.memoryEnabled() || projectID == "" || !bot.CanAccessProject(projectID) {
 		return ""
 	}
 	h.lanesMu.RLock()
 	memCfg := h.cfg.Memory
 	h.lanesMu.RUnlock()
-
 	maxChars := memCfg.EffectiveSnapshotMaxChars()
-	if maxCharsOverride > 0 && maxCharsOverride < maxChars {
-		maxChars = maxCharsOverride
-	}
-	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{
-		ProjectID:       projectID,
-		Harness:         bot.Harness,
-		PrivateSessions: bot.PrivateSessions,
-		Coexistence:     mapMemoryCoexistence(memCfg),
-		MaxChars:        maxChars,
-	})
+	zzIf(maxCharsOverride > 0 && maxCharsOverride < maxChars, func() { maxChars = maxCharsOverride })
+	snap, err := h.memory.BuildSnapshot(ctx, memory.SnapshotOpts{ProjectID: projectID, Harness: bot.Harness, PrivateSessions: bot.PrivateSessions, Coexistence: mapMemoryCoexistence(memCfg), MaxChars: maxChars})
 	if err != nil {
 		log.Printf("[memory] build project snapshot for %s (%s) failed: %v", bot.ID, projectID, err)
 		return ""
 	}
 	return snap
 }
-
 func ownerProjectFromMemoryPath(rawPath string) string {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
@@ -184,26 +130,21 @@ func ownerProjectFromMemoryPath(rawPath string) string {
 	cleaned := filepath.ToSlash(filepath.Clean(p))
 	cleaned = strings.TrimPrefix(cleaned, "./")
 	cleaned = strings.TrimPrefix(cleaned, "workspaces/")
-	parts := strings.Split(cleaned, "/")
-	if len(parts) >= 4 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" {
+	if parts := strings.Split(cleaned, "/"); len(parts) >= 4 && parts[0] == "_shared" && parts[1] == "projects" && parts[3] == "memory" {
 		return strings.TrimSpace(parts[2])
 	}
 	return ""
 }
-
 func (h *Hub) checkCallerProjectAccess(callerBotID, projectID string) error {
-	callerBotID = strings.TrimSpace(callerBotID)
-	projectID = strings.TrimSpace(projectID)
+	callerBotID, projectID = strings.TrimSpace(callerBotID), strings.TrimSpace(projectID)
 	if callerBotID == "" || projectID == "" || projectID == "*" {
 		return nil
 	}
-	bot, ok := h.GetBot(callerBotID)
-	if ok && !bot.CanAccessProject(projectID) {
+	if bot, ok := h.GetBot(callerBotID); ok && !bot.CanAccessProject(projectID) {
 		return fmt.Errorf("%w: bot %q cannot access project %q memory", ErrForbidden, callerBotID, projectID)
 	}
 	return nil
 }
-
 func (h *Hub) callerProjectACL(callerBotID string) (bool, []string) {
 	callerBotID = strings.TrimSpace(callerBotID)
 	if callerBotID == "" {
@@ -215,7 +156,6 @@ func (h *Hub) callerProjectACL(callerBotID string) (bool, []string) {
 	}
 	return true, config.CloneAllowedProjects(bot.AllowedProjects)
 }
-
 func ownerBotFromMemoryPath(rawPath string) string {
 	p := filepath.ToSlash(strings.TrimSpace(rawPath))
 	p = strings.TrimPrefix(p, "./")
@@ -235,16 +175,9 @@ func ownerBotFromMemoryPath(rawPath string) string {
 		return head
 	}
 }
-
 func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.SearchOpts) (*memory.ListResponse, error) {
 	if h.memory == nil {
-		return &memory.ListResponse{
-			Backend:   memory.BackendPebble,
-			Installed: true,
-			Available: false,
-			Error:     "memory store unavailable",
-			Items:     []memory.Item{},
-		}, nil
+		return &memory.ListResponse{Backend: memory.BackendPebble, Installed: true, Available: false, Error: "memory store unavailable", Items: []memory.Item{}}, nil
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	opts.BotID = strings.TrimSpace(opts.BotID)
@@ -261,29 +194,22 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 		return nil, err
 	}
 	if restricted, allowed := h.callerProjectACL(callerBotID); restricted {
-		opts.ProjectACLRestricted = true
-		opts.AllowedProjects = allowed
+		opts.ProjectACLRestricted, opts.AllowedProjects = true, allowed
 	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
 	res, err := h.memory.Search(ctx, opts)
-	if err == nil && res != nil && res.Semantic != nil {
-		h.enrichSemanticMeshStatus(ctx, res.Semantic)
-	}
+	zzIf(err == nil && res != nil && res.Semantic != nil, func() { h.enrichSemanticMeshStatus(ctx, res.Semantic) })
 	return res, err
 }
-
 func (h *Hub) memoryItemOwner(ctx context.Context, id string) (botID, projectID string) {
 	id = strings.TrimSpace(id)
 	if id == "" || h.store == nil || h.store.DB() == nil {
 		return "", ""
 	}
-	if h.memory != nil {
-		_, _ = h.memory.SyncFromDisk(ctx)
-	}
+	zzIf(h.memory != nil, func() { _, _ = h.memory.SyncFromDisk(ctx) })
 	_ = h.store.DB().QueryRowContext(ctx, `SELECT bot_id, project_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&botID, &projectID)
 	return strings.TrimSpace(botID), strings.TrimSpace(projectID)
 }
-
 func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.GetOpts) (*memory.GetResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -341,7 +267,6 @@ func (h *Hub) MemoryGet(ctx context.Context, callerBotID string, opts memory.Get
 	}
 	return res, nil
 }
-
 func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySaveRequest) (*memory.SaveResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -379,24 +304,16 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 			return nil, err
 		}
 	}
-
 	saved, err := h.memory.Save(ctx, req.SaveReq)
 	if err != nil {
 		return nil, err
 	}
 	if supersedes != "" && saved != nil && saved.Item.ID != "" && saved.Item.ID != supersedes {
-		status := memory.StatusSuperseded
-		supBy := saved.Item.ID
-		validUntil := time.Now().UTC().Format(time.RFC3339)
-		_, _ = h.memory.Patch(ctx, supersedes, memory.PatchReq{
-			Status:       &status,
-			SupersededBy: &supBy,
-			ValidUntil:   &validUntil,
-		})
+		status, supBy, validUntil := memory.StatusSuperseded, saved.Item.ID, time.Now().UTC().Format(time.RFC3339)
+		_, _ = h.memory.Patch(ctx, supersedes, memory.PatchReq{Status: &status, SupersededBy: &supBy, ValidUntil: &validUntil})
 	}
 	return saved, nil
 }
-
 func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memory.PatchReq) (*memory.Item, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -410,7 +327,6 @@ func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memor
 	}
 	return h.memory.Patch(ctx, id, req)
 }
-
 func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts memory.ForgetOpts) (*memory.ForgetResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
@@ -424,17 +340,14 @@ func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts mem
 	}
 	return h.memory.Forget(ctx, id, opts)
 }
-
 func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID string) (*memory.IndexDoc, error) {
 	return h.MemoryReadIndexFor(ctx, callerBotID, scope, botID, "")
 }
-
 func (h *Hub) MemoryReadIndexFor(ctx context.Context, callerBotID, scope, botID, projectID string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
-	botID = strings.TrimSpace(botID)
-	projectID = strings.TrimSpace(projectID)
+	botID, projectID = strings.TrimSpace(botID), strings.TrimSpace(projectID)
 	if botID != "" {
 		if _, ok := h.GetBot(botID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -448,17 +361,14 @@ func (h *Hub) MemoryReadIndexFor(ctx context.Context, callerBotID, scope, botID,
 	}
 	return h.memory.ReadIndexFor(ctx, scope, botID, projectID)
 }
-
 func (h *Hub) MemoryWriteIndex(ctx context.Context, callerBotID, scope, botID, content string) (*memory.IndexDoc, error) {
 	return h.MemoryWriteIndexFor(ctx, callerBotID, scope, botID, "", content)
 }
-
 func (h *Hub) MemoryWriteIndexFor(ctx context.Context, callerBotID, scope, botID, projectID, content string) (*memory.IndexDoc, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
-	botID = strings.TrimSpace(botID)
-	projectID = strings.TrimSpace(projectID)
+	botID, projectID = strings.TrimSpace(botID), strings.TrimSpace(projectID)
 	if botID != "" {
 		if _, ok := h.GetBot(botID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -472,14 +382,12 @@ func (h *Hub) MemoryWriteIndexFor(ctx context.Context, callerBotID, scope, botID
 	}
 	return h.memory.WriteIndexFor(ctx, scope, botID, projectID, content)
 }
-
 func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*MemoryStatusResponse, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
 	h.ReconcileMeshEmbeddingPolicy()
-	callerBotID = strings.TrimSpace(callerBotID)
-	botID = strings.TrimSpace(botID)
+	callerBotID, botID = strings.TrimSpace(callerBotID), strings.TrimSpace(botID)
 	if botID != "" {
 		if _, ok := h.GetBot(botID); !ok {
 			return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -493,31 +401,20 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 		return nil, err
 	}
 	h.enrichSemanticMeshStatus(ctx, st.Semantic)
-	counts := st.Counts
-	recent := st.RecentDreams
+	counts, recent := st.Counts, st.RecentDreams
 	if botID != "" {
-		if list, err := h.memory.Search(ctx, memory.SearchOpts{
-			Scope: memory.ScopeBot,
-			BotID: botID,
-			Limit: 1,
-		}); err == nil && list != nil {
+		if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: botID, Limit: 1}); err == nil && list != nil {
 			counts = list.Counts
 		}
 		filtered := make([]memory.DreamRecord, 0, len(recent))
 		for _, rec := range recent {
-			if rec.BotID == botID {
-				filtered = append(filtered, rec)
-			}
+			zzIf(rec.BotID == botID, func() { filtered = append(filtered, rec) })
 		}
 		recent = filtered
 	} else if callerBotID != "" {
 		excluded := h.privateBotIDsExcept(callerBotID)
 		if len(excluded) > 0 {
-			if list, err := h.memory.Search(ctx, memory.SearchOpts{
-				Scope:          memory.ScopeAll,
-				ExcludedBotIDs: excluded,
-				Limit:          1,
-			}); err == nil && list != nil {
+			if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, ExcludedBotIDs: excluded, Limit: 1}); err == nil && list != nil {
 				counts = list.Counts
 			}
 			filtered := make([]memory.DreamRecord, 0, len(recent))
@@ -538,36 +435,19 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 		ls := h.LocalEmbedStatus()
 		localEmbed = &ls
 	}
-	return &MemoryStatusResponse{
-		Backend:      st.Backend,
-		Config:       h.MemoryConfig(),
-		DocCount:     st.DocCount,
-		ChunkCount:   st.ChunkCount,
-		Counts:       counts,
-		Semantic:     st.Semantic,
-		LocalEmbed:   localEmbed,
-		Magpie:       st.Magpie,
-		RecentDreams: recent,
-	}, nil
+	return &MemoryStatusResponse{Backend: st.Backend, Config: h.MemoryConfig(), DocCount: st.DocCount, ChunkCount: st.ChunkCount, Counts: counts, Semantic: st.Semantic, LocalEmbed: localEmbed, Magpie: st.Magpie, RecentDreams: recent}, nil
 }
-
 func (h *Hub) LocalEmbedStatus() memory.LocalEmbedStatus {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
-		return memory.LocalEmbedStatus{
-			IdleTimeoutSec: config.DefaultMemoryEmbedIdleSec,
-			Models:         []memory.LocalEmbedModelInfo{},
-		}
+		return memory.LocalEmbedStatus{IdleTimeoutSec: config.DefaultMemoryEmbedIdleSec, Models: []memory.LocalEmbedModelInfo{}}
 	}
 	h.lanesMu.RLock()
 	emb := h.cfg.Memory.EffectiveEmbedding()
 	h.lanesMu.RUnlock()
 	activeModel := ""
-	if emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal {
-		activeModel = emb.LocalModel
-	}
+	zzIf(emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal, func() { activeModel = emb.LocalModel })
 	return h.memory.LocalLlama().Status(activeModel)
 }
-
 func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (memory.LocalEmbedStatus, error) {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return memory.LocalEmbedStatus{}, memory.ErrLocalEmbedUnsupported
@@ -586,15 +466,8 @@ func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (
 			h.broadcast(Event{Type: "settings_changed"})
 			return
 		}
-		enabled := true
-		provider := config.MemoryEmbedProviderLocal
-		patch := MemoryConfigPatch{
-			Embedding: &MemoryEmbedConfigPatch{
-				Enabled:    &enabled,
-				Provider:   &provider,
-				LocalModel: &installedModel,
-			},
-		}
+		enabled, provider := true, config.MemoryEmbedProviderLocal
+		patch := MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{Enabled: &enabled, Provider: &provider, LocalModel: &installedModel}}
 		if m := strings.TrimSpace(mirrorURL); m != "" {
 			patch.Embedding.MirrorURL = &m
 		}
@@ -610,53 +483,44 @@ func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (
 		h.broadcast(Event{Type: "settings_changed"})
 	})
 }
-
 func (h *Hub) CancelLocalEmbedInstall() bool {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return false
 	}
 	return h.memory.LocalLlama().CancelInstall()
 }
-
 func (h *Hub) UninstallLocalEmbed(modelID string, removeRuntime bool) (memory.LocalEmbedStatus, error) {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return memory.LocalEmbedStatus{}, memory.ErrLocalEmbedUnsupported
 	}
-	st, err := h.memory.LocalLlama().Uninstall(modelID, removeRuntime)
-	if err != nil {
+	if st, err := h.memory.LocalLlama().Uninstall(modelID, removeRuntime); err != nil {
 		return st, err
 	}
 	h.lanesMu.RLock()
 	emb := h.cfg.Memory.EffectiveEmbedding()
 	h.lanesMu.RUnlock()
 	normID := strings.ToLower(strings.TrimSpace(modelID))
-	if emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal &&
-		(removeRuntime || normID == "" || normID == emb.LocalModel || !h.memory.LocalLlama().IsModelInstalled(emb.LocalModel)) {
+	if emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal && (removeRuntime || normID == "" || normID == emb.LocalModel || !h.memory.LocalLlama().IsModelInstalled(emb.LocalModel)) {
 		if len(h.MeshEmbedCandidates(context.Background(), emb.LocalModel)) == 0 {
 			disabled := false
-			_ = h.SetMemoryConfig(MemoryConfigPatch{
-				Embedding: &MemoryEmbedConfigPatch{Enabled: &disabled},
-			})
+			_ = h.SetMemoryConfig(MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{Enabled: &disabled}})
 		}
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	return h.LocalEmbedStatus(), nil
 }
-
 func (h *Hub) StopLocalEmbedServer() bool {
 	if h == nil || h.memory == nil || h.memory.LocalLlama() == nil {
 		return false
 	}
 	return h.memory.LocalLlama().StopServer()
 }
-
 func (h *Hub) MemoryReindex(ctx context.Context) (memory.SyncStats, error) {
 	if h.memory == nil {
 		return memory.SyncStats{}, errors.New("memory store unavailable")
 	}
 	return h.memory.Reindex(ctx)
 }
-
 func (h *Hub) MemoryImportMagpie(ctx context.Context, opts memory.ImportOpts) (*memory.ImportResult, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")

@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -22,8 +23,7 @@ type remoteTaskBridge struct {
 	mu                sync.Mutex
 	taskID            string
 	bot               config.BotConfig
-	permMode          string
-	nodeID            string
+	permMode, nodeID  string
 	activeDispatchSeq int64
 	sawNodeStart      bool
 	idleAt            time.Time
@@ -32,30 +32,17 @@ type remoteTaskBridge struct {
 }
 
 func newRemoteTaskBridge(taskID, nodeID string, bot config.BotConfig, permMode string, dispatchSeq int64) *remoteTaskBridge {
-	return &remoteTaskBridge{
-		taskID:            taskID,
-		nodeID:            nodeID,
-		bot:               bot,
-		permMode:          permMode,
-		activeDispatchSeq: dispatchSeq,
-		notifyCh:          make(chan struct{}, 1),
-	}
+	return &remoteTaskBridge{taskID: taskID, nodeID: nodeID, bot: bot, permMode: permMode, activeDispatchSeq: dispatchSeq, notifyCh: make(chan struct{}, 1)}
 }
-
 func (b *remoteTaskBridge) setTurnContext(bot config.BotConfig, permMode string, dispatchSeq int64) {
 	b.mu.Lock()
-	b.bot = bot
-	b.permMode = permMode
-	b.activeDispatchSeq = dispatchSeq
-	b.idleAt = time.Time{}
-	b.queue = nil
+	b.bot, b.permMode, b.activeDispatchSeq, b.idleAt, b.queue = bot, permMode, dispatchSeq, time.Time{}, nil
 	b.mu.Unlock()
 	select {
 	case <-b.notifyCh:
 	default:
 	}
 }
-
 func (b *remoteTaskBridge) pushEvent(evt node.AgentEvent) {
 	b.mu.Lock()
 	if b.activeDispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != b.activeDispatchSeq {
@@ -64,8 +51,7 @@ func (b *remoteTaskBridge) pushEvent(evt node.AgentEvent) {
 		log.Printf("[tasks] dropping stale remote event task=%s type=%s eventSeq=%d activeSeq=%d", b.taskID, evt.Type, evt.DispatchSeq, activeSeq)
 		return
 	}
-	if evt.Type == node.AgentEventStatus || evt.Type == node.AgentEventChunk ||
-		evt.Type == node.AgentEventToolUse || evt.Type == node.AgentEventDone {
+	if evt.Type == node.AgentEventStatus || evt.Type == node.AgentEventChunk || evt.Type == node.AgentEventToolUse || evt.Type == node.AgentEventDone {
 		b.sawNodeStart = true
 	}
 	b.queue = append(b.queue, evt)
@@ -75,7 +61,6 @@ func (b *remoteTaskBridge) pushEvent(evt node.AgentEvent) {
 	default:
 	}
 }
-
 func (b *remoteTaskBridge) popEvents() []node.AgentEvent {
 	b.mu.Lock()
 	if len(b.queue) == 0 {
@@ -87,25 +72,21 @@ func (b *remoteTaskBridge) popEvents() []node.AgentEvent {
 	b.mu.Unlock()
 	return out
 }
-
 func (b *remoteTaskBridge) hasStartedOnNode() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.sawNodeStart
 }
-
 func (b *remoteTaskBridge) markStartedOnNode() {
 	b.mu.Lock()
 	b.sawNodeStart = true
 	b.mu.Unlock()
 }
-
 func (b *remoteTaskBridge) snapshotBot() (config.BotConfig, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.bot, b.permMode
 }
-
 func isRemoteAgentTask(kind, deviceID string) bool {
 	if kind == state.TaskKindDesktop {
 		return false
@@ -113,7 +94,6 @@ func isRemoteAgentTask(kind, deviceID string) bool {
 	id := strings.TrimSpace(deviceID)
 	return id != "" && !strings.EqualFold(id, "local")
 }
-
 func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 	id := strings.TrimSpace(deviceID)
 	if id == "" || strings.EqualFold(id, "local") {
@@ -138,15 +118,7 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 					return info, nil
 				}
 			}
-			return node.NodeInfo{
-				ID:           id,
-				Name:         id,
-				Connected:    true,
-				Transport:    "mesh",
-				PriorityTier: protocol.PeerPriorityStandard,
-				Permissions:  []string{node.PermAgent, node.PermExec, node.PermFiles},
-				MeshPeerID:   peerID.String(),
-			}, nil
+			return node.NodeInfo{ID: id, Name: id, Connected: true, Transport: "mesh", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermAgent, node.PermExec, node.PermFiles}, MeshPeerID: peerID.String()}, nil
 		}
 	}
 	if h.nodes == nil {
@@ -170,7 +142,6 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 	}
 	return info, nil
 }
-
 func (h *Hub) getOrCreateRemoteBridge(taskID, nodeID string, bot config.BotConfig, permMode string, dispatchSeq int64) (*remoteTaskBridge, bool) {
 	h.tasksMu.Lock()
 	defer h.tasksMu.Unlock()
@@ -178,8 +149,7 @@ func (h *Hub) getOrCreateRemoteBridge(taskID, nodeID string, bot config.BotConfi
 		h.remoteTasks = make(map[string]*remoteTaskBridge)
 	}
 	if b, ok := h.remoteTasks[taskID]; ok && b.nodeID == nodeID {
-		prevBot, _ := b.snapshotBot()
-		if prevBot.Harness == bot.Harness && prevBot.Model == bot.Model {
+		if prevBot, _ := b.snapshotBot(); prevBot.Harness == bot.Harness && prevBot.Model == bot.Model {
 			b.setTurnContext(bot, permMode, dispatchSeq)
 			return b, true
 		}
@@ -188,7 +158,6 @@ func (h *Hub) getOrCreateRemoteBridge(taskID, nodeID string, bot config.BotConfi
 	h.remoteTasks[taskID] = b
 	return b, false
 }
-
 func (h *Hub) removeRemoteBridge(taskID string) {
 	var nodeID string
 	h.tasksMu.Lock()
@@ -202,11 +171,7 @@ func (h *Hub) removeRemoteBridge(taskID string) {
 		h.nodes.RemoveAgentTask(taskID)
 	}
 }
-
-func (h *Hub) evictRemoteBridge(taskID string) {
-	h.removeRemoteBridge(taskID)
-}
-
+func (h *Hub) evictRemoteBridge(taskID string) { h.removeRemoteBridge(taskID) }
 func (h *Hub) markRemoteBridgeIdle(taskID string) {
 	now := time.Now()
 	var evicted []string
@@ -258,10 +223,7 @@ func (h *Hub) markRemoteBridgeIdle(taskID string) {
 		}
 	}
 }
-
 func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool) string {
-	// Never prepend parent bot AGENTS.md or Description into scoped remote worker/Ripple tasks;
-	// keep only non-private shared user preferences when appropriate.
 	if isComputerUse || bot.PrivateSessions {
 		return ""
 	}
@@ -270,7 +232,6 @@ func (h *Hub) buildRemoteContextSummary(bot config.BotConfig, isComputerUse bool
 	}
 	return ""
 }
-
 func truncateRunesSummary(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if s == "" || max <= 0 {
@@ -285,35 +246,14 @@ func truncateRunesSummary(s string, max int) string {
 	}
 	return strings.TrimSpace(string(r[:max-1])) + "…"
 }
-
 func normalizeRemoteAgentError(errMsg string) string {
 	msg := strings.TrimSpace(errMsg)
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "remote device node disconnected") ||
-		strings.Contains(lower, "remote device node offline") ||
-		strings.Contains(lower, "remote device offline") {
+	if lower := strings.ToLower(msg); strings.Contains(lower, "remote device node disconnected") || strings.Contains(lower, "remote device node offline") || strings.Contains(lower, "remote device offline") {
 		return "remote device offline"
 	}
-	if msg == "" {
-		return "remote task failed"
-	}
-	return msg
+	return cmp.Or(msg, "remote task failed")
 }
-
-func (h *Hub) executeRemoteBotTaskTurn(
-	ctx context.Context,
-	task *state.BotTask,
-	bot config.BotConfig,
-	permMode string,
-	hubURL string,
-	extraEnv map[string]string,
-	prompt string,
-	attachments []harness.Attachment,
-	req TaskSpawnRequest,
-	isFollowUp bool,
-	dispatchSeq int64,
-	excludeEventSeqs map[int64]bool,
-) (*harness.TurnResult, error) {
+func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask, bot config.BotConfig, permMode, hubURL string, extraEnv map[string]string, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, error) {
 	brainNodeID := strings.TrimSpace(task.DeviceID)
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	if hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" {
@@ -322,7 +262,6 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	if _, err := h.validateRemoteAgentNode(brainNodeID); err != nil {
 		return nil, err
 	}
-
 	bridge, existed := h.getOrCreateRemoteBridge(task.ID, brainNodeID, bot, permMode, dispatchSeq)
 	remoteExec := h.remoteExecutorForExecution(brainNodeID)
 	if !existed || !bridge.hasStartedOnNode() {
@@ -330,7 +269,6 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			tracker.EvictTask(task.ID)
 		}
 	}
-
 	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
 	var turnCancel context.CancelFunc
 	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
@@ -348,9 +286,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			activeRun.addPendingSteerEvent(seq)
 		}
 	}
-
-	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") ||
-		strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
+	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
 	var sysPromptParts []string
 	if !isComputerUse && task != nil {
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
@@ -362,9 +298,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			sysPromptParts = append(sysPromptParts, splitInstr)
 		}
 	}
-	sysPromptAppend := strings.Join(sysPromptParts, "\n\n")
-
-	contextSummary := ""
+	sysPromptAppend, contextSummary := strings.Join(sysPromptParts, "\n\n"), ""
 	if !isFollowUp && strings.TrimSpace(task.RuntimeSessionID) == "" {
 		contextSummary = h.buildRemoteContextSummary(bot, isComputerUse)
 		if pid := strings.TrimSpace(req.ProjectID); pid != "" {
@@ -379,10 +313,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			}
 			if strings.TrimSpace(task.Workdir) == "" && strings.TrimSpace(task.WorkspaceID) == "" && strings.TrimSpace(task.WorktreePath) == "" {
 				pctxCtx, pctxCancel := context.WithTimeout(turnCtx, 5*time.Second)
-				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{
-					ProjectID: pid,
-					Ref:       strings.TrimSpace(req.FromRef),
-				})
+				pctx, pErr := h.GetProjectContext(pctxCtx, ProjectContextRequest{ProjectID: pid, Ref: strings.TrimSpace(req.FromRef)})
 				pctxCancel()
 				if pErr == nil && pctx != nil && !pctx.IsEmpty() {
 					if block := strings.TrimSpace(pctx.FormatForCoordinator()); block != "" {
@@ -392,31 +323,10 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			}
 		}
 	}
-
 	streamer := h.newTaskLiveStreamer(task, brainNodeID)
 	defer streamer.Close()
-
 	turnReq := execplane.TurnRequest{
-		TaskID:             task.ID,
-		DispatchSeq:        dispatchSeq,
-		IsFollowUp:         isFollowUp && existed && bridge.hasStartedOnNode(),
-		Bot:                bot,
-		Prompt:             prompt,
-		Attachments:        attachments,
-		SessionID:          task.RuntimeSessionID,
-		WorkspaceSandbox:   bot.WorkspaceSandbox,
-		PermissionMode:     permMode,
-		Workdir:            task.Workdir,
-		WorkspaceID:        task.WorkspaceID,
-		Isolation:          task.Isolation,
-		WorktreePath:       task.WorktreePath,
-		WorktreeBranch:     task.WorktreeBranch,
-		BaseRef:            task.BaseRef,
-		ContextSummary:     contextSummary,
-		SystemPromptAppend: sysPromptAppend,
-		MCPHubURL:          hubURL,
-		TimeoutSec:         bot.TimeoutSec,
-		ExtraEnv:           extraEnv,
+		TaskID: task.ID, DispatchSeq: dispatchSeq, IsFollowUp: isFollowUp && existed && bridge.hasStartedOnNode(), Bot: bot, Prompt: prompt, Attachments: attachments, SessionID: task.RuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, Workdir: task.Workdir, WorkspaceID: task.WorkspaceID, Isolation: task.Isolation, WorktreePath: task.WorktreePath, WorktreeBranch: task.WorktreeBranch, BaseRef: task.BaseRef, ContextSummary: contextSummary, SystemPromptAppend: sysPromptAppend, MCPHubURL: hubURL, TimeoutSec: bot.TimeoutSec, ExtraEnv: extraEnv,
 		OnText: func(chunk string) {
 			bridge.markStartedOnNode()
 			if chunk != "" {
@@ -441,43 +351,27 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			bridge.markStartedOnNode()
 			st := strings.TrimSpace(rawStatus)
 			if (st == state.TaskStatusRunning || st == state.TaskStatusQueued) && h.store != nil {
-				var (
-					updatedTask state.BotTask
-					didUpdate   bool
-				)
+				var updatedTask state.BotTask
+				var didUpdate bool
 				h.tasksMu.Lock()
 				run := h.taskRuns[task.ID]
 				if run != nil && !run.isCancelled() {
-					if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok &&
-						!state.IsTaskTerminalStatus(cur.Status) &&
-						cur.Status != st &&
-						cur.Status != state.TaskStatusWaitingApproval &&
-						cur.Status != state.TaskStatusWaitingQuestion &&
-						cur.Status != state.TaskStatusWaitingSecret &&
-						cur.Status != state.TaskStatusWaitingTakeover {
+					if cur, ok, gErr := h.store.GetBotTask(task.ID); gErr == nil && ok && !state.IsTaskTerminalStatus(cur.Status) && cur.Status != st && cur.Status != state.TaskStatusWaitingApproval && cur.Status != state.TaskStatusWaitingQuestion && cur.Status != state.TaskStatusWaitingSecret && cur.Status != state.TaskStatusWaitingTakeover {
 						cur.Status = st
 						if dispatchSeq > 0 {
 							if updated, uErr := h.store.UpdateBotTaskFenced(cur, dispatchSeq); uErr == nil && updated {
-								updatedTask = cur
-								didUpdate = true
+								updatedTask, didUpdate = cur, true
 							}
 						} else if h.store.UpdateBotTask(cur) == nil {
-							updatedTask = cur
-							didUpdate = true
+							updatedTask, didUpdate = cur, true
 						}
 					}
 				}
 				h.tasksMu.Unlock()
 				if didUpdate {
 					h.hydrateTaskLiveState(&updatedTask)
-					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
-						"status": st,
-					})
-					h.broadcast(Event{
-						Type:    "task_updated",
-						BotID:   task.BotID,
-						Payload: updatedTask,
-					})
+					_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": st})
+					h.broadcast(Event{Type: "task_updated", BotID: task.BotID, Payload: updatedTask})
 				}
 			}
 		},
@@ -501,7 +395,6 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			return h.AskQuestionForTask(qCtx, bCfg, task.ID, brainNodeID, qReq)
 		},
 	}
-
 	res, err := remoteExec.RunTurn(turnCtx, turnReq)
 	if activeRun != nil {
 		if err == nil {
@@ -519,7 +412,6 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	}
 	return res, err
 }
-
 func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	seen := make(map[string]bool, len(activeTaskIDs))
 	for _, tid := range activeTaskIDs {
@@ -527,33 +419,21 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			seen[tid] = true
 		}
 	}
-
 	h.tasksMu.Lock()
 	bridges := make([]*remoteTaskBridge, 0, len(seen))
 	for tid, b := range h.remoteTasks {
 		if b.nodeID == nodeID || seen[tid] {
-			seen[tid] = true
-			bridges = append(bridges, b)
+			seen[tid], bridges = true, append(bridges, b)
 			delete(h.remoteTasks, tid)
 		}
 	}
 	h.tasksMu.Unlock()
-
 	for _, b := range bridges {
-		b.pushEvent(node.AgentEvent{
-			TaskID: b.taskID,
-			Type:   node.AgentEventError,
-			Error:  "remote device offline",
-		})
+		b.pushEvent(node.AgentEvent{TaskID: b.taskID, Type: node.AgentEventError, Error: "remote device offline"})
 		remoteExec := h.remoteExecutorFor(b.nodeID)
-		remoteExec.PushExternalEvent(b.taskID, execplane.RemoteTurnEvent{
-			TaskID: b.taskID,
-			Type:   execplane.RemoteEventError,
-			Error:  "remote device offline",
-		})
+		remoteExec.PushExternalEvent(b.taskID, execplane.RemoteTurnEvent{TaskID: b.taskID, Type: execplane.RemoteEventError, Error: "remote device offline"})
 		remoteExec.EvictTask(b.taskID)
 	}
-
 	for tid := range seen {
 		h.CancelApprovalsByTask(tid)
 		h.CancelQuestionsByTask(tid)
@@ -568,16 +448,8 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			h.settleOrphanedRemoteTask(tid, "remote device offline")
 		}
 	}
-
 	if h.store != nil {
-		for _, status := range []string{
-			state.TaskStatusQueued,
-			state.TaskStatusRunning,
-			state.TaskStatusWaitingApproval,
-			state.TaskStatusWaitingQuestion,
-			state.TaskStatusWaitingSecret,
-			state.TaskStatusWaitingTakeover,
-		} {
+		for _, status := range []string{state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover} {
 			tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
 			if err != nil {
 				continue
@@ -603,7 +475,6 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 		}
 	}
 }
-
 func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, activeTaskIDs []string) {
 	log.Printf("[tasks] remote node %s (%s) reconnected (activeTaskIds=%v)", nodeID, info.Name, activeTaskIDs)
 	h.registerRemoteNodeMeshFromInfo(nodeID, info.MeshPeerID, info.MeshListenAddrs)
@@ -628,18 +499,10 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 	for _, tid := range evictedOnReconnect {
 		h.evictRemoteExecutorTask(nodeID, tid)
 	}
-
 	if h.store == nil {
 		return
 	}
-	for _, status := range []string{
-		state.TaskStatusQueued,
-		state.TaskStatusRunning,
-		state.TaskStatusWaitingApproval,
-		state.TaskStatusWaitingQuestion,
-		state.TaskStatusWaitingSecret,
-		state.TaskStatusWaitingTakeover,
-	} {
+	for _, status := range []string{state.TaskStatusQueued, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover} {
 		tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
 		if err != nil {
 			continue
@@ -661,7 +524,6 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 		}
 	}
 }
-
 func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 	if h.store == nil {
 		return
@@ -676,8 +538,7 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		h.tasksMu.Unlock()
 		return
 	}
-	t.Status = state.TaskStatusFailed
-	t.Error = errMsg
+	t.Status, t.Error = state.TaskStatusFailed, errMsg
 	if t.FinishedAt == "" {
 		t.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -687,19 +548,9 @@ func (h *Hub) settleOrphanedRemoteTask(taskID, errMsg string) {
 		log.Printf("[tasks] fenced out settling orphaned remote task=%s dispatchSeq=%d err=%v", t.ID, t.DispatchSeq, uErr)
 		return
 	}
-
-	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventError, map[string]any{
-		"error": errMsg,
-	})
-	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{
-		"status": state.TaskStatusFailed,
-		"error":  errMsg,
-	})
-	h.broadcast(Event{
-		Type:    "task_completed",
-		BotID:   t.BotID,
-		Payload: t,
-	})
+	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventError, map[string]any{"error": errMsg})
+	_, _ = h.store.AppendBotTaskEvent(t.ID, t.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusFailed, "error": errMsg})
+	h.broadcast(Event{Type: "task_completed", BotID: t.BotID, Payload: t})
 	h.deliverTaskResult(t, 0)
 	h.notifyTaskWaiters(t.ID)
 	h.removeRemoteBridge(t.ID)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"errors"
 	"flag"
@@ -9,18 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 func runNodeCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble node <list|exec|file> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "list":
 		fs := newSubFlagSet("node list", stderr, &co)
@@ -33,43 +30,26 @@ func runNodeCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "exec":
 		fs := newSubFlagSet("node exec", stderr, &co)
-		nodeID := fs.String("node", "", "target node ID (optional if only one connected)")
-		cmdStr := fs.String("command", "", "shell command to execute")
-		cmdCwd := fs.String("cwd", "", "remote working directory")
-		timeout := fs.Int("timeout", 0, "timeout in seconds")
+		nodeID, cmdStr, cmdCwd, timeout := fs.String("node", "", "target node ID (optional if only one connected)"), fs.String("command", "", "shell command to execute"), fs.String("cwd", "", "remote working directory"), fs.Int("timeout", 0, "timeout in seconds")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		if *cmdStr == "" && fs.NArg() > 0 {
-			*cmdStr = strings.Join(fs.Args(), " ")
-		}
+		zzIf(*cmdStr == "" && fs.NArg() > 0, func() { *cmdStr = strings.Join(fs.Args(), " ") })
 		if strings.TrimSpace(*cmdStr) == "" {
 			return errors.New("--command is required")
 		}
 		c := resolveClient(co, cwd)
-		text, isErr := c.NodeExec(ctx, pebbleapi.NodeExecRequest{
-			NodeID:     *nodeID,
-			Command:    *cmdStr,
-			Cwd:        *cmdCwd,
-			TimeoutSec: *timeout,
-		})
+		text, isErr := c.NodeExec(ctx, pebbleapi.NodeExecRequest{NodeID: *nodeID, Command: *cmdStr, Cwd: *cmdCwd, TimeoutSec: *timeout})
 		if isErr {
 			return errors.New(text)
 		}
 		_, err := fmt.Fprintln(stdout, text)
 		return err
-
 	case "file":
 		fs := newSubFlagSet("node file", stderr, &co)
-		nodeID := fs.String("node", "", "target node ID")
-		op := fs.String("op", "", "read|write|list")
-		path := fs.String("path", "", "remote file or directory path")
-		content := fs.String("content", "", "content for write")
-		contentFile := fs.String("content-file", "", "local file whose content to write")
-		appendMode := fs.Bool("append", false, "append instead of overwrite")
+		nodeID, op, path, content, contentFile, appendMode := fs.String("node", "", "target node ID"), fs.String("op", "", "read|write|list"), fs.String("path", "", "remote file or directory path"), fs.String("content", "", "content for write"), fs.String("content-file", "", "local file whose content to write"), fs.Bool("append", false, "append instead of overwrite")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -81,9 +61,7 @@ func runNodeCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		writeContent := *content
 		if visited["content-file"] {
 			p := strings.TrimSpace(*contentFile)
-			if !filepath.IsAbs(p) && cwd != "" {
-				p = filepath.Join(cwd, p)
-			}
+			zzIf(!filepath.IsAbs(p) && cwd != "", func() { p = filepath.Join(cwd, p) })
 			b, err := os.ReadFile(p)
 			if err != nil {
 				return fmt.Errorf("read content file: %w", err)
@@ -91,19 +69,12 @@ func runNodeCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			writeContent = string(b)
 		}
 		c := resolveClient(co, cwd)
-		text, isErr := c.NodeFile(ctx, pebbleapi.NodeFileRequest{
-			NodeID:  *nodeID,
-			Op:      *op,
-			Path:    *path,
-			Content: writeContent,
-			Append:  *appendMode,
-		})
+		text, isErr := c.NodeFile(ctx, pebbleapi.NodeFileRequest{NodeID: *nodeID, Op: *op, Path: *path, Content: writeContent, Append: *appendMode})
 		if isErr {
 			return errors.New(text)
 		}
 		_, err := fmt.Fprintln(stdout, text)
 		return err
-
 	default:
 		return fmt.Errorf("unknown node action %q (expected list|exec|file)", action)
 	}

@@ -1,27 +1,20 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/coder/websocket"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/desktop"
 )
 
-const (
-	wsFrameH264Key   byte = 0x02
-	wsFrameH264Delta byte = 0x03
-	wsFrameHEVCKey   byte = 0x04
-	wsFrameHEVCDelta byte = 0x05
-
-	v1FrameQueueDeltaCap = 4
-)
+const wsFrameH264Key, wsFrameH264Delta, wsFrameHEVCKey, wsFrameHEVCDelta byte = 0x02, 0x03, 0x04, 0x05
+const v1FrameQueueDeltaCap = 4
 
 type wsClientMsg struct {
 	Type        string               `json:"type"`
@@ -30,30 +23,23 @@ type wsClientMsg struct {
 	BitrateKbps int                  `json:"kbps,omitempty"`
 	Event       desktop.UnifiedInput `json:"event,omitempty"`
 }
-
 type v1FrameQueue struct {
-	mu         sync.Mutex
-	pendingKey *desktop.H264Chunk
-	deltas     []desktop.H264Chunk
-	needIDR    bool
-	closed     bool
-	notifyCh   chan struct{}
+	mu              sync.Mutex
+	pendingKey      *desktop.H264Chunk
+	deltas          []desktop.H264Chunk
+	needIDR, closed bool
+	notifyCh        chan struct{}
 }
 
 func newV1FrameQueue() *v1FrameQueue {
-	return &v1FrameQueue{
-		deltas:   make([]desktop.H264Chunk, 0, v1FrameQueueDeltaCap),
-		notifyCh: make(chan struct{}, 1),
-	}
+	return &v1FrameQueue{deltas: make([]desktop.H264Chunk, 0, v1FrameQueueDeltaCap), notifyCh: make(chan struct{}, 1)}
 }
-
 func (q *v1FrameQueue) signalLocked() {
 	select {
 	case q.notifyCh <- struct{}{}:
 	default:
 	}
 }
-
 func (q *v1FrameQueue) Push(chunk desktop.H264Chunk) (dropped bool, needKeyframe bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -64,8 +50,7 @@ func (q *v1FrameQueue) Push(chunk desktop.H264Chunk) (dropped bool, needKeyframe
 		hadStale := len(q.deltas) > 0 || q.pendingKey != nil
 		q.deltas = q.deltas[:0]
 		c := chunk
-		q.pendingKey = &c
-		q.needIDR = false
+		q.pendingKey, q.needIDR = &c, false
 		q.signalLocked()
 		return hadStale, false
 	}
@@ -77,11 +62,9 @@ func (q *v1FrameQueue) Push(chunk desktop.H264Chunk) (dropped bool, needKeyframe
 		q.signalLocked()
 		return false, false
 	}
-	q.deltas = q.deltas[:0]
-	q.needIDR = true
+	q.deltas, q.needIDR = q.deltas[:0], true
 	return true, true
 }
-
 func (q *v1FrameQueue) Pop() (desktop.H264Chunk, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -98,7 +81,6 @@ func (q *v1FrameQueue) Pop() (desktop.H264Chunk, bool) {
 	}
 	return desktop.H264Chunk{}, false
 }
-
 func (q *v1FrameQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
@@ -107,29 +89,20 @@ func (q *v1FrameQueue) Close() {
 	q.signalLocked()
 	q.mu.Unlock()
 }
-
 func resolveWSProfileUpdate(curPreset, maxPreset, rawWant string) (nextCur, nextMax string, reconfigure bool) {
 	want := strings.ToLower(strings.TrimSpace(rawWant))
-	nextCur = curPreset
-	nextMax = maxPreset
+	nextCur, nextMax = curPreset, maxPreset
 	if want == "" || want == "auto" {
 		initPreset, _, autoMax, _ := desktop.InitialAutoProfile(desktop.TransportWAN, 0)
 		nextMax = autoMax
-		if curPreset == "preview" {
-			nextCur = initPreset
-			reconfigure = true
-		}
+		zzIf(curPreset == "preview", func() { nextCur, reconfigure = initPreset, true })
 		return nextCur, nextMax, reconfigure
 	}
 	resolved, _ := desktop.ResolveVideoPreset(want)
 	nextMax = resolved
-	if curPreset != resolved {
-		nextCur = resolved
-		reconfigure = true
-	}
+	zzIf(curPreset != resolved, func() { nextCur, reconfigure = resolved, true })
 	return nextCur, nextMax, reconfigure
 }
-
 func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -141,10 +114,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		return
 	default:
 	}
-
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
@@ -152,50 +122,32 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
 	defer conn.CloseNow()
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-
 	watchWSReset(ctx, cancel, resetCh, conn)
-
 	target := s.resolveDesktopTarget(r, "")
-	selfControl := s.isSelfControlTarget(r, target)
-	spec := desktop.ParseTarget(target)
-	selfHostID := s.selfHostID()
-	if !spec.IsLocalFor(selfHostID) {
+	selfControl, spec := s.isSelfControlTarget(r, target), desktop.ParseTarget(target)
+	if selfHostID := s.selfHostID(); !spec.IsLocalFor(selfHostID) {
 		s.serveRemoteDesktopWS(ctx, conn, selfHostID, target, spec, selfControl)
 		return
 	}
 	eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 	if err != nil {
 		code := mapDesktopErrorCode(err)
-		if code == "" {
-			code = ErrCodeUnsupportedSlot
-		}
+		code = cmp.Or(code, ErrCodeUnsupportedSlot)
 		_ = sendWSError(ctx, conn, code, err.Error())
 		_ = conn.Close(websocket.StatusUnsupportedData, "unsupported slot")
 		return
 	}
-
-	reqPreset := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset")))
-	transportClass := classifyTransportClass(r)
-	qos := s.newV2QoSController(desktop.QoSOptions{
-		RequestedPreset: reqPreset,
-		Transport:       transportClass,
-	})
-	reqCodec := desktop.NormalizeVideoCodec(r.URL.Query().Get("codec"))
-	writeTimeout := s.v2VideoWriteDeadline()
-
-	var (
-		mu           sync.Mutex
-		streamCtrl   desktop.StreamControl
-		streamCancel context.CancelFunc
-		reconfigure  bool
-		writeMu      sync.Mutex
-		lastKeyReqAt time.Time
-	)
+	reqPreset, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), classifyTransportClass(r)
+	qos, reqCodec, writeTimeout := s.newV2QoSController(desktop.QoSOptions{RequestedPreset: reqPreset, Transport: transportClass}), desktop.NormalizeVideoCodec(r.URL.Query().Get("codec")), s.v2VideoWriteDeadline()
+	var mu sync.Mutex
+	var streamCtrl desktop.StreamControl
+	var streamCancel context.CancelFunc
+	var reconfigure bool
+	var writeMu sync.Mutex
+	var lastKeyReqAt time.Time
 	congestionCh := make(chan struct{}, 4)
-
 	writeText := func(v any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -207,28 +159,18 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
-
-	dispatcher := newInputDispatcher(
-		ctx,
-		func(ictx context.Context, ev desktop.UnifiedInput) error {
-			return s.localSendInputV2(ictx, eng, spec.VirtualSlot, ev)
-		},
+	dispatcher := newInputDispatcher(ctx, func(ictx context.Context, ev desktop.UnifiedInput) error {
+		return s.localSendInputV2(ictx, eng, spec.VirtualSlot, ev)
+	},
 		func(id uint64, _ bool, err error) {
 			if err == nil {
 				return
 			}
 			code := mapDesktopErrorCode(err)
-			_ = writeText(V2InputAckMsg{
-				Type:  "input_ack",
-				ID:    id,
-				OK:    false,
-				Code:  code,
-				Error: v2ErrorDetail(code, err),
-			})
+			_ = writeText(V2InputAckMsg{Type: "input_ack", ID: id, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 		},
 	)
 	defer dispatcher.Close()
-
 	go func() {
 		defer cancel()
 		for {
@@ -243,23 +185,11 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			switch msg.Type {
 			case "input":
 				if selfControl {
-					_ = writeText(V2InputAckMsg{
-						Type:  "input_ack",
-						ID:    msg.ID,
-						OK:    false,
-						Code:  ErrCodeSelfControlBlocked,
-						Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
-					})
+					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 					continue
 				}
 				if !dispatcher.Enqueue(msg.ID, msg.Event) {
-					_ = writeText(V2InputAckMsg{
-						Type:  "input_ack",
-						ID:    msg.ID,
-						OK:    false,
-						Code:  ErrCodeInputOverloaded,
-						Error: V2ErrorMessage(ErrCodeInputOverloaded),
-					})
+					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}
 			case "blur":
 				dispatcher.EnqueueBlur()
@@ -267,9 +197,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 				mu.Lock()
 				ctrl := streamCtrl
 				mu.Unlock()
-				if ctrl != nil {
-					ctrl.ForceKeyframe()
-				}
+				zzIf(ctrl != nil, func() { ctrl.ForceKeyframe() })
 			case "congestion":
 				select {
 				case congestionCh <- struct{}{}:
@@ -280,53 +208,33 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 					mu.Lock()
 					ctrl := streamCtrl
 					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(msg.BitrateKbps)
-					}
+					zzIf(ctrl != nil, func() { ctrl.SetBitrate(msg.BitrateKbps) })
 				}
 			case "profile":
 				action := qos.SetProfile(msg.Preset, 0)
 				if action.PresetChanged {
 					var cancelFn context.CancelFunc
 					mu.Lock()
-					reconfigure = true
-					cancelFn = streamCancel
+					reconfigure, cancelFn = true, streamCancel
 					mu.Unlock()
-					if cancelFn != nil {
-						cancelFn()
-					}
+					zzIf(cancelFn != nil, func() { cancelFn() })
 				} else if action.BitrateChanged {
 					mu.Lock()
 					ctrl := streamCtrl
 					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
-					}
-					_ = writeText(map[string]any{
-						"type":        "bitrate",
-						"preset":      qos.CurrentPreset(),
-						"bitrateKbps": action.NewBitrateKbps,
-					})
+					zzIf(ctrl != nil, func() { ctrl.SetBitrate(action.NewBitrateKbps) })
+					_ = writeText(map[string]any{"type": "bitrate", "preset": qos.CurrentPreset(), "bitrateKbps": action.NewBitrateKbps})
 				}
 			}
 		}
 	}()
-
-	subscribeV1 := func(
-		sctx context.Context,
-		preset, codec string,
-		onMeta func(desktop.H264Meta) error,
-		onReady func(desktop.StreamControl),
-		onChunk func(desktop.H264Chunk) error,
-	) error {
+	subscribeV1 := func(sctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
 		if hooks := s.v2LocalHooks; hooks != nil && hooks.streamHub != nil {
 			return hooks.streamHub.Subscribe(sctx, preset, codec, onMeta, onReady, onChunk)
 		}
 		return eng.SubscribeVideoStream(sctx, preset, codec, onMeta, onReady, onChunk)
 	}
-
 	var pktBuf []byte
-
 	for ctx.Err() == nil {
 		for {
 			select {
@@ -336,29 +244,16 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	drained:
-
 		preset := qos.CurrentPreset()
 		sctx, scancel := context.WithCancel(ctx)
 		mu.Lock()
-		streamCancel = scancel
-		streamCtrl = nil
-		reconfigure = false
+		streamCancel, streamCtrl, reconfigure = scancel, nil, false
 		mu.Unlock()
-
-		activeCodec := reqCodec
-		frameQ := newV1FrameQueue()
-		writeErrCh := make(chan error, 1)
-		steppedForCongestion := false
-
-		writerDone := make(chan struct{})
+		activeCodec, frameQ, writeErrCh, steppedForCongestion, writerDone := reqCodec, newV1FrameQueue(), make(chan error, 1), false, make(chan struct{})
 		go func() {
 			defer close(writerDone)
 			notifyBitrate := func(kbps int) {
-				_ = writeText(map[string]any{
-					"type":        "bitrate",
-					"preset":      qos.CurrentPreset(),
-					"bitrateKbps": kbps,
-				})
+				_ = writeText(map[string]any{"type": "bitrate", "preset": qos.CurrentPreset(), "bitrateKbps": kbps})
 			}
 			applyQoSAction := func(action desktop.QoSAction) bool {
 				if action.PresetChanged {
@@ -372,14 +267,11 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 					mu.Lock()
 					ctrl := streamCtrl
 					mu.Unlock()
-					if ctrl != nil {
-						ctrl.SetBitrate(action.NewBitrateKbps)
-					}
+					zzIf(ctrl != nil, func() { ctrl.SetBitrate(action.NewBitrateKbps) })
 					notifyBitrate(action.NewBitrateKbps)
 				}
 				return false
 			}
-
 			for {
 				select {
 				case <-sctx.Done():
@@ -400,12 +292,10 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 							}
 						default:
 						}
-
 						chunk, ok := frameQ.Pop()
 						if !ok {
 							break
 						}
-
 						needLen := 1 + len(chunk.Data)
 						if cap(pktBuf) < needLen {
 							pktBuf = make([]byte, needLen)
@@ -416,20 +306,11 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 						codec := activeCodec
 						mu.Unlock()
 						if codec == "hevc" {
-							if chunk.Key {
-								pktBuf[0] = wsFrameHEVCKey
-							} else {
-								pktBuf[0] = wsFrameHEVCDelta
-							}
+							pktBuf[0] = zzPick(chunk.Key, wsFrameHEVCKey, wsFrameHEVCDelta)
 						} else {
-							if chunk.Key {
-								pktBuf[0] = wsFrameH264Key
-							} else {
-								pktBuf[0] = wsFrameH264Delta
-							}
+							pktBuf[0] = zzPick(chunk.Key, wsFrameH264Key, wsFrameH264Delta)
 						}
 						copy(pktBuf[1:], chunk.Data)
-
 						t0 := time.Now()
 						writeMu.Lock()
 						wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
@@ -444,7 +325,6 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 							scancel()
 							return
 						}
-
 						if applyQoSAction(qos.OnFrameWrite(time.Since(t0), chunk.Key, len(pktBuf))) {
 							return
 						}
@@ -452,38 +332,15 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 				}
 			}
 		}()
-
-		err := subscribeV1(
-			sctx,
-			preset,
-			reqCodec,
-			func(meta desktop.H264Meta) error {
-				mu.Lock()
-				if meta.Codec != "" {
-					activeCodec = meta.Codec
-				}
-				codec := activeCodec
-				mu.Unlock()
-				kbps := qos.CurrentBitrateKbps()
-				if kbps <= 0 {
-					kbps = meta.BitrateKbps
-				}
-				return writeText(map[string]any{
-					"type":          "meta",
-					"codec":         codec,
-					"preset":        meta.Preset,
-					"auto":          qos.IsAuto(),
-					"fps":           meta.FPS,
-					"bitrateKbps":   kbps,
-					"imageWidth":    meta.Width,
-					"imageHeight":   meta.Height,
-					"logicalX":      meta.LogicalX,
-					"logicalY":      meta.LogicalY,
-					"logicalWidth":  meta.LogicalWidth,
-					"logicalHeight": meta.LogicalHeight,
-					"backend":       meta.Backend,
-				})
-			},
+		err := subscribeV1(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			mu.Lock()
+			zzIf(meta.Codec != "", func() { activeCodec = meta.Codec })
+			codec := activeCodec
+			mu.Unlock()
+			kbps := qos.CurrentBitrateKbps()
+			zzIf(kbps <= 0, func() { kbps = meta.BitrateKbps })
+			return writeText(map[string]any{"type": "meta", "codec": codec, "preset": meta.Preset, "auto": qos.IsAuto(), "fps": meta.FPS, "bitrateKbps": kbps, "imageWidth": meta.Width, "imageHeight": meta.Height, "logicalX": meta.LogicalX, "logicalY": meta.LogicalY, "logicalWidth": meta.LogicalWidth, "logicalHeight": meta.LogicalHeight, "backend": meta.Backend})
+		},
 			func(ctrl desktop.StreamControl) {
 				mu.Lock()
 				streamCtrl = ctrl
@@ -507,16 +364,11 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 				}
 				if needKeyframe {
 					mu.Lock()
-					ctrl := streamCtrl
-					now := time.Now()
+					ctrl, now := streamCtrl, time.Now()
 					allowKey := ctrl != nil && (lastKeyReqAt.IsZero() || now.Sub(lastKeyReqAt) >= time.Second)
-					if allowKey {
-						lastKeyReqAt = now
-					}
+					zzIf(allowKey, func() { lastKeyReqAt = now })
 					mu.Unlock()
-					if allowKey {
-						ctrl.ForceKeyframe()
-					}
+					zzIf(allowKey, func() { ctrl.ForceKeyframe() })
 				}
 				return nil
 			},
@@ -530,12 +382,9 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		mu.Unlock()
 		select {
 		case werr := <-writeErrCh:
-			if err == nil || errors.Is(err, context.Canceled) {
-				err = werr
-			}
+			zzIf(err == nil || errors.Is(err, context.Canceled), func() { err = werr })
 		default:
 		}
-
 		if ctx.Err() != nil {
 			break
 		}
@@ -544,28 +393,15 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		}
 		if err != nil {
 			code := mapDesktopErrorCode(err)
-			_ = writeText(map[string]any{
-				"type":  "error",
-				"code":  code,
-				"error": err.Error(),
-			})
+			_ = writeText(map[string]any{"type": "error", "code": code, "error": err.Error()})
 			_ = conn.Close(websocket.StatusInternalError, "stream failed")
 			return
 		}
 	}
 }
-
-func (s *HTTPServer) serveRemoteDesktopWS(
-	parentCtx context.Context,
-	conn *websocket.Conn,
-	selfHostID string,
-	target string,
-	spec desktop.TargetSpec,
-	selfControl bool,
-) {
+func (s *HTTPServer) serveRemoteDesktopWS(parentCtx context.Context, conn *websocket.Conn, selfHostID, target string, spec desktop.TargetSpec, selfControl bool) {
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
-
 	var writeMu sync.Mutex
 	writeText := func(v any) error {
 		b, err := json.Marshal(v)
@@ -588,33 +424,20 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageBinary, pkt)
 	}
-
 	sendRemoteInput := func(ictx context.Context, ev desktop.UnifiedInput) error {
 		if spec.IsPeerHost(selfHostID) {
 			return s.callPeerDesktopJSON(ictx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(ev, spec.VirtualSlot), nil)
 		}
 		return s.callRemoteDesktop(ictx, spec.NodeID, "desktop_input", withSlotInput(ev, spec.VirtualSlot), 4*time.Second, nil)
 	}
-
-	dispatcher := newInputDispatcher(
-		ctx,
-		sendRemoteInput,
-		func(id uint64, _ bool, err error) {
-			if err == nil {
-				return
-			}
-			code := mapDesktopErrorCode(err)
-			_ = writeText(V2InputAckMsg{
-				Type:  "input_ack",
-				ID:    id,
-				OK:    false,
-				Code:  code,
-				Error: v2ErrorDetail(code, err),
-			})
-		},
-	)
+	dispatcher := newInputDispatcher(ctx, sendRemoteInput, func(id uint64, _ bool, err error) {
+		if err == nil {
+			return
+		}
+		code := mapDesktopErrorCode(err)
+		_ = writeText(V2InputAckMsg{Type: "input_ack", ID: id, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+	})
 	defer dispatcher.Close()
-
 	go func() {
 		defer cancel()
 		for {
@@ -629,65 +452,34 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 			switch msg.Type {
 			case "input":
 				if selfControl {
-					_ = writeText(V2InputAckMsg{
-						Type:  "input_ack",
-						ID:    msg.ID,
-						OK:    false,
-						Code:  ErrCodeSelfControlBlocked,
-						Error: V2ErrorMessage(ErrCodeSelfControlBlocked),
-					})
+					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 					continue
 				}
 				if !dispatcher.Enqueue(msg.ID, msg.Event) {
-					_ = writeText(V2InputAckMsg{
-						Type:  "input_ack",
-						ID:    msg.ID,
-						OK:    false,
-						Code:  ErrCodeInputOverloaded,
-						Error: V2ErrorMessage(ErrCodeInputOverloaded),
-					})
+					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}
 			case "blur":
 				dispatcher.EnqueueBlur()
 			}
 		}
 	}()
-
-	lastHash := ""
-	sentMeta := false
-	ticker := time.NewTicker(160 * time.Millisecond)
+	lastHash, sentMeta, ticker := "", false, time.NewTicker(160*time.Millisecond)
 	defer ticker.Stop()
-
 	for {
 		fctx, fcancel := context.WithTimeout(ctx, 5*time.Second)
 		jpegBytes, hash, stateStr, unchanged, ferr := s.fetchGridThumb(fctx, selfHostID, target, 1440, 75, lastHash)
 		fcancel()
-
 		if ctx.Err() != nil {
 			return
 		}
 		if ferr != nil {
 			code := mapDesktopErrorCode(ferr)
-			if code == "" && stateStr == "permission_denied" {
-				code = ErrCodeScreenRecordingDenied
-			}
-			_ = writeText(map[string]any{
-				"type":   "target_state",
-				"target": target,
-				"state":  stateStr,
-				"code":   code,
-				"error":  ferr.Error(),
-			})
+			zzIf(code == "" && stateStr == "permission_denied", func() { code = ErrCodeScreenRecordingDenied })
+			_ = writeText(map[string]any{"type": "target_state", "target": target, "state": stateStr, "code": code, "error": ferr.Error()})
 		} else {
 			if !sentMeta {
 				sentMeta = true
-				_ = writeText(map[string]any{
-					"type":    "meta",
-					"codec":   "jpeg",
-					"preset":  "medium",
-					"fps":     6,
-					"backend": "remote/ws-jpeg",
-				})
+				_ = writeText(map[string]any{"type": "meta", "codec": "jpeg", "preset": "medium", "fps": 6, "backend": "remote/ws-jpeg"})
 			}
 			if !unchanged && len(jpegBytes) > 0 {
 				lastHash = hash
@@ -696,7 +488,6 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 				}
 			}
 		}
-
 		select {
 		case <-ctx.Done():
 			return
@@ -704,13 +495,8 @@ func (s *HTTPServer) serveRemoteDesktopWS(
 		}
 	}
 }
-
 func sendWSError(ctx context.Context, conn *websocket.Conn, code, msg string) error {
-	b, _ := json.Marshal(map[string]any{
-		"type":  "error",
-		"code":  code,
-		"error": msg,
-	})
+	b, _ := json.Marshal(map[string]any{"type": "error", "code": code, "error": msg})
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	return conn.Write(wctx, websocket.MessageText, b)

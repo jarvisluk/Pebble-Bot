@@ -9,247 +9,101 @@ import (
 func TestRoutineWatchStatePersistence(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "sessions.json")
-	st, err := NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	st := tbVal(NewStore(dbPath))(t)
 	if _, ok := st.GetRoutineWatchState("ops", "disk"); ok {
 		t.Fatal("expected missing watch state before upsert")
 	}
-
-	first := RoutineWatchState{
-		BotID:           "ops",
-		RoutineID:       "disk",
-		LastHash:        "abc123",
-		LastExitCode:    0,
-		LastCheckedAt:   "2026-12-12T01:02:03Z",
-		LastTriggeredAt: "2026-12-12T01:02:03Z",
-	}
-	if err := st.UpsertRoutineWatchState(first); err != nil {
-		t.Fatalf("UpsertRoutineWatchState insert: %v", err)
-	}
-
+	first := RoutineWatchState{BotID: "ops", RoutineID: "disk", LastHash: "abc123", LastExitCode: 0, LastCheckedAt: "2026-12-12T01:02:03Z", LastTriggeredAt: "2026-12-12T01:02:03Z"}
+	tbMustf(t, st.UpsertRoutineWatchState(first), "UpsertRoutineWatchState insert: %v")
 	got, ok := st.GetRoutineWatchState("ops", "disk")
-	if !ok {
-		t.Fatal("expected watch state after insert")
-	}
-	if got.LastHash != "abc123" || got.LastExitCode != 0 || got.LastCheckedAt == "" || got.LastTriggeredAt == "" {
-		t.Fatalf("unexpected watch state: %+v", got)
-	}
-
-	updated := RoutineWatchState{
-		BotID:           "ops",
-		RoutineID:       "disk",
-		LastHash:        "def456",
-		LastExitCode:    2,
-		LastCheckedAt:   "2026-12-12T02:00:00Z",
-		LastTriggeredAt: "2026-12-12T02:00:00Z",
-	}
-	if err := st.UpsertRoutineWatchState(updated); err != nil {
-		t.Fatalf("UpsertRoutineWatchState update: %v", err)
-	}
+	tbFailNowIf(t, !ok, "expected watch state after insert")
+	tbFailIf(t, got.LastHash != "abc123" || got.LastExitCode != 0 || got.LastCheckedAt == "" || got.LastTriggeredAt == "", "unexpected watch state: %+v", got)
+	updated := RoutineWatchState{BotID: "ops", RoutineID: "disk", LastHash: "def456", LastExitCode: 2, LastCheckedAt: "2026-12-12T02:00:00Z", LastTriggeredAt: "2026-12-12T02:00:00Z"}
+	tbMustf(t, st.UpsertRoutineWatchState(updated), "UpsertRoutineWatchState update: %v")
 	st.Close()
-
-	st2, err := NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st2 := tbVal(NewStore(dbPath))(t)
 	defer st2.Close()
-
 	got2, ok := st2.GetRoutineWatchState("ops", "disk")
-	if !ok || got2.LastHash != "def456" || got2.LastExitCode != 2 {
-		t.Fatalf("unexpected watch state after reopen: ok=%v got=%+v", ok, got2)
-	}
-
-	if err := st2.DeleteRoutineWatchState("ops", "disk"); err != nil {
-		t.Fatalf("DeleteRoutineWatchState: %v", err)
-	}
+	tbFailIf(t, !ok || got2.LastHash != "def456" || got2.LastExitCode != 2, "unexpected watch state after reopen: ok=%v got=%+v", ok, got2)
+	tbMustf(t, st2.DeleteRoutineWatchState("ops", "disk"), "DeleteRoutineWatchState: %v")
 	if _, ok := st2.GetRoutineWatchState("ops", "disk"); ok {
 		t.Fatal("expected watch state deleted")
 	}
 }
-
 func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 	t.Parallel()
-	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := tbVal(NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
 	defer st.Close()
-
-	shLoc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := st.RecordRoutineRun(RoutineRun{
-		BotID:     "ops",
-		RoutineID: "morning",
-		Trigger:   "schedule",
-		Status:    "ok",
-		StartedAt: "2026-12-12T16:30:00Z",
-		SlotKey:   "ops:morning:daily:2026-12-12T16:30",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-13", shLoc) {
-		t.Fatal("expected daily run on 2026-12-13 in Asia/Shanghai")
-	}
-	if st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-12", shLoc) {
-		t.Fatal("did not expect daily run on 2026-12-12 in Asia/Shanghai")
-	}
-	if !st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-12", time.UTC) {
-		t.Fatal("expected daily run on 2026-12-12 in UTC")
-	}
-
-	if _, err := st.RecordRoutineRun(RoutineRun{
-		BotID:     "ops",
-		RoutineID: "combo",
-		Trigger:   "schedule",
-		Status:    "ok",
-		StartedAt: "2026-12-13T01:00:00Z",
-		SlotKey:   "ops:combo:once:2026-12-13T01:00:00",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if st.HasDailyRunOnDateInLocation("ops", "combo", "2026-12-13", time.UTC) {
-		t.Fatal("once run must not suppress HasDailyRunOnDateInLocation")
-	}
-
-	if _, err := st.RecordRoutineRun(RoutineRun{
-		BotID:     "ops",
-		RoutineID: "r1",
-		Status:    "error",
-		SlotKey:   "ops:r1:once:2026-12-13T02:00:00",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.RecordRoutineRun(RoutineRun{
-		BotID:     "ops",
-		RoutineID: "r2",
-		Status:    "silent",
-		SlotKey:   "ops:r2:once:2026-12-13T02:00:00",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if st.HasCompletedRoutineSlotKey("ops:r1:once:2026-12-13T02:00:00") {
-		t.Fatal("error run must not satisfy HasCompletedRoutineSlotKey")
-	}
-	if !st.HasCompletedRoutineSlotKey("ops:r2:once:2026-12-13T02:00:00") {
-		t.Fatal("silent run must satisfy HasCompletedRoutineSlotKey")
-	}
-	if !st.HasCompletedRoutineSlotKey("ops:combo:once:2026-12-13T01:00:00") {
-		t.Fatal("ok run must satisfy HasCompletedRoutineSlotKey")
-	}
+	shLoc := tbVal(time.LoadLocation("Asia/Shanghai"))(t)
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "morning", Trigger: "schedule", Status: "ok", StartedAt: "2026-12-12T16:30:00Z", SlotKey: "ops:morning:daily:2026-12-12T16:30"})))
+	tbFailNowIf(t, !st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-13", shLoc), "expected daily run on 2026-12-13 in Asia/Shanghai")
+	tbFailNowIf(t, st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-12", shLoc), "did not expect daily run on 2026-12-12 in Asia/Shanghai")
+	tbFailNowIf(t, !st.HasDailyRunOnDateInLocation("ops", "morning", "2026-12-12", time.UTC), "expected daily run on 2026-12-12 in UTC")
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "combo", Trigger: "schedule", Status: "ok", StartedAt: "2026-12-13T01:00:00Z", SlotKey: "ops:combo:once:2026-12-13T01:00:00"})))
+	tbFailNowIf(t, st.HasDailyRunOnDateInLocation("ops", "combo", "2026-12-13", time.UTC), "once run must not suppress HasDailyRunOnDateInLocation")
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r1", Status: "error", SlotKey: "ops:r1:once:2026-12-13T02:00:00"})))
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r2", Status: "silent", SlotKey: "ops:r2:once:2026-12-13T02:00:00"})))
+	tbFailNowIf(t, st.HasCompletedRoutineSlotKey("ops:r1:once:2026-12-13T02:00:00"), "error run must not satisfy HasCompletedRoutineSlotKey")
+	tbFailNowIf(t, !st.HasCompletedRoutineSlotKey("ops:r2:once:2026-12-13T02:00:00"), "silent run must satisfy HasCompletedRoutineSlotKey")
+	tbFailNowIf(t, !st.HasCompletedRoutineSlotKey("ops:combo:once:2026-12-13T01:00:00"), "ok run must satisfy HasCompletedRoutineSlotKey")
 }
-
 func TestCountRoutineErrorsMatchesPerRoutineQueries(t *testing.T) {
 	t.Parallel()
-	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := tbVal(NewStore(filepath.Join(t.TempDir(), "sessions.json")))(t)
 	defer st.Close()
-
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r1", Status: "error", StartedAt: "2026-12-12T01:00:00Z"})
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r1", Status: "ok", StartedAt: "2026-12-12T02:00:00Z"})
-
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r2", Status: "ok", StartedAt: "2026-12-12T01:00:00Z"})
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r2", Status: "error", StartedAt: "2026-12-12T02:00:00Z"})
-
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r3", Status: "ok", StartedAt: "2026-12-12T02:00:00Z"})
 	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r3", LastExitCode: 1})
-
 	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r4", Status: "error", StartedAt: "2026-12-12T02:00:00Z"})
 	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r4", LastExitCode: 2})
-
 	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r5", LastExitCode: 0})
-
 	got := st.CountRoutineErrors("ops", []string{"r1", "r2", "r3", "r4", "r5", "r2"}, []string{"r3", "r4", "r5"})
-	if got != 3 {
-		t.Fatalf("CountRoutineErrors = %d, want 3 (r2, r3, r4)", got)
-	}
+	tbFailIf(t, got != 3, "CountRoutineErrors = %d, want 3 (r2, r3, r4)", got)
 	gotNoWatch := st.CountRoutineErrors("ops", []string{"r1", "r2", "r3", "r4", "r5"}, nil)
-	if gotNoWatch != 2 {
-		t.Fatalf("CountRoutineErrors(no watch) = %d, want 2 (r2, r4)", gotNoWatch)
-	}
+	tbFailIf(t, gotNoWatch != 2, "CountRoutineErrors(no watch) = %d, want 2 (r2, r4)", gotNoWatch)
 }
-
 func TestMarkMessagesBotReadBatchedPreservesOrderAndIdempotency(t *testing.T) {
 	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer st.Close()
-
 	var ids []string
 	for i := 0; i < 10; i++ {
-		m, err := st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "msg"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := tbVal(st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "msg"}))(t)
 		ids = append(ids, m.ID)
 	}
 	first, err := st.MarkMessagesBotRead(ids[:3], "2026-12-13T00:00:00Z")
-	if err != nil || len(first) != 3 {
-		t.Fatalf("first batch: len=%d err=%v", len(first), err)
-	}
+	tbFailIf(t, err != nil || len(first) != 3, "first batch: len=%d err=%v", len(first), err)
 	req := append([]string{"", ids[1]}, ids...)
 	req = append(req, ids[9])
-	second, err := st.MarkMessagesBotRead(req, "2026-12-13T01:00:00Z")
-	if err != nil {
-		t.Fatalf("second batch err: %v", err)
-	}
-	if len(second) != 7 {
-		t.Fatalf("second batch len=%d, want 7", len(second))
-	}
+	second := tbVal(st.MarkMessagesBotRead(req, "2026-12-13T01:00:00Z"))(t, "second batch err: %v")
+	tbFailIf(t, len(second) != 7, "second batch len=%d, want 7", len(second))
 	for i, m := range second {
-		if m.ID != ids[i+3] {
-			t.Fatalf("order mismatch at %d: got %s want %s", i, m.ID, ids[i+3])
-		}
-		if m.BotReadAt == "" {
-			t.Fatalf("expected bot_read_at populated for %s", m.ID)
-		}
+		tbFailIf(t, m.ID != ids[i+3], "order mismatch at %d: got %s want %s", i, m.ID, ids[i+3])
+		tbFailIf(t, m.BotReadAt == "", "expected bot_read_at populated for %s", m.ID)
 	}
 }
-
 func BenchmarkCountRoutineErrorsBatchedVsLoop(b *testing.B) {
-	st, err := NewStore(filepath.Join(b.TempDir(), "sessions.json"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	st := tbVal(NewStore(filepath.Join(b.TempDir(), "sessions.json")))(b)
 	defer st.Close()
-
 	const numRoutines = 30
-	routineIDs := make([]string, numRoutines)
-	watchIDs := make([]string, 0, numRoutines/2)
+	routineIDs, watchIDs := make([]string, numRoutines), make([]string, 0, numRoutines/2)
 	for i := 0; i < numRoutines; i++ {
 		rid := "routine_" + string(rune('a'+i%26)) + "_" + time.Duration(i).String()
 		routineIDs[i] = rid
 		for j := 0; j < 5; j++ {
-			status := "ok"
-			if i%5 == 0 && j == 4 {
-				status = "error"
-			}
-			_, _ = st.RecordRoutineRun(RoutineRun{
-				BotID:     "ops",
-				RoutineID: rid,
-				Status:    status,
-				StartedAt: time.Date(2026, 12, 12, 0, j, 0, 0, time.UTC).Format(time.RFC3339),
-			})
+			status := zzPick(i%5 == 0 && j == 4, "error", "ok")
+			_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: rid, Status: status, StartedAt: time.Date(2026, 12, 12, 0, j, 0, 0, time.UTC).Format(time.RFC3339)})
 		}
 		if i%2 == 0 {
 			watchIDs = append(watchIDs, rid)
-			exitCode := 0
-			if i%6 == 0 {
-				exitCode = 1
-			}
+			exitCode := zzPick(i%6 == 0, 1, 0)
 			_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: rid, LastExitCode: exitCode})
 		}
 	}
-
 	b.Run("PerRoutineLoop", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			count := 0
@@ -263,49 +117,33 @@ func BenchmarkCountRoutineErrorsBatchedVsLoop(b *testing.B) {
 						failed = true
 					}
 				}
-				if failed {
-					count++
-				}
+				tbIf(failed, func() { count++ })
 			}
-			if count == 0 {
-				b.Fatal("expected errors")
-			}
+			tbFailNowIf(b, count == 0, "expected errors")
 		}
 	})
-
 	b.Run("BatchedCountRoutineErrors", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			count := st.CountRoutineErrors("ops", routineIDs, watchIDs)
-			if count == 0 {
-				b.Fatal("expected errors")
-			}
+			tbFailNowIf(b, count == 0, "expected errors")
 		}
 	})
 }
-
 func BenchmarkMarkMessagesBotReadBatch50(b *testing.B) {
 	st, err := NewStore(filepath.Join(b.TempDir(), "sessions.json"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, err)
 	defer st.Close()
-
 	const batchSize = 50
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		b.StopTimer()
 		ids := make([]string, batchSize)
 		for j := 0; j < batchSize; j++ {
-			m, err := st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "bench"})
-			if err != nil {
-				b.Fatal(err)
-			}
+			m := tbVal(st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "bench"}))(b)
 			ids[j] = m.ID
 		}
 		b.StartTimer()
 		updated, err := st.MarkMessagesBotRead(ids, "2026-12-13T00:00:00Z")
-		if err != nil || len(updated) != batchSize {
-			b.Fatalf("MarkMessagesBotRead: len=%d err=%v", len(updated), err)
-		}
+		tbFailIf(b, err != nil || len(updated) != batchSize, "MarkMessagesBotRead: len=%d err=%v", len(updated), err)
 	}
 }

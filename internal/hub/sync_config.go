@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,6 @@ func (h *Hub) isClosed() bool {
 	h.closeMu.Unlock()
 	return closed
 }
-
 func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 	if bots == nil {
 		return nil
@@ -62,7 +62,6 @@ func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 	}
 	return out
 }
-
 func cloneSyncConfig(sc *config.SyncConfig) *config.SyncConfig {
 	if sc == nil {
 		return nil
@@ -86,18 +85,13 @@ func cloneSyncConfig(sc *config.SyncConfig) *config.SyncConfig {
 	}
 	return &cp
 }
-
 func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.PortableBotMeta {
 	if len(st.Bots) == 0 {
 		return nil
 	}
 	out := make(map[string]config.PortableBotMeta, len(st.Bots))
 	for botID, bm := range st.Bots {
-		cm := config.PortableBotMeta{
-			UpdatedAt: bm.UpdatedAt,
-			UpdatedBy: bm.UpdatedBy,
-			Deleted:   bm.Deleted,
-		}
+		cm := config.PortableBotMeta{UpdatedAt: bm.UpdatedAt, UpdatedBy: bm.UpdatedBy, Deleted: bm.Deleted}
 		if len(bm.Schedules) > 0 {
 			delAt := make(map[string]string)
 			var delIDs []string
@@ -113,30 +107,23 @@ func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.Portabl
 			}
 			if len(delIDs) > 0 {
 				sort.Strings(delIDs)
-				cm.DeletedSchedules = delIDs
-				cm.DeletedScheduleAt = delAt
+				cm.DeletedSchedules, cm.DeletedScheduleAt = delIDs, delAt
 			}
 		}
 		out[botID] = cm
 	}
 	return out
 }
-
 func stateProjectMetaToConfigMeta(st state.PortableMetaState) map[string]config.PortableProjectMeta {
 	if len(st.Projects) == 0 {
 		return nil
 	}
 	out := make(map[string]config.PortableProjectMeta, len(st.Projects))
 	for pid, pm := range st.Projects {
-		out[pid] = config.PortableProjectMeta{
-			UpdatedAt: pm.UpdatedAt,
-			UpdatedBy: pm.UpdatedBy,
-			Deleted:   pm.Deleted,
-		}
+		out[pid] = config.PortableProjectMeta{UpdatedAt: pm.UpdatedAt, UpdatedBy: pm.UpdatedBy, Deleted: pm.Deleted}
 	}
 	return out
 }
-
 func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) state.PortableMetaState {
 	if store == nil {
 		return state.PortableMetaState{}
@@ -146,7 +133,6 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 	}
 	nowStr := now.UTC().Format(state.FixedWidthUTCFormat)
 	hostID = strings.TrimSpace(hostID)
-
 	st, err := store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
 		activeBots := make(map[string]bool, len(bots))
 		for _, b := range bots {
@@ -160,9 +146,7 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 			if prev.Schedules == nil {
 				prev.Schedules = make(map[string]state.PortableScheduleMeta)
 			}
-
-			activeScheds := make(map[string]bool, len(b.Schedules))
-			schedChanged := false
+			activeScheds, schedChanged := make(map[string]bool, len(b.Schedules)), false
 			for _, sc := range b.Schedules {
 				sid := sc.EffectiveID()
 				if sid == "" {
@@ -172,50 +156,27 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 				sDigest := config.PortableScheduleDigest(sc)
 				prevS, sExisted := prev.Schedules[sid]
 				if !sExisted || prevS.Deleted || prevS.Digest != sDigest {
-					prev.Schedules[sid] = state.PortableScheduleMeta{
-						UpdatedAt: nowStr,
-						UpdatedBy: hostID,
-						Deleted:   false,
-						Digest:    sDigest,
-					}
-					if sExisted {
-						schedChanged = true
-					}
+					prev.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: nowStr, UpdatedBy: hostID, Deleted: false, Digest: sDigest}
+					zzSet(sExisted, &schedChanged, true)
 				}
 			}
 			for sid, prevS := range prev.Schedules {
 				if !activeScheds[sid] && !prevS.Deleted {
-					prevS.Deleted = true
-					prevS.DeletedAt = nowStr
-					prevS.UpdatedAt = nowStr
-					prevS.UpdatedBy = hostID
-					prevS.Digest = ""
-					prev.Schedules[sid] = prevS
-					schedChanged = true
+					prevS.Deleted, prevS.DeletedAt, prevS.UpdatedAt, prevS.UpdatedBy, prevS.Digest = true, nowStr, nowStr, hostID, ""
+					prev.Schedules[sid], schedChanged = prevS, true
 				}
 			}
-
 			if !existed || prev.Deleted || prev.Digest != digest || schedChanged {
-				prev.Deleted = false
-				prev.DeletedAt = ""
-				prev.Digest = digest
-				prev.UpdatedAt = nowStr
-				prev.UpdatedBy = hostID
+				prev.Deleted, prev.DeletedAt, prev.Digest, prev.UpdatedAt, prev.UpdatedBy = false, "", digest, nowStr, hostID
 			}
 			meta.Bots[id] = prev
 		}
-
 		for id, prev := range meta.Bots {
 			if !activeBots[id] && !prev.Deleted {
-				prev.Deleted = true
-				prev.DeletedAt = nowStr
-				prev.UpdatedAt = nowStr
-				prev.UpdatedBy = hostID
-				prev.Digest = ""
+				prev.Deleted, prev.DeletedAt, prev.UpdatedAt, prev.UpdatedBy, prev.Digest = true, nowStr, nowStr, hostID, ""
 				meta.Bots[id] = prev
 			}
 		}
-
 		activeProjects := make(map[string]bool, len(projects))
 		for _, p := range projects {
 			pid := strings.TrimSpace(p.ID)
@@ -227,24 +188,14 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 			prev, existed := meta.Projects[pid]
 			if !existed || prev.Deleted || prev.Digest != digest {
 				ts := state.NormalizeTimestampUTC(p.UpdatedAt)
-				if ts == "" {
-					ts = nowStr
-				}
-				prev.Deleted = false
-				prev.DeletedAt = ""
-				prev.Digest = digest
-				prev.UpdatedAt = ts
-				prev.UpdatedBy = hostID
+				ts, prev.Deleted, prev.DeletedAt, prev.Digest = cmp.Or(ts, nowStr), false, "", digest
+				prev.UpdatedAt, prev.UpdatedBy = ts, hostID
 			}
 			meta.Projects[pid] = prev
 		}
 		for pid, prev := range meta.Projects {
 			if !activeProjects[pid] && !prev.Deleted {
-				prev.Deleted = true
-				prev.DeletedAt = nowStr
-				prev.UpdatedAt = nowStr
-				prev.UpdatedBy = hostID
-				prev.Digest = ""
+				prev.Deleted, prev.DeletedAt, prev.UpdatedAt, prev.UpdatedBy, prev.Digest = true, nowStr, nowStr, hostID, ""
 				meta.Projects[pid] = prev
 			}
 		}
@@ -255,16 +206,13 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 	}
 	return st
 }
-
 func (h *Hub) SyncPortableMetaSnapshot() {
 	if h == nil || h.store == nil {
 		return
 	}
 	h.lanesMu.RLock()
-	var (
-		bots     []config.BotConfig
-		projects []project.ProjectConfig
-	)
+	var bots []config.BotConfig
+	var projects []project.ProjectConfig
 	if h.cfg != nil {
 		bots = cloneBotsSlice(h.cfg.Bots)
 		projects = config.CloneProjects(h.cfg.Projects)
@@ -273,7 +221,6 @@ func (h *Hub) SyncPortableMetaSnapshot() {
 	reconcilePortableMetaInStore(h.store, bots, projects, h.HostID(), time.Now())
 	h.recordPortableEntitiesToEventLog(bots, projects)
 }
-
 func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 	if h == nil || h.store == nil {
 		return
@@ -287,21 +234,15 @@ func (h *Hub) RecordProjectDeletionTombstone(projectID string) {
 	if evLog := h.EventLog(); evLog != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeProject, id)
-		if err == nil && ok && cur.Deleted {
+		if cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeProject, id); err == nil && ok && cur.Deleted {
 			return
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
-			EntityID:   id,
-			OriginHost: hostID,
-			Deleted:    true,
-		})
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true})
 		if perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "project:"+id, "project.deleted", payload)
 		}
 	}
 }
-
 func (h *Hub) RecordBotDeletionTombstone(botID string) {
 	if h == nil || h.store == nil {
 		return
@@ -315,21 +256,15 @@ func (h *Hub) RecordBotDeletionTombstone(botID string) {
 	if evLog := h.EventLog(); evLog != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id)
-		if err == nil && ok && cur.Deleted {
+		if cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id); err == nil && ok && cur.Deleted {
 			return
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
-			EntityID:   id,
-			OriginHost: hostID,
-			Deleted:    true,
-		})
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Deleted: true})
 		if perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.deleted", payload)
 		}
 	}
 }
-
 func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects []project.ProjectConfig) {
 	if h == nil {
 		return
@@ -341,43 +276,24 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	hostID := h.HostID()
-
 	for _, b := range bots {
 		id := strings.TrimSpace(b.ID)
 		if id == "" {
 			continue
 		}
-		snap := config.PortableBotConfig{
-			ID:               id,
-			Name:             strings.TrimSpace(b.Name),
-			Tag:              b.Tag,
-			Description:      b.Description,
-			Avatar:           b.Avatar,
-			Color:            b.Color,
-			PrivateSessions:  b.PrivateSessions,
-			WorkspaceSandbox: b.WorkspaceSandbox,
-			ProjectTarget:    b.ProjectTarget,
-			AllowedProjects:  config.SanitizePortableAllowedProjects(b.AllowedProjects),
-			Schedules:        config.SanitizePortableSchedules(b.Schedules),
-		}
+		snap := config.PortableBotConfig{ID: id, Name: strings.TrimSpace(b.Name), Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: config.SanitizePortableAllowedProjects(b.AllowedProjects), Schedules: config.SanitizePortableSchedules(b.Schedules)}
 		data, err := json.Marshal(snap)
 		if err != nil {
 			continue
 		}
-		cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id)
-		if gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) {
+		if cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id); gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) {
 			continue
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
-			EntityID:   id,
-			OriginHost: hostID,
-			Data:       data,
-		})
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: id, OriginHost: hostID, Data: data})
 		if perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.updated", payload)
 		}
 	}
-
 	sanitizedProjects := config.ExportPortableWithOptions(&config.HubConfig{Projects: projects}, hostID, config.PortableExportOptions{}).Projects
 	for _, proj := range sanitizedProjects {
 		pid := strings.TrimSpace(proj.ID)
@@ -389,29 +305,21 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 			continue
 		}
 		rootCommit := strings.ToLower(strings.TrimSpace(proj.RootCommit))
-		cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeProject, pid)
-		if gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) && strings.EqualFold(strings.TrimSpace(cur.RootCommit), rootCommit) {
+		if cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeProject, pid); gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) && strings.EqualFold(strings.TrimSpace(cur.RootCommit), rootCommit) {
 			continue
 		}
-		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
-			EntityID:   pid,
-			OriginHost: hostID,
-			RootCommit: rootCommit,
-			Data:       data,
-		})
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{EntityID: pid, OriginHost: hostID, RootCommit: rootCommit, Data: data})
 		if perr == nil {
 			_, _ = evLog.AppendLocal(ctx, "project:"+pid, "project.updated", payload)
 		}
 	}
 }
-
 func (h *Hub) RecordScheduleDeletionTombstone(botID, routineID string) {
 	if h == nil || h.store == nil {
 		return
 	}
 	_ = h.store.RecordScheduleTombstone(botID, routineID, h.HostID(), time.Now())
 }
-
 func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 	if h == nil {
 		return nil
@@ -421,18 +329,8 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 	if h.cfg == nil {
 		return nil
 	}
-	return &config.HubConfig{
-		ProjectRoot:    h.cfg.ProjectRoot,
-		SharedDir:      h.cfg.SharedDir,
-		DefaultHarness: h.cfg.DefaultHarness,
-		DefaultModel:   h.cfg.DefaultModel,
-		Memory:         cloneMemoryConfig(h.cfg.Memory),
-		Projects:       config.CloneProjects(h.cfg.Projects),
-		Bots:           cloneBotsSlice(h.cfg.Bots),
-		Sync:           cloneSyncConfig(h.cfg.Sync),
-	}
+	return &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, DefaultHarness: h.cfg.DefaultHarness, DefaultModel: h.cfg.DefaultModel, Memory: cloneMemoryConfig(h.cfg.Memory), Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), Sync: cloneSyncConfig(h.cfg.Sync)}
 }
-
 func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	if h == nil {
 		return config.PortableBundle{}
@@ -442,56 +340,38 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		h.lanesMu.RUnlock()
 		return config.PortableBundle{}
 	}
-	cfgSnap := &config.HubConfig{
-		Memory:   cloneMemoryConfig(h.cfg.Memory),
-		Mesh:     config.CloneMeshConfig(h.cfg.Mesh),
-		Projects: config.CloneProjects(h.cfg.Projects),
-		Bots:     cloneBotsSlice(h.cfg.Bots),
-	}
+	cfgSnap := &config.HubConfig{Memory: cloneMemoryConfig(h.cfg.Memory), Mesh: config.CloneMeshConfig(h.cfg.Mesh), Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots)}
 	h.lanesMu.RUnlock()
-
 	host := strings.TrimSpace(sourceHost)
 	if host == "" {
 		host = h.HostID()
 	}
-	var (
-		botMeta             map[string]config.PortableBotMeta
-		projectMeta         map[string]config.PortableProjectMeta
-		primaryBotUpdatedAt string
-	)
+	var botMeta map[string]config.PortableBotMeta
+	var projectMeta map[string]config.PortableProjectMeta
+	var primaryBotUpdatedAt string
 	if h.store != nil {
 		st := reconcilePortableMetaInStore(h.store, cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
 		botMeta = stateMetaToConfigMeta(st)
 		projectMeta = stateProjectMetaToConfigMeta(st)
 		primaryBotUpdatedAt = strings.TrimSpace(st.PrimaryBotUpdatedAt)
 	}
-	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
-		BotMeta:             botMeta,
-		ProjectMeta:         projectMeta,
-		PrimaryBotUpdatedAt: primaryBotUpdatedAt,
-	})
+	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{BotMeta: botMeta, ProjectMeta: projectMeta, PrimaryBotUpdatedAt: primaryBotUpdatedAt})
 }
-
 func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error) {
 	res, snap, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	return res.Changed, res.Added, res.Updated, snap, err
 }
-
 func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts config.PortableApplyOptions) (res config.PortableApplyResult, cfgSnap *config.HubConfig, err error) {
 	if h == nil || h.cfg == nil {
 		return res, nil, errors.New("hub unavailable")
 	}
-
-	selfHost := h.HostID()
-	now := time.Now()
+	selfHost, now := h.HostID(), time.Now()
 	nowStr := now.UTC().Format(state.FixedWidthUTCFormat)
-
 	h.lanesMu.Lock()
 	if h.isClosed() {
 		h.lanesMu.Unlock()
 		return res, nil, ErrHubClosed
 	}
-
 	if h.store != nil {
 		localState := reconcilePortableMetaInStore(h.store, h.cfg.Bots, h.cfg.Projects, selfHost, now)
 		localMeta := stateMetaToConfigMeta(localState)
@@ -524,34 +404,21 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			opts.LocalPrimaryBotUpdatedAt = strings.TrimSpace(localState.PrimaryBotUpdatedAt)
 		}
 	}
-
-	prevPrimary := h.cfg.PrimaryBotID
-	prevBots := cloneBotsSlice(h.cfg.Bots)
-	prevMem := cloneMemoryConfig(h.cfg.Memory)
-	prevMesh := config.CloneMeshConfig(h.cfg.Mesh)
-	prevProjects := config.CloneProjects(h.cfg.Projects)
-
+	prevPrimary, prevBots, prevMem, prevMesh, prevProjects := h.cfg.PrimaryBotID, cloneBotsSlice(h.cfg.Bots), cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh), config.CloneProjects(h.cfg.Projects)
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
-		h.cfg.PrimaryBotID = prevPrimary
-		h.cfg.Bots = prevBots
-		h.cfg.Memory = prevMem
-		h.cfg.Mesh = prevMesh
-		h.cfg.Projects = prevProjects
+		h.cfg.PrimaryBotID, h.cfg.Bots, h.cfg.Memory, h.cfg.Mesh, h.cfg.Projects = prevPrimary, prevBots, prevMem, prevMesh, prevProjects
 		h.lanesMu.Unlock()
 		return config.PortableApplyResult{}, nil, err
 	}
-
 	updatedSet := make(map[string]bool, len(res.Updated))
 	for _, id := range res.Updated {
 		updatedSet[id] = true
 	}
-
 	cfgByID := make(map[string]config.BotConfig, len(h.cfg.Bots))
 	for _, b := range h.cfg.Bots {
 		cfgByID[b.ID] = b
 	}
-
 	type removedLane struct {
 		botID string
 		lane  *botLane
@@ -564,9 +431,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			removed = append(removed, removedLane{botID: id, lane: lane})
 		}
 	}
-
-	var addedSnaps []botLaneSnapshot
-	var updatedSnaps []botLaneSnapshot
+	var addedSnaps, updatedSnaps []botLaneSnapshot
 	nextOrder := make([]string, 0, len(h.cfg.Bots))
 	for i := range h.cfg.Bots {
 		b := h.cfg.Bots[i]
@@ -579,8 +444,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			continue
 		}
 		config.NormalizeBot(&b, h.cfg)
-		h.cfg.Bots[i] = b
-		cfgByID[b.ID] = b
+		h.cfg.Bots[i], cfgByID[b.ID] = b, b
 		h.startLaneLocked(b)
 		h.syncBotWorkspaceTokenLocked(&b)
 		if lane := h.lanes[b.ID]; lane != nil {
@@ -588,21 +452,13 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 	}
 	h.order = nextOrder
-
 	memChanged := !reflect.DeepEqual(prevMem, h.cfg.Memory)
 	var nextMemEngineCfg *config.MemoryConfig
 	if memChanged {
 		nextMemEngineCfg = cloneMemoryConfig(h.cfg.Memory)
 	}
-	cfgSnap = &config.HubConfig{
-		ProjectRoot: h.cfg.ProjectRoot,
-		SharedDir:   h.cfg.SharedDir,
-		Projects:     config.CloneProjects(h.cfg.Projects),
-		Bots:         cloneBotsSlice(h.cfg.Bots),
-		PrimaryBotID: h.cfg.PrimaryBotID,
-	}
+	cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), PrimaryBotID: h.cfg.PrimaryBotID}
 	h.lanesMu.Unlock()
-
 	if h.store != nil {
 		skippedSet := make(map[string]bool, len(res.SkippedBots))
 		for _, id := range res.SkippedBots {
@@ -616,9 +472,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			if cfgSnap.PrimaryBotID != prevPrimary && cfgSnap.PrimaryBotID != "" {
 				meta.PrimaryBotID = cfgSnap.PrimaryBotID
 				ts := state.NormalizeTimestampUTC(bundle.PrimaryBotUpdatedAt)
-				if ts == "" {
-					ts = nowStr
-				}
+				ts = cmp.Or(ts, nowStr)
 				meta.PrimaryBotUpdatedAt = ts
 			}
 			for _, pb := range bundle.Bots {
@@ -627,31 +481,21 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 					if opts.SkipBots[id] {
 						if curBot, ok := cfgByID[id]; ok {
 							bm := meta.Bots[id]
-							bm.Deleted = false
-							bm.DeletedAt = ""
+							bm.Deleted, bm.DeletedAt = false, ""
 							bm.Digest = config.PortableBotDigest(curBot)
-							bm.UpdatedAt = nowStr
-							bm.UpdatedBy = selfHost
+							bm.UpdatedAt, bm.UpdatedBy = nowStr, selfHost
 							meta.Bots[id] = bm
 						}
 					}
 					continue
 				}
 				ts := state.NormalizeTimestampUTC(pb.UpdatedAt)
-				if ts == "" {
-					ts = nowStr
-				}
+				ts = cmp.Or(ts, nowStr)
 				by := strings.TrimSpace(pb.UpdatedBy)
-				if by == "" {
-					by = strings.TrimSpace(bundle.SourceHost)
-				}
+				zzSet(by == "", &by, strings.TrimSpace(bundle.SourceHost))
 				if pb.Deleted {
 					bm := meta.Bots[id]
-					bm.Deleted = true
-					bm.DeletedAt = ts
-					bm.UpdatedAt = ts
-					bm.UpdatedBy = by
-					bm.Digest = ""
+					bm.Deleted, bm.DeletedAt, bm.UpdatedAt, bm.UpdatedBy, bm.Digest = true, ts, ts, by, ""
 					meta.Bots[id] = bm
 					continue
 				}
@@ -664,12 +508,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						for _, sid := range pb.DeletedSchedules {
 							sid = strings.TrimSpace(sid)
 							if sid != "" {
-								bm.Schedules[sid] = state.PortableScheduleMeta{
-									UpdatedAt: ts,
-									UpdatedBy: by,
-									Deleted:   true,
-									DeletedAt: ts,
-								}
+								bm.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: true, DeletedAt: ts}
 							}
 						}
 						meta.Bots[id] = bm
@@ -684,12 +523,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 					for _, sid := range pb.DeletedSchedules {
 						sid = strings.TrimSpace(sid)
 						if sid != "" {
-							bm.Schedules[sid] = state.PortableScheduleMeta{
-								UpdatedAt: ts,
-								UpdatedBy: by,
-								Deleted:   true,
-								DeletedAt: ts,
-							}
+							bm.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: true, DeletedAt: ts}
 						}
 					}
 					for _, sc := range curBot.Schedules {
@@ -697,27 +531,18 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						if sid == "" {
 							continue
 						}
-						bm.Schedules[sid] = state.PortableScheduleMeta{
-							UpdatedAt: ts,
-							UpdatedBy: by,
-							Deleted:   false,
-							Digest:    config.PortableScheduleDigest(sc),
-						}
+						bm.Schedules[sid] = state.PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: false, Digest: config.PortableScheduleDigest(sc)}
 					}
-					bm.Deleted = false
-					bm.DeletedAt = ""
+					bm.Deleted, bm.DeletedAt = false, ""
 					bm.Digest = config.PortableBotDigest(curBot)
 					if opts.MergeBots[id] {
-						bm.UpdatedAt = nowStr
-						bm.UpdatedBy = selfHost
+						bm.UpdatedAt, bm.UpdatedBy = nowStr, selfHost
 					} else {
-						bm.UpdatedAt = ts
-						bm.UpdatedBy = by
+						bm.UpdatedAt, bm.UpdatedBy = ts, by
 					}
 					meta.Bots[id] = bm
 				}
 			}
-
 			projByID := make(map[string]project.ProjectConfig, len(cfgSnap.Projects))
 			for _, p := range cfgSnap.Projects {
 				projByID[strings.TrimSpace(p.ID)] = p
@@ -729,18 +554,12 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 				}
 				if curProj, ok := projByID[pid]; ok {
 					ts := state.NormalizeTimestampUTC(curProj.UpdatedAt)
-					if ts == "" {
-						ts = nowStr
-					}
+					ts = cmp.Or(ts, nowStr)
 					pm := meta.Projects[pid]
-					pm.Deleted = false
-					pm.DeletedAt = ""
+					pm.Deleted, pm.DeletedAt = false, ""
 					pm.Digest = config.PortableProjectDigest(curProj)
-					pm.UpdatedAt = ts
-					pm.UpdatedBy = strings.TrimSpace(bundle.SourceHost)
-					if pm.UpdatedBy == "" {
-						pm.UpdatedBy = selfHost
-					}
+					pm.UpdatedAt, pm.UpdatedBy = ts, strings.TrimSpace(bundle.SourceHost)
+					pm.UpdatedBy = cmp.Or(pm.UpdatedBy, selfHost)
 					meta.Projects[pid] = pm
 				}
 			}
@@ -753,24 +572,14 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 					continue
 				}
 				ts := state.NormalizeTimestampUTC(dp.DeletedAt)
-				if ts == "" {
-					ts = nowStr
-				}
+				ts = cmp.Or(ts, nowStr)
 				by := strings.TrimSpace(dp.UpdatedBy)
-				if by == "" {
-					by = strings.TrimSpace(bundle.SourceHost)
-				}
-				meta.Projects[pid] = state.PortableProjectMeta{
-					UpdatedAt: ts,
-					UpdatedBy: by,
-					Deleted:   true,
-					DeletedAt: ts,
-				}
+				zzSet(by == "", &by, strings.TrimSpace(bundle.SourceHost))
+				meta.Projects[pid] = state.PortableProjectMeta{UpdatedAt: ts, UpdatedBy: by, Deleted: true, DeletedAt: ts}
 			}
 			return nil
 		})
 	}
-
 	for _, rem := range removed {
 		rem.lane.beginStop(errTurnUserStopped)
 		h.cancelIsolatedByBot(rem.botID)
@@ -796,11 +605,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 		h.stageGen[rem.botID]++
 		h.stageMu.Unlock()
-		h.broadcast(Event{
-			Type:    "bot_deleted",
-			BotID:   rem.botID,
-			Payload: map[string]any{"id": rem.botID},
-		})
+		h.broadcast(Event{Type: "bot_deleted", BotID: rem.botID, Payload: map[string]any{"id": rem.botID}})
 	}
 	for _, snap := range addedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
@@ -832,7 +637,6 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	return res, cfgSnap, nil
 }
-
 func (h *Hub) SyncAutoConfig() (enabled bool, intervalSec int) {
 	if h == nil {
 		return false, 0
@@ -847,7 +651,6 @@ func (h *Hub) SyncAutoConfig() (enabled bool, intervalSec int) {
 	}
 	return h.cfg.Sync.AutoSyncEnabled(), h.cfg.Sync.IntervalSec
 }
-
 func (h *Hub) ClusterSyncSnapshot() (priority int, peers []config.SyncPeerConfig, peerURL string, peerToken string) {
 	priority = 10
 	if h == nil {
@@ -866,15 +669,12 @@ func (h *Hub) ClusterSyncSnapshot() (priority int, peers []config.SyncPeerConfig
 	}
 	return priority, peers, sc.PeerURL, sc.PeerToken
 }
-
 func persistSyncConfigLocked(cfg *config.HubConfig, mutateRaw func(sc *config.SyncConfig)) error {
 	if cfg == nil || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return nil
 	}
 	err := config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
-		if raw.Sync == nil {
-			raw.Sync = &config.SyncConfig{}
-		}
+		zzSet(raw.Sync == nil, &raw.Sync, &config.SyncConfig{})
 		mutateRaw(raw.Sync)
 		return nil
 	})
@@ -887,7 +687,6 @@ func persistSyncConfigLocked(cfg *config.HubConfig, mutateRaw func(sc *config.Sy
 	}
 	return err
 }
-
 func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
@@ -899,30 +698,18 @@ func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	if peer.URL == "" {
 		return errors.New("peer url is required")
 	}
-	if peer.ID == "" {
-		peer.ID = peer.Label
-	}
-	if peer.ID == "" {
-		peer.ID = peer.URL
-	}
-	if peer.Label == "" {
-		peer.Label = peer.ID
-	}
-	if peer.Priority <= 0 {
-		peer.Priority = 20
-	}
-
+	peer.ID = cmp.Or(peer.ID, peer.Label)
+	peer.ID = cmp.Or(peer.ID, peer.URL)
+	peer.Label = cmp.Or(peer.Label, peer.ID)
+	zzSet(peer.Priority <= 0, &peer.Priority, 20)
 	apply := func(sc *config.SyncConfig) {
 		replaced := false
 		for i := range sc.Peers {
-			curID := strings.TrimSpace(sc.Peers[i].ID)
-			curURL := strings.TrimRight(strings.TrimSpace(sc.Peers[i].URL), "/")
-			if (curID != "" && curID == peer.ID) || (curURL != "" && strings.EqualFold(curURL, peer.URL)) {
+			if curID, curURL := strings.TrimSpace(sc.Peers[i].ID), strings.TrimRight(strings.TrimSpace(sc.Peers[i].URL), "/"); (curID != "" && curID == peer.ID) || (curURL != "" && strings.EqualFold(curURL, peer.URL)) {
 				if peer.Token == "" {
 					peer.Token = sc.Peers[i].Token
 				}
-				sc.Peers[i] = peer
-				replaced = true
+				sc.Peers[i], replaced = peer, true
 				break
 			}
 		}
@@ -930,7 +717,6 @@ func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 			sc.Peers = append(sc.Peers, peer)
 		}
 	}
-
 	h.lanesMu.Lock()
 	prevSync := cloneSyncConfig(h.cfg.Sync)
 	if h.cfg.Sync == nil {
@@ -945,20 +731,17 @@ func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	h.lanesMu.Unlock()
 	return nil
 }
-
 func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
 	}
-	oldID = strings.TrimSpace(oldID)
-	newID = strings.TrimSpace(newID)
+	oldID, newID = strings.TrimSpace(oldID), strings.TrimSpace(newID)
 	if oldID == "" || newID == "" || oldID == newID {
 		return errors.New("distinct oldId and newId are required")
 	}
 	if !joinBotIDRe.MatchString(newID) {
 		return fmt.Errorf("invalid bot id %q", newID)
 	}
-
 	h.lanesMu.Lock()
 	if h.isClosed() {
 		h.lanesMu.Unlock()
@@ -973,24 +756,16 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 		h.lanesMu.Unlock()
 		return fmt.Errorf("bot %q already exists", newID)
 	}
-
 	oldBot := oldLane.bot
-	oldWS := oldBot.Workspace
-	newWS := filepath.Join(h.cfg.ProjectRoot, "workspaces", newID)
-	if h.cfg.ProjectRoot == "" {
-		newWS = "./workspaces/" + newID
-	}
-
+	oldWS, newWS := oldBot.Workspace, filepath.Join(h.cfg.ProjectRoot, "workspaces", newID)
+	zzSet(h.cfg.ProjectRoot == "", &newWS, "./workspaces/"+newID)
 	renamed := oldBot
-	renamed.ID = newID
-	renamed.Workspace = newWS
-
+	renamed.ID, renamed.Workspace = newID, newWS
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			for i := range raw.Bots {
 				if raw.Bots[i].ID == oldID {
-					raw.Bots[i].ID = newID
-					raw.Bots[i].Workspace = "./workspaces/" + newID
+					raw.Bots[i].ID, raw.Bots[i].Workspace = newID, "./workspaces/"+newID
 					return nil
 				}
 			}
@@ -1001,7 +776,6 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-
 	if oldWS != "" && newWS != "" && oldWS != newWS {
 		if _, err := os.Stat(oldWS); err == nil {
 			if _, dstErr := os.Stat(newWS); os.IsNotExist(dstErr) {
@@ -1010,10 +784,8 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 			}
 		}
 	}
-
 	delete(h.lanes, oldID)
 	oldLane.beginStop(errTurnUserStopped)
-
 	for i := range h.cfg.Bots {
 		if h.cfg.Bots[i].ID == oldID {
 			config.NormalizeBot(&renamed, h.cfg)
@@ -1031,22 +803,17 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	h.syncBotWorkspaceTokenLocked(&renamed)
 	newSnap := h.snapshotLaneLocked(h.lanes[newID])
 	h.lanesMu.Unlock()
-
 	h.RevokeBotToken(oldID)
 	oldLane.waitStopped()
-
 	if h.store != nil {
 		_ = h.store.ReassignBotData(oldID, newID)
-		nowStr := time.Now().UTC().Format(state.FixedWidthUTCFormat)
-		hostID := h.HostID()
+		nowStr, hostID := time.Now().UTC().Format(state.FixedWidthUTCFormat), h.HostID()
 		_, _ = h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
 			prev := meta.Bots[oldID]
 			delete(meta.Bots, oldID)
-			prev.Deleted = false
-			prev.DeletedAt = ""
+			prev.Deleted, prev.DeletedAt = false, ""
 			prev.Digest = config.PortableBotDigest(renamed)
-			prev.UpdatedAt = nowStr
-			prev.UpdatedBy = hostID
+			prev.UpdatedAt, prev.UpdatedBy = nowStr, hostID
 			meta.Bots[newID] = prev
 			return nil
 		})
@@ -1061,13 +828,11 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	h.notifySchedulesChanged()
 	return nil
 }
-
 func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
 	}
-	oldID = strings.TrimSpace(oldID)
-	newID = strings.TrimSpace(newID)
+	oldID, newID = strings.TrimSpace(oldID), strings.TrimSpace(newID)
 	if oldID == "" || newID == "" || oldID == newID {
 		return errors.New("distinct oldId and newId are required")
 	}
@@ -1075,7 +840,6 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 		return err
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	if h.isClosed() {
@@ -1086,24 +850,19 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 		if p.ID == newID {
 			return fmt.Errorf("project %q already exists", newID)
 		}
-		if p.ID == oldID {
-			oldIdx = i
-		}
+		zzSet(p.ID == oldID, &oldIdx, i)
 	}
 	if oldIdx < 0 {
 		return fmt.Errorf("project %q not found", oldID)
 	}
 	prevProjects := config.CloneProjects(h.cfg.Projects)
-	h.cfg.Projects[oldIdx].ID = newID
-	h.cfg.Projects[oldIdx].UpdatedAt = nowStr
+	h.cfg.Projects[oldIdx].ID, h.cfg.Projects[oldIdx].UpdatedAt = newID, nowStr
 	renamed := config.CloneProjectConfig(h.cfg.Projects[oldIdx])
-
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			for i := range raw.Projects {
 				if raw.Projects[i].ID == oldID {
-					raw.Projects[i].ID = newID
-					raw.Projects[i].UpdatedAt = nowStr
+					raw.Projects[i].ID, raw.Projects[i].UpdatedAt = newID, nowStr
 					return nil
 				}
 			}
@@ -1115,23 +874,19 @@ func (h *Hub) RenameLocalProjectForJoin(oldID, newID string) error {
 		}
 	}
 	if h.store != nil {
-		hostID := h.HostID()
-		ts := time.Now().UTC().Format(state.FixedWidthUTCFormat)
+		hostID, ts := h.HostID(), time.Now().UTC().Format(state.FixedWidthUTCFormat)
 		_, _ = h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
 			prev := meta.Projects[oldID]
 			delete(meta.Projects, oldID)
-			prev.Deleted = false
-			prev.DeletedAt = ""
+			prev.Deleted, prev.DeletedAt = false, ""
 			prev.Digest = config.PortableProjectDigest(renamed)
-			prev.UpdatedAt = ts
-			prev.UpdatedBy = hostID
+			prev.UpdatedAt, prev.UpdatedBy = ts, hostID
 			meta.Projects[newID] = prev
 			return nil
 		})
 	}
 	return nil
 }
-
 func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
@@ -1143,7 +898,6 @@ func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 			rankByID[id] = (i + 1) * 10
 		}
 	}
-
 	apply := func(sc *config.SyncConfig) {
 		if prio, ok := rankByID[selfHostID]; ok {
 			sc.Priority = prio
@@ -1158,7 +912,6 @@ func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 			}
 		}
 	}
-
 	h.lanesMu.Lock()
 	prevSync := cloneSyncConfig(h.cfg.Sync)
 	if h.cfg.Sync == nil {
@@ -1173,20 +926,16 @@ func (h *Hub) ReorderClusterHosts(selfHostID string, hostIDs []string) error {
 	h.lanesMu.Unlock()
 	return nil
 }
-
 func (h *Hub) RemoveClusterHost(targetID string) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")
 	}
 	targetID = strings.TrimSpace(targetID)
-
 	apply := func(sc *config.SyncConfig) {
 		kept := make([]config.SyncPeerConfig, 0, len(sc.Peers))
 		for _, p := range sc.Peers {
 			id := strings.TrimSpace(p.ID)
-			if id == "" {
-				id = strings.TrimSpace(p.Label)
-			}
+			zzSet(id == "", &id, strings.TrimSpace(p.Label))
 			if id == targetID {
 				continue
 			}
@@ -1194,11 +943,9 @@ func (h *Hub) RemoveClusterHost(targetID string) error {
 		}
 		sc.Peers = kept
 		if targetID == "peer" && len(kept) == 0 {
-			sc.PeerURL = ""
-			sc.PeerToken = ""
+			sc.PeerURL, sc.PeerToken = "", ""
 		}
 	}
-
 	h.lanesMu.Lock()
 	if h.cfg.Sync == nil {
 		h.lanesMu.Unlock()

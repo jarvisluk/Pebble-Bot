@@ -8,19 +8,12 @@ import (
 	"time"
 )
 
-const (
-	DreamActionAdd       = "ADD"
-	DreamActionUpdate    = "UPDATE"
-	DreamActionSupersede = "SUPERSEDE"
-	DreamActionArchive   = "ARCHIVE"
-	DreamActionNoop      = "NOOP"
-)
+const DreamActionAdd, DreamActionUpdate, DreamActionSupersede, DreamActionArchive, DreamActionNoop = "ADD", "UPDATE", "SUPERSEDE", "ARCHIVE", "NOOP"
 
 type DreamPlan struct {
 	Summary    string    `json:"summary"`
 	Operations []DreamOp `json:"operations"`
 }
-
 type DreamOp struct {
 	Action     string   `json:"action"`
 	ID         string   `json:"id,omitempty"`
@@ -37,18 +30,12 @@ type DreamOp struct {
 	ValidUntil string   `json:"validUntil,omitempty"`
 	Reason     string   `json:"reason,omitempty"`
 }
-
 type DreamPromptInput struct {
-	Scope           string
-	BotID           string
-	ExistingItems   []Item
-	CandidateItems  []Item
-	DailyLogs       []string
-	SessionExcerpts []string
-	DismissedHints  []string
-	MaxIndexLines   int
+	Scope, BotID                               string
+	ExistingItems, CandidateItems              []Item
+	DailyLogs, SessionExcerpts, DismissedHints []string
+	MaxIndexLines                              int
 }
-
 type DreamApplyResult struct {
 	Added      int      `json:"added"`
 	Updated    int      `json:"updated"`
@@ -65,7 +52,6 @@ type DreamApplyResult struct {
 	IndexLines int      `json:"indexLines"`
 	Warnings   []string `json:"warnings,omitempty"`
 }
-
 type DreamCursor struct {
 	LastRunAt        string `json:"lastRunAt,omitempty"`
 	LastMessageRowID int64  `json:"lastMessageRowId,omitempty"`
@@ -75,13 +61,11 @@ type DreamCursor struct {
 }
 
 func dreamCursorKey(scope, botID string) string {
-	normScope, err := NormalizeScope(scope, botID)
-	if err != nil || normScope == ScopeGlobal {
+	if normScope, err := NormalizeScope(scope, botID); err != nil || normScope == ScopeGlobal {
 		return "memory_dream_cursor:global"
 	}
 	return "memory_dream_cursor:bot:" + strings.TrimSpace(botID)
 }
-
 func (s *Store) GetDreamCursor(scope, botID string) DreamCursor {
 	if s == nil || s.stateStore == nil {
 		return DreamCursor{}
@@ -96,7 +80,6 @@ func (s *Store) GetDreamCursor(scope, botID string) DreamCursor {
 	}
 	return cur
 }
-
 func (s *Store) SetDreamCursor(scope, botID string, cur DreamCursor) error {
 	if s == nil || s.stateStore == nil {
 		return nil
@@ -107,36 +90,19 @@ func (s *Store) SetDreamCursor(scope, botID string, cur DreamCursor) error {
 	}
 	return s.stateStore.SetMeta(dreamCursorKey(scope, botID), string(raw))
 }
-
 func BuildDreamPrompt(input DreamPromptInput) string {
 	scope := input.Scope
-	if scope == "" {
-		if strings.TrimSpace(input.BotID) != "" {
-			scope = ScopeBot
-		} else {
-			scope = ScopeGlobal
-		}
-	}
+	zzIf(scope == "", func() { scope = zzPick(strings.TrimSpace(input.BotID) != "", ScopeBot, ScopeGlobal) })
 	maxLines := input.MaxIndexLines
-	if maxLines <= 0 {
-		if scope == ScopeGlobal {
-			maxLines = GlobalIndexMaxLines
-		} else {
-			maxLines = BotIndexMaxLines
-		}
-	}
-
+	zzIf(maxLines <= 0, func() { maxLines = zzPick(scope == ScopeGlobal, GlobalIndexMaxLines, BotIndexMaxLines) })
 	var b strings.Builder
 	b.WriteString("You are Pebble's Dream memory consolidation engine.\n")
 	b.WriteString("Consolidate recent daily working logs and session excerpts into clean, durable memory operations.\n")
 	b.WriteString("Return ONLY a valid JSON object matching this exact schema (no markdown prose outside JSON):\n")
 	b.WriteString(`{"summary":"short audit summary","operations":[{"action":"ADD|UPDATE|SUPERSEDE|ARCHIVE|NOOP","id":"existing-id-if-updating","scope":"bot|global","kind":"profile|preference|rule|fact|decision|procedure|reference|episode","title":"concise title","text":"durable memory statement","why":"source or rationale","tags":["tag"],"confidence":0.8,"explicit":false,"reason":"why this op"}]}` + "\n\n")
-
 	b.WriteString("Rules:\n")
 	b.WriteString("- Target scope: " + scope)
-	if input.BotID != "" {
-		b.WriteString(" (botId=" + input.BotID + ")")
-	}
+	zzIf(input.BotID != "", func() { b.WriteString(" (botId=" + input.BotID + ")") })
 	b.WriteString(fmt.Sprintf("; keep curated index within %d lines.\n", maxLines))
 	b.WriteString("- Never store plaintext secrets, tokens, API keys, or private keys.\n")
 	b.WriteString("- Never UPDATE, SUPERSEDE, or ARCHIVE items marked pin=true.\n")
@@ -145,65 +111,45 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	b.WriteString("- Set explicit=true ONLY when the user explicitly asked to remember a fact/preference or directly corrected behavior; otherwise set explicit=false.\n")
 	b.WriteString("- Global inferred memories and global rules enter status=candidate; re-emit a matching ADD when an existing candidate is confirmed again in new sessions to reinforce/promote it.\n")
 	b.WriteString("- Emit {\"summary\":\"no durable changes\",\"operations\":[{\"action\":\"NOOP\"}]} when nothing durable is new.\n\n")
-
 	if len(input.ExistingItems) > 0 {
 		b.WriteString("## Existing Active Memories\n")
 		for _, it := range input.ExistingItems {
-			pinTag := ""
-			if it.Pin {
-				pinTag = " [PINNED]"
-			}
-			b.WriteString(fmt.Sprintf("- %s [%s/%s]%s %s: %s\n",
-				it.ID, it.Scope, it.Kind, pinTag, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
+			pinTag := zzPick(it.Pin, " [PINNED]", "")
+			b.WriteString(fmt.Sprintf("- %s [%s/%s]%s %s: %s\n", it.ID, it.Scope, it.Kind, pinTag, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
 		}
 		b.WriteByte('\n')
 	}
-
 	if len(input.CandidateItems) > 0 {
 		b.WriteString("## Existing Candidate Memories (re-emit matching ADD if confirmed again)\n")
 		for _, it := range input.CandidateItems {
-			b.WriteString(fmt.Sprintf("- %s [%s/%s] %s: %s\n",
-				it.ID, it.Scope, it.Kind, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
+			b.WriteString(fmt.Sprintf("- %s [%s/%s] %s: %s\n", it.ID, it.Scope, it.Kind, it.Title, truncateRunes(strings.Join(strings.Fields(it.Text), " "), 200)))
 		}
 		b.WriteByte('\n')
 	}
-
 	if len(input.DismissedHints) > 0 {
 		b.WriteString("## Dismissed Hints (DO NOT re-add)\n")
 		for _, h := range input.DismissedHints {
-			if strings.TrimSpace(h) != "" {
-				b.WriteString("- " + strings.TrimSpace(h) + "\n")
-			}
+			zzIf(strings.TrimSpace(h) != "", func() { b.WriteString("- " + strings.TrimSpace(h) + "\n") })
 		}
 		b.WriteByte('\n')
 	}
-
 	if len(input.DailyLogs) > 0 {
 		b.WriteString("## Recent Daily Logs\n")
 		for _, log := range input.DailyLogs {
-			if strings.TrimSpace(log) != "" {
-				b.WriteString(strings.TrimSpace(log) + "\n\n")
-			}
+			zzIf(strings.TrimSpace(log) != "", func() { b.WriteString(strings.TrimSpace(log) + "\n\n") })
 		}
 	}
-
 	if len(input.SessionExcerpts) > 0 {
 		b.WriteString("## Recent Session Excerpts\n")
 		for _, ex := range input.SessionExcerpts {
-			if strings.TrimSpace(ex) != "" {
-				b.WriteString(strings.TrimSpace(ex) + "\n\n")
-			}
+			zzIf(strings.TrimSpace(ex) != "", func() { b.WriteString(strings.TrimSpace(ex) + "\n\n") })
 		}
 	}
 	return b.String()
 }
-
 func (s *Store) ApplyDreamPlan(ctx context.Context, scope, botID string, plan *DreamPlan, now time.Time) (*DreamApplyResult, error) {
-	return s.ApplyDreamPlanWithContext(ctx, scope, botID, plan, now, DreamApplyContext{
-		SourceBotID: strings.TrimSpace(botID),
-	})
+	return s.ApplyDreamPlanWithContext(ctx, scope, botID, plan, now, DreamApplyContext{SourceBotID: strings.TrimSpace(botID)})
 }
-
 func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID string, plan *DreamPlan, now time.Time, applyCtx DreamApplyContext) (*DreamApplyResult, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: store is nil", ErrInvalidRequest)
@@ -224,50 +170,35 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 	} else if err := validateBotID(botID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(applyCtx.SourceBotID) == "" && normScope == ScopeBot {
-		applyCtx.SourceBotID = botID
-	}
+	zzIf(strings.TrimSpace(applyCtx.SourceBotID) == "" && normScope == ScopeBot, func() { applyCtx.SourceBotID = botID })
 	applyCtx.SessionIDs = dedupeTrimmed(applyCtx.SessionIDs, DreamMaxEvidenceEntries)
-	if now.IsZero() {
-		now = s.now()
-	}
+	zzIf(now.IsZero(), func() { now = s.now() })
 	now = now.UTC()
-
 	res := &DreamApplyResult{}
 	var diaryOps []string
-	dedupIdx := s.loadDreamDedupIndex(ctx)
-	globalActiveTouched := false
-	nowISO := now.Format(time.RFC3339)
-	todayStr := now.Format("2006-01-02")
+	dedupIdx, globalActiveTouched, nowISO, todayStr := s.loadDreamDedupIndex(ctx), false, now.Format(time.RFC3339), now.Format("2006-01-02")
 	var initBots []string
 	if b := strings.TrimSpace(applyCtx.SourceBotID); b != "" {
 		initBots = []string{b}
 	}
 	initSourceSession := ""
-	if len(applyCtx.SessionIDs) > 0 {
-		initSourceSession = applyCtx.SessionIDs[len(applyCtx.SessionIDs)-1]
-	}
-
+	zzIf(len(applyCtx.SessionIDs) > 0, func() { initSourceSession = applyCtx.SessionIDs[len(applyCtx.SessionIDs)-1] })
 	for _, op := range plan.Operations {
 		act := strings.ToUpper(strings.TrimSpace(op.Action))
 		if act == DreamActionNoop || act == "" {
 			res.Skipped++
 			continue
 		}
-
-		opScope := normScope
-		opBotID := botID
+		opScope, opBotID := normScope, botID
 		if act == DreamActionAdd {
-			reqScope := strings.ToLower(strings.TrimSpace(op.Scope))
-			reqBotID := strings.TrimSpace(op.BotID)
+			reqScope, reqBotID := strings.ToLower(strings.TrimSpace(op.Scope)), strings.TrimSpace(op.BotID)
 			if normScope == ScopeGlobal {
 				if (reqScope != "" && reqScope != ScopeGlobal) || reqBotID != "" {
 					res.Blocked++
 					res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD: global dream cannot write into bot %q", reqBotID))
 					continue
 				}
-				opScope = ScopeGlobal
-				opBotID = ""
+				opScope, opBotID = ScopeGlobal, ""
 			} else {
 				if reqBotID != "" && reqBotID != botID {
 					res.Blocked++
@@ -280,8 +211,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 						res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD: private bot %q cannot write into global memory", botID))
 						continue
 					}
-					opScope = ScopeGlobal
-					opBotID = ""
+					opScope, opBotID = ScopeGlobal, ""
 				} else if reqScope != "" && reqScope != ScopeBot {
 					res.Blocked++
 					res.Warnings = append(res.Warnings, fmt.Sprintf("blocked ADD: invalid scope %q", op.Scope))
@@ -289,18 +219,11 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				}
 			}
 		}
-
-		if secErr := CheckFields(map[string]string{
-			"title": op.Title,
-			"text":  op.Text,
-			"why":   op.Why,
-			"tags":  strings.Join(op.Tags, " "),
-		}); secErr != nil {
+		if secErr := CheckFields(map[string]string{"title": op.Title, "text": op.Text, "why": op.Why, "tags": strings.Join(op.Tags, " ")}); secErr != nil {
 			res.Blocked++
 			res.Warnings = append(res.Warnings, fmt.Sprintf("blocked %s by secret guard: %v", act, secErr))
 			continue
 		}
-
 		switch act {
 		case DreamActionAdd:
 			if strings.TrimSpace(op.Text) == "" {
@@ -328,9 +251,7 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				if promoted {
 					dedupIdx.recordAdded(candID, opScope, opBotID, StatusActive, updatedFM.Title, op.Text)
 					res.Promoted++
-					if opScope == ScopeGlobal {
-						globalActiveTouched = true
-					}
+					zzIf(opScope == ScopeGlobal, func() { globalActiveTouched = true })
 					diaryOps = append(diaryOps, fmt.Sprintf("- PROMOTE `%s` (%s/%s, %s): %s", candID, opScope, updatedFM.Kind, promoteReason, updatedFM.Title))
 					continue
 				}
@@ -343,36 +264,11 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				continue
 			}
 			normKind := NormalizeKind(op.Kind)
-			status := dreamNewItemStatus(opScope, normKind, op.Confidence, op.Explicit)
-			conf := op.Confidence
-			if conf <= 0 {
-				conf = DefaultConfidence
-			}
+			status, conf := dreamNewItemStatus(opScope, normKind, op.Confidence, op.Explicit), op.Confidence
+			zzIf(conf <= 0, func() { conf = DefaultConfidence })
 			evidenceCount := 1
-			if len(applyCtx.SessionIDs) > evidenceCount {
-				evidenceCount = len(applyCtx.SessionIDs)
-			}
-			saved, saveErr := s.Save(ctx, SaveReq{
-				Scope:            opScope,
-				BotID:            opBotID,
-				Kind:             normKind,
-				Title:            title,
-				Text:             strings.TrimSpace(op.Text),
-				Why:              strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)),
-				Tags:             op.Tags,
-				Status:           status,
-				Explicit:         op.Explicit,
-				Confidence:       &conf,
-				EvidenceCount:    evidenceCount,
-				EvidenceBots:     initBots,
-				EvidenceSessions: applyCtx.SessionIDs,
-				EvidenceDates:    []string{todayStr},
-				LastConfirmedAt:  nowISO,
-				ValidFrom:        strings.TrimSpace(op.ValidFrom),
-				ValidUntil:       strings.TrimSpace(op.ValidUntil),
-				SourceSession:    initSourceSession,
-				SourceAuthor:     AuthorDream,
-			})
+			zzIf(len(applyCtx.SessionIDs) > evidenceCount, func() { evidenceCount = len(applyCtx.SessionIDs) })
+			saved, saveErr := s.Save(ctx, SaveReq{Scope: opScope, BotID: opBotID, Kind: normKind, Title: title, Text: strings.TrimSpace(op.Text), Why: strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)), Tags: op.Tags, Status: status, Explicit: op.Explicit, Confidence: &conf, EvidenceCount: evidenceCount, EvidenceBots: initBots, EvidenceSessions: applyCtx.SessionIDs, EvidenceDates: []string{todayStr}, LastConfirmedAt: nowISO, ValidFrom: strings.TrimSpace(op.ValidFrom), ValidUntil: strings.TrimSpace(op.ValidUntil), SourceSession: initSourceSession, SourceAuthor: AuthorDream})
 			if saveErr != nil {
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("ADD failed: %v", saveErr))
@@ -380,11 +276,8 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 			}
 			dedupIdx.recordAdded(saved.Item.ID, opScope, opBotID, saved.Item.Status, saved.Item.Title, saved.Item.Text)
 			res.Added++
-			if opScope == ScopeGlobal && saved.Item.Status == StatusActive {
-				globalActiveTouched = true
-			}
+			zzIf(opScope == ScopeGlobal && saved.Item.Status == StatusActive, func() { globalActiveTouched = true })
 			diaryOps = append(diaryOps, fmt.Sprintf("- ADD `%s` (%s/%s, status=%s): %s", saved.Item.ID, opScope, saved.Item.Kind, saved.Item.Status, saved.Item.Title))
-
 		case DreamActionUpdate:
 			targetID := strings.TrimSpace(op.ID)
 			if targetID == "" {
@@ -444,7 +337,6 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 			}
 			res.Updated++
 			diaryOps = append(diaryOps, fmt.Sprintf("- UPDATE `%s`: %s", updated.ID, updated.Title))
-
 		case DreamActionSupersede:
 			targetID := strings.TrimSpace(op.ID)
 			if targetID == "" || strings.TrimSpace(op.Text) == "" {
@@ -474,51 +366,22 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 				continue
 			}
 			normKind := NormalizeKind(firstNonEmpty(op.Kind, existingFM.Kind))
-			status := dreamNewItemStatus(existingFM.Scope, normKind, op.Confidence, op.Explicit)
-			conf := op.Confidence
-			if conf <= 0 {
-				conf = DefaultConfidence
-			}
-			created, saveErr := s.Save(ctx, SaveReq{
-				Scope:            existingFM.Scope,
-				BotID:            existingFM.BotID,
-				Kind:             normKind,
-				Title:            title,
-				Text:             strings.TrimSpace(op.Text),
-				Why:              strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)),
-				Tags:             mergeTags(existingFM.Tags, op.Tags),
-				Status:           status,
-				Explicit:         op.Explicit,
-				Confidence:       &conf,
-				EvidenceCount:    1,
-				EvidenceBots:     initBots,
-				EvidenceSessions: applyCtx.SessionIDs,
-				EvidenceDates:    []string{todayStr},
-				LastConfirmedAt:  nowISO,
-				ValidFrom:        strings.TrimSpace(firstNonEmpty(op.ValidFrom, nowISO)),
-				SourceSession:    initSourceSession,
-				SourceAuthor:     AuthorDream,
-			})
+			status, conf := dreamNewItemStatus(existingFM.Scope, normKind, op.Confidence, op.Explicit), op.Confidence
+			zzIf(conf <= 0, func() { conf = DefaultConfidence })
+			created, saveErr := s.Save(ctx, SaveReq{Scope: existingFM.Scope, BotID: existingFM.BotID, Kind: normKind, Title: title, Text: strings.TrimSpace(op.Text), Why: strings.TrimSpace(firstNonEmpty(op.Why, op.Reason)), Tags: mergeTags(existingFM.Tags, op.Tags), Status: status, Explicit: op.Explicit, Confidence: &conf, EvidenceCount: 1, EvidenceBots: initBots, EvidenceSessions: applyCtx.SessionIDs, EvidenceDates: []string{todayStr}, LastConfirmedAt: nowISO, ValidFrom: strings.TrimSpace(firstNonEmpty(op.ValidFrom, nowISO)), SourceSession: initSourceSession, SourceAuthor: AuthorDream})
 			if saveErr != nil {
 				res.Blocked++
 				res.Warnings = append(res.Warnings, fmt.Sprintf("SUPERSEDE %s create failed: %v", targetID, saveErr))
 				continue
 			}
 			if created.Item.Status == StatusActive {
-				supStatus := StatusSuperseded
-				supBy := created.Item.ID
-				validUntil := nowISO
-				if _, pErr := s.Patch(ctx, targetID, PatchReq{
-					Status:       &supStatus,
-					SupersededBy: &supBy,
-					ValidUntil:   &validUntil,
-				}); pErr != nil {
+				supStatus, supBy, validUntil := StatusSuperseded, created.Item.ID, nowISO
+				if _, pErr := s.Patch(ctx, targetID, PatchReq{Status: &supStatus, SupersededBy: &supBy, ValidUntil: &validUntil}); pErr != nil {
 					res.Warnings = append(res.Warnings, fmt.Sprintf("SUPERSEDE %s mark old failed: %v", targetID, pErr))
 				}
 			}
 			res.Superseded++
 			diaryOps = append(diaryOps, fmt.Sprintf("- SUPERSEDE `%s` -> `%s`: %s", targetID, created.Item.ID, created.Item.Title))
-
 		case DreamActionArchive:
 			targetID := strings.TrimSpace(op.ID)
 			if targetID == "" {
@@ -550,27 +413,20 @@ func (s *Store) ApplyDreamPlanWithContext(ctx context.Context, scope, botID stri
 			diaryOps = append(diaryOps, fmt.Sprintf("- ARCHIVE `%s`: %s", targetID, existingFM.Title))
 		}
 	}
-
 	s.maintainScopeHygiene(ctx, normScope, botID, now, res, &diaryOps)
 	if normScope == ScopeBot && !applyCtx.PrivateSessions {
-		if s.maintainScopeHygiene(ctx, ScopeGlobal, "", now, res, &diaryOps) {
-			globalActiveTouched = true
-		}
+		zzIf(s.maintainScopeHygiene(ctx, ScopeGlobal, "", now, res, &diaryOps), func() { globalActiveTouched = true })
 	}
-
 	idxDoc, err := s.RebuildIndex(ctx, normScope, botID)
 	if err != nil {
 		return res, err
 	}
-	res.IndexPath = idxDoc.Path
-	res.IndexLines = idxDoc.Lines
-
+	res.IndexPath, res.IndexLines = idxDoc.Path, idxDoc.Lines
 	if globalActiveTouched && normScope != ScopeGlobal {
 		if _, gErr := s.RebuildIndex(ctx, ScopeGlobal, ""); gErr != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("rebuild global index failed: %v", gErr))
 		}
 	}
-
 	diaryPath, err := s.appendDreamDiary(ctx, normScope, botID, plan.Summary, diaryOps, res, now)
 	if err != nil {
 		return res, err

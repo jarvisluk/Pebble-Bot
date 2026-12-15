@@ -11,69 +11,16 @@ import (
 	"strings"
 )
 
-const (
-	RelayModeHubMirror = "hub_mirror"
-	RelayModeExternal  = "external"
+const RelayModeHubMirror, RelayModeExternal, AutoFFOff, AutoFFNonCurrent, AutoFFCleanCurrent, DefaultRefNamespace, DefaultRemoteName, UpstreamRemoteName, UpstreamRefsPrefix, LocalUpstreamTrackingBase, LocalNodeTrackingBase, LocalWIPRefPrefix = "hub_mirror", "external", "off", "non_current", "clean_current", "refs/nodes", "pebble", "upstream", "refs/upstream", "refs/remotes/pebble-upstream", "refs/remotes/pebble", "refs/pebble/wip"
+const DefaultSyncIntervalSec, DefaultUpstreamIntervalSec, DefaultMaxDiffBytes, DefaultMaxHTTPBodyBytes, DefaultLogLimit, MaxLogLimit = 60, 300, 2 << 20, 256 << 20, 20, 200
+const ErrCodeInvalidProjectID, ErrCodeInvalidNodeID, ErrCodeInvalidRefNamespace, ErrCodeInvalidRef, ErrCodeInvalidRemoteURL, ErrCodeInvalidRemoteName, ErrCodeInvalidCredEnvVar, ErrCodeInvalidConfig, ErrCodeMirrorNotFound, ErrCodeRootCommitMismatch, ErrCodeRefForbidden, ErrCodeWriteForbidden = "invalid_project_id", "invalid_node_id", "invalid_ref_namespace", "invalid_ref", "invalid_remote_url", "invalid_remote_name", "invalid_cred_env_var", "invalid_project_config", "mirror_not_found", "root_commit_mismatch", "ref_forbidden", "write_forbidden"
+const ErrCodeRepoBusy, ErrCodeNotGitRepo, ErrCodeMountConflict, ErrCodeNodeAlreadyMounted, ErrCodePayloadTooLarge, ErrCodeInvalidGitRequest, ErrCodeUpstreamSyncFailed, ErrCodeCheckoutFailed, ErrCodeGitCommandFailed = "repo_busy", "not_git_repo", "project_mount_conflict", "project_node_already_mounted", "payload_too_large", "invalid_git_request", "upstream_sync_failed", "checkout_failed", "git_command_failed"
 
-	AutoFFOff          = "off"
-	AutoFFNonCurrent   = "non_current"
-	AutoFFCleanCurrent = "clean_current"
-
-	DefaultRefNamespace        = "refs/nodes"
-	DefaultRemoteName          = "pebble"
-	UpstreamRemoteName         = "upstream"
-	UpstreamRefsPrefix         = "refs/upstream"
-	LocalUpstreamTrackingBase  = "refs/remotes/pebble-upstream"
-	LocalNodeTrackingBase      = "refs/remotes/pebble"
-	LocalWIPRefPrefix          = "refs/pebble/wip"
-	DefaultSyncIntervalSec     = 60
-	DefaultUpstreamIntervalSec = 300
-	DefaultMaxDiffBytes        = 2 << 20
-	DefaultMaxHTTPBodyBytes    = 256 << 20
-	DefaultLogLimit            = 20
-	MaxLogLimit                = 200
-)
-
-const (
-	ErrCodeInvalidProjectID    = "invalid_project_id"
-	ErrCodeInvalidNodeID       = "invalid_node_id"
-	ErrCodeInvalidRefNamespace = "invalid_ref_namespace"
-	ErrCodeInvalidRef          = "invalid_ref"
-	ErrCodeInvalidRemoteURL    = "invalid_remote_url"
-	ErrCodeInvalidRemoteName   = "invalid_remote_name"
-	ErrCodeInvalidCredEnvVar   = "invalid_cred_env_var"
-	ErrCodeInvalidConfig       = "invalid_project_config"
-	ErrCodeMirrorNotFound      = "mirror_not_found"
-	ErrCodeRootCommitMismatch  = "root_commit_mismatch"
-	ErrCodeRefForbidden        = "ref_forbidden"
-	ErrCodeWriteForbidden      = "write_forbidden"
-	ErrCodeRepoBusy            = "repo_busy"
-	ErrCodeNotGitRepo          = "not_git_repo"
-	ErrCodeMountConflict       = "project_mount_conflict"
-	ErrCodeNodeAlreadyMounted  = "project_node_already_mounted"
-	ErrCodePayloadTooLarge     = "payload_too_large"
-	ErrCodeInvalidGitRequest   = "invalid_git_request"
-	ErrCodeUpstreamSyncFailed  = "upstream_sync_failed"
-	ErrCodeCheckoutFailed      = "checkout_failed"
-	ErrCodeGitCommandFailed    = "git_command_failed"
-)
-
-var (
-	ErrMirrorNotFound     = errors.New("project mirror not found")
-	ErrRootCommitMismatch = errors.New("repository root commit does not match project")
-	ErrRefForbidden       = errors.New("ref update forbidden outside authorized namespace")
-	ErrWriteForbidden     = errors.New("write operation forbidden")
-	ErrRepoBusy           = errors.New("repository is busy with an active git operation")
-	ErrNotGitRepo         = errors.New("directory is not a git repository")
-	ErrMountConflict      = errors.New("directory is already mounted to another project")
-	ErrNodeAlreadyMounted = errors.New("project is already mounted at another directory on this node")
-	ErrPayloadTooLarge    = errors.New("git request payload exceeds maximum allowed size")
-)
+var ErrMirrorNotFound, ErrRootCommitMismatch, ErrRefForbidden, ErrWriteForbidden, ErrRepoBusy, ErrNotGitRepo, ErrMountConflict, ErrNodeAlreadyMounted, ErrPayloadTooLarge = errors.New("project mirror not found"), errors.New("repository root commit does not match project"), errors.New("ref update forbidden outside authorized namespace"), errors.New("write operation forbidden"), errors.New("repository is busy with an active git operation"), errors.New("directory is not a git repository"), errors.New("directory is already mounted to another project"), errors.New("project is already mounted at another directory on this node"), errors.New("git request payload exceeds maximum allowed size")
 
 type Error struct {
-	Code    string
-	Message string
-	Err     error
+	Code, Message string
+	Err           error
 }
 
 func (e *Error) Error() string {
@@ -88,14 +35,12 @@ func (e *Error) Error() string {
 	}
 	return e.Code
 }
-
 func (e *Error) Unwrap() error {
 	if e == nil {
 		return nil
 	}
 	return e.Err
 }
-
 func ErrorCode(err error) string {
 	var pe *Error
 	if errors.As(err, &pe) && pe != nil {
@@ -103,7 +48,6 @@ func ErrorCode(err error) string {
 	}
 	return ""
 }
-
 func newError(code, msg string, cause error) error {
 	return &Error{Code: code, Message: msg, Err: cause}
 }
@@ -123,13 +67,9 @@ func (r RelayConfig) EffectiveMode() string {
 		return RelayModeHubMirror
 	}
 }
-
 func (r RelayConfig) EffectiveRefNamespace() string {
 	ns, err := NormalizeRefNamespace(r.RefNamespace)
-	if err != nil {
-		return DefaultRefNamespace
-	}
-	return ns
+	return zzPick(err != nil, DefaultRefNamespace, ns)
 }
 
 type UpstreamConfig struct {
@@ -145,7 +85,6 @@ func (u *UpstreamConfig) ShouldMirrorFetch() bool {
 	}
 	return u.MirrorFetch == nil || *u.MirrorFetch
 }
-
 func (u *UpstreamConfig) EffectiveIntervalSec() int {
 	if u == nil || u.IntervalSec <= 0 {
 		return DefaultUpstreamIntervalSec
@@ -161,21 +100,14 @@ type SyncPolicy struct {
 	AutoFastForward string `json:"autoFastForward,omitempty"`
 }
 
-func (s SyncPolicy) IsAutoPush() bool {
-	return s.AutoPush == nil || *s.AutoPush
-}
-
-func (s SyncPolicy) IsAutoFetch() bool {
-	return s.AutoFetch == nil || *s.AutoFetch
-}
-
+func (s SyncPolicy) IsAutoPush() bool  { return s.AutoPush == nil || *s.AutoPush }
+func (s SyncPolicy) IsAutoFetch() bool { return s.AutoFetch == nil || *s.AutoFetch }
 func (s SyncPolicy) EffectiveIntervalSec() int {
 	if s.IntervalSec <= 0 {
 		return DefaultSyncIntervalSec
 	}
 	return s.IntervalSec
 }
-
 func (s SyncPolicy) EffectiveAutoFastForward() string {
 	switch strings.ToLower(strings.TrimSpace(s.AutoFastForward)) {
 	case AutoFFOff:
@@ -257,20 +189,10 @@ func (p ProjectConfig) Validate() error {
 	if p.Sync.IntervalSec < 0 {
 		return newError(ErrCodeInvalidConfig, "sync.intervalSec must be >= 0", nil)
 	}
-	if err := ValidateAutoFastForward(p.Sync.AutoFastForward); err != nil {
-		return err
-	}
-	return nil
+	return ValidateAutoFastForward(p.Sync.AutoFastForward)
 }
 
-var (
-	projectIDRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	nodeIDRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	remoteNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	credEnvVarRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
-	hexSHARe     = regexp.MustCompile(`^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
-	scpURLRe     = regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9._-]+):(.+)$`)
-)
+var projectIDRe, nodeIDRe, remoteNameRe, credEnvVarRe, hexSHARe, scpURLRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`), regexp.MustCompile(`^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`), regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9._-]+):(.+)$`)
 
 func ValidateProjectID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
@@ -284,7 +206,6 @@ func ValidateProjectID(id string) error {
 	}
 	return nil
 }
-
 func SlugifyProjectID(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	lower = strings.TrimSuffix(lower, ".git")
@@ -304,15 +225,9 @@ func SlugifyProjectID(name string) string {
 		}
 	}
 	slug := strings.Trim(b.String(), "-_.")
-	if len(slug) > 64 {
-		slug = strings.TrimRight(slug[:64], "-_.")
-	}
-	if slug == "" || ValidateProjectID(slug) != nil {
-		return "project"
-	}
-	return slug
+	zzIf(len(slug) > 64, func() { slug = strings.TrimRight(slug[:64], "-_.") })
+	return zzPick(slug == "" || ValidateProjectID(slug) != nil, "project", slug)
 }
-
 func ValidateNodeID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
 		return newError(ErrCodeInvalidNodeID, fmt.Sprintf("invalid node id %q", id), nil)
@@ -322,7 +237,6 @@ func ValidateNodeID(id string) error {
 	}
 	return nil
 }
-
 func ValidateRemoteName(name string) error {
 	if name == "" || name != strings.TrimSpace(name) || !remoteNameRe.MatchString(name) || strings.Contains(name, "..") {
 		return newError(ErrCodeInvalidRemoteName, fmt.Sprintf("invalid remote name %q", name), nil)
@@ -332,7 +246,6 @@ func ValidateRemoteName(name string) error {
 	}
 	return nil
 }
-
 func ValidateCredEnvVar(name string) error {
 	if name == "" {
 		return nil
@@ -342,7 +255,6 @@ func ValidateCredEnvVar(name string) error {
 	}
 	return nil
 }
-
 func ValidateAutoFastForward(mode string) error {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", AutoFFOff, AutoFFNonCurrent, AutoFFCleanCurrent:
@@ -351,14 +263,12 @@ func ValidateAutoFastForward(mode string) error {
 		return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid autoFastForward %q (expected off, non_current, or clean_current)", mode), nil)
 	}
 }
-
 func ValidateRootCommit(sha string) error {
 	if !hexSHARe.MatchString(strings.TrimSpace(sha)) {
 		return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid git commit sha %q", sha), nil)
 	}
 	return nil
 }
-
 func ValidateRefName(ref string) error {
 	if ref == "" || strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.HasSuffix(ref, ".") {
 		return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git ref %q", ref), nil)
@@ -383,7 +293,6 @@ func ValidateRefName(ref string) error {
 	}
 	return nil
 }
-
 func ValidateBranchName(branch string) error {
 	b := strings.TrimSpace(branch)
 	if b == "" || b != branch || strings.HasPrefix(b, "-") || strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") {
@@ -394,12 +303,10 @@ func ValidateBranchName(branch string) error {
 	}
 	return nil
 }
-
 func ValidateRefNamespace(ns string) error {
 	_, err := NormalizeRefNamespace(ns)
 	return err
 }
-
 func NormalizeRefNamespace(raw string) (string, error) {
 	ns := strings.TrimSpace(raw)
 	if ns == "" {
@@ -416,8 +323,7 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	if lower == UpstreamRefsPrefix || strings.HasPrefix(lower, UpstreamRefsPrefix+"/") {
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q conflicts with reserved upstream namespace", raw), nil)
 	}
-	parts := strings.Split(lower, "/")
-	if len(parts) < 2 {
+	if parts := strings.Split(lower, "/"); len(parts) < 2 {
 		return "", newError(ErrCodeInvalidRefNamespace, fmt.Sprintf("ref namespace %q is too broad", raw), nil)
 	}
 	switch lower {
@@ -429,7 +335,6 @@ func NormalizeRefNamespace(raw string) (string, error) {
 	}
 	return ns, nil
 }
-
 func ValidateRemoteURL(rawURL string) error {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -446,7 +351,6 @@ func ValidateRemoteURL(rawURL string) error {
 	if strings.Contains(s, "::") {
 		return newError(ErrCodeInvalidRemoteURL, "remote helper syntax (::) is not permitted in remote URLs", nil)
 	}
-
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
@@ -486,7 +390,6 @@ func ValidateRemoteURL(rawURL string) error {
 			return newError(ErrCodeInvalidRemoteURL, fmt.Sprintf("unsupported remote URL scheme %q", u.Scheme), nil)
 		}
 	}
-
 	if m := scpURLRe.FindStringSubmatch(s); m != nil {
 		if strings.Contains(m[1], ":") {
 			return newError(ErrCodeInvalidRemoteURL, "SCP-style remote URL must not embed a password", nil)
@@ -496,16 +399,13 @@ func ValidateRemoteURL(rawURL string) error {
 		}
 		return nil
 	}
-
 	if colonIdx := strings.IndexByte(s, ':'); colonIdx >= 0 {
-		isWinDrive := colonIdx == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
-		if !isWinDrive {
+		if isWinDrive := colonIdx == 1 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')); !isWinDrive {
 			return newError(ErrCodeInvalidRemoteURL, fmt.Sprintf("unsupported remote URL format %q", SanitizeURL(s)), nil)
 		}
 	}
 	return nil
 }
-
 func IsLocalOrFileRemoteURL(rawURL string) bool {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -525,26 +425,17 @@ func IsLocalOrFileRemoteURL(rawURL string) bool {
 	}
 	return !scpURLRe.MatchString(s)
 }
-
 func MainWorktreeRoot(probe *RepoProbe) string {
 	if probe == nil {
 		return ""
 	}
-	gitDir := strings.TrimSpace(probe.GitDir)
-	commonDir := strings.TrimSpace(probe.CommonDir)
-	if gitDir == "" || commonDir == "" || gitDir == commonDir {
-		return ""
-	}
-	if filepath.Base(commonDir) != ".git" {
+	gitDir, commonDir := strings.TrimSpace(probe.GitDir), strings.TrimSpace(probe.CommonDir)
+	if gitDir == "" || commonDir == "" || gitDir == commonDir || filepath.Base(commonDir) != ".git" {
 		return ""
 	}
 	mainRoot := filepath.Dir(commonDir)
-	if mainRoot == "" || mainRoot == "." || mainRoot == commonDir {
-		return ""
-	}
-	return mainRoot
+	return zzPick(mainRoot == "" || mainRoot == "." || mainRoot == commonDir, "", mainRoot)
 }
-
 func SanitizeURL(rawURL string) string {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
@@ -582,13 +473,11 @@ func SanitizeURL(rawURL string) string {
 	}
 	return s
 }
-
 func CanonicalOriginURL(rawURL string) string {
 	s := strings.TrimSpace(rawURL)
 	if s == "" {
 		return ""
 	}
-
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
@@ -602,12 +491,7 @@ func CanonicalOriginURL(rawURL string) string {
 		}
 		host := strings.ToLower(u.Host)
 		if h, port, err := net.SplitHostPort(host); err == nil {
-			if (scheme == "http" && port == "80") ||
-				(scheme == "https" && port == "443") ||
-				(scheme == "ssh" && port == "22") ||
-				(scheme == "git" && port == "9418") {
-				host = h
-			}
+			zzIf((scheme == "http" && port == "80") || (scheme == "https" && port == "443") || (scheme == "ssh" && port == "22") || (scheme == "git" && port == "9418"), func() { host = h })
 		}
 		p := strings.Trim(path.Clean("/"+u.Path), "/")
 		p = strings.ToLower(trimGitSuffix(p))
@@ -619,30 +503,25 @@ func CanonicalOriginURL(rawURL string) string {
 		}
 		return host + "/" + p
 	}
-
 	if m := scpURLRe.FindStringSubmatch(s); m != nil {
-		host := strings.ToLower(strings.TrimSpace(m[2]))
-		p := strings.Trim(strings.ReplaceAll(strings.TrimSpace(m[3]), "\\", "/"), "/")
+		host, p := strings.ToLower(strings.TrimSpace(m[2])), strings.Trim(strings.ReplaceAll(strings.TrimSpace(m[3]), "\\", "/"), "/")
 		p = strings.ToLower(trimGitSuffix(p))
 		if p == "" {
 			return host
 		}
 		return host + "/" + p
 	}
-
 	p := strings.ReplaceAll(s, "\\", "/")
 	p = strings.TrimRight(path.Clean(p), "/")
 	p = trimGitSuffix(p)
 	return "file://" + p
 }
-
 func trimGitSuffix(p string) string {
 	if len(p) > 4 && strings.EqualFold(p[len(p)-4:], ".git") {
 		return p[:len(p)-4]
 	}
 	return p
 }
-
 func IsSensitiveGitPath(rel string) bool {
 	p := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
 	if p == "" {
@@ -668,14 +547,5 @@ func IsSensitiveGitPath(rel string) bool {
 	case "opencode.json", ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials.json":
 		return true
 	}
-	if strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") {
-		return true
-	}
-	if lower == ".agents/mcp_config.json" || strings.HasSuffix(lower, "/.agents/mcp_config.json") ||
-		strings.Contains(lower, "/.agents/mcp_config.json/") ||
-		lower == ".pi/mcp.json" || strings.HasSuffix(lower, "/.pi/mcp.json") ||
-		strings.Contains(lower, "/.pi/mcp.json/") {
-		return true
-	}
-	return false
+	return zzPick(strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".p12") || strings.HasSuffix(base, ".pfx") || lower == ".agents/mcp_config.json" || strings.HasSuffix(lower, "/.agents/mcp_config.json") || strings.Contains(lower, "/.agents/mcp_config.json/") || lower == ".pi/mcp.json" || strings.HasSuffix(lower, "/.pi/mcp.json") || strings.Contains(lower, "/.pi/mcp.json/"), true, false)
 }

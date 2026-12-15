@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
+	"bot-hub/internal/secretstore"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,9 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
-	"bot-hub/internal/secretstore"
 )
 
 type stringSliceFlag []string
@@ -21,7 +20,6 @@ func (s *stringSliceFlag) Set(v string) error {
 	*s = append(*s, v)
 	return nil
 }
-
 func runSecretCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(stdout, `Usage:
@@ -30,8 +28,7 @@ func runSecretCmd(ctx context.Context, args []string, cwd string, stdout, stderr
   pebble secret exec --env NAME=FILE [--env NAME2=FILE2 ...] [--raw] [--revoke <secretId>] -- <cmd> [args...]`)
 		return nil
 	}
-	sub := args[0]
-	rest := args[1:]
+	sub, rest := args[0], args[1:]
 	switch sub {
 	case "request":
 		return runSecretRequestCmd(ctx, rest, cwd, stdout, stderr)
@@ -43,44 +40,15 @@ func runSecretCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return fmt.Errorf("unknown secret subcommand %q (expected request|revoke|exec)", sub)
 	}
 }
-
 func runSecretRequestCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("secret request", stderr, &co)
-	label := fs.String("label", "", "card title")
-	reason := fs.String("reason", "", "one-sentence reason")
-	preset := fs.String("preset", "", "website_login|terminal_secret|otp|api_token")
-	delivery := fs.String("delivery", "file", "file|secretRef")
-	nodeID := fs.String("node", "", "target node ID")
-	rawURL := fs.String("url", "", "login URL")
-	placeholder := fs.String("placeholder", "", "input placeholder")
-	multiline := fs.Bool("multiline", false, "multiline secret input")
-	fieldsJSON := fs.String("fields-json", "", "JSON array of field specs")
-	ttlSec := fs.Int("ttl-sec", 0, "file/ref TTL in seconds")
-	timeoutSec := fs.Int("timeout-sec", 0, "wait timeout in seconds")
-	value := fs.String("value", "", "direct value escape hatch")
-	clientReqID := fs.String("client-request-id", "", "idempotency key")
-	taskID := fs.String("task-id", "", "associated task ID")
+	label, reason, preset, delivery, nodeID, rawURL, placeholder, multiline := fs.String("label", "", "card title"), fs.String("reason", "", "one-sentence reason"), fs.String("preset", "", "website_login|terminal_secret|otp|api_token"), fs.String("delivery", "file", "file|secretRef"), fs.String("node", "", "target node ID"), fs.String("url", "", "login URL"), fs.String("placeholder", "", "input placeholder"), fs.Bool("multiline", false, "multiline secret input")
+	fieldsJSON, ttlSec, timeoutSec, value, clientReqID, taskID := fs.String("fields-json", "", "JSON array of field specs"), fs.Int("ttl-sec", 0, "file/ref TTL in seconds"), fs.Int("timeout-sec", 0, "wait timeout in seconds"), fs.String("value", "", "direct value escape hatch"), fs.String("client-request-id", "", "idempotency key"), fs.String("task-id", "", "associated task ID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	req := pebbleapi.SecretRequest{
-		BotID:           co.botID,
-		TaskID:          strings.TrimSpace(*taskID),
-		Label:           *label,
-		Reason:          *reason,
-		Preset:          *preset,
-		Delivery:        *delivery,
-		NodeID:          *nodeID,
-		URL:             *rawURL,
-		Placeholder:     *placeholder,
-		Multiline:       *multiline,
-		TTLSec:          *ttlSec,
-		TimeoutSec:      *timeoutSec,
-		Value:           *value,
-		ClientRequestID: *clientReqID,
-	}
+	req := pebbleapi.SecretRequest{BotID: co.botID, TaskID: strings.TrimSpace(*taskID), Label: *label, Reason: *reason, Preset: *preset, Delivery: *delivery, NodeID: *nodeID, URL: *rawURL, Placeholder: *placeholder, Multiline: *multiline, TTLSec: *ttlSec, TimeoutSec: *timeoutSec, Value: *value, ClientRequestID: *clientReqID}
 	if strings.TrimSpace(*fieldsJSON) != "" {
 		if err := json.Unmarshal([]byte(*fieldsJSON), &req.Fields); err != nil {
 			return fmt.Errorf("invalid --fields-json: %w", err)
@@ -93,7 +61,6 @@ func runSecretRequestCmd(ctx context.Context, args []string, cwd string, stdout,
 	}
 	return writeJSONOut(stdout, raw)
 }
-
 func runSecretRevokeCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("secret revoke", stderr, &co)
@@ -110,14 +77,12 @@ func runSecretRevokeCmd(ctx context.Context, args []string, cwd string, stdout, 
 	}
 	return writeJSONOut(stdout, raw)
 }
-
 func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("secret exec", stderr, &co)
 	var envSpecs stringSliceFlag
 	fs.Var(&envSpecs, "env", "inject NAME=FILE into child environment (repeatable)")
-	keepRaw := fs.Bool("raw", false, "preserve trailing CR/LF from secret files")
-	revokeID := fs.String("revoke", "", "revoke secretId after command exits")
+	keepRaw, revokeID := fs.Bool("raw", false, "preserve trailing CR/LF from secret files"), fs.String("revoke", "", "revoke secretId after command exits")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -128,16 +93,13 @@ func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, st
 	if len(envSpecs) == 0 {
 		return errors.New("at least one --env NAME=FILE is required")
 	}
-
-	env := os.Environ()
-	secrets := make([]string, 0, len(envSpecs))
+	env, secrets := os.Environ(), make([]string, 0, len(envSpecs))
 	for _, spec := range envSpecs {
 		eq := strings.IndexByte(spec, '=')
 		if eq <= 0 || eq >= len(spec)-1 {
 			return fmt.Errorf("invalid --env %q (expected NAME=FILE)", spec)
 		}
-		name := strings.TrimSpace(spec[:eq])
-		path := strings.TrimSpace(spec[eq+1:])
+		name, path := strings.TrimSpace(spec[:eq]), strings.TrimSpace(spec[eq+1:])
 		if name == "" || path == "" {
 			return fmt.Errorf("invalid --env %q (expected NAME=FILE)", spec)
 		}
@@ -146,28 +108,15 @@ func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, st
 			return fmt.Errorf("read secret file for %s: %w", name, err)
 		}
 		val := string(data)
-		if !*keepRaw {
-			val = strings.TrimRight(val, "\r\n")
-		}
+		zzIf(!*keepRaw, func() { val = strings.TrimRight(val, "\r\n") })
 		env = append(env, name+"="+val)
-		if val != "" {
-			secrets = append(secrets, val)
-		}
+		zzIf(val != "", func() { secrets = append(secrets, val) })
 	}
-
-	outW := secretstore.NewRedactWriter(stdout, secrets)
-	errW := secretstore.NewRedactWriter(stderr, secrets)
-	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
-	cmd.Dir = cwd
-	cmd.Env = env
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = outW
-	cmd.Stderr = errW
-
+	outW, errW, cmd := secretstore.NewRedactWriter(stdout, secrets), secretstore.NewRedactWriter(stderr, secrets), exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = cwd, env, os.Stdin, outW, errW
 	runErr := cmd.Run()
 	_ = outW.Flush()
 	_ = errW.Flush()
-
 	if id := strings.TrimSpace(*revokeID); id != "" {
 		c := resolveClient(co, cwd)
 		_, _ = c.RevokeSecret(ctx, id)

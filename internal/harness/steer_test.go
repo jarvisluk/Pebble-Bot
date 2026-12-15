@@ -1,43 +1,28 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 func TestSupportsSteerCapabilities(t *testing.T) {
 	t.Parallel()
-	if !SupportsSteer(NewPiHarness()) {
-		t.Fatal("pi should support mid-turn steering")
-	}
-	if !SupportsSteer(NewCodexHarness()) {
-		t.Fatal("codex should support mid-turn steering")
-	}
-	if !SupportsSteer(NewClaudeHarness()) {
-		t.Fatal("claude should support mid-turn steering")
-	}
-	if !SupportsSteer(NewDshHarness()) {
-		t.Fatal("dsh should support mid-turn steering")
-	}
-	if !SupportsSteer(NewCodeBuddyHarness()) {
-		t.Fatal("generic ACP harness should support mid-turn steering")
-	}
-	if !SupportsSteer(NewAgyHarness()) {
-		t.Fatal("agy should support mid-turn steering")
-	}
+	tbFailNowIf(t, !SupportsSteer(NewPiHarness()), "pi should support mid-turn steering")
+	tbFailNowIf(t, !SupportsSteer(NewCodexHarness()), "codex should support mid-turn steering")
+	tbFailNowIf(t, !SupportsSteer(NewClaudeHarness()), "claude should support mid-turn steering")
+	tbFailNowIf(t, !SupportsSteer(NewDshHarness()), "dsh should support mid-turn steering")
+	tbFailNowIf(t, !SupportsSteer(NewCodeBuddyHarness()), "generic ACP harness should support mid-turn steering")
+	tbFailNowIf(t, !SupportsSteer(NewAgyHarness()), "agy should support mid-turn steering")
 }
-
 func TestPiHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stdinLog := filepath.Join(dir, "pi-stdin.log")
-	bin := filepath.Join(dir, "fake-pi")
+	stdinLog, bin := filepath.Join(dir, "pi-stdin.log"), filepath.Join(dir, "fake-pi")
 	script := `#!/bin/sh
 if [ "$1" = "--list-models" ]; then exit 0; fi
 while IFS= read -r line; do
@@ -57,32 +42,17 @@ while IFS= read -r line; do
   fi
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(bin, []byte(script), 0o755))
 	h := NewPiHarnessWithStateDir(filepath.Join(dir, "state"))
 	h.binary = bin
 	defer h.Close()
-
-	toolStarted := make(chan struct{}, 1)
-	steerCh := make(chan SteerRequest, 1)
-	doneCh := make(chan struct{})
-
-	var (
-		res *TurnResult
-		err error
-	)
+	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
+	var res *TurnResult
+	var err error
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
-			Bot: config.BotConfig{
-				ID:        "pi-steer",
-				Workspace: dir,
-				Harness:   "pi",
-			},
-			Prompt:  "start work",
-			SteerCh: steerCh,
+			Bot: config.BotConfig{ID: "pi-steer", Workspace: dir, Harness: "pi"}, Prompt: "start work", SteerCh: steerCh,
 			OnToolUse: func(string) {
 				select {
 				case toolStarted <- struct{}{}:
@@ -91,47 +61,34 @@ done
 			},
 		})
 	}()
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for pi tool start")
 	}
-
 	resCh := make(chan error, 1)
 	steerCh <- SteerRequest{Prompt: "pivot to blue", ResultCh: resCh}
-
 	select {
 	case sErr := <-resCh:
-		if sErr != nil {
-			t.Fatalf("expected steer accepted, got %v", sErr)
-		}
+		tbFailIf(t, sErr != nil, "expected steer accepted, got %v", sErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for pi steer response")
 	}
-
 	select {
 	case <-doneCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for pi turn completion")
 	}
-	if err != nil {
-		t.Fatalf("RunTurn failed: %v", err)
-	}
-	if res == nil || res.Text != "steered ok" {
-		t.Fatalf("unexpected result: %+v", res)
-	}
-	raw, _ := os.ReadFile(stdinLog)
-	if !strings.Contains(string(raw), `"type":"steer"`) || !strings.Contains(string(raw), `"pivot to blue"`) {
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res == nil || res.Text != "steered ok", "unexpected result: %+v", res)
+	if raw, _ := os.ReadFile(stdinLog); !strings.Contains(string(raw), `"type":"steer"`) || !strings.Contains(string(raw), `"pivot to blue"`) {
 		t.Fatalf("expected steer command in stdin log, got:\n%s", string(raw))
 	}
 }
-
 func TestCodexHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stdinLog := filepath.Join(dir, "codex-stdin.log")
-	bin := filepath.Join(dir, "fake-codex")
+	stdinLog, bin := filepath.Join(dir, "codex-stdin.log"), filepath.Join(dir, "fake-codex")
 	script := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -155,32 +112,17 @@ while IFS= read -r line; do
   fi
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(bin, []byte(script), 0o755))
 	h := NewCodexHarnessWithStateDir(filepath.Join(dir, "state"))
 	h.binary = bin
 	defer h.Close()
-
-	toolStarted := make(chan struct{}, 1)
-	steerCh := make(chan SteerRequest, 1)
-	doneCh := make(chan struct{})
-
-	var (
-		res *TurnResult
-		err error
-	)
+	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
+	var res *TurnResult
+	var err error
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
-			Bot: config.BotConfig{
-				ID:        "codex-steer",
-				Workspace: dir,
-				Harness:   "codex",
-			},
-			Prompt:  "initial task",
-			SteerCh: steerCh,
+			Bot: config.BotConfig{ID: "codex-steer", Workspace: dir, Harness: "codex"}, Prompt: "initial task", SteerCh: steerCh,
 			OnToolUse: func(string) {
 				select {
 				case toolStarted <- struct{}{}:
@@ -189,47 +131,34 @@ done
 			},
 		})
 	}()
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for codex tool start")
 	}
-
 	resCh := make(chan error, 1)
 	steerCh <- SteerRequest{Prompt: "change target", ResultCh: resCh}
-
 	select {
 	case sErr := <-resCh:
-		if sErr != nil {
-			t.Fatalf("expected codex steer accepted, got %v", sErr)
-		}
+		tbFailIf(t, sErr != nil, "expected codex steer accepted, got %v", sErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for codex steer response")
 	}
-
 	select {
 	case <-doneCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for codex turn completion")
 	}
-	if err != nil {
-		t.Fatalf("RunTurn failed: %v", err)
-	}
-	if res == nil || res.Text != "codex steered" {
-		t.Fatalf("unexpected result: %+v", res)
-	}
-	raw, _ := os.ReadFile(stdinLog)
-	if !strings.Contains(string(raw), `"method":"turn/steer"`) || !strings.Contains(string(raw), `"expectedTurnId":"turn-1"`) {
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res == nil || res.Text != "codex steered", "unexpected result: %+v", res)
+	if raw, _ := os.ReadFile(stdinLog); !strings.Contains(string(raw), `"method":"turn/steer"`) || !strings.Contains(string(raw), `"expectedTurnId":"turn-1"`) {
 		t.Fatalf("expected turn/steer with expectedTurnId in stdin log, got:\n%s", string(raw))
 	}
 }
-
 func TestClaudeHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stdinLog := filepath.Join(dir, "claude-stdin.log")
-	bin := filepath.Join(dir, "fake-claude")
+	stdinLog, bin := filepath.Join(dir, "claude-stdin.log"), filepath.Join(dir, "fake-claude")
 	script := `#!/bin/sh
 count=0
 while IFS= read -r line; do
@@ -242,32 +171,17 @@ while IFS= read -r line; do
   fi
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(bin, []byte(script), 0o755))
 	h := NewClaudeHarness()
 	h.binary = bin
 	defer h.Close()
-
-	toolStarted := make(chan struct{}, 1)
-	steerCh := make(chan SteerRequest, 1)
-	doneCh := make(chan struct{})
-
-	var (
-		res *TurnResult
-		err error
-	)
+	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
+	var res *TurnResult
+	var err error
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
-			Bot: config.BotConfig{
-				ID:        "claude-steer",
-				Workspace: dir,
-				Harness:   "claude",
-			},
-			Prompt:  "start claude",
-			SteerCh: steerCh,
+			Bot: config.BotConfig{ID: "claude-steer", Workspace: dir, Harness: "claude"}, Prompt: "start claude", SteerCh: steerCh,
 			OnToolUse: func(string) {
 				select {
 				case toolStarted <- struct{}{}:
@@ -276,47 +190,33 @@ done
 			},
 		})
 	}()
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for claude tool start")
 	}
-
 	resCh := make(chan error, 1)
 	steerCh <- SteerRequest{Prompt: "use green instead", ResultCh: resCh}
-
 	select {
 	case sErr := <-resCh:
-		if sErr != nil {
-			t.Fatalf("expected claude steer accepted, got %v", sErr)
-		}
+		tbFailIf(t, sErr != nil, "expected claude steer accepted, got %v", sErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for claude steer response")
 	}
-
 	select {
 	case <-doneCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for claude turn completion")
 	}
-	if err != nil {
-		t.Fatalf("RunTurn failed: %v", err)
-	}
-	if res == nil || res.Text != "claude steered" {
-		t.Fatalf("unexpected result: %+v", res)
-	}
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res == nil || res.Text != "claude steered", "unexpected result: %+v", res)
 	raw, _ := os.ReadFile(stdinLog)
-	if !strings.Contains(string(raw), `"use green instead"`) {
-		t.Fatalf("expected steered prompt in claude stdin log, got:\n%s", string(raw))
-	}
+	tbFailIf(t, !strings.Contains(string(raw), `"use green instead"`), "expected steered prompt in claude stdin log, got:\n%s", string(raw))
 }
-
 func TestAgyHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	stdinLog := filepath.Join(dir, "agy-stdin.log")
-	bin := filepath.Join(dir, "fake-agy")
+	stdinLog, bin := filepath.Join(dir, "agy-stdin.log"), filepath.Join(dir, "fake-agy")
 	script := `#!/bin/sh
 if [ "$2" = "--help" ] || [ "$1" = "--help" ]; then
   echo "Usage: agy acp"
@@ -349,34 +249,17 @@ while IFS= read -r line; do
   fi
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(bin, []byte(script), 0o755))
 	h := NewAgyHarnessWithStateDir(filepath.Join(dir, "state"))
 	h.binary = bin
 	defer h.Close()
-
-	toolStarted := make(chan struct{}, 1)
-	steerCh := make(chan SteerRequest, 1)
-	doneCh := make(chan struct{})
-
-	var (
-		res *TurnResult
-		err error
-	)
+	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
+	var res *TurnResult
+	var err error
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
-			Bot: config.BotConfig{
-				ID:             "agy-steer",
-				Workspace:      dir,
-				Harness:        "agy",
-				Model:          "gemini-4-neon-high",
-				PermissionMode: config.PermissionModeAuto,
-			},
-			Prompt:  "start agy work",
-			SteerCh: steerCh,
+			Bot: config.BotConfig{ID: "agy-steer", Workspace: dir, Harness: "agy", Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto}, Prompt: "start agy work", SteerCh: steerCh,
 			OnToolUse: func(string) {
 				select {
 				case toolStarted <- struct{}{}:
@@ -385,59 +268,29 @@ done
 			},
 		})
 	}()
-
 	select {
 	case <-toolStarted:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for agy tool start")
 	}
-
 	resCh := make(chan error, 1)
 	steerCh <- SteerRequest{Prompt: "pivot agy direction", ResultCh: resCh}
-
 	select {
 	case sErr := <-resCh:
-		if sErr != nil {
-			t.Fatalf("expected agy steer accepted, got %v", sErr)
-		}
+		tbFailIf(t, sErr != nil, "expected agy steer accepted, got %v", sErr)
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for agy steer response")
 	}
-
 	select {
 	case <-doneCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for agy turn completion")
 	}
-	if err != nil {
-		t.Fatalf("RunTurn failed: %v", err)
-	}
-	if res == nil || res.Text != "agy steered ok" {
-		t.Fatalf("unexpected steered result: %+v", res)
-	}
-	if res.Usage.InputTokens != 1200 || res.Usage.OutputTokens != 50 || res.Usage.CacheReadTokens != 900 {
-		t.Fatalf("expected accumulated usage across superseded+steered prompts, got %+v", res.Usage)
-	}
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res == nil || res.Text != "agy steered ok", "unexpected steered result: %+v", res)
+	tbFailIf(t, res.Usage.InputTokens != 1200 || res.Usage.OutputTokens != 50 || res.Usage.CacheReadTokens != 900, "expected accumulated usage across superseded+steered prompts, got %+v", res.Usage)
 	raw, _ := os.ReadFile(stdinLog)
-	if !strings.Contains(string(raw), `"pivot agy direction"`) {
-		t.Fatalf("expected steered prompt in agy stdin log, got:\n%s", string(raw))
-	}
-
-	res2, err2 := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{
-			ID:             "agy-steer",
-			Workspace:      dir,
-			Harness:        "agy",
-			Model:          "gemini-4-neon-high",
-			PermissionMode: config.PermissionModeAuto,
-		},
-		SessionID: res.SessionID,
-		Prompt:    "second turn",
-	})
-	if err2 != nil {
-		t.Fatalf("follow-up RunTurn failed: %v", err2)
-	}
-	if res2 == nil || res2.Text != "follow-up reused pool" {
-		t.Fatalf("unexpected follow-up result: %+v", res2)
-	}
+	tbFailIf(t, !strings.Contains(string(raw), `"pivot agy direction"`), "expected steered prompt in agy stdin log, got:\n%s", string(raw))
+	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "agy-steer", Workspace: dir, Harness: "agy", Model: "gemini-4-neon-high", PermissionMode: config.PermissionModeAuto}, SessionID: res.SessionID, Prompt: "second turn"}))(t, "follow-up RunTurn failed: %v")
+	tbFailIf(t, res2 == nil || res2.Text != "follow-up reused pool", "unexpected follow-up result: %+v", res2)
 }

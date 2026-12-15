@@ -10,24 +10,16 @@ import (
 	"time"
 )
 
-const (
-	meshPushDevicesStreamID     = "mesh:push_devices"
-	meshPushDeviceUpsertedKind  = "push.device.upserted"
-	meshPushDeviceDeletedKind   = "push.device.deleted"
-	meshPushActivityTokenKind   = "push.activity_token.updated"
-	meshPushDedupStreamPrefix   = "mesh:push_dedup:"
-	meshPushAlertSentKind       = "push.alert.sent"
-)
+const meshPushDevicesStreamID, meshPushDeviceUpsertedKind, meshPushDeviceDeletedKind, meshPushActivityTokenKind, meshPushDedupStreamPrefix, meshPushAlertSentKind = "mesh:push_devices", "push.device.upserted", "push.device.deleted", "push.activity_token.updated", "mesh:push_dedup:", "push.alert.sent"
 
 type meshPushDeviceEvent struct {
-	OriginHost  string           `json:"originHost,omitempty"`
-	UpdatedAt   string           `json:"updatedAt,omitempty"`
-	DeviceID    string           `json:"deviceId,omitempty"`
+	OriginHost  string            `json:"originHost,omitempty"`
+	UpdatedAt   string            `json:"updatedAt,omitempty"`
+	DeviceID    string            `json:"deviceId,omitempty"`
 	Device      *state.PushDevice `json:"device,omitempty"`
-	ActivityKey string           `json:"activityKey,omitempty"`
-	Token       string           `json:"token,omitempty"`
+	ActivityKey string            `json:"activityKey,omitempty"`
+	Token       string            `json:"token,omitempty"`
 }
-
 type meshPushDedupEvent struct {
 	OriginHost string `json:"originHost,omitempty"`
 	SentAt     string `json:"sentAt"`
@@ -40,7 +32,6 @@ func (h *Hub) shouldDispatchPush(_ context.Context) bool {
 	tier, _, _ := h.localMeshNodePermissions()
 	return tier != protocol.PeerPriorityClientOnly
 }
-
 func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window time.Duration) bool {
 	if h == nil {
 		return true
@@ -53,40 +44,29 @@ func (h *Hub) claimMeshPushAlert(ctx context.Context, dedupKey string, window ti
 	if evLog == nil {
 		return true
 	}
-	if window <= 0 {
-		window = 30 * time.Second
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(window <= 0, func() { window = 30 * time.Second })
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-
-	streamID := meshPushDedupStreamPrefix + key
-	now := time.Now().UTC()
+	streamID, now := meshPushDedupStreamPrefix+key, time.Now().UTC()
 	if events, err := evLog.QueryStream(qCtx, streamID, eventlog.HLC{}, 0); err == nil {
 		for _, ev := range events {
 			var rec meshPushDedupEvent
 			if json.Unmarshal(ev.Payload, &rec) != nil {
 				continue
 			}
-			ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.SentAt))
-			if err == nil && now.Sub(ts) <= window {
+			if ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(rec.SentAt)); err == nil && now.Sub(ts) <= window {
 				return false
 			}
 		}
 	}
-	raw, err := json.Marshal(meshPushDedupEvent{
-		OriginHost: h.selfCanonicalScheduleID(),
-		SentAt:     now.Format(time.RFC3339Nano),
-	})
+	raw, err := json.Marshal(meshPushDedupEvent{OriginHost: h.selfCanonicalScheduleID(), SentAt: now.Format(time.RFC3339Nano)})
 	if err != nil {
 		return true
 	}
 	_, _ = evLog.AppendLocal(qCtx, streamID, meshPushAlertSentKind, raw)
 	return true
 }
-
 func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {
 	if h == nil {
 		return
@@ -96,12 +76,7 @@ func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {
 		return
 	}
 	cp := d
-	raw, err := json.Marshal(meshPushDeviceEvent{
-		OriginHost: h.selfCanonicalScheduleID(),
-		UpdatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-		DeviceID:   strings.TrimSpace(d.DeviceID),
-		Device:     &cp,
-	})
+	raw, err := json.Marshal(meshPushDeviceEvent{OriginHost: h.selfCanonicalScheduleID(), UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), DeviceID: strings.TrimSpace(d.DeviceID), Device: &cp})
 	if err != nil {
 		return
 	}
@@ -109,7 +84,6 @@ func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceUpsertedKind, raw)
 }
-
 func (h *Hub) publishMeshPushActivityToken(deviceID, activityKey, token string) {
 	if h == nil {
 		return
@@ -118,13 +92,7 @@ func (h *Hub) publishMeshPushActivityToken(deviceID, activityKey, token string) 
 	if evLog == nil {
 		return
 	}
-	raw, err := json.Marshal(meshPushDeviceEvent{
-		OriginHost:  h.selfCanonicalScheduleID(),
-		UpdatedAt:   time.Now().UTC().Format(time.RFC3339Nano),
-		DeviceID:    strings.TrimSpace(deviceID),
-		ActivityKey: strings.TrimSpace(activityKey),
-		Token:       strings.TrimSpace(token),
-	})
+	raw, err := json.Marshal(meshPushDeviceEvent{OriginHost: h.selfCanonicalScheduleID(), UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), DeviceID: strings.TrimSpace(deviceID), ActivityKey: strings.TrimSpace(activityKey), Token: strings.TrimSpace(token)})
 	if err != nil {
 		return
 	}
@@ -132,7 +100,6 @@ func (h *Hub) publishMeshPushActivityToken(deviceID, activityKey, token string) 
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushActivityTokenKind, raw)
 }
-
 func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 	if h == nil {
 		return
@@ -141,11 +108,7 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 	if evLog == nil {
 		return
 	}
-	raw, err := json.Marshal(meshPushDeviceEvent{
-		OriginHost: h.selfCanonicalScheduleID(),
-		UpdatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-		DeviceID:   strings.TrimSpace(deviceID),
-	})
+	raw, err := json.Marshal(meshPushDeviceEvent{OriginHost: h.selfCanonicalScheduleID(), UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano), DeviceID: strings.TrimSpace(deviceID)})
 	if err != nil {
 		return
 	}
@@ -153,7 +116,6 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceDeletedKind, raw)
 }
-
 func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	if h == nil || h.store == nil {
 		return
@@ -162,12 +124,9 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	if evLog == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-
 	events, err := evLog.QueryStream(qCtx, meshPushDevicesStreamID, eventlog.HLC{}, 0)
 	if err != nil || len(events) == 0 {
 		return
@@ -183,17 +142,11 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		}
 		switch ev.Kind {
 		case meshPushDeviceUpsertedKind:
-			if rec.Device != nil && strings.TrimSpace(rec.Device.DeviceID) != "" {
-				_ = h.store.UpsertPushDevice(*rec.Device)
-			}
+			zzIf(rec.Device != nil && strings.TrimSpace(rec.Device.DeviceID) != "", func() { _ = h.store.UpsertPushDevice(*rec.Device) })
 		case meshPushActivityTokenKind:
-			if strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.ActivityKey) != "" {
-				_ = h.store.SetPushActivityToken(rec.DeviceID, rec.ActivityKey, rec.Token)
-			}
+			zzIf(strings.TrimSpace(rec.DeviceID) != "" && strings.TrimSpace(rec.ActivityKey) != "", func() { _ = h.store.SetPushActivityToken(rec.DeviceID, rec.ActivityKey, rec.Token) })
 		case meshPushDeviceDeletedKind:
-			if strings.TrimSpace(rec.DeviceID) != "" {
-				_ = h.store.DeletePushDevice(rec.DeviceID)
-			}
+			zzIf(strings.TrimSpace(rec.DeviceID) != "", func() { _ = h.store.DeletePushDevice(rec.DeviceID) })
 		}
 	}
 }

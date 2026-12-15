@@ -1,36 +1,15 @@
 package state
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
 
-const (
-	DeliveryTargetBot  = "bot"
-	DeliveryTargetTask = "task"
-
-	DeliveryStatusPending  = "pending"
-	DeliveryStatusInFlight = "in_flight"
-	DeliveryStatusAcked    = "acked"
-	DeliveryStatusDead     = "dead"
-
-	DeliveryPriorityFront       = 10
-	DeliveryPriorityUser        = 20
-	DeliveryPriorityAgent       = 30
-	DeliveryPriorityMaintenance = 40
-
-	DeliveryModeQueue       = "queue"
-	DeliveryModeQueuedFront = "queued_front"
-
-	QueuedKindUser    = "user"
-	QueuedKindTask    = "task"
-	QueuedKindBot     = "bot"
-	QueuedKindRoutine = "routine"
-	QueuedKindRipple  = "ripple"
-	QueuedKindSystem  = "system"
-)
+const DeliveryTargetBot, DeliveryTargetTask, DeliveryStatusPending, DeliveryStatusInFlight, DeliveryStatusAcked, DeliveryStatusDead, DeliveryPriorityFront, DeliveryPriorityUser, DeliveryPriorityAgent, DeliveryPriorityMaintenance, DeliveryModeQueue, DeliveryModeQueuedFront = "bot", "task", "pending", "in_flight", "acked", "dead", 10, 20, 30, 40, "queue", "queued_front"
+const QueuedKindUser, QueuedKindTask, QueuedKindBot, QueuedKindRoutine, QueuedKindRipple, QueuedKindSystem = "user", "task", "bot", "routine", "ripple", "system"
 
 type AgentDelivery struct {
 	ID          int64  `json:"id"`
@@ -46,7 +25,6 @@ type AgentDelivery struct {
 	CreatedAt   string `json:"createdAt"`
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
-
 type QueuedItem struct {
 	ID        int64          `json:"id"`
 	Text      string         `json:"text"`
@@ -75,16 +53,12 @@ func ClassifyQueuedItem(source, fromBotID string) (string, bool) {
 		return QueuedKindRipple, false
 	case src == "routine" || strings.HasPrefix(src, "routine:"):
 		return QueuedKindRoutine, false
-	case src == "system" || strings.HasPrefix(src, "system:") ||
-		src == "card" || strings.HasPrefix(src, "card:") ||
-		src == "terminal" || strings.HasPrefix(src, "terminal:") ||
-		src == "webhook" || src == "auto_compact":
+	case src == "system" || strings.HasPrefix(src, "system:") || src == "card" || strings.HasPrefix(src, "card:") || src == "terminal" || strings.HasPrefix(src, "terminal:") || src == "webhook" || src == "auto_compact":
 		return QueuedKindSystem, false
 	default:
 		return QueuedKindUser, true
 	}
 }
-
 func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
 	line = strings.TrimSpace(line)
 	var rest string
@@ -92,8 +66,7 @@ func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
 	case strings.HasPrefix(line, "[Task completed:"):
 		rest = strings.TrimSpace(strings.TrimPrefix(line, "[Task completed:"))
 	case strings.HasPrefix(line, "[Task failed:"):
-		rest = strings.TrimSpace(strings.TrimPrefix(line, "[Task failed:"))
-		failed = true
+		rest, failed = strings.TrimSpace(strings.TrimPrefix(line, "[Task failed:")), true
 	default:
 		return "", false, false
 	}
@@ -108,7 +81,6 @@ func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
 	}
 	return rest, failed, true
 }
-
 func FormatQueuedDisplayText(kind, raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -160,33 +132,17 @@ const agentDeliverySelectCols = `
 
 func scanAgentDelivery(scanner interface{ Scan(...any) error }) (AgentDelivery, error) {
 	var d AgentDelivery
-	err := scanner.Scan(
-		&d.ID,
-		&d.TargetKind,
-		&d.TargetID,
-		&d.Source,
-		&d.BoardSeq,
-		&d.PayloadJSON,
-		&d.Status,
-		&d.DispatchSeq,
-		&d.Priority,
-		&d.Mode,
-		&d.CreatedAt,
-		&d.UpdatedAt,
-	)
-	if err != nil {
+	if err := scanner.Scan(&d.ID, &d.TargetKind, &d.TargetID, &d.Source, &d.BoardSeq, &d.PayloadJSON, &d.Status, &d.DispatchSeq, &d.Priority, &d.Mode, &d.CreatedAt, &d.UpdatedAt); err != nil {
 		return AgentDelivery{}, err
 	}
 	return d, nil
 }
-
 func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	d.TargetKind = strings.ToLower(strings.TrimSpace(d.TargetKind))
 	d.TargetID = strings.TrimSpace(d.TargetID)
 	d.Source = strings.TrimSpace(d.Source)
 	d.PayloadJSON = strings.TrimSpace(d.PayloadJSON)
 	d.Status = strings.ToLower(strings.TrimSpace(d.Status))
-
 	switch d.TargetKind {
 	case DeliveryTargetBot, DeliveryTargetTask:
 	default:
@@ -195,30 +151,20 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if d.TargetID == "" {
 		return AgentDelivery{}, errors.New("delivery target_id is required")
 	}
-	if d.PayloadJSON == "" {
-		d.PayloadJSON = "{}"
-	}
-	if d.Status == "" {
-		d.Status = DeliveryStatusPending
-	}
+	d.PayloadJSON = cmp.Or(d.PayloadJSON, "{}")
+	d.Status = cmp.Or(d.Status, DeliveryStatusPending)
 	switch d.Status {
 	case DeliveryStatusPending, DeliveryStatusInFlight, DeliveryStatusAcked, DeliveryStatusDead:
 	default:
 		return AgentDelivery{}, fmt.Errorf("invalid delivery status %q", d.Status)
 	}
-	if d.BoardSeq < 0 {
-		d.BoardSeq = 0
-	}
-	if d.DispatchSeq < 0 {
-		d.DispatchSeq = 0
-	}
+	d.BoardSeq = max(d.BoardSeq, 0)
+	d.DispatchSeq = max(d.DispatchSeq, 0)
 	if d.Priority <= 0 {
 		d.Priority = DeliveryPriorityUser
 	}
 	d.Mode = strings.ToLower(strings.TrimSpace(d.Mode))
-	if d.Mode == "" {
-		d.Mode = DeliveryModeQueue
-	}
+	d.Mode = cmp.Or(d.Mode, DeliveryModeQueue)
 	switch d.Mode {
 	case DeliveryModeQueue, DeliveryModeQueuedFront:
 	default:
@@ -236,7 +182,11 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	}
 	return d, nil
 }
-
+func (s *Store) bumpDeliveryVersion() {
+	if s != nil {
+		s.deliveryVer.Add(1)
+	}
+}
 func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if s == nil || s.db == nil {
 		return AgentDelivery{}, errors.New("state store unavailable")
@@ -245,52 +195,50 @@ func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 	if err != nil {
 		return AgentDelivery{}, err
 	}
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		INSERT INTO agent_deliveries(
 			target_kind, target_id, source, board_seq, payload_json,
 			status, dispatch_seq, priority, mode, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON,
-		d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
+		d.TargetKind, d.TargetID, d.Source, d.BoardSeq, d.PayloadJSON, d.Status, d.DispatchSeq, d.Priority, d.Mode, d.CreatedAt, d.UpdatedAt,
 	)
 	if err != nil {
 		return AgentDelivery{}, err
 	}
 	id, _ := res.LastInsertId()
 	d.ID = id
+	s.bumpDeliveryVersion()
 	return d, nil
 }
-
 func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq int64, limit int) ([]AgentDelivery, error) {
 	if s == nil || s.db == nil {
 		return nil, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return []AgentDelivery{}, nil
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
-	}
-
+	limit = min(limit, 1000)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.Query(`
+	rows, err := tx.Query(
+		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
 		ORDER BY priority ASC, id ASC
 		LIMIT ?
-	`, targetKind, targetID, limit)
+	`,
+		targetKind, targetID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +259,6 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 	if len(claimed) == 0 {
 		return []AgentDelivery{}, nil
 	}
-
 	now := formatFixedUTC(time.Now())
 	stmt, err := tx.Prepare(`
 		UPDATE agent_deliveries
@@ -322,7 +269,6 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 		return nil, err
 	}
 	defer stmt.Close()
-
 	out := make([]AgentDelivery, 0, len(claimed))
 	for _, d := range claimed {
 		res, execErr := stmt.Exec(dispatchSeq, now, d.ID)
@@ -339,102 +285,115 @@ func (s *Store) ClaimPendingDeliveries(targetKind, targetID string, dispatchSeq 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if len(out) > 0 {
+		s.bumpDeliveryVersion()
+	}
 	return out, nil
 }
-
 func (s *Store) AckDeliveriesByDispatch(targetKind, targetID string, dispatchSeq int64) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'acked', updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
-	`, now, targetKind, targetID, dispatchSeq)
+	`,
+		now, targetKind, targetID, dispatchSeq,
+	)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
+	if n > 0 {
+		s.bumpDeliveryVersion()
+	}
 	return n, err
 }
-
 func (s *Store) ReleaseInFlightDeliveries(targetKind, targetID string, dispatchSeq int64) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'pending', dispatch_seq = 0, updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status = 'in_flight' AND dispatch_seq = ?
-	`, now, targetKind, targetID, dispatchSeq)
+	`,
+		now, targetKind, targetID, dispatchSeq,
+	)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
+	if n > 0 {
+		s.bumpDeliveryVersion()
+	}
 	return n, err
 }
-
 func (s *Store) MarkDeliveriesDead(targetKind, targetID string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status IN ('pending', 'in_flight')
-	`, now, targetKind, targetID)
+	`,
+		now, targetKind, targetID,
+	)
 	if err != nil {
 		return 0, err
 	}
 	n, err := res.RowsAffected()
+	if n > 0 {
+		s.bumpDeliveryVersion()
+	}
 	return n, err
 }
-
 func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([]AgentDelivery, error) {
 	if s == nil || s.reader() == nil {
 		return []AgentDelivery{}, nil
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return []AgentDelivery{}, nil
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	rows, err := s.reader().Query(`
+	limit = min(limit, 1000)
+	rows, err := s.reader().Query(
+		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
 		ORDER BY priority ASC, id ASC
 		LIMIT ?
-	`, targetKind, targetID, limit)
+	`,
+		targetKind, targetID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []AgentDelivery{}
 	for rows.Next() {
 		d, scanErr := scanAgentDelivery(rows)
@@ -445,7 +404,6 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string, perTargetLimit int) (map[string][]AgentDelivery, error) {
 	out := make(map[string][]AgentDelivery)
 	if s == nil || s.reader() == nil || len(targetIDs) == 0 {
@@ -455,14 +413,20 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 	if targetKind == "" {
 		return out, nil
 	}
+	if targetKind == DeliveryTargetTask {
+		dver := s.deliveryVer.Load()
+		s.delivCacheMu.RLock()
+		knownEmpty := s.taskDelivVer == dver+1 && s.taskDelivCnt == 0
+		s.delivCacheMu.RUnlock()
+		if knownEmpty {
+			return out, nil
+		}
+	}
 	if perTargetLimit <= 0 {
 		perTargetLimit = 100
 	}
-	if perTargetLimit > 1000 {
-		perTargetLimit = 1000
-	}
-	unique := make([]string, 0, len(targetIDs))
-	seen := make(map[string]struct{}, len(targetIDs))
+	perTargetLimit = min(perTargetLimit, 1000)
+	unique, seen := make([]string, 0, len(targetIDs)), make(map[string]struct{}, len(targetIDs))
 	for _, raw := range targetIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {
@@ -471,29 +435,41 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		unique = append(unique, id)
+		seen[id], unique = struct{}{}, append(unique, id)
 	}
 	if len(unique) == 0 {
 		return out, nil
 	}
-
+	dverBefore := s.deliveryVer.Load()
+	if targetKind == DeliveryTargetTask {
+		var hasAny int
+		if err := s.reader().QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_deliveries WHERE target_kind = 'task' AND status = 'pending' LIMIT 1)`).Scan(&hasAny); err == nil && hasAny == 0 {
+			if s.deliveryVer.Load() == dverBefore {
+				s.delivCacheMu.Lock()
+				s.taskDelivVer, s.taskDelivCnt = dverBefore+1, 0
+				s.delivCacheMu.Unlock()
+			}
+			return out, nil
+		}
+	}
 	const chunkSize = 500
 	for start := 0; start < len(unique); start += chunkSize {
 		end := min(start+chunkSize, len(unique))
 		chunk := unique[start:end]
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, 0, len(chunk)+1)
+		placeholders, args := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ","), make([]any, 0, len(chunk)+1)
 		args = append(args, targetKind)
 		for _, id := range chunk {
 			args = append(args, id)
 		}
-		rows, err := s.reader().Query(`
+		rows, err := s.reader().Query(
+			`
 			SELECT `+agentDeliverySelectCols+`
 			FROM agent_deliveries
 			WHERE target_kind = ? AND status = 'pending' AND target_id IN (`+placeholders+`)
 			ORDER BY target_id ASC, priority ASC, id ASC
-		`, args...)
+		`,
+			args...,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -515,7 +491,6 @@ func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string
 	}
 	return out, nil
 }
-
 func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -525,10 +500,9 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	now := formatFixedUTC(time.Now())
-
-	deadRes, err := tx.Exec(`
+	deadRes, err := tx.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?
 		WHERE target_kind = 'task'
@@ -541,42 +515,49 @@ func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 		        AND bt.status IN ('completed', 'failed', 'cancelled')
 		    )
 		  )
-	`, now)
+	`,
+		now,
+	)
 	if err != nil {
 		return 0, err
 	}
 	deadN, _ := deadRes.RowsAffected()
-
-	resetRes, err := tx.Exec(`
+	resetRes, err := tx.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'pending', dispatch_seq = 0, updated_at = ?
 		WHERE status = 'in_flight'
-	`, now)
+	`,
+		now,
+	)
 	if err != nil {
 		return 0, err
 	}
 	resetN, _ := resetRes.RowsAffected()
-
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	if deadN+resetN > 0 {
+		s.bumpDeliveryVersion()
+	}
 	return deadN + resetN, nil
 }
-
 func (s *Store) GetPendingDelivery(targetKind, targetID string, id int64) (AgentDelivery, bool, error) {
 	if s == nil || s.reader() == nil {
 		return AgentDelivery{}, false, nil
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" || id <= 0 {
 		return AgentDelivery{}, false, nil
 	}
-	row := s.reader().QueryRow(`
+	row := s.reader().QueryRow(
+		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, id, targetKind, targetID)
+	`,
+		id, targetKind, targetID,
+	)
 	d, err := scanAgentDelivery(row)
 	if err != nil {
 		if strings.Contains(err.Error(), "no rows") {
@@ -586,13 +567,11 @@ func (s *Store) GetPendingDelivery(targetKind, targetID string, id int64) (Agent
 	}
 	return d, true, nil
 }
-
 func (s *Store) DeletePendingDelivery(targetKind, targetID string, id int64) (AgentDelivery, bool, error) {
 	if s == nil || s.db == nil {
 		return AgentDelivery{}, false, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" || id <= 0 {
 		return AgentDelivery{}, false, nil
 	}
@@ -601,12 +580,14 @@ func (s *Store) DeletePendingDelivery(targetKind, targetID string, id int64) (Ag
 		return AgentDelivery{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	row := tx.QueryRow(`
+	row := tx.QueryRow(
+		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, id, targetKind, targetID)
+	`,
+		id, targetKind, targetID,
+	)
 	d, scanErr := scanAgentDelivery(row)
 	if scanErr != nil {
 		if strings.Contains(scanErr.Error(), "no rows") {
@@ -615,57 +596,58 @@ func (s *Store) DeletePendingDelivery(targetKind, targetID string, id int64) (Ag
 		return AgentDelivery{}, false, scanErr
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := tx.Exec(`
+	res, err := tx.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, now, id, targetKind, targetID)
+	`,
+		now, id, targetKind, targetID,
+	)
 	if err != nil {
 		return AgentDelivery{}, false, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return AgentDelivery{}, false, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return AgentDelivery{}, false, err
 	}
-	d.Status = DeliveryStatusDead
-	d.UpdatedAt = now
+	s.bumpDeliveryVersion()
+	d.Status, d.UpdatedAt = DeliveryStatusDead, now
 	return d, true, nil
 }
-
 func (s *Store) UpdatePendingDeliveryPayload(targetKind, targetID string, id int64, payloadJSON string) (AgentDelivery, bool, error) {
 	if s == nil || s.db == nil {
 		return AgentDelivery{}, false, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" || id <= 0 {
 		return AgentDelivery{}, false, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET payload_json = ?, updated_at = ?
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, payloadJSON, now, id, targetKind, targetID)
+	`,
+		payloadJSON, now, id, targetKind, targetID,
+	)
 	if err != nil {
 		return AgentDelivery{}, false, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return AgentDelivery{}, false, nil
 	}
+	s.bumpDeliveryVersion()
 	return s.GetPendingDelivery(targetKind, targetID, id)
 }
-
 func (s *Store) PromotePendingDelivery(targetKind, targetID string, id int64, priority int, mode string) (AgentDelivery, bool, error) {
 	if s == nil || s.db == nil {
 		return AgentDelivery{}, false, errors.New("state store unavailable")
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" || id <= 0 {
 		return AgentDelivery{}, false, nil
 	}
@@ -673,93 +655,109 @@ func (s *Store) PromotePendingDelivery(targetKind, targetID string, id int64, pr
 		priority = DeliveryPriorityFront
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
-		mode = DeliveryModeQueuedFront
-	}
+	mode = cmp.Or(mode, DeliveryModeQueuedFront)
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET priority = ?, mode = ?, updated_at = ?
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, priority, mode, now, id, targetKind, targetID)
+	`,
+		priority, mode, now, id, targetKind, targetID,
+	)
 	if err != nil {
 		return AgentDelivery{}, false, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return AgentDelivery{}, false, nil
 	}
+	s.bumpDeliveryVersion()
 	return s.GetPendingDelivery(targetKind, targetID, id)
 }
-
 func (s *Store) CountPendingDeliveries(targetKind, targetID string) (int, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	if targetKind == "" || targetID == "" {
 		return 0, nil
 	}
 	var n int
-	err := s.reader().QueryRow(`
+	err := s.reader().QueryRow(
+		`
 		SELECT COUNT(1)
 		FROM agent_deliveries
 		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
-	`, targetKind, targetID).Scan(&n)
+	`,
+		targetKind, targetID,
+	).Scan(&n)
 	return n, err
 }
-
 func (s *Store) AckDeliveryByID(id int64) error {
 	if s == nil || s.db == nil || id <= 0 {
 		return nil
 	}
 	now := formatFixedUTC(time.Now())
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'acked', updated_at = ?
 		WHERE id = ? AND status IN ('pending', 'in_flight')
-	`, now, id)
+	`,
+		now, id,
+	)
+	if err == nil {
+		s.bumpDeliveryVersion()
+	}
 	return err
 }
-
 func (s *Store) ReleaseDeliveryByID(id int64) error {
 	if s == nil || s.db == nil || id <= 0 {
 		return nil
 	}
 	now := formatFixedUTC(time.Now())
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'pending', dispatch_seq = 0, updated_at = ?
 		WHERE id = ? AND status = 'in_flight'
-	`, now, id)
+	`,
+		now, id,
+	)
+	if err == nil {
+		s.bumpDeliveryVersion()
+	}
 	return err
 }
-
 func (s *Store) ClaimDeliveryByID(targetKind, targetID string, id, dispatchSeq int64) (AgentDelivery, bool, error) {
 	if s == nil || s.db == nil || id <= 0 {
 		return AgentDelivery{}, false, nil
 	}
-	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
-	targetID = strings.TrimSpace(targetID)
+	targetKind, targetID = strings.ToLower(strings.TrimSpace(targetKind)), strings.TrimSpace(targetID)
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE agent_deliveries
 		SET status = 'in_flight', dispatch_seq = ?, updated_at = ?
 		WHERE id = ? AND target_kind = ? AND target_id = ? AND status = 'pending'
-	`, dispatchSeq, now, id, targetKind, targetID)
+	`,
+		dispatchSeq, now, id, targetKind, targetID,
+	)
 	if err != nil {
 		return AgentDelivery{}, false, err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return AgentDelivery{}, false, nil
 	}
-	row := s.db.QueryRow(`
+	s.bumpDeliveryVersion()
+	row := s.db.QueryRow(
+		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries
 		WHERE id = ?
-	`, id)
+	`,
+		id,
+	)
 	d, err := scanAgentDelivery(row)
 	if err != nil {
 		return AgentDelivery{}, false, err

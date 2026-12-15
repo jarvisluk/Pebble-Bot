@@ -22,16 +22,7 @@ func isCodexAppServerUnsupportedErr(err error) bool {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	for _, needle := range []string{
-		"unknown subcommand",
-		"unrecognized subcommand",
-		"no such subcommand",
-		"unknown command",
-		"unexpected argument",
-		"unknown option",
-		"unknown flag",
-		"found argument '--stdio' which wasn't expected",
-	} {
+	for _, needle := range []string{"unknown subcommand", "unrecognized subcommand", "no such subcommand", "unknown command", "unexpected argument", "unknown option", "unknown flag", "found argument '--stdio' which wasn't expected"} {
 		if strings.Contains(low, needle) {
 			return true
 		}
@@ -42,37 +33,21 @@ func isCodexAppServerUnsupportedErr(err error) bool {
 type codexAppProc struct {
 	*lineProc
 	acpTurnState
-	binary             string
-	workspace          string
-	threadID           string
-	model              string
-	agent              string
-	appliedModel       string
-	provider           string
-	serverName         string
-	serverVersion      string
-	permissionMode     string
-	workspaceSandbox   bool
-	envDigest          string
-	readOnlyPaths      map[string]struct{}
-	needsInstructions  bool
-	hasTotalBaseline   bool
-	prevTotalInput     int
-	prevTotalOutput    int
-	prevTotalCacheRead int
-	nextID             atomic.Int64
-	tempDir            string
-	cleanOnce          sync.Once
+	binary, workspace, threadID, model, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
+	workspaceSandbox                                                                                             bool
+	envDigest                                                                                                    string
+	readOnlyPaths                                                                                                map[string]struct{}
+	needsInstructions, hasTotalBaseline                                                                          bool
+	prevTotalInput, prevTotalOutput, prevTotalCacheRead                                                          int
+	nextID                                                                                                       atomic.Int64
+	tempDir                                                                                                      string
+	cleanOnce                                                                                                    sync.Once
 }
 
 func normalizeCodexModel(m string) string {
 	m = strings.TrimSpace(m)
-	if m == "default" {
-		return ""
-	}
-	return m
+	return zzPick(m == "default", "", m)
 }
-
 func (p *codexAppProc) coversReadOnlyPaths(paths []string) bool {
 	for _, dir := range paths {
 		dir = strings.TrimSpace(dir)
@@ -85,7 +60,6 @@ func (p *codexAppProc) coversReadOnlyPaths(paths []string) bool {
 	}
 	return true
 }
-
 func (p *codexAppProc) kill() {
 	p.lineProc.kill()
 	p.cleanOnce.Do(func() {
@@ -94,49 +68,30 @@ func (p *codexAppProc) kill() {
 		}
 	})
 }
-
 func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), error) {
-	bot := opts.Bot
-	mode := EffectivePermissionMode(opts)
-	envDigest := poolEnvDigest(opts)
-	agent := strings.TrimSpace(bot.Agent)
-	explicitDefault := strings.EqualFold(strings.TrimSpace(bot.Model), "default")
-	return h.pool.acquire(
-		bot.ID,
-		func(p *codexAppProc) bool {
-			if explicitDefault && p.model != "" {
-				return false
-			}
-			return p.binary == bin &&
-				p.workspace == bot.Workspace &&
-				p.agent == agent &&
-				opts.SessionID != "" &&
-				p.threadID == opts.SessionID &&
-				p.permissionMode == mode &&
-				p.workspaceSandbox == opts.WorkspaceSandbox &&
-				p.envDigest == envDigest &&
-				p.coversReadOnlyPaths(opts.ReadOnlyPaths)
-		},
-		func() (*codexAppProc, error) {
-			return h.startAppServerProc(ctx, bin, opts, false)
-		},
+	bot, mode, envDigest := opts.Bot, EffectivePermissionMode(opts), poolEnvDigest(opts)
+	agent, explicitDefault := strings.TrimSpace(bot.Agent), strings.EqualFold(strings.TrimSpace(bot.Model), "default")
+	return h.pool.acquire(bot.ID, func(p *codexAppProc) bool {
+		if explicitDefault && p.model != "" {
+			return false
+		}
+		return p.binary == bin && p.workspace == bot.Workspace && p.agent == agent && opts.SessionID != "" && p.threadID == opts.SessionID && p.permissionMode == mode && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+	},
+		func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, false) },
 	)
 }
-
 func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts RunOptions, ephemeral bool) (*codexAppProc, error) {
 	bot := opts.Bot
 	iso, err := prepareCodexHome(h.stateDir, opts)
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"app-server", "--stdio"}
-	roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths)
+	args, roDirs := []string{"app-server", "--stdio"}, normalizedReadOnlyPaths(opts.ReadOnlyPaths)
 	var readOnlySet map[string]struct{}
 	if len(roDirs) > 0 {
 		readOnlySet = make(map[string]struct{}, len(roDirs))
 		for _, dir := range roDirs {
-			readOnlySet[dir] = struct{}{}
-			args = append(args, "--add-dir", dir)
+			readOnlySet[dir], args = struct{}{}, append(args, "--add-dir", dir)
 		}
 	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
@@ -153,25 +108,12 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		env = setEnvVar(env, "CODEX_HOME", iso.dir)
 	}
 	cmd.Env = env
-
 	lp, err := startLineProc(cmd)
 	if err != nil {
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &codexAppProc{
-		lineProc:         lp,
-		binary:           bin,
-		workspace:        bot.Workspace,
-		model:            normalizeCodexModel(bot.Model),
-		agent:            strings.TrimSpace(bot.Agent),
-		permissionMode:   EffectivePermissionMode(opts),
-		workspaceSandbox: opts.WorkspaceSandbox,
-		envDigest:        poolEnvDigest(opts),
-		readOnlyPaths:    readOnlySet,
-		tempDir:          iso.tempDir,
-	}
-
+	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: normalizeCodexModel(bot.Model), agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -190,16 +132,10 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 	}
 	return ap, nil
 }
-
 func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) error {
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	raw, err := p.call(initCtx, "initialize", map[string]any{
-		"clientInfo": map[string]any{
-			"name":    "pebble",
-			"version": "1.0.0",
-		},
-	}, nil)
+	raw, err := p.call(initCtx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "pebble", "version": "1.0.0"}}, nil)
 	if err != nil {
 		return err
 	}
@@ -210,39 +146,23 @@ func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) er
 		} `json:"serverInfo"`
 	}
 	if json.Unmarshal(raw, &initOut) == nil && initOut.ServerInfo != nil {
-		p.serverName = strings.TrimSpace(initOut.ServerInfo.Name)
-		p.serverVersion = strings.TrimSpace(initOut.ServerInfo.Version)
+		p.serverName, p.serverVersion = strings.TrimSpace(initOut.ServerInfo.Name), strings.TrimSpace(initOut.ServerInfo.Version)
 	}
-	return p.send(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  "initialized",
-		"params":  map[string]any{},
-	})
+	return p.send(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})
 }
-
 func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemeral bool) error {
 	const codexSessionOpenTimeout = 60 * time.Second
-
-	bot := opts.Bot
-	mode := EffectivePermissionMode(opts)
+	bot, mode := opts.Bot, EffectivePermissionMode(opts)
 	approvalPolicy, sandboxMode, _ := codexPoliciesWithSandbox(mode, opts.WorkspaceSandbox)
-
 	cwd := bot.Workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	model := normalizeCodexModel(bot.Model)
-	agent := strings.TrimSpace(bot.Agent)
-
+	model, agent := normalizeCodexModel(bot.Model), strings.TrimSpace(bot.Agent)
 	var res json.RawMessage
 	var err error
 	if !ephemeral && opts.SessionID != "" {
-		params := map[string]any{
-			"threadId":       opts.SessionID,
-			"cwd":            cwd,
-			"approvalPolicy": approvalPolicy,
-			"sandbox":        sandboxMode,
-		}
+		params := map[string]any{"threadId": opts.SessionID, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode}
 		if model != "" {
 			params["model"] = model
 		}
@@ -256,8 +176,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				err = formatACPTimeoutError("codex app-server", "thread/resume", codexSessionOpenTimeout, p.stderr.String(), err)
 			}
-			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
-			if !fallback {
+			if fallback, retErr := classifyACPResumeError(opts.SessionID, err); !fallback {
 				return retErr
 			}
 			log.Printf("[codex] thread/resume %s unsupported, starting new thread: %v", opts.SessionID, err)
@@ -267,12 +186,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		}
 	}
 	if res == nil {
-		params := map[string]any{
-			"cwd":            cwd,
-			"approvalPolicy": approvalPolicy,
-			"sandbox":        sandboxMode,
-			"ephemeral":      ephemeral,
-		}
+		params := map[string]any{"cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode, "ephemeral": ephemeral}
 		if model != "" {
 			params["model"] = model
 		}
@@ -290,7 +204,6 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		}
 		p.needsInstructions = true
 	}
-
 	var out struct {
 		Thread *struct {
 			ID            string `json:"id"`
@@ -322,15 +235,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 	}
 	return nil
 }
-
 func (p *codexAppProc) call(ctx context.Context, method string, params any, onNotify func(rpcMessage)) (json.RawMessage, error) {
 	id := p.nextID.Add(1)
-	req := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	}
+	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
 	if err := p.send(req); err != nil {
 		return nil, err
 	}
@@ -362,34 +269,19 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 			gotID := strings.TrimSpace(string(msg.ID))
 			if gotID == wantID {
 				if msg.Error != nil {
-					return nil, &acpRPCError{
-						prefix:  "codex",
-						method:  method,
-						code:    msg.Error.Code,
-						message: msg.Error.Message,
-					}
+					return nil, &acpRPCError{prefix: "codex", method: method, code: msg.Error.Code, message: msg.Error.Message}
 				}
 				return msg.Result, nil
 			}
 		}
 	}
 }
-
 func (p *codexAppProc) sendInterrupt(turnID string) {
 	if !p.alive() || p.threadID == "" || turnID == "" {
 		return
 	}
-	_ = p.send(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      p.nextID.Add(1),
-		"method":  "turn/interrupt",
-		"params": map[string]any{
-			"threadId": p.threadID,
-			"turnId":   turnID,
-		},
-	})
+	_ = p.send(map[string]any{"jsonrpc": "2.0", "id": p.nextID.Add(1), "method": "turn/interrupt", "params": map[string]any{"threadId": p.threadID, "turnId": turnID}})
 }
-
 func (p *codexAppProc) drainBrieflyOnInterrupt(onNotify func(rpcMessage), isDone func() bool) {
 	timer := time.NewTimer(250 * time.Millisecond)
 	defer timer.Stop()
@@ -413,24 +305,16 @@ func (p *codexAppProc) drainBrieflyOnInterrupt(onNotify func(rpcMessage), isDone
 		}
 	}
 }
-
 func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 	rawID := append(json.RawMessage(nil), msg.ID...)
-
 	reply := func(result any) {
 		if p.alive() {
-			_ = p.send(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      rawID,
-				"result":  result,
-			})
+			_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": result})
 		}
 	}
-
 	resolvePerm := func(req PermissionRequest) PermissionResponse {
 		return p.resolvePermission(strings.TrimSpace(string(rawID)), req)
 	}
-
 	switch msg.Method {
 	case "item/commandExecution/requestApproval":
 		var params struct {
@@ -441,9 +325,7 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		}
 		_ = json.Unmarshal(msg.Params, &params)
 		summary := strings.TrimSpace(params.Command)
-		if summary == "" {
-			summary = strings.TrimSpace(params.Reason)
-		}
+		zzSet(summary == "", &summary, strings.TrimSpace(params.Reason))
 		rawInput := map[string]any{}
 		if params.Command != "" {
 			rawInput["command"] = params.Command
@@ -454,17 +336,8 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		if params.Reason != "" {
 			rawInput["reason"] = params.Reason
 		}
-		resp := resolvePerm(PermissionRequest{
-			ID:       params.ItemID,
-			ToolName: "command_execution",
-			Kind:     "shell",
-			Title:    "command_execution",
-			Summary:  truncatePermString(summary, 1000),
-			RawInput: rawInput,
-			Options:  StandardPermissionOptions(true),
-		})
+		resp := resolvePerm(PermissionRequest{ID: params.ItemID, ToolName: "command_execution", Kind: "shell", Title: "command_execution", Summary: truncatePermString(summary, 1000), RawInput: rawInput, Options: StandardPermissionOptions(true)})
 		reply(map[string]any{"decision": codexApprovalDecision(resp.Decision)})
-
 	case "item/fileChange/requestApproval":
 		var params struct {
 			ItemID    string `json:"itemId"`
@@ -473,9 +346,7 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		}
 		_ = json.Unmarshal(msg.Params, &params)
 		summary := strings.TrimSpace(params.Reason)
-		if summary == "" {
-			summary = strings.TrimSpace(params.GrantRoot)
-		}
+		zzSet(summary == "", &summary, strings.TrimSpace(params.GrantRoot))
 		rawInput := map[string]any{}
 		if params.ItemID != "" {
 			rawInput["itemId"] = params.ItemID
@@ -486,17 +357,8 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		if params.Reason != "" {
 			rawInput["reason"] = params.Reason
 		}
-		resp := resolvePerm(PermissionRequest{
-			ID:       params.ItemID,
-			ToolName: "file_change",
-			Kind:     "write",
-			Title:    "file_change",
-			Summary:  truncatePermString(summary, 1000),
-			RawInput: rawInput,
-			Options:  StandardPermissionOptions(true),
-		})
+		resp := resolvePerm(PermissionRequest{ID: params.ItemID, ToolName: "file_change", Kind: "write", Title: "file_change", Summary: truncatePermString(summary, 1000), RawInput: rawInput, Options: StandardPermissionOptions(true)})
 		reply(map[string]any{"decision": codexApprovalDecision(resp.Decision)})
-
 	case "item/permissions/requestApproval":
 		var params struct {
 			ItemID      string         `json:"itemId"`
@@ -516,35 +378,20 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 			rawInput["permissions"] = params.Permissions
 		}
 		summary := strings.TrimSpace(params.Reason)
-		if summary == "" {
-			summary = strings.TrimSpace(params.Cwd)
-		}
-		resp := resolvePerm(PermissionRequest{
-			ID:       params.ItemID,
-			ToolName: "permissions",
-			Kind:     "other",
-			Title:    "permissions",
-			Summary:  truncatePermString(summary, 1000),
-			RawInput: rawInput,
-			Options:  StandardPermissionOptions(true),
-		})
+		zzSet(summary == "", &summary, strings.TrimSpace(params.Cwd))
+		resp := resolvePerm(PermissionRequest{ID: params.ItemID, ToolName: "permissions", Kind: "other", Title: "permissions", Summary: truncatePermString(summary, 1000), RawInput: rawInput, Options: StandardPermissionOptions(true)})
 		switch resp.Decision {
 		case "allow_always":
 			granted := params.Permissions
-			if granted == nil {
-				granted = map[string]any{}
-			}
+			zzSet(granted == nil, &granted, map[string]any{})
 			reply(map[string]any{"permissions": granted, "scope": "session"})
 		case "allow_once":
 			granted := params.Permissions
-			if granted == nil {
-				granted = map[string]any{}
-			}
+			zzSet(granted == nil, &granted, map[string]any{})
 			reply(map[string]any{"permissions": granted, "scope": "turn"})
 		default:
 			reply(map[string]any{"permissions": map[string]any{}, "scope": "turn"})
 		}
-
 	case "item/tool/requestUserInput":
 		var params struct {
 			Questions []struct {
@@ -561,9 +408,7 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		_ = json.Unmarshal(msg.Params, &params)
 		qKey := "q:" + strings.TrimSpace(string(rawID))
 		p.turnMu.Lock()
-		hasTurn := p.hasTurn
-		turnCtx := p.turnCtx
-		onQuestion := p.turnOpts.OnQuestion
+		hasTurn, turnCtx, onQuestion := p.hasTurn, p.turnCtx, p.turnOpts.OnQuestion
 		if !hasTurn || onQuestion == nil || len(params.Questions) == 0 {
 			p.turnMu.Unlock()
 			reply(map[string]any{"answers": map[string]any{}})
@@ -582,7 +427,6 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		}
 		p.activePerms[qKey] = qEntry
 		p.turnMu.Unlock()
-
 		defer func() {
 			qCancel()
 			p.turnMu.Lock()
@@ -591,41 +435,19 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 			}
 			p.turnMu.Unlock()
 		}()
-
 		fields := make([]QuestionField, 0, len(params.Questions))
 		for _, q := range params.Questions {
 			var qOpts []QuestionOption
 			for _, o := range q.Options {
-				qOpts = append(qOpts, QuestionOption{
-					Value:       o.Label,
-					Label:       o.Label,
-					Description: o.Description,
-				})
+				qOpts = append(qOpts, QuestionOption{Value: o.Label, Label: o.Label, Description: o.Description})
 			}
-			fType := "text"
-			if len(qOpts) > 0 {
-				fType = "single"
-			}
-			title := strings.TrimSpace(q.Header)
-			desc := strings.TrimSpace(q.Question)
+			fType, title, desc := zzPick(len(qOpts) > 0, "single", "text"), strings.TrimSpace(q.Header), strings.TrimSpace(q.Question)
 			if title == "" {
-				title = desc
-				desc = ""
+				title, desc = desc, ""
 			}
-			fields = append(fields, QuestionField{
-				Key:         q.ID,
-				Title:       title,
-				Description: desc,
-				Type:        fType,
-				Required:    true,
-				Options:     qOpts,
-				Custom:      q.IsOther,
-			})
+			fields = append(fields, QuestionField{Key: q.ID, Title: title, Description: desc, Type: fType, Required: true, Options: qOpts, Custom: q.IsOther})
 		}
-		resp, err := onQuestion(qCtx, QuestionRequest{
-			ID:     strings.TrimSpace(string(rawID)),
-			Fields: fields,
-		})
+		resp, err := onQuestion(qCtx, QuestionRequest{ID: strings.TrimSpace(string(rawID)), Fields: fields})
 		if err != nil || resp.Cancelled {
 			reply(map[string]any{"answers": map[string]any{}})
 			return
@@ -636,21 +458,12 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 			outAnswers[q.ID] = map[string]any{"answers": vals}
 		}
 		reply(map[string]any{"answers": outAnswers})
-
 	default:
 		if p.alive() {
-			_ = p.send(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      rawID,
-				"error": map[string]any{
-					"code":    -32601,
-					"message": "method not supported",
-				},
-			})
+			_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "error": map[string]any{"code": -32601, "message": "method not supported"}})
 		}
 	}
 }
-
 func codexApprovalDecision(decision string) string {
 	switch decision {
 	case "allow_once":
@@ -663,7 +476,6 @@ func codexApprovalDecision(decision string) string {
 		return "decline"
 	}
 }
-
 func toStringList(v any) []string {
 	switch x := v.(type) {
 	case nil:

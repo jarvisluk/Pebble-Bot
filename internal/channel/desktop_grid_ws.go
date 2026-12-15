@@ -1,26 +1,22 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/coder/websocket"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/desktop"
 )
 
-const (
-	wsGridFrameJPEG byte = 0x10
-	wsSoloFrameJPEG byte = 0x11
-)
+const wsGridFrameJPEG, wsSoloFrameJPEG byte = 0x10, 0x11
 
 type gridClientMsg struct {
 	Type    string   `json:"type"`
@@ -28,14 +24,11 @@ type gridClientMsg struct {
 	MaxDim  int      `json:"maxDim,omitempty"`
 	MaxFPS  float64  `json:"maxFps,omitempty"`
 }
-
 type gridTargetSlot struct {
-	idx         uint8
-	target      string
-	lastHash    string
-	lastState   string
-	staticCount int
-	nextPollAt  time.Time
+	idx                         uint8
+	target, lastHash, lastState string
+	staticCount                 int
+	nextPollAt                  time.Time
 }
 
 func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request) {
@@ -49,20 +42,15 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		return
 	default:
 	}
-
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
 	defer conn.CloseNow()
-
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-
 	go func() {
 		select {
 		case <-resetCh:
@@ -71,17 +59,12 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		case <-ctx.Done():
 		}
 	}()
-
-	var (
-		mu       sync.Mutex
-		slots    []*gridTargetSlot
-		maxDim   = 640
-		maxFPS   = 2.0
-		paused   = false
-		subVer   uint64
-		writeMu  sync.Mutex
-		frameSeq atomic.Uint32
-	)
+	var mu sync.Mutex
+	var slots []*gridTargetSlot
+	var maxDim, maxFPS, paused = 640, 2.0, false
+	var subVer uint64
+	var writeMu sync.Mutex
+	var frameSeq atomic.Uint32
 	wakeCh := make(chan struct{}, 1)
 	triggerWake := func() {
 		select {
@@ -89,7 +72,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		default:
 		}
 	}
-
 	writeText := func(v any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -101,11 +83,9 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
-
 	writeBinaryFrame := func(targetIdx uint8, seq uint32, flags byte, jpegBytes []byte) error {
 		pkt := make([]byte, 7+len(jpegBytes))
-		pkt[0] = wsGridFrameJPEG
-		pkt[1] = targetIdx
+		pkt[0], pkt[1] = wsGridFrameJPEG, targetIdx
 		binary.BigEndian.PutUint32(pkt[2:6], seq)
 		pkt[6] = flags
 		copy(pkt[7:], jpegBytes)
@@ -115,7 +95,6 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		defer wcancel()
 		return conn.Write(wctx, websocket.MessageBinary, pkt)
 	}
-
 	go func() {
 		defer cancel()
 		for {
@@ -129,8 +108,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "subscribe":
-				clean := make([]*gridTargetSlot, 0, len(msg.Targets))
-				seen := make(map[string]bool)
+				clean, seen := make([]*gridTargetSlot, 0, len(msg.Targets)), make(map[string]bool)
 				for _, raw := range msg.Targets {
 					t := desktop.NormalizeTarget(raw)
 					if t == "" || seen[t] {
@@ -140,10 +118,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 					if len(clean) >= 16 {
 						break
 					}
-					clean = append(clean, &gridTargetSlot{
-						idx:    uint8(len(clean)),
-						target: t,
-					})
+					clean = append(clean, &gridTargetSlot{idx: uint8(len(clean)), target: t})
 				}
 				mu.Lock()
 				slots = clean
@@ -155,21 +130,12 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 				}
 				paused = false
 				subVer++
-				ver := subVer
-				snapDim := maxDim
-				snapFPS := maxFPS
-				targetList := make([]string, len(clean))
+				ver, snapDim, snapFPS, targetList := subVer, maxDim, maxFPS, make([]string, len(clean))
 				for i, sl := range clean {
 					targetList[i] = sl.target
 				}
 				mu.Unlock()
-				_ = writeText(map[string]any{
-					"type":    "subscribed",
-					"version": ver,
-					"targets": targetList,
-					"maxDim":  snapDim,
-					"maxFps":  snapFPS,
-				})
+				_ = writeText(map[string]any{"type": "subscribed", "version": ver, "targets": targetList, "maxDim": snapDim, "maxFps": snapFPS})
 				triggerWake()
 			case "pause":
 				mu.Lock()
@@ -186,11 +152,8 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}()
-
-	selfHostID := s.selfHostID()
-	ticker := time.NewTicker(250 * time.Millisecond)
+	selfHostID, ticker := s.selfHostID(), time.NewTicker(250*time.Millisecond)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -198,30 +161,21 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		case <-wakeCh:
 		case <-ticker.C:
 		}
-
 		mu.Lock()
-		isPaused := paused
-		curDim := maxDim
-		curFPS := maxFPS
-		curVer := subVer
-		curSlots := append([]*gridTargetSlot(nil), slots...)
+		isPaused, curDim, curFPS, curVer, curSlots := paused, maxDim, maxFPS, subVer, append([]*gridTargetSlot(nil), slots...)
 		mu.Unlock()
-
 		if isPaused || len(curSlots) == 0 {
 			continue
 		}
-
 		baseInterval := time.Duration(float64(time.Second) / curFPS)
 		if baseInterval < 250*time.Millisecond {
 			baseInterval = 250 * time.Millisecond
 		}
 		now := time.Now()
 		var wg sync.WaitGroup
-
 		for _, sl := range curSlots {
 			mu.Lock()
-			skip := !sl.nextPollAt.IsZero() && now.Before(sl.nextPollAt)
-			prevHash := sl.lastHash
+			skip, prevHash := !sl.nextPollAt.IsZero() && now.Before(sl.nextPollAt), sl.lastHash
 			mu.Unlock()
 			if skip {
 				continue
@@ -231,9 +185,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 				defer wg.Done()
 				fctx, fcancel := context.WithTimeout(ctx, 4*time.Second)
 				defer fcancel()
-
 				jpegBytes, hash, stateStr, unchanged, ferr := s.fetchGridThumb(fctx, selfHostID, slot.target, curDim, 62, ifNoneMatch)
-
 				mu.Lock()
 				if subVer != curVer || paused || ctx.Err() != nil {
 					mu.Unlock()
@@ -241,8 +193,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 				}
 				stateChanged := false
 				if stateStr != "" && stateStr != slot.lastState {
-					slot.lastState = stateStr
-					stateChanged = true
+					slot.lastState, stateChanged = stateStr, true
 				}
 				sendFrame := false
 				switch {
@@ -260,20 +211,13 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 					}
 					slot.nextPollAt = time.Now().Add(delay)
 				default:
-					slot.staticCount = 0
-					slot.lastHash = hash
+					slot.staticCount, slot.lastHash = 0, hash
 					slot.nextPollAt = time.Now().Add(baseInterval)
 					sendFrame = true
 				}
 				mu.Unlock()
-
 				if stateChanged {
-					_ = writeText(map[string]any{
-						"type":   "target_state",
-						"target": slot.target,
-						"idx":    slot.idx,
-						"state":  stateStr,
-					})
+					_ = writeText(map[string]any{"type": "target_state", "target": slot.target, "idx": slot.idx, "state": stateStr})
 				}
 				if sendFrame {
 					seq := frameSeq.Add(1)
@@ -286,14 +230,7 @@ func (s *HTTPServer) handleDesktopGridWS(w http.ResponseWriter, r *http.Request)
 		wg.Wait()
 	}
 }
-
-func (s *HTTPServer) fetchGridThumb(
-	ctx context.Context,
-	selfHostID string,
-	target string,
-	maxDim, quality int,
-	ifNoneMatchHash string,
-) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
+func (s *HTTPServer) fetchGridThumb(ctx context.Context, selfHostID, target string, maxDim, quality int, ifNoneMatchHash string) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
 	spec := desktop.ParseTarget(target)
 	if spec.IsLocalFor(selfHostID) {
 		eng, eerr := s.localDeskPool().ForSlot(spec.VirtualSlot)
@@ -303,9 +240,7 @@ func (s *HTTPServer) fetchGridThumb(
 		fr, h, pState, ferr := eng.FrameIfAwake(ctx, maxDim, quality)
 		if errors.Is(ferr, desktop.ErrVirtualScreenAsleep) {
 			st := string(pState)
-			if st == "" {
-				st = "frozen"
-			}
+			st = cmp.Or(st, "frozen")
 			return nil, "", st, false, nil
 		}
 		if ferr != nil {
@@ -323,13 +258,10 @@ func (s *HTTPServer) fetchGridThumb(
 		}
 		return raw, h, "live", false, nil
 	}
-
 	if spec.IsPeerHost(selfHostID) {
 		return s.fetchPeerGridThumb(ctx, spec.HostID, spec.VirtualSlot, maxDim, quality, ifNoneMatchHash)
 	}
-
-	n, found := s.nodes().Get(spec.NodeID)
-	if !found || !n.Connected {
+	if n, found := s.nodes().Get(spec.NodeID); !found || !n.Connected {
 		return nil, "", "offline", false, nil
 	}
 	var thumbResp struct {
@@ -339,21 +271,10 @@ func (s *HTTPServer) fetchGridThumb(
 		Hash       string `json:"hash"`
 		JPEGBase64 string `json:"jpegBase64"`
 	}
-	rerr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_thumb", withSlotArg(map[string]any{
-		"maxDim":          maxDim,
-		"quality":         quality,
-		"ifNoneMatchHash": ifNoneMatchHash,
-	}, spec.VirtualSlot), 3500*time.Millisecond, &thumbResp)
-	if rerr != nil {
-		errLower := strings.ToLower(rerr.Error())
-		if strings.Contains(errLower, "unknown desktop action") ||
-			strings.Contains(errLower, "unsupported node action") ||
-			strings.Contains(errLower, "unsupported action") {
+	if rerr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_thumb", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality, "ifNoneMatchHash": ifNoneMatchHash}, spec.VirtualSlot), 3500*time.Millisecond, &thumbResp); rerr != nil {
+		if errLower := strings.ToLower(rerr.Error()); strings.Contains(errLower, "unknown desktop action") || strings.Contains(errLower, "unsupported node action") || strings.Contains(errLower, "unsupported action") {
 			var fr desktop.FrameResult
-			if ferr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{
-				"maxDim":  maxDim,
-				"quality": quality,
-			}, spec.VirtualSlot), 3500*time.Millisecond, &fr); ferr != nil {
+			if ferr := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 3500*time.Millisecond, &fr); ferr != nil {
 				if desktop.IsScreenRecordingDeniedError(ferr) {
 					return nil, "", "permission_denied", false, ferr
 				}
@@ -376,15 +297,10 @@ func (s *HTTPServer) fetchGridThumb(
 	}
 	if thumbResp.Asleep {
 		st := thumbResp.PowerState
-		if st == "" {
-			st = "frozen"
-		}
+		st = cmp.Or(st, "frozen")
 		return nil, "", st, false, nil
 	}
-	if thumbResp.Unchanged {
-		return nil, thumbResp.Hash, "live", true, nil
-	}
-	if thumbResp.JPEGBase64 == "" {
+	if thumbResp.Unchanged || thumbResp.JPEGBase64 == "" {
 		return nil, thumbResp.Hash, "live", true, nil
 	}
 	raw, derr := base64.StdEncoding.DecodeString(thumbResp.JPEGBase64)

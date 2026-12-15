@@ -11,7 +11,4 @@ func resolveCachedRootReal(rootPath string) (string, bool) {
 	}
 	return real, true
 }
-
-func resolveRelFast(rootReal, relSlash string) (string, bool, error) {
-	return "", false, nil
-}
+func resolveRelFast(rootReal, relSlash string) (string, bool, error) { return "", false, nil }

@@ -1,551 +1,72 @@
-export type BotSortMode = 'recent' | 'manual';
-
-export interface BotGroup {
-  id: string;
-  name: string;
-  botIds: string[];
-  collapsed: boolean;
-}
-
-export interface BotManualEntry {
-  type: 'bot' | 'group';
-  id: string;
-}
-
-export interface BotListLayoutState {
-  sortMode: BotSortMode;
-  pinnedIds: string[];
-  groups: BotGroup[];
-  entries: BotManualEntry[];
-}
-
-export interface BotLike {
-  id: string;
-  name: string;
-  tag?: string;
-  description?: string;
-}
-
-export type ResolvedManualItem<T extends BotLike> =
-  | { kind: 'bot'; bot: T }
-  | { kind: 'group'; group: BotGroup; members: T[] };
-
-export interface ResolvedBotList<T extends BotLike> {
-  pinned: T[];
-  recentUnpinned: T[];
-  manualItems: Array<ResolvedManualItem<T>>;
-  searchResults: T[];
-  isSearching: boolean;
-  showPinnedDivider: boolean;
-  isEmpty: boolean;
-}
-
-const SORT_KEY = 'bothub.botSortMode';
-const PINNED_KEY = 'bothub.pinnedBots';
-const GROUPS_KEY = 'bothub.botGroups';
-const ENTRIES_KEY = 'bothub.botManualEntries';
-
-function dedupe(ids: string[]): string[] {
-  const seen = new Set<string>();
-  return ids.filter((id) => {
-    if (!id || seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-}
-
-function dedupeEntries(entries: BotManualEntry[]): BotManualEntry[] {
-  const seen = new Set<string>();
-  return entries.filter((e) => {
-    const key = `${e.type}:${e.id}`;
-    if (!e.id || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-export function createEmptyBotListLayout(): BotListLayoutState {
-  return {
-    sortMode: 'recent',
-    pinnedIds: [],
-    groups: [],
-    entries: [],
-  };
-}
-
+export type BotSortMode = 'recent' | 'manual'; export interface BotGroup { id: string; name: string; botIds: string[]; collapsed: boolean; } export interface BotManualEntry { type: 'bot' | 'group'; id: string; } export interface BotListLayoutState { sortMode: BotSortMode; pinnedIds: string[]; groups: BotGroup[]; entries: BotManualEntry[]; } export interface BotLike { id: string; name: string; tag?: string; description?: string; } export type ResolvedManualItem<T extends BotLike> = | { kind: 'bot'; bot: T; } | { kind: 'group'; group: BotGroup; members: T[]; };
+export interface ResolvedBotList<T extends BotLike> { pinned: T[]; recentUnpinned: T[]; manualItems: Array<ResolvedManualItem<T>>; searchResults: T[]; isSearching: boolean; showPinnedDivider: boolean; isEmpty: boolean; } const SORT_KEY = 'bothub.botSortMode'; const PINNED_KEY = 'bothub.pinnedBots'; const GROUPS_KEY = 'bothub.botGroups'; const ENTRIES_KEY = 'bothub.botManualEntries'; function dedupe(ids: string[]): string[] { const seen = new Set<string>(); return ids.filter((id) => { if (!id || seen.has(id)) return false; seen.add(id); return true; }); }
+function dedupeEntries(entries: BotManualEntry[]): BotManualEntry[] { const seen = new Set<string>(); return entries.filter((e) => { const key = `${e.type}:${e.id}`; if (!e.id || seen.has(key)) return false; seen.add(key); return true; }); } export function createEmptyBotListLayout(): BotListLayoutState { return { sortMode: 'recent', pinnedIds: [], groups: [], entries: [] }; }
 export function loadBotListLayout(): BotListLayoutState {
   try {
-    const rawSort = localStorage.getItem(SORT_KEY);
-    const sortMode: BotSortMode = rawSort === 'manual' ? 'manual' : 'recent';
-    const pinnedRaw = JSON.parse(localStorage.getItem(PINNED_KEY) || '[]');
-    const groupsRaw = JSON.parse(localStorage.getItem(GROUPS_KEY) || '[]');
-    const entriesRaw = JSON.parse(localStorage.getItem(ENTRIES_KEY) || '[]');
-    const pinnedIds = Array.isArray(pinnedRaw) ? dedupe(pinnedRaw.filter((x): x is string => typeof x === 'string')) : [];
-    const groups: BotGroup[] = Array.isArray(groupsRaw)
-      ? groupsRaw
-          .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
-          .map((g) => ({
-            id: typeof g.id === 'string' ? g.id : '',
-            name: typeof g.name === 'string' ? g.name : '',
-            botIds: Array.isArray(g.botIds) ? dedupe(g.botIds.filter((x): x is string => typeof x === 'string')) : [],
-            collapsed: Boolean(g.collapsed),
-          }))
-          .filter((g) => g.id && g.name)
-      : [];
-    const entries: BotManualEntry[] = Array.isArray(entriesRaw)
-      ? dedupeEntries(
-          entriesRaw
-            .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
-            .map((e) => ({
-              type: e.type === 'group' ? 'group' : 'bot',
-              id: typeof e.id === 'string' ? e.id : '',
-            }))
-        )
-      : [];
-    return { sortMode, pinnedIds, groups, entries };
+    const rawSort = localStorage.getItem(SORT_KEY); const sortMode: BotSortMode = rawSort === 'manual' ? 'manual' : 'recent'; const pinnedRaw = JSON.parse(localStorage.getItem(PINNED_KEY) || '[]'); const groupsRaw = JSON.parse(localStorage.getItem(GROUPS_KEY) || '[]'); const entriesRaw = JSON.parse(localStorage.getItem(ENTRIES_KEY) || '[]'); const pinnedIds = Array.isArray(pinnedRaw) ? dedupe(pinnedRaw.filter((x): x is string => typeof x === 'string')) : []; const groups: BotGroup[] = Array.isArray(groupsRaw) ? groupsRaw .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object')) .map((g) => ({ id: typeof g.id === 'string' ? g.id : '', name: typeof g.name === 'string' ? g.name : '', botIds: Array.isArray(g.botIds) ? dedupe(g.botIds.filter((x): x is string => typeof x === 'string')) : [], collapsed: Boolean(g.collapsed) })) .filter((g) => g.id && g.name) : []; const entries: BotManualEntry[] = Array.isArray(entriesRaw) ? dedupeEntries(entriesRaw .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object')) .map((e) => ({ type: e.type === 'group' ? 'group' : 'bot', id: typeof e.id === 'string' ? e.id : '' }))) : []; return { sortMode, pinnedIds, groups, entries };
   } catch {
     return createEmptyBotListLayout();
   }
 }
-
-export function saveBotListLayout(state: BotListLayoutState): void {
-  try {
-    localStorage.setItem(SORT_KEY, state.sortMode);
-    localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedIds));
-    localStorage.setItem(GROUPS_KEY, JSON.stringify(state.groups));
-    localStorage.setItem(ENTRIES_KEY, JSON.stringify(state.entries));
-  } catch {}
-}
-
-export function groupIdForBot(state: BotListLayoutState, botId: string): string | null {
-  return state.groups.find((g) => g.botIds.includes(botId))?.id ?? null;
-}
-
-export function flattenedManualBotIds(state: BotListLayoutState): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const groupMap = new Map(state.groups.map((g) => [g.id, g]));
-  for (const e of state.entries) {
-    if (e.type === 'group') {
-      const g = groupMap.get(e.id);
-      if (g) {
-        for (const bid of g.botIds) {
-          if (!seen.has(bid)) {
-            seen.add(bid);
-            out.push(bid);
-          }
-        }
-      }
-    } else if (!seen.has(e.id)) {
-      seen.add(e.id);
-      out.push(e.id);
-    }
-  }
-  for (const g of state.groups) {
-    for (const bid of g.botIds) {
-      if (!seen.has(bid)) {
-        seen.add(bid);
-        out.push(bid);
-      }
-    }
-  }
-  return out;
-}
-
+export function saveBotListLayout(state: BotListLayoutState): void { try { localStorage.setItem(SORT_KEY, state.sortMode); localStorage.setItem(PINNED_KEY, JSON.stringify(state.pinnedIds)); localStorage.setItem(GROUPS_KEY, JSON.stringify(state.groups)); localStorage.setItem(ENTRIES_KEY, JSON.stringify(state.entries)); } catch {} } export function groupIdForBot(state: BotListLayoutState, botId: string): string | null { return state.groups.find((g) => g.botIds.includes(botId))?.id ?? null; }
+export function flattenedManualBotIds(state: BotListLayoutState): string[] { const out: string[] = []; const seen = new Set<string>(); const groupMap = new Map(state.groups.map((g) => [g.id, g])); for (const e of state.entries) { if (e.type === 'group') { const g = groupMap.get(e.id); if (g) { for (const bid of g.botIds) { if (!seen.has(bid)) { seen.add(bid); out.push(bid); } } } } else if (!seen.has(e.id)) { seen.add(e.id); out.push(e.id); } } for (const g of state.groups) { for (const bid of g.botIds) { if (!seen.has(bid)) { seen.add(bid); out.push(bid); } } } return out; }
 function materializeEntries(state: BotListLayoutState, allBotIds: string[]): BotListLayoutState {
-  const validBotSet = new Set(allBotIds);
-  const validGroupSet = new Set(state.groups.map((g) => g.id));
-  const groupedBotSet = new Set(state.groups.flatMap((g) => g.botIds));
-  const next: BotManualEntry[] = [];
-  const seen = new Set<string>();
-
-  for (const e of state.entries) {
-    const key = `${e.type}:${e.id}`;
-    if (e.type === 'group') {
-      if (validGroupSet.has(e.id) && !seen.has(key)) {
-        seen.add(key);
-        next.push(e);
-      }
-    } else if (validBotSet.has(e.id) && !groupedBotSet.has(e.id) && !seen.has(key)) {
-      seen.add(key);
-      next.push(e);
-    }
-  }
-  for (const g of state.groups) {
-    const key = `group:${g.id}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      next.push({ type: 'group', id: g.id });
-    }
-  }
-  for (const bid of allBotIds) {
-    const key = `bot:${bid}`;
-    if (!groupedBotSet.has(bid) && !seen.has(key)) {
-      seen.add(key);
-      next.push({ type: 'bot', id: bid });
-    }
-  }
-  return { ...state, entries: next };
+  const validBotSet = new Set(allBotIds); const validGroupSet = new Set(state.groups.map((g) => g.id)); const groupedBotSet = new Set(state.groups.flatMap((g) => g.botIds)); const next: BotManualEntry[] = []; const seen = new Set<string>(); for (const e of state.entries) { const key = `${e.type}:${e.id}`; if (e.type === 'group') { if (validGroupSet.has(e.id) && !seen.has(key)) { seen.add(key); next.push(e); } } else if (validBotSet.has(e.id) && !groupedBotSet.has(e.id) && !seen.has(key)) { seen.add(key); next.push(e); } }
+  for (const g of state.groups) { const key = `group:${g.id}`; if (!seen.has(key)) { seen.add(key); next.push({ type: 'group', id: g.id }); } } for (const bid of allBotIds) { const key = `bot:${bid}`; if (!groupedBotSet.has(bid) && !seen.has(key)) { seen.add(key); next.push({ type: 'bot', id: bid }); } } return { ...state, entries: next };
 }
-
-export function setSortMode(state: BotListLayoutState, sortMode: BotSortMode): BotListLayoutState {
-  return state.sortMode === sortMode ? state : { ...state, sortMode };
-}
-
-export function togglePinBot(state: BotListLayoutState, botId: string): BotListLayoutState {
-  const exists = state.pinnedIds.includes(botId);
-  const pinnedIds = exists ? state.pinnedIds.filter((id) => id !== botId) : [botId, ...state.pinnedIds];
-  return { ...state, pinnedIds: dedupe(pinnedIds) };
-}
-
-export function reorderPinnedBots(
-  state: BotListLayoutState,
-  draggedId: string,
-  targetId: string,
-  validBotIds: string[]
-): BotListLayoutState {
-  if (draggedId === targetId) return state;
-  const validSet = new Set(validBotIds);
-  const next = dedupe(state.pinnedIds.filter((id) => validSet.has(id)));
-  const from = next.indexOf(draggedId);
-  const to = next.indexOf(targetId);
-  if (from < 0 || to < 0 || from === to) return state;
-  const [moved] = next.splice(from, 1);
-  next.splice(to, 0, moved);
-  return { ...state, pinnedIds: next };
-}
-
+export function setSortMode(state: BotListLayoutState, sortMode: BotSortMode): BotListLayoutState { return state.sortMode === sortMode ? state : { ...state, sortMode }; } export function togglePinBot(state: BotListLayoutState, botId: string): BotListLayoutState { const exists = state.pinnedIds.includes(botId); const pinnedIds = exists ? state.pinnedIds.filter((id) => id !== botId) : [botId, ...state.pinnedIds]; return { ...state, pinnedIds: dedupe(pinnedIds) }; }
+export function reorderPinnedBots(state: BotListLayoutState, draggedId: string, targetId: string, validBotIds: string[]): BotListLayoutState { if (draggedId === targetId) return state; const validSet = new Set(validBotIds); const next = dedupe(state.pinnedIds.filter((id) => validSet.has(id))); const from = next.indexOf(draggedId); const to = next.indexOf(targetId); if (from < 0 || to < 0 || from === to) return state; const [moved] = next.splice(from, 1); next.splice(to, 0, moved); return { ...state, pinnedIds: next }; }
 export function createBotGroup(
-  state: BotListLayoutState,
-  name: string,
-  allBotIds: string[],
-  initialBotId?: string | null,
-  idOverride?: string
-): { state: BotListLayoutState; groupId: string | null } {
-  const trimmed = name.trim();
-  if (!trimmed) return { state, groupId: null };
-  const base = materializeEntries(state, allBotIds);
-  const groupId = idOverride || `grp_${Math.random().toString(36).slice(2, 10)}`;
-
-  let nextPinned = [...base.pinnedIds];
-  const nextGroups = base.groups.map((g) => ({ ...g, botIds: [...g.botIds] }));
-  const nextEntries = [...base.entries];
-  let insertAt = 0;
-  const initialMembers: string[] = [];
-
+  state: BotListLayoutState, name: string, allBotIds: string[], initialBotId?: string | null, idOverride?: string
+): { state: BotListLayoutState; groupId: string | null; } {
+  const trimmed = name.trim(); if (!trimmed) return { state, groupId: null }; const base = materializeEntries(state, allBotIds); const groupId = idOverride || `grp_${Math.random().toString(36).slice(2, 10)}`; let nextPinned = [...base.pinnedIds]; const nextGroups = base.groups.map((g) => ({ ...g, botIds: [...g.botIds] })); const nextEntries = [...base.entries]; let insertAt = 0; const initialMembers: string[] = [];
   if (initialBotId) {
-    nextPinned = nextPinned.filter((id) => id !== initialBotId);
-    const oldGroupIdx = nextGroups.findIndex((g) => g.botIds.includes(initialBotId));
-    if (oldGroupIdx >= 0) {
-      const oldGroupId = nextGroups[oldGroupIdx].id;
-      nextGroups[oldGroupIdx].botIds = nextGroups[oldGroupIdx].botIds.filter((id) => id !== initialBotId);
-      const entryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === oldGroupId);
-      if (entryIdx >= 0) insertAt = entryIdx + 1;
-    } else {
-      const entryIdx = nextEntries.findIndex((e) => e.type === 'bot' && e.id === initialBotId);
-      if (entryIdx >= 0) {
-        insertAt = entryIdx;
-        nextEntries.splice(entryIdx, 1);
-      }
-    }
+    nextPinned = nextPinned.filter((id) => id !== initialBotId); const oldGroupIdx = nextGroups.findIndex((g) => g.botIds.includes(initialBotId)); if (oldGroupIdx >= 0) { const oldGroupId = nextGroups[oldGroupIdx].id; nextGroups[oldGroupIdx].botIds = nextGroups[oldGroupIdx].botIds.filter((id) => id !== initialBotId); const entryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === oldGroupId); if (entryIdx >= 0) insertAt = entryIdx + 1; } else { const entryIdx = nextEntries.findIndex((e) => e.type === 'bot' && e.id === initialBotId); if (entryIdx >= 0) { insertAt = entryIdx; nextEntries.splice(entryIdx, 1); } }
     initialMembers.push(initialBotId);
   }
-
-  nextGroups.push({ id: groupId, name: trimmed, botIds: initialMembers, collapsed: false });
-  const clamped = Math.max(0, Math.min(insertAt, nextEntries.length));
-  nextEntries.splice(clamped, 0, { type: 'group', id: groupId });
-
-  return {
-    state: {
-      sortMode: 'manual',
-      pinnedIds: nextPinned,
-      groups: nextGroups,
-      entries: nextEntries,
-    },
-    groupId,
-  };
+  nextGroups.push({ id: groupId, name: trimmed, botIds: initialMembers, collapsed: false }); const clamped = Math.max(0, Math.min(insertAt, nextEntries.length)); nextEntries.splice(clamped, 0, { type: 'group', id: groupId }); return { state: { sortMode: 'manual', pinnedIds: nextPinned, groups: nextGroups, entries: nextEntries }, groupId };
 }
-
-export function renameBotGroup(state: BotListLayoutState, groupId: string, name: string): BotListLayoutState {
-  const trimmed = name.trim();
-  if (!trimmed || !state.groups.some((g) => g.id === groupId)) return state;
-  return {
-    ...state,
-    groups: state.groups.map((g) => (g.id === groupId ? { ...g, name: trimmed } : g)),
-  };
-}
-
+export function renameBotGroup(state: BotListLayoutState, groupId: string, name: string): BotListLayoutState { const trimmed = name.trim(); if (!trimmed || !state.groups.some((g) => g.id === groupId)) return state; return { ...state, groups: state.groups.map((g) => (g.id === groupId ? { ...g, name: trimmed } : g)) }; }
 export function dissolveBotGroup(state: BotListLayoutState, groupId: string): BotListLayoutState {
-  const target = state.groups.find((g) => g.id === groupId);
-  if (!target) return state;
-  const nextGroups = state.groups.filter((g) => g.id !== groupId);
-  const nextEntries = [...state.entries];
-  const entryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === groupId);
-  const replacements: BotManualEntry[] = target.botIds.map((id) => ({ type: 'bot', id }));
-  if (entryIdx >= 0) {
-    nextEntries.splice(entryIdx, 1, ...replacements);
-  } else {
-    nextEntries.push(...replacements);
-  }
-  return {
-    ...state,
-    groups: nextGroups,
-    entries: dedupeEntries(nextEntries),
-  };
+  const target = state.groups.find((g) => g.id === groupId); if (!target) return state; const nextGroups = state.groups.filter((g) => g.id !== groupId); const nextEntries = [...state.entries]; const entryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === groupId); const replacements: BotManualEntry[] = target.botIds.map((id) => ({ type: 'bot', id })); if (entryIdx >= 0) { nextEntries.splice(entryIdx, 1, ...replacements); } else { nextEntries.push(...replacements); } return { ...state, groups: nextGroups, entries: dedupeEntries(nextEntries) };
 }
-
-export function toggleBotGroupCollapsed(state: BotListLayoutState, groupId: string): BotListLayoutState {
-  if (!state.groups.some((g) => g.id === groupId)) return state;
-  return {
-    ...state,
-    groups: state.groups.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g)),
-  };
-}
-
+export function toggleBotGroupCollapsed(state: BotListLayoutState, groupId: string): BotListLayoutState { if (!state.groups.some((g) => g.id === groupId)) return state; return { ...state, groups: state.groups.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g)) }; }
 export function moveBotToGroup(
-  state: BotListLayoutState,
-  botId: string,
-  groupId: string | null,
-  allBotIds: string[]
+  state: BotListLayoutState, botId: string, groupId: string | null, allBotIds: string[]
 ): BotListLayoutState {
-  const base = materializeEntries(state, allBotIds);
-  const oldGroupId = groupIdForBot(base, botId);
-
+  const base = materializeEntries(state, allBotIds); const oldGroupId = groupIdForBot(base, botId);
   if (groupId !== null) {
-    const targetIdx = base.groups.findIndex((g) => g.id === groupId);
-    if (targetIdx < 0) return state;
-    const wasPinned = base.pinnedIds.includes(botId);
-    if (oldGroupId === groupId && !wasPinned) return state;
-    const nextPinned = base.pinnedIds.filter((id) => id !== botId);
-    const nextGroups = base.groups.map((g, idx) => ({
-      ...g,
-      botIds: idx === targetIdx ? [...g.botIds.filter((id) => id !== botId), botId] : g.botIds.filter((id) => id !== botId),
-    }));
-    const nextEntries = base.entries.filter((e) => !(e.type === 'bot' && e.id === botId));
-    return {
-      sortMode: 'manual',
-      pinnedIds: nextPinned,
-      groups: nextGroups,
-      entries: nextEntries,
-    };
+    const targetIdx = base.groups.findIndex((g) => g.id === groupId); if (targetIdx < 0) return state; const wasPinned = base.pinnedIds.includes(botId); if (oldGroupId === groupId && !wasPinned) return state; const nextPinned = base.pinnedIds.filter((id) => id !== botId); const nextGroups = base.groups.map((g, idx) => ({ ...g, botIds: idx === targetIdx ? [...g.botIds.filter((id) => id !== botId), botId] : g.botIds.filter((id) => id !== botId) })); const nextEntries = base.entries.filter((e) => !(e.type === 'bot' && e.id === botId)); return { sortMode: 'manual', pinnedIds: nextPinned, groups: nextGroups, entries: nextEntries };
   }
-
-  if (oldGroupId === null) return state;
-  const nextGroups = base.groups.map((g) => ({
-    ...g,
-    botIds: g.botIds.filter((id) => id !== botId),
-  }));
-  const nextEntries = base.entries.filter((e) => !(e.type === 'bot' && e.id === botId));
-  const oldEntryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === oldGroupId);
-  if (oldEntryIdx >= 0) {
-    nextEntries.splice(oldEntryIdx + 1, 0, { type: 'bot', id: botId });
-  } else {
-    nextEntries.push({ type: 'bot', id: botId });
-  }
-  return { ...base, groups: nextGroups, entries: nextEntries };
+  if (oldGroupId === null) return state; const nextGroups = base.groups.map((g) => ({ ...g, botIds: g.botIds.filter((id) => id !== botId) })); const nextEntries = base.entries.filter((e) => !(e.type === 'bot' && e.id === botId)); const oldEntryIdx = nextEntries.findIndex((e) => e.type === 'group' && e.id === oldGroupId); if (oldEntryIdx >= 0) { nextEntries.splice(oldEntryIdx + 1, 0, { type: 'bot', id: botId }); } else { nextEntries.push({ type: 'bot', id: botId }); } return { ...base, groups: nextGroups, entries: nextEntries };
 }
-
 export function reorderManualBot(
-  state: BotListLayoutState,
-  draggedId: string,
-  targetBotId: string,
-  allBotIds: string[]
+  state: BotListLayoutState, draggedId: string, targetBotId: string, allBotIds: string[]
 ): BotListLayoutState {
-  if (draggedId === targetBotId) return state;
-  if (state.pinnedIds.includes(draggedId) || state.pinnedIds.includes(targetBotId)) return state;
-  const base = materializeEntries(state, allBotIds);
-  const nextGroups = base.groups.map((g) => ({ ...g, botIds: [...g.botIds] }));
-  const nextEntries = [...base.entries];
-
-  const targetGroupIdx = nextGroups.findIndex((g) => g.botIds.includes(targetBotId));
+  if (draggedId === targetBotId) return state; if (state.pinnedIds.includes(draggedId) || state.pinnedIds.includes(targetBotId)) return state; const base = materializeEntries(state, allBotIds); const nextGroups = base.groups.map((g) => ({ ...g, botIds: [...g.botIds] })); const nextEntries = [...base.entries]; const targetGroupIdx = nextGroups.findIndex((g) => g.botIds.includes(targetBotId));
   if (targetGroupIdx >= 0) {
-    const members = nextGroups[targetGroupIdx].botIds;
-    const fromSame = members.indexOf(draggedId);
-    const toSame = members.indexOf(targetBotId);
-    if (fromSame >= 0 && toSame >= 0) {
-      if (fromSame === toSame) return state;
-      const [moved] = members.splice(fromSame, 1);
-      members.splice(toSame, 0, moved);
-      return { ...base, groups: nextGroups };
-    }
-    for (const g of nextGroups) {
-      g.botIds = g.botIds.filter((id) => id !== draggedId);
-    }
-    const filteredEntries = nextEntries.filter((e) => !(e.type === 'bot' && e.id === draggedId));
-    const insertAt = nextGroups[targetGroupIdx].botIds.indexOf(targetBotId);
-    if (insertAt >= 0) {
-      nextGroups[targetGroupIdx].botIds.splice(insertAt, 0, draggedId);
-    } else {
-      nextGroups[targetGroupIdx].botIds.push(draggedId);
-    }
-    return { ...base, groups: nextGroups, entries: filteredEntries };
+    const members = nextGroups[targetGroupIdx].botIds; const fromSame = members.indexOf(draggedId); const toSame = members.indexOf(targetBotId); if (fromSame >= 0 && toSame >= 0) { if (fromSame === toSame) return state; const [moved] = members.splice(fromSame, 1); members.splice(toSame, 0, moved); return { ...base, groups: nextGroups }; } for (const g of nextGroups) { g.botIds = g.botIds.filter((id) => id !== draggedId); } const filteredEntries = nextEntries.filter((e) => !(e.type === 'bot' && e.id === draggedId)); const insertAt = nextGroups[targetGroupIdx].botIds.indexOf(targetBotId); if (insertAt >= 0) { nextGroups[targetGroupIdx].botIds.splice(insertAt, 0, draggedId); } else { nextGroups[targetGroupIdx].botIds.push(draggedId); } return { ...base, groups: nextGroups, entries: filteredEntries };
   }
-
-  for (const g of nextGroups) {
-    g.botIds = g.botIds.filter((id) => id !== draggedId);
-  }
-  const from = nextEntries.findIndex((e) => e.type === 'bot' && e.id === draggedId);
-  const to = nextEntries.findIndex((e) => e.type === 'bot' && e.id === targetBotId);
-  if (from >= 0 && to >= 0) {
-    if (from === to) return state;
-    const [moved] = nextEntries.splice(from, 1);
-    nextEntries.splice(to, 0, moved);
-    return { ...base, groups: nextGroups, entries: nextEntries };
-  }
-  const filteredEntries = nextEntries.filter((e) => !(e.type === 'bot' && e.id === draggedId));
-  const targetPos = filteredEntries.findIndex((e) => e.type === 'bot' && e.id === targetBotId);
-  if (targetPos >= 0) {
-    filteredEntries.splice(targetPos, 0, { type: 'bot', id: draggedId });
-  } else {
-    filteredEntries.push({ type: 'bot', id: draggedId });
-  }
-  return { ...base, groups: nextGroups, entries: filteredEntries };
+  for (const g of nextGroups) { g.botIds = g.botIds.filter((id) => id !== draggedId); } const from = nextEntries.findIndex((e) => e.type === 'bot' && e.id === draggedId); const to = nextEntries.findIndex((e) => e.type === 'bot' && e.id === targetBotId); if (from >= 0 && to >= 0) { if (from === to) return state; const [moved] = nextEntries.splice(from, 1); nextEntries.splice(to, 0, moved); return { ...base, groups: nextGroups, entries: nextEntries }; } const filteredEntries = nextEntries.filter((e) => !(e.type === 'bot' && e.id === draggedId)); const targetPos = filteredEntries.findIndex((e) => e.type === 'bot' && e.id === targetBotId); if (targetPos >= 0) { filteredEntries.splice(targetPos, 0, { type: 'bot', id: draggedId }); } else { filteredEntries.push({ type: 'bot', id: draggedId }); } return { ...base, groups: nextGroups, entries: filteredEntries };
 }
-
 export function reorderManualGroup(
-  state: BotListLayoutState,
-  draggedGroupId: string,
-  targetEntry: BotManualEntry,
-  allBotIds: string[]
+  state: BotListLayoutState, draggedGroupId: string, targetEntry: BotManualEntry, allBotIds: string[]
 ): BotListLayoutState {
-  if (targetEntry.type === 'group' && targetEntry.id === draggedGroupId) return state;
-  const base = materializeEntries(state, allBotIds);
-  const nextEntries = [...base.entries];
-  const from = nextEntries.findIndex((e) => e.type === 'group' && e.id === draggedGroupId);
-  const to = nextEntries.findIndex((e) => e.type === targetEntry.type && e.id === targetEntry.id);
-  if (from < 0 || to < 0 || from === to) return state;
-  const [moved] = nextEntries.splice(from, 1);
-  nextEntries.splice(to, 0, moved);
-  return { ...base, entries: nextEntries };
+  if (targetEntry.type === 'group' && targetEntry.id === draggedGroupId) return state; const base = materializeEntries(state, allBotIds); const nextEntries = [...base.entries]; const from = nextEntries.findIndex((e) => e.type === 'group' && e.id === draggedGroupId); const to = nextEntries.findIndex((e) => e.type === targetEntry.type && e.id === targetEntry.id); if (from < 0 || to < 0 || from === to) return state; const [moved] = nextEntries.splice(from, 1); nextEntries.splice(to, 0, moved); return { ...base, entries: nextEntries };
 }
-
 export function resolveBotList<T extends BotLike>(
-  state: BotListLayoutState,
-  bots: T[],
-  lastTimestamps: Record<string, string>,
-  query: string
+  state: BotListLayoutState, bots: T[], lastTimestamps: Record<string, string>, query: string
 ): ResolvedBotList<T> {
-  const q = query.trim().toLowerCase();
-  const byId = new Map(bots.map((b) => [b.id, b]));
-  const rawIdx = new Map(bots.map((b, i) => [b.id, i]));
-  const pinnedRank = new Map(state.pinnedIds.map((id, i) => [id, i]));
-
+  const q = query.trim().toLowerCase(); const byId = new Map(bots.map((b) => [b.id, b])); const rawIdx = new Map(bots.map((b, i) => [b.id, i])); const pinnedRank = new Map(state.pinnedIds.map((id, i) => [id, i]));
   if (q) {
-    const matched = bots.filter((b) =>
-      `${b.name} ${b.tag || ''} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)
-    );
-    const flatRank = new Map(flattenedManualBotIds(state).map((id, i) => [id, i]));
+    const matched = bots.filter((b) => `${b.name} ${b.tag || ''} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)); const flatRank = new Map(flattenedManualBotIds(state).map((id, i) => [id, i]));
     const sorted = [...matched].sort((a, b) => {
-      const ap = pinnedRank.get(a.id);
-      const bp = pinnedRank.get(b.id);
-      if (ap !== undefined && bp !== undefined) return ap - bp;
-      if (ap !== undefined) return -1;
-      if (bp !== undefined) return 1;
-      if (state.sortMode === 'manual') {
-        const ma = flatRank.get(a.id);
-        const mb = flatRank.get(b.id);
-        if (ma !== undefined && mb !== undefined) return ma - mb;
-        if (ma !== undefined) return -1;
-        if (mb !== undefined) return 1;
-        return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0);
-      }
-      const ta = lastTimestamps[a.id] || '';
-      const tb = lastTimestamps[b.id] || '';
-      if (ta !== tb) return tb.localeCompare(ta);
-      return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0);
+      const ap = pinnedRank.get(a.id); const bp = pinnedRank.get(b.id); if (ap !== undefined && bp !== undefined) return ap - bp; if (ap !== undefined) return -1; if (bp !== undefined) return 1; if (state.sortMode === 'manual') { const ma = flatRank.get(a.id); const mb = flatRank.get(b.id); if (ma !== undefined && mb !== undefined) return ma - mb; if (ma !== undefined) return -1; if (mb !== undefined) return 1; return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0); } const ta = lastTimestamps[a.id] || ''; const tb = lastTimestamps[b.id] || ''; if (ta !== tb) return tb.localeCompare(ta); return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0);
     });
-    return {
-      pinned: [],
-      recentUnpinned: [],
-      manualItems: [],
-      searchResults: sorted,
-      isSearching: true,
-      showPinnedDivider: false,
-      isEmpty: sorted.length === 0,
-    };
+    return { pinned: [], recentUnpinned: [], manualItems: [], searchResults: sorted, isSearching: true, showPinnedDivider: false, isEmpty: sorted.length === 0 };
   }
-
-  const pinned = state.pinnedIds.map((id) => byId.get(id)).filter((b): b is T => Boolean(b));
-  const pinnedSet = new Set(pinned.map((b) => b.id));
-
-  if (state.sortMode === 'recent') {
-    const recentUnpinned = bots
-      .filter((b) => !pinnedSet.has(b.id))
-      .sort((a, b) => {
-        const ta = lastTimestamps[a.id] || '';
-        const tb = lastTimestamps[b.id] || '';
-        if (ta !== tb) return tb.localeCompare(ta);
-        return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0);
-      });
-    return {
-      pinned,
-      recentUnpinned,
-      manualItems: [],
-      searchResults: [],
-      isSearching: false,
-      showPinnedDivider: pinned.length > 0 && recentUnpinned.length > 0,
-      isEmpty: pinned.length === 0 && recentUnpinned.length === 0,
-    };
-  }
-
-  const groupMap = new Map(state.groups.map((g) => [g.id, g]));
-  const groupedSet = new Set(state.groups.flatMap((g) => g.botIds));
-  const emittedGroups = new Set<string>();
-  const emittedBots = new Set<string>();
-  const manualItems: Array<ResolvedManualItem<T>> = [];
-
-  for (const e of state.entries) {
-    if (e.type === 'group') {
-      const g = groupMap.get(e.id);
-      if (!g || emittedGroups.has(g.id)) continue;
-      emittedGroups.add(g.id);
-      const members = g.botIds
-        .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid))
-        .map((bid) => {
-          const b = byId.get(bid);
-          if (b) emittedBots.add(bid);
-          return b;
-        })
-        .filter((b): b is T => Boolean(b));
-      manualItems.push({ kind: 'group', group: g, members });
-    } else {
-      if (pinnedSet.has(e.id) || groupedSet.has(e.id) || emittedBots.has(e.id)) continue;
-      const b = byId.get(e.id);
-      if (b) {
-        emittedBots.add(e.id);
-        manualItems.push({ kind: 'bot', bot: b });
-      }
-    }
-  }
-
-  for (const g of state.groups) {
-    if (emittedGroups.has(g.id)) continue;
-    emittedGroups.add(g.id);
-    const members = g.botIds
-      .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid))
-      .map((bid) => {
-        const b = byId.get(bid);
-        if (b) emittedBots.add(bid);
-        return b;
-      })
-      .filter((b): b is T => Boolean(b));
-    manualItems.push({ kind: 'group', group: g, members });
-  }
-
-  for (const b of bots) {
-    if (!pinnedSet.has(b.id) && !emittedBots.has(b.id)) {
-      emittedBots.add(b.id);
-      manualItems.push({ kind: 'bot', bot: b });
-    }
-  }
-
-  return {
-    pinned,
-    recentUnpinned: [],
-    manualItems,
-    searchResults: [],
-    isSearching: false,
-    showPinnedDivider: pinned.length > 0 && manualItems.length > 0,
-    isEmpty: pinned.length === 0 && manualItems.length === 0,
-  };
+  const pinned = state.pinnedIds.map((id) => byId.get(id)).filter((b): b is T => Boolean(b)); const pinnedSet = new Set(pinned.map((b) => b.id)); if (state.sortMode === 'recent') { const recentUnpinned = bots .filter((b) => !pinnedSet.has(b.id)) .sort((a, b) => { const ta = lastTimestamps[a.id] || ''; const tb = lastTimestamps[b.id] || ''; if (ta !== tb) return tb.localeCompare(ta); return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0); }); return { pinned, recentUnpinned, manualItems: [], searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && recentUnpinned.length > 0, isEmpty: pinned.length === 0 && recentUnpinned.length === 0 }; } const groupMap = new Map(state.groups.map((g) => [g.id, g])); const groupedSet = new Set(state.groups.flatMap((g) => g.botIds)); const emittedGroups = new Set<string>(); const emittedBots = new Set<string>(); const manualItems: Array<ResolvedManualItem<T>> = [];
+  for (const e of state.entries) { if (e.type === 'group') { const g = groupMap.get(e.id); if (!g || emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); } else { if (pinnedSet.has(e.id) || groupedSet.has(e.id) || emittedBots.has(e.id)) continue; const b = byId.get(e.id); if (b) { emittedBots.add(e.id); manualItems.push({ kind: 'bot', bot: b }); } } }
+  for (const g of state.groups) { if (emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); } for (const b of bots) { if (!pinnedSet.has(b.id) && !emittedBots.has(b.id)) { emittedBots.add(b.id); manualItems.push({ kind: 'bot', bot: b }); } }
+  return { pinned, recentUnpinned: [], manualItems, searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && manualItems.length > 0, isEmpty: pinned.length === 0 && manualItems.length === 0 };
 }

@@ -35,7 +35,6 @@ func (h *Hub) registerRemoteNodeMeshFromInfo(nodeID, rawPeerID string, addrs []s
 	}
 	h.RegisterDeviceMeshPeer(nodeID, pid, addrs...)
 }
-
 func (h *Hub) SetDeviceMeshCapability(deviceID string, cap execplane.PeerCapability) {
 	if h == nil {
 		return
@@ -44,18 +43,13 @@ func (h *Hub) SetDeviceMeshCapability(deviceID string, cap execplane.PeerCapabil
 	if id == "" {
 		return
 	}
-	if strings.TrimSpace(cap.PeerID) == "" {
-		cap.PeerID = strings.TrimSpace(deviceID)
-	}
+	zzIf(strings.TrimSpace(cap.PeerID) == "", func() { cap.PeerID = strings.TrimSpace(deviceID) })
 	st := h.execPlaneState()
 	st.mu.Lock()
-	if st.meshDeviceCaps == nil {
-		st.meshDeviceCaps = make(map[string]execplane.PeerCapability)
-	}
+	zzIf(st.meshDeviceCaps == nil, func() { st.meshDeviceCaps = make(map[string]execplane.PeerCapability) })
 	st.meshDeviceCaps[id] = cap
 	st.mu.Unlock()
 }
-
 func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHarness string) []execplane.PeerCapability {
 	if h == nil {
 		return nil
@@ -64,23 +58,19 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 	if mn == nil {
 		return nil
 	}
-
 	h.meshMu.Lock()
 	peersCopy := make(map[string]mesh.PeerID, len(h.meshDevicePeers))
 	for id, pid := range h.meshDevicePeers {
 		peersCopy[id] = pid
 	}
 	h.meshMu.Unlock()
-
 	if len(peersCopy) == 0 {
 		return nil
 	}
-
 	connected := make(map[mesh.PeerID]bool)
 	for _, p := range mn.ConnectedPeers() {
 		connected[p] = true
 	}
-
 	st := h.execPlaneState()
 	st.mu.Lock()
 	capsCopy := make(map[string]execplane.PeerCapability, len(st.meshDeviceCaps))
@@ -88,7 +78,6 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 		capsCopy[k] = v
 	}
 	st.mu.Unlock()
-
 	out := make([]execplane.PeerCapability, 0, len(peersCopy))
 	for lowerID, pid := range peersCopy {
 		if seen[lowerID] || pid.IsZero() || pid == mn.PeerID() || h.isMeshPeerRevoked(pid) {
@@ -96,41 +85,20 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 		}
 		online := connected[pid] || len(mn.PeerAddrs(pid)) > 0
 		if explicitCap, ok := capsCopy[lowerID]; ok {
-			if strings.TrimSpace(explicitCap.PeerID) == "" {
-				explicitCap.PeerID = lowerID
-			}
+			zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
 			explicitCap.IsLocal = false
-			if !explicitCap.Online {
-				explicitCap.Online = online
-			}
+			zzIf(!explicitCap.Online, func() { explicitCap.Online = online })
 			out = append(out, explicitCap)
 			continue
 		}
-		cap := execplane.PeerCapability{
-			PeerID:         lowerID,
-			Name:           lowerID,
-			IsLocal:        false,
-			Online:         online,
-			PriorityTier:   execplane.PriorityStandard,
-			PriorityWeight: execplane.DefaultWeightStandard,
-			HasAgent:       true,
-			HasShell:       true,
-			HasDesktop:     true,
-		}
+		cap := execplane.PeerCapability{PeerID: lowerID, Name: lowerID, IsLocal: false, Online: online, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true, HasDesktop: true}
 		if requestedHarness != "" {
-			cap.Harnesses = []execplane.HarnessCap{
-				{
-					Kind:       requestedHarness,
-					Installed:  true,
-					AuthStatus: "ready",
-				},
-			}
+			cap.Harnesses = []execplane.HarnessCap{{Kind: requestedHarness, Installed: true, AuthStatus: "ready"}}
 		}
 		out = append(out, cap)
 	}
 	return out
 }
-
 func (h *Hub) meshRemoteExecutorFor(deviceID string) (*execplane.MeshRemoteExecutor, bool) {
 	if h == nil {
 		return nil, false
@@ -140,31 +108,21 @@ func (h *Hub) meshRemoteExecutorFor(deviceID string) (*execplane.MeshRemoteExecu
 		return nil, false
 	}
 	peerID, ok := h.ResolveDeviceMeshPeer(deviceID)
-	if !ok || peerID.IsZero() {
-		return nil, false
-	}
-	if h.isMeshPeerRevoked(peerID) {
+	if !ok || peerID.IsZero() || h.isMeshPeerRevoked(peerID) {
 		return nil, false
 	}
 	id := strings.TrimSpace(deviceID)
 	if h.nodes != nil {
 		if info, found := h.nodes.Get(id); found {
-			if protocol.EffectivePriorityTier(info.PriorityTier) == protocol.PeerPriorityClientOnly {
-				return nil, false
-			}
-			if !slices.Contains(info.Permissions, node.PermAgent) {
+			if protocol.EffectivePriorityTier(info.PriorityTier) == protocol.PeerPriorityClientOnly || !slices.Contains(info.Permissions, node.PermAgent) {
 				return nil, false
 			}
 		}
 	}
-
-	key := id + ":" + peerID.String()
-	st := h.execPlaneState()
+	key, st := id+":"+peerID.String(), h.execPlaneState()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.meshRemoteExecs == nil {
-		st.meshRemoteExecs = make(map[string]*execplane.MeshRemoteExecutor)
-	}
+	zzIf(st.meshRemoteExecs == nil, func() { st.meshRemoteExecs = make(map[string]*execplane.MeshRemoteExecutor) })
 	if ex, exists := st.meshRemoteExecs[key]; exists && ex != nil {
 		return ex, true
 	}
@@ -174,40 +132,26 @@ func (h *Hub) meshRemoteExecutorFor(deviceID string) (*execplane.MeshRemoteExecu
 				return info.ToPeerCapability(), nil
 			}
 		}
-		return execplane.PeerCapability{
-			PeerID:         id,
-			Name:           id,
-			IsLocal:        false,
-			Online:         true,
-			PriorityTier:   execplane.PriorityStandard,
-			PriorityWeight: execplane.DefaultWeightStandard,
-			HasAgent:       true,
-			HasShell:       true,
-		}, nil
+		return execplane.PeerCapability{PeerID: id, Name: id, IsLocal: false, Online: true, PriorityTier: execplane.PriorityStandard, PriorityWeight: execplane.DefaultWeightStandard, HasAgent: true, HasShell: true}, nil
 	})
 	st.meshRemoteExecs[key] = ex
 	return ex, true
 }
-
 func (h *Hub) remoteExecutorForExecution(deviceID string) execplane.Executor {
 	if mx, ok := h.meshRemoteExecutorFor(deviceID); ok {
 		return mx
 	}
 	return h.remoteExecutorFor(deviceID)
 }
-
 func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane.ShellRequest) (*execplane.ShellResult, error) {
 	if h == nil {
 		return nil, errors.New("hub unavailable")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	id := strings.TrimSpace(deviceID)
 	if id == "" || h.isLocalNodeTarget(id) {
 		return h.ExecPlane().Local().RunShell(ctx, req)
 	}
-
 	if mn := h.MeshNode(); mn != nil {
 		if peerID, ok := h.ResolveDeviceMeshPeer(id); ok {
 			if h.isMeshPeerRevoked(peerID) {
@@ -226,20 +170,7 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 			mx := execplane.NewMeshRemoteExecutor(id, peerID, mn, nil)
 			res, err := mx.RunShell(ctx, req)
 			if err != nil {
-				lower := strings.ToLower(err.Error())
-				if errors.Is(err, mesh.ErrPeerRevoked) ||
-					errors.Is(err, mesh.ErrSSHUnauthorized) ||
-					errors.Is(err, mesh.ErrPQCAuthFailed) ||
-					errors.Is(err, mesh.ErrPQCKeyMismatch) ||
-					errors.Is(err, mesh.ErrPostQuantumKEXRequired) ||
-					strings.Contains(lower, "unauthorized") ||
-					strings.Contains(lower, "permission") ||
-					strings.Contains(lower, "revoked") ||
-					strings.Contains(lower, "bad certificate") ||
-					strings.Contains(lower, "client_only") ||
-					strings.Contains(lower, "mesh ssh handshake") ||
-					strings.Contains(lower, "ssh: command ") ||
-					strings.Contains(lower, "ssh: rejected") {
+				if lower := strings.ToLower(err.Error()); errors.Is(err, mesh.ErrPeerRevoked) || errors.Is(err, mesh.ErrSSHUnauthorized) || errors.Is(err, mesh.ErrPQCAuthFailed) || errors.Is(err, mesh.ErrPQCKeyMismatch) || errors.Is(err, mesh.ErrPostQuantumKEXRequired) || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "permission") || strings.Contains(lower, "revoked") || strings.Contains(lower, "bad certificate") || strings.Contains(lower, "client_only") || strings.Contains(lower, "mesh ssh handshake") || strings.Contains(lower, "ssh: command ") || strings.Contains(lower, "ssh: rejected") {
 					return nil, fmt.Errorf("%w: %v", ErrMeshPolicyDenied, err)
 				}
 				return res, err
@@ -247,10 +178,8 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 			return res, nil
 		}
 	}
-
 	return h.remoteExecutorFor(id).RunShell(ctx, req)
 }
-
 func randomSplitSnapshotSuffix() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err == nil {
@@ -258,7 +187,6 @@ func randomSplitSnapshotSuffix() string {
 	}
 	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
-
 func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacementRecord, projectID string) (string, eventlog.GitSnapshot, bool, error) {
 	if h == nil {
 		return "", eventlog.GitSnapshot{}, false, nil
@@ -267,15 +195,11 @@ func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacement
 	if ms == nil || rec.Decision.Mode != execplane.ModeSplitGitSync {
 		return "", eventlog.GitSnapshot{}, false, nil
 	}
-
 	handsID := strings.TrimSpace(rec.TargetDeviceID)
-	if handsID == "" {
-		handsID = strings.TrimSpace(rec.Decision.HandsPeerID)
-	}
+	zzIf(handsID == "", func() { handsID = strings.TrimSpace(rec.Decision.HandsPeerID) })
 	if handsID == "" || h.isLocalNodeTarget(handsID) {
 		return "", eventlog.GitSnapshot{}, false, nil
 	}
-
 	handsPeer, ok := h.ResolveDeviceMeshPeer(handsID)
 	if !ok || handsPeer.IsZero() {
 		return "", eventlog.GitSnapshot{}, false, nil
@@ -283,15 +207,9 @@ func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacement
 	if h.isMeshPeerRevoked(handsPeer) {
 		return "", eventlog.GitSnapshot{}, false, fmt.Errorf("%w: hands peer %s is revoked", ErrMeshPolicyDenied, handsPeer.ShortString())
 	}
-
 	wsToken := strings.TrimSpace(rec.TargetWorkspaceID)
-	if wsToken == "" {
-		wsToken = strings.TrimSpace(projectID)
-	}
-	if wsToken == "" {
-		wsToken = strings.TrimSpace(rec.TargetWorkdir)
-	}
-
+	zzIf(wsToken == "", func() { wsToken = strings.TrimSpace(projectID) })
+	zzIf(wsToken == "", func() { wsToken = strings.TrimSpace(rec.TargetWorkdir) })
 	var snapDir string
 	if sd := strings.TrimSpace(h.stateDir()); sd != "" {
 		base := filepath.Join(sd, "task-dirs")
@@ -310,7 +228,6 @@ func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacement
 		}
 		snapDir = dir
 	}
-
 	snapCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	snap, err := ms.FetchGitSnapshotToDir(snapCtx, handsPeer, eventlog.GitPackAuthReq{Workspace: wsToken}, snapDir)

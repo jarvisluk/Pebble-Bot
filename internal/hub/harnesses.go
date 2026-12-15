@@ -11,10 +11,7 @@ import (
 	"time"
 )
 
-var (
-	detectHarnessFunc     = harness.DetectHarnessCached
-	detectHarnessAuthFunc = harness.DetectHarnessAuthCached
-)
+var detectHarnessFunc, detectHarnessAuthFunc = harness.DetectHarnessCached, harness.DetectHarnessAuthCached
 
 type HarnessPeerRef struct {
 	ID     string `json:"id"`
@@ -22,7 +19,6 @@ type HarnessPeerRef struct {
 	IsSelf bool   `json:"isSelf,omitempty"`
 	Online bool   `json:"online"`
 }
-
 type HarnessInfo struct {
 	ID                     string                          `json:"id"`
 	Label                  string                          `json:"label"`
@@ -69,16 +65,12 @@ func (h *Hub) reloadHarness(kind string) {
 		rcancel()
 	}
 }
-
 func (h *Hub) flushPendingReload(kind string) {
 	h.reloadMu.Lock()
 	need := h.pendingReload[kind]
 	h.reloadMu.Unlock()
-	if need {
-		h.reloadHarness(kind)
-	}
+	zzIf(need, func() { h.reloadHarness(kind) })
 }
-
 func (h *Hub) isHarnessBusy(kind string) bool {
 	h.activeEphemeralMu.Lock()
 	ephBusy := h.activeEphemeral[kind] > 0
@@ -95,7 +87,6 @@ func (h *Hub) isHarnessBusy(kind string) bool {
 	}
 	return false
 }
-
 func (h *Hub) HarnessKinds() []string {
 	var kinds []string
 	for _, r := range h.registry.All() {
@@ -103,7 +94,6 @@ func (h *Hub) HarnessKinds() []string {
 	}
 	return kinds
 }
-
 func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 	runners := h.registry.All()
 	defaultModels := make([]string, len(runners))
@@ -112,48 +102,28 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 		defaultModels[i] = h.cfg.DefaultModelFor(r.Kind())
 	}
 	h.lanesMu.RUnlock()
-
 	out := make([]HarnessInfo, len(runners))
 	var wg sync.WaitGroup
 	for i, r := range runners {
 		kind := r.Kind()
-		meta := harness.HarnessInstallMeta(kind)
-		caps := harness.CapabilitiesOf(r)
+		meta, caps := harness.HarnessInstallMeta(kind), harness.CapabilitiesOf(r)
 		capsCopy := caps
-		out[i] = HarnessInfo{
-			ID:                     kind,
-			Label:                  r.Label(),
-			DefaultModel:           defaultModels[i],
-			AuthStatus:             "unknown",
-			RequiresLogin:          meta.RequiresLogin,
-			CanAutoInstall:         meta.CanAutoInstall,
-			Category:               meta.Category,
-			Summary:                meta.Summary,
-			Permissions:            caps,
-			PermissionCapabilities: &capsCopy,
-			SupportsCompact:        harness.SupportsCompact(r),
-			SupportsSteer:          harness.SupportsSteer(r),
-			Install:                meta,
-		}
+		out[i] = HarnessInfo{ID: kind, Label: r.Label(), DefaultModel: defaultModels[i], AuthStatus: "unknown", RequiresLogin: meta.RequiresLogin, CanAutoInstall: meta.CanAutoInstall, Category: meta.Category, Summary: meta.Summary, Permissions: caps, PermissionCapabilities: &capsCopy, SupportsCompact: harness.SupportsCompact(r), SupportsSteer: harness.SupportsSteer(r), Install: meta}
 		wg.Add(1)
 		go func(idx int, k string, requiresLogin bool) {
 			defer wg.Done()
 			installed, binPath := detectHarnessFunc(k)
-			out[idx].Installed = installed
-			out[idx].BinaryPath = binPath
+			out[idx].Installed, out[idx].BinaryPath = installed, binPath
 			if !installed {
 				return
 			}
-			if !requiresLogin {
-				out[idx].AuthStatus = "ready"
-			}
+			zzIf(!requiresLogin, func() { out[idx].AuthStatus = "ready" })
 			out[idx].AuthStatus, out[idx].AuthDetail = detectHarnessAuthFunc(ctx, k)
 		}(i, kind, meta.RequiresLogin)
 	}
 	wg.Wait()
 	return out
 }
-
 func (h *Hub) Models(ctx context.Context, kind string) ([]string, error) {
 	r, err := h.registry.Get(kind)
 	if err != nil {
@@ -161,7 +131,6 @@ func (h *Hub) Models(ctx context.Context, kind string) ([]string, error) {
 	}
 	return r.Models(ctx)
 }
-
 func (h *Hub) ModelDisplayNames(ctx context.Context, kind string) map[string]string {
 	r, err := h.registry.Get(kind)
 	if err != nil {
@@ -173,7 +142,6 @@ func (h *Hub) ModelDisplayNames(ctx context.Context, kind string) map[string]str
 	}
 	return nl.ModelDisplayNames(ctx)
 }
-
 func (h *Hub) WarmModelsCache(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, r := range h.registry.All() {
@@ -189,7 +157,6 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 	}
 	wg.Wait()
 }
-
 func (h *Hub) ValidateHarnessKey(kind string) error {
 	kind = strings.TrimSpace(kind)
 	if kind == "" {
@@ -198,7 +165,6 @@ func (h *Hub) ValidateHarnessKey(kind string) error {
 	_, err := h.registry.Get(kind)
 	return err
 }
-
 func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if kind == "" {
@@ -210,7 +176,6 @@ func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	}
 	return harness.SupportsCompact(r)
 }
-
 func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
 	for _, raw := range harnesses {
 		norm := strings.ToLower(strings.TrimSpace(raw))
@@ -227,32 +192,27 @@ func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
 	}
 	return nil
 }
-
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
 	if _, err := h.registry.Get(kind); err != nil {
 		return err
 	}
-	installed, _ := detectHarnessFunc(kind)
-	if !installed {
+	if installed, _ := detectHarnessFunc(kind); !installed {
 		return fmt.Errorf("harness %q is not installed", kind)
 	}
 	return nil
 }
-
 func SetHarnessDetectorForTest(fn func(string) (bool, string)) func() {
 	prev := detectHarnessFunc
 	detectHarnessFunc = fn
 	return func() { detectHarnessFunc = prev }
 }
-
 func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	kind = strings.TrimSpace(kind)
 	if err := h.ValidateHarnessInstalled(kind); err != nil {
 		return err
 	}
-	status, detail := detectHarnessAuthFunc(ctx, kind)
-	if status == "needs_login" {
+	if status, detail := detectHarnessAuthFunc(ctx, kind); status == "needs_login" {
 		if detail != "" {
 			return fmt.Errorf("harness %q requires login (%s)", kind, detail)
 		}
@@ -260,7 +220,6 @@ func (h *Hub) ValidateHarnessReady(ctx context.Context, kind string) error {
 	}
 	return nil
 }
-
 func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) error {
 	model = strings.TrimSpace(model)
 	if err := config.ValidateModelID(model); err != nil {
@@ -270,9 +229,7 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 		return nil
 	}
 	kind = strings.TrimSpace(kind)
-	if kind == "" {
-		kind = h.DefaultHarness()
-	}
+	zzIf(kind == "", func() { kind = h.DefaultHarness() })
 	if _, err := h.registry.Get(kind); err != nil {
 		return err
 	}
@@ -287,18 +244,13 @@ func (h *Hub) ValidateModelForHarness(ctx context.Context, kind, model string) e
 			}
 		}
 		limit := 15
-		if len(models) < limit {
-			limit = len(models)
-		}
+		zzIf(len(models) < limit, func() { limit = len(models) })
 		sample := strings.Join(models[:limit], ", ")
-		if len(models) > limit {
-			sample += fmt.Sprintf(" ... (total %d)", len(models))
-		}
+		zzIf(len(models) > limit, func() { sample += fmt.Sprintf(" ... (total %d)", len(models)) })
 		return fmt.Errorf("model %q is not in %s's available model list [%s]; run `pebble settings models --harness %s` or pass --force for a custom model ID", model, kind, sample, kind)
 	}
 	return nil
 }
-
 func (h *Hub) ValidateGlobalDefaultModel(ctx context.Context, defaultHarness, defaultModel string) error {
 	defaultModel = strings.TrimSpace(defaultModel)
 	if err := config.ValidateModelID(defaultModel); err != nil {
@@ -308,21 +260,15 @@ func (h *Hub) ValidateGlobalDefaultModel(ctx context.Context, defaultHarness, de
 		return nil
 	}
 	defaultHarness = strings.TrimSpace(defaultHarness)
-	if defaultHarness == "" {
-		defaultHarness = h.DefaultHarness()
-	}
+	zzIf(defaultHarness == "", func() { defaultHarness = h.DefaultHarness() })
 	effective := (&config.HubConfig{DefaultModel: defaultModel}).DefaultModelFor(defaultHarness)
 	if effective == "" {
 		return fmt.Errorf("defaultModel %q does not apply to defaultHarness %q; set a compatible model or use --harness-model", defaultModel, defaultHarness)
 	}
 	return h.ValidateModelForHarness(ctx, defaultHarness, effective)
 }
-
 func (h *Hub) PreviewDefaultModelsImpact(nextDefaultModel string, nextPerHarness map[string]string) []string {
-	tmpCfg := &config.HubConfig{
-		DefaultModel:  strings.TrimSpace(nextDefaultModel),
-		DefaultModels: nextPerHarness,
-	}
+	tmpCfg := &config.HubConfig{DefaultModel: strings.TrimSpace(nextDefaultModel), DefaultModels: nextPerHarness}
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
 	affected := make([]string, 0)
@@ -332,9 +278,7 @@ func (h *Hub) PreviewDefaultModelsImpact(nextDefaultModel string, nextPerHarness
 			continue
 		}
 		next := tmpCfg.DefaultModelFor(lane.bot.Harness)
-		if next != lane.bot.Model {
-			affected = append(affected, lane.bot.ID)
-		}
+		zzIf(next != lane.bot.Model, func() { affected = append(affected, lane.bot.ID) })
 	}
 	return affected
 }

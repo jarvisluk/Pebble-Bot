@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -15,23 +16,9 @@ import (
 	"time"
 )
 
-const (
-	StatusRunning = "running"
-	StatusExited  = "exited"
+const StatusRunning, StatusExited, defaultReplayCapBytes, defaultTranscriptCapBytes, defaultMaxSessionsPerBot, defaultIdleTTL, defaultContextMaxBytes, defaultContextMaxLines = "running", "exited", 256 * 1024, 256 * 1024, 8, 30 * time.Minute, 4096, 80
 
-	defaultReplayCapBytes     = 256 * 1024
-	defaultTranscriptCapBytes = 256 * 1024
-	defaultMaxSessionsPerBot  = 8
-	defaultIdleTTL            = 30 * time.Minute
-	defaultContextMaxBytes    = 4096
-	defaultContextMaxLines    = 80
-)
-
-var (
-	ErrSessionNotFound = errors.New("terminal session not found")
-	ErrSessionClosed   = errors.New("terminal session is closed")
-	ErrManagerClosed   = errors.New("terminal manager is closed")
-)
+var ErrSessionNotFound, ErrSessionClosed, ErrManagerClosed = errors.New("terminal session not found"), errors.New("terminal session is closed"), errors.New("terminal manager is closed")
 
 type SessionInfo struct {
 	ID             string `json:"id"`
@@ -48,46 +35,28 @@ type SessionInfo struct {
 	CreatedAt      string `json:"createdAt"`
 	LastActivityAt string `json:"lastActivityAt"`
 }
-
 type CreateOptions struct {
-	BotID          string
-	TaskID         string
-	Title          string
-	Target         string
-	Cwd            string
-	Shell          string
-	Cols           uint16
-	Rows           uint16
-	InitialCommand string
+	BotID, TaskID, Title, Target, Cwd, Shell string
+	Cols, Rows                               uint16
+	InitialCommand                           string
 }
-
 type EventCallback func(eventType, botID string, info SessionInfo)
-
 type Manager struct {
-	mu             sync.RWMutex
-	sessions       map[string]*Session
-	closed         bool
-	maxPerBot      int
-	idleTTL        time.Duration
-	onEvent        EventCallback
-	reapStopCh     chan struct{}
-	reapDoneCh     chan struct{}
-	closeOnce      sync.Once
+	mu                     sync.RWMutex
+	sessions               map[string]*Session
+	closed                 bool
+	maxPerBot              int
+	idleTTL                time.Duration
+	onEvent                EventCallback
+	reapStopCh, reapDoneCh chan struct{}
+	closeOnce              sync.Once
 }
 
 func NewManager(onEvent EventCallback) *Manager {
-	m := &Manager{
-		sessions:   make(map[string]*Session),
-		maxPerBot:  defaultMaxSessionsPerBot,
-		idleTTL:    defaultIdleTTL,
-		onEvent:    onEvent,
-		reapStopCh: make(chan struct{}),
-		reapDoneCh: make(chan struct{}),
-	}
+	m := &Manager{sessions: make(map[string]*Session), maxPerBot: defaultMaxSessionsPerBot, idleTTL: defaultIdleTTL, onEvent: onEvent, reapStopCh: make(chan struct{}), reapDoneCh: make(chan struct{})}
 	go m.reapLoop()
 	return m
 }
-
 func (m *Manager) reapLoop() {
 	defer close(m.reapDoneCh)
 	ticker := time.NewTicker(1 * time.Minute)
@@ -101,7 +70,6 @@ func (m *Manager) reapLoop() {
 		}
 	}
 }
-
 func (m *Manager) reapIdle(now time.Time) {
 	if m.idleTTL <= 0 {
 		return
@@ -121,23 +89,15 @@ func (m *Manager) reapIdle(now time.Time) {
 		m.emit("terminal_closed", info.BotID, info)
 	}
 }
-
 func (m *Manager) emit(eventType, botID string, info SessionInfo) {
-	if m.onEvent != nil {
-		m.onEvent(eventType, botID, info)
-	}
+	zzIf(m.onEvent != nil, func() { m.onEvent(eventType, botID, info) })
 }
-
 func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 	botID := strings.TrimSpace(opts.BotID)
 	if botID == "" {
 		return nil, errors.New("botId is required")
 	}
-	target := strings.TrimSpace(opts.Target)
-	if target == "" {
-		target = "local"
-	}
-	cwd := strings.TrimSpace(opts.Cwd)
+	target, cwd := cmp.Or(strings.TrimSpace(opts.Target), "local"), strings.TrimSpace(opts.Cwd)
 	if cwd != "" {
 		if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
 			cwd = ""
@@ -149,18 +109,11 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		}
 	}
 	shellPath := strings.TrimSpace(opts.Shell)
-	if shellPath == "" {
-		shellPath = defaultShellBinary()
-	}
+	zzIf(shellPath == "", func() { shellPath = defaultShellBinary() })
 	cols := opts.Cols
-	if cols == 0 {
-		cols = 80
-	}
+	zzIf(cols == 0, func() { cols = 80 })
 	rows := opts.Rows
-	if rows == 0 {
-		rows = 24
-	}
-
+	zzIf(rows == 0, func() { rows = 24 })
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -173,48 +126,23 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		old.Close()
 		m.emit("terminal_closed", info.BotID, info)
 	}
-
 	env := buildShellEnv(botID, opts.TaskID)
 	cmd, ptmx, err := startShellPTY(shellPath, cwd, env, cols, rows)
 	if err != nil {
 		return nil, err
 	}
-
-	now := time.Now().UTC()
-	id := newTerminalID()
-	title := strings.TrimSpace(opts.Title)
+	now, id, title := time.Now().UTC(), newTerminalID(), strings.TrimSpace(opts.Title)
 	if title == "" {
 		base := filepath.Base(cwd)
-		if base == "" || base == "." || base == "/" {
-			title = target
-		} else {
-			title = base
-		}
+		title = zzPick(base == "" || base == "." || base == "/", target, base)
 	}
-
 	sess := &Session{
-		id:             id,
-		botID:          botID,
-		taskID:         strings.TrimSpace(opts.TaskID),
-		title:          title,
-		target:         target,
-		cwd:            cwd,
-		shell:          shellPath,
-		status:         StatusRunning,
-		cols:           cols,
-		rows:           rows,
-		createdAt:      now,
-		lastActivityAt: now,
-		cmd:            cmd,
-		ptmx:           ptmx,
-		subs:           make(map[uint64]chan []byte),
-		doneCh:         make(chan struct{}),
+		id: id, botID: botID, taskID: strings.TrimSpace(opts.TaskID), title: title, target: target, cwd: cwd, shell: shellPath, status: StatusRunning, cols: cols, rows: rows, createdAt: now, lastActivityAt: now, cmd: cmd, ptmx: ptmx, subs: make(map[uint64]chan []byte), doneCh: make(chan struct{}),
 		onExit: func(s *Session) {
 			info := s.Info()
 			m.emit("terminal_updated", info.BotID, info)
 		},
 	}
-
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -223,39 +151,32 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 	}
 	m.sessions[id] = sess
 	m.mu.Unlock()
-
 	go sess.readLoop(ptmx)
 	go sess.waitLoop()
-
 	if initCmd := normalizeExecCommand(opts.InitialCommand); initCmd != "" {
 		go func() {
 			time.Sleep(150 * time.Millisecond)
 			_ = sess.WriteInput([]byte(initCmd))
 		}()
 	}
-
 	info := sess.Info()
 	m.emit("terminal_updated", botID, info)
 	return sess, nil
 }
-
 func (m *Manager) evictExcessLocked(botID string) []*Session {
 	if m.maxPerBot <= 0 {
 		return nil
 	}
 	var owned []*Session
 	for _, s := range m.sessions {
-		if s.botID == botID {
-			owned = append(owned, s)
-		}
+		zzIf(s.botID == botID, func() { owned = append(owned, s) })
 	}
 	if len(owned) < m.maxPerBot {
 		return nil
 	}
 	sort.Slice(owned, func(i, j int) bool {
 		ii := owned[i].Info()
-		ij := owned[j].Info()
-		if (ii.Status == StatusExited) != (ij.Status == StatusExited) {
+		if ij := owned[j].Info(); (ii.Status == StatusExited) != (ij.Status == StatusExited) {
 			return ii.Status == StatusExited
 		}
 		return owned[i].lastActivityTime().Before(owned[j].lastActivityTime())
@@ -268,37 +189,26 @@ func (m *Manager) evictExcessLocked(botID string) []*Session {
 	}
 	return out
 }
-
 func (m *Manager) Get(id string) (*Session, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.sessions[strings.TrimSpace(id)]
 	return s, ok
 }
-
 func (m *Manager) List(botID string) []SessionInfo {
 	botID = strings.TrimSpace(botID)
 	m.mu.RLock()
 	out := make([]SessionInfo, 0, len(m.sessions))
 	for _, s := range m.sessions {
-		if botID == "" || s.botID == botID {
-			out = append(out, s.Info())
-		}
+		zzIf(botID == "" || s.botID == botID, func() { out = append(out, s.Info()) })
 	}
 	m.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt < out[j].CreatedAt
-	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
 	return out
 }
-
 func (m *Manager) FindReusable(botID, taskID, target string) (*Session, bool) {
-	botID = strings.TrimSpace(botID)
-	taskID = strings.TrimSpace(taskID)
-	target = strings.TrimSpace(target)
-	if target == "" {
-		target = "local"
-	}
+	botID, taskID, target = strings.TrimSpace(botID), strings.TrimSpace(taskID), strings.TrimSpace(target)
+	target = cmp.Or(target, "local")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var best *Session
@@ -311,14 +221,10 @@ func (m *Manager) FindReusable(botID, taskID, target string) (*Session, bool) {
 			continue
 		}
 		at := s.lastActivityTime()
-		if best == nil || at.After(bestAt) {
-			best = s
-			bestAt = at
-		}
+		zzIf(best == nil || at.After(bestAt), func() { best, bestAt = s, at })
 	}
 	return best, best != nil
 }
-
 func (m *Manager) Delete(id string) error {
 	id = strings.TrimSpace(id)
 	m.mu.Lock()
@@ -329,13 +235,11 @@ func (m *Manager) Delete(id string) error {
 	}
 	delete(m.sessions, id)
 	m.mu.Unlock()
-
 	info := s.Info()
 	s.Close()
 	m.emit("terminal_closed", info.BotID, info)
 	return nil
 }
-
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
 		close(m.reapStopCh)
@@ -353,42 +257,31 @@ func (m *Manager) Close() {
 		}
 	})
 }
-
 func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[string]int64) {
-	botID = strings.TrimSpace(botID)
-	taskID = strings.TrimSpace(taskID)
+	botID, taskID = strings.TrimSpace(botID), strings.TrimSpace(taskID)
 	if botID == "" {
 		return "", nil
 	}
-	if maxBytes <= 0 {
-		maxBytes = defaultContextMaxBytes
-	}
-
+	zzIf(maxBytes <= 0, func() { maxBytes = defaultContextMaxBytes })
 	m.mu.RLock()
 	var candidates []*Session
 	for _, s := range m.sessions {
-		if s.botID == botID && s.taskID == taskID {
-			candidates = append(candidates, s)
-		}
+		zzIf(s.botID == botID && s.taskID == taskID, func() { candidates = append(candidates, s) })
 	}
 	m.mu.RUnlock()
-
 	if len(candidates) == 0 {
 		return "", nil
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].lastActivityTime().Before(candidates[j].lastActivityTime())
 	})
-
 	cursors := make(map[string]int64)
 	var sections []string
 	budget := maxBytes
 	for _, s := range candidates {
 		delta, seq, trunc := s.peekUnreadDelta(defaultContextMaxLines, budget)
 		if delta == "" {
-			if seq > 0 {
-				cursors[s.id] = seq
-			}
+			zzIf(seq > 0, func() { cursors[s.id] = seq })
 			continue
 		}
 		cursors[s.id] = seq
@@ -400,16 +293,13 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 		}
 		sections = append(sections, block)
 		budget -= len(delta)
-		if budget < 512 {
-			budget = 512
-		}
+		budget = max(budget, 512)
 	}
 	if len(sections) == 0 {
 		return "", cursors
 	}
 	return "[Recent terminal output — user executed commands in Stage terminal]\n" + strings.Join(sections, "\n\n"), cursors
 }
-
 func (m *Manager) CommitDeltas(cursors map[string]int64) {
 	if len(cursors) == 0 {
 		return
@@ -424,54 +314,38 @@ func (m *Manager) CommitDeltas(cursors map[string]int64) {
 }
 
 type Session struct {
-	id        string
-	botID     string
-	taskID    string
-	target    string
-	cwd       string
-	shell     string
-	createdAt time.Time
-
-	cmd  *exec.Cmd
-	ptmx *os.File
-
-	mu             sync.Mutex
-	title          string
-	status         string
-	exitCode       *int
-	cols           uint16
-	rows           uint16
-	lastActivityAt time.Time
-	closed         bool
-
-	replay          []byte
-	transcript      []byte
-	transcriptBase  int64
-	transcriptEnd   int64
-	lastSyncedSeq   int64
-	subs            map[uint64]chan []byte
-	nextSubID       uint64
-	doneCh          chan struct{}
-	doneOnce        sync.Once
-	onExit          func(*Session)
+	id, botID, taskID, target, cwd, shell        string
+	createdAt                                    time.Time
+	cmd                                          *exec.Cmd
+	ptmx                                         *os.File
+	mu                                           sync.Mutex
+	title, status                                string
+	exitCode                                     *int
+	cols, rows                                   uint16
+	lastActivityAt                               time.Time
+	closed                                       bool
+	replay, transcript                           []byte
+	transcriptBase, transcriptEnd, lastSyncedSeq int64
+	subs                                         map[uint64]chan []byte
+	nextSubID                                    uint64
+	doneCh                                       chan struct{}
+	doneOnce                                     sync.Once
+	onExit                                       func(*Session)
 }
 
 func (s *Session) ID() string     { return s.id }
 func (s *Session) BotID() string  { return s.botID }
 func (s *Session) TaskID() string { return s.taskID }
-
 func (s *Session) IsRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status == StatusRunning && !s.closed
 }
-
 func (s *Session) lastActivityTime() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.lastActivityAt
 }
-
 func (s *Session) shouldReap(now time.Time, ttl time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -480,7 +354,6 @@ func (s *Session) shouldReap(now time.Time, ttl time.Duration) bool {
 	}
 	return now.Sub(s.lastActivityAt) > ttl
 }
-
 func (s *Session) Info() SessionInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,23 +362,8 @@ func (s *Session) Info() SessionInfo {
 		v := *s.exitCode
 		ec = &v
 	}
-	return SessionInfo{
-		ID:             s.id,
-		BotID:          s.botID,
-		TaskID:         s.taskID,
-		Title:          s.title,
-		Target:         s.target,
-		Cwd:            s.cwd,
-		Shell:          s.shell,
-		Status:         s.status,
-		ExitCode:       ec,
-		Cols:           s.cols,
-		Rows:           s.rows,
-		CreatedAt:      s.createdAt.Format(time.RFC3339),
-		LastActivityAt: s.lastActivityAt.Format(time.RFC3339),
-	}
+	return SessionInfo{ID: s.id, BotID: s.botID, TaskID: s.taskID, Title: s.title, Target: s.target, Cwd: s.cwd, Shell: s.shell, Status: s.status, ExitCode: ec, Cols: s.cols, Rows: s.rows, CreatedAt: s.createdAt.Format(time.RFC3339), LastActivityAt: s.lastActivityAt.Format(time.RFC3339)}
 }
-
 func (s *Session) WriteInput(data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -521,7 +379,6 @@ func (s *Session) WriteInput(data []byte) error {
 	_, err := f.Write(data)
 	return err
 }
-
 func (s *Session) ExecCommand(command string) error {
 	payload := normalizeExecCommand(command)
 	if payload == "" {
@@ -529,7 +386,6 @@ func (s *Session) ExecCommand(command string) error {
 	}
 	return s.WriteInput([]byte(payload))
 }
-
 func (s *Session) Resize(cols, rows uint16) error {
 	if cols == 0 || rows == 0 {
 		return nil
@@ -539,19 +395,16 @@ func (s *Session) Resize(cols, rows uint16) error {
 		s.mu.Unlock()
 		return ErrSessionClosed
 	}
-	s.cols = cols
-	s.rows = rows
+	s.cols, s.rows = cols, rows
 	f := s.ptmx
 	s.mu.Unlock()
 	return resizeShellPTY(f, cols, rows)
 }
-
 func (s *Session) ClearDisplay() {
 	s.mu.Lock()
 	s.replay = nil
 	s.mu.Unlock()
 }
-
 func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 	ch := make(chan []byte, 128)
 	s.mu.Lock()
@@ -565,7 +418,6 @@ func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 		close(ch)
 	}
 	s.mu.Unlock()
-
 	var unsubOnce sync.Once
 	unsub := func() {
 		unsubOnce.Do(func() {
@@ -579,24 +431,16 @@ func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 	}
 	return replay, ch, s.doneCh, unsub
 }
-
 func (s *Session) ReadOutput(tailLines, maxBytes int) (string, int64, bool) {
-	if tailLines <= 0 {
-		tailLines = 120
-	}
-	if maxBytes <= 0 {
-		maxBytes = 16 * 1024
-	}
+	zzIf(tailLines <= 0, func() { tailLines = 120 })
+	zzIf(maxBytes <= 0, func() { maxBytes = 16 * 1024 })
 	s.mu.Lock()
-	raw := string(s.transcript)
-	seq := s.transcriptEnd
+	raw, seq := string(s.transcript), s.transcriptEnd
 	s.mu.Unlock()
-
 	cleaned := CleanForBot(raw)
 	trimmed, truncated := TailLinesAndBytes(cleaned, tailLines, maxBytes)
 	return trimmed, seq, truncated
 }
-
 func (s *Session) peekUnreadDelta(maxLines, maxBytes int) (string, int64, bool) {
 	s.mu.Lock()
 	if s.transcriptEnd <= s.lastSyncedSeq {
@@ -605,16 +449,10 @@ func (s *Session) peekUnreadDelta(maxLines, maxBytes int) (string, int64, bool) 
 		return "", seq, false
 	}
 	startOffset := s.lastSyncedSeq - s.transcriptBase
-	if startOffset < 0 {
-		startOffset = 0
-	}
-	if startOffset > int64(len(s.transcript)) {
-		startOffset = int64(len(s.transcript))
-	}
-	raw := string(s.transcript[startOffset:])
-	seq := s.transcriptEnd
+	startOffset = max(startOffset, 0)
+	zzIf(startOffset > int64(len(s.transcript)), func() { startOffset = int64(len(s.transcript)) })
+	raw, seq := string(s.transcript[startOffset:]), s.transcriptEnd
 	s.mu.Unlock()
-
 	cleaned := CleanForBot(raw)
 	if cleaned == "" {
 		return "", seq, false
@@ -622,23 +460,14 @@ func (s *Session) peekUnreadDelta(maxLines, maxBytes int) (string, int64, bool) 
 	trimmed, truncated := TailLinesAndBytes(cleaned, maxLines, maxBytes)
 	return trimmed, seq, truncated
 }
-
 func (s *Session) commitSyncedSeq(seq int64) {
 	s.mu.Lock()
-	if seq > s.lastSyncedSeq {
-		s.lastSyncedSeq = seq
-	}
+	zzIf(seq > s.lastSyncedSeq, func() { s.lastSyncedSeq = seq })
 	s.mu.Unlock()
 }
-
 func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (string, int, bool) {
-	if maxLines <= 0 {
-		maxLines = defaultContextMaxLines
-	}
-	if maxBytes <= 0 {
-		maxBytes = defaultContextMaxBytes
-	}
-
+	zzIf(maxLines <= 0, func() { maxLines = defaultContextMaxLines })
+	zzIf(maxBytes <= 0, func() { maxBytes = defaultContextMaxBytes })
 	if sel := strings.TrimSpace(selection); sel != "" {
 		cleaned := CleanForBot(sel)
 		trimmed, trunc := TailLinesAndBytes(cleaned, maxLines, maxBytes)
@@ -647,18 +476,14 @@ func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (str
 		s.mu.Unlock()
 		return trimmed, countLines(trimmed), trunc
 	}
-
-	delta, seq, trunc := s.peekUnreadDelta(maxLines, maxBytes)
-	if delta != "" {
+	if delta, seq, trunc := s.peekUnreadDelta(maxLines, maxBytes); delta != "" {
 		s.commitSyncedSeq(seq)
 		return delta, countLines(delta), trunc
 	}
-
 	tail, endSeq, tailTrunc := s.ReadOutput(maxLines, maxBytes)
 	s.commitSyncedSeq(endSeq)
 	return tail, countLines(tail), tailTrunc
 }
-
 func (s *Session) readLoop(ptmx *os.File) {
 	buf := make([]byte, 8192)
 	for {
@@ -676,7 +501,6 @@ func (s *Session) readLoop(ptmx *os.File) {
 		}
 	}
 }
-
 func appendCappedBytes(dst, chunk []byte, capBytes int) ([]byte, int) {
 	if len(chunk) >= capBytes {
 		dropped := len(dst) + len(chunk) - capBytes
@@ -698,21 +522,15 @@ func appendCappedBytes(dst, chunk []byte, capBytes int) ([]byte, int) {
 	}
 	return append(dst, chunk...), 0
 }
-
 func (s *Session) appendOutput(chunk []byte) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	s.lastActivityAt = now
-
 	s.replay, _ = appendCappedBytes(s.replay, chunk, defaultReplayCapBytes)
-
 	var excess int
 	s.transcript, excess = appendCappedBytes(s.transcript, chunk, defaultTranscriptCapBytes)
 	s.transcriptEnd += int64(len(chunk))
-	if excess > 0 {
-		s.transcriptBase += int64(excess)
-	}
-
+	zzIf(excess > 0, func() { s.transcriptBase += int64(excess) })
 	for _, ch := range s.subs {
 		select {
 		case ch <- chunk:
@@ -721,20 +539,15 @@ func (s *Session) appendOutput(chunk []byte) {
 	}
 	s.mu.Unlock()
 }
-
 func (s *Session) waitLoop() {
-	err := s.cmd.Wait()
-	code := 0
+	err, code := s.cmd.Wait(), 0
 	if err != nil {
 		code = 1
 		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-		}
+		zzIf(errors.As(err, &ee), func() { code = ee.ExitCode() })
 	}
 	s.mu.Lock()
-	s.status = StatusExited
-	s.exitCode = &code
+	s.status, s.exitCode = StatusExited, &code
 	s.lastActivityAt = time.Now().UTC()
 	if s.ptmx != nil {
 		_ = s.ptmx.Close()
@@ -742,11 +555,8 @@ func (s *Session) waitLoop() {
 	}
 	s.mu.Unlock()
 	s.doneOnce.Do(func() { close(s.doneCh) })
-	if s.onExit != nil {
-		s.onExit(s)
-	}
+	zzIf(s.onExit != nil, func() { s.onExit(s) })
 }
-
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -761,14 +571,10 @@ func (s *Session) Close() {
 		close(ch)
 	}
 	s.mu.Unlock()
-
-	if f != nil {
-		_ = f.Close()
-	}
+	zzIf(f != nil, func() { _ = f.Close() })
 	terminateProcessTree(s.cmd)
 	s.doneOnce.Do(func() { close(s.doneCh) })
 }
-
 func normalizeExecCommand(raw string) string {
 	cleaned := strings.ReplaceAll(raw, "\r\n", "\n")
 	cleaned = strings.TrimRight(cleaned, "\r\n")
@@ -777,27 +583,20 @@ func normalizeExecCommand(raw string) string {
 	}
 	return cleaned + "\n"
 }
-
 func countLines(s string) int {
 	if s == "" {
 		return 0
 	}
 	return strings.Count(s, "\n") + 1
 }
-
 func buildShellEnv(botID, taskID string) []string {
 	env := append([]string(nil), os.Environ()...)
 	env = setEnvVar(env, "TERM", "xterm-256color")
 	env = setEnvVar(env, "COLORTERM", "truecolor")
-	if botID != "" {
-		env = setEnvVar(env, "PEBBLE_BOT_ID", botID)
-	}
-	if taskID != "" {
-		env = setEnvVar(env, "PEBBLE_TASK_ID", taskID)
-	}
+	zzIf(botID != "", func() { env = setEnvVar(env, "PEBBLE_BOT_ID", botID) })
+	zzIf(taskID != "", func() { env = setEnvVar(env, "PEBBLE_TASK_ID", taskID) })
 	return env
 }
-
 func setEnvVar(env []string, key, val string) []string {
 	prefix := key + "="
 	for i, item := range env {
@@ -808,7 +607,6 @@ func setEnvVar(env []string, key, val string) []string {
 	}
 	return append(env, prefix+val)
 }
-
 func newTerminalID() string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])

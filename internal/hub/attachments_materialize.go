@@ -1,6 +1,10 @@
 package hub
 
 import (
+	"bot-hub/internal/eventlog"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/mesh"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,10 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"bot-hub/internal/eventlog"
-	"bot-hub/internal/harness"
-	"bot-hub/internal/mesh"
 )
 
 func (h *Hub) runAttachmentsRootDir() string {
@@ -20,14 +20,12 @@ func (h *Hub) runAttachmentsRootDir() string {
 	}
 	return filepath.Join(os.TempDir(), "pebble-run-attachments")
 }
-
 func (h *Hub) mediaThumbsDir() string {
 	if sd := h.stateDir(); sd != "" {
 		return filepath.Join(sd, "media-thumbs")
 	}
 	return filepath.Join(os.TempDir(), "pebble-media-thumbs")
 }
-
 func sanitizeScopeSegment(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -42,12 +40,8 @@ func sanitizeScopeSegment(raw string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "_")
-	if out == "" {
-		return "default"
-	}
-	return out
+	return cmp.Or(out, "default")
 }
-
 func linkOrCopyReadOnly(src, dst string) error {
 	if src == "" || dst == "" {
 		return errors.New("source and destination paths are required")
@@ -71,13 +65,8 @@ func linkOrCopyReadOnly(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	tmpPath, cleanup := tmp.Name(), true
+	defer func() { zzIf(cleanup, func() { _ = os.Remove(tmpPath) }) }()
 	if _, err := io.Copy(tmp, in); err != nil {
 		_ = tmp.Close()
 		return err
@@ -94,7 +83,6 @@ func linkOrCopyReadOnly(src, dst string) error {
 	cleanup = false
 	return nil
 }
-
 func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment) ([]harness.Attachment, []string) {
 	if len(atts) == 0 {
 		return nil, nil
@@ -103,8 +91,7 @@ func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment)
 	if err := os.MkdirAll(scopeDir, 0o755); err != nil {
 		return append([]harness.Attachment(nil), atts...), nil
 	}
-	out := make([]harness.Attachment, len(atts))
-	hasMaterialized := false
+	out, hasMaterialized := make([]harness.Attachment, len(atts)), false
 	for i, a := range atts {
 		cp := a
 		src := strings.TrimSpace(cp.Path)
@@ -112,14 +99,10 @@ func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment)
 			if _, serr := os.Stat(src); serr == nil {
 				safeName := sanitizeUploadFilename(cp.Name)
 				dstName := cp.ID + "-" + safeName
-				if cp.ID == "" {
-					dstName = safeName
-				}
+				zzIf(cp.ID == "", func() { dstName = safeName })
 				dstPath := filepath.Join(scopeDir, dstName)
 				if err := linkOrCopyReadOnly(src, dstPath); err == nil {
-					cp.Path = dstPath
-					cp.WorkspacePath = ""
-					hasMaterialized = true
+					cp.Path, cp.WorkspacePath, hasMaterialized = dstPath, "", true
 				}
 			}
 		}
@@ -130,11 +113,9 @@ func (h *Hub) materializeAttachmentList(scope string, atts []harness.Attachment)
 	}
 	return out, []string{scopeDir}
 }
-
 func (h *Hub) MaterializeAttachmentsForBot(botID string, atts []harness.Attachment) ([]harness.Attachment, []string) {
 	return h.materializeAttachmentList("bot-"+botID, atts)
 }
-
 func (h *Hub) MaterializeAttachmentsForTask(taskID string, atts []harness.Attachment) ([]harness.Attachment, []string) {
 	return h.materializeAttachmentList("task-"+taskID, atts)
 }
@@ -157,10 +138,7 @@ func (h *Hub) MaterializeAttachmentByID(ctx context.Context, botID, attID string
 		return nil, ErrBotNotFound
 	}
 	attID = strings.TrimSpace(attID)
-	if attID == "" {
-		return nil, ErrAttachmentNotFound
-	}
-	if h.store == nil {
+	if attID == "" || h.store == nil {
 		return nil, ErrAttachmentNotFound
 	}
 	rec, found, err := h.store.GetAttachment(attID)
@@ -182,54 +160,25 @@ func (h *Hub) MaterializeAttachmentByID(ctx context.Context, botID, attID string
 			return nil, ErrAttachmentNotFound
 		}
 	}
-	mat, _ := h.MaterializeAttachmentsForBot(botID, []harness.Attachment{{
-		ID:       rec.ID,
-		Kind:     rec.Kind,
-		Name:     rec.Filename,
-		MimeType: rec.MimeType,
-		Path:     storagePath,
-		Size:     rec.Size,
-		BlobHash: rec.BlobHash,
-		Width:    rec.Meta.Width,
-		Height:   rec.Meta.Height,
-		Summary:  rec.Meta.Summary,
-	}})
+	mat, _ := h.MaterializeAttachmentsForBot(botID, []harness.Attachment{{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}})
 	if len(mat) == 0 || mat[0].Path == "" {
 		return nil, ErrAttachmentNotFound
 	}
-	return &MaterializedAttachmentResult{
-		ID:       rec.ID,
-		Filename: rec.Filename,
-		Kind:     rec.Kind,
-		MimeType: rec.MimeType,
-		Size:     rec.Size,
-		Width:    rec.Meta.Width,
-		Height:   rec.Meta.Height,
-		Summary:  rec.Meta.Summary,
-		Path:     mat[0].Path,
-		ReadOnly: true,
-	}, nil
+	return &MaterializedAttachmentResult{ID: rec.ID, Filename: rec.Filename, Kind: rec.Kind, MimeType: rec.MimeType, Size: rec.Size, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary, Path: mat[0].Path, ReadOnly: true}, nil
 }
-
 func (h *Hub) EnsureAttachmentBlobs(ctx context.Context, atts []harness.Attachment) []harness.Attachment {
 	if len(atts) == 0 {
 		return nil
 	}
-	evLog := h.EventLog()
-	originPeer := h.localOriginPeerID()
-	out := make([]harness.Attachment, len(atts))
+	evLog, originPeer, out := h.EventLog(), h.localOriginPeerID(), make([]harness.Attachment, len(atts))
 	for i, a := range atts {
 		cp := a
-		if cp.OriginPeerID == "" && originPeer != "" {
-			cp.OriginPeerID = originPeer
-		}
+		zzIf(cp.OriginPeerID == "" && originPeer != "", func() { cp.OriginPeerID = originPeer })
 		if cp.BlobHash == "" && evLog != nil && strings.TrimSpace(cp.Path) != "" {
 			if f, err := os.Open(cp.Path); err == nil {
 				if ref, perr := evLog.PutBlob(ctx, cp.MimeType, f); perr == nil {
 					cp.BlobHash = ref.Hex()
-					if h.store != nil && cp.ID != "" {
-						_ = h.store.UpdateAttachmentBlobHash(cp.ID, cp.BlobHash, cp.OriginPeerID)
-					}
+					zzIf(h.store != nil && cp.ID != "", func() { _ = h.store.UpdateAttachmentBlobHash(cp.ID, cp.BlobHash, cp.OriginPeerID) })
 				}
 				_ = f.Close()
 			}
@@ -238,7 +187,6 @@ func (h *Hub) EnsureAttachmentBlobs(ctx context.Context, atts []harness.Attachme
 	}
 	return out
 }
-
 func (h *Hub) materializeBlobToPath(ctx context.Context, originPeerStr, blobHashHex, dstPath string) (string, error) {
 	evLog := h.EventLog()
 	if evLog == nil {
@@ -282,13 +230,8 @@ func (h *Hub) materializeBlobToPath(ctx context.Context, originPeerStr, blobHash
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	tmpPath, cleanup := tmp.Name(), true
+	defer func() { zzIf(cleanup, func() { _ = os.Remove(tmpPath) }) }()
 	if _, err := io.Copy(tmp, rc); err != nil {
 		_ = tmp.Close()
 		return "", err
@@ -305,7 +248,6 @@ func (h *Hub) materializeBlobToPath(ctx context.Context, originPeerStr, blobHash
 	cleanup = false
 	return dstPath, nil
 }
-
 func (h *Hub) MaterializeRemoteMeshAttachments(ctx context.Context, remotePeer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error) {
 	if len(atts) == 0 {
 		return nil, nil, nil
@@ -320,15 +262,11 @@ func (h *Hub) MaterializeRemoteMeshAttachments(ctx context.Context, remotePeer m
 		cp.WorkspacePath = ""
 		safeName := sanitizeUploadFilename(cp.Name)
 		dstName := cp.ID + "-" + safeName
-		if cp.ID == "" {
-			dstName = safeName
-		}
+		zzIf(cp.ID == "", func() { dstName = safeName })
 		dstPath := filepath.Join(scopeDir, dstName)
 		if cp.BlobHash != "" {
 			peerStr := strings.TrimSpace(cp.OriginPeerID)
-			if peerStr == "" && !remotePeer.IsZero() {
-				peerStr = remotePeer.String()
-			}
+			zzIf(peerStr == "" && !remotePeer.IsZero(), func() { peerStr = remotePeer.String() })
 			matPath, err := h.materializeBlobToPath(ctx, peerStr, cp.BlobHash, dstPath)
 			if err != nil {
 				return nil, nil, err
@@ -341,7 +279,6 @@ func (h *Hub) MaterializeRemoteMeshAttachments(ctx context.Context, remotePeer m
 	}
 	return out, []string{scopeDir}, nil
 }
-
 func normalizeThumbBucket(raw int) int {
 	switch {
 	case raw <= 0:
@@ -356,7 +293,6 @@ func normalizeThumbBucket(raw int) int {
 		return 640
 	}
 }
-
 func (h *Hub) ResolveMediaThumbnail(mediaID string, requestedSize int) (string, string, error) {
 	filePath, mimeType, err := h.ResolveMediaFile(mediaID)
 	if err != nil {
@@ -397,7 +333,6 @@ func (h *Hub) ResolveMediaThumbnail(mediaID string, requestedSize int) (string, 
 	}
 	return filePath, mimeType, nil
 }
-
 func (h *Hub) removeMediaThumbs(mediaID string) {
 	thumbDir := h.mediaThumbsDir()
 	for _, bucket := range []int{160, 320, 480, 640} {

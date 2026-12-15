@@ -14,17 +14,14 @@ import (
 )
 
 type x11Session struct {
-	mu sync.Mutex
-
-	conn        net.Conn
-	seq         uint16
-	rootWindow  uint32
-	width       int
-	height      int
-	xtestOpcode uint8
-	keymap      map[uint32]x11KeyBinding
-	moveCount   uint32
-
+	mu               sync.Mutex
+	conn             net.Conn
+	seq              uint16
+	rootWindow       uint32
+	width, height    int
+	xtestOpcode      uint8
+	keymap           map[uint32]x11KeyBinding
+	moveCount        uint32
 	explicitHeldMods map[uint8]bool
 	tempModsForKey   map[uint8][]uint8
 	heldButtons      map[uint8]bool
@@ -35,19 +32,13 @@ func newX11Session(ctx context.Context, conn net.Conn, authProto string, authDat
 	if conn == nil {
 		return nil, errors.New("nil X11 connection")
 	}
-	s := &x11Session{
-		conn:             conn,
-		explicitHeldMods: make(map[uint8]bool),
-		tempModsForKey:   make(map[uint8][]uint8),
-		heldButtons:      make(map[uint8]bool),
-	}
+	s := &x11Session{conn: conn, explicitHeldMods: make(map[uint8]bool), tempModsForKey: make(map[uint8][]uint8), heldButtons: make(map[uint8]bool)}
 	if err := s.handshakeLocked(ctx, authProto, authData, screenNum); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	return s, nil
 }
-
 func (s *x11Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,7 +51,6 @@ func (s *x11Session) Close() error {
 	}
 	return nil
 }
-
 func (s *x11Session) setDeadlineLocked(ctx context.Context, fallback time.Duration) {
 	if s.conn == nil {
 		return
@@ -73,7 +63,6 @@ func (s *x11Session) setDeadlineLocked(ctx context.Context, fallback time.Durati
 	}
 	_ = s.conn.SetDeadline(dl)
 }
-
 func (s *x11Session) writeAllLocked(b []byte) error {
 	for len(b) > 0 {
 		n, err := s.conn.Write(b)
@@ -84,7 +73,6 @@ func (s *x11Session) writeAllLocked(b []byte) error {
 	}
 	return nil
 }
-
 func (s *x11Session) sendReqLocked(req []byte) (uint16, error) {
 	s.seq++
 	if err := s.writeAllLocked(req); err != nil {
@@ -92,7 +80,6 @@ func (s *x11Session) sendReqLocked(req []byte) (uint16, error) {
 	}
 	return s.seq, nil
 }
-
 func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 	var hdr [32]byte
 	for {
@@ -102,12 +89,8 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 		pktType := hdr[0]
 		switch pktType {
 		case 0:
-			errCode := hdr[1]
-			errSeq := binary.LittleEndian.Uint16(hdr[2:4])
-			minor := binary.LittleEndian.Uint16(hdr[8:10])
-			major := hdr[10]
+			errCode, errSeq, minor, major := hdr[1], binary.LittleEndian.Uint16(hdr[2:4]), binary.LittleEndian.Uint16(hdr[8:10]), hdr[10]
 			return hdr, nil, fmt.Errorf("X11 error code=%d major=%d minor=%d seq=%d", errCode, major, minor, errSeq)
-
 		case 1:
 			extraWords := binary.LittleEndian.Uint32(hdr[4:8])
 			if extraWords > 1<<20 {
@@ -124,7 +107,6 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 			if gotSeq == wantSeq {
 				return hdr, extra, nil
 			}
-
 		case 35:
 			extraWords := binary.LittleEndian.Uint32(hdr[4:8])
 			if extraWords > 1<<20 {
@@ -135,16 +117,13 @@ func (s *x11Session) readReplyLocked(wantSeq uint16) ([32]byte, []byte, error) {
 					return hdr, nil, err
 				}
 			}
-
 		default:
 			continue
 		}
 	}
 }
-
 func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, authData []byte, screenNum int) error {
 	s.setDeadlineLocked(ctx, 2*time.Second)
-
 	setupReq := encodeX11SetupRequest(authProto, authData)
 	if err := s.writeAllLocked(setupReq); err != nil {
 		return fmt.Errorf("X11 setup write failed: %w", err)
@@ -167,10 +146,7 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	if err != nil {
 		return err
 	}
-	s.rootWindow = info.RootWindow
-	s.width = info.Width
-	s.height = info.Height
-
+	s.rootWindow, s.width, s.height = info.RootWindow, info.Width, info.Height
 	qSeq, err := s.sendReqLocked(encodeX11QueryExtension("XTEST"))
 	if err != nil {
 		return fmt.Errorf("X11 QueryExtension(XTEST) write failed: %w", err)
@@ -183,7 +159,6 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 		return errors.New("X11 server does not support XTEST extension")
 	}
 	s.xtestOpcode = qHdr[9]
-
 	if info.MaxKeycode >= info.MinKeycode && info.MinKeycode >= 8 {
 		count := info.MaxKeycode - info.MinKeycode + 1
 		kSeq, err := s.sendReqLocked(encodeX11GetKeyboardMapping(info.MinKeycode, count))
@@ -200,7 +175,6 @@ func (s *x11Session) handshakeLocked(ctx context.Context, authProto string, auth
 	}
 	return nil
 }
-
 func (s *x11Session) Dimensions(ctx context.Context) (int, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,10 +191,8 @@ func (s *x11Session) Dimensions(ctx context.Context) (int, int, error) {
 		return 0, 0, err
 	}
 	w := int(binary.LittleEndian.Uint16(hdr[16:18]))
-	h := int(binary.LittleEndian.Uint16(hdr[18:20]))
-	if w > 0 && h > 0 {
-		s.width = w
-		s.height = h
+	if h := int(binary.LittleEndian.Uint16(hdr[18:20])); w > 0 && h > 0 {
+		s.width, s.height = w, h
 		return w, h, nil
 	}
 	if s.width > 0 && s.height > 0 {
@@ -228,7 +200,6 @@ func (s *x11Session) Dimensions(ctx context.Context) (int, int, error) {
 	}
 	return 0, 0, errors.New("X11 returned empty root geometry")
 }
-
 func (s *x11Session) syncLocked() error {
 	seq, err := s.sendReqLocked(encodeX11GetInputFocus())
 	if err != nil {
@@ -237,12 +208,10 @@ func (s *x11Session) syncLocked() error {
 	_, _, err = s.readReplyLocked(seq)
 	return err
 }
-
 func (s *x11Session) fakeInputLocked(eventType, detail uint8, root uint32, rootX, rootY int16) error {
 	_, err := s.sendReqLocked(encodeXTestFakeInput(s.xtestOpcode, eventType, detail, root, rootX, rootY))
 	return err
 }
-
 func clampInt16Coord(v float64) int16 {
 	r := math.Round(v)
 	if r < 0 {
@@ -253,7 +222,6 @@ func clampInt16Coord(v float64) int16 {
 	}
 	return int16(r)
 }
-
 func x11ButtonDetail(btn string) (uint8, error) {
 	switch strings.ToLower(strings.TrimSpace(btn)) {
 	case "", "left":
@@ -266,28 +234,18 @@ func x11ButtonDetail(btn string) (uint8, error) {
 		return 0, fmt.Errorf("unsupported mouse button %q", btn)
 	}
 }
-
 func (s *x11Session) moveIfPresentLocked(ev UnifiedInput) error {
 	if ev.X == nil || ev.Y == nil {
 		return nil
 	}
-	return s.fakeInputLocked(
-		x11EventMotionNotify,
-		0,
-		s.rootWindow,
-		clampInt16Coord(*ev.X),
-		clampInt16Coord(*ev.Y),
-	)
+	return s.fakeInputLocked(x11EventMotionNotify, 0, s.rootWindow, clampInt16Coord(*ev.X), clampInt16Coord(*ev.Y))
 }
-
 func (s *x11Session) lookupModKeycodeLocked(sym uint32) (uint8, bool) {
-	b, ok := s.keymap[sym]
-	if ok && b.Keycode != 0 {
+	if b, ok := s.keymap[sym]; ok && b.Keycode != 0 {
 		return b.Keycode, true
 	}
 	return 0, false
 }
-
 func (s *x11Session) neededModifierKeycodesLocked(mods keyModifiers, needsShift bool) []uint8 {
 	var out []uint8
 	add := func(sym uint32) {
@@ -295,15 +253,9 @@ func (s *x11Session) neededModifierKeycodesLocked(mods keyModifiers, needsShift 
 			out = append(out, kc)
 		}
 	}
-	if mods.Ctrl {
-		add(xkControlL)
-	}
-	if mods.Alt {
-		add(xkAltL)
-	}
-	if mods.Meta {
-		add(xkSuperL)
-	}
+	zzIf(mods.Ctrl, func() { add(xkControlL) })
+	zzIf(mods.Alt, func() { add(xkAltL) })
+	zzIf(mods.Meta, func() { add(xkSuperL) })
 	if mods.Shift || needsShift {
 		shiftHeld := false
 		if kcL, ok := s.lookupModKeycodeLocked(xkShiftL); ok && s.explicitHeldMods[kcL] {
@@ -312,13 +264,10 @@ func (s *x11Session) neededModifierKeycodesLocked(mods keyModifiers, needsShift 
 		if kcR, ok := s.lookupModKeycodeLocked(xkShiftR); ok && s.explicitHeldMods[kcR] {
 			shiftHeld = true
 		}
-		if !shiftHeld {
-			add(xkShiftL)
-		}
+		zzIf(!shiftHeld, func() { add(xkShiftL) })
 	}
 	return out
 }
-
 func (s *x11Session) tapKeyLocked(kc uint8, tempMods []uint8) error {
 	for _, mk := range tempMods {
 		if err := s.fakeInputLocked(x11EventKeyPress, mk, 0, 0, 0); err != nil {
@@ -348,7 +297,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 		return errors.New("X11 session closed")
 	}
 	s.setDeadlineLocked(ctx, 2*time.Second)
-
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	switch kind {
 	case "move":
@@ -363,7 +311,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			return s.syncLocked()
 		}
 		return nil
-
 	case "down":
 		btn, err := x11ButtonDetail(ev.Button)
 		if err != nil {
@@ -377,7 +324,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 		}
 		s.heldButtons[btn] = true
 		return s.syncLocked()
-
 	case "up":
 		btn, err := x11ButtonDetail(ev.Button)
 		if err != nil {
@@ -391,19 +337,14 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 		}
 		delete(s.heldButtons, btn)
 		return s.syncLocked()
-
 	case "click":
 		btn, err := x11ButtonDetail(ev.Button)
 		if err != nil {
 			return err
 		}
 		count := ev.ClickCount
-		if count <= 0 {
-			count = 1
-		}
-		if count > 4 {
-			count = 4
-		}
+		zzIf(count <= 0, func() { count = 1 })
+		count = min(count, 4)
 		if err := s.moveIfPresentLocked(ev); err != nil {
 			return err
 		}
@@ -416,7 +357,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-
 	case "double_click":
 		if err := s.moveIfPresentLocked(ev); err != nil {
 			return err
@@ -430,7 +370,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-
 	case "right_click":
 		if err := s.moveIfPresentLocked(ev); err != nil {
 			return err
@@ -442,27 +381,18 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			return err
 		}
 		return s.syncLocked()
-
 	case "wheel", "scroll":
 		if err := s.moveIfPresentLocked(ev); err != nil {
 			return err
 		}
 		dy := ev.DY
-		if dy == 0 && ev.DeltaY != 0 {
-			dy = -ev.DeltaY * 40
-		}
+		zzIf(dy == 0 && ev.DeltaY != 0, func() { dy = -ev.DeltaY * 40 })
 		dx := ev.DX
-		if dx == 0 && ev.DeltaX != 0 {
-			dx = -ev.DeltaX * 40
-		}
+		zzIf(dx == 0 && ev.DeltaX != 0, func() { dx = -ev.DeltaX * 40 })
 		clickWheel := func(btn uint8, delta float64) error {
 			steps := int(math.Round(math.Abs(delta) / 40))
-			if steps < 1 {
-				steps = 1
-			}
-			if steps > 10 {
-				steps = 10
-			}
+			steps = max(steps, 1)
+			steps = min(steps, 10)
 			for i := 0; i < steps; i++ {
 				if err := s.fakeInputLocked(x11EventButtonPress, btn, 0, 0, 0); err != nil {
 					return err
@@ -492,7 +422,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-
 	case "keydown":
 		sym, mods, ok := resolveX11KeyEvent(ev)
 		if !ok {
@@ -515,14 +444,11 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 				return err
 			}
 		}
-		if len(tempMods) > 0 {
-			s.tempModsForKey[binding.Keycode] = tempMods
-		}
+		zzIf(len(tempMods) > 0, func() { s.tempModsForKey[binding.Keycode] = tempMods })
 		if err := s.fakeInputLocked(x11EventKeyPress, binding.Keycode, 0, 0, 0); err != nil {
 			return err
 		}
 		return s.syncLocked()
-
 	case "keyup":
 		sym, _, ok := resolveX11KeyEvent(ev)
 		if !ok {
@@ -553,7 +479,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-
 	case "key":
 		sym, mods, ok := resolveX11KeyEvent(ev)
 		if !ok {
@@ -568,7 +493,6 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			return err
 		}
 		return s.syncLocked()
-
 	case "type", "text":
 		if ev.Text == "" {
 			return nil
@@ -603,12 +527,10 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-
 	default:
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}
 }
-
 func (s *x11Session) PasteCtrlV(ctx context.Context) error {
 	return s.InjectInput(ctx, UnifiedInput{Kind: "key", Key: "v", Ctrl: true})
 }

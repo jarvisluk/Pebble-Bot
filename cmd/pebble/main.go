@@ -1,10 +1,9 @@
 package main
 
 import (
+	"bot-hub/internal/cli"
 	"log"
 	"os"
-
-	"bot-hub/internal/cli"
 )
 
 func main() {

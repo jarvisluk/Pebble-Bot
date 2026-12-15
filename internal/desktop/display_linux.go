@@ -15,52 +15,38 @@ import (
 const linuxDisplayMetricsCacheTTL = 3 * time.Second
 
 type cachedLinuxMetrics struct {
-	nativeW int
-	nativeH int
-	bounds  displayBounds
-	at      time.Time
+	nativeW, nativeH int
+	bounds           displayBounds
+	at               time.Time
 }
 
-var (
-	linuxDisplayCacheMu sync.Mutex
-	linuxDisplayCache   = make(map[string]cachedLinuxMetrics)
-)
+var linuxDisplayCacheMu sync.Mutex
+var linuxDisplayCache = make(map[string]cachedLinuxMetrics)
 
 func mainDisplayMetrics(ctx context.Context) (nativeW, nativeH int, bounds displayBounds, ok bool) {
 	return mainDisplayMetricsWithEnv(ctx, nil)
 }
-
 func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW, nativeH int, bounds displayBounds, ok bool) {
 	display, xauthPath, effExtra := resolveLinuxX11Env(extraEnv)
 	cacheKey := display + "\x00" + xauthPath
-
 	linuxDisplayCacheMu.Lock()
 	if cached, found := linuxDisplayCache[cacheKey]; found && time.Since(cached.at) < linuxDisplayMetricsCacheTTL {
 		linuxDisplayCacheMu.Unlock()
 		return cached.nativeW, cached.nativeH, cached.bounds, true
 	}
 	linuxDisplayCacheMu.Unlock()
-
 	storeCache := func(w, h int) (int, int, displayBounds, bool) {
 		b := displayBounds{X: 0, Y: 0, Width: float64(w), Height: float64(h)}
 		linuxDisplayCacheMu.Lock()
-		linuxDisplayCache[cacheKey] = cachedLinuxMetrics{
-			nativeW: w,
-			nativeH: h,
-			bounds:  b,
-			at:      time.Now(),
-		}
+		linuxDisplayCache[cacheKey] = cachedLinuxMetrics{nativeW: w, nativeH: h, bounds: b, at: time.Now()}
 		linuxDisplayCacheMu.Unlock()
 		return w, h, b, true
 	}
-
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-
 	if w, h, ok := x11DisplayDimensions(probeCtx, effExtra); ok {
 		return storeCache(w, h)
 	}
-
 	env := mergeEnv(os.Environ(), effExtra)
 	if path, err := exec.LookPath("xdpyinfo"); err == nil {
 		cmd := exec.CommandContext(probeCtx, path)
@@ -82,7 +68,6 @@ func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW,
 	}
 	return 0, 0, displayBounds{}, false
 }
-
 func parseXdpyinfoDimensions(out string) (int, int, bool) {
 	for _, line := range strings.Split(out, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -100,7 +85,6 @@ func parseXdpyinfoDimensions(out string) (int, int, bool) {
 	}
 	return 0, 0, false
 }
-
 func parseXrandrCurrent(out string) (int, int, bool) {
 	for _, line := range strings.Split(out, "\n") {
 		idx := strings.Index(line, "current ")
@@ -114,15 +98,11 @@ func parseXrandrCurrent(out string) (int, int, bool) {
 		parts := strings.Fields(rest)
 		if len(parts) >= 3 && strings.EqualFold(parts[1], "x") {
 			w, errW := strconv.Atoi(parts[0])
-			h, errH := strconv.Atoi(parts[2])
-			if errW == nil && errH == nil && w > 0 && h > 0 {
+			if h, errH := strconv.Atoi(parts[2]); errW == nil && errH == nil && w > 0 && h > 0 {
 				return w, h, true
 			}
 		}
 	}
 	return 0, 0, false
 }
-
-func macDisplayIsAsleep() bool {
-	return false
-}
+func macDisplayIsAsleep() bool { return false }

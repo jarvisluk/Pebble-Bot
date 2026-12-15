@@ -1,15 +1,14 @@
 package cli
 
 import (
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-
-	"bot-hub/internal/desktop"
-	"bot-hub/internal/pebbleapi"
 )
 
 var runLocalDesktopSetup = defaultRunLocalDesktopSetup
@@ -33,15 +32,12 @@ func defaultRunLocalDesktopSetup(ctx context.Context, stdout io.Writer) error {
 	}
 	return nil
 }
-
 func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble desktop <task|takeover|setup|power|targets|focus> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "targets":
 		fs := newSubFlagSet("desktop targets", stderr, &co)
@@ -54,7 +50,6 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "focus":
 		fs := newSubFlagSet("desktop focus", stderr, &co)
 		if err := fs.Parse(rest); err != nil {
@@ -66,16 +61,9 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "task":
 		fs := newSubFlagSet("desktop task", stderr, &co)
-		goal := fs.String("goal", "", "GUI or browser goal description")
-		mode := fs.String("mode", "", "execution mode (desktop|browser)")
-		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
-		app := fs.String("app", "", "optional application name")
-		timeout := fs.Int("timeout", 0, "optional timeout in seconds")
-		async := fs.Bool("async", false, "run desktop worker in background and wake parent session by default")
-		delivery := fs.String("delivery", "", "optional async delivery mode (wake|receipt|silent; default wake)")
+		goal, mode, nodeID, app, timeout, async, delivery := fs.String("goal", "", "GUI or browser goal description"), fs.String("mode", "", "execution mode (desktop|browser)"), fs.String("node", "", "target desktop ('local' or node ID)"), fs.String("app", "", "optional application name"), fs.Int("timeout", 0, "optional timeout in seconds"), fs.Bool("async", false, "run desktop worker in background and wake parent session by default"), fs.String("delivery", "", "optional async delivery mode (wake|receipt|silent; default wake)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -83,56 +71,34 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapDesktopTask, "desktop task"); err != nil {
 			return err
 		}
-		if *goal == "" && fs.NArg() > 0 {
-			*goal = strings.Join(fs.Args(), " ")
-		}
+		zzIf(*goal == "" && fs.NArg() > 0, func() { *goal = strings.Join(fs.Args(), " ") })
 		if strings.TrimSpace(*goal) == "" {
 			return errors.New("--goal is required")
 		}
 		if c.SelfBotID() == "" {
 			return errors.New("caller bot ID is unknown (--bot-id or PEBBLE_BOT_ID)")
 		}
-		body, err := c.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
-			Goal:       *goal,
-			Mode:       *mode,
-			NodeID:     *nodeID,
-			App:        *app,
-			TimeoutSec: *timeout,
-			Async:      *async,
-			Delivery:   *delivery,
-		})
+		body, err := c.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{Goal: *goal, Mode: *mode, NodeID: *nodeID, App: *app, TimeoutSec: *timeout, Async: *async, Delivery: *delivery})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "takeover":
 		fs := newSubFlagSet("desktop takeover", stderr, &co)
-		reason := fs.String("reason", "", "explanation shown to the user")
-		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
-		app := fs.String("app", "", "optional application name")
-		timeout := fs.Int("timeout", 0, "optional timeout in seconds")
+		reason, nodeID, app, timeout := fs.String("reason", "", "explanation shown to the user"), fs.String("node", "", "target desktop ('local' or node ID)"), fs.String("app", "", "optional application name"), fs.Int("timeout", 0, "optional timeout in seconds")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		if *reason == "" && fs.NArg() > 0 {
-			*reason = strings.Join(fs.Args(), " ")
-		}
+		zzIf(*reason == "" && fs.NArg() > 0, func() { *reason = strings.Join(fs.Args(), " ") })
 		if strings.TrimSpace(*reason) == "" {
 			return errors.New("--reason is required")
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.DesktopTakeover(ctx, pebbleapi.DesktopTakeoverRequest{
-			Reason:     *reason,
-			NodeID:     *nodeID,
-			App:        *app,
-			TimeoutSec: *timeout,
-		})
+		body, err := c.DesktopTakeover(ctx, pebbleapi.DesktopTakeoverRequest{Reason: *reason, NodeID: *nodeID, App: *app, TimeoutSec: *timeout})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "setup":
 		fs := newSubFlagSet("desktop setup", stderr, &co)
 		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
@@ -162,11 +128,9 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "power":
 		fs := newSubFlagSet("desktop power", stderr, &co)
-		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
-		powerAction := fs.String("action", "", "power action: wake|freeze|stop|keep_awake|allow_sleep")
+		nodeID, powerAction := fs.String("node", "", "target desktop ('local' or node ID)"), fs.String("action", "", "power action: wake|freeze|stop|keep_awake|allow_sleep")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -174,9 +138,7 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapDesktopAdmin, "desktop power"); err != nil {
 			return err
 		}
-		if strings.TrimSpace(*powerAction) == "" && fs.NArg() > 0 {
-			*powerAction = fs.Arg(0)
-		}
+		zzIf(strings.TrimSpace(*powerAction) == "" && fs.NArg() > 0, func() { *powerAction = fs.Arg(0) })
 		if strings.TrimSpace(*powerAction) == "" {
 			return errors.New("--action is required (wake|freeze|stop|keep_awake|allow_sleep)")
 		}
@@ -185,7 +147,6 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown desktop action %q (expected task|takeover|setup|power|targets|focus)", action)
 	}

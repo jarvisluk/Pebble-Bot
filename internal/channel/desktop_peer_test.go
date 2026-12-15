@@ -1,10 +1,13 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/protocol"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,16 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/protocol"
 )
 
 func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *testing.T) {
 	t.Parallel()
-
 	var peerRequests atomic.Int32
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peerRequests.Add(1)
@@ -33,15 +30,11 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": r.URL.Path})
 	}))
 	defer peerSrv.Close()
-
 	peerAddr := peerSrv.Listener.Addr().String()
-	var connectCalls atomic.Int32
-	var closeCalls atomic.Int32
+	var connectCalls, closeCalls atomic.Int32
 	gate := make(chan struct{})
-
 	pool := newPeerTunnelPool(peerTunnelPoolOptions{
-		idleTTL:       5 * time.Second,
-		sweepInterval: 2 * time.Second,
+		idleTTL: 5 * time.Second, sweepInterval: 2 * time.Second,
 		tailcatConnect: func(ctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
 			connectCalls.Add(1)
 			select {
@@ -50,17 +43,16 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 				return nil, nil, ctx.Err()
 			}
 			var dialer net.Dialer
-			return func(dctx context.Context) (net.Conn, error) {
-					return dialer.DialContext(dctx, "tcp", peerAddr)
-				}, func() error {
-					closeCalls.Add(1)
-					return nil
-				}, nil
+			return func(dctx context.Context) (net.Conn, error) { return dialer.DialContext(dctx, "tcp", peerAddr) }, func() error {
+				closeCalls.Add(1)
+				return nil
+			}, nil
 		},
 	})
 	defer pool.Close()
-
-	s, _ := newTestServer(t, `{
+	s, _ := newTestServer(
+		t,
+		`{
 		"http": {"host": "127.0.0.1", "port": 0},
 		"bots": [{"id": "a", "name": "A"}],
 		"sync": {
@@ -68,10 +60,10 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 				{"id": "standby-mac", "label": "Standby", "url": "tailcat://connect/fake-addr?port=3789#token=peer-tok-1"}
 			]
 		}
-	}`)
+	}`,
+	)
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
-
 	var wg sync.WaitGroup
 	errs := make(chan error, 6)
 	for i := 0; i < 6; i++ {
@@ -81,8 +73,7 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var resp map[string]any
-			err := s.callPeerDesktopJSON(ctx, "standby-mac", http.MethodGet, fmt.Sprintf("/api/peer/desktop/thumb?seq=%d", idx), nil, &resp)
-			if err != nil {
+			if err := s.callPeerDesktopJSON(ctx, "standby-mac", http.MethodGet, fmt.Sprintf("/api/peer/desktop/thumb?seq=%d", idx), nil, &resp); err != nil {
 				errs <- err
 				return
 			}
@@ -98,31 +89,19 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 	for err := range errs {
 		t.Fatalf("concurrent callPeerDesktopJSON failed: %v", err)
 	}
-
 	for i := 0; i < 4; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var resp map[string]any
 		err := s.callPeerDesktopJSON(ctx, "standby-mac", http.MethodPost, "/api/peer/desktop/input", map[string]any{"kind": "move"}, &resp)
 		cancel()
-		if err != nil {
-			t.Fatalf("sequential call %d failed: %v", i, err)
-		}
+		tbFailIf(t, err != nil, "sequential call %d failed: %v", i, err)
 	}
-
-	if got := connectCalls.Load(); got != 1 {
-		t.Fatalf("tailcatConnect calls = %d, want 1 (tunnel must be reused)", got)
-	}
-	if got := closeCalls.Load(); got != 0 {
-		t.Fatalf("closeCalls while active/warm = %d, want 0", got)
-	}
-	if got := peerRequests.Load(); got != 10 {
-		t.Fatalf("peerRequests = %d, want 10", got)
-	}
+	tbGotEq(t, connectCalls.Load(), 1, "tailcatConnect calls = %d, want 1 (tunnel must be reused)")
+	tbGotEq(t, closeCalls.Load(), 0, "closeCalls while active/warm = %d, want 0")
+	tbGotEq(t, peerRequests.Load(), 10, "peerRequests = %d, want 10")
 }
-
 func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 	t.Parallel()
-
 	var mu sync.Mutex
 	fakeNow := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
 	nowFn := func() time.Time {
@@ -135,40 +114,25 @@ func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 		fakeNow = fakeNow.Add(d)
 		mu.Unlock()
 	}
-
-	var connectCalls atomic.Int32
-	var closeCalls atomic.Int32
+	var connectCalls, closeCalls atomic.Int32
 	pool := newPeerTunnelPool(peerTunnelPoolOptions{
-		idleTTL:       100 * time.Millisecond,
-		sweepInterval: 20 * time.Millisecond,
-		now:           nowFn,
+		idleTTL: 100 * time.Millisecond, sweepInterval: 20 * time.Millisecond, now: nowFn,
 		tailcatConnect: func(ctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
 			connectCalls.Add(1)
-			return func(dctx context.Context) (net.Conn, error) {
-					return nil, errors.New("unused in idle test")
-				}, func() error {
-					closeCalls.Add(1)
-					return nil
-				}, nil
+			return func(dctx context.Context) (net.Conn, error) { return nil, errors.New("unused in idle test") }, func() error {
+				closeCalls.Add(1)
+				return nil
+			}, nil
 		},
 	})
 	defer pool.Close()
-
 	peer := config.SyncPeerConfig{ID: "p1", URL: "tailcat://connect/idle-test?port=3789"}
-
-	entry, _, err := pool.acquire(context.Background(), peer)
-	if err != nil {
-		t.Fatalf("acquire: %v", err)
-	}
+	entry, _ := tbVal2(pool.acquire(context.Background(), peer))(t, "acquire: %v")
 	advance(500 * time.Millisecond)
 	pool.sweepIdle()
-	if closeCalls.Load() != 0 || pool.len() != 1 {
-		t.Fatalf("active entry was evicted early: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
-	}
-
+	tbLazyF(t, closeCalls.Load() != 0 || pool.len() != 1, "active entry was evicted early: closeCalls=%d len=%d", func() []any { return []any{closeCalls.Load(), pool.len()} })
 	pool.release(entry)
 	advance(150 * time.Millisecond)
-
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if closeCalls.Load() == 1 && pool.len() == 0 {
@@ -176,36 +140,20 @@ func TestPeerTunnelPoolIdleTTLEvictionAndActiveProtection(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if closeCalls.Load() != 1 || pool.len() != 0 {
-		t.Fatalf("expected idle entry to be evicted and closed: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
-	}
-
-	entry2, _, err := pool.acquire(context.Background(), peer)
-	if err != nil {
-		t.Fatalf("re-acquire after eviction: %v", err)
-	}
+	tbLazyF(t, closeCalls.Load() != 1 || pool.len() != 0, "expected idle entry to be evicted and closed: closeCalls=%d len=%d", func() []any { return []any{closeCalls.Load(), pool.len()} })
+	entry2, _ := tbVal2(pool.acquire(context.Background(), peer))(t, "re-acquire after eviction: %v")
 	pool.release(entry2)
-	if connectCalls.Load() != 2 {
-		t.Fatalf("connectCalls = %d, want 2", connectCalls.Load())
-	}
+	tbLazyF(t, connectCalls.Load() != 2, "connectCalls = %d, want 2", func() []any { return []any{connectCalls.Load()} })
 }
-
 func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 	t.Parallel()
-
-	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	}))
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) }))
 	defer peerSrv.Close()
 	peerAddr := peerSrv.Listener.Addr().String()
-
-	var connectCalls atomic.Int32
-	var closeCalls atomic.Int32
+	var connectCalls, closeCalls atomic.Int32
 	var failDial atomic.Bool
-
 	pool := newPeerTunnelPool(peerTunnelPoolOptions{
-		idleTTL:       time.Minute,
-		sweepInterval: time.Minute,
+		idleTTL: time.Minute, sweepInterval: time.Minute,
 		tailcatConnect: func(ctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
 			n := connectCalls.Add(1)
 			var dialer net.Dialer
@@ -220,8 +168,9 @@ func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 				}, nil
 		},
 	})
-
-	s, _ := newTestServer(t, `{
+	s, _ := newTestServer(
+		t,
+		`{
 		"http": {"host": "127.0.0.1", "port": 0},
 		"bots": [{"id": "a", "name": "A"}],
 		"sync": {
@@ -229,57 +178,37 @@ func TestPeerTunnelPoolEvictsOnTransportErrorAndShutdownCloses(t *testing.T) {
 				{"id": "p-err", "url": "tailcat://connect/err-test?port=3789"}
 			]
 		}
-	}`)
+	}`,
+	)
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
-
 	failDial.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	err := s.callPeerDesktopJSON(ctx, "p-err", http.MethodGet, "/api/peer/desktop/state", nil, nil)
 	cancel()
-	if err == nil {
-		t.Fatal("expected error from broken tunnel dial")
-	}
-	if closeCalls.Load() != 1 || pool.len() != 0 {
-		t.Fatalf("broken entry not evicted/closed: closeCalls=%d len=%d", closeCalls.Load(), pool.len())
-	}
-
+	tbFailNowIf(t, err == nil, "expected error from broken tunnel dial")
+	tbLazyF(t, closeCalls.Load() != 1 || pool.len() != 0, "broken entry not evicted/closed: closeCalls=%d len=%d", func() []any { return []any{closeCalls.Load(), pool.len()} })
 	failDial.Store(false)
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	var out map[string]any
 	err = s.callPeerDesktopJSON(ctx2, "p-err", http.MethodGet, "/api/peer/desktop/state", nil, &out)
 	cancel2()
-	if err != nil {
-		t.Fatalf("recovery call failed: %v", err)
-	}
-	if connectCalls.Load() != 2 || pool.len() != 1 {
-		t.Fatalf("expected 2nd tunnel active in pool: connectCalls=%d len=%d", connectCalls.Load(), pool.len())
-	}
-
+	tbFailIf(t, err != nil, "recovery call failed: %v", err)
+	tbLazyF(t, connectCalls.Load() != 2 || pool.len() != 1, "expected 2nd tunnel active in pool: connectCalls=%d len=%d", func() []any { return []any{connectCalls.Load(), pool.len()} })
 	pool.Close()
 	pool.Close()
-	if closeCalls.Load() != 2 || pool.len() != 0 {
-		t.Fatalf("after pool.Close: closeCalls=%d len=%d, want 2/0", closeCalls.Load(), pool.len())
-	}
+	tbLazyF(t, closeCalls.Load() != 2 || pool.len() != 0, "after pool.Close: closeCalls=%d len=%d, want 2/0", func() []any { return []any{closeCalls.Load(), pool.len()} })
 }
-
 func TestHTTPServerShutdownClosesPeerTunnelPool(t *testing.T) {
 	t.Parallel()
-
 	s, _ := newTestServer(t, `{
 		"http": {"host": "127.0.0.1", "port": 0},
 		"bots": [{"id": "a", "name": "A"}]
 	}`)
-
-	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	}))
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) }))
 	defer peerSrv.Close()
-
 	cli, base, _, cleanup, err := s.dialPeerHTTP(context.Background(), config.SyncPeerConfig{ID: "http-peer", URL: peerSrv.URL}, 3*time.Second)
-	if err != nil {
-		t.Fatalf("dialPeerHTTP: %v", err)
-	}
+	tbFailIf(t, err != nil, "dialPeerHTTP: %v", err)
 	resp, err := cli.Get(base + "/healthz")
 	if err != nil {
 		cleanup()
@@ -287,23 +216,15 @@ func TestHTTPServerShutdownClosesPeerTunnelPool(t *testing.T) {
 	}
 	resp.Body.Close()
 	cleanup()
-
 	p := s.peerPool()
-	if p.len() != 1 {
-		t.Fatalf("expected 1 cached peer entry before Shutdown, got %d", p.len())
-	}
-
+	tbLazyF(t, p.len() != 1, "expected 1 cached peer entry before Shutdown, got %d", func() []any { return []any{p.len()} })
 	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer scancel()
-	if err := s.Shutdown(sctx); err != nil {
-		t.Fatalf("HTTPServer.Shutdown: %v", err)
-	}
-
+	tbMustf(t, s.Shutdown(sctx), "HTTPServer.Shutdown: %v")
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		p.mu.Lock()
-		closed := p.closed
-		n := len(p.entries)
+		closed, n := p.closed, len(p.entries)
 		p.mu.Unlock()
 		if closed && n == 0 {
 			return
@@ -312,14 +233,10 @@ func TestHTTPServerShutdownClosesPeerTunnelPool(t *testing.T) {
 	}
 	t.Fatal("expected HTTPServer.Shutdown to close and drain peerTunnelPool")
 }
-
 func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	t.Parallel()
-
-	var seenProto atomic.Value
-	var seenAuth atomic.Value
+	var seenProto, seenAuth atomic.Value
 	var seenOriginPresent atomic.Bool
-
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/peer/desktop/state" {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -334,17 +251,7 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 				return
 			}
 			defer conn.CloseNow()
-			frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{
-				StreamEpoch: 1,
-				Seq:         1,
-				PTSUs:       1000,
-				Flags:       V2FlagRemoteFallback,
-				Width:       640,
-				Height:      360,
-				LogicalW:    1280,
-				LogicalH:    720,
-				JPEG:        []byte{0xff, 0xd8, 0xff, 0xd9},
-			})
+			frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: 1, Seq: 1, PTSUs: 1000, Flags: V2FlagRemoteFallback, Width: 640, Height: 360, LogicalW: 1280, LogicalH: 720, JPEG: []byte{0xff, 0xd8, 0xff, 0xd9}})
 			if err != nil {
 				return
 			}
@@ -363,22 +270,19 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	}))
 	defer peerSrv.Close()
 	peerAddr := peerSrv.Listener.Addr().String()
-
 	var connectCalls atomic.Int32
 	pool := newPeerTunnelPool(peerTunnelPoolOptions{
-		idleTTL:       time.Minute,
-		sweepInterval: time.Minute,
+		idleTTL: time.Minute, sweepInterval: time.Minute,
 		tailcatConnect: func(ctx context.Context, link string) (func(context.Context) (net.Conn, error), func() error, error) {
 			connectCalls.Add(1)
 			var d net.Dialer
-			return func(dctx context.Context) (net.Conn, error) {
-				return d.DialContext(dctx, "tcp", peerAddr)
-			}, func() error { return nil }, nil
+			return func(dctx context.Context) (net.Conn, error) { return d.DialContext(dctx, "tcp", peerAddr) }, func() error { return nil }, nil
 		},
 	})
 	defer pool.Close()
-
-	s, _ := newTestServer(t, `{
+	s, _ := newTestServer(
+		t,
+		`{
 		"http": {"host": "127.0.0.1", "port": 0},
 		"bots": [{"id": "a", "name": "A"}],
 		"sync": {
@@ -386,16 +290,13 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 				{"id": "remote-peer", "url": "tailcat://connect/ws-peer?port=3789", "token": "ws-peer-secret"}
 			]
 		}
-	}`)
+	}`,
+	)
 	restore := s.setPeerPoolForTest(pool)
 	defer restore()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.callPeerDesktopJSON(ctx, "remote-peer", http.MethodGet, "/api/peer/desktop/state", nil, nil); err != nil {
-		t.Fatalf("warm HTTP call failed: %v", err)
-	}
-
+	tbMustf(t, s.callPeerDesktopJSON(ctx, "remote-peer", http.MethodGet, "/api/peer/desktop/state", nil, nil), "warm HTTP call failed: %v")
 	spliceErrCh := make(chan error, 1)
 	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clientConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -403,7 +304,6 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 			return
 		}
 		defer clientConn.CloseNow()
-
 		peerConn, _, cleanup, err := s.dialPeerWebSocket(r.Context(), "remote-peer", "/api/peer/desktop/v2/video/ws?codec=jpeg", nil)
 		if err != nil {
 			spliceErrCh <- err
@@ -411,76 +311,39 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 		}
 		defer cleanup()
 		defer peerConn.CloseNow()
-
 		spliceErrCh <- splicePeerWebSockets(r.Context(), clientConn, peerConn, 64<<10, 4<<20)
 	}))
 	defer relaySrv.Close()
-
 	clientWSURL := "ws" + strings.TrimPrefix(relaySrv.URL, "http")
 	clientConn, _, err := websocket.Dial(ctx, clientWSURL, nil)
-	if err != nil {
-		t.Fatalf("dial relay WS: %v", err)
-	}
+	tbFailIf(t, err != nil, "dial relay WS: %v", err)
 	defer clientConn.CloseNow()
-
 	typ, binFrame, err := clientConn.Read(ctx)
-	if err != nil {
-		t.Fatalf("read spliced binary frame: %v", err)
-	}
-	if typ != websocket.MessageBinary {
-		t.Fatalf("message type = %v, want MessageBinary", typ)
-	}
-	hdr, jpegBytes, err := DecodeV2Frame(binFrame)
-	if err != nil {
-		t.Fatalf("DecodeV2Frame on spliced frame: %v", err)
-	}
-	if hdr.MsgType != V2MsgStillJPEG || hdr.Width != 640 || hdr.LogicalW != 1280 || !bytes.Equal(jpegBytes, []byte{0xff, 0xd8, 0xff, 0xd9}) {
-		t.Fatalf("unexpected spliced v2 frame: header=%+v payload=%x", hdr, jpegBytes)
-	}
-
-	if err := clientConn.Write(ctx, websocket.MessageText, []byte(`{"type":"keyframe"}`)); err != nil {
-		t.Fatalf("write text to relay: %v", err)
-	}
-	typ2, echo, err := clientConn.Read(ctx)
-	if err != nil {
-		t.Fatalf("read spliced echo: %v", err)
-	}
-	if typ2 != websocket.MessageText || string(echo) != `peer-echo:{"type":"keyframe"}` {
-		t.Fatalf("unexpected spliced echo: typ=%v body=%q", typ2, string(echo))
-	}
-
+	tbFailIf(t, err != nil, "read spliced binary frame: %v", err)
+	tbFailIf(t, typ != websocket.MessageBinary, "message type = %v, want MessageBinary", typ)
+	hdr, jpegBytes := tbVal2(DecodeV2Frame(binFrame))(t, "DecodeV2Frame on spliced frame: %v")
+	tbFailIf(t, hdr.MsgType != V2MsgStillJPEG || hdr.Width != 640 || hdr.LogicalW != 1280 || !bytes.Equal(jpegBytes, []byte{0xff, 0xd8, 0xff, 0xd9}), "unexpected spliced v2 frame: header=%+v payload=%x", hdr, jpegBytes)
+	tbMustf(t, clientConn.Write(ctx, websocket.MessageText, []byte(`{"type":"keyframe"}`)), "write text to relay: %v")
+	typ2, echo := tbVal2(clientConn.Read(ctx))(t, "read spliced echo: %v")
+	tbFailIf(t, typ2 != websocket.MessageText || string(echo) != `peer-echo:{"type":"keyframe"}`, "unexpected spliced echo: typ=%v body=%q", typ2, string(echo))
 	_, _, closeErr := clientConn.Read(ctx)
 	if code := websocket.CloseStatus(closeErr); code != websocket.StatusNormalClosure {
 		t.Fatalf("expected clean StatusNormalClosure, got code=%v err=%v", code, closeErr)
 	}
 	select {
 	case serr := <-spliceErrCh:
-		if serr != nil {
-			t.Fatalf("splicePeerWebSockets returned error: %v", serr)
-		}
+		tbFailIf(t, serr != nil, "splicePeerWebSockets returned error: %v", serr)
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for splicePeerWebSockets exit")
 	}
-
-	if got := connectCalls.Load(); got != 1 {
-		t.Fatalf("tailcatConnect calls = %d, want 1 (HTTP + WS must share pooled tunnel)", got)
-	}
-	if got := seenAuth.Load().(string); got != "Bearer ws-peer-secret" {
-		t.Fatalf("peer WS Authorization = %q, want Bearer ws-peer-secret", got)
-	}
+	tbGotEq(t, connectCalls.Load(), 1, "tailcatConnect calls = %d, want 1 (HTTP + WS must share pooled tunnel)")
+	tbGotEq(t, seenAuth.Load().(string), "Bearer ws-peer-secret", "peer WS Authorization = %q, want Bearer ws-peer-secret")
 	if got := seenProto.Load().(string); got != fmt.Sprintf("%d", protocol.CurrentProtocol) {
 		t.Fatalf("peer WS %s = %q, want %d", protocol.HeaderProtocol, got, protocol.CurrentProtocol)
 	}
-	if seenOriginPresent.Load() {
-		t.Fatal("expected peer WS dial not to inject a synthetic Origin header")
-	}
-
+	tbFailNowIf(t, seenOriginPresent.Load(), "expected peer WS dial not to inject a synthetic Origin header")
 	_, resp404, cleanup404, err404 := s.dialPeerWebSocket(ctx, "remote-peer", "/api/peer/desktop/v2/missing", nil)
 	cleanup404()
-	if err404 == nil || resp404 == nil || resp404.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 from missing peer endpoint, got resp=%v err=%v", resp404, err404)
-	}
-	if pool.len() != 1 || connectCalls.Load() != 1 {
-		t.Fatalf("HTTP 404 should keep healthy tunnel pooled: len=%d connectCalls=%d", pool.len(), connectCalls.Load())
-	}
+	tbFailIf(t, err404 == nil || resp404 == nil || resp404.StatusCode != http.StatusNotFound, "expected 404 from missing peer endpoint, got resp=%v err=%v", resp404, err404)
+	tbLazyF(t, pool.len() != 1 || connectCalls.Load() != 1, "HTTP 404 should keep healthy tunnel pooled: len=%d connectCalls=%d", func() []any { return []any{pool.len(), connectCalls.Load()} })
 }

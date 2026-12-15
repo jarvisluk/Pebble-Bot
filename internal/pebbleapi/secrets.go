@@ -16,7 +16,6 @@ type SecretFieldInput struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Required    *bool  `json:"required,omitempty"`
 }
-
 type SecretRequest struct {
 	BotID           string             `json:"-"`
 	TaskID          string             `json:"taskId,omitempty"`
@@ -56,7 +55,6 @@ func (c *Client) RequestSecret(ctx context.Context, req SecretRequest) ([]byte, 
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/secrets", req)
 }
-
 func (c *Client) RevokeSecret(ctx context.Context, secretID string) ([]byte, error) {
 	if err := c.Check(CapSecretRequest, "secret revoke"); err != nil {
 		return nil, err

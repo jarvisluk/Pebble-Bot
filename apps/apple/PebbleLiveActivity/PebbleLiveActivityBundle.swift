@@ -1,9 +1,4 @@
-import SwiftUI
-import WidgetKit
-
-@main
+import SwiftUI; import WidgetKit; @main
 struct PebbleLiveActivityBundle: WidgetBundle {
-    var body: some Widget {
-        PebbleLiveActivityWidget()
-    }
+    var body: some Widget { PebbleLiveActivityWidget() }
 }

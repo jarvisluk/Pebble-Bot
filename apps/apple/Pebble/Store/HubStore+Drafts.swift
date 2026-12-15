@@ -1,156 +1,64 @@
-import Foundation
-import SwiftUI
-
+import Foundation; import SwiftUI
 extension HubStore {
-    private static let draftStoragePrefix = "pebble.chatDrafts.v1."
-    private static let maxPersistedDrafts = 100
-
-    static func botDraftKey(_ botId: String) -> String {
-        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "" : "bot:\(trimmed)"
-    }
-
-    static func taskDraftKey(_ taskId: String) -> String {
-        let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "" : "task:\(trimmed)"
-    }
-
-    static func rippleDraftKey(_ rippleId: String) -> String {
-        let trimmed = rippleId.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "" : "ripple:\(trimmed)"
-    }
-
+    private static let draftStoragePrefix = "pebble.chatDrafts.v1."; private static let maxPersistedDrafts = 100; static func botDraftKey(_ botId: String) -> String { let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "bot:\(trimmed)" }; static func taskDraftKey(_ taskId: String) -> String { let trimmed = taskId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "task:\(trimmed)" }; static func rippleDraftKey(_ rippleId: String) -> String { let trimmed = rippleId.trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? "" : "ripple:\(trimmed)" }
     private var activeDraftScope: String {
-        if let sid = activeServerId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            return sid
-        }
-        let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        return url.isEmpty ? "default" : url
+        if let sid = activeServerId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty { return sid }; let url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines); return url.isEmpty ? "default" : url
     }
-
-    private var draftStorageKey: String {
-        Self.draftStoragePrefix + activeDraftScope
-    }
-
+    private var draftStorageKey: String { Self.draftStoragePrefix + activeDraftScope }
     func ensureChatDraftsLoaded() {
-        let scope = activeDraftScope
-        guard chatDraftLoadedScope != scope else { return }
-        chatDraftLoadedScope = scope
-        chatDraftPersistTask?.cancel()
-        chatDraftPersistTask = nil
-        chatDraftAttachments = [:]
-
-        if !ephemeralPrefs,
-           let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] {
+        let scope = activeDraftScope; guard chatDraftLoadedScope != scope else { return }; chatDraftLoadedScope = scope; chatDraftPersistTask?.cancel(); chatDraftPersistTask = nil; chatDraftAttachments = [:]
+        if !ephemeralPrefs, let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] {
             chatDrafts = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
-        } else {
-            chatDrafts = [:]
-        }
+        } else { chatDrafts = [:] }
         for (key, ch) in draftChannels {
-            let next = chatDrafts[key] ?? ""
-            if ch.rippleText != next {
-                ch.rippleText = next
-            }
-            ch.externalRevision += 1
+            let next = chatDrafts[key] ?? ""; if ch.rippleText != next { ch.rippleText = next }; ch.externalRevision += 1
         }
     }
-
     func chatDraft(for key: String) -> String {
-        guard !key.isEmpty else { return "" }
-        ensureChatDraftsLoaded()
-        return chatDrafts[key] ?? ""
+        guard !key.isEmpty else { return "" }; ensureChatDraftsLoaded(); return chatDrafts[key] ?? ""
     }
-
     func setChatDraft(_ text: String, for key: String, external: Bool = false) {
-        guard !key.isEmpty else { return }
-        ensureChatDraftsLoaded()
-        let prev = chatDrafts[key] ?? ""
-        if prev == text { return }
-        if text.isEmpty {
-            chatDrafts.removeValue(forKey: key)
-        } else {
-            chatDrafts[key] = text
-        }
+        guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); let prev = chatDrafts[key] ?? ""; if prev == text { return }; if text.isEmpty { chatDrafts.removeValue(forKey: key) } else { chatDrafts[key] = text }
         if let ch = draftChannels[key] {
-            if key.hasPrefix("ripple:"), ch.rippleText != text {
-                ch.rippleText = text
-            }
-            if external {
-                ch.externalRevision += 1
-            }
+            if key.hasPrefix("ripple:"), ch.rippleText != text { ch.rippleText = text }; if external { ch.externalRevision += 1 }
         }
         scheduleChatDraftPersist()
     }
-
     func chatDraftBinding(for key: String) -> Binding<String> {
         Binding(
             get: {
-                guard !key.isEmpty else { return "" }
-                return self.draftChannel(key).rippleText
+                guard !key.isEmpty else { return "" }; return self.draftChannel(key).rippleText
             },
             set: { self.setChatDraft($0, for: key) }
         )
     }
-
     func chatDraftAttachments(for key: String) -> [PendingAttachment] {
-        guard !key.isEmpty else { return [] }
-        ensureChatDraftsLoaded()
-        return chatDraftAttachments[key] ?? []
+        guard !key.isEmpty else { return [] }; ensureChatDraftsLoaded(); return chatDraftAttachments[key] ?? []
     }
-
     func setChatDraftAttachments(_ items: [PendingAttachment], for key: String) {
-        guard !key.isEmpty else { return }
-        ensureChatDraftsLoaded()
-        if items.isEmpty {
-            chatDraftAttachments.removeValue(forKey: key)
-        } else {
-            chatDraftAttachments[key] = items
-        }
+        guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); if items.isEmpty { chatDraftAttachments.removeValue(forKey: key) } else { chatDraftAttachments[key] = items }
     }
-
     func clearChatDraft(for key: String) {
-        guard !key.isEmpty else { return }
-        ensureChatDraftsLoaded()
-        let removedText = chatDrafts.removeValue(forKey: key) != nil
-        chatDraftAttachments.removeValue(forKey: key)
+        guard !key.isEmpty else { return }; ensureChatDraftsLoaded(); let removedText = chatDrafts.removeValue(forKey: key) != nil; chatDraftAttachments.removeValue(forKey: key)
         if let ch = draftChannels[key] {
-            if !ch.rippleText.isEmpty {
-                ch.rippleText = ""
-            }
-            ch.externalRevision += 1
+            if !ch.rippleText.isEmpty { ch.rippleText = "" }; ch.externalRevision += 1
         }
-        if removedText {
-            scheduleChatDraftPersist()
-        }
+        if removedText { scheduleChatDraftPersist() }
     }
-
     private func scheduleChatDraftPersist() {
-        guard !ephemeralPrefs else { return }
-        let storageKey = draftStorageKey
-        let snapshot = chatDrafts
-        chatDraftPersistTask?.cancel()
+        guard !ephemeralPrefs else { return }; let storageKey = draftStorageKey; let snapshot = chatDrafts; chatDraftPersistTask?.cancel()
         chatDraftPersistTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled else { return }
-            Self.writeDraftSnapshot(snapshot, forKey: storageKey)
+            try? await Task.sleep(nanoseconds: 150_000_000); guard !Task.isCancelled else { return }; Self.writeDraftSnapshot(snapshot, forKey: storageKey)
         }
     }
-
     static func writeDraftSnapshot(_ snapshot: [String: String], forKey storageKey: String) {
-        let filtered = snapshot.filter { !$0.key.isEmpty && !$0.value.isEmpty }
-        if filtered.isEmpty {
-            UserDefaults.standard.removeObject(forKey: storageKey)
-            return
-        }
-        let capped: [String: String]
+        let filtered = snapshot.filter { !$0.key.isEmpty && !$0.value.isEmpty }; if filtered.isEmpty { UserDefaults.standard.removeObject(forKey: storageKey); return }; let capped: [String: String]
         if filtered.count > maxPersistedDrafts {
             let keys = filtered.keys.sorted().suffix(maxPersistedDrafts)
             capped = Dictionary(uniqueKeysWithValues: keys.compactMap { k in
                 filtered[k].map { (k, $0) }
             })
-        } else {
-            capped = filtered
-        }
+        } else { capped = filtered }
         UserDefaults.standard.set(capped, forKey: storageKey)
     }
 }

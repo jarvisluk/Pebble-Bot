@@ -18,19 +18,15 @@ func DialRelay(ctx context.Context, localPeer PeerID, rawSpec, authToken string)
 	candidates := make([]string, 0, len(parts))
 	for _, part := range parts {
 		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			candidates = append(candidates, trimmed)
-		}
+		zzIf(trimmed != "", func() { candidates = append(candidates, trimmed) })
 	}
 	if len(candidates) == 0 {
 		return nil, errors.New("empty mesh relay spec")
 	}
-
 	tok := strings.TrimSpace(authToken)
 	if len(candidates) == 1 {
 		return dialSingleRelay(ctx, localPeer, candidates[0], tok, false)
 	}
-
 	var errs []string
 	for _, cand := range candidates {
 		if ctx != nil && ctx.Err() != nil {
@@ -45,24 +41,19 @@ func DialRelay(ctx context.Context, localPeer PeerID, rawSpec, authToken string)
 	}
 	return nil, fmt.Errorf("all mesh relays failed: %s", strings.Join(errs, "; "))
 }
-
 func dialSingleRelay(ctx context.Context, localPeer PeerID, spec, authToken string, probeUDP bool) (RelayTransport, error) {
 	if isWSSRelayURL(spec) {
 		return NewWSSRelayClient(ctx, localPeer, spec, WSSRelayClientOptions{AuthToken: authToken})
 	}
 	addr := strings.TrimSpace(spec)
-	if strings.HasPrefix(strings.ToLower(addr), "udp://") {
-		addr = strings.TrimSpace(addr[len("udp://"):])
-	}
+	zzIf(strings.HasPrefix(strings.ToLower(addr), "udp://"), func() { addr = strings.TrimSpace(addr[len("udp://"):]) })
 	uc, err := NewUDPRelayClientWithToken(localPeer, addr, authToken)
 	if err != nil {
 		return nil, err
 	}
 	if probeUDP {
 		base := ctx
-		if base == nil {
-			base = context.Background()
-		}
+		zzIf(base == nil, func() { base = context.Background() })
 		pctx, cancel := context.WithTimeout(base, relayProbeTimeout)
 		perr := uc.WaitRegistered(pctx)
 		cancel()

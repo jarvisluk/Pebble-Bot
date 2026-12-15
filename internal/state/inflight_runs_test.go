@@ -9,87 +9,35 @@ import (
 func TestInFlightRunsCRUDAndSettleExcept(t *testing.T) {
 	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
+	tbFailIf(t, err != nil, "NewStore: %v", err)
 	defer st.Close()
-
-	run := InFlightRun{
-		RunID:            "turn:ops:msg_1",
-		OwnerKind:        InFlightOwnerBot,
-		OwnerID:          "ops",
-		BotID:            "ops",
-		SessionID:        "sess_1",
-		RuntimeSessionID: "rt_1",
-		Harness:          "agy",
-		Model:            "gemini-4-neon",
-		TurnNum:          3,
-		UserMsgID:        "msg_1",
-		Prompt:           "deploy latest",
-		Source:           "http",
-		RunnerDetached:   true,
-	}
-	if err := st.UpsertInFlightRun(run); err != nil {
-		t.Fatalf("UpsertInFlightRun: %v", err)
-	}
-
+	run := InFlightRun{RunID: "turn:ops:msg_1", OwnerKind: InFlightOwnerBot, OwnerID: "ops", BotID: "ops", SessionID: "sess_1", RuntimeSessionID: "rt_1", Harness: "agy", Model: "gemini-4-neon", TurnNum: 3, UserMsgID: "msg_1", Prompt: "deploy latest", Source: "http", RunnerDetached: true}
+	tbMustf(t, st.UpsertInFlightRun(run), "UpsertInFlightRun: %v")
 	got, ok, err := st.GetInFlightRun(run.RunID)
-	if err != nil || !ok {
-		t.Fatalf("GetInFlightRun: ok=%v err=%v", ok, err)
-	}
-	if !got.RunnerDetached || got.Prompt != "deploy latest" || got.TurnNum != 3 {
-		t.Fatalf("unexpected row: %+v", got)
-	}
-
+	tbFailIf(t, err != nil || !ok, "GetInFlightRun: ok=%v err=%v", ok, err)
+	tbFailIf(t, !got.RunnerDetached || got.Prompt != "deploy latest" || got.TurnNum != 3, "unexpected row: %+v", got)
 	longText := strings.Repeat("你好世界", 3000)
-	if err := st.UpdateInFlightRunProgress(run.RunID, 42, "rt_2", longText, []string{"read_file", "run_command"}); err != nil {
-		t.Fatalf("UpdateInFlightRunProgress: %v", err)
-	}
+	tbMustf(t, st.UpdateInFlightRunProgress(run.RunID, 42, "rt_2", longText, []string{"read_file", "run_command"}), "UpdateInFlightRunProgress: %v")
 	got, ok, err = st.GetInFlightRun(run.RunID)
-	if err != nil || !ok {
-		t.Fatalf("GetInFlightRun after progress: ok=%v err=%v", ok, err)
-	}
-	if got.LastSeq != 42 || got.RuntimeSessionID != "rt_2" || len(got.Tools) != 2 || len(got.PartialText) > maxInFlightPartialTextBytes {
-		t.Fatalf("unexpected progress update: seq=%d rt=%s tools=%v textLen=%d", got.LastSeq, got.RuntimeSessionID, got.Tools, len(got.PartialText))
-	}
-
+	tbFailIf(t, err != nil || !ok, "GetInFlightRun after progress: ok=%v err=%v", ok, err)
+	tbLazyF(t, got.LastSeq != 42 || got.RuntimeSessionID != "rt_2" || len(got.Tools) != 2 || len(got.PartialText) > maxInFlightPartialTextBytes, "unexpected progress update: seq=%d rt=%s tools=%v textLen=%d", func() []any { return []any{got.LastSeq, got.RuntimeSessionID, got.Tools, len(got.PartialText)} })
 	cnt, err := st.IncrementInFlightRunRecovery(run.RunID)
-	if err != nil || cnt != 1 {
-		t.Fatalf("IncrementInFlightRunRecovery: cnt=%d err=%v", cnt, err)
-	}
+	tbFailIf(t, err != nil || cnt != 1, "IncrementInFlightRunRecovery: cnt=%d err=%v", cnt, err)
 	got, _, _ = st.GetInFlightRun(run.RunID)
-	if got.RunnerDetached || got.LastSeq != 0 || got.RecoveryCount != 1 {
-		t.Fatalf("expected recovery reset detached/seq: %+v", got)
-	}
-
+	tbFailIf(t, got.RunnerDetached || got.LastSeq != 0 || got.RecoveryCount != 1, "expected recovery reset detached/seq: %+v", got)
 	list, err := st.ListRunningInFlightRuns()
-	if err != nil || len(list) != 1 {
-		t.Fatalf("ListRunningInFlightRuns: len=%d err=%v", len(list), err)
-	}
-
+	tbFailIf(t, err != nil || len(list) != 1, "ListRunningInFlightRuns: len=%d err=%v", len(list), err)
 	tKeep, err := st.CreateBotTask(BotTask{BotID: "ops", Prompt: "keep", Status: TaskStatusRunning})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	tDrop, err := st.CreateBotTask(BotTask{BotID: "ops", Prompt: "drop", Status: TaskStatusRunning})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	settled, err := st.SettleInterruptedTasksExcept(map[string]bool{tKeep.ID: true}, "interrupted by hub restart")
-	if err != nil || settled != 1 {
-		t.Fatalf("SettleInterruptedTasksExcept: settled=%d err=%v", settled, err)
-	}
+	tbFailIf(t, err != nil || settled != 1, "SettleInterruptedTasksExcept: settled=%d err=%v", settled, err)
 	kept, _, _ := st.GetBotTask(tKeep.ID)
-	dropped, _, _ := st.GetBotTask(tDrop.ID)
-	if kept.Status != TaskStatusRunning || dropped.Status != TaskStatusFailed {
+	if dropped, _, _ := st.GetBotTask(tDrop.ID); kept.Status != TaskStatusRunning || dropped.Status != TaskStatusFailed {
 		t.Fatalf("unexpected statuses: kept=%s dropped=%s", kept.Status, dropped.Status)
 	}
-
-	if err := st.DeleteInFlightRun(run.RunID); err != nil {
-		t.Fatalf("DeleteInFlightRun: %v", err)
-	}
+	tbMustf(t, st.DeleteInFlightRun(run.RunID), "DeleteInFlightRun: %v")
 	list, err = st.ListRunningInFlightRuns()
-	if err != nil || len(list) != 0 {
-		t.Fatalf("expected empty running list after delete, got %d err=%v", len(list), err)
-	}
+	tbFailIf(t, err != nil || len(list) != 0, "expected empty running list after delete, got %d err=%v", len(list), err)
 }

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/update"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -13,80 +14,20 @@ import (
 )
 
 type cardSettingSpec struct {
-	control      string
-	labelKey     string
-	harnessKey   string
-	harness      string
-	allowEmpty   bool
-	min          *int
-	max          *int
-	unit         string
-	choices      []state.ChatCardChoice
-	isBotScoped  bool
-	isNodeScoped bool
+	control, labelKey, harnessKey, harness string
+	allowEmpty                             bool
+	min, max                               *int
+	unit                                   string
+	choices                                []state.ChatCardChoice
+	isBotScoped, isNodeScoped              bool
 }
 
 func intPtr(v int) *int { return &v }
 
-var (
-	permModeChoices = []state.ChatCardChoice{
-		{Value: config.PermissionModeAuto, LabelKey: "permMode_auto"},
-		{Value: config.PermissionModeAsk, LabelKey: "permMode_ask"},
-		{Value: config.PermissionModePlan, LabelKey: "permMode_plan"},
-	}
-	runningSendModeChoices = []state.ChatCardChoice{
-		{Value: config.RunningSendModeSteer, LabelKey: "runningSendModeSteer"},
-		{Value: config.RunningSendModeQueue, LabelKey: "runningSendModeQueue"},
-	}
-	browserModeChoices = []state.ChatCardChoice{
-		{Value: "auto", LabelKey: "browserModeAuto"},
-		{Value: "isolated", LabelKey: "browserModeIsolated"},
-		{Value: "attach", LabelKey: "browserModeAttach"},
-	}
-	botAvatarChoices = []state.ChatCardChoice{
-		{Value: "blob", Label: "blob"},
-		{Value: "pebble-1", Label: "pebble-1"},
-		{Value: "pebble-2", Label: "pebble-2"},
-		{Value: "pebble-3", Label: "pebble-3"},
-		{Value: "pebble-4", Label: "pebble-4"},
-		{Value: "pebble-5", Label: "pebble-5"},
-		{Value: "pebble-6", Label: "pebble-6"},
-		{Value: "pebble-7", Label: "pebble-7"},
-	}
-	memoryCoexistenceChoices = []state.ChatCardChoice{
-		{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"},
-		{Value: config.MemoryCoexistenceIsolated, LabelKey: "cardSettingMemoryCoexistenceIsolated"},
-	}
-	memoryEmbedModeChoices = []state.ChatCardChoice{
-		{Value: "off", LabelKey: "memEmbedModeOff"},
-		{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"},
-		{Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"},
-	}
-	memoryEmbedProviderChoices = []state.ChatCardChoice{
-		{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"},
-		{Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"},
-	}
-	memoryEmbedLocalModelChoices = []state.ChatCardChoice{
-		{Value: "embeddinggemma-300m", Label: "EmbeddingGemma 300M (Q8_0)"},
-		{Value: "qwen3-embedding-0.6b", Label: "Qwen3-Embedding 0.6B (Q8_0)"},
-	}
-	nodePriorityTierChoices = []state.ChatCardChoice{
-		{Value: protocol.PeerPriorityPrimary, LabelKey: "nodePriorityPrimary"},
-		{Value: protocol.PeerPriorityStandard, LabelKey: "nodePriorityStandard"},
-		{Value: protocol.PeerPriorityOnDemand, LabelKey: "nodePriorityOnDemand"},
-		{Value: protocol.PeerPriorityClientOnly, LabelKey: "nodePriorityClientOnly"},
-	}
-	updateIntervalChoices = []state.ChatCardChoice{
-		{Value: "30m", LabelKey: "updateInterval_30m"},
-		{Value: "1h", LabelKey: "updateInterval_1h"},
-		{Value: "6h", LabelKey: "updateInterval_6h"},
-		{Value: "24h", LabelKey: "updateInterval_24h"},
-	}
-	updateChannelChoices = []state.ChatCardChoice{
-		{Value: update.ChannelStable, LabelKey: "updateChannel_stable"},
-		{Value: update.ChannelPrerelease, LabelKey: "updateChannel_prerelease"},
-	}
-)
+var permModeChoices, runningSendModeChoices, browserModeChoices = []state.ChatCardChoice{{Value: config.PermissionModeAuto, LabelKey: "permMode_auto"}, {Value: config.PermissionModeAsk, LabelKey: "permMode_ask"}, {Value: config.PermissionModePlan, LabelKey: "permMode_plan"}}, []state.ChatCardChoice{{Value: config.RunningSendModeSteer, LabelKey: "runningSendModeSteer"}, {Value: config.RunningSendModeQueue, LabelKey: "runningSendModeQueue"}}, []state.ChatCardChoice{{Value: "auto", LabelKey: "browserModeAuto"}, {Value: "isolated", LabelKey: "browserModeIsolated"}, {Value: "attach", LabelKey: "browserModeAttach"}}
+var botAvatarChoices, memoryCoexistenceChoices = []state.ChatCardChoice{{Value: "blob", Label: "blob"}, {Value: "pebble-1", Label: "pebble-1"}, {Value: "pebble-2", Label: "pebble-2"}, {Value: "pebble-3", Label: "pebble-3"}, {Value: "pebble-4", Label: "pebble-4"}, {Value: "pebble-5", Label: "pebble-5"}, {Value: "pebble-6", Label: "pebble-6"}, {Value: "pebble-7", Label: "pebble-7"}}, []state.ChatCardChoice{{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"}, {Value: config.MemoryCoexistenceIsolated, LabelKey: "cardSettingMemoryCoexistenceIsolated"}}
+var memoryEmbedModeChoices, memoryEmbedProviderChoices, memoryEmbedLocalModelChoices = []state.ChatCardChoice{{Value: "off", LabelKey: "memEmbedModeOff"}, {Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}, []state.ChatCardChoice{{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}, []state.ChatCardChoice{{Value: "embeddinggemma-300m", Label: "EmbeddingGemma 300M (Q8_0)"}, {Value: "qwen3-embedding-0.6b", Label: "Qwen3-Embedding 0.6B (Q8_0)"}}
+var nodePriorityTierChoices, updateIntervalChoices, updateChannelChoices = []state.ChatCardChoice{{Value: protocol.PeerPriorityPrimary, LabelKey: "nodePriorityPrimary"}, {Value: protocol.PeerPriorityStandard, LabelKey: "nodePriorityStandard"}, {Value: protocol.PeerPriorityOnDemand, LabelKey: "nodePriorityOnDemand"}, {Value: protocol.PeerPriorityClientOnly, LabelKey: "nodePriorityClientOnly"}}, []state.ChatCardChoice{{Value: "30m", LabelKey: "updateInterval_30m"}, {Value: "1h", LabelKey: "updateInterval_1h"}, {Value: "6h", LabelKey: "updateInterval_6h"}, {Value: "24h", LabelKey: "updateInterval_24h"}}, []state.ChatCardChoice{{Value: update.ChannelStable, LabelKey: "updateChannel_stable"}, {Value: update.ChannelPrerelease, LabelKey: "updateChannel_prerelease"}}
 
 func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, bool) {
 	switch field {
@@ -114,7 +55,6 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 		return cardSettingSpec{}, false
 	}
 }
-
 func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -128,12 +68,7 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		if err := h.ValidateHarnessKey(hKey); err != nil {
 			return cardSettingSpec{}, err
 		}
-		return cardSettingSpec{
-			control:    "model",
-			labelKey:   "defaultModel",
-			harness:    hKey,
-			allowEmpty: true,
-		}, nil
+		return cardSettingSpec{control: "model", labelKey: "defaultModel", harness: hKey, allowEmpty: true}, nil
 	}
 	if strings.HasPrefix(key, "sessionContext.") {
 		field := strings.TrimPrefix(key, "sessionContext.")
@@ -149,7 +84,6 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		}
 		return cardSettingSpec{}, fmt.Errorf("unsupported setting key %q", key)
 	}
-
 	switch key {
 	case "desktop.harness":
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingDesktopHarness", allowEmpty: true}, nil
@@ -247,16 +181,13 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{}, fmt.Errorf("unsupported setting key %q", key)
 	}
 }
-
 func cardSettingSlotKey(item state.ChatCardSetting) string {
-	t := strings.TrimSpace(item.Target)
-	k := strings.TrimSpace(item.Key)
+	t, k := strings.TrimSpace(item.Target), strings.TrimSpace(item.Key)
 	if t == "" {
 		return k
 	}
 	return t + "::" + k
 }
-
 func coerceCardBool(raw any) (bool, error) {
 	switch v := raw.(type) {
 	case bool:
@@ -274,7 +205,6 @@ func coerceCardBool(raw any) (bool, error) {
 		return false, fmt.Errorf("expected boolean")
 	}
 }
-
 func coerceCardInt(raw any) (int, error) {
 	switch v := raw.(type) {
 	case int:
@@ -306,7 +236,6 @@ func coerceCardInt(raw any) (int, error) {
 		return 0, fmt.Errorf("expected integer")
 	}
 }
-
 func coerceCardString(raw any) (string, error) {
 	if raw == nil {
 		return "", nil
@@ -318,7 +247,6 @@ func coerceCardString(raw any) (string, error) {
 		return "", fmt.Errorf("expected string")
 	}
 }
-
 func coerceCardStringSlice(raw any) ([]string, error) {
 	if raw == nil {
 		return []string{}, nil
@@ -348,7 +276,6 @@ func coerceCardStringSlice(raw any) ([]string, error) {
 		return nil, fmt.Errorf("expected string array")
 	}
 }
-
 func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, raw any) (any, error) {
 	switch spec.control {
 	case "bool":
@@ -429,15 +356,13 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		if err := h.ValidateAutoCompactHarnesses(list); err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		out := make([]string, 0, len(list))
-		seen := make(map[string]bool, len(list))
+		out, seen := make([]string, 0, len(list)), make(map[string]bool, len(list))
 		for _, item := range list {
 			norm := strings.ToLower(strings.TrimSpace(item))
 			if norm == "" || seen[norm] {
 				continue
 			}
-			seen[norm] = true
-			out = append(out, norm)
+			seen[norm], out = true, append(out, norm)
 		}
 		return out, nil
 	case "projects":
@@ -496,26 +421,18 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		return s, nil
 	}
 }
-
 func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) ([]state.ChatCardSetting, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	out := make([]state.ChatCardSetting, 0, len(raw))
-	seen := make(map[string]bool, len(raw))
-	presentBySlot := make(map[string]bool, len(raw))
+	out, seen, presentBySlot := make([]state.ChatCardSetting, 0, len(raw)), make(map[string]bool, len(raw)), make(map[string]bool, len(raw))
 	for _, r := range raw {
-		k := strings.TrimSpace(r.Key)
-		t := strings.TrimSpace(r.Target)
-		if t == "" && strings.HasPrefix(k, "bot.") {
-			t = botID
-		}
+		k, t := strings.TrimSpace(r.Key), strings.TrimSpace(r.Target)
+		zzIf(t == "" && strings.HasPrefix(k, "bot."), func() { t = botID })
 		presentBySlot[cardSettingSlotKey(state.ChatCardSetting{Key: k, Target: t})] = true
 	}
-
 	curDeskHarness, _ := h.DesktopWorkerSnapshot()
 	curDefHarness := h.DefaultHarness()
-
 	for _, r := range raw {
 		key := strings.TrimSpace(r.Key)
 		spec, err := h.resolveCardSettingSpec(key)
@@ -524,46 +441,26 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 		}
 		target := strings.TrimSpace(r.Target)
 		if spec.isBotScoped {
-			if target == "" {
-				target = botID
-			}
+			target = cmp.Or(target, botID)
 			if _, ok := h.GetBot(target); !ok {
 				return nil, fmt.Errorf("bot %q not found: %w", target, ErrBotNotFound)
 			}
 		} else if spec.isNodeScoped {
-			if strings.EqualFold(target, "local") {
-				target = ""
-			}
+			zzIf(strings.EqualFold(target, "local"), func() { target = "" })
 		} else {
 			target = ""
 		}
-
 		slot := cardSettingSlotKey(state.ChatCardSetting{Key: key, Target: target})
 		if seen[slot] {
 			return nil, fmt.Errorf("duplicate setting %q", key)
 		}
 		seen[slot] = true
-
 		val, err := h.coerceAndValidateSettingValue(key, spec, r.Value)
 		if err != nil {
 			return nil, err
 		}
-
-		item := state.ChatCardSetting{
-			Key:        key,
-			Target:     target,
-			Control:    spec.control,
-			LabelKey:   spec.labelKey,
-			Label:      strings.TrimSpace(r.Label),
-			AllowEmpty: spec.allowEmpty,
-			Min:        spec.min,
-			Max:        spec.max,
-			Unit:       spec.unit,
-			Value:      val,
-		}
-		if len(spec.choices) > 0 {
-			item.Choices = append([]state.ChatCardChoice(nil), spec.choices...)
-		}
+		item := state.ChatCardSetting{Key: key, Target: target, Control: spec.control, LabelKey: spec.labelKey, Label: strings.TrimSpace(r.Label), AllowEmpty: spec.allowEmpty, Min: spec.min, Max: spec.max, Unit: spec.unit, Value: val}
+		zzIf(len(spec.choices) > 0, func() { item.Choices = append([]state.ChatCardChoice(nil), spec.choices...) })
 		if spec.harness != "" {
 			item.Harness = spec.harness
 		} else if explicitH := strings.TrimSpace(r.Harness); explicitH != "" && (spec.control == "model" || spec.harnessKey != "") {

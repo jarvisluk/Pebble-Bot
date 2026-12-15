@@ -17,12 +17,8 @@ func (s *HTTPServer) handleListWorktrees(w http.ResponseWriter, r *http.Request)
 	if !ensureCoordinatorScoped(w, r, "listing worktrees") {
 		return
 	}
-	p := authPrincipalFromRequest(r)
-	q := r.URL.Query()
-	botID := strings.TrimSpace(q.Get("botId"))
-	repo := strings.TrimSpace(q.Get("repo"))
-	status := strings.TrimSpace(q.Get("status"))
-
+	p, q := authPrincipalFromRequest(r), r.URL.Query()
+	botID, repo, status := strings.TrimSpace(q.Get("botId")), strings.TrimSpace(q.Get("repo")), strings.TrimSpace(q.Get("status"))
 	if p.Kind == principalScoped {
 		if botID != "" && botID != p.BotID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot list another bot's worktrees"})
@@ -30,18 +26,14 @@ func (s *HTTPServer) handleListWorktrees(w http.ResponseWriter, r *http.Request)
 		}
 		botID = p.BotID
 	}
-
 	entries, err := s.hub.ListWorktrees(r.Context(), botID, repo, status)
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	if entries == nil {
-		entries = []hub.WorktreeEntry{}
-	}
+	zzIf(entries == nil, func() { entries = []hub.WorktreeEntry{} })
 	writeJSON(w, http.StatusOK, map[string]any{"worktrees": entries})
 }
-
 func (s *HTTPServer) handlePruneWorktrees(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -65,7 +57,6 @@ func (s *HTTPServer) handlePruneWorktrees(w http.ResponseWriter, r *http.Request
 		}
 		req.BotID = p.BotID
 	}
-
 	res, err := s.hub.PruneWorktrees(r.Context(), req)
 	if err != nil {
 		writeHubErr(w, err)
@@ -73,7 +64,6 @@ func (s *HTTPServer) handlePruneWorktrees(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleRemoveWorktree(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -88,7 +78,6 @@ func (s *HTTPServer) handleRemoveWorktree(w http.ResponseWriter, r *http.Request
 		return
 	}
 	force := queryBool(r, "force")
-
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		entries, err := s.hub.ListWorktrees(r.Context(), "", "", "")
 		if err != nil {
@@ -112,7 +101,6 @@ func (s *HTTPServer) handleRemoveWorktree(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-
 	entry, err := s.hub.RemoveWorktree(r.Context(), id, force)
 	if err != nil {
 		if errors.Is(err, hub.ErrWorktreeNotFound) {
@@ -122,23 +110,14 @@ func (s *HTTPServer) handleRemoveWorktree(w http.ResponseWriter, r *http.Request
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "dirty file"):
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"code":  "worktree_dirty",
-				"error": msg,
-			})
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "worktree_dirty", "error": msg})
 			return
 		case strings.Contains(msg, "active task"), strings.Contains(msg, "waiting task"):
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"code":  "worktree_busy",
-				"error": msg,
-			})
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "worktree_busy", "error": msg})
 			return
 		}
 		writeHubErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"removed":  true,
-		"worktree": entry,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": true, "worktree": entry})
 }

@@ -1,38 +1,39 @@
 package state
 
 import (
+	"cmp"
 	"database/sql"
 	"sort"
 	"strings"
 )
 
 type SyncMessageRow struct {
-	RowID        int64   `json:"rowId"`
-	MsgUID       string  `json:"msgUid"`
-	SessionID    string  `json:"sessionId,omitempty"`
-	BotID        string  `json:"botId"`
-	Turn         int     `json:"turn,omitempty"`
-	Role         string  `json:"role"`
-	Sender       string  `json:"sender,omitempty"`
-	Recipient    string  `json:"recipient,omitempty"`
-	Text         string  `json:"text"`
-	MediaJSON    string  `json:"mediaJson,omitempty"`
-	StageJSON    string  `json:"stageJson,omitempty"`
-	CardJSON     string  `json:"cardJson,omitempty"`
-	ToolsJSON    string  `json:"toolsJson,omitempty"`
-	DurationMs   int64   `json:"durationMs,omitempty"`
-	CostUSD      float64 `json:"costUsd,omitempty"`
-	InputTokens      int     `json:"inputTokens,omitempty"`
-	OutputTokens     int     `json:"outputTokens,omitempty"`
+	RowID                  int64   `json:"rowId"`
+	MsgUID                 string  `json:"msgUid"`
+	SessionID              string  `json:"sessionId,omitempty"`
+	BotID                  string  `json:"botId"`
+	Turn                   int     `json:"turn,omitempty"`
+	Role                   string  `json:"role"`
+	Sender                 string  `json:"sender,omitempty"`
+	Recipient              string  `json:"recipient,omitempty"`
+	Text                   string  `json:"text"`
+	MediaJSON              string  `json:"mediaJson,omitempty"`
+	StageJSON              string  `json:"stageJson,omitempty"`
+	CardJSON               string  `json:"cardJson,omitempty"`
+	ToolsJSON              string  `json:"toolsJson,omitempty"`
+	DurationMs             int64   `json:"durationMs,omitempty"`
+	CostUSD                float64 `json:"costUsd,omitempty"`
+	InputTokens            int     `json:"inputTokens,omitempty"`
+	OutputTokens           int     `json:"outputTokens,omitempty"`
 	CacheReadTokens        int     `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens       int     `json:"cacheWriteTokens,omitempty"`
 	ContextTokens          int     `json:"contextTokens,omitempty"`
 	FirstStepContextTokens int     `json:"firstStepContextTokens,omitempty"`
 	CacheHitRate           float64 `json:"cacheHitRate,omitempty"`
-	RotationJSON     string  `json:"rotationJson,omitempty"`
-	ClientMsgID      string  `json:"clientMsgId,omitempty"`
-	OriginHost   string  `json:"originHost,omitempty"`
-	CreatedAt    string  `json:"createdAt"`
+	RotationJSON           string  `json:"rotationJson,omitempty"`
+	ClientMsgID            string  `json:"clientMsgId,omitempty"`
+	OriginHost             string  `json:"originHost,omitempty"`
+	CreatedAt              string  `json:"createdAt"`
 }
 
 func FormatRoutineRunCursor(startedAt, id string) string {
@@ -46,7 +47,6 @@ func FormatRoutineRunCursor(startedAt, id string) string {
 	}
 	return ts + "|" + id
 }
-
 func ParseRoutineRunCursor(cursor string) (startedAt string, id string, hasID bool) {
 	c := strings.TrimSpace(cursor)
 	if c == "" {
@@ -57,7 +57,6 @@ func ParseRoutineRunCursor(cursor string) (startedAt string, id string, hasID bo
 	}
 	return NormalizeTimestampUTC(c), "", false
 }
-
 func CompareRoutineRunCursor(a, b string) int {
 	tsA, idA, _ := ParseRoutineRunCursor(a)
 	tsB, idB, _ := ParseRoutineRunCursor(b)
@@ -95,7 +94,6 @@ func (s *Store) GetMeta(key string) string {
 	}
 	return val
 }
-
 func (s *Store) SetMeta(key, value string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -104,14 +102,11 @@ func (s *Store) SetMeta(key, value string) error {
 		s.hostIDMu.Lock()
 		defer s.hostIDMu.Unlock()
 		err := s.setMetaLocked(key, value)
-		if err == nil {
-			s.hostID = strings.TrimSpace(value)
-		}
+		zzIf(err == nil, func() { s.hostID = strings.TrimSpace(value) })
 		return err
 	}
 	return s.setMetaLocked(key, value)
 }
-
 func (s *Store) setMetaLocked(key, value string) error {
 	_, err := s.db.Exec(`
 		INSERT INTO meta(key, value) VALUES (?, ?)
@@ -119,25 +114,20 @@ func (s *Store) setMetaLocked(key, value string) error {
 	`, key, value)
 	return err
 }
-
 func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageRow, int64, error) {
 	return s.ExportMessagesSinceExcludingOrigin(afterRowID, limit, "")
 }
 
-// ExportMessagesSinceExcludingOrigin exports messages after the monotonic local
-// rowid watermark while omitting rows whose origin_host matches excludeOriginHost
-// to prevent bidirectional sync echo amplification.
 // archcheck:allow - local monotonic sync cursor watermark
 func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, excludeOriginHost string) ([]SyncMessageRow, int64, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
 	}
-	if limit <= 0 || limit > 1000 {
-		limit = 500
-	}
+	zzIf(limit <= 0 || limit > 1000, func() { limit = 500 })
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	if excludeOrigin == "" {
-		rows, err := s.reader().Query(`
+		rows, err := s.reader().Query(
+			`
 			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 			       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -146,40 +136,31 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			WHERE id > ?
 			ORDER BY id ASC -- archcheck:allow
 			LIMIT ?
-		`, afterRowID, limit)
+		`,
+			afterRowID, limit,
+		)
 		if err != nil {
 			return nil, afterRowID, err
 		}
 		defer rows.Close()
-
 		var out []SyncMessageRow
 		next := afterRowID
 		for rows.Next() {
 			var r SyncMessageRow
-			if err := rows.Scan(
-				&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
-				&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON,
-				&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
-				&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON,
-				&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
-			); err != nil {
+			if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ClientMsgID, &r.OriginHost, &r.CreatedAt); err != nil {
 				return nil, afterRowID, err
 			}
 			r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-			if r.RowID > next {
-				next = r.RowID
-			}
+			zzIf(r.RowID > next, func() { next = r.RowID })
 			out = append(out, r)
 		}
 		return out, next, rows.Err()
 	}
-
 	tx, err := s.reader().Begin()
 	if err != nil {
 		return nil, afterRowID, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	var maxID int64
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM messages`).Scan(&maxID); err != nil {
 		return nil, afterRowID, err
@@ -187,8 +168,8 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	if maxID <= afterRowID {
 		return nil, afterRowID, nil
 	}
-
-	rows, err := tx.Query(`
+	rows, err := tx.Query(
+		`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -197,40 +178,30 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
 		ORDER BY id ASC -- archcheck:allow
 		LIMIT ?
-	`, afterRowID, maxID, excludeOrigin, limit)
+	`,
+		afterRowID, maxID, excludeOrigin, limit,
+	)
 	if err != nil {
 		return nil, afterRowID, err
 	}
 	defer rows.Close()
-
 	var out []SyncMessageRow
 	next := afterRowID
 	for rows.Next() {
 		var r SyncMessageRow
-		if err := rows.Scan(
-			&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
-			&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON,
-			&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
-			&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON,
-			&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
-		); err != nil {
+		if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ClientMsgID, &r.OriginHost, &r.CreatedAt); err != nil {
 			return nil, afterRowID, err
 		}
 		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-		if r.RowID > next {
-			next = r.RowID
-		}
+		zzIf(r.RowID > next, func() { next = r.RowID })
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, afterRowID, err
 	}
-	if len(out) < limit && maxID > next {
-		next = maxID
-	}
+	zzIf(len(out) < limit && maxID > next, func() { next = maxID })
 	return out, next, nil
 }
-
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	if s == nil || s.db == nil || len(rows) == 0 {
 		return 0, nil
@@ -240,7 +211,6 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	stmt, err := tx.Prepare(`
 		INSERT INTO messages(
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
@@ -284,33 +254,19 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		return 0, err
 	}
 	defer stmt.Close()
-
-	inserted := 0
-	touchedBots := make(map[string]struct{})
+	inserted, touchedBots := 0, make(map[string]struct{})
 	for _, r := range rows {
 		uid := strings.TrimSpace(r.MsgUID)
 		if uid == "" || strings.TrimSpace(r.BotID) == "" {
 			continue
 		}
 		mediaJSON := r.MediaJSON
-		if mediaJSON == "" {
-			mediaJSON = "[]"
-		}
+		mediaJSON = cmp.Or(mediaJSON, "[]")
 		toolsJSON := r.ToolsJSON
-		if toolsJSON == "" {
-			toolsJSON = "[]"
-		}
+		toolsJSON = cmp.Or(toolsJSON, "[]")
 		cacheHitRate := r.CacheHitRate
-		if cacheHitRate == 0 && r.InputTokens == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 &&
-			r.Role != "assistant" && r.Role != "internal" && r.Role != "bot_out" {
-			cacheHitRate = -1
-		}
-		res, err := stmt.Exec(
-			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
-			r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD,
-			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens,
-			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
-		)
+		zzIf(cacheHitRate == 0 && r.InputTokens == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.Role != "assistant" && r.Role != "internal" && r.Role != "bot_out", func() { cacheHitRate = -1 })
+		res, err := stmt.Exec(uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient, r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt))
 		if err != nil {
 			return 0, err
 		}
@@ -327,29 +283,19 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	}
 	return inserted, nil
 }
-
 func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]RoutineRun, string, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterCursor, nil
 	}
-	if limit <= 0 || limit > 1000 {
-		limit = 500
-	}
+	zzIf(limit <= 0 || limit > 1000, func() { limit = 500 })
 	afterTS, afterID, hasID := ParseRoutineRunCursor(afterCursor)
-
 	var legacyMarker int
-	hasLegacyRows := s.reader().QueryRow(
-		`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != ? LIMIT 1`,
-		len(FixedWidthUTCFormat),
-	).Scan(&legacyMarker) == nil
-
-	if hasLegacyRows {
+	if hasLegacyRows := s.reader().QueryRow(`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != ? LIMIT 1`, len(FixedWidthUTCFormat)).Scan(&legacyMarker) == nil; hasLegacyRows {
 		rows, err := s.reader().Query(`SELECT ` + routineRunSelectCols + ` FROM routine_runs`)
 		if err != nil {
 			return nil, afterCursor, err
 		}
 		defer rows.Close()
-
 		var all []RoutineRun
 		for rows.Next() {
 			r, err := scanRoutineRunRow(rows)
@@ -378,9 +324,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 			}
 			return all[i].ID < all[j].ID
 		})
-		if len(all) > limit {
-			all = all[:limit]
-		}
+		zzIf(len(all) > limit, func() { all = all[:limit] })
 		next := afterCursor
 		if len(all) > 0 {
 			last := all[len(all)-1]
@@ -388,41 +332,46 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 		}
 		return all, next, nil
 	}
-
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	var rows *sql.Rows
+	var err error
 	switch {
 	case afterTS == "":
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`, limit)
+		`,
+			limit,
+		)
 	case hasID:
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			WHERE started_at > ? OR (started_at = ? AND id > ?)
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`, afterTS, afterTS, afterID, limit)
+		`,
+			afterTS, afterTS, afterID, limit,
+		)
 	default:
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+routineRunSelectCols+`
 			FROM routine_runs
 			WHERE started_at > ?
 			ORDER BY started_at ASC, id ASC
 			LIMIT ?
-		`, afterTS, limit)
+		`,
+			afterTS, limit,
+		)
 	}
 	if err != nil {
 		return nil, afterCursor, err
 	}
 	defer rows.Close()
-
 	var out []RoutineRun
 	next := afterCursor
 	for rows.Next() {
@@ -443,7 +392,6 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 	}
 	return out, next, nil
 }
-
 func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	if s == nil || s.db == nil || len(runs) == 0 {
 		return 0, nil
@@ -453,13 +401,11 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	checkSlotStmt, err := tx.Prepare(`SELECT 1 FROM routine_runs WHERE slot_key = ? LIMIT 1`)
 	if err != nil {
 		return 0, err
 	}
 	defer checkSlotStmt.Close()
-
 	insStmt, err := tx.Prepare(`
 		INSERT OR IGNORE INTO routine_runs(` + routineRunSelectCols + `)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -468,7 +414,6 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		return 0, err
 	}
 	defer insStmt.Close()
-
 	inserted := 0
 	for _, r := range runs {
 		if strings.TrimSpace(r.ID) == "" || strings.TrimSpace(r.BotID) == "" {
@@ -482,11 +427,7 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 				return 0, err
 			}
 		}
-		res, err := insStmt.Exec(
-			r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Harness, r.Model,
-			r.Output, r.Error, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens,
-			NormalizeTimestampUTC(r.StartedAt), NormalizeTimestampUTC(r.FinishedAt), r.InjectedAt, r.SlotKey,
-		)
+		res, err := insStmt.Exec(r.ID, r.BotID, r.RoutineID, r.RoutineName, r.Trigger, r.Status, r.Delivery, r.Harness, r.Model, r.Output, r.Error, r.DurationMs, r.CostUSD, r.InputTokens, r.OutputTokens, NormalizeTimestampUTC(r.StartedAt), NormalizeTimestampUTC(r.FinishedAt), r.InjectedAt, r.SlotKey)
 		if err != nil {
 			return 0, err
 		}
@@ -499,7 +440,6 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	}
 	return inserted, nil
 }
-
 func (s *Store) HasRoutineSlotKey(slotKey string) bool {
 	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
 		return false
@@ -511,15 +451,13 @@ func (s *Store) HasRoutineSlotKey(slotKey string) bool {
 	}
 	return s.reader().QueryRow(`SELECT 1 FROM bot_tasks WHERE slot_key = ? AND status != 'cancelled' LIMIT 1`, sk).Scan(&dummy) == nil
 }
-
 func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessageRow, error) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, nil
 	}
-	if limit <= 0 || limit > 50 {
-		limit = 8
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0 || limit > 50, func() { limit = 8 })
+	rows, err := s.reader().Query(
+		`
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
@@ -527,21 +465,17 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 		WHERE bot_id = ? AND role != 'internal' AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
-	`, botID, limit)
+	`,
+		botID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var desc []SyncMessageRow
 	for rows.Next() {
 		var r SyncMessageRow
-		if err := rows.Scan(
-			&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
-			&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.ToolsJSON,
-			&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
-			&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
-		); err != nil {
+		if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.ClientMsgID, &r.OriginHost, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		desc = append(desc, r)

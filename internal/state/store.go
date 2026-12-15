@@ -40,7 +40,6 @@ type SessionRecord struct {
 	EffectiveTTLSec         int     `json:"effectiveTtlSec,omitempty"`
 	EffectiveTTLSource      string  `json:"effectiveTtlSource,omitempty"`
 }
-
 type SearchSnippet struct {
 	MessageID string `json:"messageId"`
 	Turn      int    `json:"turn"`
@@ -48,7 +47,6 @@ type SearchSnippet struct {
 	Excerpt   string `json:"excerpt"`
 	CreatedAt string `json:"createdAt"`
 }
-
 type SessionSummary struct {
 	SessionID               string          `json:"sessionId"`
 	RuntimeSessionID        string          `json:"runtimeSessionId,omitempty"`
@@ -73,7 +71,6 @@ type SessionSummary struct {
 	EndedAt                 string          `json:"endedAt,omitempty"`
 	Snippets                []SearchSnippet `json:"snippets,omitempty"`
 }
-
 type SessionListOptions struct {
 	BotID          string
 	ExcludedBotIDs []string
@@ -81,18 +78,13 @@ type SessionListOptions struct {
 	Limit          int
 	IncludeActive  bool
 }
-
 type RecallOptions struct {
-	SessionID string
-	BotID     string
-	Tail      int
-	Offset    int
-	Limit     int
-	Query     string
-	MaxChars  int
-	MessageID string
+	SessionID, BotID    string
+	Tail, Offset, Limit int
+	Query               string
+	MaxChars            int
+	MessageID           string
 }
-
 type RecallResult struct {
 	Session    SessionSummary `json:"session"`
 	TotalCount int            `json:"totalCount"`
@@ -101,29 +93,16 @@ type RecallResult struct {
 	HasMore    bool           `json:"hasMore"`
 	Messages   []ChatMessage  `json:"messages"`
 }
-
 type TurnRecordUpdate struct {
-	RuntimeSessionID    string
-	Harness             string
-	Provider            string
-	Model               string
-	PromptTitle         string
-	CostUSD             float64
-	InputTokens         int
-	CacheReadTokens     int
-	CacheWriteTokens    int
-	ContextTokens       int
-	ContextWindowTokens int
-	ContextUnknown      bool
-	ClearContextTokens  bool
-	ClearContextWindow  bool
-	ClearCacheTouchAt   bool
-	CacheTTLSec         int
-	ClearCacheTTLSec    bool
-	TouchAt             string
-	IncrementTurn       bool
+	RuntimeSessionID, Harness, Provider, Model, PromptTitle                            string
+	CostUSD                                                                            float64
+	InputTokens, CacheReadTokens, CacheWriteTokens, ContextTokens, ContextWindowTokens int
+	ContextUnknown, ClearContextTokens, ClearContextWindow, ClearCacheTouchAt          bool
+	CacheTTLSec                                                                        int
+	ClearCacheTTLSec                                                                   bool
+	TouchAt                                                                            string
+	IncrementTurn                                                                      bool
 }
-
 type RoutineRun struct {
 	ID           string  `json:"id"`
 	BotID        string  `json:"botId"`
@@ -145,33 +124,31 @@ type RoutineRun struct {
 	InjectedAt   string  `json:"injectedAt,omitempty"`
 	SlotKey      string  `json:"slotKey,omitempty"`
 }
-
 type Store struct {
-	db                 *sql.DB
-	readDB             *sql.DB
-	dbPath             string
-	legacySessionsPath string
-	legacyMessagesDir  string
-	seq                atomic.Uint64
-
-	closeMu sync.Mutex
-	closed  bool
-
-	hostIDMu sync.Mutex
-	hostID   string
-
-	msgVerEpoch  string
-	msgVerMu     sync.RWMutex
-	msgVers      map[string]*atomic.Uint64
-	msgGlobalVer atomic.Uint64
-
-	stmtInsertMessage *sql.Stmt
-	stmtTouchSession  *sql.Stmt
-
-	histIdxMu       sync.RWMutex
-	histIdx         *historySearchIndex
-	histIdxOverflow bool
-	histIdxGen      uint64
+	db, readDB                                    *sql.DB
+	dbPath, legacySessionsPath, legacyMessagesDir string
+	seq                                           atomic.Uint64
+	closeMu                                       sync.Mutex
+	closed                                        bool
+	hostIDMu                                      sync.Mutex
+	hostID, msgVerEpoch                           string
+	msgVerMu                                      sync.RWMutex
+	msgVers                                       map[string]*atomic.Uint64
+	msgGlobalVer                                  atomic.Uint64
+	msgCacheMu                                    sync.RWMutex
+	msgListCache                                  map[msgListCacheKey]msgListCacheEntry
+	taskVer                                       atomic.Uint64
+	taskCacheMu                                   sync.RWMutex
+	taskListCache                                 map[taskListCacheKey]taskListCacheEntry
+	deliveryVer                                   atomic.Uint64
+	delivCacheMu                                  sync.RWMutex
+	taskDelivCnt                                  int64
+	taskDelivVer                                  uint64
+	stmtInsertMessage, stmtTouchSession           *sql.Stmt
+	histIdxMu                                     sync.RWMutex
+	histIdx                                       *historySearchIndex
+	histIdxOverflow                               bool
+	histIdxGen                                    uint64
 }
 
 func NewStore(filePath string) (*Store, error) {
@@ -179,26 +156,15 @@ func NewStore(filePath string) (*Store, error) {
 	var legacySessions, legacyMsgs string
 	if strings.HasSuffix(strings.ToLower(filePath), ".json") {
 		dir := filepath.Dir(filePath)
-		dbPath = filepath.Join(dir, "hub.db")
-		legacySessions = filePath
-		legacyMsgs = filepath.Join(dir, "messages")
+		dbPath, legacySessions, legacyMsgs = filepath.Join(dir, "hub.db"), filePath, filepath.Join(dir, "messages")
 	} else if filePath == "" {
 		dbPath = ":memory:"
 	}
-
 	db, err := openSQLite(dbPath)
 	if err != nil {
 		return nil, err
 	}
-
-	s := &Store{
-		db:                 db,
-		dbPath:             dbPath,
-		legacySessionsPath: legacySessions,
-		legacyMessagesDir:  legacyMsgs,
-		msgVerEpoch:        randomIDSuffix(6),
-		msgVers:            make(map[string]*atomic.Uint64),
-	}
+	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64)}
 	if err := s.migrateLegacyIfNeeded(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)
@@ -223,7 +189,6 @@ func NewStore(filePath string) (*Store, error) {
 	`)
 	return s, nil
 }
-
 func (s *Store) reader() *sql.DB {
 	if s == nil {
 		return nil
@@ -233,15 +198,8 @@ func (s *Store) reader() *sql.DB {
 	}
 	return s.db
 }
-
-func (s *Store) ReadDB() *sql.DB {
-	return s.reader()
-}
-
-func (s *Store) DBPath() string {
-	return s.dbPath
-}
-
+func (s *Store) ReadDB() *sql.DB { return s.reader() }
+func (s *Store) DBPath() string  { return s.dbPath }
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -271,7 +229,4 @@ func (s *Store) Close() error {
 	return errors.Join(readErr, writeErr)
 }
 
-var (
-	_ = os.ErrNotExist
-	_ = json.Marshal
-)
+var _, _ = os.ErrNotExist, json.Marshal

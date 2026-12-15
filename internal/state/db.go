@@ -2,6 +2,7 @@ package state
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	_ "modernc.org/sqlite"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,18 +21,14 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	_ "modernc.org/sqlite"
 )
 
 var (
-	ErrSessionNotFound = errors.New("session not found")
-
+	ErrSessionNotFound   = errors.New("session not found")
 	legacyResetSessionRe = regexp.MustCompile(`(?:旧 Session:|previous:)\s*([^\s）)]+)`) // i18n:allow-cjk
 )
 
 const defaultRecallMaxChars = 2000
-
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -596,10 +594,7 @@ func (s *Store) DB() *sql.DB {
 
 const FixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
 
-func formatFixedUTC(t time.Time) string {
-	return t.UTC().Format(FixedWidthUTCFormat)
-}
-
+func formatFixedUTC(t time.Time) string { return t.UTC().Format(FixedWidthUTCFormat) }
 func NormalizeTimestampUTC(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -613,13 +608,11 @@ func NormalizeTimestampUTC(raw string) string {
 	}
 	return s
 }
-
 func randomIDSuffix(numBytes int) string {
 	b := make([]byte, numBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
 func sqliteDSN(dbPath string) (string, error) {
 	if dbPath == ":memory:" {
 		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
@@ -632,14 +625,9 @@ func sqliteDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     slash,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)",
-	}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)"}
 	return u.String(), nil
 }
-
 func sqliteReadOnlyDSN(dbPath string) (string, error) {
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -649,14 +637,9 @@ func sqliteReadOnlyDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     slash,
-		RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)",
-	}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)"}
 	return u.String(), nil
 }
-
 func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 	dsn, err := sqliteReadOnlyDSN(dbPath)
 	if err != nil {
@@ -672,7 +655,6 @@ func openSQLiteReadOnly(dbPath string) (*sql.DB, error) {
 	db.SetConnMaxIdleTime(30 * time.Second)
 	return db, nil
 }
-
 func openSQLite(dbPath string) (*sql.DB, error) {
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -688,7 +670,6 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
 	db.SetMaxOpenConns(1)
-
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
@@ -697,65 +678,9 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite schema: %w", err)
 	}
-	if err := ensureMessagesMediaColumn(db); err != nil {
+	if err := ensureSchemaMigrations(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrate messages.media_json: %w", err)
-	}
-	if err := ensureMessagesStageColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate messages.stage_json: %w", err)
-	}
-	if err := ensureMessagesCardColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate messages.card_json: %w", err)
-	}
-	if err := ensureRoutineRunsSlotKeyColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate routine_runs.slot_key: %w", err)
-	}
-	if err := ensureRoutineRunsHarnessColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate routine_runs.harness: %w", err)
-	}
-	if err := ensureBotTasksWorktreeColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate bot_tasks worktree columns: %w", err)
-	}
-	if err := ensureRipplesWorktreeColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate ripples worktree columns: %w", err)
-	}
-	if err := ensureMessagesSyncColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate messages sync columns: %w", err)
-	}
-	if err := ensureSessionsCacheColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate sessions cache columns: %w", err)
-	}
-	if err := ensureMessagesCacheColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate messages cache columns: %w", err)
-	}
-	if err := ensureCacheWindowObservationBotIDColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate cache_window_observations.bot_id: %w", err)
-	}
-	if err := ensureContextRotationEvalColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate context_rotations eval columns: %w", err)
-	}
-	if err := ensureHarnessBindingColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate harness_bindings columns: %w", err)
-	}
-	if err := ensureMemoryDocsProjectColumn(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate memory_docs.project_id: %w", err)
-	}
-	if err := ensureAgentDeliveryColumns(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate agent_deliveries columns: %w", err)
+		return nil, err
 	}
 	if err := normalizeLegacyMessageTimestamps(db); err != nil {
 		_ = db.Close()
@@ -776,12 +701,7 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
-const (
-	metaKeyMigrationMessagesNormTS           = "migration_messages_norm_ts_v1"
-	metaKeyMigrationRoutinesNormTS           = "migration_routine_runs_norm_ts_v1"
-	metaKeyMigrationBackfillReadAt           = "migration_backfill_bot_read_at_v1"
-	metaKeyMigrationRepairNonModelCacheHitRate = "migration_repair_non_model_cache_hit_rate_v1"
-)
+const metaKeyMigrationMessagesNormTS, metaKeyMigrationRoutinesNormTS, metaKeyMigrationBackfillReadAt, metaKeyMigrationRepairNonModelCacheHitRate = "migration_messages_norm_ts_v1", "migration_routine_runs_norm_ts_v1", "migration_backfill_bot_read_at_v1", "migration_repair_non_model_cache_hit_rate_v1"
 
 func hasMetaMarker(db *sql.DB, key string) bool {
 	var val string
@@ -790,29 +710,26 @@ func hasMetaMarker(db *sql.DB, key string) bool {
 	}
 	return val == "1"
 }
-
 func setMetaMarker(db *sql.DB, key string) error {
 	_, err := db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, key)
 	return err
 }
-
 func tableHasAnyRow(db *sql.DB, table string) bool {
 	var one int
 	return db.QueryRow(`SELECT 1 FROM `+table+` LIMIT 1`).Scan(&one) == nil
 }
-
 func normalizeLegacyMessageTimestamps(db *sql.DB) error {
-	if hasMetaMarker(db, metaKeyMigrationMessagesNormTS) {
+	if hasMetaMarker(db, metaKeyMigrationMessagesNormTS) || !tableHasAnyRow(db, "messages") {
 		return nil
 	}
-	if !tableHasAnyRow(db, "messages") {
-		return nil
-	}
-	rows, err := db.Query(`
+	rows, err := db.Query(
+		`
 		SELECT id, created_at
 		FROM messages
 		WHERE LENGTH(created_at) != ? OR SUBSTR(created_at, 20, 1) != '.' OR SUBSTR(created_at, 30, 1) != 'Z'
-	`, len(FixedWidthUTCFormat))
+	`,
+		len(FixedWidthUTCFormat),
+	)
 	if err != nil {
 		return err
 	}
@@ -837,7 +754,6 @@ func normalizeLegacyMessageTimestamps(db *sql.DB) error {
 		return err
 	}
 	_ = rows.Close()
-
 	if len(updates) == 0 {
 		return setMetaMarker(db, metaKeyMigrationMessagesNormTS)
 	}
@@ -861,19 +777,18 @@ func normalizeLegacyMessageTimestamps(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
-
 func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
-	if hasMetaMarker(db, metaKeyMigrationRoutinesNormTS) {
+	if hasMetaMarker(db, metaKeyMigrationRoutinesNormTS) || !tableHasAnyRow(db, "routine_runs") {
 		return nil
 	}
-	if !tableHasAnyRow(db, "routine_runs") {
-		return nil
-	}
-	rows, err := db.Query(`
+	rows, err := db.Query(
+		`
 		SELECT id, started_at, finished_at
 		FROM routine_runs
 		WHERE LENGTH(started_at) != ? OR (finished_at != '' AND LENGTH(finished_at) != ?)
-	`, len(FixedWidthUTCFormat), len(FixedWidthUTCFormat))
+	`,
+		len(FixedWidthUTCFormat), len(FixedWidthUTCFormat),
+	)
 	if err != nil {
 		return err
 	}
@@ -887,8 +802,7 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 			_ = rows.Close()
 			return err
 		}
-		ns := NormalizeTimestampUTC(r.startedAt)
-		nf := NormalizeTimestampUTC(r.finishedAt)
+		ns, nf := NormalizeTimestampUTC(r.startedAt), NormalizeTimestampUTC(r.finishedAt)
 		if ns != r.startedAt || nf != r.finishedAt {
 			updates = append(updates, tsRow{id: r.id, startedAt: ns, finishedAt: nf})
 		}
@@ -921,19 +835,13 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
-
 func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
-	if hasMetaMarker(db, metaKeyMigrationBackfillReadAt) {
-		return nil
-	}
-	if !tableHasAnyRow(db, "messages") && !tableHasAnyRow(db, "bot_task_events") {
+	if hasMetaMarker(db, metaKeyMigrationBackfillReadAt) || !tableHasAnyRow(db, "messages") && !tableHasAnyRow(db, "bot_task_events") {
 		return nil
 	}
 	type userMsgRow struct {
-		id        int64
-		sessionID string
-		botID     string
-		createdAt string
+		id                          int64
+		sessionID, botID, createdAt string
 	}
 	rows, err := db.Query(`
 		SELECT id, session_id, bot_id, created_at
@@ -952,15 +860,13 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 			return err
 		}
 		r.createdAt = NormalizeTimestampUTC(r.createdAt)
-		unreadUsers = append(unreadUsers, r)
-		sessionSet[r.sessionID] = true
+		unreadUsers, sessionSet[r.sessionID] = append(unreadUsers, r), true
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
 		return err
 	}
 	_ = rows.Close()
-
 	type replyRow struct {
 		id        int64
 		createdAt string
@@ -981,11 +887,8 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 			return err
 		}
 		for rRows.Next() {
-			var (
-				id        int64
-				sid, bid  string
-				createdAt string
-			)
+			var id int64
+			var sid, bid, createdAt string
 			if err := rRows.Scan(&id, &sid, &bid, &createdAt); err != nil {
 				_ = rRows.Close()
 				return err
@@ -994,20 +897,15 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 				continue
 			}
 			key := sid + "\x00" + bid
-			repliesByKey[key] = append(repliesByKey[key], replyRow{
-				id:        id,
-				createdAt: NormalizeTimestampUTC(createdAt),
-			})
+			repliesByKey[key] = append(repliesByKey[key], replyRow{id: id, createdAt: NormalizeTimestampUTC(createdAt)})
 		}
 		if err := rRows.Err(); err != nil {
 			_ = rRows.Close()
 			return err
 		}
 		_ = rRows.Close()
-
 		for _, u := range unreadUsers {
-			reps := repliesByKey[u.sessionID+"\x00"+u.botID]
-			earliest := ""
+			reps, earliest := repliesByKey[u.sessionID+"\x00"+u.botID], ""
 			for _, rep := range reps {
 				if rep.createdAt > u.createdAt || (rep.createdAt == u.createdAt && rep.id > u.id) {
 					if earliest == "" || rep.createdAt < earliest {
@@ -1020,19 +918,16 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 			}
 		}
 	}
-
 	type taskEvUpdate struct {
 		seq         int64
 		payloadJSON string
 	}
 	var taskUpdates []taskEvUpdate
 	type taskMsgEvent struct {
-		seq        int64
-		taskID     string
-		createdAt  string
-		role       string
-		hasBotRead bool
-		payloadMap map[string]any
+		seq                     int64
+		taskID, createdAt, role string
+		hasBotRead              bool
+		payloadMap              map[string]any
 	}
 	tRows, err := db.Query(`
 		SELECT seq, task_id, payload_json, created_at
@@ -1045,12 +940,8 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 	}
 	taskEventsByID := make(map[string][]taskMsgEvent)
 	for tRows.Next() {
-		var (
-			seq         int64
-			taskID      string
-			payloadJSON string
-			createdAt   string
-		)
+		var seq int64
+		var taskID, payloadJSON, createdAt string
 		if err := tRows.Scan(&seq, &taskID, &payloadJSON, &createdAt); err != nil {
 			_ = tRows.Close()
 			return err
@@ -1064,14 +955,7 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 			continue
 		}
 		existingRead, _ := payloadMap["botReadAt"].(string)
-		taskEventsByID[taskID] = append(taskEventsByID[taskID], taskMsgEvent{
-			seq:        seq,
-			taskID:     taskID,
-			createdAt:  NormalizeTimestampUTC(createdAt),
-			role:       role,
-			hasBotRead: strings.TrimSpace(existingRead) != "",
-			payloadMap: payloadMap,
-		})
+		taskEventsByID[taskID] = append(taskEventsByID[taskID], taskMsgEvent{seq: seq, taskID: taskID, createdAt: NormalizeTimestampUTC(createdAt), role: role, hasBotRead: strings.TrimSpace(existingRead) != "", payloadMap: payloadMap})
 	}
 	if err := tRows.Err(); err != nil {
 		_ = tRows.Close()
@@ -1101,7 +985,6 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 			taskUpdates = append(taskUpdates, taskEvUpdate{seq: evs[i].seq, payloadJSON: string(raw)})
 		}
 	}
-
 	if len(msgUpdates) == 0 && len(taskUpdates) == 0 {
 		return setMetaMarker(db, metaKeyMigrationBackfillReadAt)
 	}
@@ -1125,12 +1008,8 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
-
 func repairNonModelZeroCacheHitRate(db *sql.DB) error {
-	if hasMetaMarker(db, metaKeyMigrationRepairNonModelCacheHitRate) {
-		return nil
-	}
-	if !tableHasAnyRow(db, "messages") {
+	if hasMetaMarker(db, metaKeyMigrationRepairNonModelCacheHitRate) || !tableHasAnyRow(db, "messages") {
 		return nil
 	}
 	tx, err := db.Begin()
@@ -1156,568 +1035,72 @@ func repairNonModelZeroCacheHitRate(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func ensureSessionsCacheColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(sessions)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
+type schemaColSpec struct{ name, ddl string }
+
+var schemaMigrations = []struct {
+	table   string
+	cols    []schemaColSpec
+	indexes []string
+}{
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`}},
+	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`}},
+	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
+	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`}},
+	{table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}}},
+	{table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
+	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`}},
+}
+
+func ensureSchemaMigrations(db *sql.DB) error {
+	for _, m := range schemaMigrations {
+		rows, err := db.Query(`PRAGMA table_info(` + m.table + `)`)
+		if err != nil {
+			return fmt.Errorf("migrate %s: %w", m.table, err)
 		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		ddl  string
-	}{
-		{"last_cache_read_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"last_cache_write_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"last_context_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"last_context_window_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"last_cache_touch_at", `TEXT NOT NULL DEFAULT ''`},
-		{"last_cache_ttl_sec", `INTEGER NOT NULL DEFAULT 0`},
-		{"provider", `TEXT NOT NULL DEFAULT ''`},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
+		existing := make(map[string]bool, 32)
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, ctyp string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("migrate %s: %w", m.table, err)
+			}
+			existing[name] = true
 		}
-		if _, err := db.Exec(`ALTER TABLE sessions ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
-			return err
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("migrate %s: %w", m.table, err)
+		}
+		_ = rows.Close()
+		for _, col := range m.cols {
+			if !existing[col.name] {
+				if _, err := db.Exec(`ALTER TABLE ` + m.table + ` ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
+					return fmt.Errorf("migrate %s.%s: %w", m.table, col.name, err)
+				}
+			}
+		}
+		for _, idxSQL := range m.indexes {
+			if _, err := db.Exec(idxSQL); err != nil {
+				return fmt.Errorf("migrate %s index: %w", m.table, err)
+			}
 		}
 	}
 	return nil
 }
-
-func ensureMessagesCacheColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		ddl  string
-	}{
-		{"cache_read_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"cache_write_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"context_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"first_step_context_tokens", `INTEGER NOT NULL DEFAULT 0`},
-		{"cache_hit_rate", `REAL NOT NULL DEFAULT -1`},
-		{"rotation_json", `TEXT NOT NULL DEFAULT ''`},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE messages ADD COLUMN ` + col.name + ` ` + col.ddl); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureCacheWindowObservationBotIDColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(cache_window_observations)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if !existing["bot_id"] {
-		if _, err := db.Exec(`ALTER TABLE cache_window_observations ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	if !existing["session_id"] {
-		if _, err := db.Exec(`ALTER TABLE cache_window_observations ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`)
-	return err
-}
-
-func ensureContextRotationEvalColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(context_rotations)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		def  string
-	}{
-		{"ttl_source", `TEXT NOT NULL DEFAULT ''`},
-		{"warm_hit", `INTEGER NOT NULL DEFAULT -1`},
-		{"recalled_after", `INTEGER NOT NULL DEFAULT 0`},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE context_rotations ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureBotTasksWorktreeColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(bot_tasks)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		def  string
-	}{
-		{"workspace_id", "TEXT NOT NULL DEFAULT ''"},
-		{"isolation", "TEXT NOT NULL DEFAULT ''"},
-		{"worktree_branch", "TEXT NOT NULL DEFAULT ''"},
-		{"worktree_path", "TEXT NOT NULL DEFAULT ''"},
-		{"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"},
-		{"base_ref", "TEXT NOT NULL DEFAULT ''"},
-		{"ripple_id", "TEXT NOT NULL DEFAULT ''"},
-		{"alias", "TEXT NOT NULL DEFAULT ''"},
-		{"role", "TEXT NOT NULL DEFAULT ''"},
-		{"group_name", "TEXT NOT NULL DEFAULT ''"},
-		{"last_read_seq", "INTEGER NOT NULL DEFAULT 0"},
-		{"forked_from", "TEXT NOT NULL DEFAULT ''"},
-		{"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"},
-		{"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"},
-		{"reply_delivery", "TEXT NOT NULL DEFAULT ''"},
-		{"project_id", "TEXT NOT NULL DEFAULT ''"},
-		{"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE bot_tasks ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
-			return err
-		}
-	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`); err != nil {
-		return err
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`)
-	return err
-}
-
-func ensureHarnessBindingColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(harness_bindings)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		def  string
-	}{
-		{"last_provider", "TEXT NOT NULL DEFAULT ''"},
-		{"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE harness_bindings ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureMemoryDocsProjectColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(memory_docs)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	hasProjectID := false
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "project_id" {
-			hasProjectID = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if !hasProjectID {
-		if _, err := db.Exec(`ALTER TABLE memory_docs ADD COLUMN project_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`)
-	return err
-}
-
-func ensureRipplesWorktreeColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(ripples)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		def  string
-	}{
-		{"workdir", "TEXT NOT NULL DEFAULT ''"},
-		{"device_id", "TEXT NOT NULL DEFAULT ''"},
-		{"project_id", "TEXT NOT NULL DEFAULT ''"},
-		{"workspace_id", "TEXT NOT NULL DEFAULT ''"},
-		{"repo_root", "TEXT NOT NULL DEFAULT ''"},
-		{"target_branch", "TEXT NOT NULL DEFAULT ''"},
-		{"target_worktree_path", "TEXT NOT NULL DEFAULT ''"},
-		{"setup_cmd", "TEXT NOT NULL DEFAULT ''"},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE ripples ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureAgentDeliveryColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(agent_deliveries)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	existing := make(map[string]bool)
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		existing[name] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	cols := []struct {
-		name string
-		def  string
-	}{
-		{"priority", "INTEGER NOT NULL DEFAULT 20"},
-		{"mode", "TEXT NOT NULL DEFAULT 'queue'"},
-	}
-	for _, col := range cols {
-		if existing[col.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE agent_deliveries ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
-			return err
-		}
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`)
-	return err
-}
-
-func ensureRoutineRunsSlotKeyColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(routine_runs)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	hasSlotKey := false
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "slot_key" {
-			hasSlotKey = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if !hasSlotKey {
-		if _, err = db.Exec(`ALTER TABLE routine_runs ADD COLUMN slot_key TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`)
-	return err
-}
-
-func ensureRoutineRunsHarnessColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(routine_runs)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	hasHarness := false
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "harness" {
-			hasHarness = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if hasHarness {
-		return nil
-	}
-	_, err = db.Exec(`ALTER TABLE routine_runs ADD COLUMN harness TEXT NOT NULL DEFAULT ''`)
-	return err
-}
-
-func ensureMessagesMediaColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "media_json" {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE messages ADD COLUMN media_json TEXT NOT NULL DEFAULT '[]'`)
-	return err
-}
-
-func ensureMessagesStageColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "stage_json" {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE messages ADD COLUMN stage_json TEXT NOT NULL DEFAULT ''`)
-	return err
-}
-
-func ensureMessagesCardColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var (
-			cid        int
-			name, ctyp string
-			notnull    int
-			dflt       sql.NullString
-			pk         int
-		)
-		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "card_json" {
-			return nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE messages ADD COLUMN card_json TEXT NOT NULL DEFAULT ''`)
-	return err
-}
-
 func newSessionID() string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("ses_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(b))
 }
-
 func (s *Store) newMessageUID() string {
 	n := s.seq.Add(1)
 	return fmt.Sprintf("msg_%d_%d_%s", time.Now().UTC().UnixMilli(), n, randomIDSuffix(4))
 }
-
-func roundCost(v float64) float64 {
-	return math.Round(v*1e6) / 1e6
-}
-
+func roundCost(v float64) float64 { return math.Round(v*1e6) / 1e6 }
 func truncateRunes(s string, max int) string {
 	if max <= 0 {
 		return s
@@ -1731,7 +1114,6 @@ func truncateRunes(s string, max int) string {
 	}
 	return string(r[:max-1]) + "…"
 }
-
 func firstLineSummary(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -1740,7 +1122,6 @@ func firstLineSummary(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return truncateRunes(s, max)
 }
-
 func (s *Store) migrateLegacyIfNeeded() error {
 	var done string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'legacy_imported'`).Scan(&done)
@@ -1750,7 +1131,6 @@ func (s *Store) migrateLegacyIfNeeded() error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-
 	type legacySession struct {
 		SessionID    string  `json:"sessionId"`
 		CreatedAt    string  `json:"createdAt"`
@@ -1764,7 +1144,6 @@ func (s *Store) migrateLegacyIfNeeded() error {
 			_ = json.Unmarshal(raw, &legacySessions)
 		}
 	}
-
 	legacyMsgsByBot := map[string][]ChatMessage{}
 	if s.legacyMessagesDir != "" {
 		entries, err := os.ReadDir(s.legacyMessagesDir)
@@ -1781,13 +1160,11 @@ func (s *Store) migrateLegacyIfNeeded() error {
 			}
 		}
 	}
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	botSet := map[string]bool{}
 	for botID := range legacySessions {
 		botSet[botID] = true
@@ -1795,21 +1172,17 @@ func (s *Store) migrateLegacyIfNeeded() error {
 	for botID := range legacyMsgsByBot {
 		botSet[botID] = true
 	}
-
 	botIDs := make([]string, 0, len(botSet))
 	for botID := range botSet {
 		botIDs = append(botIDs, botID)
 	}
 	sort.Strings(botIDs)
-
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, botID := range botIDs {
 		msgs := legacyMsgsByBot[botID]
 		activeRec, hasActive := legacySessions[botID]
-
 		if len(msgs) == 0 && hasActive {
-			id := newSessionID()
-			createdAt := nonEmpty(activeRec.CreatedAt, now)
+			id, createdAt := newSessionID(), nonEmpty(activeRec.CreatedAt, now)
 			lastAt := nonEmpty(activeRec.LastActiveAt, createdAt)
 			if _, err := tx.Exec(`
 				INSERT OR IGNORE INTO sessions(id, bot_id, runtime_session_id, harness, model, status, title, turn_count, total_cost_usd, created_at, last_active_at, ended_at)
@@ -1819,20 +1192,13 @@ func (s *Store) migrateLegacyIfNeeded() error {
 			}
 			continue
 		}
-
-		segments := splitLegacySegments(msgs)
-		activeClaimed := false
+		segments, activeClaimed := splitLegacySegments(msgs), false
 		for idx, seg := range segments {
-			isLast := idx == len(segments)-1
-			runtimeID := seg.runtimeSessionID
+			isLast, runtimeID := idx == len(segments)-1, seg.runtimeSessionID
 			if runtimeID == "" && isLast && hasActive {
 				runtimeID = activeRec.SessionID
 			}
-			hubID := fmt.Sprintf("ses_legacy_%s_%d_%d", botID, time.Now().UTC().UnixMilli(), idx+1)
-
-			status := "superseded"
-			lastErr := ""
-			hasResetMarker := false
+			hubID, status, lastErr, hasResetMarker := fmt.Sprintf("ses_legacy_%s_%d_%d", botID, time.Now().UTC().UnixMilli(), idx+1), "superseded", "", false
 			for _, m := range seg.msgs {
 				if m.Role == "system" && (strings.HasPrefix(m.Text, "Session reset") || strings.HasPrefix(m.Text, "Session 已重置")) { // i18n:allow-cjk
 					hasResetMarker = true
@@ -1841,31 +1207,18 @@ func (s *Store) migrateLegacyIfNeeded() error {
 					lastErr = m.Text
 				}
 			}
-
 			if isLast && hasActive && !hasResetMarker && (activeRec.SessionID == "" || runtimeID == "" || activeRec.SessionID == runtimeID) {
-				status = "active"
-				activeClaimed = true
+				status, activeClaimed = "active", true
 			} else if hasResetMarker {
 				status = "reset"
 			} else if lastErr != "" {
 				status = "error"
 			}
-
 			createdAt := seg.msgs[0].CreatedAt
-			if createdAt == "" {
-				createdAt = now
-			}
+			createdAt = cmp.Or(createdAt, now)
 			lastAt := seg.msgs[len(seg.msgs)-1].CreatedAt
-			if lastAt == "" {
-				lastAt = createdAt
-			}
-			endedAt := ""
-			if status != "active" {
-				endedAt = lastAt
-			}
-
-			title := ""
-			turn := 0
+			lastAt = cmp.Or(lastAt, createdAt)
+			endedAt, title, turn := zzPick(status != "active", lastAt, ""), "", 0
 			var totalCost float64
 			for i := range seg.msgs {
 				m := &seg.msgs[i]
@@ -1893,14 +1246,12 @@ func (s *Store) migrateLegacyIfNeeded() error {
 			if status == "active" && activeRec.LastActiveAt != "" {
 				lastAt = activeRec.LastActiveAt
 			}
-
 			if _, err := tx.Exec(`
 				INSERT OR IGNORE INTO sessions(id, bot_id, runtime_session_id, harness, model, status, title, last_error, handoff_note, turn_count, total_cost_usd, created_at, last_active_at, ended_at)
 				VALUES (?, ?, ?, '', '', ?, ?, ?, '', ?, ?, ?, ?, ?)
 			`, hubID, botID, runtimeID, status, title, lastErr, turn, roundCost(totalCost), createdAt, lastAt, endedAt); err != nil {
 				return err
 			}
-
 			curTurn := 0
 			for _, m := range seg.msgs {
 				if m.Role == "user" || (m.Role == "bot_in" && m.To == "") {
@@ -1912,8 +1263,7 @@ func (s *Store) migrateLegacyIfNeeded() error {
 				if uid == "" {
 					uid = s.newMessageUID()
 				}
-				mCreated := nonEmpty(m.CreatedAt, createdAt)
-				toolsJSON := "[]"
+				mCreated, toolsJSON := nonEmpty(m.CreatedAt, createdAt), "[]"
 				if len(m.Tools) > 0 {
 					if b, err := json.Marshal(m.Tools); err == nil {
 						toolsJSON = string(b)
@@ -1927,10 +1277,8 @@ func (s *Store) migrateLegacyIfNeeded() error {
 				}
 			}
 		}
-
 		if hasActive && !activeClaimed {
-			id := newSessionID()
-			createdAt := nonEmpty(activeRec.CreatedAt, now)
+			id, createdAt := newSessionID(), nonEmpty(activeRec.CreatedAt, now)
 			lastAt := nonEmpty(activeRec.LastActiveAt, createdAt)
 			if _, err := tx.Exec(`
 				INSERT OR IGNORE INTO sessions(id, bot_id, runtime_session_id, harness, model, status, title, turn_count, total_cost_usd, created_at, last_active_at, ended_at)
@@ -1940,7 +1288,6 @@ func (s *Store) migrateLegacyIfNeeded() error {
 			}
 		}
 	}
-
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES ('legacy_imported', '1')`); err != nil {
 		return err
 	}
@@ -1956,19 +1303,14 @@ func splitLegacySegments(msgs []ChatMessage) []legacySegment {
 	var out []legacySegment
 	var cur []ChatMessage
 	curRuntime := ""
-
 	flush := func() {
 		if len(cur) == 0 {
 			return
 		}
-		out = append(out, legacySegment{runtimeSessionID: curRuntime, msgs: cur})
-		cur = nil
-		curRuntime = ""
+		out, cur, curRuntime = append(out, legacySegment{runtimeSessionID: curRuntime, msgs: cur}), nil, ""
 	}
-
 	for _, m := range msgs {
-		msgRuntime := strings.TrimSpace(m.SessionID)
-		isReset := m.Role == "system" && (strings.HasPrefix(m.Text, "Session reset") || strings.HasPrefix(m.Text, "Session 已重置")) // i18n:allow-cjk
+		msgRuntime, isReset := strings.TrimSpace(m.SessionID), m.Role == "system" && (strings.HasPrefix(m.Text, "Session reset") || strings.HasPrefix(m.Text, "Session 已重置")) // i18n:allow-cjk
 		if isReset && msgRuntime == "" {
 			if match := legacyResetSessionRe.FindStringSubmatch(m.Text); len(match) == 2 {
 				msgRuntime = strings.TrimSpace(match[1])
@@ -1990,14 +1332,12 @@ func splitLegacySegments(msgs []ChatMessage) []legacySegment {
 	flush()
 	return out
 }
-
 func readLegacyJSONL(path, botID string) []ChatMessage {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-
 	var all []ChatMessage
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -2010,21 +1350,12 @@ func readLegacyJSONL(path, botID string) []ChatMessage {
 		if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
-		if m.BotID == "" {
-			m.BotID = botID
-		}
+		m.BotID = cmp.Or(m.BotID, botID)
 		all = append(all, m)
 	}
 	return all
 }
-
-func nonEmpty(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
-}
-
+func nonEmpty(a, b string) string { return zzPick(strings.TrimSpace(a) != "", a, b) }
 func buildFTSQuery(raw string) string {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
@@ -2037,7 +1368,6 @@ func buildFTSQuery(raw string) string {
 	}
 	return strings.Join(parts, " AND ")
 }
-
 func canUseTrigramFTS(query string) bool {
 	fields := strings.Fields(strings.TrimSpace(query))
 	if len(fields) == 0 {
@@ -2050,12 +1380,10 @@ func canUseTrigramFTS(query string) bool {
 	}
 	return true
 }
-
 func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
 }
-
 func decodeToolsJSON(raw string) []string {
 	if raw == "" || raw == "[]" {
 		return nil
@@ -2066,108 +1394,26 @@ func decodeToolsJSON(raw string) []string {
 	}
 	return out
 }
-
 func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, error) {
 	var rec SessionRecord
 	var hubID, runtimeID string
-	err := scanner.Scan(
-		&hubID,
-		&rec.BotID,
-		&runtimeID,
-		&rec.Harness,
-		&rec.Provider,
-		&rec.Model,
-		&rec.Status,
-		&rec.Title,
-		&rec.LastError,
-		&rec.HandoffNote,
-		&rec.TurnCount,
-		&rec.TotalCostUSD,
-		&rec.LastInputTokens,
-		&rec.LastCacheReadTokens,
-		&rec.LastCacheWriteTokens,
-		&rec.LastContextTokens,
-		&rec.LastContextWindowTokens,
-		&rec.LastCacheTouchAt,
-		&rec.LastCacheTTLSec,
-		&rec.CreatedAt,
-		&rec.LastActiveAt,
-		&rec.EndedAt,
-	)
-	if err != nil {
+	if err := scanner.Scan(&hubID, &rec.BotID, &runtimeID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Status, &rec.Title, &rec.LastError, &rec.HandoffNote, &rec.TurnCount, &rec.TotalCostUSD, &rec.LastInputTokens, &rec.LastCacheReadTokens, &rec.LastCacheWriteTokens, &rec.LastContextTokens, &rec.LastContextWindowTokens, &rec.LastCacheTouchAt, &rec.LastCacheTTLSec, &rec.CreatedAt, &rec.LastActiveAt, &rec.EndedAt); err != nil {
 		return SessionRecord{}, err
 	}
-	rec.ID = hubID
-	rec.RuntimeSessionID = runtimeID
+	rec.ID, rec.RuntimeSessionID = hubID, runtimeID
 	rec.SessionID = nonEmpty(runtimeID, hubID)
 	return rec, nil
 }
-
 func toSummary(rec SessionRecord) SessionSummary {
-	return SessionSummary{
-		SessionID:               rec.ID,
-		RuntimeSessionID:        rec.RuntimeSessionID,
-		BotID:                   rec.BotID,
-		Harness:                 rec.Harness,
-		Provider:                rec.Provider,
-		Model:                   rec.Model,
-		Status:                  rec.Status,
-		Title:                   rec.Title,
-		LastError:               rec.LastError,
-		HandoffNote:             rec.HandoffNote,
-		TurnCount:               rec.TurnCount,
-		TotalCostUSD:            rec.TotalCostUSD,
-		LastInputTokens:         rec.LastInputTokens,
-		LastCacheReadTokens:     rec.LastCacheReadTokens,
-		LastCacheWriteTokens:    rec.LastCacheWriteTokens,
-		LastContextTokens:       rec.LastContextTokens,
-		LastContextWindowTokens: rec.LastContextWindowTokens,
-		LastCacheTouchAt:        rec.LastCacheTouchAt,
-		CreatedAt:               rec.CreatedAt,
-		LastActiveAt:            rec.LastActiveAt,
-		EndedAt:                 rec.EndedAt,
-	}
+	return SessionSummary{SessionID: rec.ID, RuntimeSessionID: rec.RuntimeSessionID, BotID: rec.BotID, Harness: rec.Harness, Provider: rec.Provider, Model: rec.Model, Status: rec.Status, Title: rec.Title, LastError: rec.LastError, HandoffNote: rec.HandoffNote, TurnCount: rec.TurnCount, TotalCostUSD: rec.TotalCostUSD, LastInputTokens: rec.LastInputTokens, LastCacheReadTokens: rec.LastCacheReadTokens, LastCacheWriteTokens: rec.LastCacheWriteTokens, LastContextTokens: rec.LastContextTokens, LastContextWindowTokens: rec.LastContextWindowTokens, LastCacheTouchAt: rec.LastCacheTouchAt, CreatedAt: rec.CreatedAt, LastActiveAt: rec.LastActiveAt, EndedAt: rec.EndedAt}
 }
-
 func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error) {
 	var m ChatMessage
-	var mediaJSON string
-	var stageJSON string
-	var cardJSON string
-	var toolsJSON string
+	var mediaJSON, stageJSON, cardJSON, toolsJSON string
 	var cacheHitRate float64
 	var rotationJSON string
 	var steeredInt int
-	err := scanner.Scan(
-		&m.ID,
-		&m.SessionID,
-		&m.BotID,
-		&m.Turn,
-		&m.Role,
-		&m.From,
-		&m.To,
-		&m.Text,
-		&mediaJSON,
-		&stageJSON,
-		&cardJSON,
-		&toolsJSON,
-		&m.DurationMs,
-		&m.CostUSD,
-		&m.InputTokens,
-		&m.OutputTokens,
-		&m.CacheReadTokens,
-		&m.CacheWriteTokens,
-		&m.ContextTokens,
-		&m.FirstStepContextTokens,
-		&cacheHitRate,
-		&rotationJSON,
-		&m.ClientMsgID,
-		&m.OriginHost,
-		&steeredInt,
-		&m.BotReadAt,
-		&m.CreatedAt,
-	)
-	if err != nil {
+	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &toolsJSON, &m.DurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &m.CreatedAt); err != nil {
 		return ChatMessage{}, err
 	}
 	m.Steered = steeredInt != 0
@@ -2182,7 +1428,6 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	m.Rotation = decodeRotationJSON(rotationJSON)
 	return m, nil
 }
-
 func decodeRotationJSON(raw string) *ContextRotationRecord {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" || raw == "{}" {
@@ -2194,7 +1439,6 @@ func decodeRotationJSON(raw string) *ContextRotationRecord {
 	}
 	return &out
 }
-
 func decodeMediaJSON(raw string) []MessageMedia {
 	if raw == "" || raw == "[]" || raw == "null" {
 		return nil
@@ -2205,7 +1449,6 @@ func decodeMediaJSON(raw string) []MessageMedia {
 	}
 	return out
 }
-
 func decodeStageJSON(raw string) *StageRef {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" || raw == "{}" {
@@ -2217,7 +1460,6 @@ func decodeStageJSON(raw string) *StageRef {
 	}
 	return &out
 }
-
 func decodeCardJSON(raw string) *ChatCard {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" || raw == "{}" {
@@ -2229,7 +1471,6 @@ func decodeCardJSON(raw string) *ChatCard {
 	}
 	return &out
 }
-
 func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
@@ -2242,14 +1483,16 @@ func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	if now == "" {
 		now = formatFixedUTC(time.Now())
 	}
-	_, err = s.db.Exec(`
+	_, err = s.db.Exec(
+		`
 		INSERT INTO bot_stage_latest(bot_id, stage_json, updated_at)
 		VALUES (?, ?, ?)
 		ON CONFLICT(bot_id) DO UPDATE SET stage_json = excluded.stage_json, updated_at = excluded.updated_at
-	`, botID, string(b), now)
+	`,
+		botID, string(b), now,
+	)
 	return err
 }
-
 func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, false
@@ -2264,7 +1507,6 @@ func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	}
 	return ref, true
 }
-
 func (s *Store) DeleteBotLatestStage(botID string) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
@@ -2272,7 +1514,6 @@ func (s *Store) DeleteBotLatestStage(botID string) error {
 	_, err := s.db.Exec(`DELETE FROM bot_stage_latest WHERE bot_id = ?`, botID)
 	return err
 }
-
 func isValidMsgRowID(id string) (int64, bool) {
 	if !strings.HasPrefix(id, "row_") {
 		return 0, false
@@ -2280,14 +1521,12 @@ func isValidMsgRowID(id string) (int64, bool) {
 	n, err := strconv.ParseInt(strings.TrimPrefix(id, "row_"), 10, 64)
 	return n, err == nil
 }
-
 func containsCaseInsensitive(haystack, needle string) bool {
 	if needle == "" {
 		return true
 	}
 	return strings.Contains(strings.ToLower(haystack), strings.ToLower(needle))
 }
-
 func buildSnippetExcerpt(text, query string, maxRunes int) string {
 	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
 	if clean == "" {
@@ -2297,12 +1536,10 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 	if len(runes) <= maxRunes {
 		return clean
 	}
-	lowerClean := strings.ToLower(clean)
-	lowerQ := strings.ToLower(strings.TrimSpace(query))
+	lowerClean, lowerQ := strings.ToLower(clean), strings.ToLower(strings.TrimSpace(query))
 	if lowerQ != "" {
 		if byteIdx := strings.Index(lowerClean, lowerQ); byteIdx >= 0 {
-			runeIdx := utf8.RuneCountInString(lowerClean[:byteIdx])
-			half := maxRunes / 2
+			runeIdx, half := utf8.RuneCountInString(lowerClean[:byteIdx]), maxRunes/2
 			start := runeIdx - half
 			if start < 0 {
 				start = 0
@@ -2315,8 +1552,7 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 					start = 0
 				}
 			}
-			prefix := ""
-			suffix := ""
+			prefix, suffix := "", ""
 			if start > 0 {
 				prefix = "…"
 			}
@@ -2328,7 +1564,6 @@ func buildSnippetExcerpt(text, query string, maxRunes int) string {
 	}
 	return string(runes[:maxRunes-1]) + "…"
 }
-
 func truncateMessageText(m *ChatMessage, maxChars int) {
 	if maxChars <= 0 {
 		return

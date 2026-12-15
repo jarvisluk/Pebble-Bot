@@ -1,13 +1,12 @@
 package hub
 
 import (
+	"bot-hub/internal/state"
+	"bot-hub/internal/terminal"
 	"context"
 	"fmt"
 	"os"
 	"strings"
-
-	"bot-hub/internal/state"
-	"bot-hub/internal/terminal"
 )
 
 type CreateTerminalRequest struct {
@@ -19,7 +18,6 @@ type CreateTerminalRequest struct {
 	Rows           uint16 `json:"rows,omitempty"`
 	InitialCommand string `json:"command,omitempty"`
 }
-
 type RunInTerminalRequest struct {
 	TerminalID string `json:"terminalId,omitempty"`
 	TaskID     string `json:"taskId,omitempty"`
@@ -29,12 +27,10 @@ type RunInTerminalRequest struct {
 	Rows       uint16 `json:"rows,omitempty"`
 	Command    string `json:"command"`
 }
-
 type HandbackTerminalRequest struct {
 	Selection string `json:"selection,omitempty"`
 	Note      string `json:"note,omitempty"`
 }
-
 type HandbackTerminalResult struct {
 	TerminalID string `json:"terminalId"`
 	BotID      string `json:"botId"`
@@ -47,16 +43,11 @@ type HandbackTerminalResult struct {
 func (h *Hub) Terminals() *terminal.Manager {
 	h.terminalsOnce.Do(func() {
 		h.terminals = terminal.NewManager(func(eventType, botID string, info terminal.SessionInfo) {
-			h.broadcast(Event{
-				Type:    eventType,
-				BotID:   botID,
-				Payload: info,
-			})
+			h.broadcast(Event{Type: eventType, BotID: botID, Payload: info})
 		})
 	})
 	return h.terminals
 }
-
 func (h *Hub) resolveTerminalCwd(botID, taskID, requested string) (string, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
@@ -86,34 +77,22 @@ func (h *Hub) resolveTerminalCwd(botID, taskID, requested string) (string, error
 	}
 	return "", nil
 }
-
 func (h *Hub) CreateTerminal(botID string, req CreateTerminalRequest) (terminal.SessionInfo, error) {
 	cwd, err := h.resolveTerminalCwd(botID, req.TaskID, req.Cwd)
 	if err != nil {
 		return terminal.SessionInfo{}, err
 	}
-	sess, err := h.Terminals().Create(terminal.CreateOptions{
-		BotID:          botID,
-		TaskID:         strings.TrimSpace(req.TaskID),
-		Title:          strings.TrimSpace(req.Title),
-		Target:         strings.TrimSpace(req.Target),
-		Cwd:            cwd,
-		Cols:           req.Cols,
-		Rows:           req.Rows,
-		InitialCommand: req.InitialCommand,
-	})
+	sess, err := h.Terminals().Create(terminal.CreateOptions{BotID: botID, TaskID: strings.TrimSpace(req.TaskID), Title: strings.TrimSpace(req.Title), Target: strings.TrimSpace(req.Target), Cwd: cwd, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.InitialCommand})
 	if err != nil {
 		return terminal.SessionInfo{}, err
 	}
 	return sess.Info(), nil
 }
-
 func (h *Hub) RunCommandInTerminal(botID string, req RunInTerminalRequest) (terminal.SessionInfo, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return terminal.SessionInfo{}, ErrBotNotFound
 	}
-	cmd := strings.TrimSpace(req.Command)
-	if cmd == "" {
+	if cmd := strings.TrimSpace(req.Command); cmd == "" {
 		return terminal.SessionInfo{}, fmt.Errorf("command is required")
 	}
 	mgr := h.Terminals()
@@ -131,16 +110,8 @@ func (h *Hub) RunCommandInTerminal(botID string, req RunInTerminalRequest) (term
 		}
 		return sess.Info(), nil
 	}
-	return h.CreateTerminal(botID, CreateTerminalRequest{
-		TaskID:         req.TaskID,
-		Target:         req.Target,
-		Cwd:            req.Cwd,
-		Cols:           req.Cols,
-		Rows:           req.Rows,
-		InitialCommand: req.Command,
-	})
+	return h.CreateTerminal(botID, CreateTerminalRequest{TaskID: req.TaskID, Target: req.Target, Cwd: req.Cwd, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.Command})
 }
-
 func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackTerminalRequest) (*HandbackTerminalResult, error) {
 	sess, ok := h.Terminals().Get(termID)
 	if !ok {
@@ -148,10 +119,8 @@ func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackT
 	}
 	info := sess.Info()
 	text, lineCount, truncated := sess.ConsumeHandback(req.Selection, 80, 4096)
-
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "[User handed back terminal output from Stage terminal %s (%s, cwd: %s, status: %s)]",
-		info.ID, info.Target, info.Cwd, info.Status)
+	fmt.Fprintf(&sb, "[User handed back terminal output from Stage terminal %s (%s, cwd: %s, status: %s)]", info.ID, info.Target, info.Cwd, info.Status)
 	if note := strings.TrimSpace(req.Note); note != "" {
 		sb.WriteString("\nUser note: ")
 		sb.WriteString(note)
@@ -166,16 +135,7 @@ func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackT
 	} else {
 		sb.WriteString("\n(no visible terminal output captured)")
 	}
-	wakePrompt := sb.String()
-
-	res := &HandbackTerminalResult{
-		TerminalID: info.ID,
-		BotID:      info.BotID,
-		TaskID:     info.TaskID,
-		LineCount:  lineCount,
-		Truncated:  truncated,
-	}
-
+	wakePrompt, res := sb.String(), &HandbackTerminalResult{TerminalID: info.ID, BotID: info.BotID, TaskID: info.TaskID, LineCount: lineCount, Truncated: truncated}
 	if info.TaskID != "" {
 		if _, err := h.SendToTask(ctx, info.TaskID, wakePrompt); err != nil {
 			return nil, err
@@ -183,52 +143,28 @@ func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackT
 		res.WokeBot = true
 		return res, nil
 	}
-
 	var sessID string
 	var turnNum int
 	if h.store != nil {
 		if rec, ok := h.store.Get(info.BotID); ok {
-			sessID = rec.ID
-			turnNum = rec.TurnCount
+			sessID, turnNum = rec.ID, rec.TurnCount
 		}
 	}
 	subtitle := info.Target
-	if lineCount > 0 {
-		subtitle = fmt.Sprintf("%s · %d lines", info.Target, lineCount)
-	}
-	h.appendMessage(state.ChatMessage{
-		BotID:     info.BotID,
-		SessionID: sessID,
-		Turn:      turnNum,
-		Role:      "stage",
-		From:      "terminal:" + info.ID,
-		Text:      info.Title,
-		Stage: &state.StageRef{
-			ID:         "terminal:" + info.ID,
-			Kind:       "terminal",
-			Title:      info.Title,
-			Subtitle:   subtitle,
-			Target:     info.Target,
-			TerminalID: info.ID,
-		},
-	})
-
-	if _, err := h.SendAsync(info.BotID, wakePrompt, SendOptions{
-		Source: "terminal:" + info.ID,
-	}); err != nil {
+	zzIf(lineCount > 0, func() { subtitle = fmt.Sprintf("%s · %d lines", info.Target, lineCount) })
+	h.appendMessage(state.ChatMessage{BotID: info.BotID, SessionID: sessID, Turn: turnNum, Role: "stage", From: "terminal:" + info.ID, Text: info.Title, Stage: &state.StageRef{ID: "terminal:" + info.ID, Kind: "terminal", Title: info.Title, Subtitle: subtitle, Target: info.Target, TerminalID: info.ID}})
+	if _, err := h.SendAsync(info.BotID, wakePrompt, SendOptions{Source: "terminal:" + info.ID}); err != nil {
 		return nil, err
 	}
 	res.WokeBot = true
 	return res, nil
 }
-
 func (h *Hub) peekTerminalContext(botID, taskID string) (string, map[string]int64) {
 	if h == nil || h.terminals == nil {
 		return "", nil
 	}
 	return h.terminals.PeekDeltas(botID, taskID, 4096)
 }
-
 func (h *Hub) commitTerminalContext(cursors map[string]int64) {
 	if h == nil || h.terminals == nil || len(cursors) == 0 {
 		return

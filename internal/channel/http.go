@@ -16,6 +16,7 @@ import (
 	"bot-hub/internal/update"
 	"bot-hub/internal/web"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -40,102 +41,95 @@ type RoutineScheduler interface {
 	RunNow(ctx context.Context, botID, routineID string) (*state.RoutineRun, error)
 	TriggerWebhook(ctx context.Context, botID, routineID, payload string) (*state.RoutineRun, error)
 }
-
 type HTTPServer struct {
-	hub       *hub.Hub
-	cfgMu     sync.RWMutex
-	cfg       config.HTTPConfig
-	srv       *http.Server
-	schedMu   sync.RWMutex
-	sched     RoutineScheduler
-	updaterMu                sync.RWMutex
-	updater                  *update.Manager
-	bundleSem                chan struct{}
+	hub                        *hub.Hub
+	cfgMu                      sync.RWMutex
+	cfg                        config.HTTPConfig
+	srv                        *http.Server
+	schedMu                    sync.RWMutex
+	sched                      RoutineScheduler
+	updaterMu                  sync.RWMutex
+	updater                    *update.Manager
+	bundleSem                  chan struct{}
 	peerAutoUpdateIdleOverride time.Duration
-
-	tailcat          tailcatServe
-	tailscale        tailscaleServe
-	meshHTTP         meshHTTPServe
-	nodesOnce        sync.Once
-	fallbackNodes    *node.Registry
-	deskCoordOnce    sync.Once
-	fallbackDesk     *desktop.Coordinator
-	deskPoolOnce     sync.Once
-	fallbackEngineMu sync.Mutex
-	fallbackEngine   *desktop.EnginePool
-	syncOnce         sync.Once
-	syncSvc          *syncer.Syncer
-	gitHandlerOnce   sync.Once
-	gitHandler       *project.SmartHTTPHandler
-	fleetOnce        sync.Once
-	fleetRt          *cluster.FleetRuntime
-	fleetObsMu       sync.Mutex
-	fleetPeerObs     map[string]cluster.PeerObservation
-	clusterMu        sync.Mutex
-	hostIdentity     *cluster.HostIdentity
-	manifestState    *cluster.ClusterManifest
-
-	autoSyncMu               sync.Mutex
-	autoSyncRunning          bool
-	autoSyncInFlight         atomic.Bool
-	autoSyncIntervalOverride time.Duration
-
-	mediaTicketsMu sync.Mutex
-	mediaTickets   map[string]mediaTicket
-
-	fileTicketsMu sync.Mutex
-	fileTickets   map[string]fileTicket
-
-	baseMu     sync.Mutex
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	wsWG       sync.WaitGroup
-	bgWG       sync.WaitGroup
-
-	sseResetMu sync.Mutex
-	sseReset   chan struct{}
-	sseClosed  bool
-	sseConns   map[uint64]*sseDeadlineGuard
-	sseConnSeq uint64
-
-	virtualSupOnce        sync.Once
-	virtualSup            bool
-	hevcSupportedOverride *bool
-
-	v2ViewersMu  sync.Mutex
-	v2Viewers    map[string]int
-	v2MaxViewers int
-	v2LocalHooks *desktopV2LocalHooks
-
-	nodeVideoMu      sync.Mutex
-	nodeVideoPending map[string]*nodeVideoRendezvousEntry
-
-	diagLogsOnce     sync.Once
-	fallbackDiagLogs *diaglog.Store
-
-	meshBridgeMu     sync.Mutex
-	meshBridgeClosed bool
-	meshBridge       *DesktopMeshBridge
-
-	peerMeshMu        sync.Mutex
-	peerMeshEndpoints map[string]peerMeshEndpoint
-	lastMeshSync      *MeshSyncSnapshot
-	meshOnboard       meshOnboardingState
-
-	startedAt         time.Time
-	healthNowFn       func() time.Time
-	healthHarnessesFn func(context.Context) []hub.HarnessInfo
+	tailcat                    tailcatServe
+	tailscale                  tailscaleServe
+	meshHTTP                   meshHTTPServe
+	nodesOnce                  sync.Once
+	fallbackNodes              *node.Registry
+	deskCoordOnce              sync.Once
+	fallbackDesk               *desktop.Coordinator
+	deskPoolOnce               sync.Once
+	fallbackEngineMu           sync.Mutex
+	fallbackEngine             *desktop.EnginePool
+	syncOnce                   sync.Once
+	syncSvc                    *syncer.Syncer
+	gitHandlerOnce             sync.Once
+	gitHandler                 *project.SmartHTTPHandler
+	fleetOnce                  sync.Once
+	fleetRt                    *cluster.FleetRuntime
+	fleetObsMu                 sync.Mutex
+	fleetPeerObs               map[string]cluster.PeerObservation
+	clusterMu                  sync.Mutex
+	hostIdentity               *cluster.HostIdentity
+	manifestState              *cluster.ClusterManifest
+	autoSyncMu                 sync.Mutex
+	autoSyncRunning            bool
+	autoSyncInFlight           atomic.Bool
+	autoSyncIntervalOverride   time.Duration
+	mediaTicketsMu             sync.Mutex
+	mediaTickets               map[string]mediaTicket
+	fileTicketsMu              sync.Mutex
+	fileTickets                map[string]fileTicket
+	baseMu                     sync.Mutex
+	baseCtx                    context.Context
+	baseCancel                 context.CancelFunc
+	wsWG, bgWG                 sync.WaitGroup
+	sseResetMu                 sync.Mutex
+	sseReset                   chan struct{}
+	sseClosed                  bool
+	sseConns                   map[uint64]*sseDeadlineGuard
+	sseConnSeq                 uint64
+	virtualSupOnce             sync.Once
+	virtualSup                 bool
+	hevcSupportedOverride      *bool
+	v2ViewersMu                sync.Mutex
+	v2Viewers                  map[string]int
+	v2MaxViewers               int
+	v2LocalHooks               *desktopV2LocalHooks
+	nodeVideoMu                sync.Mutex
+	nodeVideoPending           map[string]*nodeVideoRendezvousEntry
+	diagLogsOnce               sync.Once
+	fallbackDiagLogs           *diaglog.Store
+	meshBridgeMu               sync.Mutex
+	meshBridgeClosed           bool
+	meshBridge                 *DesktopMeshBridge
+	peerMeshMu                 sync.Mutex
+	peerMeshEndpoints          map[string]peerMeshEndpoint
+	lastMeshSync               *MeshSyncSnapshot
+	meshOnboard                meshOnboardingState
+	startedAt                  time.Time
+	healthNowFn                func() time.Time
+	healthHarnessesFn          func(context.Context) []hub.HarnessInfo
+	botMsgHTTPMu               sync.RWMutex
+	botMsgHTTPCache            map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
 }
-
+type botMsgHTTPCacheKey struct {
+	botID string
+	limit int
+}
+type botMsgHTTPCacheEntry struct {
+	epoch   string
+	ver     uint64
+	raw, gz []byte
+}
 type mediaTicket struct {
 	mediaID   string
 	expiresAt time.Time
 }
-
 type fileTicket struct {
-	botID     string
-	relPath   string
-	expiresAt time.Time
+	botID, relPath string
+	expiresAt      time.Time
 }
 
 func (s *HTTPServer) SetScheduler(sched RoutineScheduler) {
@@ -157,31 +151,26 @@ func (s *HTTPServer) SetScheduler(sched RoutineScheduler) {
 		})
 	}
 }
-
 func (s *HTTPServer) scheduler() RoutineScheduler {
 	s.schedMu.RLock()
 	defer s.schedMu.RUnlock()
 	return s.sched
 }
-
 func (s *HTTPServer) SetUpdater(u *update.Manager) {
 	s.updaterMu.Lock()
 	s.updater = u
 	s.updaterMu.Unlock()
 }
-
 func (s *HTTPServer) apiToken() string {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.cfg.APIToken
 }
-
 func (s *HTTPServer) webhookSecret() string {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return strings.TrimSpace(s.cfg.WebhookSecret)
 }
-
 func (s *HTTPServer) hasWebhookSecretForPath(reqPath string) bool {
 	if s.webhookSecret() != "" {
 		return true
@@ -209,7 +198,6 @@ func (s *HTTPServer) hasWebhookSecretForPath(reqPath string) bool {
 	}
 	return false
 }
-
 func (s *HTTPServer) serverBaseContext() context.Context {
 	s.baseMu.Lock()
 	defer s.baseMu.Unlock()
@@ -218,7 +206,6 @@ func (s *HTTPServer) serverBaseContext() context.Context {
 	}
 	return s.baseCtx
 }
-
 func (s *HTTPServer) cancelBaseContext() {
 	s.baseMu.Lock()
 	if s.baseCtx == nil {
@@ -230,7 +217,6 @@ func (s *HTTPServer) cancelBaseContext() {
 		cancel()
 	}
 }
-
 func (s *HTTPServer) sseResetChan() <-chan struct{} {
 	s.sseResetMu.Lock()
 	defer s.sseResetMu.Unlock()
@@ -242,25 +228,15 @@ func (s *HTTPServer) sseResetChan() <-chan struct{} {
 	}
 	return s.sseReset
 }
-
 func (s *HTTPServer) notifyTokenChanged(token string) {
 	s.closeAllSSE(false)
 	if fn := OnAPITokenChanged; fn != nil {
 		fn(token)
 	}
 }
-
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	s := &HTTPServer{
-		hub:        h,
-		cfg:        cfg,
-		bundleSem:  make(chan struct{}, 3),
-		baseCtx:    baseCtx,
-		baseCancel: baseCancel,
-		sseReset:   make(chan struct{}),
-		startedAt:  time.Now().UTC(),
-	}
+	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC()}
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
@@ -272,14 +248,11 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		})
 	}
 	mux := http.NewServeMux()
-
 	mux.HandleFunc("GET /", s.handleIndex)
-
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/health", s.handleAPIHealth)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
-
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/bots", s.handleStatus)
 	mux.HandleFunc("POST /api/bots", s.handleCreateBotWithMeta)
@@ -429,7 +402,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/harnesses/{id}/install-all", s.handleHarnessInstallAllStatus)
 	mux.HandleFunc("POST /api/harnesses/{id}/login", s.handleHarnessLoginStart)
 	mux.HandleFunc("GET /api/harnesses/{id}/login", s.handleHarnessLoginStatus)
-
 	mux.HandleFunc("GET /api/desktop/targets", s.handleDesktopTargets)
 	mux.HandleFunc("GET /api/desktop/viewer", s.handleDesktopViewerGet)
 	mux.HandleFunc("PUT /api/desktop/viewer", s.handleDesktopViewerSet)
@@ -468,7 +440,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/desktop/takeover/request", s.handleDesktopTakeoverRequest)
 	mux.HandleFunc("POST /api/desktop/takeover/resolve", s.handleDesktopTakeoverResolve)
 	mux.HandleFunc("POST /api/desktop/task", s.handleDesktopTask)
-
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("GET /api/tailcat", s.handleTailcat)
 	mux.HandleFunc("POST /api/tailcat", s.handleSetTailcat)
@@ -491,7 +462,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
 	mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
 	mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
-
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
 	mux.HandleFunc("GET /api/local-node", s.handleLocalNodeStub)
@@ -501,7 +471,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/nodes/result", s.handleNodeResult)
 	mux.HandleFunc("POST /api/nodes/disconnect", s.handleNodeDisconnect)
 	mux.HandleFunc("POST /api/nodes/{id}/call", s.handleNodeCall)
-
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
 	mux.HandleFunc("GET /api/projects/mirrors/digests", s.handleProjectMirrorDigests)
 	mux.HandleFunc("POST /api/projects", s.handleCreateProject)
@@ -518,7 +487,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/project-context", s.handleProjectContext)
 	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
-
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
 	mux.HandleFunc("GET /api/cluster/manifest", s.handleClusterManifest)
 	mux.HandleFunc("POST /api/cluster/join/preview", s.handleClusterJoinPreview)
@@ -542,17 +510,11 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/sync/git/checkpoint", s.handleSyncGitCheckpoint)
 	mux.HandleFunc("POST /api/sync/git/pull", s.handleSyncGitPull)
 	s.mountWebDAVIfEnabled(mux)
-
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
-
 	s.srv = &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		Handler:           s.guard(withGzip(mux)),
-		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context {
-			return s.serverBaseContext()
-		},
+		Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 	}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
@@ -565,7 +527,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	}
 	return s
 }
-
 func (s *HTTPServer) Start() error {
 	if !s.cfg.IsLoopback() && s.cfg.APIToken == "" {
 		return fmt.Errorf("refusing to listen on %s without http.apiToken (bots run tools with autoApprove)", s.cfg.Host)
@@ -618,7 +579,6 @@ func (g *sseDeadlineGuard) setWriteDeadline(t time.Time) bool {
 	}
 	return true
 }
-
 func (g *sseDeadlineGuard) abort() {
 	if g == nil {
 		return
@@ -633,7 +593,6 @@ func (g *sseDeadlineGuard) abort() {
 		_ = g.rc.SetWriteDeadline(time.Now())
 	}
 }
-
 func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, *sseDeadlineGuard, func()) {
 	g := &sseDeadlineGuard{rc: rc}
 	s.sseResetMu.Lock()
@@ -665,7 +624,6 @@ func (s *HTTPServer) registerSSE(rc *http.ResponseController) (<-chan struct{}, 
 		s.sseResetMu.Unlock()
 	}
 }
-
 func (s *HTTPServer) closeAllSSE(permanent bool) {
 	s.sseResetMu.Lock()
 	if s.sseClosed {
@@ -693,22 +651,17 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 		s.sseReset = make(chan struct{})
 	}
 	s.sseResetMu.Unlock()
-
 	for _, g := range guards {
 		g.abort()
 	}
 }
-
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
-
-	var (
-		wg      sync.WaitGroup
-		mainErr error
-	)
+	var wg sync.WaitGroup
+	var mainErr error
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
@@ -733,7 +686,6 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		}
 	}()
 	wg.Wait()
-
 	wsDone := make(chan struct{})
 	go func() {
 		s.wsWG.Wait()
@@ -744,7 +696,6 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	case <-wsDone:
 	case <-ctx.Done():
 	}
-
 	s.fallbackEngineMu.Lock()
 	eng := s.fallbackEngine
 	s.fallbackEngine = nil
@@ -765,7 +716,6 @@ func isPublicRootAsset(reqPath string) bool {
 		return false
 	}
 }
-
 func (s *HTTPServer) enforceClientProtocol(w http.ResponseWriter, r *http.Request) bool {
 	if err := protocol.CheckClientProtocol(protocol.ParseClientMeta(r)); err != nil {
 		w.Header().Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
@@ -774,7 +724,6 @@ func (s *HTTPServer) enforceClientProtocol(w http.ResponseWriter, r *http.Reques
 	}
 	return true
 }
-
 func (s *HTTPServer) enforceNodeProtocol(w http.ResponseWriter, r *http.Request, bodyProto int) bool {
 	if err := protocol.CheckNodeProtocol(protocol.ParseClientMeta(r), bodyProto); err != nil {
 		w.Header().Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
@@ -783,12 +732,10 @@ func (s *HTTPServer) enforceNodeProtocol(w http.ResponseWriter, r *http.Request,
 	}
 	return true
 }
-
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
-			u, err := url.Parse(origin)
-			if err != nil || u.Host != r.Host {
+			if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request rejected"})
 				return
 			}
@@ -812,15 +759,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-
-		publicAssetOrTicket := r.URL.Path == "/" ||
-			strings.HasPrefix(r.URL.Path, "/assets/") ||
-			((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) ||
-			r.URL.Path == "/api/login" ||
-			isPublicMeshOnboardingRoute(r.Method, r.URL.Path) ||
-			(r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), r.URL.Query().Get("ticket"))) ||
-			(r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
-
+		publicAssetOrTicket := r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) || r.URL.Path == "/api/login" || isPublicMeshOnboardingRoute(r.Method, r.URL.Path) || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), r.URL.Query().Get("ticket"))) || (r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
 		if !publicAssetOrTicket {
 			principal, status, ok := s.authenticateRequest(r, tunneled)
 			if !ok {
@@ -851,13 +790,11 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-
 func (s *HTTPServer) hasAuthConfigured() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0
 }
-
 func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Token string `json:"token"`
@@ -879,18 +816,9 @@ func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid token"})
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     authCookie,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil,
-		MaxAge:   30 * 24 * 3600,
-	})
+	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 30 * 24 * 3600})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func webDistFS() fs.FS {
 	if dir := strings.TrimSpace(os.Getenv("PEBBLE_WEB_DIST_DIR")); dir != "" {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
@@ -910,10 +838,8 @@ func setWebSecurityHeaders(w http.ResponseWriter, includeCSP bool) {
 		w.Header().Set("Content-Security-Policy", webUICSP)
 	}
 }
-
 func (s *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
-	dist := webDistFS()
-	clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	dist, clean := webDistFS(), strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if clean == "" || clean == "." {
 		data, err := fs.ReadFile(dist, "index.html")
 		if err != nil {
@@ -937,20 +863,13 @@ func (s *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	http.NotFound(w, r)
 }
-
 func (s *HTTPServer) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-const (
-	sseWriteTimeout  = 10 * time.Second
-	sseMaxFlushBatch = 16
-)
+const sseWriteTimeout, sseMaxFlushBatch = 10 * time.Second, 16
 
-var (
-	sseReadyFrame = []byte("event: ready\ndata: {}\n\n")
-	ssePingFrame  = []byte(": ping\n\n")
-)
+var sseReadyFrame, ssePingFrame = []byte("event: ready\ndata: {}\n\n"), []byte(": ping\n\n")
 
 func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) error {
 	if guard != nil && !guard.setWriteDeadline(time.Now().Add(sseWriteTimeout)) {
@@ -959,14 +878,12 @@ func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) 
 	_, err := w.Write(data)
 	return err
 }
-
 func formatSSEReadyFrame(epoch string) []byte {
 	if epoch == "" {
 		return sseReadyFrame
 	}
 	return []byte(": epoch=" + epoch + "\nevent: ready\ndata: {}\n\n")
 }
-
 func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
 		return
@@ -979,7 +896,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "hub unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
 	var lastEventID string
 	if r.URL.Query().Has("since") {
 		rawSince := strings.TrimSpace(r.URL.Query().Get("since"))
@@ -1001,7 +917,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	} else {
 		lastEventID = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
-
 	rc := http.NewResponseController(w)
 	resetCh, guard, unregisterSSE := s.registerSSE(rc)
 	defer unregisterSSE()
@@ -1012,15 +927,12 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 	}
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-
 	subID, ch, resume := s.hub.SubscribeSSEWithResume(lastEventID)
 	defer s.hub.Unsubscribe(subID)
-
 	sendSlowConsumerResync := func() {
 		if wire := s.hub.ResyncFrameNow(hub.ResyncReasonSlowConsumer); len(wire) > 0 {
 			if writeSSEBytes(w, guard, wire) == nil {
@@ -1028,7 +940,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	if err := writeSSEBytes(w, guard, formatSSEReadyFrame(resume.Epoch)); err != nil {
 		return
 	}
@@ -1068,12 +979,9 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if err := rc.Flush(); err != nil {
 		return
 	}
-
 	keepalive := time.NewTicker(25 * time.Second)
 	defer keepalive.Stop()
-
 	var batchBuf []byte
-
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1150,9 +1058,7 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				if err := rc.Flush(); err != nil {
 					return
 				}
-				if cap(batchBuf) > 256<<10 {
-					batchBuf = nil
-				}
+				zzSet(cap(batchBuf) > 256<<10, &batchBuf, nil)
 			}
 			if channelClosed {
 				select {
@@ -1165,7 +1071,6 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-
 func (s *HTTPServer) virtualSupported() bool {
 	s.virtualSupOnce.Do(func() {
 		if pool := s.localDeskPool(); pool != nil {
@@ -1174,14 +1079,12 @@ func (s *HTTPServer) virtualSupported() bool {
 	})
 	return s.virtualSup
 }
-
 func (s *HTTPServer) localHEVCSupported() bool {
 	if s.hevcSupportedOverride != nil {
 		return *s.hevcSupportedOverride
 	}
 	return protocol.HostSupportsDesktopWSHEVC()
 }
-
 func (s *HTTPServer) hevcSupported() bool {
 	if s.hevcSupportedOverride != nil {
 		return *s.hevcSupportedOverride
@@ -1196,30 +1099,22 @@ func (s *HTTPServer) hevcSupported() bool {
 	}
 	return false
 }
-
 func (s *HTTPServer) serverInfo() protocol.ServerInfo {
-	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{
-		VirtualSupported: s.virtualSupported(),
-		HEVCSupported:    s.hevcSupported(),
-	})
+	info := protocol.BuildServerInfoWithOptions(protocol.ServerCapabilitiesOptions{VirtualSupported: s.virtualSupported(), HEVCSupported: s.hevcSupported()})
 	info.HostID = s.selfHostID()
 	return info
 }
-
 func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
-	info := s.serverInfo()
-	same := s.isSameHostInteractiveClient(r)
+	info, same := s.serverInfo(), s.isSameHostInteractiveClient(r)
 	info.ClientSameHost = &same
 	return info
 }
-
 func (s *HTTPServer) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if !viaTailcat(r) && !viaTailscale(r) {
 		w.Header().Set("X-Pebble-PID", strconv.Itoa(os.Getpid()))
 	}
 	writeJSON(w, http.StatusOK, s.serverInfoForRequest(r))
 }
-
 func queryBool(r *http.Request, name string) bool {
 	if r == nil || r.URL == nil {
 		return false
@@ -1231,9 +1126,7 @@ func queryBool(r *http.Request, name string) bool {
 const maxPooledJSONBufCap = 256 << 10
 
 var jsonBufPool = sync.Pool{
-	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 2048))
-	},
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 2048)) },
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -1250,33 +1143,19 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
-
 func writeHubErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, hub.ErrHubDraining) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": err.Error(),
-			"code":  "hub_draining",
-		})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "hub_draining"})
 		return
 	}
-	status := http.StatusBadRequest
-	code := project.ErrorCode(err)
+	status, code := http.StatusBadRequest, project.ErrorCode(err)
 	switch {
 	case errors.Is(err, hub.ErrProjectNotFound):
-		status = http.StatusNotFound
-		if code == "" {
-			code = "project_not_found"
-		}
+		status, code = http.StatusNotFound, cmp.Or(code, "project_not_found")
 	case errors.Is(err, hub.ErrProjectExists):
-		status = http.StatusConflict
-		if code == "" {
-			code = "project_exists"
-		}
+		status, code = http.StatusConflict, cmp.Or(code, "project_exists")
 	case errors.Is(err, hub.ErrNodeOffline):
-		status = http.StatusServiceUnavailable
-		if code == "" {
-			code = "node_offline"
-		}
+		status, code = http.StatusServiceUnavailable, cmp.Or(code, "node_offline")
 	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound), errors.Is(err, project.ErrMirrorNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, hub.ErrForbidden), errors.Is(err, hub.ErrProjectForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):

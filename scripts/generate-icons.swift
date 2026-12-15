@@ -9,16 +9,9 @@ struct RGB {
     let b: CGFloat
     let a: CGFloat
 
-    init(hex: UInt32, alpha: CGFloat = 1.0) {
-        self.r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        self.g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        self.b = CGFloat(hex & 0xFF) / 255.0
-        self.a = alpha
-    }
+    init(hex: UInt32, alpha: CGFloat = 1.0) { self.r = CGFloat((hex >> 16) & 0xFF) / 255.0; self.g = CGFloat((hex >> 8) & 0xFF) / 255.0; self.b = CGFloat(hex & 0xFF) / 255.0; self.a = alpha }
 
-    var cgColor: CGColor {
-        CGColor(srgbRed: r, green: g, blue: b, alpha: a)
-    }
+    var cgColor: CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: a) }
 }
 
 enum Variant {
@@ -50,61 +43,13 @@ struct PebbleSpec {
     static let eyeEy: CGFloat = 46.0
     static let eyeLeanDeg: CGFloat = -14.0
 
-    static func polygonVertices() -> [CGPoint] {
-        var pts: [CGPoint] = []
-        for i in 0..<n {
-            let v = verts[i]
-            let a = rot0 + (CGFloat(i) / CGFloat(n)) * .pi * 2.0 + v.d * asym * 0.5
-            let rr = circ * (1.0 + (v.s - 1.0) * asym)
-            pts.append(CGPoint(x: cos(a) * rr * sx, y: (sin(a) * rr) / sx))
-        }
-        let minX = pts.map(\.x).min()!
-        let maxX = pts.map(\.x).max()!
-        let minY = pts.map(\.y).min()!
-        let maxY = pts.map(\.y).max()!
-        let ox = 50.0 - (minX + maxX) / 2.0
-        let oy = 50.0 - (minY + maxY) / 2.0
-        return pts.map { CGPoint(x: $0.x + ox, y: $0.y + oy) }
-    }
+    static func polygonVertices() -> [CGPoint] { var pts: [CGPoint] = []; for i in 0..<n { let v = verts[i]; let a = rot0 + (CGFloat(i) / CGFloat(n)) * .pi * 2.0 + v.d * asym * 0.5; let rr = circ * (1.0 + (v.s - 1.0) * asym); pts.append(CGPoint(x: cos(a) * rr * sx, y: (sin(a) * rr) / sx)) }; let minX = pts.map(\.x).min()!; let maxX = pts.map(\.x).max()!; let minY = pts.map(\.y).min()!; let maxY = pts.map(\.y).max()!; let ox = 50.0 - (minX + maxX) / 2.0; let oy = 50.0 - (minY + maxY) / 2.0; return pts.map { CGPoint(x: $0.x + ox, y: $0.y + oy) } }
 
-    static func cut(_ a: CGPoint, _ b: CGPoint, _ k: CGFloat) -> CGPoint {
-        CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k)
-    }
+    static func cut(_ a: CGPoint, _ b: CGPoint, _ k: CGFloat) -> CGPoint { CGPoint(x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k) }
 
-    static func bodyCGPath() -> CGPath {
-        let V = polygonVertices()
-        let path = CGMutablePath()
-        for i in 0..<V.count {
-            let P = V[(i - 1 + V.count) % V.count]
-            let v = V[i]
-            let N = V[(i + 1) % V.count]
-            let start = cut(v, P, corner)
-            let end = cut(v, N, corner)
-            if i == 0 {
-                path.move(to: start)
-            } else {
-                path.addLine(to: start)
-            }
-            path.addQuadCurve(to: end, control: v)
-        }
-        path.closeSubpath()
-        return path
-    }
+    static func bodyCGPath() -> CGPath { let V = polygonVertices(); let path = CGMutablePath(); for i in 0..<V.count { let P = V[(i - 1 + V.count) % V.count]; let v = V[i]; let N = V[(i + 1) % V.count]; let start = cut(v, P, corner); let end = cut(v, N, corner); if i == 0 { path.move(to: start) } else { path.addLine(to: start) }; path.addQuadCurve(to: end, control: v) }; path.closeSubpath(); return path }
 
-    static func bodySVGPathD() -> String {
-        let V = polygonVertices()
-        func fmt(_ p: CGPoint) -> String {
-            String(format: "%.2f %.2f", Double(p.x), Double(p.y))
-        }
-        var d = ""
-        for i in 0..<V.count {
-            let P = V[(i - 1 + V.count) % V.count]
-            let v = V[i]
-            let N = V[(i + 1) % V.count]
-            d += (i == 0 ? "M" : "L") + fmt(cut(v, P, corner)) + "Q" + fmt(v) + " " + fmt(cut(v, N, corner))
-        }
-        return d + "Z"
-    }
+    static func bodySVGPathD() -> String { let V = polygonVertices(); func fmt(_ p: CGPoint) -> String { String(format: "%.2f %.2f", Double(p.x), Double(p.y)) }; var d = ""; for i in 0..<V.count { let P = V[(i - 1 + V.count) % V.count]; let v = V[i]; let N = V[(i + 1) % V.count]; d += (i == 0 ? "M" : "L") + fmt(cut(v, P, corner)) + "Q" + fmt(v) + " " + fmt(cut(v, N, corner)) }; return d + "Z" }
 }
 
 func makeBitmapContext(size: Int) -> (NSBitmapImageRep, CGContext) {
@@ -136,18 +81,10 @@ func drawLinearGradient(
     locations: [CGFloat],
     start: CGPoint,
     end: CGPoint
-) {
-    let space = CGColorSpace(name: CGColorSpace.sRGB)!
-    let grad = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: locations)!
-    ctx.drawLinearGradient(grad, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-}
+) { let space = CGColorSpace(name: CGColorSpace.sRGB)!; let grad = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: locations)!; ctx.drawLinearGradient(grad, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]) }
 
 func drawBackground(ctx: CGContext, rect: CGRect, dark: Bool, tinted: Bool = false) {
-    if tinted {
-        ctx.setFillColor(RGB(hex: 0x171717).cgColor)
-        ctx.fill(rect)
-        return
-    }
+    if tinted { ctx.setFillColor(RGB(hex: 0x171717).cgColor); ctx.fill(rect); return }
     if dark {
         drawLinearGradient(
             ctx: ctx,
@@ -156,10 +93,7 @@ func drawBackground(ctx: CGContext, rect: CGRect, dark: Bool, tinted: Bool = fal
             start: CGPoint(x: rect.minX, y: rect.minY),
             end: CGPoint(x: rect.maxX, y: rect.maxY)
         )
-    } else {
-        ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor)
-        ctx.fill(rect)
-    }
+    } else { ctx.setFillColor(RGB(hex: 0xFFFFFF).cgColor); ctx.fill(rect) }
 }
 
 func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant: Variant, withShadow: Bool) {
@@ -172,26 +106,7 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
 
     let bodyPath = PebbleSpec.bodyCGPath()
 
-    if withShadow {
-        ctx.saveGState()
-        ctx.translateBy(x: 50, y: 52.8)
-        ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
-        ctx.translateBy(x: -50, y: -50)
-        let shadowColor: CGColor
-        switch variant {
-        case .dark:
-            shadowColor = RGB(hex: 0x000000, alpha: 0.45).cgColor
-        case .light:
-            shadowColor = RGB(hex: 0x171717, alpha: 0.12).cgColor
-        default:
-            shadowColor = RGB(hex: 0x000000, alpha: 0.25).cgColor
-        }
-        ctx.setShadow(offset: CGSize(width: 0, height: -2.5 * scale), blur: 5.5 * scale, color: shadowColor)
-        ctx.addPath(bodyPath)
-        ctx.setFillColor(RGB(hex: 0x7AAA98).cgColor)
-        ctx.fillPath()
-        ctx.restoreGState()
-    }
+    if withShadow { ctx.saveGState(); ctx.translateBy(x: 50, y: 52.8); ctx.rotate(by: PebbleSpec.bodyRotDeg * .pi / 180.0); ctx.translateBy(x: -50, y: -50); let shadowColor: CGColor; switch variant { case .dark: shadowColor = RGB(hex: 0x000000, alpha: 0.45).cgColor; case .light: shadowColor = RGB(hex: 0x171717, alpha: 0.12).cgColor; default: shadowColor = RGB(hex: 0x000000, alpha: 0.25).cgColor }; ctx.setShadow(offset: CGSize(width: 0, height: -2.5 * scale), blur: 5.5 * scale, color: shadowColor); ctx.addPath(bodyPath); ctx.setFillColor(RGB(hex: 0x7AAA98).cgColor); ctx.fillPath(); ctx.restoreGState() }
 
     ctx.saveGState()
     ctx.translateBy(x: 50, y: 50)
@@ -237,69 +152,20 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
     let h = PebbleSpec.eyeH * 2.0
     let rx = min(PebbleSpec.eyeW, PebbleSpec.eyeH)
 
-    for cx in eyeCxs {
-        ctx.saveGState()
-        ctx.translateBy(x: cx, y: PebbleSpec.eyeEy)
-        ctx.rotate(by: PebbleSpec.eyeLeanDeg * .pi / 180.0)
-        ctx.translateBy(x: -cx, y: -PebbleSpec.eyeEy)
-
-        let eyeRect = CGRect(x: cx - PebbleSpec.eyeW, y: PebbleSpec.eyeEy - PebbleSpec.eyeH, width: w, height: h)
-        let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil)
-        ctx.addPath(eyePath)
-
-        switch variant {
-        case .light, .splash:
-            ctx.setFillColor(RGB(hex: 0x1C140E, alpha: 0.90).cgColor)
-            ctx.fillPath()
-        case .dark:
-            ctx.setFillColor(RGB(hex: 0x14100D, alpha: 0.92).cgColor)
-            ctx.fillPath()
-        case .tinted:
-            ctx.setFillColor(RGB(hex: 0x171717).cgColor)
-            ctx.fillPath()
-        case .monochrome:
-            ctx.setBlendMode(.clear)
-            ctx.fillPath()
-        }
-        ctx.restoreGState()
-    }
+    for cx in eyeCxs { ctx.saveGState(); ctx.translateBy(x: cx, y: PebbleSpec.eyeEy); ctx.rotate(by: PebbleSpec.eyeLeanDeg * .pi / 180.0); ctx.translateBy(x: -cx, y: -PebbleSpec.eyeEy); let eyeRect = CGRect(x: cx - PebbleSpec.eyeW, y: PebbleSpec.eyeEy - PebbleSpec.eyeH, width: w, height: h); let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil); ctx.addPath(eyePath); switch variant { case .light, .splash: ctx.setFillColor(RGB(hex: 0x1C140E, alpha: 0.90).cgColor); ctx.fillPath(); case .dark: ctx.setFillColor(RGB(hex: 0x14100D, alpha: 0.92).cgColor); ctx.fillPath(); case .tinted: ctx.setFillColor(RGB(hex: 0x171717).cgColor); ctx.fillPath(); case .monochrome: ctx.setBlendMode(.clear); ctx.fillPath() }; ctx.restoreGState() }
 
     ctx.restoreGState()
 }
 
-func savePNG(_ rep: NSBitmapImageRep, to path: String) throws {
-    let url = URL(fileURLWithPath: path)
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    guard let data = rep.representation(using: .png, properties: [:]) else {
-        fatalError("Failed to encode PNG: \(path)")
-    }
-    try data.write(to: url)
-}
+func savePNG(_ rep: NSBitmapImageRep, to path: String) throws { let url = URL(fileURLWithPath: path); try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true); guard let data = rep.representation(using: .png, properties: [:]) else { fatalError("Failed to encode PNG: \(path)") }; try data.write(to: url) }
 
 func renderFullBleedIcon(size: Int, variant: Variant, heroFraction: CGFloat = 0.82, circleMask: Bool = false) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
     let rect = CGRect(x: 0, y: 0, width: size, height: size)
 
-    if circleMask {
-        ctx.addEllipse(in: rect)
-        ctx.clip()
-    }
+    if circleMask { ctx.addEllipse(in: rect); ctx.clip() }
 
-    switch variant {
-    case .light:
-        drawBackground(ctx: ctx, rect: rect, dark: false)
-        drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .light, withShadow: true)
-    case .dark:
-        drawBackground(ctx: ctx, rect: rect, dark: true)
-        drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .dark, withShadow: true)
-    case .tinted:
-        drawBackground(ctx: ctx, rect: rect, dark: true, tinted: true)
-        drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .tinted, withShadow: false)
-    case .monochrome:
-        drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .monochrome, withShadow: false)
-    case .splash:
-        drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .splash, withShadow: false)
-    }
+    switch variant { case .light: drawBackground(ctx: ctx, rect: rect, dark: false); drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .light, withShadow: true); case .dark: drawBackground(ctx: ctx, rect: rect, dark: true); drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .dark, withShadow: true); case .tinted: drawBackground(ctx: ctx, rect: rect, dark: true, tinted: true); drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .tinted, withShadow: false); case .monochrome: drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .monochrome, withShadow: false); case .splash: drawBot(ctx: ctx, canvasSize: CGFloat(size), heroFraction: heroFraction, variant: .splash, withShadow: false) }
 
     return rep
 }
@@ -343,11 +209,7 @@ func renderMacOSSquircleIcon(size: Int) -> NSBitmapImageRep {
     return rep
 }
 
-func renderBackgroundOnly(size: Int, dark: Bool) -> NSBitmapImageRep {
-    let (rep, ctx) = makeBitmapContext(size: size)
-    drawBackground(ctx: ctx, rect: CGRect(x: 0, y: 0, width: size, height: size), dark: dark)
-    return rep
-}
+func renderBackgroundOnly(size: Int, dark: Bool) -> NSBitmapImageRep { let (rep, ctx) = makeBitmapContext(size: size); drawBackground(ctx: ctx, rect: CGRect(x: 0, y: 0, width: size, height: size), dark: dark); return rep }
 
 enum MenuBarPebbleSpec {
     static let eyeW: CGFloat = 5.6
@@ -362,9 +224,7 @@ func renderMenuBarIcon(size: Int, bodyFraction: CGFloat, template: Bool) -> NSBi
     let (rep, ctx) = makeBitmapContext(size: size)
     let s = CGFloat(size)
 
-    var rot = CGAffineTransform(translationX: 50, y: 50)
-        .rotated(by: PebbleSpec.bodyRotDeg * .pi / 180.0)
-        .translatedBy(x: -50, y: -50)
+    var rot = CGAffineTransform(translationX: 50, y: 50).rotated(by: PebbleSpec.bodyRotDeg * .pi / 180.0).translatedBy(x: -50, y: -50)
     let rawBody = PebbleSpec.bodyCGPath()
     let rotatedBody = rawBody.copy(using: &rot) ?? rawBody
     let bbox = rotatedBody.boundingBoxOfPath
@@ -378,10 +238,7 @@ func renderMenuBarIcon(size: Int, bodyFraction: CGFloat, template: Bool) -> NSBi
     ctx.saveGState()
     ctx.addPath(rotatedBody)
     ctx.clip()
-    if template {
-        ctx.setFillColor(RGB(hex: 0x000000).cgColor)
-        ctx.fill(bbox.insetBy(dx: -2, dy: -2))
-    } else {
+    if template { ctx.setFillColor(RGB(hex: 0x000000).cgColor); ctx.fill(bbox.insetBy(dx: -2, dy: -2)) } else {
         drawLinearGradient(
             ctx: ctx,
             colors: [RGB(hex: 0x83B4A2).cgColor, RGB(hex: 0x7AAA98).cgColor, RGB(hex: 0x6D9E8B).cgColor],
@@ -414,13 +271,7 @@ func renderMenuBarIcon(size: Int, bodyFraction: CGFloat, template: Bool) -> NSBi
         )
         let eyePath = CGPath(roundedRect: eyeRect, cornerWidth: rx, cornerHeight: rx, transform: nil)
         ctx.addPath(eyePath)
-        if template {
-            ctx.setBlendMode(.clear)
-            ctx.fillPath()
-        } else {
-            ctx.setFillColor(RGB(hex: 0x1C140E, alpha: 0.92).cgColor)
-            ctx.fillPath()
-        }
+        if template { ctx.setBlendMode(.clear); ctx.fillPath() } else { ctx.setFillColor(RGB(hex: 0x1C140E, alpha: 0.92).cgColor); ctx.fillPath() }
         ctx.restoreGState()
     }
 
@@ -477,10 +328,7 @@ let root = FileManager.default.currentDirectoryPath
 let menubarOnly = CommandLine.arguments.contains("--menubar-only")
 
 try generateMenuBarAssets(root: root)
-if menubarOnly {
-    print("Generated menu bar / tray icon assets successfully.")
-    exit(0)
-}
+if menubarOnly { print("Generated menu bar / tray icon assets successfully."); exit(0) }
 let appleIconDir = "\(root)/apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset"
 let androidDrawableDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
 let webPublicDir = "\(root)/web/public"
@@ -502,9 +350,7 @@ for (pt, scale, name) in [
     (256, 2, "icon_256x256@2x.png"),
     (512, 1, "icon_512x512.png"),
     (512, 2, "icon_512x512@2x.png"),
-] {
-    try savePNG(renderMacOSSquircleIcon(size: pt * scale), to: "\(macIconsetDir)/\(name)")
-}
+] { try savePNG(renderMacOSSquircleIcon(size: pt * scale), to: "\(macIconsetDir)/\(name)") }
 
 try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(webPublicDir)/apple-touch-icon.png")
 try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(webPublicDir)/favicon.png")
@@ -516,11 +362,9 @@ let eyeY = PebbleSpec.eyeEy - PebbleSpec.eyeH
 let svg = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <style>
-    .bg { fill: #ffffff; }
-    .eye { fill: rgba(28, 20, 14, 0.90); }
+    .bg { fill: #ffffff; }.eye { fill: rgba(28, 20, 14, 0.90); }
     @media (prefers-color-scheme: dark) {
-      .bg { fill: #171717; }
-      .eye { fill: rgba(20, 16, 13, 0.92); }
+      .bg { fill: #171717; }.eye { fill: rgba(20, 16, 13, 0.92); }
     }
   </style>
   <defs>

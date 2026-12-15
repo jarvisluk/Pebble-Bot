@@ -51,30 +51,20 @@ func TestProcessGroupHelperProcess(t *testing.T) {
 		os.Exit(0)
 	}
 }
-
 func startProcTreeHelper(t *testing.T, mode string) (*exec.Cmd, *bufio.Reader) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessGroupHelperProcess$")
 	cmd.Env = append(os.Environ(), "PEBBLE_TEST_PROCTREE_MODE="+mode)
 	configureProcessGroup(cmd)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("Start helper (%s): %v", mode, err)
-	}
+	stdout := tbVal(cmd.StdoutPipe())(t, "StdoutPipe: %v")
+	tbMustf(t, cmd.Start(), "Start helper (%s): %v", mode)
 	return cmd, bufio.NewReader(stdout)
 }
-
 func TestKillProcessGroupKillsDescendantsCrossPlatform(t *testing.T) {
 	t.Parallel()
 	cmd, r := startProcTreeHelper(t, "spawn-child")
 	exited := make(chan error, 1)
-	go func() {
-		exited <- cmd.Wait()
-	}()
-
+	go func() { exited <- cmd.Wait() }()
 	line, err := r.ReadString('\n')
 	if err != nil {
 		_ = killProcessGroup(cmd)
@@ -94,17 +84,12 @@ func TestKillProcessGroupKillsDescendantsCrossPlatform(t *testing.T) {
 		_ = killProcessGroup(cmd)
 		t.Fatalf("expected grandchild pid %d to be alive before kill", childPID)
 	}
-
-	if err := killProcessGroup(cmd); err != nil {
-		t.Fatalf("killProcessGroup failed: %v", err)
-	}
-
+	tbMustf(t, killProcessGroup(cmd), "killProcessGroup failed: %v")
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Fatal("parent helper process did not exit promptly after killProcessGroup")
 	}
-
 	deadline := time.Now().Add(3 * time.Second)
 	for isProcessAlive(childPID) && time.Now().Before(deadline) {
 		time.Sleep(30 * time.Millisecond)
@@ -115,12 +100,10 @@ func TestKillProcessGroupKillsDescendantsCrossPlatform(t *testing.T) {
 		}
 		t.Fatalf("grandchild pid %d survived killProcessGroup", childPID)
 	}
-
 	if err := killProcessGroup(cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		t.Fatalf("killProcessGroup on exited cmd returned unexpected error: %v", err)
 	}
 }
-
 func TestTerminateProcessGroupCrossPlatform(t *testing.T) {
 	t.Parallel()
 	cmd, r := startProcTreeHelper(t, "sleep")
@@ -129,59 +112,33 @@ func TestTerminateProcessGroupCrossPlatform(t *testing.T) {
 		_ = cmd.Wait()
 		close(exited)
 	}()
-
-	line, err := r.ReadString('\n')
-	if err != nil || strings.TrimSpace(line) != "READY" {
+	if line, err := r.ReadString('\n'); err != nil || strings.TrimSpace(line) != "READY" {
 		_ = killProcessGroup(cmd)
 		t.Fatalf("helper failed to become ready: line=%q err=%v", line, err)
 	}
-
 	start := time.Now()
 	terminateProcessGroup(cmd, exited, 80*time.Millisecond)
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("terminateProcessGroup took too long: %v", time.Since(start))
-	}
+	tbLazyF(t, time.Since(start) > 5*time.Second, "terminateProcessGroup took too long: %v", func() []any { return []any{time.Since(start)} })
 	select {
 	case <-exited:
 	default:
 		t.Fatal("expected helper process to exit after terminateProcessGroup")
 	}
-
 	start = time.Now()
 	terminateProcessGroup(cmd, exited, time.Second)
-	if time.Since(start) > 200*time.Millisecond {
-		t.Fatalf("terminateProcessGroup blocked on already-exited process: %v", time.Since(start))
-	}
+	tbLazyF(t, time.Since(start) > 200*time.Millisecond, "terminateProcessGroup blocked on already-exited process: %v", func() []any { return []any{time.Since(start)} })
 }
-
 func TestBinaryCandidateNamesAndExtraDirLookup(t *testing.T) {
-	origLookPath := lookPathFunc
-	origExtraDirs := extraBinDirsFunc
-	t.Cleanup(func() {
-		lookPathFunc = origLookPath
-		extraBinDirsFunc = origExtraDirs
-	})
-
-	tmp := t.TempDir()
-	mockName := "mycli"
-	if runtime.GOOS == "windows" {
-		mockName = "mycli.cmd"
-	}
+	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
+	t.Cleanup(func() { lookPathFunc, extraBinDirsFunc = origLookPath, origExtraDirs })
+	tmp, mockName := t.TempDir(), "mycli"
+	tbIf(runtime.GOOS == "windows", func() { mockName = "mycli.cmd" })
 	mockPath := filepath.Join(tmp, mockName)
-	if err := os.WriteFile(mockPath, []byte("echo ok\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(mockPath, []byte("echo ok\n"), 0o755))
 	lookPathFunc = func(string) (string, error) { return "", os.ErrNotExist }
 	extraBinDirsFunc = func() []string { return []string{tmp} }
-
 	got, ok := findBinary("mycli")
-	if !ok || got != mockPath {
-		t.Fatalf("findBinary(mycli) = (%q, %v), want (%q, true)", got, ok, mockPath)
-	}
-
+	tbFailIf(t, !ok || got != mockPath, "findBinary(mycli) = (%q, %v), want (%q, true)", got, ok, mockPath)
 	namesWithExt := binaryCandidateNames("tool.exe")
-	if len(namesWithExt) != 1 || namesWithExt[0] != "tool.exe" {
-		t.Fatalf("binaryCandidateNames(tool.exe) = %v, want [tool.exe]", namesWithExt)
-	}
+	tbFailIf(t, len(namesWithExt) != 1 || namesWithExt[0] != "tool.exe", "binaryCandidateNames(tool.exe) = %v, want [tool.exe]", namesWithExt)
 }

@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -23,111 +24,64 @@ type RelayStats struct {
 	AuthFailures     uint64 `json:"authFailures"`
 	RateLimited      uint64 `json:"rateLimited"`
 }
-
 type UDPRelayConfig struct {
-	ListenAddr       string
-	PeerTTL          time.Duration
-	MaxPeers         int
-	MaxPacketBytes   int
-	MaxPacketsPerSec int
-	AuthToken        string
+	ListenAddr                                 string
+	PeerTTL                                    time.Duration
+	MaxPeers, MaxPacketBytes, MaxPacketsPerSec int
+	AuthToken                                  string
 }
-
 type udpPeerEntry struct {
 	addr     net.Addr
 	lastSeen time.Time
 }
-
 type udpRateBucket struct {
-	tokens   float64
-	last     time.Time
-	lastSeen time.Time
+	tokens         float64
+	last, lastSeen time.Time
 }
-
 type UDPRelayServer struct {
-	pc             net.PacketConn
-	ctx            context.Context
-	canc           context.CancelFunc
-	wg             sync.WaitGroup
-	closeOnce      sync.Once
-	peerTTL        time.Duration
-	maxPeers       int
-	maxPacketBytes int
-	maxPPS         int
-	authKey        []byte
-
-	mu    sync.RWMutex
-	peers map[PeerID]udpPeerEntry
-
-	rlMu     sync.Mutex
-	limiters map[string]*udpRateBucket
-
-	packetsForwarded atomic.Uint64
-	bytesForwarded   atomic.Uint64
-	packetsDropped   atomic.Uint64
-	authFailures     atomic.Uint64
-	rateLimited      atomic.Uint64
+	pc                                                                          net.PacketConn
+	ctx                                                                         context.Context
+	canc                                                                        context.CancelFunc
+	wg                                                                          sync.WaitGroup
+	closeOnce                                                                   sync.Once
+	peerTTL                                                                     time.Duration
+	maxPeers, maxPacketBytes, maxPPS                                            int
+	authKey                                                                     []byte
+	mu                                                                          sync.RWMutex
+	peers                                                                       map[PeerID]udpPeerEntry
+	rlMu                                                                        sync.Mutex
+	limiters                                                                    map[string]*udpRateBucket
+	packetsForwarded, bytesForwarded, packetsDropped, authFailures, rateLimited atomic.Uint64
 }
 
 func StartUDPRelayServer(listenAddr string) (*UDPRelayServer, error) {
 	return StartUDPRelayServerWithConfig(UDPRelayConfig{ListenAddr: listenAddr})
 }
-
 func StartUDPRelayServerWithConfig(cfg UDPRelayConfig) (*UDPRelayServer, error) {
-	listenAddr := strings.TrimSpace(cfg.ListenAddr)
-	if listenAddr == "" {
-		listenAddr = "127.0.0.1:0"
-	}
-	peerTTL := cfg.PeerTTL
-	if peerTTL <= 0 {
-		peerTTL = defaultRelayPeerTTL
-	}
+	listenAddr, peerTTL := cmp.Or(strings.TrimSpace(cfg.ListenAddr), "127.0.0.1:0"), cfg.PeerTTL
+	zzIf(peerTTL <= 0, func() { peerTTL = defaultRelayPeerTTL })
 	maxPeers := cfg.MaxPeers
-	if maxPeers <= 0 {
-		maxPeers = defaultRelayMaxPeers
-	}
+	zzIf(maxPeers <= 0, func() { maxPeers = defaultRelayMaxPeers })
 	maxPacketBytes := cfg.MaxPacketBytes
-	if maxPacketBytes <= 0 {
-		maxPacketBytes = defaultRelayMaxPacketBytes
-	}
+	zzIf(maxPacketBytes <= 0, func() { maxPacketBytes = defaultRelayMaxPacketBytes })
 	maxPPS := cfg.MaxPacketsPerSec
-	if maxPPS <= 0 {
-		maxPPS = defaultRelayMaxPPS
-	}
-
+	zzIf(maxPPS <= 0, func() { maxPPS = defaultRelayMaxPPS })
 	var authKey []byte
 	if tok := strings.TrimSpace(cfg.AuthToken); tok != "" {
 		authKey = []byte(tok)
 	}
-
 	pc, err := net.ListenPacket("udp", listenAddr)
 	if err != nil {
 		return nil, fmt.Errorf("listen udp relay %q: %w", listenAddr, err)
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &UDPRelayServer{
-		pc:             pc,
-		ctx:            ctx,
-		canc:           cancel,
-		peerTTL:        peerTTL,
-		maxPeers:       maxPeers,
-		maxPacketBytes: maxPacketBytes,
-		maxPPS:         maxPPS,
-		authKey:        authKey,
-		peers:          make(map[PeerID]udpPeerEntry),
-		limiters:       make(map[string]*udpRateBucket),
-	}
+	s := &UDPRelayServer{pc: pc, ctx: ctx, canc: cancel, peerTTL: peerTTL, maxPeers: maxPeers, maxPacketBytes: maxPacketBytes, maxPPS: maxPPS, authKey: authKey, peers: make(map[PeerID]udpPeerEntry), limiters: make(map[string]*udpRateBucket)}
 	s.wg.Add(2)
 	go s.serveLoop()
 	go s.gcLoop()
 	return s, nil
 }
-
-func (s *UDPRelayServer) Addr() net.Addr {
-	return s.pc.LocalAddr()
-}
-
+func (s *UDPRelayServer) Addr() net.Addr { return s.pc.LocalAddr() }
 func (s *UDPRelayServer) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
@@ -137,34 +91,22 @@ func (s *UDPRelayServer) Close() error {
 	})
 	return err
 }
-
 func (s *UDPRelayServer) Stats() RelayStats {
 	now := time.Now()
 	s.mu.RLock()
 	active := 0
 	for _, entry := range s.peers {
-		if now.Sub(entry.lastSeen) <= s.peerTTL {
-			active++
-		}
+		zzIf(now.Sub(entry.lastSeen) <= s.peerTTL, func() { active++ })
 	}
 	s.mu.RUnlock()
-	return RelayStats{
-		ActivePeers:      active,
-		PacketsForwarded: s.packetsForwarded.Load(),
-		BytesForwarded:   s.bytesForwarded.Load(),
-		PacketsDropped:   s.packetsDropped.Load(),
-		AuthFailures:     s.authFailures.Load(),
-		RateLimited:      s.rateLimited.Load(),
-	}
+	return RelayStats{ActivePeers: active, PacketsForwarded: s.packetsForwarded.Load(), BytesForwarded: s.bytesForwarded.Load(), PacketsDropped: s.packetsDropped.Load(), AuthFailures: s.authFailures.Load(), RateLimited: s.rateLimited.Load()}
 }
-
 func computeRelayAuthTag(key, body []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(body)
 	sum := mac.Sum(nil)
 	return sum[:relayAuthTagSize]
 }
-
 func isValidRelayAuthTimestamp(raw []byte, now time.Time) bool {
 	if len(raw) != relayAuthTimestampSize {
 		return false
@@ -174,11 +116,9 @@ func isValidRelayAuthTimestamp(raw []byte, now time.Time) bool {
 		return false
 	}
 	ts := int64(u)
-	diff := now.Unix() - ts
-	skew := int64(relayAuthMaxClockSkew / time.Second)
+	diff, skew := now.Unix()-ts, int64(relayAuthMaxClockSkew/time.Second)
 	return diff >= -skew && diff <= skew
 }
-
 func relayAddrIPKey(addr net.Addr) string {
 	if addr == nil {
 		return ""
@@ -186,39 +126,28 @@ func relayAddrIPKey(addr net.Addr) string {
 	if ua, ok := addr.(*net.UDPAddr); ok && ua.IP != nil {
 		return ua.IP.String()
 	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err == nil && host != "" {
+	if host, _, err := net.SplitHostPort(addr.String()); err == nil && host != "" {
 		return host
 	}
 	return addr.String()
 }
-
 func (s *UDPRelayServer) allowIP(ipKey string, now time.Time) bool {
 	if s.maxPPS <= 0 || ipKey == "" {
 		return true
 	}
 	burst := float64(s.maxPPS * 2)
-	if burst < 16 {
-		burst = 16
-	}
+	burst = max(burst, 16)
 	s.rlMu.Lock()
 	defer s.rlMu.Unlock()
 	b, ok := s.limiters[ipKey]
 	if !ok {
-		s.limiters[ipKey] = &udpRateBucket{
-			tokens:   burst - 1,
-			last:     now,
-			lastSeen: now,
-		}
+		s.limiters[ipKey] = &udpRateBucket{tokens: burst - 1, last: now, lastSeen: now}
 		return true
 	}
 	elapsed := now.Sub(b.last).Seconds()
 	if elapsed > 0 {
 		b.tokens += elapsed * float64(s.maxPPS)
-		if b.tokens > burst {
-			b.tokens = burst
-		}
-		b.last = now
+		b.tokens, b.last = min(b.tokens, burst), now
 	}
 	b.lastSeen = now
 	if b.tokens < 1 {
@@ -227,24 +156,16 @@ func (s *UDPRelayServer) allowIP(ipKey string, now time.Time) bool {
 	b.tokens--
 	return true
 }
-
 func (s *UDPRelayServer) purgeExpiredLocked(now time.Time) {
 	for pid, entry := range s.peers {
-		if now.Sub(entry.lastSeen) > s.peerTTL {
-			delete(s.peers, pid)
-		}
+		zzIf(now.Sub(entry.lastSeen) > s.peerTTL, func() { delete(s.peers, pid) })
 	}
 }
-
 func (s *UDPRelayServer) gcLoop() {
 	defer s.wg.Done()
 	interval := s.peerTTL / 2
-	if interval < 50*time.Millisecond {
-		interval = 50 * time.Millisecond
-	}
-	if interval > 30*time.Second {
-		interval = 30 * time.Second
-	}
+	zzIf(interval < 50*time.Millisecond, func() { interval = 50 * time.Millisecond })
+	zzIf(interval > 30*time.Second, func() { interval = 30 * time.Second })
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -256,12 +177,9 @@ func (s *UDPRelayServer) gcLoop() {
 			s.mu.Lock()
 			s.purgeExpiredLocked(now)
 			s.mu.Unlock()
-
 			s.rlMu.Lock()
 			for k, b := range s.limiters {
-				if now.Sub(b.lastSeen) > s.peerTTL {
-					delete(s.limiters, k)
-				}
+				zzIf(now.Sub(b.lastSeen) > s.peerTTL, func() { delete(s.limiters, k) })
 			}
 			s.rlMu.Unlock()
 		}
@@ -277,9 +195,7 @@ var relayPacketBufPool = sync.Pool{
 
 func (s *UDPRelayServer) serveLoop() {
 	defer s.wg.Done()
-	buf := make([]byte, maxUDPPacketSize)
-	outBuf := make([]byte, maxUDPPacketSize)
-	maxWireSize := s.maxPacketBytes + relayHeaderForwardSize + relayAuthTimestampSize + relayAuthTagSize
+	buf, outBuf, maxWireSize := make([]byte, maxUDPPacketSize), make([]byte, maxUDPPacketSize), s.maxPacketBytes+relayHeaderForwardSize+relayAuthTimestampSize+relayAuthTagSize
 	for {
 		n, addr, err := s.pc.ReadFrom(buf)
 		if err != nil {
@@ -298,16 +214,10 @@ func (s *UDPRelayServer) serveLoop() {
 			s.packetsDropped.Add(1)
 			continue
 		}
-
 		pktType := buf[0]
-		var (
-			isRegister bool
-			isForward  bool
-			src        PeerID
-			dst        PeerID
-			payload    []byte
-		)
-
+		var isRegister, isForward bool
+		var src, dst PeerID
+		var payload []byte
 		if len(s.authKey) > 0 {
 			switch pktType {
 			case relayTypeRegisterAuth:
@@ -348,8 +258,7 @@ func (s *UDPRelayServer) serveLoop() {
 					s.packetsDropped.Add(1)
 					continue
 				}
-				payload = buf[headerEnd:bodyEnd]
-				isForward = true
+				payload, isForward = buf[headerEnd:bodyEnd], true
 			default:
 				s.authFailures.Add(1)
 				s.packetsDropped.Add(1)
@@ -364,39 +273,28 @@ func (s *UDPRelayServer) serveLoop() {
 					s.packetsDropped.Add(1)
 					continue
 				}
-				payload = buf[relayHeaderForwardSize:n]
-				isForward = true
+				payload, isForward = buf[relayHeaderForwardSize:n], true
 			default:
 				s.packetsDropped.Add(1)
 				continue
 			}
 		}
-
 		if isForward && len(payload) > s.maxPacketBytes {
 			s.packetsDropped.Add(1)
 			continue
 		}
-
 		copy(src[:], buf[1:33])
 		if src.IsZero() {
 			s.packetsDropped.Add(1)
 			continue
 		}
-
-		if isForward {
-			copy(dst[:], buf[33:65])
-		}
-
-		var (
-			dstEntry udpPeerEntry
-			dstOK    bool
-		)
+		zzIf(isForward, func() { copy(dst[:], buf[33:65]) })
+		var dstEntry udpPeerEntry
+		var dstOK bool
 		s.mu.Lock()
 		existing, exists := s.peers[src]
 		if !exists || now.Sub(existing.lastSeen) > s.peerTTL {
-			if len(s.peers) >= s.maxPeers {
-				s.purgeExpiredLocked(now)
-			}
+			zzIf(len(s.peers) >= s.maxPeers, func() { s.purgeExpiredLocked(now) })
 			if _, stillExists := s.peers[src]; !stillExists && len(s.peers) >= s.maxPeers {
 				s.mu.Unlock()
 				s.packetsDropped.Add(1)
@@ -404,11 +302,8 @@ func (s *UDPRelayServer) serveLoop() {
 			}
 		}
 		s.peers[src] = udpPeerEntry{addr: addr, lastSeen: now}
-		if isForward && !dst.IsZero() {
-			dstEntry, dstOK = s.peers[dst]
-		}
+		zzIf(isForward && !dst.IsZero(), func() { dstEntry, dstOK = s.peers[dst] })
 		s.mu.Unlock()
-
 		if isRegister {
 			var ack [relayHeaderRegisterSize]byte
 			ack[0] = relayTypeRegisterAck
@@ -416,16 +311,13 @@ func (s *UDPRelayServer) serveLoop() {
 			_, _ = s.pc.WriteTo(ack[:], addr)
 			continue
 		}
-
 		if !isForward {
 			continue
 		}
-
 		if dst.IsZero() || !dstOK || dstEntry.addr == nil || now.Sub(dstEntry.lastSeen) > s.peerTTL {
 			s.packetsDropped.Add(1)
 			continue
 		}
-
 		outLen := relayHeaderDeliverSize + len(payload)
 		var out []byte
 		if outLen <= len(outBuf) {
@@ -449,7 +341,6 @@ type udpRelayInbound struct {
 	src     PeerID
 	payload []byte
 }
-
 type UDPRelayClient struct {
 	localPeer PeerID
 	relayAddr *net.UDPAddr
@@ -471,7 +362,6 @@ var _ RelayTransport = (*UDPRelayClient)(nil)
 func NewUDPRelayClient(localPeer PeerID, relayAddr string) (*UDPRelayClient, error) {
 	return NewUDPRelayClientWithToken(localPeer, relayAddr, "")
 }
-
 func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (*UDPRelayClient, error) {
 	if localPeer.IsZero() {
 		return nil, ErrInvalidPeerID
@@ -481,13 +371,7 @@ func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (
 		return nil, fmt.Errorf("resolve relay addr %q: %w", relayAddr, err)
 	}
 	bindAddr := ":0"
-	if raddr.IP != nil && raddr.IP.IsLoopback() {
-		if raddr.IP.To4() != nil {
-			bindAddr = "127.0.0.1:0"
-		} else {
-			bindAddr = "[::1]:0"
-		}
-	}
+	zzIf(raddr.IP != nil && raddr.IP.IsLoopback(), func() { bindAddr = zzPick(raddr.IP.To4() != nil, "127.0.0.1:0", "[::1]:0") })
 	pc, err := net.ListenPacket("udp", bindAddr)
 	if err != nil {
 		return nil, fmt.Errorf("listen relay client socket: %w", err)
@@ -497,17 +381,7 @@ func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (
 		authKey = []byte(tok)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &UDPRelayClient{
-		localPeer: localPeer,
-		relayAddr: raddr,
-		relayURL:  raddr.String(),
-		authKey:   authKey,
-		pc:        pc,
-		ctx:       ctx,
-		canc:      cancel,
-		recvCh:    make(chan udpRelayInbound, defaultRecvQueueSize),
-		ackCh:     make(chan struct{}, 1),
-	}
+	c := &UDPRelayClient{localPeer: localPeer, relayAddr: raddr, relayURL: raddr.String(), authKey: authKey, pc: pc, ctx: ctx, canc: cancel, recvCh: make(chan udpRelayInbound, defaultRecvQueueSize), ackCh: make(chan struct{}, 1)}
 	c.wg.Add(2)
 	go c.readLoop()
 	go c.keepaliveLoop()
@@ -517,7 +391,6 @@ func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (
 	}
 	return c, nil
 }
-
 func (c *UDPRelayClient) register() error {
 	if len(c.authKey) > 0 {
 		bodyEnd := relayHeaderRegisterSize + relayAuthTimestampSize
@@ -535,14 +408,11 @@ func (c *UDPRelayClient) register() error {
 	_, err := c.pc.WriteTo(pkt[:], c.relayAddr)
 	return err
 }
-
 func (c *UDPRelayClient) WaitRegistered(ctx context.Context) error {
 	if c.acked.Load() {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	_ = c.register()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -562,7 +432,6 @@ func (c *UDPRelayClient) WaitRegistered(ctx context.Context) error {
 		}
 	}
 }
-
 func (c *UDPRelayClient) readLoop() {
 	defer c.wg.Done()
 	buf := make([]byte, maxUDPPacketSize)
@@ -617,7 +486,6 @@ func (c *UDPRelayClient) readLoop() {
 		}
 	}
 }
-
 func (c *UDPRelayClient) keepaliveLoop() {
 	defer c.wg.Done()
 	t := time.NewTicker(15 * time.Second)
@@ -631,11 +499,7 @@ func (c *UDPRelayClient) keepaliveLoop() {
 		}
 	}
 }
-
-func (c *UDPRelayClient) URL() string {
-	return c.relayURL
-}
-
+func (c *UDPRelayClient) URL() string { return c.relayURL }
 func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
@@ -643,11 +507,9 @@ func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	if dst.IsZero() {
 		return ErrInvalidPeerID
 	}
-	var (
-		out      []byte
-		pooled   *[]byte
-		totalLen int
-	)
+	var out []byte
+	var pooled *[]byte
+	var totalLen int
 	if len(c.authKey) > 0 {
 		headerEnd := relayHeaderForwardSize + relayAuthTimestampSize
 		bodyEnd := headerEnd + len(payload)
@@ -690,11 +552,8 @@ func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	_, err := c.pc.WriteTo(out, c.relayAddr)
 	return err
 }
-
 func (c *UDPRelayClient) Receive(ctx context.Context) (PeerID, []byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	select {
 	case pkt := <-c.recvCh:
 		return pkt.src, pkt.payload, nil
@@ -704,7 +563,6 @@ func (c *UDPRelayClient) Receive(ctx context.Context) (PeerID, []byte, error) {
 		return ZeroPeerID, nil, ctx.Err()
 	}
 }
-
 func (c *UDPRelayClient) Close() error {
 	var err error
 	c.closeOnce.Do(func() {

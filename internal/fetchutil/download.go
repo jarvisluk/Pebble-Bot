@@ -17,43 +17,13 @@ import (
 	"time"
 )
 
-var (
-	ErrSizeExceeded     = errors.New("size limit exceeded")
-	ErrChecksumMismatch = errors.New("sha256 mismatch")
-	ErrFileOp           = errors.New("file operation failed")
-	ErrBlockedAddress   = errors.New("blocked private or disallowed address")
-	ErrInsecureRedirect = errors.New("disallowed redirect")
-)
-
-var (
-	tunnelFakeIPv4Prefix   = netip.MustParsePrefix("198.18.0.0/15")
-	singBoxFakeIPv6Prefix  = netip.MustParsePrefix("fdfe:dcba:9876::/48")
-	mihomoFakeIPv6Prefix   = netip.MustParsePrefix("fc00::/18")
-	disallowedPrefixes     = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("192.0.2.0/24"),
-		tunnelFakeIPv4Prefix,
-		netip.MustParsePrefix("198.51.100.0/24"),
-		netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("240.0.0.0/4"),
-		netip.MustParsePrefix("64:ff9b::/96"),
-		netip.MustParsePrefix("64:ff9b:1::/48"),
-		netip.MustParsePrefix("100::/64"),
-		netip.MustParsePrefix("2001:db8::/32"),
-	}
-)
+var ErrSizeExceeded, ErrChecksumMismatch, ErrFileOp, ErrBlockedAddress, ErrInsecureRedirect = errors.New("size limit exceeded"), errors.New("sha256 mismatch"), errors.New("file operation failed"), errors.New("blocked private or disallowed address"), errors.New("disallowed redirect")
+var tunnelFakeIPv4Prefix, singBoxFakeIPv6Prefix, mihomoFakeIPv6Prefix, disallowedPrefixes = netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("fdfe:dcba:9876::/48"), netip.MustParsePrefix("fc00::/18"), []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), tunnelFakeIPv4Prefix, netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001:db8::/32")}
 
 func isBlockedHostname(host string) bool {
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	return lower == "" ||
-		lower == "localhost" ||
-		strings.HasSuffix(lower, ".localhost") ||
-		strings.HasSuffix(lower, ".local") ||
-		strings.HasSuffix(lower, ".internal")
+	return lower == "" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal")
 }
-
 func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
@@ -68,22 +38,13 @@ func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
 	}
 	return hasFakeIPv4 && mihomoFakeIPv6Prefix.Contains(addr)
 }
-
 func ValidatePublicIP(ip net.IP) error {
 	addr, ok := netip.AddrFromSlice(ip)
 	if !ok {
 		return fmt.Errorf("%w: invalid IP %q", ErrBlockedAddress, ip.String())
 	}
 	addr = addr.Unmap()
-	if !addr.IsValid() ||
-		addr.IsUnspecified() ||
-		addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsInterfaceLocalMulticast() ||
-		!addr.IsGlobalUnicast() {
+	if !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() || !addr.IsGlobalUnicast() {
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, addr.String())
 	}
 	for _, pfx := range disallowedPrefixes {
@@ -93,14 +54,12 @@ func ValidatePublicIP(ip net.IP) error {
 	}
 	return nil
 }
-
 func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
+	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
 		return nil, fmt.Errorf("%w: unsupported URL scheme %q", ErrInsecureRedirect, u.Scheme)
 	}
 	host := strings.TrimSpace(u.Hostname())
@@ -129,26 +88,16 @@ type allowedProxyAddrKey struct{}
 func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return safeDialContextWithLookup(baseDial, net.DefaultResolver.LookupIPAddr)
 }
-
-func safeDialContextWithLookup(
-	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
-	lookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error),
-) func(ctx context.Context, network, addr string) (net.Conn, error) {
+func safeDialContextWithLookup(baseDial func(ctx context.Context, network, addr string) (net.Conn, error), lookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if baseDial == nil {
-		d := &net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
+		d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 		baseDial = d.DialContext
 	}
-	if lookupIPAddr == nil {
-		lookupIPAddr = net.DefaultResolver.LookupIPAddr
-	}
+	zzIf(lookupIPAddr == nil, func() { lookupIPAddr = net.DefaultResolver.LookupIPAddr })
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if allowedProxy, ok := ctx.Value(allowedProxyAddrKey{}).(string); ok && allowedProxy != "" && strings.EqualFold(addr, allowedProxy) {
 			return baseDial(ctx, network, addr)
 		}
-
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid address %q", ErrBlockedAddress, addr)
@@ -165,7 +114,6 @@ func safeDialContextWithLookup(
 		if isBlockedHostname(host) {
 			return nil, fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
 		}
-
 		ips, err := lookupIPAddr(ctx, host)
 		if err != nil {
 			return nil, err
@@ -225,29 +173,18 @@ func (s *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	return s.rt.RoundTrip(req)
 }
-
 func WrapSafeTransport(baseRT http.RoundTripper, allowPrivate bool) http.RoundTripper {
-	if baseRT == nil {
-		baseRT = http.DefaultTransport
-	}
+	zzIf(baseRT == nil, func() { baseRT = http.DefaultTransport })
 	if allowPrivate {
 		return baseRT
 	}
 	if tr, ok := baseRT.(*http.Transport); ok {
 		cloned := tr.Clone()
 		cloned.DialContext = SafeDialContext(cloned.DialContext)
-		return &safeRoundTripper{
-			rt:           cloned,
-			proxyFn:      cloned.Proxy,
-			allowPrivate: false,
-		}
+		return &safeRoundTripper{rt: cloned, proxyFn: cloned.Proxy, allowPrivate: false}
 	}
-	return &safeRoundTripper{
-		rt:           baseRT,
-		allowPrivate: false,
-	}
+	return &safeRoundTripper{rt: baseRT, allowPrivate: false}
 }
-
 func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
@@ -262,12 +199,8 @@ func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Reque
 			}
 		}
 		if len(via) > 0 {
-			first := via[0].URL
-			last := via[len(via)-1].URL
-			sameOrigin := strings.EqualFold(r.URL.Host, first.Host) &&
-				strings.EqualFold(r.URL.Scheme, first.Scheme) &&
-				strings.EqualFold(r.URL.Host, last.Host) &&
-				strings.EqualFold(r.URL.Scheme, last.Scheme)
+			first, last := via[0].URL, via[len(via)-1].URL
+			sameOrigin := strings.EqualFold(r.URL.Host, first.Host) && strings.EqualFold(r.URL.Scheme, first.Scheme) && strings.EqualFold(r.URL.Host, last.Host) && strings.EqualFold(r.URL.Scheme, last.Scheme)
 			if !sameOrigin {
 				r.Header.Del("Authorization")
 				r.Header.Del("Cookie")
@@ -286,9 +219,7 @@ type HTTPStatusError struct {
 	URL        string
 }
 
-func (e *HTTPStatusError) Error() string {
-	return fmt.Sprintf("HTTP %d from %s", e.StatusCode, e.URL)
-}
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("HTTP %d from %s", e.StatusCode, e.URL) }
 
 type FileOpError struct {
 	Op  string
@@ -301,26 +232,19 @@ func (e *FileOpError) Error() string {
 	}
 	return e.Op
 }
-
-func (e *FileOpError) Unwrap() error { return e.Err }
-
+func (e *FileOpError) Unwrap() error        { return e.Err }
 func (e *FileOpError) Is(target error) bool { return target == ErrFileOp }
 
 type DownloadOptions struct {
-	Client            *http.Client
-	URL               string
-	DestPath          string
-	UserAgent         string
-	Accept            string
-	Authorization     string
-	ExpectedSize      int64
-	ExpectedSHA256    string
-	MaxBytes          int64
-	FileMode          os.FileMode
-	OnProgress        func(written, total int64)
-	AllowPrivateHosts bool
+	Client                                          *http.Client
+	URL, DestPath, UserAgent, Accept, Authorization string
+	ExpectedSize                                    int64
+	ExpectedSHA256                                  string
+	MaxBytes                                        int64
+	FileMode                                        os.FileMode
+	OnProgress                                      func(written, total int64)
+	AllowPrivateHosts                               bool
 }
-
 type DownloadResult struct {
 	SHA256       string
 	BytesWritten int64
@@ -329,39 +253,30 @@ type DownloadResult struct {
 
 func VerifySHA256(actual, expected string) error {
 	a := strings.TrimSpace(actual)
-	e := strings.TrimSpace(expected)
-	if !strings.EqualFold(a, e) {
+	if e := strings.TrimSpace(expected); !strings.EqualFold(a, e) {
 		return fmt.Errorf("%w: got %s want %s", ErrChecksumMismatch, a, e)
 	}
 	return nil
 }
-
 func PercentProgress(minStep int, onPct func(pct int)) func(written, total int64) {
 	if onPct == nil {
 		return nil
 	}
-	if minStep <= 0 {
-		minStep = 1
-	}
+	zzIf(minStep <= 0, func() { minStep = 1 })
 	lastPct := -1
 	return func(written, total int64) {
 		if total <= 0 {
 			return
 		}
 		pct := int(written * 100 / total)
-		if pct < 0 {
-			pct = 0
-		}
-		if pct > 100 {
-			pct = 100
-		}
+		pct = max(pct, 0)
+		pct = min(pct, 100)
 		if pct != lastPct && (pct == 100 || pct-lastPct >= minStep) {
 			lastPct = pct
 			onPct(pct)
 		}
 	}
 }
-
 func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, error) {
 	if strings.TrimSpace(opts.DestPath) == "" {
 		return DownloadResult{}, &FileOpError{Op: "create", Err: errors.New("destination path is required")}
@@ -373,25 +288,15 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 	if err != nil {
 		return DownloadResult{}, err
 	}
-	if opts.UserAgent != "" {
-		req.Header.Set("User-Agent", opts.UserAgent)
-	}
-	if opts.Accept != "" {
-		req.Header.Set("Accept", opts.Accept)
-	}
-	if opts.Authorization != "" {
-		req.Header.Set("Authorization", opts.Authorization)
-	}
-
+	zzIf(opts.UserAgent != "", func() { req.Header.Set("User-Agent", opts.UserAgent) })
+	zzIf(opts.Accept != "", func() { req.Header.Set("Accept", opts.Accept) })
+	zzIf(opts.Authorization != "", func() { req.Header.Set("Authorization", opts.Authorization) })
 	baseClient := opts.Client
-	if baseClient == nil {
-		baseClient = http.DefaultClient
-	}
+	zzIf(baseClient == nil, func() { baseClient = http.DefaultClient })
 	dlClient := *baseClient
 	dlClient.Jar = nil
 	dlClient.Transport = WrapSafeTransport(baseClient.Transport, opts.AllowPrivateHosts)
 	dlClient.CheckRedirect = SafeCheckRedirect(opts.AllowPrivateHosts, baseClient.CheckRedirect)
-
 	resp, err := dlClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -400,39 +305,28 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 		return DownloadResult{}, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return DownloadResult{StatusCode: resp.StatusCode}, &HTTPStatusError{
-			StatusCode: resp.StatusCode,
-			URL:        opts.URL,
-		}
+		return DownloadResult{StatusCode: resp.StatusCode}, &HTTPStatusError{StatusCode: resp.StatusCode, URL: opts.URL}
 	}
 	if opts.MaxBytes > 0 && resp.ContentLength > opts.MaxBytes {
 		return DownloadResult{StatusCode: resp.StatusCode}, fmt.Errorf("%w (%d bytes)", ErrSizeExceeded, opts.MaxBytes)
 	}
-
 	tmpFile, err := os.CreateTemp(filepath.Dir(opts.DestPath), ".download-*")
 	if err != nil {
 		return DownloadResult{StatusCode: resp.StatusCode}, &FileOpError{Op: "create", Err: err}
 	}
-	tmpPath := tmpFile.Name()
-	committed := false
+	tmpPath, committed := tmpFile.Name(), false
 	defer func() {
 		if !committed {
 			_ = tmpFile.Close()
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
 	total := resp.ContentLength
-	if total <= 0 {
-		total = opts.ExpectedSize
-	}
-
+	zzIf(total <= 0, func() { total = opts.ExpectedSize })
 	hasher := sha256.New()
 	var written int64
 	buf := make([]byte, 64*1024)
-
 	for {
 		if err := ctx.Err(); err != nil {
 			return DownloadResult{StatusCode: resp.StatusCode}, err
@@ -447,9 +341,7 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 				return DownloadResult{StatusCode: resp.StatusCode}, &FileOpError{Op: "write", Err: werr}
 			}
 			_, _ = hasher.Write(buf[:n])
-			if opts.OnProgress != nil {
-				opts.OnProgress(written, total)
-			}
+			zzIf(opts.OnProgress != nil, func() { opts.OnProgress(written, total) })
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
@@ -461,30 +353,21 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 			return DownloadResult{StatusCode: resp.StatusCode}, rerr
 		}
 	}
-
 	if err := tmpFile.Sync(); err != nil {
 		return DownloadResult{StatusCode: resp.StatusCode}, &FileOpError{Op: "sync", Err: err}
 	}
 	if err := tmpFile.Close(); err != nil {
 		return DownloadResult{StatusCode: resp.StatusCode}, &FileOpError{Op: "close", Err: err}
 	}
-
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	res := DownloadResult{
-		SHA256:       actualSHA,
-		BytesWritten: written,
-		StatusCode:   resp.StatusCode,
-	}
+	res := DownloadResult{SHA256: actualSHA, BytesWritten: written, StatusCode: resp.StatusCode}
 	if opts.ExpectedSHA256 != "" {
 		if err := VerifySHA256(actualSHA, opts.ExpectedSHA256); err != nil {
 			return res, err
 		}
 	}
-
 	mode := opts.FileMode
-	if mode == 0 {
-		mode = 0o644
-	}
+	zzIf(mode == 0, func() { mode = 0o644 })
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		return res, &FileOpError{Op: "chmod", Err: err}
 	}
@@ -494,11 +377,8 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 	committed = true
 	return res, nil
 }
-
 func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.FileMode, exclusive, syncFile bool) (int64, error) {
-	if mode == 0 {
-		mode = 0o644
-	}
+	zzIf(mode == 0, func() { mode = 0o644 })
 	if exclusive {
 		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 		if err != nil {
@@ -512,11 +392,8 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 			n, copyErr = io.Copy(out, r)
 		}
 		var syncErr error
-		if syncFile && copyErr == nil && (maxBytes <= 0 || n <= maxBytes) {
-			syncErr = out.Sync()
-		}
+		zzIf(syncFile && copyErr == nil && (maxBytes <= 0 || n <= maxBytes), func() { syncErr = out.Sync() })
 		closeErr := out.Close()
-
 		if copyErr != nil {
 			_ = os.Remove(destPath)
 			return n, copyErr
@@ -539,7 +416,6 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 		}
 		return n, nil
 	}
-
 	if fi, err := os.Lstat(destPath); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return 0, &FileOpError{Op: "create", Err: fmt.Errorf("%w: refusing to overwrite symlink %q", ErrUnsafePath, destPath)}
@@ -548,20 +424,17 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 			return 0, &FileOpError{Op: "create", Err: fmt.Errorf("destination %q is a directory", destPath)}
 		}
 	}
-
 	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".write-*")
 	if err != nil {
 		return 0, &FileOpError{Op: "create", Err: err}
 	}
-	tmpPath := tmp.Name()
-	committed := false
+	tmpPath, committed := tmp.Name(), false
 	defer func() {
 		if !committed {
 			_ = tmp.Close()
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
 	var n int64
 	var copyErr error
 	if maxBytes > 0 {

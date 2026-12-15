@@ -21,7 +21,6 @@ type rpcRequest struct {
 	Method string `json:"method"`
 	Params any    `json:"params,omitempty"`
 }
-
 type rpcResponse struct {
 	ID     int64           `json:"id"`
 	Result json.RawMessage `json:"result,omitempty"`
@@ -37,16 +36,9 @@ func ResolveBotHost() string {
 			return p
 		}
 	}
-
-	exeName := "bot-host"
-	if runtime.GOOS == "windows" {
-		exeName = "bot-host.exe"
-	}
+	exeName := zzPick(runtime.GOOS == "windows", "bot-host.exe", "bot-host")
 	if exe, err := os.Executable(); err == nil {
-		for _, cand := range []string{
-			filepath.Join(filepath.Dir(exe), exeName),
-			filepath.Join(filepath.Dir(exe), "..", "Resources", "bin", exeName),
-		} {
+		for _, cand := range []string{filepath.Join(filepath.Dir(exe), exeName), filepath.Join(filepath.Dir(exe), "..", "Resources", "bin", exeName)} {
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 				return cand
 			}
@@ -55,15 +47,12 @@ func ResolveBotHost() string {
 	if p, err := exec.LookPath("bot-host"); err == nil {
 		return p
 	}
-
 	asset := botHostAssetName()
 	if asset == "" {
 		return ""
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		candidates := []string{
-			filepath.Join(home, ".cache", "opencode-bot", "bin", asset),
-		}
+		candidates := []string{filepath.Join(home, ".cache", "opencode-bot", "bin", asset)}
 		for _, cand := range candidates {
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 				return cand
@@ -72,24 +61,12 @@ func ResolveBotHost() string {
 	}
 	return ""
 }
-
 func botHostAssetName() string {
-	plat := map[string]string{
-		"darwin":  "darwin",
-		"linux":   "linux",
-		"windows": "win32",
-	}[runtime.GOOS]
-	arch := map[string]string{
-		"arm64": "arm64",
-		"amd64": "x64",
-	}[runtime.GOARCH]
+	plat, arch := map[string]string{"darwin": "darwin", "linux": "linux", "windows": "win32"}[runtime.GOOS], map[string]string{"arm64": "arm64", "amd64": "x64"}[runtime.GOARCH]
 	if plat == "" || arch == "" {
 		return ""
 	}
-	ext := ""
-	if plat == "win32" {
-		ext = ".exe"
-	}
+	ext := zzPick(plat == "win32", ".exe", "")
 	return fmt.Sprintf("bot-host-%s-%s%s", plat, arch, ext)
 }
 
@@ -107,26 +84,15 @@ type botHostClient struct {
 func newBotHostClient() *botHostClient {
 	return &botHostClient{pending: make(map[int64]chan rpcResponse)}
 }
-
-func (c *botHostClient) Available() bool {
-	return ResolveBotHost() != ""
-}
-
+func (c *botHostClient) Available() bool { return ResolveBotHost() != "" }
 func (c *botHostClient) Close() {
 	c.mu.Lock()
 	c.closed = true
-	cmd := c.cmd
-	stdin := c.stdin
-	done := c.done
-	c.cmd = nil
-	c.stdin = nil
-	c.done = nil
+	cmd, stdin, done := c.cmd, c.stdin, c.done
+	c.cmd, c.stdin, c.done = nil, nil, nil
 	c.failAllLocked("desktop host closed")
 	c.mu.Unlock()
-
-	if stdin != nil {
-		_ = stdin.Close()
-	}
+	zzIf(stdin != nil, func() { _ = stdin.Close() })
 	if cmd != nil && cmd.Process != nil {
 		select {
 		case <-done:
@@ -134,11 +100,8 @@ func (c *botHostClient) Close() {
 			_ = cmd.Process.Kill()
 		}
 	}
-	if done != nil {
-		<-done
-	}
+	zzIf(done != nil, func() { <-done })
 }
-
 func (c *botHostClient) ensureStarted() (io.WriteCloser, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -148,7 +111,6 @@ func (c *botHostClient) ensureStarted() (io.WriteCloser, error) {
 	if c.stdin != nil && c.cmd != nil {
 		return c.stdin, nil
 	}
-
 	bin := ResolveBotHost()
 	if bin == "" {
 		return nil, errors.New("bot-host unavailable")
@@ -173,13 +135,10 @@ func (c *botHostClient) ensureStarted() (io.WriteCloser, error) {
 		return nil, err
 	}
 	done := make(chan struct{})
-	c.cmd = cmd
-	c.stdin = stdin
-	c.done = done
+	c.cmd, c.stdin, c.done = cmd, stdin, done
 	go c.readLoop(cmd, stdout, done)
 	return stdin, nil
 }
-
 func (c *botHostClient) readLoop(cmd *exec.Cmd, stdout io.Reader, done chan struct{}) {
 	defer close(done)
 	sc := bufio.NewScanner(stdout)
@@ -197,12 +156,9 @@ func (c *botHostClient) readLoop(cmd *exec.Cmd, stdout io.Reader, done chan stru
 		ch := c.pending[resp.ID]
 		delete(c.pending, resp.ID)
 		c.mu.Unlock()
-		if ch != nil {
-			ch <- resp
-		}
+		zzIf(ch != nil, func() { ch <- resp })
 	}
 	_ = cmd.Wait()
-
 	c.mu.Lock()
 	if c.cmd == cmd {
 		c.cmd = nil
@@ -215,7 +171,6 @@ func (c *botHostClient) readLoop(cmd *exec.Cmd, stdout io.Reader, done chan stru
 	}
 	c.mu.Unlock()
 }
-
 func (c *botHostClient) failAllLocked(msg string) {
 	for id, ch := range c.pending {
 		delete(c.pending, id)
@@ -228,15 +183,12 @@ func (c *botHostClient) failAllLocked(msg string) {
 		}
 	}
 }
-
-func (c *botHostClient) Request(ctx context.Context, method string, params any, out any) error {
+func (c *botHostClient) Request(ctx context.Context, method string, params, out any) error {
 	stdin, err := c.ensureStarted()
 	if err != nil {
 		return err
 	}
-	id := c.nextID.Add(1)
-	ch := make(chan rpcResponse, 1)
-
+	id, ch := c.nextID.Add(1), make(chan rpcResponse, 1)
 	c.mu.Lock()
 	if c.closed || c.stdin != stdin {
 		c.mu.Unlock()
@@ -250,14 +202,12 @@ func (c *botHostClient) Request(ctx context.Context, method string, params any, 
 		return err
 	}
 	payload = append(payload, '\n')
-	_, werr := stdin.Write(payload)
-	if werr != nil {
+	if _, werr := stdin.Write(payload); werr != nil {
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return werr
 	}
 	c.mu.Unlock()
-
 	select {
 	case resp := <-ch:
 		if resp.Error != nil {

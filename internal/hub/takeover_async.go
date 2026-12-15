@@ -18,7 +18,6 @@ func (r *activeTaskRun) setActivePauseGroup(g *harness.TurnTimeoutPauseGroup) {
 	r.activePauseGroup = g
 	r.mu.Unlock()
 }
-
 func (r *activeTaskRun) pauseActiveTurn() func() {
 	if r == nil {
 		return func() {}
@@ -31,7 +30,6 @@ func (r *activeTaskRun) pauseActiveTurn() func() {
 	}
 	return g.Pause()
 }
-
 func (r *activeTaskRun) setPendingTakeover(h *desktop.TakeoverHandle) {
 	if r == nil {
 		return
@@ -40,7 +38,6 @@ func (r *activeTaskRun) setPendingTakeover(h *desktop.TakeoverHandle) {
 	r.pendingTakeover = h
 	r.mu.Unlock()
 }
-
 func (r *activeTaskRun) hasPendingTakeover() bool {
 	if r == nil {
 		return false
@@ -50,7 +47,6 @@ func (r *activeTaskRun) hasPendingTakeover() bool {
 	r.mu.Unlock()
 	return has
 }
-
 func (r *activeTaskRun) takePendingTakeover() *desktop.TakeoverHandle {
 	if r == nil {
 		return nil
@@ -61,7 +57,6 @@ func (r *activeTaskRun) takePendingTakeover() *desktop.TakeoverHandle {
 	r.mu.Unlock()
 	return h
 }
-
 func (h *Hub) pauseBotLaneTurnTimeout(botID string) func() {
 	if h == nil {
 		return func() {}
@@ -84,7 +79,6 @@ func (h *Hub) pauseBotLaneTurnTimeout(botID string) func() {
 	}
 	return g.Pause()
 }
-
 func (h *Hub) isManagedDeliveryTask(taskID string) bool {
 	if h == nil {
 		return false
@@ -95,7 +89,6 @@ func (h *Hub) isManagedDeliveryTask(taskID string) bool {
 	}
 	return run.req.ManagedDelivery
 }
-
 func (h *Hub) PauseTurnTimeoutForTakeover(taskID, botID string) func() {
 	if h == nil {
 		return func() {}
@@ -123,7 +116,6 @@ func (h *Hub) PauseTurnTimeoutForTakeover(taskID, botID string) func() {
 		})
 	}
 }
-
 func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app, deviceID string) (*desktop.TakeoverHandle, bool) {
 	if h == nil || h.desktop == nil {
 		return nil, false
@@ -136,7 +128,6 @@ func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app
 	if run == nil {
 		return nil, false
 	}
-
 	run.mu.Lock()
 	if run.cancelled || run.finishing || (run.kind != state.TaskKindDesktop && run.kind != state.TaskKindWorker) {
 		run.mu.Unlock()
@@ -145,11 +136,9 @@ func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app
 	handle := h.desktop.StartTakeover(coordTarget, botID, botName, reason, app, tid, deviceID, h.HostID())
 	run.pendingTakeover = handle
 	run.mu.Unlock()
-
 	h.NotifyTaskTakeoverStarted(tid, coordTarget)
 	return handle, true
 }
-
 func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceID string) (*desktop.TakeoverHandle, bool) {
 	if h == nil || h.desktop == nil {
 		return nil, false
@@ -173,9 +162,7 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 				return
 			}
 			prompt := buildMainBotTakeoverResumePrompt(handle.Req.Target, handle.Req.Reason, res.Note)
-			_, _ = h.Send(baseCtx, bid, prompt, SendOptions{
-				Source: "system:takeover",
-			})
+			_, _ = h.Send(baseCtx, bid, prompt, SendOptions{Source: "system:takeover"})
 		case <-baseCtx.Done():
 		}
 	}
@@ -185,7 +172,6 @@ func (h *Hub) BeginBotTakeover(botID, coordTarget, botName, reason, app, deviceI
 	}
 	return handle, true
 }
-
 func buildMainBotTakeoverResumePrompt(target, reason, note string) string {
 	var lines []string
 	lines = append(lines, "[Human Takeover Completed]")
@@ -201,7 +187,6 @@ func buildMainBotTakeoverResumePrompt(target, reason, note string) string {
 	lines = append(lines, "The human user has finished the manual step and clicked 'Done & Resume AI'. Inspect the current state and continue your task.")
 	return strings.Join(lines, "\n")
 }
-
 func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note string) string {
 	if task.Kind == state.TaskKindDesktop {
 		var parts []string
@@ -226,7 +211,6 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 		parts = append(parts, strings.Join(resumeLines, "\n"))
 		return strings.Join(parts, "\n\n")
 	}
-
 	var lines []string
 	lines = append(lines, "[Human Takeover Completed]")
 	if strings.TrimSpace(target) != "" {
@@ -241,7 +225,6 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 	lines = append(lines, "The human user has completed the requested manual step and clicked 'Done & Resume AI'. Inspect the current state and continue.")
 	return strings.Join(lines, "\n")
 }
-
 func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAttachments bool) string {
 	var parts []string
 	if orig := strings.TrimSpace(task.Prompt); orig != "" {
@@ -261,7 +244,6 @@ func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAtta
 	parts = append(parts, strings.Join(followLines, "\n"))
 	return strings.Join(parts, "\n\n")
 }
-
 func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool) {
 	if h == nil || pending == nil || task == nil {
 		return "", "", "", false
@@ -273,7 +255,6 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(task.BotID)
 		defer resumeLaneTimeout()
 	}
-
 	cur := pending
 	for {
 		if isRemoteAgentTask(task.Kind, task.DeviceID) {
@@ -296,11 +277,7 @@ func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, ta
 				continue
 			}
 			if h.store != nil {
-				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{
-					"target": cur.Req.Target,
-					"state":  "resolved",
-					"note":   res.Note,
-				})
+				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventTakeover, map[string]any{"target": cur.Req.Target, "state": "resolved", "note": res.Note})
 			}
 			h.NotifyTaskTakeoverEnded(task.ID)
 			return res.Note, cur.Req.Target, cur.Req.Reason, true

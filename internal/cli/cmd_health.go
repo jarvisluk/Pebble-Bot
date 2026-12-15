@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,8 +10,6 @@ import (
 	"io"
 	"sort"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 type healthIssueDTO struct {
@@ -21,7 +21,6 @@ type healthIssueDTO struct {
 	Message  string `json:"message"`
 	Detail   string `json:"detail,omitempty"`
 }
-
 type healthReportDTO struct {
 	Healthy bool             `json:"healthy"`
 	Issues  []healthIssueDTO `json:"issues"`
@@ -30,10 +29,7 @@ type healthReportDTO struct {
 func runHealthCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("health", stderr, &co)
-	onlyIssues := fs.Bool("only-issues", false, "print nothing when healthy, or deterministic sorted issue lines when unhealthy")
-	jsonOut := fs.Bool("json", false, "print full structured health report JSON (default)")
-	stuckSec := fs.Int("stuck-sec", 0, "threshold in seconds for stuck busy lanes and tasks (default 900, min 60)")
-	noHarnesses := fs.Bool("no-harnesses", false, "skip harness installation and authentication checks")
+	onlyIssues, jsonOut, stuckSec, noHarnesses := fs.Bool("only-issues", false, "print nothing when healthy, or deterministic sorted issue lines when unhealthy"), fs.Bool("json", false, "print full structured health report JSON (default)"), fs.Int("stuck-sec", 0, "threshold in seconds for stuck busy lanes and tasks (default 900, min 60)"), fs.Bool("no-harnesses", false, "skip harness installation and authentication checks")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -43,36 +39,26 @@ func runHealthCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	if *stuckSec < 0 {
 		return errors.New("--stuck-sec must be >= 0")
 	}
-
-	opts := pebbleapi.HealthOptions{
-		StuckSec: *stuckSec,
-	}
+	opts := pebbleapi.HealthOptions{StuckSec: *stuckSec}
 	if *noHarnesses {
 		v := false
 		opts.CheckHarnesses = &v
 	}
-
 	c := resolveClient(co, cwd)
 	body, err := c.Health(ctx, opts)
 	if err != nil {
 		return err
 	}
-
 	if !*onlyIssues {
 		return writeJSONOut(stdout, body)
 	}
-
 	var report healthReportDTO
 	if err := json.Unmarshal(body, &report); err != nil {
 		return fmt.Errorf("parse health report: %w", err)
 	}
-	if report.Healthy && len(report.Issues) == 0 {
+	if report.Healthy && len(report.Issues) == 0 || len(report.Issues) == 0 {
 		return nil
 	}
-	if len(report.Issues) == 0 {
-		return nil
-	}
-
 	sortHealthIssueDTOs(report.Issues)
 	if *jsonOut {
 		raw, err := json.Marshal(report.Issues)
@@ -88,7 +74,6 @@ func runHealthCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 	}
 	return nil
 }
-
 func healthIssueSeverityRank(sev string) int {
 	switch strings.ToLower(strings.TrimSpace(sev)) {
 	case "error":
@@ -99,7 +84,6 @@ func healthIssueSeverityRank(sev string) int {
 		return 2
 	}
 }
-
 func sortHealthIssueDTOs(issues []healthIssueDTO) {
 	sort.Slice(issues, func(i, j int) bool {
 		a, b := issues[i], issues[j]
@@ -121,20 +105,14 @@ func sortHealthIssueDTOs(issues []healthIssueDTO) {
 		return a.Message < b.Message
 	})
 }
-
 func formatHealthIssueLine(iss healthIssueDTO) string {
 	var b strings.Builder
-	sev := strings.TrimSpace(iss.Severity)
-	if sev == "" {
-		sev = "error"
-	}
+	sev := cmp.Or(strings.TrimSpace(iss.Severity), "error")
 	b.WriteByte('[')
 	b.WriteString(sev)
 	b.WriteString("] ")
 	code := strings.TrimSpace(iss.Code)
-	if code == "" {
-		code = strings.TrimSpace(iss.Kind)
-	}
+	zzIf(code == "", func() { code = strings.TrimSpace(iss.Kind) })
 	b.WriteString(code)
 	if botID := strings.TrimSpace(iss.BotID); botID != "" {
 		b.WriteString(" bot=")

@@ -6,62 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	maxPreviewInputBytes = 8192
-	maxLatexInputRunes   = 2048
-	maxLatexDepth        = 16
-	maxLatexOutputBytes  = 4096
-)
+const maxPreviewInputBytes, maxLatexInputRunes, maxLatexDepth, maxLatexOutputBytes = 8192, 2048, 16, 4096
 
-var (
-	mdFenceRe       = regexp.MustCompile("(?s)(?:```|~~~)[^\n]*\n?.*?(?:```|~~~)")
-	mdMathBlockRe   = regexp.MustCompile(`(?s)\$\$(.*?)\$\$`)
-	mdImageRe       = regexp.MustCompile(`!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)`)
-	mdLinkRe        = regexp.MustCompile(`\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)`)
-	mdAutoLinkRe    = regexp.MustCompile(`<(https?://[^>\s]+|mailto:[^>\s]+)>`)
-	mdBrRe          = regexp.MustCompile(`(?i)<br\s*/?>`)
-	mdSafeBlockTag  = regexp.MustCompile(`(?i)</?(?:details|summary)(?:\s+open)?>`)
-	mdSafeInlineTag = regexp.MustCompile(`(?i)</?(?:sup|sub|kbd|u|s|del|b|strong|i|em|code|mark)>`)
-	mdTableSepRe    = regexp.MustCompile(`^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$`)
-	mdHeadingRe     = regexp.MustCompile(`^\s{0,3}#{1,6}\s+`)
-	mdQuoteRe       = regexp.MustCompile(`^\s*(?:>\s*)+`)
-	mdTaskRe        = regexp.MustCompile(`^\s*[-*+]\s+\[[xX ]\]\s+`)
-	mdListRe        = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
-	mdRuleRe        = regexp.MustCompile(`^\s*(?:[-*_]\s*){3,}$`)
-	mdFootnoteDefRe = regexp.MustCompile(`^\s*\[\^([^\]]+)\]:\s*`)
-	mdFootnoteRefRe = regexp.MustCompile(`\[\^([^\]]+)\]`)
-	mdInlineCodeRe  = regexp.MustCompile("`+([^`]+)`+")
-	mdBoldItalicRe  = regexp.MustCompile(`\*\*\*([^*\n]+)\*\*\*|___([^_\n]+)___`)
-	mdBoldRe        = regexp.MustCompile(`\*\*([^*\n]+)\*\*|__([^_\n]+)__`)
-	mdStrikeRe      = regexp.MustCompile(`~~([^~\n]+)~~`)
-	mdItalicStarRe  = regexp.MustCompile(`\*([^*\n]+)\*`)
-	mdItalicUnderRe = regexp.MustCompile(`(^|[^\pL\pN_])_([^_\n]+?)_([^\pL\pN_]|$)`)
-	mdInlineMathRe  = regexp.MustCompile(`\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$`)
-	mdEscapeRe      = regexp.MustCompile("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|>~$])")
-)
-
-var latexPlainMap = map[string]string{
-	"sum": "∑", "prod": "∏", "int": "∫", "oint": "∮",
-	"alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε",
-	"zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ",
-	"lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ",
-	"sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ",
-	"psi": "ψ", "omega": "ω",
-	"Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
-	"Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
-	"leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠",
-	"approx": "≈", "equiv": "≡", "sim": "∼", "simeq": "≃", "propto": "∝",
-	"times": "×", "div": "÷", "cdot": "·", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆",
-	"infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃",
-	"in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
-	"cup": "∪", "cap": "∩", "emptyset": "∅", "varnothing": "∅",
-	"to": "→", "rightarrow": "→", "leftarrow": "←", "leftrightarrow": "↔",
-	"Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔", "mapsto": "↦",
-	"land": "∧", "lor": "∨", "lnot": "¬", "neg": "¬", "therefore": "∴", "because": "∵",
-	"dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮",
-	"angle": "∠", "degree": "°", "circ": "∘", "prime": "′",
-	"quad": " ", "qquad": " ", ",": " ", ";": " ", ":": " ", "!": "",
-}
+var mdFenceRe, mdMathBlockRe, mdImageRe, mdLinkRe, mdAutoLinkRe, mdBrRe, mdSafeBlockTag, mdSafeInlineTag, mdTableSepRe, mdHeadingRe, mdQuoteRe = regexp.MustCompile("(?s)(?:```|~~~)[^\n]*\n?.*?(?:```|~~~)"), regexp.MustCompile(`(?s)\$\$(.*?)\$\$`), regexp.MustCompile(`!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)`), regexp.MustCompile(`\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)`), regexp.MustCompile(`<(https?://[^>\s]+|mailto:[^>\s]+)>`), regexp.MustCompile(`(?i)<br\s*/?>`), regexp.MustCompile(`(?i)</?(?:details|summary)(?:\s+open)?>`), regexp.MustCompile(`(?i)</?(?:sup|sub|kbd|u|s|del|b|strong|i|em|code|mark)>`), regexp.MustCompile(`^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$`), regexp.MustCompile(`^\s{0,3}#{1,6}\s+`), regexp.MustCompile(`^\s*(?:>\s*)+`)
+var mdTaskRe, mdListRe, mdRuleRe, mdFootnoteDefRe, mdFootnoteRefRe, mdInlineCodeRe, mdBoldItalicRe, mdBoldRe, mdStrikeRe, mdItalicStarRe, mdItalicUnderRe, mdInlineMathRe = regexp.MustCompile(`^\s*[-*+]\s+\[[xX ]\]\s+`), regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`), regexp.MustCompile(`^\s*(?:[-*_]\s*){3,}$`), regexp.MustCompile(`^\s*\[\^([^\]]+)\]:\s*`), regexp.MustCompile(`\[\^([^\]]+)\]`), regexp.MustCompile("`+([^`]+)`+"), regexp.MustCompile(`\*\*\*([^*\n]+)\*\*\*|___([^_\n]+)___`), regexp.MustCompile(`\*\*([^*\n]+)\*\*|__([^_\n]+)__`), regexp.MustCompile(`~~([^~\n]+)~~`), regexp.MustCompile(`\*([^*\n]+)\*`), regexp.MustCompile(`(^|[^\pL\pN_])_([^_\n]+?)_([^\pL\pN_]|$)`), regexp.MustCompile(`\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$`)
+var mdEscapeRe = regexp.MustCompile("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|>~$])")
+var latexPlainMap = map[string]string{"sum": "∑", "prod": "∏", "int": "∫", "oint": "∮", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "sim": "∼", "simeq": "≃", "propto": "∝", "times": "×", "div": "÷", "cdot": "·", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆", "infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇", "cup": "∪", "cap": "∩", "emptyset": "∅", "varnothing": "∅", "to": "→", "rightarrow": "→", "leftarrow": "←", "leftrightarrow": "↔", "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔", "mapsto": "↦", "land": "∧", "lor": "∨", "lnot": "¬", "neg": "¬", "therefore": "∴", "because": "∵", "dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮", "angle": "∠", "degree": "°", "circ": "∘", "prime": "′", "quad": " ", "qquad": " ", ",": " ", ";": " ", ":": " ", "!": ""}
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
@@ -73,7 +23,6 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	}
 	return s[:end]
 }
-
 func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
 	for pos < len(r) && (r[pos] == ' ' || r[pos] == '\t') {
 		pos++
@@ -87,15 +36,12 @@ func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
 			for e < len(r) && ((r[e] >= 'a' && r[e] <= 'z') || (r[e] >= 'A' && r[e] <= 'Z')) {
 				e++
 			}
-			if e == pos+1 && e < len(r) {
-				e++
-			}
+			zzIf(e == pos+1 && e < len(r), func() { e++ })
 			return pos, e, e
 		}
 		return pos, pos + 1, pos + 1
 	}
-	depth := 0
-	s := pos + 1
+	depth, s := 0, pos+1
 	for i := pos; i < len(r); i++ {
 		if r[i] == '{' {
 			depth++
@@ -108,7 +54,6 @@ func readLatexGroupBounds(r []rune, pos int) (start, end, next int) {
 	}
 	return s, len(r), len(r)
 }
-
 func wrapMathArgIfComplex(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -119,25 +64,20 @@ func wrapMathArgIfComplex(s string) string {
 	}
 	return "(" + s + ")"
 }
-
 func writeBoundedString(b *strings.Builder, s string, maxOut int) {
 	rem := maxOut - b.Len()
 	if rem <= 0 || s == "" {
 		return
 	}
-	if len(s) > rem {
-		s = truncateUTF8Bytes(s, rem)
-	}
+	zzIf(len(s) > rem, func() { s = truncateUTF8Bytes(s, rem) })
 	b.WriteString(s)
 }
-
 func writeBoundedRune(b *strings.Builder, ch rune, maxOut int) {
 	if b.Len()+utf8.RuneLen(ch) > maxOut {
 		return
 	}
 	b.WriteRune(ch)
 }
-
 func latexToPlain(expr string) string {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
@@ -145,15 +85,12 @@ func latexToPlain(expr string) string {
 	}
 	expr = truncateUTF8Bytes(expr, maxPreviewInputBytes)
 	r := []rune(expr)
-	if len(r) > maxLatexInputRunes {
-		r = r[:maxLatexInputRunes]
-	}
+	zzIf(len(r) > maxLatexInputRunes, func() { r = r[:maxLatexInputRunes] })
 	var b strings.Builder
 	b.Grow(min(len(expr), maxLatexOutputBytes))
 	latexToPlainSlice(r, 0, &b, maxLatexOutputBytes)
 	return strings.TrimSpace(b.String())
 }
-
 func latexSubToString(r []rune, depth, maxOut int) string {
 	if len(r) == 0 || maxOut <= 0 {
 		return ""
@@ -162,7 +99,6 @@ func latexSubToString(r []rune, depth, maxOut int) string {
 	latexToPlainSlice(r, depth, &sub, maxOut)
 	return strings.TrimSpace(sub.String())
 }
-
 func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 	if b.Len() >= maxOut || len(r) == 0 {
 		return
@@ -179,7 +115,6 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 		}
 		return
 	}
-
 	for i := 0; i < len(r) && b.Len() < maxOut; {
 		ch := r[i]
 		if ch == '\\' {
@@ -258,7 +193,6 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 		i++
 	}
 }
-
 func stripMarkdownForPreview(s string) string {
 	if s == "" {
 		return ""
@@ -273,7 +207,6 @@ func stripMarkdownForPreview(s string) string {
 		}
 		return " " + latexToPlain(inner) + " "
 	})
-
 	lines := strings.Split(s, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
@@ -295,9 +228,7 @@ func stripMarkdownForPreview(s string) string {
 			cleaned := make([]string, 0, len(cells))
 			for _, c := range cells {
 				c = strings.TrimSpace(strings.ReplaceAll(c, "¦", "|"))
-				if c != "" {
-					cleaned = append(cleaned, c)
-				}
+				zzIf(c != "", func() { cleaned = append(cleaned, c) })
 			}
 			line = strings.Join(cleaned, " · ")
 		}
@@ -308,8 +239,7 @@ func stripMarkdownForPreview(s string) string {
 	s = mdSafeBlockTag.ReplaceAllString(s, " ")
 	s = mdSafeInlineTag.ReplaceAllString(s, "")
 	s = mdImageRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := mdImageRe.FindStringSubmatch(m)
-		if len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
+		if sub := mdImageRe.FindStringSubmatch(m); len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
 			return "[Image: " + strings.TrimSpace(sub[1]) + "]"
 		}
 		return "[Image]"
@@ -332,7 +262,6 @@ func stripMarkdownForPreview(s string) string {
 	s = mdEscapeRe.ReplaceAllString(s, "$1")
 	return s
 }
-
 func compactPreview(s string, maxRunes int) string {
 	if maxRunes <= 0 || s == "" {
 		return ""

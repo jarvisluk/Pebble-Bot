@@ -7,15 +7,12 @@ import (
 )
 
 func TestDetectHarnessCachedTTLAndInvalidation(t *testing.T) {
-	origLookPath := lookPathFunc
-	origExtraDirs := extraBinDirsFunc
+	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
 	t.Cleanup(func() {
-		lookPathFunc = origLookPath
-		extraBinDirsFunc = origExtraDirs
+		lookPathFunc, extraBinDirsFunc = origLookPath, origExtraDirs
 		InvalidateDetectCache()
 	})
 	InvalidateDetectCache()
-
 	extraBinDirsFunc = func() []string { return nil }
 	var calls atomic.Int32
 	lookPathFunc = func(bin string) (string, error) {
@@ -25,37 +22,24 @@ func TestDetectHarnessCachedTTLAndInvalidation(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-
 	for i := 0; i < 20; i++ {
 		ok, p := DetectHarnessCached("claude")
-		if !ok || p != "/usr/local/bin/claude" {
-			t.Fatalf("DetectHarnessCached(claude) = (%v, %q)", ok, p)
-		}
+		tbFailIf(t, !ok || p != "/usr/local/bin/claude", "DetectHarnessCached(claude) = (%v, %q)", ok, p)
 	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("expected 1 lookPath call with 30s cache, got %d", got)
-	}
-
+	tbGotEq(t, calls.Load(), 1, "expected 1 lookPath call with 30s cache, got %d")
 	InvalidateDetectCache()
 	_, _ = DetectHarnessCached("claude")
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("expected 2nd lookPath call after InvalidateDetectCache, got %d", got)
-	}
-
+	tbGotEq(t, calls.Load(), 2, "expected 2nd lookPath call after InvalidateDetectCache, got %d")
 	InvalidateAuthCache()
 	_, _ = DetectHarnessCached("claude")
-	if got := calls.Load(); got != 3 {
-		t.Fatalf("expected 3rd lookPath call after InvalidateAuthCache, got %d", got)
-	}
+	tbGotEq(t, calls.Load(), 3, "expected 3rd lookPath call after InvalidateAuthCache, got %d")
 }
-
 func BenchmarkDetectHarnessUncached(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = DetectHarness("claude")
 	}
 }
-
 func BenchmarkDetectHarnessCached(b *testing.B) {
 	InvalidateDetectCache()
 	_, _ = DetectHarnessCached("claude")

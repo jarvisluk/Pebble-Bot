@@ -1,174 +1,65 @@
-import AVFoundation
-import CoreMedia
-import Foundation
-import Observation
-import SwiftUI
+import AVFoundation; import CoreMedia; import Foundation; import Observation; import SwiftUI
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
 import AppKit
 #endif
-
-struct H264StreamMeta: Equatable, Sendable {
-    var imageWidth: Double = 0
-    var imageHeight: Double = 0
-    var logicalX: Double = 0
-    var logicalY: Double = 0
-    var logicalWidth: Double = 1440
-    var logicalHeight: Double = 900
-    var fps: Int = 30
-    var codec: String = "h264"
-    var preset: String = ""
-    var bitrateKbps: Int = 0
-}
-
+struct H264StreamMeta: Equatable, Sendable { var imageWidth: Double = 0; var imageHeight: Double = 0; var logicalX: Double = 0; var logicalY: Double = 0; var logicalWidth: Double = 1440; var logicalHeight: Double = 900; var fps: Int = 30; var codec: String = "h264"; var preset: String = ""; var bitrateKbps: Int = 0 }
 private struct V2HeaderMetaKey: Equatable, Sendable {
-    let width: UInt16
-    let height: UInt16
-    let logicalW: UInt16
-    let logicalH: UInt16
-    let logicalX: Int16
-    let logicalY: Int16
-    let codec: DesktopV2Codec
-
-    init(_ hdr: DesktopV2FrameHeader) {
-        width = hdr.width
-        height = hdr.height
-        logicalW = hdr.logicalW
-        logicalH = hdr.logicalH
-        logicalX = hdr.logicalX
-        logicalY = hdr.logicalY
-        codec = hdr.codec
-    }
+    let width: UInt16; let height: UInt16; let logicalW: UInt16; let logicalH: UInt16; let logicalX: Int16; let logicalY: Int16; let codec: DesktopV2Codec; init(_ hdr: DesktopV2FrameHeader) { width = hdr.width; height = hdr.height; logicalW = hdr.logicalW; logicalH = hdr.logicalH; logicalX = hdr.logicalX; logicalY = hdr.logicalY; codec = hdr.codec }
 }
-
 private final class AtomicTimestamp: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Date
-
-    init(_ initial: Date = Date()) {
-        value = initial
-    }
-
+    private let lock = NSLock(); private var value: Date; init(_ initial: Date = Date()) { value = initial }
     func touch(_ date: Date = Date()) {
-        lock.lock()
-        value = date
-        lock.unlock()
+        lock.lock(); value = date; lock.unlock()
     }
-
     func get() -> Date {
-        lock.lock()
-        let v = value
-        lock.unlock()
-        return v
+        lock.lock(); let v = value; lock.unlock(); return v
     }
 }
-
 private final class AtomicByteCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var total: Int64 = 0
-
+    private let lock = NSLock(); private var total: Int64 = 0
     func add(_ count: Int) {
-        guard count > 0 else { return }
-        lock.lock()
-        total += Int64(count)
-        lock.unlock()
+        guard count > 0 else { return }; lock.lock(); total += Int64(count); lock.unlock()
     }
-
-    @discardableResult
-    func drain() -> Int64 {
-        lock.lock()
-        let v = total
-        total = 0
-        lock.unlock()
-        return v
+    @discardableResult func drain() -> Int64 {
+        lock.lock(); let v = total; total = 0; lock.unlock(); return v
     }
-
-    func reset() {
-        _ = drain()
-    }
+    func reset() { _ = drain() }
 }
-
-struct DesktopMappedPoint: Sendable {
-    var x: Double
-    var y: Double
-    var nx: Double
-    var ny: Double
-}
-
-enum DesktopStreamOwner: Hashable, Sendable {
-    case sidebar
-    case stage
-}
-
+struct DesktopMappedPoint: Sendable { var x: Double; var y: Double; var nx: Double; var ny: Double }; enum DesktopStreamOwner: Hashable, Sendable { case sidebar; case stage }
 struct DesktopStreamCallbacks {
-    var onWSOpened: (@MainActor (Int) -> Void)?
-    var onFirstFrame: (@MainActor (Int) -> Void)?
-    var onDecodeFailure: (@MainActor (Int, String) -> Void)?
-    var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?
-    var onTargetState: (@MainActor (Int, String, String, String) -> Void)?
-    var onStreamDropped: (@MainActor (Int, String, String) -> Void)?
-    var onPongTimeout: (@MainActor (Int) -> Void)?
+    var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?
+    var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?
+    var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?
     var onEpochChanged: (@MainActor (Int, UInt16) -> Void)?
 }
-
 #if os(iOS)
 final class SampleBufferCanvasView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
-    var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
-
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }; var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
     override init(frame: CGRect) {
-        super.init(frame: frame)
-        displayLayer.videoGravity = .resizeAspect
-        backgroundColor = .black
+        super.init(frame: frame); displayLayer.videoGravity = .resizeAspect; backgroundColor = .black
     }
-
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
-
 struct H264DisplayView: UIViewRepresentable {
-    let controller: H264StreamController
-    var owner: DesktopStreamOwner = .stage
-    var cornerRadius: CGFloat = 0
-
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
         var owner: DesktopStreamOwner = .stage
     }
-
     func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeUIView(context: Context) -> SampleBufferCanvasView {
-        let v = SampleBufferCanvasView()
-        v.layer.cornerRadius = cornerRadius
-        v.clipsToBounds = cornerRadius > 0
-        context.coordinator.controller = controller
-        context.coordinator.owner = owner
-        context.coordinator.attachedLayer = v.displayLayer
-        controller.attach(layer: v.displayLayer, owner: owner)
-        return v
+        let v = SampleBufferCanvasView(); v.layer.cornerRadius = cornerRadius; v.clipsToBounds = cornerRadius > 0; context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v
     }
-
     func updateUIView(_ uiView: SampleBufferCanvasView, context: Context) {
-        if uiView.layer.cornerRadius != cornerRadius {
-            uiView.layer.cornerRadius = cornerRadius
-            uiView.clipsToBounds = cornerRadius > 0
-        }
-        let needsAttach = context.coordinator.controller !== controller
-            || context.coordinator.owner != owner
-            || context.coordinator.attachedLayer !== uiView.displayLayer
+        if uiView.layer.cornerRadius != cornerRadius { uiView.layer.cornerRadius = cornerRadius; uiView.clipsToBounds = cornerRadius > 0 }; let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== uiView.displayLayer
         if needsAttach {
-            context.coordinator.controller = controller
-            context.coordinator.owner = owner
-            context.coordinator.attachedLayer = uiView.displayLayer
-            controller.attach(layer: uiView.displayLayer, owner: owner)
+            context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = uiView.displayLayer; controller.attach(layer: uiView.displayLayer, owner: owner)
         }
     }
-
-    static func dismantleUIView(_ uiView: SampleBufferCanvasView, coordinator: Coordinator) {
-        coordinator.controller?.detach(layer: uiView.displayLayer, owner: coordinator.owner)
-    }
+    static func dismantleUIView(_ uiView: SampleBufferCanvasView, coordinator: Coordinator) { coordinator.controller?.detach(layer: uiView.displayLayer, owner: coordinator.owner) }
 }
 #elseif os(macOS)
 final class SampleBufferCanvasNSView: NSView {
@@ -176,25 +67,15 @@ final class SampleBufferCanvasNSView: NSView {
     var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?
     var onInput: (([String: Any]) -> Void)? {
         didSet {
-            if (oldValue == nil) != (onInput == nil) {
-                syncTrackingArea()
-            }
+            if (oldValue == nil) != (onInput == nil) { syncTrackingArea() }
         }
     }
-    var onBlur: (() -> Void)?
-    var onFocus: (() -> Void)?
-    var onReadOnlyTap: (() -> Void)?
-    var readOnlyLabel: String?
-    var captureShortcuts: Bool = true
-    var suppressStandaloneCommand: Bool = false
+    var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false
     var isInputActive: Bool = true {
         didSet {
             guard oldValue != isInputActive else { return }
             if !isInputActive {
-                releaseHeldInputs()
-                if window?.firstResponder === self {
-                    window?.makeFirstResponder(nil)
-                }
+                releaseHeldInputs(); if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             }
             syncTrackingArea()
         }
@@ -203,760 +84,259 @@ final class SampleBufferCanvasNSView: NSView {
         didSet {
             guard oldValue != isHidden else { return }
             if isHidden {
-                releaseHeldInputs()
-                if window?.firstResponder === self {
-                    window?.makeFirstResponder(nil)
-                }
+                releaseHeldInputs(); if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             }
             syncTrackingArea()
         }
     }
     private var trackingAreaRef: NSTrackingArea?
-    private var lastMoveSent = Date.distantPast
-    private var heldButtons: Set<String> = []
-    private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
-    private var heldModifiers: NSEvent.ModifierFlags = []
-    private var lastMappedPoint: DesktopMappedPoint?
-    private var markedTextStorage = NSMutableAttributedString()
-    private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
+    private var lastMoveSent = Date.distantPast; private var heldButtons: Set<String> = []; private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
+    private var heldModifiers: NSEvent.ModifierFlags = []; private var lastMappedPoint: DesktopMappedPoint?
+    private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     var cornerRadius: CGFloat = 0 {
         didSet {
-            guard oldValue != cornerRadius else { return }
-            applyCornerRadius()
+            guard oldValue != cornerRadius else { return }; applyCornerRadius()
         }
     }
-
     override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        displayLayer.videoGravity = .resizeAspect
-        layer?.addSublayer(displayLayer)
-        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; displayLayer.videoGravity = .resizeAspect; layer?.addSublayer(displayLayer); setContentCompressionResistancePriority(.defaultLow, for: .horizontal); setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     }
-
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
     private func applyCornerRadius() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer?.cornerRadius = cornerRadius
-        layer?.masksToBounds = cornerRadius > 0
-        displayLayer.cornerRadius = cornerRadius
-        displayLayer.masksToBounds = cornerRadius > 0
-        CATransaction.commit()
+        CATransaction.begin(); CATransaction.setDisableActions(true); layer?.cornerRadius = cornerRadius; layer?.masksToBounds = cornerRadius > 0; displayLayer.cornerRadius = cornerRadius; displayLayer.masksToBounds = cornerRadius > 0; CATransaction.commit()
     }
-
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }
-
-    override func isAccessibilityElement() -> Bool {
-        !isHidden && !isInputActive && onReadOnlyTap != nil
-    }
-
-    override func accessibilityRole() -> NSAccessibility.Role? {
-        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole()
-    }
-
-    override func accessibilityLabel() -> String? {
-        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel()
-    }
-
-    override func accessibilityIdentifier() -> String {
-        (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier()
-    }
-
+    override var isFlipped: Bool { true }; override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }; override func isAccessibilityElement() -> Bool { !isHidden && !isInputActive && onReadOnlyTap != nil }; override func accessibilityRole() -> NSAccessibility.Role? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole() }; override func accessibilityLabel() -> String? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel() }; override func accessibilityIdentifier() -> String { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier() }
     override func accessibilityPerformPress() -> Bool {
-        guard !isHidden, !isInputActive, let tap = onReadOnlyTap else {
-            return super.accessibilityPerformPress()
-        }
-        tap()
-        return true
+        guard !isHidden, !isInputActive, let tap = onReadOnlyTap else { return super.accessibilityPerformPress() }; tap(); return true
     }
-
     override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        displayLayer.frame = bounds
-        CATransaction.commit()
+        super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); displayLayer.frame = bounds; CATransaction.commit()
     }
-
     private func syncTrackingArea() {
         if let trackingAreaRef {
-            removeTrackingArea(trackingAreaRef)
-            self.trackingAreaRef = nil
+            removeTrackingArea(trackingAreaRef); self.trackingAreaRef = nil
         }
-        guard isInputActive, !isHidden, onInput != nil else { return }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
+        guard isInputActive, !isHidden, onInput != nil else { return }; let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self, userInfo: nil); addTrackingArea(area); trackingAreaRef = area
     }
-
     override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        syncTrackingArea()
+        super.updateTrackingAreas(); syncTrackingArea()
     }
-
-    private func mapped(_ event: NSEvent, clamp: Bool = false) -> DesktopMappedPoint? {
-        let pt = convert(event.locationInWindow, from: nil)
-        return mapPoint?(pt, bounds.size, clamp)
-    }
-
+    private func mapped(_ event: NSEvent, clamp: Bool = false) -> DesktopMappedPoint? { let pt = convert(event.locationInWindow, from: nil); return mapPoint?(pt, bounds.size, clamp) }
     private func pointerPayload(kind: String, pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) -> [String: Any] {
-        var ev: [String: Any] = [
-            "kind": kind,
-            "nx": pt.nx,
-            "ny": pt.ny,
-            "x": pt.x,
-            "y": pt.y,
-        ]
-        if let button { ev["button"] = button }
-        if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }
-        return ev
+        var ev: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { ev["button"] = button }; if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }; return ev
     }
-
     private func releaseHeldInputs() {
         if hasMarkedText() {
-            unmarkText()
-            inputContext?.discardMarkedText()
+            unmarkText(); inputContext?.discardMarkedText()
         }
-        let hadButtons = !heldButtons.isEmpty
-        let hadKeys = !heldKeyCodes.isEmpty
-        let hadMods = !heldModifiers.isEmpty
+        let hadButtons = !heldButtons.isEmpty; let hadKeys = !heldKeyCodes.isEmpty; let hadMods = !heldModifiers.isEmpty
         if hadButtons {
-            let buttons = heldButtons
-            heldButtons.removeAll()
+            let buttons = heldButtons; heldButtons.removeAll()
             if let pt = lastMappedPoint {
-                for btn in buttons {
-                    onInput?(pointerPayload(kind: "up", pt: pt, button: btn))
-                }
+                for btn in buttons { onInput?(pointerPayload(kind: "up", pt: pt, button: btn)) }
             }
         }
         if hadKeys {
-            let keys = heldKeyCodes
-            heldKeyCodes.removeAll()
-            for (_, entry) in keys {
-                onInput?(["kind": "keyup", "key": entry.key, "code": entry.code])
-            }
+            let keys = heldKeyCodes; heldKeyCodes.removeAll(); for (_, entry) in keys { onInput?(["kind": "keyup", "key": entry.key, "code": entry.code]) }
         }
         if hadMods {
-            let mods = heldModifiers
-            heldModifiers = []
+            let mods = heldModifiers; heldModifiers = []
             for (flag, key, code) in Self.modifierDescriptors where mods.contains(flag) {
-                if suppressStandaloneCommand && flag == .command { continue }
-                onInput?(["kind": "keyup", "key": key, "code": code])
+                if suppressStandaloneCommand && flag == .command { continue }; onInput?(["kind": "keyup", "key": key, "code": code])
             }
         }
-        if hadButtons || hadKeys || hadMods {
-            onBlur?()
-        }
+        if hadButtons || hadKeys || hadMods { onBlur?() }
     }
-
     override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok, isInputActive, !isHidden {
-            onFocus?()
-        }
-        return ok
+        let ok = super.becomeFirstResponder(); if ok, isInputActive, !isHidden { onFocus?() }; return ok
     }
-
     override func resignFirstResponder() -> Bool {
-        releaseHeldInputs()
-        onBlur?()
-        return super.resignFirstResponder()
+        releaseHeldInputs(); onBlur?(); return super.resignFirstResponder()
     }
-
     override func mouseMoved(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: false) else { return }
-        lastMoveSent = Date()
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "move", pt: pt))
+        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: false) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
     }
-
     override func mouseDown(with event: NSEvent) {
         guard !isHidden else { return }
         if !isInputActive {
-            onReadOnlyTap?()
-            return
+            onReadOnlyTap?(); return
         }
-        window?.makeFirstResponder(self)
-        guard let pt = mapped(event, clamp: false) else { return }
-        heldButtons.insert("left")
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "down", pt: pt, button: "left", clickCount: max(1, event.clickCount)))
+        window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("left"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "left", clickCount: max(1, event.clickCount)))
     }
-
     override func mouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        guard Date().timeIntervalSince(lastMoveSent) >= 0.016,
-              let pt = mapped(event, clamp: heldButtons.contains("left")) else { return }
-        lastMoveSent = Date()
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "move", pt: pt))
+        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("left")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
     }
-
     override func mouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        let wasHeld = heldButtons.remove("left") != nil
-        guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "up", pt: pt, button: "left"))
+        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("left") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "left"))
     }
-
     override func rightMouseDown(with event: NSEvent) {
         guard !isHidden else { return }
         if !isInputActive {
-            onReadOnlyTap?()
-            return
+            onReadOnlyTap?(); return
         }
-        window?.makeFirstResponder(self)
-        guard let pt = mapped(event, clamp: false) else { return }
-        heldButtons.insert("right")
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "down", pt: pt, button: "right", clickCount: max(1, event.clickCount)))
+        window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("right"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "right", clickCount: max(1, event.clickCount)))
     }
-
     override func rightMouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        guard Date().timeIntervalSince(lastMoveSent) >= 0.016,
-              let pt = mapped(event, clamp: heldButtons.contains("right")) else { return }
-        lastMoveSent = Date()
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "move", pt: pt))
+        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("right")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
     }
-
     override func rightMouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        let wasHeld = heldButtons.remove("right") != nil
-        guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "up", pt: pt, button: "right"))
+        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("right") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "right"))
     }
-
     override func otherMouseDown(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        window?.makeFirstResponder(self)
-        guard let pt = mapped(event, clamp: false) else { return }
-        heldButtons.insert("middle")
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "down", pt: pt, button: "middle", clickCount: max(1, event.clickCount)))
+        guard isInputActive, !isHidden else { return }; window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("middle"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "middle", clickCount: max(1, event.clickCount)))
     }
-
     override func otherMouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        guard Date().timeIntervalSince(lastMoveSent) >= 0.016,
-              let pt = mapped(event, clamp: heldButtons.contains("middle")) else { return }
-        lastMoveSent = Date()
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "move", pt: pt))
+        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("middle")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
     }
-
     override func otherMouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        let wasHeld = heldButtons.remove("middle") != nil
-        guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }
-        lastMappedPoint = pt
-        onInput?(pointerPayload(kind: "up", pt: pt, button: "middle"))
+        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("middle") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "middle"))
     }
-
     override func scrollWheel(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        let dy = Int(event.scrollingDeltaY.rounded())
-        let dx = Int(event.scrollingDeltaX.rounded())
-        guard dy != 0 || dx != 0 else { return }
-        onInput?(["kind": "wheel", "dx": dx, "dy": dy])
+        guard isInputActive, !isHidden else { return }; let dy = Int(event.scrollingDeltaY.rounded()); let dx = Int(event.scrollingDeltaX.rounded()); guard dy != 0 || dx != 0 else { return }; onInput?(["kind": "wheel", "dx": dx, "dy": dy])
     }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard isInputActive,
-              !isHidden,
-              window?.firstResponder === self,
-              event.type == .keyDown else {
-            return super.performKeyEquivalent(with: event)
-        }
-        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard isInputActive, !isHidden, window?.firstResponder === self, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }; let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags.contains(.command) {
-            guard captureShortcuts else {
-                return super.performKeyEquivalent(with: event)
-            }
-            let keepLocal = !flags.contains(.control) && !flags.contains(.option) && !flags.contains(.shift)
-                && (event.keyCode == 12 || event.keyCode == 4)
-            if keepLocal {
-                return super.performKeyEquivalent(with: event)
-            }
-            if forwardKeyDown(event) {
-                return true
-            }
-            return super.performKeyEquivalent(with: event)
+            guard captureShortcuts else { return super.performKeyEquivalent(with: event) }; let keepLocal = !flags.contains(.control) && !flags.contains(.option) && !flags.contains(.shift) && (event.keyCode == 12 || event.keyCode == 4); if keepLocal { return super.performKeyEquivalent(with: event) }; if forwardKeyDown(event) { return true }; return super.performKeyEquivalent(with: event)
         }
         if flags.contains(.control) || flags.contains(.option) || Self.specialKeyMapping(keyCode: event.keyCode) != nil {
-            if forwardKeyDown(event) {
-                return true
-            }
+            if forwardKeyDown(event) { return true }
         }
         return super.performKeyEquivalent(with: event)
     }
-
     override func flagsChanged(with event: NSEvent) {
         guard isInputActive, !isHidden, window?.firstResponder === self else {
-            super.flagsChanged(with: event)
-            return
+            super.flagsChanged(with: event); return
         }
-        let current = event.modifierFlags.intersection([.shift, .control, .option, .command])
-        let changed = current.symmetricDifference(heldModifiers)
-        guard !changed.isEmpty else { return }
-        heldModifiers = current
-        var mods = modifierDictionary(current)
-        if suppressStandaloneCommand {
-            mods.removeValue(forKey: "meta")
-        }
+        let current = event.modifierFlags.intersection([.shift, .control, .option, .command]); let changed = current.symmetricDifference(heldModifiers); guard !changed.isEmpty else { return }; heldModifiers = current; var mods = modifierDictionary(current); if suppressStandaloneCommand { mods.removeValue(forKey: "meta") }
         for (flag, key, defaultCode) in Self.modifierDescriptors where changed.contains(flag) {
-            if suppressStandaloneCommand && flag == .command { continue }
-            let pressed = current.contains(flag)
-            let code = Self.modifierDomCode(keyCode: event.keyCode, fallback: defaultCode)
-            var payload: [String: Any] = [
-                "kind": pressed ? "keydown" : "keyup",
-                "key": key,
-                "code": code,
-            ]
-            for (k, v) in mods { payload[k] = v }
-            onInput?(payload)
+            if suppressStandaloneCommand && flag == .command { continue }; let pressed = current.contains(flag); let code = Self.modifierDomCode(keyCode: event.keyCode, fallback: defaultCode); var payload: [String: Any] = ["kind": pressed ? "keydown" : "keyup", "key": key, "code": code]; for (k, v) in mods { payload[k] = v }; onInput?(payload)
         }
     }
-
     override func keyDown(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        if event.modifierFlags.contains(.command) && !captureShortcuts {
-            return
-        }
+        guard isInputActive, !isHidden else { return }; if event.modifierFlags.contains(.command) && !captureShortcuts { return }
         if hasMarkedText() {
-            interpretKeyEvents([event])
-            return
+            interpretKeyEvents([event]); return
         }
         let flags = event.modifierFlags
-        if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option),
-           Self.specialKeyMapping(keyCode: event.keyCode) == nil {
-            interpretKeyEvents([event])
-            return
+        if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option), Self.specialKeyMapping(keyCode: event.keyCode) == nil {
+            interpretKeyEvents([event]); return
         }
         _ = forwardKeyDown(event)
     }
-
     override func doCommand(by selector: Selector) {
-        // Intentionally suppress system beep for unhandled IME selectors.
     }
-
     override func keyUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
-        guard let held = heldKeyCodes.removeValue(forKey: event.keyCode) else { return }
-        let mods = modifierDictionary(event.modifierFlags)
-        var payload: [String: Any] = [
-            "kind": "keyup",
-            "key": held.key,
-            "code": held.code,
-        ]
-        for (k, v) in mods { payload[k] = v }
-        onInput?(payload)
+        guard isInputActive, !isHidden else { return }; guard let held = heldKeyCodes.removeValue(forKey: event.keyCode) else { return }; let mods = modifierDictionary(event.modifierFlags); var payload: [String: Any] = ["kind": "keyup", "key": held.key, "code": held.code]; for (k, v) in mods { payload[k] = v }; onInput?(payload)
     }
-
     private func forwardKeyDown(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags
-        let hasCommand = flags.contains(.command)
-        let hasCtrl = flags.contains(.control)
-        let hasAlt = flags.contains(.option)
-        let hasShift = flags.contains(.shift)
-        let atomic = hasCommand || hasAlt
-
+        let flags = event.modifierFlags; let hasCommand = flags.contains(.command); let hasCtrl = flags.contains(.control); let hasAlt = flags.contains(.option); let hasShift = flags.contains(.shift); let atomic = hasCommand || hasAlt
         if let special = Self.specialKeyMapping(keyCode: event.keyCode) {
-            var payload: [String: Any] = [
-                "kind": atomic ? "key" : "keydown",
-                "key": special.key,
-                "code": special.code,
-            ]
-            if !atomic {
-                heldKeyCodes[event.keyCode] = special
-            }
-            for (k, v) in modifierDictionary(flags) { payload[k] = v }
-            onInput?(payload)
-            return true
+            var payload: [String: Any] = ["kind": atomic ? "key" : "keydown", "key": special.key, "code": special.code]; if !atomic { heldKeyCodes[event.keyCode] = special }; for (k, v) in modifierDictionary(flags) { payload[k] = v }; onInput?(payload); return true
         }
-
         if hasCommand || hasCtrl || hasAlt {
-            let physical = Self.physicalKeyMapping(keyCode: event.keyCode)
-            let keyChar = (event.charactersIgnoringModifiers ?? event.characters ?? "").trimmingCharacters(in: .controlCharacters)
-            let mappedKey = physical?.key ?? (keyChar.isEmpty ? Self.fallbackKeyName(keyCode: event.keyCode) : keyChar)
-            guard !mappedKey.isEmpty else { return false }
-            let code = physical?.code ?? Self.domCode(forKeyCode: event.keyCode, char: mappedKey)
-            var payload: [String: Any] = [
-                "kind": atomic ? "key" : "keydown",
-                "key": mappedKey,
-                "code": code,
-            ]
-            if !atomic {
-                heldKeyCodes[event.keyCode] = (mappedKey, code)
-            }
-            if hasShift { payload["shift"] = true }
-            if hasCtrl { payload["ctrl"] = true }
-            if hasAlt { payload["alt"] = true }
-            if hasCommand { payload["meta"] = true }
-            onInput?(payload)
-            return true
+            let physical = Self.physicalKeyMapping(keyCode: event.keyCode); let keyChar = (event.charactersIgnoringModifiers ?? event.characters ?? "").trimmingCharacters(in: .controlCharacters); let mappedKey = physical?.key ?? (keyChar.isEmpty ? Self.fallbackKeyName(keyCode: event.keyCode) : keyChar); guard !mappedKey.isEmpty else { return false }; let code = physical?.code ?? Self.domCode(forKeyCode: event.keyCode, char: mappedKey); var payload: [String: Any] = ["kind": atomic ? "key" : "keydown", "key": mappedKey, "code": code]; if !atomic { heldKeyCodes[event.keyCode] = (mappedKey, code) }; if hasShift { payload["shift"] = true }; if hasCtrl { payload["ctrl"] = true }; if hasAlt { payload["alt"] = true }; if hasCommand { payload["meta"] = true }; onInput?(payload); return true
         }
-
         if let chars = event.characters, !chars.isEmpty {
-            onInput?(["kind": "text", "text": chars])
-            return true
+            onInput?(["kind": "text", "text": chars]); return true
         }
         return false
     }
-
     private func modifierDictionary(_ flags: NSEvent.ModifierFlags) -> [String: Bool] {
-        var out: [String: Bool] = [:]
-        if flags.contains(.shift) { out["shift"] = true }
-        if flags.contains(.control) { out["ctrl"] = true }
-        if flags.contains(.option) { out["alt"] = true }
-        if flags.contains(.command) { out["meta"] = true }
-        return out
+        var out: [String: Bool] = [:]; if flags.contains(.shift) { out["shift"] = true }; if flags.contains(.control) { out["ctrl"] = true }; if flags.contains(.option) { out["alt"] = true }; if flags.contains(.command) { out["meta"] = true }; return out
     }
-
-    private static let modifierDescriptors: [(NSEvent.ModifierFlags, String, String)] = [
-        (.shift, "Shift", "ShiftLeft"),
-        (.control, "Control", "ControlLeft"),
-        (.option, "Alt", "AltLeft"),
-        (.command, "Meta", "MetaLeft"),
-    ]
-
+    private static let modifierDescriptors: [(NSEvent.ModifierFlags, String, String)] = [(.shift, "Shift", "ShiftLeft"), (.control, "Control", "ControlLeft"), (.option, "Alt", "AltLeft"), (.command, "Meta", "MetaLeft")]
     private static func modifierDomCode(keyCode: UInt16, fallback: String) -> String {
         switch keyCode {
-        case 56: return "ShiftLeft"
-        case 60: return "ShiftRight"
-        case 59: return "ControlLeft"
-        case 62: return "ControlRight"
-        case 58: return "AltLeft"
-        case 61: return "AltRight"
-        case 55: return "MetaLeft"
-        case 54: return "MetaRight"
-        default: return fallback
+        case 56: return "ShiftLeft"; case 60: return "ShiftRight"; case 59: return "ControlLeft"; case 62: return "ControlRight"; case 58: return "AltLeft"; case 61: return "AltRight"; case 55: return "MetaLeft"; case 54: return "MetaRight"; default: return fallback
         }
     }
-
     private static func physicalKeyMapping(keyCode: UInt16) -> (key: String, code: String)? {
         switch keyCode {
-        case 0: return ("a", "KeyA")
-        case 1: return ("s", "KeyS")
-        case 2: return ("d", "KeyD")
-        case 3: return ("f", "KeyF")
-        case 4: return ("h", "KeyH")
-        case 5: return ("g", "KeyG")
-        case 6: return ("z", "KeyZ")
-        case 7: return ("x", "KeyX")
-        case 8: return ("c", "KeyC")
-        case 9: return ("v", "KeyV")
-        case 11: return ("b", "KeyB")
-        case 12: return ("q", "KeyQ")
-        case 13: return ("w", "KeyW")
-        case 14: return ("e", "KeyE")
-        case 15: return ("r", "KeyR")
-        case 16: return ("y", "KeyY")
-        case 17: return ("t", "KeyT")
-        case 18: return ("1", "Digit1")
-        case 19: return ("2", "Digit2")
-        case 20: return ("3", "Digit3")
-        case 21: return ("4", "Digit4")
-        case 22: return ("6", "Digit6")
-        case 23: return ("5", "Digit5")
-        case 24: return ("=", "Equal")
-        case 25: return ("9", "Digit9")
-        case 26: return ("7", "Digit7")
-        case 27: return ("-", "Minus")
-        case 28: return ("8", "Digit8")
-        case 29: return ("0", "Digit0")
-        case 30: return ("]", "BracketRight")
-        case 31: return ("o", "KeyO")
-        case 32: return ("u", "KeyU")
-        case 33: return ("[", "BracketLeft")
-        case 34: return ("i", "KeyI")
-        case 35: return ("p", "KeyP")
-        case 37: return ("l", "KeyL")
-        case 38: return ("j", "KeyJ")
-        case 39: return ("'", "Quote")
-        case 40: return ("k", "KeyK")
-        case 41: return (";", "Semicolon")
-        case 42: return ("\\", "Backslash")
-        case 43: return (",", "Comma")
-        case 44: return ("/", "Slash")
-        case 45: return ("n", "KeyN")
-        case 46: return ("m", "KeyM")
-        case 47: return (".", "Period")
-        case 49: return (" ", "Space")
-        case 50: return ("`", "Backquote")
-        default: return nil
+        case 0: return ("a", "KeyA"); case 1: return ("s", "KeyS"); case 2: return ("d", "KeyD"); case 3: return ("f", "KeyF"); case 4: return ("h", "KeyH"); case 5: return ("g", "KeyG"); case 6: return ("z", "KeyZ"); case 7: return ("x", "KeyX"); case 8: return ("c", "KeyC"); case 9: return ("v", "KeyV"); case 11: return ("b", "KeyB"); case 12: return ("q", "KeyQ"); case 13: return ("w", "KeyW"); case 14: return ("e", "KeyE"); case 15: return ("r", "KeyR"); case 16: return ("y", "KeyY"); case 17: return ("t", "KeyT"); case 18: return ("1", "Digit1"); case 19: return ("2", "Digit2"); case 20: return ("3", "Digit3"); case 21: return ("4", "Digit4"); case 22: return ("6", "Digit6"); case 23: return ("5", "Digit5"); case 24: return ("=", "Equal"); case 25: return ("9", "Digit9"); case 26: return ("7", "Digit7"); case 27: return ("-", "Minus"); case 28: return ("8", "Digit8"); case 29: return ("0", "Digit0"); case 30: return ("]", "BracketRight"); case 31: return ("o", "KeyO"); case 32: return ("u", "KeyU"); case 33: return ("[", "BracketLeft"); case 34: return ("i", "KeyI"); case 35: return ("p", "KeyP"); case 37: return ("l", "KeyL"); case 38: return ("j", "KeyJ"); case 39: return ("'", "Quote"); case 40: return ("k", "KeyK"); case 41: return (";", "Semicolon"); case 42: return ("\\", "Backslash"); case 43: return (",", "Comma"); case 44: return ("/", "Slash"); case 45: return ("n", "KeyN"); case 46: return ("m", "KeyM"); case 47: return (".", "Period")
+        case 49: return (" ", "Space"); case 50: return ("`", "Backquote"); default: return nil
         }
     }
-
     private static func specialKeyMapping(keyCode: UInt16) -> (key: String, code: String)? {
         switch keyCode {
-        case 36, 76: return ("Return", "Enter")
-        case 51: return ("Backspace", "Backspace")
-        case 117: return ("Delete", "Delete")
-        case 53: return ("Escape", "Escape")
-        case 48: return ("Tab", "Tab")
-        case 123: return ("Left", "ArrowLeft")
-        case 124: return ("Right", "ArrowRight")
-        case 125: return ("Down", "ArrowDown")
-        case 126: return ("Up", "ArrowUp")
-        case 115: return ("Home", "Home")
-        case 119: return ("End", "End")
-        case 116: return ("PageUp", "PageUp")
-        case 121: return ("PageDown", "PageDown")
-        case 122: return ("F1", "F1")
-        case 120: return ("F2", "F2")
-        case 99: return ("F3", "F3")
-        case 118: return ("F4", "F4")
-        case 96: return ("F5", "F5")
-        case 97: return ("F6", "F6")
-        case 98: return ("F7", "F7")
-        case 100: return ("F8", "F8")
-        case 101: return ("F9", "F9")
-        case 109: return ("F10", "F10")
-        case 103: return ("F11", "F11")
-        case 111: return ("F12", "F12")
-        default: return nil
+        case 36, 76: return ("Return", "Enter"); case 51: return ("Backspace", "Backspace"); case 117: return ("Delete", "Delete"); case 53: return ("Escape", "Escape"); case 48: return ("Tab", "Tab"); case 123: return ("Left", "ArrowLeft"); case 124: return ("Right", "ArrowRight"); case 125: return ("Down", "ArrowDown"); case 126: return ("Up", "ArrowUp"); case 115: return ("Home", "Home"); case 119: return ("End", "End"); case 116: return ("PageUp", "PageUp"); case 121: return ("PageDown", "PageDown"); case 122: return ("F1", "F1"); case 120: return ("F2", "F2"); case 99: return ("F3", "F3"); case 118: return ("F4", "F4"); case 96: return ("F5", "F5"); case 97: return ("F6", "F6"); case 98: return ("F7", "F7"); case 100: return ("F8", "F8"); case 101: return ("F9", "F9"); case 109: return ("F10", "F10"); case 103: return ("F11", "F11"); case 111: return ("F12", "F12"); default: return nil
         }
     }
-
     private static func fallbackKeyName(keyCode: UInt16) -> String {
         switch keyCode {
-        case 49: return " "
-        default: return ""
+        case 49: return " "; default: return ""
         }
     }
-
     private static func domCode(forKeyCode keyCode: UInt16, char: String) -> String {
-        if let physical = physicalKeyMapping(keyCode: keyCode) {
-            return physical.code
-        }
-        if keyCode == 49 { return "Space" }
+        if let physical = physicalKeyMapping(keyCode: keyCode) { return physical.code }; if keyCode == 49 { return "Space" }
         if char.count == 1, let scalar = char.uppercased().unicodeScalars.first {
-            if scalar.value >= 65 && scalar.value <= 90 {
-                return "Key\(Character(scalar))"
-            }
-            if scalar.value >= 48 && scalar.value <= 57 {
-                return "Digit\(Character(scalar))"
-            }
+            if scalar.value >= 65 && scalar.value <= 90 { return "Key\(Character(scalar))" }; if scalar.value >= 48 && scalar.value <= 57 { return "Digit\(Character(scalar))" }
         }
         return char
     }
 }
-
 extension SampleBufferCanvasNSView: NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
-        let text: String
-        if let attr = string as? NSAttributedString {
-            text = attr.string
-        } else if let str = string as? String {
-            text = str
-        } else {
-            text = ""
-        }
-        unmarkText()
-        guard !text.isEmpty else { return }
-        onInput?(["kind": "text", "text": text])
+        let text: String; if let attr = string as? NSAttributedString { text = attr.string } else if let str = string as? String { text = str } else { text = "" }; unmarkText(); guard !text.isEmpty else { return }; onInput?(["kind": "text", "text": text])
     }
-
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if let attr = string as? NSAttributedString {
-            markedTextStorage = NSMutableAttributedString(attributedString: attr)
-        } else if let str = string as? String {
-            markedTextStorage = NSMutableAttributedString(string: str)
-        } else {
-            markedTextStorage = NSMutableAttributedString()
-        }
-        markedSelectedRange = markedTextStorage.length > 0 ? selectedRange : NSRange(location: NSNotFound, length: 0)
+        if let attr = string as? NSAttributedString { markedTextStorage = NSMutableAttributedString(attributedString: attr) } else if let str = string as? String { markedTextStorage = NSMutableAttributedString(string: str) } else { markedTextStorage = NSMutableAttributedString() }; markedSelectedRange = markedTextStorage.length > 0 ? selectedRange : NSRange(location: NSNotFound, length: 0)
     }
-
-    func unmarkText() {
-        markedTextStorage = NSMutableAttributedString()
-        markedSelectedRange = NSRange(location: NSNotFound, length: 0)
-    }
-
-    func selectedRange() -> NSRange {
-        markedSelectedRange
-    }
-
+    func unmarkText() { markedTextStorage = NSMutableAttributedString(); markedSelectedRange = NSRange(location: NSNotFound, length: 0) }; func selectedRange() -> NSRange { markedSelectedRange }
     func markedRange() -> NSRange {
         markedTextStorage.length > 0
             ? NSRange(location: 0, length: markedTextStorage.length)
             : NSRange(location: NSNotFound, length: 0)
     }
-
-    func hasMarkedText() -> Bool {
-        markedTextStorage.length > 0
-    }
-
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
-        nil
-    }
-
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
-        []
-    }
-
+    func hasMarkedText() -> Bool { markedTextStorage.length > 0 }; func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }; func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        let anchor = NSRect(x: bounds.midX, y: max(24, bounds.minY + 48), width: 1, height: 20)
-        guard let win = window else { return anchor }
-        return win.convertToScreen(convert(anchor, to: nil))
+        let anchor = NSRect(x: bounds.midX, y: max(24, bounds.minY + 48), width: 1, height: 20); guard let win = window else { return anchor }; return win.convertToScreen(convert(anchor, to: nil))
     }
-
-    func characterIndex(for point: NSPoint) -> Int {
-        NSNotFound
-    }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 }
-
 struct H264DisplayView: NSViewRepresentable {
-    let controller: H264StreamController
-    var owner: DesktopStreamOwner = .stage
-    var cornerRadius: CGFloat = 0
-    var isActive: Bool = true
-    var captureShortcuts: Bool = true
-    var suppressStandaloneCommand: Bool = false
-    var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil
-    var onInput: (([String: Any]) -> Void)? = nil
-    var onBlur: (() -> Void)? = nil
-    var onFocus: (() -> Void)? = nil
-    var onReadOnlyTap: (() -> Void)? = nil
-    var readOnlyLabel: String? = nil
-
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
         var owner: DesktopStreamOwner = .stage
     }
-
     func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeNSView(context: Context) -> SampleBufferCanvasNSView {
-        let v = SampleBufferCanvasNSView()
-        v.cornerRadius = cornerRadius
-        v.mapPoint = mapPoint
-        v.onInput = onInput
-        v.onBlur = onBlur
-        v.onFocus = onFocus
-        v.onReadOnlyTap = onReadOnlyTap
-        v.readOnlyLabel = readOnlyLabel
-        v.captureShortcuts = captureShortcuts
-        v.suppressStandaloneCommand = suppressStandaloneCommand
-        v.isHidden = !isActive
-        v.isInputActive = isActive && (onInput != nil)
-        context.coordinator.controller = controller
-        context.coordinator.owner = owner
-        context.coordinator.attachedLayer = v.displayLayer
-        controller.attach(layer: v.displayLayer, owner: owner)
-        return v
+        let v = SampleBufferCanvasNSView(); v.cornerRadius = cornerRadius; v.mapPoint = mapPoint; v.onInput = onInput; v.onBlur = onBlur; v.onFocus = onFocus; v.onReadOnlyTap = onReadOnlyTap; v.readOnlyLabel = readOnlyLabel; v.captureShortcuts = captureShortcuts; v.suppressStandaloneCommand = suppressStandaloneCommand; v.isHidden = !isActive; v.isInputActive = isActive && (onInput != nil); context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v
     }
-
     func updateNSView(_ nsView: SampleBufferCanvasNSView, context: Context) {
-        nsView.cornerRadius = cornerRadius
-        nsView.mapPoint = mapPoint
-        nsView.onInput = onInput
-        nsView.onBlur = onBlur
-        nsView.onFocus = onFocus
-        nsView.onReadOnlyTap = onReadOnlyTap
-        nsView.readOnlyLabel = readOnlyLabel
-        nsView.captureShortcuts = captureShortcuts
-        nsView.suppressStandaloneCommand = suppressStandaloneCommand
-        nsView.isHidden = !isActive
-        nsView.isInputActive = isActive && (onInput != nil)
-        let needsAttach = context.coordinator.controller !== controller
-            || context.coordinator.owner != owner
-            || context.coordinator.attachedLayer !== nsView.displayLayer
+        nsView.cornerRadius = cornerRadius; nsView.mapPoint = mapPoint; nsView.onInput = onInput; nsView.onBlur = onBlur; nsView.onFocus = onFocus; nsView.onReadOnlyTap = onReadOnlyTap; nsView.readOnlyLabel = readOnlyLabel; nsView.captureShortcuts = captureShortcuts; nsView.suppressStandaloneCommand = suppressStandaloneCommand; nsView.isHidden = !isActive; nsView.isInputActive = isActive && (onInput != nil); let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== nsView.displayLayer
         if needsAttach {
-            context.coordinator.controller = controller
-            context.coordinator.owner = owner
-            context.coordinator.attachedLayer = nsView.displayLayer
-            controller.attach(layer: nsView.displayLayer, owner: owner)
+            context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = nsView.displayLayer; controller.attach(layer: nsView.displayLayer, owner: owner)
         }
     }
-
     static func dismantleNSView(_ nsView: SampleBufferCanvasNSView, coordinator: Coordinator) {
-        nsView.isInputActive = false
-        coordinator.controller?.detach(layer: nsView.displayLayer, owner: coordinator.owner)
+        nsView.isInputActive = false; coordinator.controller?.detach(layer: nsView.displayLayer, owner: coordinator.owner)
     }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SampleBufferCanvasNSView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 240, height: proposal.height ?? 150)
-    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: SampleBufferCanvasNSView, context: Context) -> CGSize? { CGSize(width: proposal.width ?? 240, height: proposal.height ?? 150) }
 }
 #endif
-
-@MainActor
-@Observable
+@MainActor @Observable
 final class H264StreamController {
-    var meta: H264StreamMeta?
-    var stillImage: PlatformImage?
-    var fps: Int = 0
-    var liveBitrateKbps: Int = 0
-    var connected: Bool = false
-    var wsOpen: Bool = false
-    var isV2Mode: Bool = false
-    var error: String = ""
-    var screenRecordingDenied: Bool = false
-    var lastErrorCode: String = ""
-    var preFirstFrameFailureSeq: Int = 0
-    var currentEpoch: UInt16 = 0
-
-    @ObservationIgnored private let decoder = H264DecoderWorker()
+    var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
     @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
     @ObservationIgnored private var fpsTimer: Task<Void, Never>?
-    @ObservationIgnored private var generation: Int = 0
-    @ObservationIgnored private var activeAttemptId: Int = 0
-    @ObservationIgnored private var callbacks = DesktopStreamCallbacks()
-    @ObservationIgnored private var hadFirstFrameInCurrentGen = false
-    @ObservationIgnored private var hadMetaInCurrentGen = false
-    @ObservationIgnored private var reportedFailureInCurrentGen = false
-    @ObservationIgnored private let aliveTracker = AtomicTimestamp()
-    @ObservationIgnored private let byteCounter = AtomicByteCounter()
-    @ObservationIgnored private var stillFrameCount: Int = 0
-    @ObservationIgnored private var lastRTTMs: Double = 0
-    @ObservationIgnored private var activeIsCellular: Bool = false
-    @ObservationIgnored private var activeRequestedPreset: String = "auto"
-    @ObservationIgnored private var legacyCellularLowApplied: Bool = false
-
-    var isRunning: Bool { task != nil }
-
+    @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; var isRunning: Bool { task != nil }
     var isAlive: Bool {
-        guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }
-        let lastAliveAt = aliveTracker.get()
-        let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
-        if wsOpen {
-            return Date().timeIntervalSince(lastAliveAt) < pongLimitSec
-        }
-        let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs
-        let connectLimitSec = Double(connectMs) / 1000.0 + 1.0
-        return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
+        guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
     }
-
     func attach(layer: AVSampleBufferDisplayLayer, owner: DesktopStreamOwner = .stage) {
-        let gen = generation
-        let attemptId = activeAttemptId
+        let gen = generation; let attemptId = activeAttemptId
         decoder.attach(
             layer: layer,
             owner: owner,
             onFirstFrame: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                 }
             },
             onNeedKeyframe: { [weak self] in
@@ -967,23 +347,19 @@ final class H264StreamController {
             },
             onDecodeFailure: { [weak self] detail in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                 }
             }
         )
     }
-
     func detach(layer: AVSampleBufferDisplayLayer, owner: DesktopStreamOwner = .stage) {
-        let gen = generation
-        let attemptId = activeAttemptId
+        let gen = generation; let attemptId = activeAttemptId
         decoder.detach(
             layer: layer,
             owner: owner,
             onFirstFrame: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                 }
             },
             onNeedKeyframe: { [weak self] in
@@ -994,103 +370,37 @@ final class H264StreamController {
             },
             onDecodeFailure: { [weak self] detail in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                 }
             }
         )
     }
-
     func setTrackFPS(_ enabled: Bool) {
         if !enabled && !isV2Mode {
-            fpsTimer?.cancel()
-            fpsTimer = nil
-            if fps != 0 { fps = 0 }
-            if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
-            return
+            fpsTimer?.cancel(); fpsTimer = nil; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; return
         }
-        guard task != nil, fpsTimer == nil else { return }
-        let gen = generation
-        _ = decoder.drainQoSStats()
-        stillFrameCount = 0
-        byteCounter.reset()
+        guard task != nil, fpsTimer == nil else { return }; let gen = generation; _ = decoder.drainQoSStats(); stillFrameCount = 0; byteCounter.reset()
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard let self, !Task.isCancelled, self.generation == gen else { break }
-                let stats = self.decoder.drainQoSStats()
-                let jpegFps = self.stillFrameCount
-                self.stillFrameCount = 0
-                let bytes = self.byteCounter.drain()
-                let nextFps = stats.decoded + jpegFps
-                let nextBitrateKbps = Int((Double(bytes) * 8.0 / 1000.0).rounded())
-                if enabled && self.fps != nextFps {
-                    self.fps = nextFps
-                }
-                if enabled && self.liveBitrateKbps != nextBitrateKbps {
-                    self.liveBitrateKbps = nextBitrateKbps
-                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }; let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain(); let nextFps = stats.decoded + jpegFps; let nextBitrateKbps = Int((Double(bytes) * 8.0 / 1000.0).rounded()); if enabled && self.fps != nextFps { self.fps = nextFps }; if enabled && self.liveBitrateKbps != nextBitrateKbps { self.liveBitrateKbps = nextBitrateKbps }
                 if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
-                    let payload: [String: Any] = [
-                        "type": "qos_feedback",
-                        "rttMs": self.lastRTTMs,
-                        "decodeMs": 0.0,
-                        "decodedFps": nextFps,
-                        "droppedFrames": stats.dropped,
-                        "queueDepth": stats.queueDepth,
-                    ]
-                    if let data = try? JSONSerialization.data(withJSONObject: payload),
-                       let txt = String(data: data, encoding: .utf8) {
+                    let payload: [String: Any] = ["type": "qos_feedback", "rttMs": self.lastRTTMs, "decodeMs": 0.0, "decodedFps": nextFps, "droppedFrames": stats.dropped, "queueDepth": stats.queueDepth]
+                    if let data = try? JSONSerialization.data(withJSONObject: payload), let txt = String(data: data, encoding: .utf8) {
                         ws.send(.string(txt)) { _ in }
                     }
                 }
             }
         }
     }
-
-    func start(
-        request: URLRequest,
-        isV2: Bool = false,
-        attemptId: Int = 0,
-        trackFPS: Bool = true,
-        preserveDisplayedFrame: Bool = false,
-        callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()
-    ) {
-        stop(clearDisplayedImage: !preserveDisplayedFrame)
-        generation += 1
-        let gen = generation
-        activeAttemptId = attemptId
-        isV2Mode = isV2
-        self.callbacks = callbacks
-        error = ""
-        screenRecordingDenied = false
-        lastErrorCode = ""
-        wsOpen = false
-        currentEpoch = 0
-        hadFirstFrameInCurrentGen = false
-        hadMetaInCurrentGen = false
-        reportedFailureInCurrentGen = false
-        aliveTracker.touch()
-        byteCounter.reset()
-        stillFrameCount = 0
-        if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
-        lastRTTMs = 0
-        let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
-        activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }
-        activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"
-        legacyCellularLowApplied = false
-        if !preserveDisplayedFrame {
-            stillImage = nil
-        }
-
+    func start(request: URLRequest, isV2: Bool = false, attemptId: Int = 0, trackFPS: Bool = true, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
+        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; activeAttemptId = attemptId; isV2Mode = isV2; self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
         decoder.reset(
             generation: gen,
             fpsScale: 30,
             removeDisplayedImage: !preserveDisplayedFrame,
             onFirstFrame: { [weak self] in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                 }
             },
             onNeedKeyframe: { [weak self] in
@@ -1101,12 +411,10 @@ final class H264StreamController {
             },
             onDecodeFailure: { [weak self] detail in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }
-                    self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                 }
             }
         )
-
         let ws = hubWebSocketSession.webSocketTask(with: request)
         let del = HubWebSocketTaskDelegate(
             onOpen: { [weak self] in
@@ -1116,229 +424,103 @@ final class H264StreamController {
                 }
             }
         )
-        ws.delegate = del
-        taskDelegate = del
-        task = ws
-        ws.resume()
-
-        setTrackFPS(trackFPS)
-        startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2)
-
-        let worker = decoder
-        let alive = aliveTracker
-        let bytes = byteCounter
-        receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes] in
-            await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes)
-        }
+        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes) }
     }
-
     func stop(clearDisplayedImage: Bool = true) {
-        generation += 1
-        receiveLoop?.cancel()
-        receiveLoop = nil
-        heartbeatLoop?.cancel()
-        heartbeatLoop = nil
-        fpsTimer?.cancel()
-        fpsTimer = nil
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
-        taskDelegate = nil
-        callbacks = DesktopStreamCallbacks()
-        if connected { connected = false }
-        if wsOpen { wsOpen = false }
-        if fps != 0 { fps = 0 }
-        if liveBitrateKbps != 0 { liveBitrateKbps = 0 }
-        byteCounter.reset()
-        hadFirstFrameInCurrentGen = false
-        hadMetaInCurrentGen = false
-        reportedFailureInCurrentGen = false
-        stillFrameCount = 0
-        activeIsCellular = false
-        activeRequestedPreset = "auto"
-        legacyCellularLowApplied = false
-        if clearDisplayedImage {
-            stillImage = nil
-        }
-        decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
+        generation += 1; receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; byteCounter.reset(); hadFirstFrameInCurrentGen = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
-
     func setPreset(_ preset: String) {
-        activeRequestedPreset = preset.lowercased()
-        legacyCellularLowApplied = false
-        guard let ws = task else { return }
-        if let data = try? JSONSerialization.data(withJSONObject: ["type": "profile", "preset": preset]),
-           let txt = String(data: data, encoding: .utf8) {
+        activeRequestedPreset = preset.lowercased(); legacyCellularLowApplied = false; guard let ws = task else { return }
+        if let data = try? JSONSerialization.data(withJSONObject: ["type": "profile", "preset": preset]), let txt = String(data: data, encoding: .utf8) {
             ws.send(.string(txt)) { _ in }
         }
     }
-
     func sendPause() {
-        guard isV2Mode, let ws = task else { return }
-        ws.send(.string("{\"type\":\"pause\"}")) { _ in }
+        guard isV2Mode, let ws = task else { return }; ws.send(.string("{\"type\":\"pause\"}")) { _ in }
     }
-
     func sendResume() {
-        guard isV2Mode, let ws = task else { return }
-        ws.send(.string("{\"type\":\"resume\"}")) { _ in }
+        guard isV2Mode, let ws = task else { return }; ws.send(.string("{\"type\":\"resume\"}")) { _ in }
     }
-
     func requestKeyframe() {
-        decoder.requestKeyframe()
-        guard let ws = task else { return }
-        ws.send(.string("{\"type\":\"keyframe\"}")) { _ in }
+        decoder.requestKeyframe(); guard let ws = task else { return }; ws.send(.string("{\"type\":\"keyframe\"}")) { _ in }
     }
-
     func sendInput(_ event: [String: Any]) {
         guard !isV2Mode, let ws = task else { return }
-        if let data = try? JSONSerialization.data(withJSONObject: ["type": "input", "event": event]),
-           let txt = String(data: data, encoding: .utf8) {
+        if let data = try? JSONSerialization.data(withJSONObject: ["type": "input", "event": event]), let txt = String(data: data, encoding: .utf8) {
             ws.send(.string(txt)) { _ in }
         }
     }
-
     private func markSocketOpened(gen: Int, attemptId: Int) {
-        guard generation == gen else { return }
-        aliveTracker.touch()
+        guard generation == gen else { return }; aliveTracker.touch()
         if !wsOpen {
-            wsOpen = true
-            callbacks.onWSOpened?(attemptId)
+            wsOpen = true; callbacks.onWSOpened?(attemptId)
             if isV2Mode, let ws = task {
-                let ts = Int64(Date().timeIntervalSince1970 * 1000)
-                ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+                let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
         }
     }
-
     private func markFirstFrameRendered(gen: Int, attemptId: Int) {
-        guard generation == gen else { return }
-        aliveTracker.touch()
+        guard generation == gen else { return }; aliveTracker.touch()
         if !wsOpen {
-            wsOpen = true
-            callbacks.onWSOpened?(attemptId)
+            wsOpen = true; callbacks.onWSOpened?(attemptId)
             if isV2Mode, let ws = task {
-                let ts = Int64(Date().timeIntervalSince1970 * 1000)
-                ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+                let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
         }
-        if !hadFirstFrameInCurrentGen {
-            hadFirstFrameInCurrentGen = true
-        }
-        if !connected {
-            connected = true
-        }
-        if !error.isEmpty { error = "" }
-        callbacks.onFirstFrame?(attemptId)
+        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true }; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
     }
-
     private func handleDecodeFailure(detail: String, gen: Int, attemptId: Int) {
-        guard generation == gen else { return }
-        lastErrorCode = "decoder_failed"
+        guard generation == gen else { return }; lastErrorCode = "decoder_failed"
         if !hadFirstFrameInCurrentGen {
-            if error.isEmpty { error = detail }
-            recordPreFrameFailure(code: "decoder_failed")
+            if error.isEmpty { error = detail }; recordPreFrameFailure(code: "decoder_failed")
         }
         callbacks.onDecodeFailure?(attemptId, detail)
     }
-
     private func recordPreFrameFailure(code: String) {
-        if !code.isEmpty { lastErrorCode = code }
-        guard !hadFirstFrameInCurrentGen,
-              !screenRecordingDenied,
-              lastErrorCode != "screen_recording_denied",
-              !reportedFailureInCurrentGen else { return }
-        reportedFailureInCurrentGen = true
-        preFirstFrameFailureSeq += 1
+        if !code.isEmpty { lastErrorCode = code }; guard !hadFirstFrameInCurrentGen, !screenRecordingDenied, lastErrorCode != "screen_recording_denied", !reportedFailureInCurrentGen else { return }; reportedFailureInCurrentGen = true; preFirstFrameFailureSeq += 1
     }
-
     private func startHeartbeatLoop(ws: URLSessionWebSocketTask, gen: Int, attemptId: Int, isV2: Bool) {
-        heartbeatLoop?.cancel()
-        let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000
-        let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
+        heartbeatLoop?.cancel(); let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000; let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
         heartbeatLoop = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: pingIntervalNs)
-                guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
+                try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
                 if self.wsOpen && Date().timeIntervalSince(self.aliveTracker.get()) >= pongTimeoutSec {
-                    self.callbacks.onPongTimeout?(attemptId)
-                    break
+                    self.callbacks.onPongTimeout?(attemptId); break
                 }
                 if isV2 {
-                    let ts = Int64(Date().timeIntervalSince1970 * 1000)
-                    let txt = "{\"type\":\"ping\",\"ts\":\(ts)}"
-                    ws.send(.string(txt)) { _ in }
+                    let ts = Int64(Date().timeIntervalSince1970 * 1000); let txt = "{\"type\":\"ping\",\"ts\":\(ts)}"; ws.send(.string(txt)) { _ in }
                 } else {
                     let alive = self.aliveTracker
                     ws.sendPing { err in
-                        guard err == nil else { return }
-                        alive.touch()
+                        guard err == nil else { return }; alive.touch()
                     }
                 }
             }
         }
     }
-
-    private nonisolated func runReceive(
-        ws: URLSessionWebSocketTask,
-        gen: Int,
-        attemptId: Int,
-        isV2: Bool,
-        decoder: H264DecoderWorker,
-        alive: AtomicTimestamp,
-        bytes: AtomicByteCounter
-    ) async {
-        var openedNotified = false
-        var lastEpoch: UInt16 = 0
-        var lastHeaderKey: V2HeaderMetaKey? = nil
-        var showingStillImage = false
-
+    private nonisolated func runReceive(ws: URLSessionWebSocketTask, gen: Int, attemptId: Int, isV2: Bool, decoder: H264DecoderWorker, alive: AtomicTimestamp, bytes: AtomicByteCounter) async {
+        var openedNotified = false; var lastEpoch: UInt16 = 0; var lastHeaderKey: V2HeaderMetaKey? = nil; var showingStillImage = false
         while !Task.isCancelled {
             do {
-                let msg = try await ws.receive()
-                if Task.isCancelled { break }
-                alive.touch()
+                let msg = try await ws.receive(); if Task.isCancelled { break }; alive.touch()
                 switch msg {
                 case let .string(text):
-                    openedNotified = true
-                    await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
+                    openedNotified = true; await handleText(text, gen: gen, attemptId: attemptId, isV2: isV2)
                 case let .data(data):
                     bytes.add(data.count)
                     if isV2 {
                         let packet: DesktopV2Packet
-                        do {
-                            packet = try DesktopV2Packet.parse(data)
-                        } catch {
+                        do { packet = try DesktopV2Packet.parse(data) } catch {
                             let detail = "v2 frame protocol error: \(error)"
                             await MainActor.run { [weak self] in
-                                guard let self, self.generation == gen else { return }
-                                self.markSocketOpened(gen: gen, attemptId: attemptId)
-                                self.error = detail
-                                self.lastErrorCode = "decoder_failed"
-                                self.recordPreFrameFailure(code: "decoder_failed")
-                                self.callbacks.onDecodeFailure?(attemptId, detail)
+                                guard let self, self.generation == gen else { return }; self.markSocketOpened(gen: gen, attemptId: attemptId); self.error = detail; self.lastErrorCode = "decoder_failed"; self.recordPreFrameFailure(code: "decoder_failed"); self.callbacks.onDecodeFailure?(attemptId, detail)
                             }
                             continue
                         }
-
-                        let hdr = packet.header
-                        let hdrKey = V2HeaderMetaKey(hdr)
-                        let epochChanged = hdr.streamEpoch != lastEpoch
-                        let metaChanged = hdrKey != lastHeaderKey
-                        let clearStill = (hdr.msgType == .videoFrame) && showingStillImage
-                        let needsMainSync = !openedNotified || epochChanged || metaChanged || clearStill
-
+                        let hdr = packet.header; let hdrKey = V2HeaderMetaKey(hdr); let epochChanged = hdr.streamEpoch != lastEpoch; let metaChanged = hdrKey != lastHeaderKey; let clearStill = (hdr.msgType == .videoFrame) && showingStillImage; let needsMainSync = !openedNotified || epochChanged || metaChanged || clearStill
                         if needsMainSync {
-                            openedNotified = true
-                            lastEpoch = hdr.streamEpoch
-                            lastHeaderKey = hdrKey
-                            if clearStill { showingStillImage = false }
-                            await syncV2HeaderOnMain(
-                                hdr,
-                                clearStillImage: clearStill,
-                                gen: gen,
-                                attemptId: attemptId
-                            )
+                            openedNotified = true; lastEpoch = hdr.streamEpoch; lastHeaderKey = hdrKey; if clearStill { showingStillImage = false }; await syncV2HeaderOnMain(hdr, clearStillImage: clearStill, gen: gen, attemptId: attemptId)
                         }
-
                         switch hdr.msgType {
                         case .codecConfig:
                             do {
@@ -1349,19 +531,16 @@ final class H264StreamController {
                                     generation: gen,
                                     onDecodeFailure: { [weak self] detail in
                                         Task { @MainActor [weak self] in
-                                            guard let self, self.generation == gen else { return }
-                                            self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                            guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                                         }
                                     }
                                 )
                             } catch {
                                 let detail = "v2 codec config parse error: \(error)"
                                 await MainActor.run { [weak self] in
-                                    guard let self, self.generation == gen else { return }
-                                    self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                                 }
                             }
-
                         case .videoFrame:
                             decoder.enqueueV2Frame(
                                 header: hdr,
@@ -1369,54 +548,28 @@ final class H264StreamController {
                                 generation: gen,
                                 onFirstFrame: { [weak self] in
                                     Task { @MainActor [weak self] in
-                                        guard let self, self.generation == gen else { return }
-                                        self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
+                                        guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                                     }
                                 },
                                 onNeedKeyframe: { [weak self] in
                                     Task { @MainActor [weak self] in
-                                        guard let self, self.generation == gen else { return }
-                                        self.requestKeyframe()
+                                        guard let self, self.generation == gen else { return }; self.requestKeyframe()
                                     }
                                 },
                                 onDecodeFailure: { [weak self] detail in
                                     Task { @MainActor [weak self] in
-                                        guard let self, self.generation == gen else { return }
-                                        self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                        guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                                     }
                                 }
                             )
-
-                        case .stillJPEG:
-                            let isIdle = hdr.flags.contains(.idleHeartbeat)
-                            let img = await decodePlatformImage(from: packet.payload)
-                            showingStillImage = true
-                            await deliverV2StillJPEGOnMain(
-                                img,
-                                isIdle: isIdle,
-                                gen: gen,
-                                attemptId: attemptId
-                            )
+                        case .stillJPEG: let isIdle = hdr.flags.contains(.idleHeartbeat); let img = await decodePlatformImage(from: packet.payload); showingStillImage = true; await deliverV2StillJPEGOnMain(img, isIdle: isIdle, gen: gen, attemptId: attemptId)
                         }
                     } else {
-                        if data.count > 7, data[data.startIndex] == 0x11 {
-                            openedNotified = true
-                            showingStillImage = true
-                            let jpegPayload = Data(data[(data.startIndex + 7)..<data.endIndex])
-                            let img = await decodePlatformImage(from: jpegPayload)
-                            await deliverV1StillJPEGOnMain(img, gen: gen, attemptId: attemptId)
-                            continue
-                        }
+                        if data.count > 7, data[data.startIndex] == 0x11 { openedNotified = true; showingStillImage = true; let jpegPayload = Data(data[(data.startIndex + 7)..<data.endIndex]); let img = await decodePlatformImage(from: jpegPayload); await deliverV1StillJPEGOnMain(img, gen: gen, attemptId: attemptId); continue }
                         if !openedNotified || showingStillImage {
-                            let clearStill = showingStillImage
-                            openedNotified = true
-                            showingStillImage = false
+                            let clearStill = showingStillImage; openedNotified = true; showingStillImage = false
                             await MainActor.run { [weak self] in
-                                guard let self, self.generation == gen else { return }
-                                self.markSocketOpened(gen: gen, attemptId: attemptId)
-                                if clearStill && self.stillImage != nil {
-                                    self.stillImage = nil
-                                }
+                                guard let self, self.generation == gen else { return }; self.markSocketOpened(gen: gen, attemptId: attemptId); if clearStill && self.stillImage != nil { self.stillImage = nil }
                             }
                         }
                         decoder.enqueueV1Packet(
@@ -1424,20 +577,17 @@ final class H264StreamController {
                             generation: gen,
                             onFirstFrame: { [weak self] in
                                 Task { @MainActor [weak self] in
-                                    guard let self, self.generation == gen else { return }
-                                    self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
+                                    guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                                 }
                             },
                             onNeedKeyframe: { [weak self] in
                                 Task { @MainActor [weak self] in
-                                    guard let self, self.generation == gen else { return }
-                                    self.requestKeyframe()
+                                    guard let self, self.generation == gen else { return }; self.requestKeyframe()
                                 }
                             },
                             onDecodeFailure: { [weak self] detail in
                                 Task { @MainActor [weak self] in
-                                    guard let self, self.generation == gen else { return }
-                                    self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
                                 }
                             }
                         )
@@ -1449,1140 +599,407 @@ final class H264StreamController {
                 if !Task.isCancelled {
                     let msg = error.localizedDescription
                     await MainActor.run { [weak self] in
-                        guard let self, self.generation == gen, self.task === ws else { return }
-                        self.task = nil
-                        self.taskDelegate = nil
-                        self.heartbeatLoop?.cancel()
-                        self.heartbeatLoop = nil
-                        self.fpsTimer?.cancel()
-                        self.fpsTimer = nil
-                        if self.fps != 0 { self.fps = 0 }
-                        if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }
-                        if self.connected { self.connected = false }
-                        if self.wsOpen { self.wsOpen = false }
-                        if self.error.isEmpty { self.error = msg }
-                        let code = self.lastErrorCode
-                        self.recordPreFrameFailure(code: code)
-                        ClientDiagnosticsLogger.shared.log(
-                            "warn",
-                            category: "desktop",
-                            "video ws dropped",
-                            fields: [
-                                "attemptId": "\(attemptId)",
-                                "code": code,
-                                "error": msg,
-                            ]
-                        )
-                        self.callbacks.onStreamDropped?(attemptId, code, msg)
+                        guard let self, self.generation == gen, self.task === ws else { return }; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }; if self.error.isEmpty { self.error = msg }; let code = self.lastErrorCode; self.recordPreFrameFailure(code: code); ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "video ws dropped", fields: ["attemptId": "\(attemptId)", "code": code, "error": msg]); self.callbacks.onStreamDropped?(attemptId, code, msg)
                     }
                 }
                 break
             }
         }
         await MainActor.run { [weak self] in
-            guard let self, self.generation == gen, self.task === ws else { return }
-            self.task = nil
-            self.taskDelegate = nil
-            self.heartbeatLoop?.cancel()
-            self.heartbeatLoop = nil
-            self.fpsTimer?.cancel()
-            self.fpsTimer = nil
-            if self.fps != 0 { self.fps = 0 }
-            if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }
-            if self.connected { self.connected = false }
-            if self.wsOpen { self.wsOpen = false }
+            guard let self, self.generation == gen, self.task === ws else { return }; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }
         }
     }
-
-    private func syncV2HeaderOnMain(
-        _ hdr: DesktopV2FrameHeader,
-        clearStillImage: Bool,
-        gen: Int,
-        attemptId: Int
-    ) {
-        guard gen == generation else { return }
-        markSocketOpened(gen: gen, attemptId: attemptId)
+    private func syncV2HeaderOnMain(_ hdr: DesktopV2FrameHeader, clearStillImage: Bool, gen: Int, attemptId: Int) {
+        guard gen == generation else { return }; markSocketOpened(gen: gen, attemptId: attemptId)
         if hdr.streamEpoch != currentEpoch {
-            let hadPrior = currentEpoch != 0
-            currentEpoch = hdr.streamEpoch
-            if hadPrior {
-                callbacks.onEpochChanged?(attemptId, hdr.streamEpoch)
-            }
+            let hadPrior = currentEpoch != 0; currentEpoch = hdr.streamEpoch; if hadPrior { callbacks.onEpochChanged?(attemptId, hdr.streamEpoch) }
         }
-        applyV2HeaderMeta(hdr)
-        if clearStillImage && stillImage != nil {
-            stillImage = nil
-        }
+        applyV2HeaderMeta(hdr); if clearStillImage && stillImage != nil { stillImage = nil }
     }
-
-    private func deliverV2StillJPEGOnMain(
-        _ img: PlatformImage?,
-        isIdle: Bool,
-        gen: Int,
-        attemptId: Int
-    ) {
+    private func deliverV2StillJPEGOnMain(_ img: PlatformImage?, isIdle: Bool, gen: Int, attemptId: Int) {
         guard gen == generation else { return }
         guard let img else {
-            handleDecodeFailure(detail: "StillJPEG decode failed", gen: gen, attemptId: attemptId)
-            return
+            handleDecodeFailure(detail: "StillJPEG decode failed", gen: gen, attemptId: attemptId); return
         }
-        stillImage = img
-        if !isIdle {
-            stillFrameCount += 1
-        }
-        markFirstFrameRendered(gen: gen, attemptId: attemptId)
+        stillImage = img; if !isIdle { stillFrameCount += 1 }; markFirstFrameRendered(gen: gen, attemptId: attemptId)
     }
-
-    private func deliverV1StillJPEGOnMain(
-        _ img: PlatformImage?,
-        gen: Int,
-        attemptId: Int
-    ) {
-        guard gen == generation else { return }
-        markSocketOpened(gen: gen, attemptId: attemptId)
-        guard let img else { return }
-        stillImage = img
-        stillFrameCount += 1
-        var m = meta ?? H264StreamMeta()
-        if m.imageWidth <= 0 || m.imageHeight <= 0 {
-            m.imageWidth = Double(img.size.width)
-            m.imageHeight = Double(img.size.height)
-        }
-        m.codec = "jpeg"
-        if meta != m {
-            meta = m
-        }
-        markFirstFrameRendered(gen: gen, attemptId: attemptId)
+    private func deliverV1StillJPEGOnMain(_ img: PlatformImage?, gen: Int, attemptId: Int) {
+        guard gen == generation else { return }; markSocketOpened(gen: gen, attemptId: attemptId); guard let img else { return }; stillImage = img; stillFrameCount += 1; var m = meta ?? H264StreamMeta(); if m.imageWidth <= 0 || m.imageHeight <= 0 { m.imageWidth = Double(img.size.width); m.imageHeight = Double(img.size.height) }; m.codec = "jpeg"; if meta != m { meta = m }; markFirstFrameRendered(gen: gen, attemptId: attemptId)
     }
-
     private func applyV2HeaderMeta(_ hdr: DesktopV2FrameHeader) {
-        var next = meta ?? H264StreamMeta()
-        if hdr.width > 0 { next.imageWidth = Double(hdr.width) }
-        if hdr.height > 0 { next.imageHeight = Double(hdr.height) }
-        if hdr.logicalW > 0 { next.logicalWidth = Double(hdr.logicalW) }
-        if hdr.logicalH > 0 { next.logicalHeight = Double(hdr.logicalH) }
-        next.logicalX = Double(hdr.logicalX)
-        next.logicalY = Double(hdr.logicalY)
-        next.codec = hdr.codec.wireName
-        if meta != next {
-            meta = next
-        }
+        var next = meta ?? H264StreamMeta(); if hdr.width > 0 { next.imageWidth = Double(hdr.width) }; if hdr.height > 0 { next.imageHeight = Double(hdr.height) }; if hdr.logicalW > 0 { next.logicalWidth = Double(hdr.logicalW) }; if hdr.logicalH > 0 { next.logicalHeight = Double(hdr.logicalH) }; next.logicalX = Double(hdr.logicalX); next.logicalY = Double(hdr.logicalY); next.codec = hdr.codec.wireName; if meta != next { meta = next }
     }
-
     private func handleText(_ text: String, gen: Int, attemptId: Int, isV2: Bool) {
-        guard gen == generation else { return }
-        markSocketOpened(gen: gen, attemptId: attemptId)
-
-        guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["type"] as? String else { return }
-
+        guard gen == generation else { return }; markSocketOpened(gen: gen, attemptId: attemptId); guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = obj["type"] as? String else { return }
         if isV2 {
             switch type {
             case "video_ready":
-                ClientDiagnosticsLogger.shared.log(
-                    "info",
-                    category: "desktop",
-                    "video_ready",
-                    fields: [
-                        "codec": (obj["codec"] as? String) ?? "",
-                        "preset": (obj["preset"] as? String) ?? "",
-                        "backend": (obj["backend"] as? String) ?? "",
-                        "transport": (obj["transportClass"] as? String) ?? "",
-                    ]
-                )
-                var next = meta ?? H264StreamMeta()
-                if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }
-                if let preset = obj["preset"] as? String { next.preset = preset }
+                ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": (obj["codec"] as? String) ?? "", "preset": (obj["preset"] as? String) ?? "", "backend": (obj["backend"] as? String) ?? "", "transport": (obj["transportClass"] as? String) ?? "" ]); var next = meta ?? H264StreamMeta(); if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }; if let preset = obj["preset"] as? String { next.preset = preset }
                 if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
-                    next.fps = fpsVal
-                    decoder.updateFPSScale(Int32(fpsVal))
+                    next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal))
                 }
-                if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue {
-                    next.bitrateKbps = kbps
-                }
+                if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
                 if let epoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value, epoch != currentEpoch {
-                    let hadPrior = currentEpoch != 0
-                    currentEpoch = epoch
-                    if hadPrior {
-                        callbacks.onEpochChanged?(attemptId, epoch)
-                    }
+                    let hadPrior = currentEpoch != 0; currentEpoch = epoch; if hadPrior { callbacks.onEpochChanged?(attemptId, epoch) }
                 }
-                if meta != next { meta = next }
-                if !error.isEmpty { error = "" }
-                let presetLower = ((obj["preset"] as? String) ?? "").lowercased()
-                let transportLower = ((obj["transportClass"] as? String) ?? "").lowercased()
-                if activeIsCellular,
-                   activeRequestedPreset == "auto",
-                   !legacyCellularLowApplied,
-                   transportLower != "cellular",
-                   (presetLower == "high" || presetLower == "ultra"),
-                   let ws = task {
-                    legacyCellularLowApplied = true
-                    let profilePayload: [String: Any] = [
-                        "type": "profile",
-                        "preset": "medium",
-                        "maxWidth": 1920,
-                        "maxHeight": 1080,
-                    ]
-                    if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload),
-                       let ptxt = String(data: pdata, encoding: .utf8) {
+                if meta != next { meta = next }; if !error.isEmpty { error = "" }; let presetLower = ((obj["preset"] as? String) ?? "").lowercased(); let transportLower = ((obj["transportClass"] as? String) ?? "").lowercased()
+                if activeIsCellular, activeRequestedPreset == "auto", !legacyCellularLowApplied, transportLower != "cellular", (presetLower == "high" || presetLower == "ultra"), let ws = task {
+                    legacyCellularLowApplied = true; let profilePayload: [String: Any] = ["type": "profile", "preset": "medium", "maxWidth": 1920, "maxHeight": 1080]
+                    if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload), let ptxt = String(data: pdata, encoding: .utf8) {
                         ws.send(.string(ptxt)) { _ in }
                     }
                 }
-
             case "video_qos":
-                var next = meta ?? H264StreamMeta()
-                if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }
+                var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }
                 if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 {
-                    next.fps = fpsVal
-                    decoder.updateFPSScale(Int32(fpsVal))
+                    next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal))
                 }
-                if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue {
-                    next.bitrateKbps = kbps
-                }
-                if meta != next { meta = next }
-
+                if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
             case "target_state":
-                let state = (obj["state"] as? String) ?? ""
-                let code = (obj["code"] as? String) ?? ""
-                let msg = (obj["error"] as? String) ?? ""
-                ClientDiagnosticsLogger.shared.log(
-                    state == "live" ? "info" : "warn",
-                    category: "desktop",
-                    "video target_state",
-                    fields: [
-                        "attemptId": "\(attemptId)",
-                        "state": state,
-                        "code": code,
-                        "error": msg,
-                    ]
-                )
-                if state == "permission_denied" || code == "screen_recording_denied" {
-                    screenRecordingDenied = true
-                    lastErrorCode = "screen_recording_denied"
-                }
-                callbacks.onTargetState?(attemptId, state, code, msg)
-
+                let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }; callbacks.onTargetState?(attemptId, state, code, msg)
             case "error":
-                let code = (obj["code"] as? String) ?? ""
-                let msg = (obj["error"] as? String) ?? ""
-                let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied")
-                if code == "screen_recording_denied" && !screenRecordingDenied {
-                    screenRecordingDenied = true
-                }
-                if !code.isEmpty { lastErrorCode = code }
-                if error != msg { error = msg }
-                if connected { connected = false }
-                recordPreFrameFailure(code: code)
-                callbacks.onServerError?(attemptId, code, msg, retryable)
-
+                let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable)
             case "pong":
-                aliveTracker.touch()
-                if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 {
-                    let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                    let diff = max(0, min(60_000, nowMs - ts))
-                    lastRTTMs = Double(diff)
-                }
-
-            default:
-                break
+                aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff) }
+            default: break
             }
             return
         }
-
         if type == "meta" {
-            let newMeta = H264StreamMeta(
-                imageWidth: (obj["imageWidth"] as? NSNumber)?.doubleValue ?? 0,
-                imageHeight: (obj["imageHeight"] as? NSNumber)?.doubleValue ?? 0,
-                logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? 0,
-                logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? 0,
-                logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? 1440,
-                logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? 900,
-                fps: max(1, (obj["fps"] as? NSNumber)?.intValue ?? 60),
-                codec: obj["codec"] as? String ?? "h264",
-                preset: obj["preset"] as? String ?? "",
-                bitrateKbps: (obj["bitrateKbps"] as? NSNumber)?.intValue ?? 0
-            )
-            let isMidStream = hadMetaInCurrentGen || hadFirstFrameInCurrentGen
-            hadMetaInCurrentGen = true
-            if meta != newMeta { meta = newMeta }
-            decoder.updateFPSScale(Int32(newMeta.fps))
-            if isMidStream {
-                requestKeyframe()
-            } else {
-                decoder.requestKeyframe()
-            }
-            if !error.isEmpty { error = "" }
+            let newMeta = H264StreamMeta(imageWidth: (obj["imageWidth"] as? NSNumber)?.doubleValue ?? 0, imageHeight: (obj["imageHeight"] as? NSNumber)?.doubleValue ?? 0, logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? 0, logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? 0, logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? 1440, logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? 900, fps: max(1, (obj["fps"] as? NSNumber)?.intValue ?? 60), codec: obj["codec"] as? String ?? "h264", preset: obj["preset"] as? String ?? "", bitrateKbps: (obj["bitrateKbps"] as? NSNumber)?.intValue ?? 0); let isMidStream = hadMetaInCurrentGen || hadFirstFrameInCurrentGen; hadMetaInCurrentGen = true; if meta != newMeta { meta = newMeta }; decoder.updateFPSScale(Int32(newMeta.fps)); if isMidStream { requestKeyframe() } else { decoder.requestKeyframe() }; if !error.isEmpty { error = "" }
         } else if type == "target_state" {
-            let state = (obj["state"] as? String) ?? ""
-            let code = (obj["code"] as? String) ?? ""
-            let msg = (obj["error"] as? String) ?? ""
-            if state == "permission_denied" || code == "screen_recording_denied" {
-                screenRecordingDenied = true
-                lastErrorCode = "screen_recording_denied"
-            }
+            let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }
             callbacks.onTargetState?(attemptId, state, code, msg)
         } else if type == "error" {
-            let code = obj["code"] as? String ?? ""
-            let msg = obj["error"] as? String ?? ""
-            if code == "screen_recording_denied" && !screenRecordingDenied {
-                screenRecordingDenied = true
-            }
-            if !code.isEmpty { lastErrorCode = code }
-            if error != msg { error = msg }
-            if connected { connected = false }
-            recordPreFrameFailure(code: code)
-            callbacks.onServerError?(attemptId, code, msg, code != "screen_recording_denied")
+            let code = obj["code"] as? String ?? ""; let msg = obj["error"] as? String ?? ""; if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, code != "screen_recording_denied")
         }
     }
 }
-
 private final class H264DecoderWorker: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive)
-    private let counterLock = NSLock()
-    private var frameCounter = 0
-    private var droppedCounter = 0
-    private var pendingFrameCount = 0
-    private var fastNeedKeyframe = true
-    private var lastKeyframeRequestAt: CFAbsoluteTime = 0
-
+    private let queue = DispatchQueue(label: "pebble.h264.decode", qos: .userInteractive); private let counterLock = NSLock(); private var frameCounter = 0; private var droppedCounter = 0; private var pendingFrameCount = 0; private var fastNeedKeyframe = true; private var lastKeyframeRequestAt: CFAbsoluteTime = 0
     private weak var sidebarLayer: AVSampleBufferDisplayLayer?
     private weak var stageLayer: AVSampleBufferDisplayLayer?
     private var failedObserverToken: NSObjectProtocol?
     private weak var observedLayer: AVSampleBufferDisplayLayer?
-    private var currentFirstFrameHandler: (@Sendable () -> Void)?
-    private var currentNeedKeyframeHandler: (@Sendable () -> Void)?
+    private var currentFirstFrameHandler: (@Sendable () -> Void)?; private var currentNeedKeyframeHandler: (@Sendable () -> Void)?
     private var currentDecodeFailureHandler: (@Sendable (String) -> Void)?
-
     private var activeGeneration = 0
-    private var formatDesc: CMVideoFormatDescription?
-    private var vpsData: Data?
-    private var spsData: Data?
-    private var ppsData: Data?
-
-    private var cachedV2Codec: DesktopV2Codec?
-    private var cachedV2Config: DesktopV2CodecConfig?
-    private var cachedV2ConfigEpoch: UInt16 = 0
-    private var lastV2KeyFrame: (header: DesktopV2FrameHeader, payload: Data)?
-    private var lastV1KeyPacket: Data?
-    private var pendingReplayOnAttach = false
-
-    private var needKeyframe = true
-    private var reportedConnected = false
-    private var ptsCounter: Int64 = 0
-    private var fpsScale: Int32 = 30
-
-    private var activeLayer: AVSampleBufferDisplayLayer? {
-        stageLayer ?? sidebarLayer
-    }
-
+    private var formatDesc: CMVideoFormatDescription?; private var vpsData: Data?; private var spsData: Data?; private var ppsData: Data?
+    private var cachedV2Codec: DesktopV2Codec?; private var cachedV2Config: DesktopV2CodecConfig?; private var cachedV2ConfigEpoch: UInt16 = 0
+    private var lastV2KeyFrame: (header: DesktopV2FrameHeader, payload: Data)?; private var lastV1KeyPacket: Data?
+    private var pendingReplayOnAttach = false; private var needKeyframe = true; private var reportedConnected = false; private var ptsCounter: Int64 = 0; private var fpsScale: Int32 = 30; private var activeLayer: AVSampleBufferDisplayLayer? { stageLayer ?? sidebarLayer }
     deinit {
-        if let tok = failedObserverToken {
-            NotificationCenter.default.removeObserver(tok)
-        }
+        if let tok = failedObserverToken { NotificationCenter.default.removeObserver(tok) }
     }
-
-    func attach(
-        layer: AVSampleBufferDisplayLayer,
-        owner: DesktopStreamOwner,
-        onFirstFrame: @escaping @Sendable () -> Void,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
+    func attach(layer: AVSampleBufferDisplayLayer, owner: DesktopStreamOwner, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let prev = self.activeLayer
+            guard let self else { return }; let prev = self.activeLayer
             switch owner {
-            case .stage: self.stageLayer = layer
-            case .sidebar: self.sidebarLayer = layer
+            case .stage: self.stageLayer = layer; case .sidebar: self.sidebarLayer = layer
             }
-            let next = self.activeLayer
-            self.installFailureObserverIfNeeded(for: next)
+            let next = self.activeLayer; self.installFailureObserverIfNeeded(for: next)
             if let next, (next !== prev || !self.reportedConnected || self.pendingReplayOnAttach) {
-                self.pendingReplayOnAttach = false
-                let firstFrame = self.currentFirstFrameHandler ?? onFirstFrame
-                let needKey = self.currentNeedKeyframeHandler ?? onNeedKeyframe
-                let decodeFail = self.currentDecodeFailureHandler ?? onDecodeFailure
-                self.replayCachedKeyframe(
-                    onto: next,
-                    onFirstFrame: firstFrame,
-                    onNeedKeyframe: needKey,
-                    onDecodeFailure: decodeFail
-                )
+                self.pendingReplayOnAttach = false; let firstFrame = self.currentFirstFrameHandler ?? onFirstFrame; let needKey = self.currentNeedKeyframeHandler ?? onNeedKeyframe; let decodeFail = self.currentDecodeFailureHandler ?? onDecodeFailure; self.replayCachedKeyframe(onto: next, onFirstFrame: firstFrame, onNeedKeyframe: needKey, onDecodeFailure: decodeFail)
             }
         }
     }
-
-    func detach(
-        layer: AVSampleBufferDisplayLayer,
-        owner: DesktopStreamOwner,
-        onFirstFrame: @escaping @Sendable () -> Void,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
+    func detach(layer: AVSampleBufferDisplayLayer, owner: DesktopStreamOwner, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self else { return }
-            let prev = self.activeLayer
+            guard let self else { return }; let prev = self.activeLayer
             switch owner {
-            case .stage:
-                if self.stageLayer === layer { self.stageLayer = nil }
-            case .sidebar:
-                if self.sidebarLayer === layer { self.sidebarLayer = nil }
+            case .stage: if self.stageLayer === layer { self.stageLayer = nil }; case .sidebar: if self.sidebarLayer === layer { self.sidebarLayer = nil }
             }
-            let next = self.activeLayer
-            self.installFailureObserverIfNeeded(for: next)
+            let next = self.activeLayer; self.installFailureObserverIfNeeded(for: next)
             if let next, next !== prev {
-                let firstFrame = self.currentFirstFrameHandler ?? onFirstFrame
-                let needKey = self.currentNeedKeyframeHandler ?? onNeedKeyframe
-                let decodeFail = self.currentDecodeFailureHandler ?? onDecodeFailure
-                self.replayCachedKeyframe(
-                    onto: next,
-                    onFirstFrame: firstFrame,
-                    onNeedKeyframe: needKey,
-                    onDecodeFailure: decodeFail
-                )
+                let firstFrame = self.currentFirstFrameHandler ?? onFirstFrame; let needKey = self.currentNeedKeyframeHandler ?? onNeedKeyframe; let decodeFail = self.currentDecodeFailureHandler ?? onDecodeFailure; self.replayCachedKeyframe(onto: next, onFirstFrame: firstFrame, onNeedKeyframe: needKey, onDecodeFailure: decodeFail)
             }
         }
     }
-
     private func installFailureObserverIfNeeded(for layer: AVSampleBufferDisplayLayer?) {
-        if observedLayer === layer && (layer == nil || failedObserverToken != nil) {
-            return
-        }
-        if let tok = failedObserverToken {
-            NotificationCenter.default.removeObserver(tok)
-            failedObserverToken = nil
-        }
-        observedLayer = layer
-        guard let layer else { return }
-        failedObserverToken = NotificationCenter.default.addObserver(
-            forName: .AVSampleBufferDisplayLayerFailedToDecode,
-            object: layer,
-            queue: nil
-        ) { [weak self] note in
-            let errDesc = (note.userInfo?[AVSampleBufferDisplayLayerFailedToDecodeNotificationErrorKey] as? NSError)?.localizedDescription
-                ?? layer.sampleBufferRenderer.error?.localizedDescription
-                ?? "AVSampleBufferDisplayLayer failed to decode"
+        if observedLayer === layer && (layer == nil || failedObserverToken != nil) { return }; if let tok = failedObserverToken { NotificationCenter.default.removeObserver(tok); failedObserverToken = nil }; observedLayer = layer; guard let layer else { return }
+        failedObserverToken = NotificationCenter.default.addObserver(forName: .AVSampleBufferDisplayLayerFailedToDecode, object: layer, queue: nil) { [weak self] note in
+            let errDesc = (note.userInfo?[AVSampleBufferDisplayLayerFailedToDecodeNotificationErrorKey] as? NSError)?.localizedDescription ?? layer.sampleBufferRenderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer failed to decode"
             self?.queue.async { [weak self] in
-                guard let self, self.activeLayer === layer else { return }
-                self.needKeyframe = true
-                self.setFastNeedKeyframe(true)
-                layer.sampleBufferRenderer.flush()
-                self.currentDecodeFailureHandler?(errDesc)
+                guard let self, self.activeLayer === layer else { return }; self.needKeyframe = true; self.setFastNeedKeyframe(true); layer.sampleBufferRenderer.flush(); self.currentDecodeFailureHandler?(errDesc)
             }
         }
     }
-
-    private func replayCachedKeyframe(
-        onto layer: AVSampleBufferDisplayLayer,
-        onFirstFrame: @escaping @Sendable () -> Void,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
+    private func replayCachedKeyframe(onto layer: AVSampleBufferDisplayLayer, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         if let key = lastV2KeyFrame {
             if formatDesc == nil, let cfg = cachedV2Config, let codec = cachedV2Codec {
-                if !buildV2FormatDesc(codec: codec, config: cfg, onDecodeFailure: onDecodeFailure) {
-                    return
-                }
+                if !buildV2FormatDesc(codec: codec, config: cfg, onDecodeFailure: onDecodeFailure) { return }
             }
             if let fmt = formatDesc {
-                let ok = enqueueZeroCopyAVCC(
-                    payload: key.payload,
-                    formatDesc: fmt,
-                    isKey: true,
-                    onto: layer,
-                    onNeedKeyframe: onNeedKeyframe,
-                    onDecodeFailure: onDecodeFailure
-                )
+                let ok = enqueueZeroCopyAVCC(payload: key.payload, formatDesc: fmt, isKey: true, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
                 if ok {
                     needKeyframe = false
                     if !reportedConnected {
-                        reportedConnected = true
-                        onFirstFrame()
+                        reportedConnected = true; onFirstFrame()
                     }
-                    onNeedKeyframe()
-                    return
+                    onNeedKeyframe(); return
                 }
             }
         } else if let pkt = lastV1KeyPacket {
-            let ok = decodeAndEnqueueV1(
-                pkt,
-                onto: layer,
-                trackStats: !reportedConnected,
-                onFirstFrame: reportedConnected ? nil : onFirstFrame,
-                onNeedKeyframe: onNeedKeyframe,
-                onDecodeFailure: onDecodeFailure
-            )
+            let ok = decodeAndEnqueueV1(pkt, onto: layer, trackStats: !reportedConnected, onFirstFrame: reportedConnected ? nil : onFirstFrame, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
             if ok {
-                needKeyframe = true
-                onNeedKeyframe()
-                return
+                needKeyframe = true; onNeedKeyframe(); return
             }
         }
         if activeGeneration > 0 {
-            needKeyframe = true
-            onNeedKeyframe()
+            needKeyframe = true; onNeedKeyframe()
         }
     }
-
-    func reset(
-        generation: Int,
-        fpsScale: Int32,
-        removeDisplayedImage: Bool = true,
-        onFirstFrame: (@Sendable () -> Void)? = nil,
-        onNeedKeyframe: (@Sendable () -> Void)? = nil,
-        onDecodeFailure: (@Sendable (String) -> Void)? = nil
-    ) {
-        counterLock.lock()
-        frameCounter = 0
-        pendingFrameCount = 0
-        fastNeedKeyframe = true
-        counterLock.unlock()
+    func reset(generation: Int, fpsScale: Int32, removeDisplayedImage: Bool = true, onFirstFrame: (@Sendable () -> Void)? = nil, onNeedKeyframe: (@Sendable () -> Void)? = nil, onDecodeFailure: (@Sendable (String) -> Void)? = nil) {
+        counterLock.lock(); frameCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; counterLock.unlock()
         queue.async { [weak self] in
-            guard let self else { return }
-            self.activeGeneration = generation
-            self.currentFirstFrameHandler = onFirstFrame
-            self.currentNeedKeyframeHandler = onNeedKeyframe
-            self.currentDecodeFailureHandler = onDecodeFailure
-            self.fpsScale = max(1, fpsScale)
-            self.formatDesc = nil
-            self.vpsData = nil
-            self.spsData = nil
-            self.ppsData = nil
-            self.cachedV2Codec = nil
-            self.cachedV2Config = nil
-            self.cachedV2ConfigEpoch = 0
-            self.lastV2KeyFrame = nil
-            self.lastV1KeyPacket = nil
-            self.pendingReplayOnAttach = false
-            self.needKeyframe = true
-            self.reportedConnected = false
-            self.ptsCounter = 0
-            self.lastKeyframeRequestAt = 0
+            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = onFirstFrame; self.currentNeedKeyframeHandler = onNeedKeyframe; self.currentDecodeFailureHandler = onDecodeFailure; self.fpsScale = max(1, fpsScale); self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.needKeyframe = true; self.reportedConnected = false; self.ptsCounter = 0; self.lastKeyframeRequestAt = 0
             if removeDisplayedImage {
-                self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-                self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
             } else {
-                self.stageLayer?.sampleBufferRenderer.flush()
-                self.sidebarLayer?.sampleBufferRenderer.flush()
+                self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush()
             }
         }
     }
-
     func stopAndFlush(generation: Int, removeDisplayedImage: Bool = true) {
-        counterLock.lock()
-        frameCounter = 0
-        pendingFrameCount = 0
-        fastNeedKeyframe = true
-        counterLock.unlock()
+        counterLock.lock(); frameCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; counterLock.unlock()
         queue.async { [weak self] in
-            guard let self else { return }
-            self.activeGeneration = generation
-            self.currentFirstFrameHandler = nil
-            self.currentNeedKeyframeHandler = nil
-            self.currentDecodeFailureHandler = nil
-            self.formatDesc = nil
-            self.vpsData = nil
-            self.spsData = nil
-            self.ppsData = nil
-            self.cachedV2Codec = nil
-            self.cachedV2Config = nil
-            self.cachedV2ConfigEpoch = 0
-            self.lastV2KeyFrame = nil
-            self.lastV1KeyPacket = nil
-            self.pendingReplayOnAttach = false
-            self.needKeyframe = true
-            self.reportedConnected = false
+            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.needKeyframe = true; self.reportedConnected = false
             if removeDisplayedImage {
-                self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-                self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
             } else {
-                self.stageLayer?.sampleBufferRenderer.flush()
-                self.sidebarLayer?.sampleBufferRenderer.flush()
+                self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush()
             }
         }
     }
-
     func updateFPSScale(_ fps: Int32) {
-        queue.async { [weak self] in
-            self?.fpsScale = max(1, fps)
-        }
+        queue.async { [weak self] in self?.fpsScale = max(1, fps) }
     }
-
     func requestKeyframe() {
-        counterLock.lock()
-        fastNeedKeyframe = true
-        counterLock.unlock()
-        queue.async { [weak self] in
-            self?.needKeyframe = true
-        }
+        counterLock.lock(); fastNeedKeyframe = true; counterLock.unlock(); queue.async { [weak self] in self?.needKeyframe = true }
     }
-
     private func setFastNeedKeyframe(_ value: Bool) {
-        counterLock.lock()
-        fastNeedKeyframe = value
-        counterLock.unlock()
+        counterLock.lock(); fastNeedKeyframe = value; counterLock.unlock()
     }
-
     private func requestKeyframeThrottled(_ handler: @escaping @Sendable () -> Void) {
         let now = CFAbsoluteTimeGetCurrent()
         if now - lastKeyframeRequestAt >= 0.3 {
-            lastKeyframeRequestAt = now
-            handler()
+            lastKeyframeRequestAt = now; handler()
         }
     }
-
     func drainFrameCount() -> Int {
-        counterLock.lock()
-        let c = frameCounter
-        frameCounter = 0
-        counterLock.unlock()
-        return c
+        counterLock.lock(); let c = frameCounter; frameCounter = 0; counterLock.unlock(); return c
     }
-
     func drainQoSStats() -> (decoded: Int, dropped: Int, queueDepth: Int) {
-        counterLock.lock()
-        let dec = frameCounter
-        let drp = droppedCounter
-        let qd = pendingFrameCount
-        frameCounter = 0
-        droppedCounter = 0
-        counterLock.unlock()
-        return (dec, drp, qd)
+        counterLock.lock(); let dec = frameCounter; let drp = droppedCounter; let qd = pendingFrameCount; frameCounter = 0; droppedCounter = 0; counterLock.unlock(); return (dec, drp, qd)
     }
-
-    func enqueueV2Config(
-        header: DesktopV2FrameHeader,
-        config: DesktopV2CodecConfig,
-        generation: Int,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
+    func enqueueV2Config(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig, generation: Int, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self, self.activeGeneration == generation else { return }
-            let changed = self.cachedV2Config != config
-                || self.cachedV2Codec != header.codec
-                || self.cachedV2ConfigEpoch != header.streamEpoch
-            self.cachedV2Codec = header.codec
-            self.cachedV2Config = config
-            self.cachedV2ConfigEpoch = header.streamEpoch
+            guard let self, self.activeGeneration == generation else { return }; let changed = self.cachedV2Config != config || self.cachedV2Codec != header.codec || self.cachedV2ConfigEpoch != header.streamEpoch; self.cachedV2Codec = header.codec; self.cachedV2Config = config; self.cachedV2ConfigEpoch = header.streamEpoch
             if changed {
-                self.lastV2KeyFrame = nil
-                self.needKeyframe = true
-                self.setFastNeedKeyframe(true)
-                if self.formatDesc != nil {
-                    self.activeLayer?.sampleBufferRenderer.flush()
-                }
+                self.lastV2KeyFrame = nil; self.needKeyframe = true; self.setFastNeedKeyframe(true); if self.formatDesc != nil { self.activeLayer?.sampleBufferRenderer.flush() }
             }
             _ = self.buildV2FormatDesc(codec: header.codec, config: config, onDecodeFailure: onDecodeFailure)
         }
     }
-
-    func enqueueV2Frame(
-        header: DesktopV2FrameHeader,
-        payload: Data,
-        generation: Int,
-        onFirstFrame: @escaping @Sendable () -> Void,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
-        let isKey = header.flags.contains(.key)
-        counterLock.lock()
+    func enqueueV2Frame(header: DesktopV2FrameHeader, payload: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
+        let isKey = header.flags.contains(.key); counterLock.lock()
         if !isKey && (fastNeedKeyframe || pendingFrameCount >= 8) {
-            let shouldRequest = !fastNeedKeyframe
-            fastNeedKeyframe = true
-            droppedCounter += 1
-            counterLock.unlock()
+            let shouldRequest = !fastNeedKeyframe; fastNeedKeyframe = true; droppedCounter += 1; counterLock.unlock()
             if shouldRequest {
                 queue.async { [weak self] in
-                    guard let self, self.activeGeneration == generation else { return }
-                    self.needKeyframe = true
-                    self.requestKeyframeThrottled(onNeedKeyframe)
+                    guard let self, self.activeGeneration == generation else { return }; self.needKeyframe = true; self.requestKeyframeThrottled(onNeedKeyframe)
                 }
             }
             return
         }
-        if isKey {
-            fastNeedKeyframe = false
-        }
-        pendingFrameCount += 1
-        counterLock.unlock()
-
+        if isKey { fastNeedKeyframe = false }; pendingFrameCount += 1; counterLock.unlock()
         queue.async { [weak self] in
             guard let self else { return }
             defer {
-                self.counterLock.lock()
-                if self.pendingFrameCount > 0 {
-                    self.pendingFrameCount -= 1
-                }
-                self.counterLock.unlock()
+                self.counterLock.lock(); if self.pendingFrameCount > 0 { self.pendingFrameCount -= 1 }; self.counterLock.unlock()
             }
-            guard self.activeGeneration == generation else { return }
-            let isIdle = header.flags.contains(.idleHeartbeat)
-
+            guard self.activeGeneration == generation else { return }; let isIdle = header.flags.contains(.idleHeartbeat)
             guard DesktopV2CodecConfig.validateAVCCAccessUnit(payload) else {
-                onDecodeFailure("Invalid AVCC/HVCC access unit framing")
-                return
+                onDecodeFailure("Invalid AVCC/HVCC access unit framing"); return
             }
-
-            if isKey {
-                self.lastV2KeyFrame = (header, payload)
-            }
-
+            if isKey { self.lastV2KeyFrame = (header, payload) }
             if self.needKeyframe && !isKey {
-                self.setFastNeedKeyframe(true)
-                return
+                self.setFastNeedKeyframe(true); return
             }
-
             if self.formatDesc == nil, let cfg = self.cachedV2Config, let codec = self.cachedV2Codec {
-                if !self.buildV2FormatDesc(codec: codec, config: cfg, onDecodeFailure: onDecodeFailure) {
-                    return
-                }
+                if !self.buildV2FormatDesc(codec: codec, config: cfg, onDecodeFailure: onDecodeFailure) { return }
             }
-
             guard let fmt = self.formatDesc else {
                 if isKey {
-                    self.needKeyframe = true
-                    self.setFastNeedKeyframe(true)
-                    self.requestKeyframeThrottled(onNeedKeyframe)
+                    self.needKeyframe = true; self.setFastNeedKeyframe(true); self.requestKeyframeThrottled(onNeedKeyframe)
                 }
                 return
             }
-
-            guard let layer = self.activeLayer else {
-                self.pendingReplayOnAttach = true
-                return
-            }
-
-            self.installFailureObserverIfNeeded(for: layer)
-
-            if isKey && header.flags.contains(.discontinuity) {
-                layer.sampleBufferRenderer.flush()
-            }
-
-            let ok = self.enqueueZeroCopyAVCC(
-                payload: payload,
-                formatDesc: fmt,
-                isKey: isKey,
-                onto: layer,
-                onNeedKeyframe: onNeedKeyframe,
-                onDecodeFailure: onDecodeFailure
-            )
+            guard let layer = self.activeLayer else { self.pendingReplayOnAttach = true; return }; self.installFailureObserverIfNeeded(for: layer); if isKey && header.flags.contains(.discontinuity) { layer.sampleBufferRenderer.flush() }; let ok = self.enqueueZeroCopyAVCC(payload: payload, formatDesc: fmt, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
             if ok {
                 self.needKeyframe = false
                 if !isIdle {
-                    self.counterLock.lock()
-                    self.frameCounter += 1
-                    self.counterLock.unlock()
+                    self.counterLock.lock(); self.frameCounter += 1; self.counterLock.unlock()
                 }
                 if !self.reportedConnected {
-                    self.reportedConnected = true
-                    onFirstFrame()
+                    self.reportedConnected = true; onFirstFrame()
                 }
             }
         }
     }
-
-    @discardableResult
-    private func buildV2FormatDesc(
-        codec: DesktopV2Codec,
-        config: DesktopV2CodecConfig,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) -> Bool {
+    @discardableResult private func buildV2FormatDesc(codec: DesktopV2Codec, config: DesktopV2CodecConfig, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
         let paramDatas = config.paramSets.map(\.data).filter { !$0.isEmpty }
         guard !paramDatas.isEmpty else {
-            onDecodeFailure("CodecConfig missing parameter sets")
-            return false
+            onDecodeFailure("CodecConfig missing parameter sets"); return false
         }
-
         switch codec {
         case .h264:
             guard paramDatas.count >= 2 else {
-                onDecodeFailure("H.264 CodecConfig requires SPS and PPS")
-                return false
+                onDecodeFailure("H.264 CodecConfig requires SPS and PPS"); return false
             }
             let status = createH264FormatDesc(paramSets: paramDatas)
             if status != noErr {
-                onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))")
-                return false
+                onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false
             }
             return true
-
         case .hevc:
             guard paramDatas.count >= 3 else {
-                onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS")
-                return false
+                onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS"); return false
             }
             let status = createHEVCFormatDesc(paramSets: paramDatas)
             if status != noErr {
-                onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))")
-                return false
+                onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false
             }
             return true
-
-        case .jpeg:
-            return true
+        case .jpeg: return true
         }
     }
-
     private func createH264FormatDesc(paramSets: [Data]) -> OSStatus {
         var newDesc: CMVideoFormatDescription?
-        let status = withParameterSetPointers(paramSets) { ptrs, sizes in
-            CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSetCount: paramSets.count,
-                parameterSetPointers: ptrs,
-                parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4,
-                formatDescriptionOut: &newDesc
-            )
-        }
-        if status == noErr, let newDesc {
-            formatDesc = newDesc
-        }
-        return status
+        let status = withParameterSetPointers(paramSets) { ptrs, sizes in CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: paramSets.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &newDesc) }; if status == noErr, let newDesc { formatDesc = newDesc }; return status
     }
-
     private func createHEVCFormatDesc(paramSets: [Data]) -> OSStatus {
         var newDesc: CMVideoFormatDescription?
-        let status = withParameterSetPointers(paramSets) { ptrs, sizes in
-            CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSetCount: paramSets.count,
-                parameterSetPointers: ptrs,
-                parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4,
-                extensions: nil,
-                formatDescriptionOut: &newDesc
-            )
-        }
-        if status == noErr, let newDesc {
-            formatDesc = newDesc
-        }
-        return status
+        let status = withParameterSetPointers(paramSets) { ptrs, sizes in CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: paramSets.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &newDesc) }; if status == noErr, let newDesc { formatDesc = newDesc }; return status
     }
-
-    private func withParameterSetPointers(
-        _ datas: [Data],
-        _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus
-    ) -> OSStatus {
-        let nsDatas = datas.map { $0 as NSData }
-        var pointers: [UnsafePointer<UInt8>] = []
-        var sizes: [Int] = []
-        pointers.reserveCapacity(nsDatas.count)
-        sizes.reserveCapacity(nsDatas.count)
+    private func withParameterSetPointers(_ datas: [Data], _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus) -> OSStatus {
+        let nsDatas = datas.map { $0 as NSData }; var pointers: [UnsafePointer<UInt8>] = []; var sizes: [Int] = []; pointers.reserveCapacity(nsDatas.count); sizes.reserveCapacity(nsDatas.count)
         for d in nsDatas {
-            pointers.append(d.bytes.assumingMemoryBound(to: UInt8.self))
-            sizes.append(d.length)
+            pointers.append(d.bytes.assumingMemoryBound(to: UInt8.self)); sizes.append(d.length)
         }
         return withExtendedLifetime(nsDatas) {
             pointers.withUnsafeBufferPointer { ptrBuf in
                 sizes.withUnsafeBufferPointer { sizeBuf in
-                    guard let pBase = ptrBuf.baseAddress, let sBase = sizeBuf.baseAddress else {
-                        return -1
-                    }
-                    return body(pBase, sBase)
+                    guard let pBase = ptrBuf.baseAddress, let sBase = sizeBuf.baseAddress else { return -1 }; return body(pBase, sBase)
                 }
             }
         }
     }
-
-    private func enqueueZeroCopyAVCC(
-        payload: Data,
-        formatDesc: CMVideoFormatDescription,
-        isKey: Bool,
-        onto layer: AVSampleBufferDisplayLayer,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) -> Bool {
-        let totalLen = payload.count
-        guard totalLen > 0 else { return false }
-
-        let nsData = payload as NSData
-        let retained = Unmanaged.passRetained(nsData).toOpaque()
+    private func enqueueZeroCopyAVCC(payload: Data, formatDesc: CMVideoFormatDescription, isKey: Bool, onto layer: AVSampleBufferDisplayLayer, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
+        let totalLen = payload.count; guard totalLen > 0 else { return false }; let nsData = payload as NSData; let retained = Unmanaged.passRetained(nsData).toOpaque()
         var customSource = CMBlockBufferCustomBlockSource(
             version: kCMBlockBufferCustomBlockSourceVersion,
             AllocateBlock: nil,
             FreeBlock: { refCon, _, _ in
-                if let refCon {
-                    Unmanaged<NSData>.fromOpaque(refCon).release()
-                }
+                if let refCon { Unmanaged<NSData>.fromOpaque(refCon).release() }
             },
             refCon: retained
         )
-
         var blockBuf: CMBlockBuffer?
-        let bStatus = CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: UnsafeMutableRawPointer(mutating: nsData.bytes),
-            blockLength: totalLen,
-            blockAllocator: nil,
-            customBlockSource: &customSource,
-            offsetToData: 0,
-            dataLength: totalLen,
-            flags: 0,
-            blockBufferOut: &blockBuf
-        )
+        let bStatus = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: UnsafeMutableRawPointer(mutating: nsData.bytes), blockLength: totalLen, blockAllocator: nil, customBlockSource: &customSource, offsetToData: 0, dataLength: totalLen, flags: 0, blockBufferOut: &blockBuf)
         guard bStatus == noErr, let blockBuf else {
-            Unmanaged<NSData>.fromOpaque(retained).release()
-            onDecodeFailure("CMBlockBufferCreateWithMemoryBlock failed (OSStatus \(bStatus))")
-            return false
+            Unmanaged<NSData>.fromOpaque(retained).release(); onDecodeFailure("CMBlockBufferCreateWithMemoryBlock failed (OSStatus \(bStatus))"); return false
         }
-
-        return enqueueBlockBuffer(
-            blockBuf,
-            totalLen: totalLen,
-            formatDesc: formatDesc,
-            isKey: isKey,
-            onto: layer,
-            onNeedKeyframe: onNeedKeyframe,
-            onDecodeFailure: onDecodeFailure
-        )
+        return enqueueBlockBuffer(blockBuf, totalLen: totalLen, formatDesc: formatDesc, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
     }
-
-    private func enqueueBlockBuffer(
-        _ blockBuf: CMBlockBuffer,
-        totalLen: Int,
-        formatDesc: CMVideoFormatDescription,
-        isKey: Bool,
-        onto layer: AVSampleBufferDisplayLayer,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) -> Bool {
-        ptsCounter += 1
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: fpsScale),
-            presentationTimeStamp: CMTime(value: ptsCounter, timescale: fpsScale),
-            decodeTimeStamp: .invalid
-        )
-        var sampleSize = totalLen
+    private func enqueueBlockBuffer(_ blockBuf: CMBlockBuffer, totalLen: Int, formatDesc: CMVideoFormatDescription, isKey: Bool, onto layer: AVSampleBufferDisplayLayer, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
+        ptsCounter += 1; var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: fpsScale), presentationTimeStamp: CMTime(value: ptsCounter, timescale: fpsScale), decodeTimeStamp: .invalid); var sampleSize = totalLen
         var sampleBuf: CMSampleBuffer?
-        let sStatus = CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: blockBuf,
-            formatDescription: formatDesc,
-            sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sampleBuf
-        )
+        let sStatus = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: blockBuf, formatDescription: formatDesc, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuf)
         guard sStatus == noErr, let sampleBuf else {
-            onDecodeFailure("CMSampleBufferCreateReady failed (OSStatus \(sStatus))")
-            return false
+            onDecodeFailure("CMSampleBufferCreateReady failed (OSStatus \(sStatus))"); return false
         }
-
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuf, createIfNecessary: true) {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
-            if !isKey {
-                CFDictionarySetValue(
-                    dict,
-                    Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
-                    Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-                )
-            }
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self); CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()); if !isKey { CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()) }
         }
-
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed {
-            let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer status failed"
-            renderer.flush()
-            onDecodeFailure(desc)
+            let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer status failed"; renderer.flush(); onDecodeFailure(desc)
             if !isKey {
-                needKeyframe = true
-                setFastNeedKeyframe(true)
-                requestKeyframeThrottled(onNeedKeyframe)
-                return false
+                needKeyframe = true; setFastNeedKeyframe(true); requestKeyframeThrottled(onNeedKeyframe); return false
             }
         } else if renderer.requiresFlushToResumeDecoding {
             renderer.flush()
             if !isKey {
-                needKeyframe = true
-                setFastNeedKeyframe(true)
-                requestKeyframeThrottled(onNeedKeyframe)
-                return false
+                needKeyframe = true; setFastNeedKeyframe(true); requestKeyframeThrottled(onNeedKeyframe); return false
             }
         } else if !renderer.isReadyForMoreMediaData {
-            if isKey {
-                renderer.flush()
-            } else {
-                needKeyframe = true
-                setFastNeedKeyframe(true)
-                requestKeyframeThrottled(onNeedKeyframe)
-                return false
+            if isKey { renderer.flush() } else {
+                needKeyframe = true; setFastNeedKeyframe(true); requestKeyframeThrottled(onNeedKeyframe); return false
             }
         }
-
         renderer.enqueue(sampleBuf)
-
         if renderer.status == .failed {
-            let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer failed after enqueue"
-            renderer.flush()
-            needKeyframe = true
-            setFastNeedKeyframe(true)
-            onDecodeFailure(desc)
-            requestKeyframeThrottled(onNeedKeyframe)
-            return false
+            let desc = renderer.error?.localizedDescription ?? "AVSampleBufferDisplayLayer failed after enqueue"; renderer.flush(); needKeyframe = true; setFastNeedKeyframe(true); onDecodeFailure(desc); requestKeyframeThrottled(onNeedKeyframe); return false
         }
         return true
     }
-
-    func enqueueV1Packet(
-        _ packet: Data,
-        generation: Int,
-        onFirstFrame: @escaping @Sendable () -> Void,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) {
+    func enqueueV1Packet(_ packet: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self, self.activeGeneration == generation else { return }
-            guard packet.count > 2 else { return }
-            let kind = packet[packet.startIndex]
-            let isKey = (kind == 0x02 || kind == 0x04)
-            if isKey {
-                self.lastV1KeyPacket = packet
-            }
-            guard let layer = self.activeLayer else {
-                self.pendingReplayOnAttach = true
-                return
-            }
-            self.installFailureObserverIfNeeded(for: layer)
-            _ = self.decodeAndEnqueueV1(
-                packet,
-                onto: layer,
-                trackStats: true,
-                onFirstFrame: onFirstFrame,
-                onNeedKeyframe: onNeedKeyframe,
-                onDecodeFailure: onDecodeFailure
-            )
+            guard let self, self.activeGeneration == generation else { return }; guard packet.count > 2 else { return }; let kind = packet[packet.startIndex]; let isKey = (kind == 0x02 || kind == 0x04); if isKey { self.lastV1KeyPacket = packet }; guard let layer = self.activeLayer else { self.pendingReplayOnAttach = true; return }; self.installFailureObserverIfNeeded(for: layer); _ = self.decodeAndEnqueueV1(packet, onto: layer, trackStats: true, onFirstFrame: onFirstFrame, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
         }
     }
-
-    @discardableResult
-    private func decodeAndEnqueueV1(
-        _ packet: Data,
-        onto layer: AVSampleBufferDisplayLayer,
-        trackStats: Bool,
-        onFirstFrame: (@Sendable () -> Void)?,
-        onNeedKeyframe: @escaping @Sendable () -> Void,
-        onDecodeFailure: @escaping @Sendable (String) -> Void
-    ) -> Bool {
-        guard packet.count > 2 else { return false }
-        let kind = packet[packet.startIndex]
-        guard kind == 0x02 || kind == 0x03 || kind == 0x04 || kind == 0x05 else { return false }
-        let isKey = (kind == 0x02 || kind == 0x04)
-        let isHEVC = (kind == 0x04 || kind == 0x05)
-        if trackStats && needKeyframe && !isKey { return false }
-
-        let payload = packet.dropFirst()
-        let naluRanges = parseAnnexBNALURanges(payload)
-        if naluRanges.isEmpty { return false }
-
-        var sliceRanges: [Range<Data.Index>] = []
-        sliceRanges.reserveCapacity(naluRanges.count)
-        var vpsChanged = false
-        var spsChanged = false
-        var ppsChanged = false
-
+    @discardableResult private func decodeAndEnqueueV1(_ packet: Data, onto layer: AVSampleBufferDisplayLayer, trackStats: Bool, onFirstFrame: (@Sendable () -> Void)?, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
+        guard packet.count > 2 else { return false }; let kind = packet[packet.startIndex]; guard kind == 0x02 || kind == 0x03 || kind == 0x04 || kind == 0x05 else { return false }; let isKey = (kind == 0x02 || kind == 0x04); let isHEVC = (kind == 0x04 || kind == 0x05); if trackStats && needKeyframe && !isKey { return false }; let payload = packet.dropFirst(); let naluRanges = parseAnnexBNALURanges(payload); if naluRanges.isEmpty { return false }; var sliceRanges: [Range<Data.Index>] = []; sliceRanges.reserveCapacity(naluRanges.count); var vpsChanged = false; var spsChanged = false; var ppsChanged = false
         for range in naluRanges {
-            guard !range.isEmpty else { continue }
-            let first = payload[range.lowerBound]
+            guard !range.isEmpty else { continue }; let first = payload[range.lowerBound]
             if isHEVC {
                 let nalType = (first >> 1) & 0x3F
                 switch nalType {
                 case 32:
-                    let nalu = payload[range]
-                    if vpsData != nalu { vpsData = Data(nalu); vpsChanged = true }
+                    let nalu = payload[range]; if vpsData != nalu { vpsData = Data(nalu); vpsChanged = true }
                 case 33:
-                    let nalu = payload[range]
-                    if spsData != nalu { spsData = Data(nalu); spsChanged = true }
+                    let nalu = payload[range]; if spsData != nalu { spsData = Data(nalu); spsChanged = true }
                 case 34:
-                    let nalu = payload[range]
-                    if ppsData != nalu { ppsData = Data(nalu); ppsChanged = true }
-                case 0...9, 16...21:
-                    sliceRanges.append(range)
-                default:
-                    break
+                    let nalu = payload[range]; if ppsData != nalu { ppsData = Data(nalu); ppsChanged = true }
+                case 0...9, 16...21: sliceRanges.append(range); default: break
                 }
             } else {
                 let nalType = first & 0x1F
                 switch nalType {
                 case 7:
-                    let nalu = payload[range]
-                    if spsData != nalu { spsData = Data(nalu); spsChanged = true }
+                    let nalu = payload[range]; if spsData != nalu { spsData = Data(nalu); spsChanged = true }
                 case 8:
-                    let nalu = payload[range]
-                    if ppsData != nalu { ppsData = Data(nalu); ppsChanged = true }
-                case 5, 1:
-                    sliceRanges.append(range)
-                default:
-                    break
+                    let nalu = payload[range]; if ppsData != nalu { ppsData = Data(nalu); ppsChanged = true }
+                case 5, 1: sliceRanges.append(range); default: break
                 }
             }
         }
-
         if isHEVC {
-            if isKey, (formatDesc == nil || vpsChanged || spsChanged || ppsChanged),
-               let vps = vpsData, let sps = spsData, let pps = ppsData {
-                if formatDesc != nil {
-                    layer.sampleBufferRenderer.flush()
-                }
-                let status = createHEVCFormatDesc(paramSets: [vps, sps, pps])
+            if isKey, (formatDesc == nil || vpsChanged || spsChanged || ppsChanged), let vps = vpsData, let sps = spsData, let pps = ppsData {
+                if formatDesc != nil { layer.sampleBufferRenderer.flush() }; let status = createHEVCFormatDesc(paramSets: [vps, sps, pps])
                 if status != noErr {
-                    onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))")
-                    return false
+                    onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false
                 }
             }
         } else {
-            if isKey, (formatDesc == nil || spsChanged || ppsChanged),
-               let sps = spsData, let pps = ppsData {
-                if formatDesc != nil {
-                    layer.sampleBufferRenderer.flush()
-                }
-                let status = createH264FormatDesc(paramSets: [sps, pps])
+            if isKey, (formatDesc == nil || spsChanged || ppsChanged), let sps = spsData, let pps = ppsData {
+                if formatDesc != nil { layer.sampleBufferRenderer.flush() }; let status = createH264FormatDesc(paramSets: [sps, pps])
                 if status != noErr {
-                    onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))")
-                    return false
+                    onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false
                 }
             }
         }
-
-        guard !sliceRanges.isEmpty, let fmt = formatDesc else { return false }
-
-        var totalLen = 0
-        for r in sliceRanges { totalLen += 4 + r.count }
-        var avcc = Data(capacity: totalLen)
+        guard !sliceRanges.isEmpty, let fmt = formatDesc else { return false }; var totalLen = 0; for r in sliceRanges { totalLen += 4 + r.count }; var avcc = Data(capacity: totalLen)
         for r in sliceRanges {
-            var lenBE = UInt32(r.count).bigEndian
-            withUnsafeBytes(of: &lenBE) { avcc.append(contentsOf: $0) }
-            avcc.append(payload[r])
+            var lenBE = UInt32(r.count).bigEndian; withUnsafeBytes(of: &lenBE) { avcc.append(contentsOf: $0) }; avcc.append(payload[r])
         }
-
-        if enqueueZeroCopyAVCC(
-            payload: avcc,
-            formatDesc: fmt,
-            isKey: isKey,
-            onto: layer,
-            onNeedKeyframe: onNeedKeyframe,
-            onDecodeFailure: onDecodeFailure
-        ) {
-            if isKey {
-                lastV1KeyPacket = packet
-            }
+        if enqueueZeroCopyAVCC(payload: avcc, formatDesc: fmt, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure) {
+            if isKey { lastV1KeyPacket = packet }
             if trackStats {
-                needKeyframe = false
-                counterLock.lock()
-                frameCounter += 1
-                counterLock.unlock()
+                needKeyframe = false; counterLock.lock(); frameCounter += 1; counterLock.unlock()
                 if !reportedConnected {
-                    reportedConnected = true
-                    onFirstFrame?()
+                    reportedConnected = true; onFirstFrame?()
                 }
             }
             return true
@@ -2590,248 +1007,82 @@ private final class H264DecoderWorker: @unchecked Sendable {
         return false
     }
 }
-
-@MainActor
-@Observable
+@MainActor @Observable
 final class DesktopStreamHub {
-    let controller = H264StreamController()
-    let controlClient = DesktopControlClient()
-    var cachedFallbackTarget = ""
-    var cachedFallbackImage: PlatformImage?
-    var cachedFallbackMeta: H264StreamMeta?
-
-    private struct Lease: Equatable {
-        var target: String
-        var codec: String
-        var preset: String
-        var isV2: Bool
-        var viewOnly: Bool = false
-        var trackFPS: Bool
-        var reconnectGen: Int = 0
-    }
-
-    @ObservationIgnored private var leases: [DesktopStreamOwner: Lease] = [:]
-    @ObservationIgnored private var activeTarget = ""
-    @ObservationIgnored private var activeCodec = ""
-    @ObservationIgnored private var activePreset = ""
-    @ObservationIgnored private var activeIsV2 = false
-    @ObservationIgnored private var activeViewOnly = false
-    @ObservationIgnored private var activeBaseURL = ""
-    @ObservationIgnored private var activeAuthToken = ""
-    @ObservationIgnored private var activeReconnectGen = 0
+    let controller = H264StreamController(); let controlClient = DesktopControlClient(); var cachedFallbackTarget = ""
+    var cachedFallbackImage: PlatformImage?; var cachedFallbackMeta: H264StreamMeta?
+    private struct Lease: Equatable { var target: String; var codec: String; var preset: String; var isV2: Bool; var viewOnly: Bool = false; var trackFPS: Bool; var reconnectGen: Int = 0 }; @ObservationIgnored private var leases: [DesktopStreamOwner: Lease] = [:]; @ObservationIgnored private var activeTarget = ""; @ObservationIgnored private var activeCodec = ""; @ObservationIgnored private var activePreset = ""; @ObservationIgnored private var activeIsV2 = false; @ObservationIgnored private var activeViewOnly = false; @ObservationIgnored private var activeBaseURL = ""; @ObservationIgnored private var activeAuthToken = ""; @ObservationIgnored private var activeReconnectGen = 0
     @ObservationIgnored private var stopGraceTask: Task<Void, Never>?
-
-    func acquire(
-        owner: DesktopStreamOwner,
-        hub: HubStore,
-        target: String,
-        codec: String,
-        preset: String,
-        isV2: Bool = false,
-        viewOnly: Bool = false,
-        trackFPS: Bool,
-        reconnectGen: Int = 0,
-        attemptId: Int = 0,
-        preserveDisplayedFrame: Bool = false,
-        callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()
-    ) {
-        stopGraceTask?.cancel()
-        stopGraceTask = nil
-        leases[owner] = Lease(
-            target: target,
-            codec: codec,
-            preset: preset,
-            isV2: isV2,
-            viewOnly: viewOnly,
-            trackFPS: trackFPS,
-            reconnectGen: reconnectGen
-        )
-        reconcile(
-            hub: hub,
-            attemptId: attemptId,
-            preserveDisplayedFrame: preserveDisplayedFrame,
-            callbacks: callbacks
-        )
+    func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
+        stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks)
     }
-
     func release(owner: DesktopStreamOwner, hub: HubStore? = nil, immediate: Bool = false, clearImage: Bool = false) {
         leases.removeValue(forKey: owner)
         if !leases.isEmpty {
-            if let hub {
-                reconcile(hub: hub)
-            }
-            return
+            if let hub { reconcile(hub: hub) }; return
         }
         if immediate {
-            stopVideoOnly(clearImage: clearImage)
-            return
+            stopVideoOnly(clearImage: clearImage); return
         }
         stopGraceTask?.cancel()
         stopGraceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard let self, !Task.isCancelled, self.leases.isEmpty else { return }
-            self.stopVideoOnly(clearImage: clearImage)
+            try? await Task.sleep(nanoseconds: 500_000_000); guard let self, !Task.isCancelled, self.leases.isEmpty else { return }; self.stopVideoOnly(clearImage: clearImage)
         }
     }
-
     func stopVideoOnly(clearImage: Bool = false) {
-        stopGraceTask?.cancel()
-        stopGraceTask = nil
-        leases.removeAll()
-        activeTarget = ""
-        activeCodec = ""
-        activePreset = ""
-        activeIsV2 = false
-        activeViewOnly = false
-        activeBaseURL = ""
-        activeAuthToken = ""
-        activeReconnectGen = 0
-        controller.stop(clearDisplayedImage: clearImage)
+        stopGraceTask?.cancel(); stopGraceTask = nil; leases.removeAll(); activeTarget = ""; activeCodec = ""; activePreset = ""; activeIsV2 = false; activeViewOnly = false; activeBaseURL = ""; activeAuthToken = ""; activeReconnectGen = 0; controller.stop(clearDisplayedImage: clearImage)
     }
-
     func stopNow() {
-        stopVideoOnly(clearImage: true)
-        controlClient.disconnect()
+        stopVideoOnly(clearImage: true); controlClient.disconnect()
     }
-
     func cacheFallbackFrame(target: String, image: PlatformImage, meta: H264StreamMeta?) {
-        cachedFallbackTarget = target
-        cachedFallbackImage = image
-        if let meta {
-            cachedFallbackMeta = meta
-        }
+        cachedFallbackTarget = target; cachedFallbackImage = image; if let meta { cachedFallbackMeta = meta }
     }
-
     func cachedFallback(for target: String) -> (image: PlatformImage, meta: H264StreamMeta?)? {
-        guard cachedFallbackTarget == target, let img = cachedFallbackImage else { return nil }
-        return (img, cachedFallbackMeta)
+        guard cachedFallbackTarget == target, let img = cachedFallbackImage else { return nil }; return (img, cachedFallbackMeta)
     }
-
-    func clearFallbackCache() {
-        cachedFallbackTarget = ""
-        cachedFallbackImage = nil
-        cachedFallbackMeta = nil
-    }
-
-    private func reconcile(
-        hub: HubStore,
-        attemptId: Int = 0,
-        preserveDisplayedFrame: Bool = false,
-        callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()
-    ) {
+    func clearFallbackCache() { cachedFallbackTarget = ""; cachedFallbackImage = nil; cachedFallbackMeta = nil }
+    private func reconcile(hub: HubStore, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
         guard let win = leases[.stage] ?? leases[.sidebar] else {
-            stopVideoOnly(clearImage: false)
-            return
+            stopVideoOnly(clearImage: false); return
         }
-        let canReuse = controller.isAlive
-            && activeTarget == win.target
-            && activeCodec == win.codec
-            && activeIsV2 == win.isV2
-            && activeViewOnly == win.viewOnly
-            && activeBaseURL == hub.baseURL
-            && activeAuthToken == hub.authToken
-            && activeReconnectGen == win.reconnectGen
-
+        let canReuse = controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken && activeReconnectGen == win.reconnectGen
         if canReuse {
             controller.setTrackFPS(win.trackFPS)
             if activePreset != win.preset {
-                activePreset = win.preset
-                controller.setPreset(win.preset)
+                activePreset = win.preset; controller.setPreset(win.preset)
             }
             return
         }
-
         let req: URLRequest?
-        if win.isV2 {
-            req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly)
-        } else {
-            let reqPreset = win.preset == "auto" ? nil : win.preset
-            req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly)
-        }
+        if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly) }
         guard let req else {
-            stopVideoOnly(clearImage: !preserveDisplayedFrame)
-            return
+            stopVideoOnly(clearImage: !preserveDisplayedFrame); return
         }
-        activeTarget = win.target
-        activeCodec = win.codec
-        activePreset = win.preset
-        activeIsV2 = win.isV2
-        activeViewOnly = win.viewOnly
-        activeBaseURL = hub.baseURL
-        activeAuthToken = hub.authToken
-        activeReconnectGen = win.reconnectGen
-        controller.start(
-            request: req,
-            isV2: win.isV2,
-            attemptId: attemptId,
-            trackFPS: win.trackFPS,
-            preserveDisplayedFrame: preserveDisplayedFrame,
-            callbacks: callbacks
-        )
+        activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks)
     }
 }
-
 private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
-    var out: [Range<Data.Index>] = []
-    let base = data.startIndex
+    var out: [Range<Data.Index>] = []; let base = data.startIndex
     data.withUnsafeBytes { raw in
-        guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-        let n = raw.count
-        var i = 0
-        var naluStart = -1
+        guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }; let n = raw.count; var i = 0; var naluStart = -1
         while i < n {
-            var scLen = 0
-            if i + 3 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 0 && ptr[i + 3] == 1 {
-                scLen = 4
-            } else if i + 2 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 1 {
-                scLen = 3
-            }
+            var scLen = 0; if i + 3 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 0 && ptr[i + 3] == 1 { scLen = 4 } else if i + 2 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 1 { scLen = 3 }
             if scLen > 0 {
-                if naluStart >= 0 && i > naluStart {
-                    out.append((base + naluStart)..<(base + i))
-                }
-                i += scLen
-                naluStart = i
-            } else {
-                i += 1
-            }
+                if naluStart >= 0 && i > naluStart { out.append((base + naluStart)..<(base + i)) }; i += scLen; naluStart = i
+            } else { i += 1 }
         }
-        if naluStart >= 0 && n > naluStart {
-            out.append((base + naluStart)..<(base + n))
-        }
+        if naluStart >= 0 && n > naluStart { out.append((base + naluStart)..<(base + n)) }
     }
     return out
 }
-
 struct HubDesktopStageSurface: View {
-    let controller: H264StreamController
-    var isActive: Bool = true
-    var readOnly: Bool = false
-    var captureShortcuts: Bool = false
-    var suppressStandaloneCommand: Bool = false
-    let isFramePolling: Bool
-    let fallbackImage: PlatformImage?
-    let boxSize: CGSize
-    var imageSize: CGSize? = nil
-    @Binding var viewport: DesktopViewportState
-    var pointerMode: DesktopPointerMode = .directTouch
-    @Binding var virtualCursor: DesktopVirtualCursorState
-    let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?
-    let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
-    let onInput: ([String: Any]) -> Void
-    var onBlur: (() -> Void)? = nil
-    var onFocus: (() -> Void)? = nil
-    var onReadOnlyTap: (() -> Void)? = nil
-    var readOnlyLabel: String? = nil
-    var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil
-
+    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; let isFramePolling: Bool; let fallbackImage: PlatformImage?; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
+    let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
+    let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil
     private var displayedStillImage: PlatformImage? {
-        if isFramePolling {
-            return fallbackImage
-        }
-        return controller.stillImage
+        if isFramePolling { return fallbackImage }; return controller.stillImage
     }
-
     var body: some View {
         ZStack {
             ZStack {
@@ -2854,616 +1105,251 @@ struct HubDesktopStageSurface: View {
                 #else
                 H264DisplayView(controller: controller)
                 #endif
-                if let img = displayedStillImage {
-                    Image(platform: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .allowsHitTesting(false)
-                }
-            }
-            .scaleEffect(viewport.scale)
-            .offset(viewport.offset)
-
+                if let img = displayedStillImage { Image(platform: img).resizable().aspectRatio(contentMode: .fit).allowsHitTesting(false) }
+            }.scaleEffect(viewport.scale).offset(viewport.offset)
             #if os(iOS)
-            DesktopTouchOverlayView(
-                isActive: isActive,
-                readOnly: readOnly,
-                boxSize: boxSize,
-                imageSize: imageSize,
-                pointerMode: pointerMode,
-                viewport: $viewport,
-                virtualCursor: $virtualCursor,
-                mapPoint: mapPoint,
-                mapNormalizedPoint: mapNormalizedPoint,
-                onInput: onInput,
-                onBlur: onBlur,
-                onReadOnlyTap: onReadOnlyTap,
-                onTapFeedback: onTapFeedback
-            )
+            DesktopTouchOverlayView(isActive: isActive, readOnly: readOnly, boxSize: boxSize, imageSize: imageSize, pointerMode: pointerMode, viewport: $viewport, virtualCursor: $virtualCursor, mapPoint: mapPoint, mapNormalizedPoint: mapNormalizedPoint, onInput: onInput, onBlur: onBlur, onReadOnlyTap: onReadOnlyTap, onTapFeedback: onTapFeedback)
             #endif
-        }
-        .clipped()
-        .contentShape(Rectangle())
+        }.clipped().contentShape(Rectangle())
     }
 }
-
 #if os(iOS)
 private struct DesktopTouchOverlayView: UIViewRepresentable {
-    let isActive: Bool
-    let readOnly: Bool
-    let boxSize: CGSize
-    let imageSize: CGSize?
-    let pointerMode: DesktopPointerMode
-    @Binding var viewport: DesktopViewportState
-    @Binding var virtualCursor: DesktopVirtualCursorState
-    let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?
-    let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
-    let onInput: ([String: Any]) -> Void
-    let onBlur: (() -> Void)?
-    let onReadOnlyTap: (() -> Void)?
-    let onTapFeedback: ((CGPoint, Bool) -> Void)?
-
+    let isActive: Bool; let readOnly: Bool; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState
+    let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
+    let onInput: ([String: Any]) -> Void; let onBlur: (() -> Void)?; let onReadOnlyTap: (() -> Void)?; let onTapFeedback: ((CGPoint, Bool) -> Void)?
     func makeUIView(context: Context) -> DesktopTouchControlUIView {
-        let view = DesktopTouchControlUIView()
-        view.backgroundColor = .clear
-        view.isMultipleTouchEnabled = true
-        view.isExclusiveTouch = true
-        sync(view)
-        return view
+        let view = DesktopTouchControlUIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true; view.isExclusiveTouch = true; sync(view); return view
     }
-
     func updateUIView(_ uiView: DesktopTouchControlUIView, context: Context) {
-        let wasActive = uiView.isActive
-        sync(uiView)
-        if wasActive && !isActive {
-            uiView.cancelActiveInteraction(notifyBlur: true)
-        }
+        let wasActive = uiView.isActive; sync(uiView); if wasActive && !isActive { uiView.cancelActiveInteraction(notifyBlur: true) }
     }
-
     private func sync(_ view: DesktopTouchControlUIView) {
-        view.isActive = isActive
-        view.readOnly = readOnly
-        view.boxSize = boxSize
-        view.imageSize = imageSize
-        view.pointerMode = pointerMode
-        view.viewportState = viewport
-        view.cursorState = virtualCursor
-        view.onViewportChange = { next in
-            viewport = next
-        }
-        view.onCursorChange = { next in
-            virtualCursor = next
-        }
-        view.mapPoint = mapPoint
-        view.mapNormalizedPoint = mapNormalizedPoint
-        view.onInput = onInput
-        view.onBlur = onBlur
-        view.onReadOnlyTap = onReadOnlyTap
-        view.onTapFeedback = onTapFeedback
+        view.isActive = isActive; view.readOnly = readOnly; view.boxSize = boxSize; view.imageSize = imageSize; view.pointerMode = pointerMode; view.viewportState = viewport; view.cursorState = virtualCursor; view.onViewportChange = { next in viewport = next }; view.onCursorChange = { next in virtualCursor = next }; view.mapPoint = mapPoint; view.mapNormalizedPoint = mapNormalizedPoint; view.onInput = onInput; view.onBlur = onBlur; view.onReadOnlyTap = onReadOnlyTap; view.onTapFeedback = onTapFeedback
     }
 }
-
-@MainActor
-private final class DesktopTouchControlUIView: UIView {
+@MainActor private final class DesktopTouchControlUIView: UIView {
     private enum ModeState {
-        case idle
-        case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool)
-        case viewportPan(lastPt: CGPoint)
-        case directDrag(lastMapped: DesktopMappedPoint?)
-        case trackpadMove(lastPt: CGPoint)
-        case trackpadDrag(lastPt: CGPoint)
-        case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval)
-        case pinchPan(lastMid: CGPoint, lastDist: CGFloat)
-        case twoFingerScroll(lastMid: CGPoint)
-        case waitingAllUp
+        case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case waitingAllUp
     }
-
-    var isActive: Bool = true
-    var readOnly: Bool = false
-    var boxSize: CGSize = .zero
-    var imageSize: CGSize? = nil
-    var pointerMode: DesktopPointerMode = .directTouch
-    var viewportState: DesktopViewportState = DesktopViewportState()
-    var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState()
-    var onViewportChange: ((DesktopViewportState) -> Void)?
-    var onCursorChange: ((DesktopVirtualCursorState) -> Void)?
-    var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?
-    var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?
-    var onInput: (([String: Any]) -> Void)?
-    var onBlur: (() -> Void)?
-    var onReadOnlyTap: (() -> Void)?
-    var onTapFeedback: ((CGPoint, Bool) -> Void)?
-
-    private var activeTouches: [UITouch] = []
-    private var state: ModeState = .idle
+    var isActive: Bool = true; var readOnly: Bool = false; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var viewportState: DesktopViewportState = DesktopViewportState()
+    var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
+    var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?
+    var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
+    var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
     private var longPressWorkItem: DispatchWorkItem?
-    private var doubleTapTracker = DesktopDoubleTapTracker()
-    private var lastTrackpadTapAt: TimeInterval = -10
-    private var lastMoveSentAt: TimeInterval = 0
-    private var pendingWheelDx: CGFloat = 0
-    private var pendingWheelDy: CGFloat = 0
-    private var lastWheelSentAt: TimeInterval = 0
-    private var lastWheelAnchor: CGPoint? = nil
-
+    private var doubleTapTracker = DesktopDoubleTapTracker(); private var lastTrackpadTapAt: TimeInterval = -10; private var lastMoveSentAt: TimeInterval = 0; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil
     override func willMove(toWindow newWindow: UIWindow?) {
-        super.willMove(toWindow: newWindow)
-        if newWindow == nil {
-            cancelActiveInteraction(notifyBlur: true)
-        }
+        super.willMove(toWindow: newWindow); if newWindow == nil { cancelActiveInteraction(notifyBlur: true) }
     }
-
     func cancelActiveInteraction(notifyBlur: Bool) {
-        cancelLongPressTimer()
-        releaseActiveDragIfNeeded()
-        pendingWheelDx = 0
-        pendingWheelDy = 0
-        lastWheelAnchor = nil
-        activeTouches.removeAll()
-        state = .idle
-        if notifyBlur {
-            onBlur?()
-        }
+        cancelLongPressTimer(); releaseActiveDragIfNeeded(); pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; activeTouches.removeAll(); state = .idle; if notifyBlur { onBlur?() }
     }
-
     private func currentSize() -> CGSize {
-        if bounds.width > 0 && bounds.height > 0 {
-            return bounds.size
-        }
-        return boxSize
+        if bounds.width > 0 && bounds.height > 0 { return bounds.size }; return boxSize
     }
-
-    private func mappedPoint(screenPoint: CGPoint, clamp: Bool) -> DesktopMappedPoint? {
-        let size = currentSize()
-        let contentPt = viewportState.viewportToContent(screenPoint, boxSize: size)
-        return mapPoint?(contentPt, size, clamp)
-    }
-
-    private func mappedCursorPoint() -> DesktopMappedPoint? {
-        mapNormalizedPoint?(cursorState.nx, cursorState.ny)
-    }
-
+    private func mappedPoint(screenPoint: CGPoint, clamp: Bool) -> DesktopMappedPoint? { let size = currentSize(); let contentPt = viewportState.viewportToContent(screenPoint, boxSize: size); return mapPoint?(contentPt, size, clamp) }; private func mappedCursorPoint() -> DesktopMappedPoint? { mapNormalizedPoint?(cursorState.nx, cursorState.ny) }
     private func updateViewport(_ next: DesktopViewportState) {
-        viewportState = next
-        onViewportChange?(next)
+        viewportState = next; onViewportChange?(next)
     }
-
     private func updateCursor(_ next: DesktopVirtualCursorState) {
-        cursorState = next
-        onCursorChange?(next)
+        cursorState = next; onCursorChange?(next)
     }
-
     private func cancelLongPressTimer() {
-        longPressWorkItem?.cancel()
-        longPressWorkItem = nil
+        longPressWorkItem?.cancel(); longPressWorkItem = nil
     }
-
     private func releaseActiveDragIfNeeded() {
         switch state {
-        case .directDrag(let lastMapped):
-            if let pt = lastMapped {
-                emitPointer("up", pt, button: "left")
-            }
+        case .directDrag(let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: "left") }
         case .trackpadDrag:
-            if let pt = mappedCursorPoint() {
-                emitPointer("up", pt, button: "left")
-            }
+            if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }
             if cursorState.dragging {
-                var c = cursorState
-                c.dragging = false
-                updateCursor(c)
+                var c = cursorState; c.dragging = false; updateCursor(c)
             }
-        default:
-            break
+        default: break
         }
     }
-
     private func emitPointer(_ kind: String, _ pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) {
-        guard !readOnly else { return }
-        var body: [String: Any] = [
-            "kind": kind,
-            "nx": pt.nx,
-            "ny": pt.ny,
-            "x": pt.x,
-            "y": pt.y,
-        ]
-        if let button {
-            body["button"] = button
-        }
-        if let clickCount, clickCount > 0 {
-            body["clickCount"] = clickCount
-        }
-        onInput?(body)
+        guard !readOnly else { return }; var body: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { body["button"] = button }; if let clickCount, clickCount > 0 { body["clickCount"] = clickCount }; onInput?(body)
     }
-
     private func emitMoveThrottled(_ pt: DesktopMappedPoint, now: TimeInterval) {
-        guard !readOnly, now - lastMoveSentAt >= 0.016 else { return }
-        lastMoveSentAt = now
-        onInput?([
-            "kind": "move",
-            "nx": pt.nx,
-            "ny": pt.ny,
-            "x": pt.x,
-            "y": pt.y,
-        ])
+        guard !readOnly, now - lastMoveSentAt >= 0.016 else { return }; lastMoveSentAt = now; onInput?(["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y])
     }
-
     private func emitWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?) {
-        guard !readOnly else { return }
-        let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy)
-        guard abs(delta.dx) > 0.5 || abs(delta.dy) > 0.5 else { return }
-        var body: [String: Any] = [
-            "kind": "wheel",
-            "dx": delta.dx,
-            "dy": delta.dy,
-        ]
-        let anchorMapped: DesktopMappedPoint?
-        if pointerMode == .trackpad {
-            anchorMapped = mappedCursorPoint()
-        } else if let anchorScreenPt {
-            anchorMapped = mappedPoint(screenPoint: anchorScreenPt, clamp: true)
-        } else {
-            anchorMapped = nil
-        }
+        guard !readOnly else { return }; let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy); guard abs(delta.dx) > 0.5 || abs(delta.dy) > 0.5 else { return }
+        var body: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]; let anchorMapped: DesktopMappedPoint?
+        if pointerMode == .trackpad { anchorMapped = mappedCursorPoint() } else if let anchorScreenPt { anchorMapped = mappedPoint(screenPoint: anchorScreenPt, clamp: true) } else { anchorMapped = nil }
         if let pt = anchorMapped {
-            body["nx"] = pt.nx
-            body["ny"] = pt.ny
-            body["x"] = pt.x
-            body["y"] = pt.y
+            body["nx"] = pt.nx; body["ny"] = pt.ny; body["x"] = pt.x; body["y"] = pt.y
         }
         onInput?(body)
     }
-
     private func queueWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?, now: TimeInterval) {
-        pendingWheelDx += dx
-        pendingWheelDy += dy
-        lastWheelAnchor = anchorScreenPt
-        if now - lastWheelSentAt >= 0.024 {
-            flushPendingWheel(now: now)
-        }
+        pendingWheelDx += dx; pendingWheelDy += dy; lastWheelAnchor = anchorScreenPt; if now - lastWheelSentAt >= 0.024 { flushPendingWheel(now: now) }
     }
-
     private func flushPendingWheel(now: TimeInterval) {
-        let dx = pendingWheelDx
-        let dy = pendingWheelDy
-        let anchor = lastWheelAnchor
-        pendingWheelDx = 0
-        pendingWheelDy = 0
-        lastWheelAnchor = nil
-        guard abs(dx) > 0.3 || abs(dy) > 0.3 else { return }
-        lastWheelSentAt = now
-        emitWheel(dx: dx, dy: dy, anchorScreenPt: anchor)
+        let dx = pendingWheelDx; let dy = pendingWheelDy; let anchor = lastWheelAnchor; pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; guard abs(dx) > 0.3 || abs(dy) > 0.3 else { return }; lastWheelSentAt = now; emitWheel(dx: dx, dy: dy, anchorScreenPt: anchor)
     }
-
     private func twoFingerGeometry() -> (mid: CGPoint, dist: CGFloat)? {
-        guard activeTouches.count >= 2 else { return nil }
-        let p0 = activeTouches[0].location(in: self)
-        let p1 = activeTouches[1].location(in: self)
-        let mid = CGPoint(x: (p0.x + p1.x) / 2.0, y: (p0.y + p1.y) / 2.0)
-        let dist = max(1, hypot(p1.x - p0.x, p1.y - p0.y))
-        return (mid, dist)
+        guard activeTouches.count >= 2 else { return nil }; let p0 = activeTouches[0].location(in: self); let p1 = activeTouches[1].location(in: self); let mid = CGPoint(x: (p0.x + p1.x) / 2.0, y: (p0.y + p1.y) / 2.0); let dist = max(1, hypot(p1.x - p0.x, p1.y - p0.y)); return (mid, dist)
     }
-
     private func scheduleLongPress(screenPoint: CGPoint) {
-        cancelLongPressTimer()
-        guard !readOnly else { return }
-        let delay: TimeInterval = DesktopSingleFingerGesture.longPressDragDelay
+        cancelLongPressTimer(); guard !readOnly else { return }; let delay: TimeInterval = DesktopSingleFingerGesture.longPressDragDelay
         let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard case .singleDown = self.state, self.activeTouches.count == 1 else { return }
+            guard let self else { return }; guard case .singleDown = self.state, self.activeTouches.count == 1 else { return }
             if self.pointerMode == .directTouch {
                 if let pt = self.mappedPoint(screenPoint: screenPoint, clamp: false) {
-                    platformTriggerDesktopHaptic(.dragStart)
-                    self.emitPointer("down", pt, button: "left", clickCount: 1)
-                    self.onTapFeedback?(screenPoint, false)
-                    var c = self.cursorState
-                    c.sync(nx: pt.nx, ny: pt.ny)
-                    self.updateCursor(c)
-                    self.state = .directDrag(lastMapped: pt)
+                    platformTriggerDesktopHaptic(.dragStart); self.emitPointer("down", pt, button: "left", clickCount: 1); self.onTapFeedback?(screenPoint, false); var c = self.cursorState; c.sync(nx: pt.nx, ny: pt.ny); self.updateCursor(c); self.state = .directDrag(lastMapped: pt)
                 }
             } else {
                 if let pt = self.mappedCursorPoint() {
-                    platformTriggerDesktopHaptic(.dragStart)
-                    var c = self.cursorState
-                    c.dragging = true
-                    self.updateCursor(c)
-                    self.emitPointer("down", pt, button: "left", clickCount: 1)
-                    let curLoc = self.activeTouches.first?.location(in: self) ?? screenPoint
-                    self.state = .trackpadDrag(lastPt: curLoc)
+                    platformTriggerDesktopHaptic(.dragStart); var c = self.cursorState; c.dragging = true; self.updateCursor(c); self.emitPointer("down", pt, button: "left", clickCount: 1); let curLoc = self.activeTouches.first?.location(in: self) ?? screenPoint; self.state = .trackpadDrag(lastPt: curLoc)
                 }
             }
         }
-        longPressWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        longPressWorkItem = item; DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard isActive else { return }
-        for t in touches where !activeTouches.contains(t) {
-            activeTouches.append(t)
-        }
-        let now = CACurrentMediaTime()
-
+        guard isActive else { return }; for t in touches where !activeTouches.contains(t) { activeTouches.append(t) }; let now = CACurrentMediaTime()
         if activeTouches.count == 1, let first = activeTouches.first {
-            let pt = first.location(in: self)
-            let armDrag = pointerMode == .trackpad && (now - lastTrackpadTapAt <= DesktopDoubleTapTracker.maxInterval)
-            state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag)
-            scheduleLongPress(screenPoint: pt)
+            let pt = first.location(in: self); let armDrag = pointerMode == .trackpad && (now - lastTrackpadTapAt <= DesktopDoubleTapTracker.maxInterval); state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag); scheduleLongPress(screenPoint: pt)
         } else if activeTouches.count >= 2 {
-            cancelLongPressTimer()
-            releaseActiveDragIfNeeded()
+            cancelLongPressTimer(); releaseActiveDragIfNeeded()
             if let geom = twoFingerGeometry() {
                 switch state {
-                case .pinchPan:
-                    state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
-                case .twoFingerScroll:
-                    state = .twoFingerScroll(lastMid: geom.mid)
-                default:
-                    state = .twoFingerPending(
-                        startMid: geom.mid,
-                        startDist: geom.dist,
-                        lastMid: geom.mid,
-                        lastDist: geom.dist,
-                        startTime: now
-                    )
+                case .pinchPan: state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist); case .twoFingerScroll: state = .twoFingerScroll(lastMid: geom.mid); default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now)
                 }
             }
         }
     }
-
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard isActive else { return }
-        let now = CACurrentMediaTime()
-        let size = currentSize()
-
+        guard isActive else { return }; let now = CACurrentMediaTime(); let size = currentSize()
         if activeTouches.count >= 2, let geom = twoFingerGeometry() {
             switch state {
             case .twoFingerPending(let startMid, let startDist, let lastMid, let lastDist, _):
-                let distChange = abs(geom.dist - startDist)
-                let panDist = hypot(geom.mid.x - startMid.x, geom.mid.y - startMid.y)
+                let distChange = abs(geom.dist - startDist); let panDist = hypot(geom.mid.x - startMid.x, geom.mid.y - startMid.y)
                 switch DesktopTwoFingerGesture.classify(distChange: distChange, panTotal: panDist) {
                 case .pinch:
-                    let factor = geom.dist / max(1, lastDist)
-                    let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                    updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
-                    state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
+                    let factor = geom.dist / max(1, lastDist); let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y); updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize)); state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
                 case .scroll:
-                    queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now)
-                    state = .twoFingerScroll(lastMid: geom.mid)
-                case .pending:
-                    break
+                    queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now); state = .twoFingerScroll(lastMid: geom.mid)
+                case .pending: break
                 }
             case .pinchPan(let lastMid, let lastDist):
-                let factor = geom.dist / max(1, lastDist)
-                let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y)
-                updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize))
-                state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
+                let factor = geom.dist / max(1, lastDist); let panDelta = CGSize(width: geom.mid.x - lastMid.x, height: geom.mid.y - lastMid.y); updateViewport(viewportState.applyingZoom(factor: factor, anchor: lastMid, panDelta: panDelta, boxSize: size, imageSize: imageSize)); state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist)
             case .twoFingerScroll(let lastMid):
-                queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now)
-                state = .twoFingerScroll(lastMid: geom.mid)
-            default:
-                state = .twoFingerPending(
-                    startMid: geom.mid,
-                    startDist: geom.dist,
-                    lastMid: geom.mid,
-                    lastDist: geom.dist,
-                    startTime: now
-                )
+                queueWheel(dx: geom.mid.x - lastMid.x, dy: geom.mid.y - lastMid.y, anchorScreenPt: geom.mid, now: now); state = .twoFingerScroll(lastMid: geom.mid)
+            default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now)
             }
             return
         }
-
-        guard activeTouches.count == 1, let first = activeTouches.first else { return }
-        let loc = first.location(in: self)
-
+        guard activeTouches.count == 1, let first = activeTouches.first else { return }; let loc = first.location(in: self)
         switch state {
         case .singleDown(let startPt, let lastPt, let startTime, let armDrag):
-            let dist = hypot(loc.x - startPt.x, loc.y - startPt.y)
-            let threshold: CGFloat = pointerMode == .trackpad ? 6 : 10
+            let dist = hypot(loc.x - startPt.x, loc.y - startPt.y); let threshold: CGFloat = pointerMode == .trackpad ? 6 : 10
             if dist >= threshold {
                 cancelLongPressTimer()
                 if pointerMode == .directTouch {
-                    switch DesktopSingleFingerGesture.classifyDirectMove(
-                        isZoomed: viewportState.isZoomed,
-                        readOnly: readOnly,
-                        longPressDragActive: false
-                    ) {
+                    switch DesktopSingleFingerGesture.classifyDirectMove(isZoomed: viewportState.isZoomed, readOnly: readOnly, longPressDragActive: false) {
                     case .viewportPan:
-                        let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
-                        updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
-                        state = .viewportPan(lastPt: loc)
+                        let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
                     case .mouseDrag:
                         if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
-                            emitPointer("down", startMapped, button: "left", clickCount: 1)
-                            state = .directDrag(lastMapped: startMapped)
+                            emitPointer("down", startMapped, button: "left", clickCount: 1); state = .directDrag(lastMapped: startMapped)
                             if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
-                                emitMoveThrottled(curMapped, now: now)
-                                state = .directDrag(lastMapped: curMapped)
+                                emitMoveThrottled(curMapped, now: now); state = .directDrag(lastMapped: curMapped)
                             }
-                        } else {
-                            state = .waitingAllUp
-                        }
-                    case .ignore:
-                        state = .waitingAllUp
+                        } else { state = .waitingAllUp }
+                    case .ignore: state = .waitingAllUp
                     }
                 } else {
                     if readOnly {
                         if viewportState.isZoomed {
-                            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
-                            updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
-                            state = .viewportPan(lastPt: loc)
-                        } else {
-                            state = .waitingAllUp
-                        }
+                            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
+                        } else { state = .waitingAllUp }
                         return
                     }
                     if armDrag, let curPt = mappedCursorPoint() {
-                        platformTriggerDesktopHaptic(.dragStart)
-                        var c = cursorState
-                        c.dragging = true
-                        updateCursor(c)
-                        emitPointer("down", curPt, button: "left", clickCount: 1)
-                        state = .trackpadDrag(lastPt: loc)
+                        platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); emitPointer("down", curPt, button: "left", clickCount: 1); state = .trackpadDrag(lastPt: loc)
                     } else {
-                        state = .trackpadMove(lastPt: startPt)
-                        applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false)
+                        state = .trackpadMove(lastPt: startPt); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false)
                     }
                 }
-            } else {
-                state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag)
-            }
-
+            } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag) }
         case .viewportPan(let lastPt):
-            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y)
-            updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize))
-            state = .viewportPan(lastPt: loc)
-
+            let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
         case .directDrag(let prevMapped):
             if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
-                emitMoveThrottled(curMapped, now: now)
-                state = .directDrag(lastMapped: curMapped)
-            } else {
-                state = .directDrag(lastMapped: prevMapped)
-            }
-
+                emitMoveThrottled(curMapped, now: now); state = .directDrag(lastMapped: curMapped)
+            } else { state = .directDrag(lastMapped: prevMapped) }
         case .trackpadMove(let lastPt):
-            applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: false)
-            state = .trackpadMove(lastPt: loc)
-
+            applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: false); state = .trackpadMove(lastPt: loc)
         case .trackpadDrag(let lastPt):
-            applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: true)
-            state = .trackpadDrag(lastPt: loc)
-
-        default:
-            break
+            applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: true); state = .trackpadDrag(lastPt: loc)
+        default: break
         }
     }
-
     private func applyTrackpadMove(from lastPt: CGPoint, to loc: CGPoint, size: CGSize, now: TimeInterval, isDrag: Bool) {
-        let dx = loc.x - lastPt.x
-        let dy = loc.y - lastPt.y
-        var c = cursorState
-        let (nx, ny) = c.applyDelta(dx: dx, dy: dy, contentSize: size, viewportScale: viewportState.scale)
-        c.dragging = isDrag
-        updateCursor(c)
-        if viewportState.isZoomed,
-           let imgSize = imageSize,
-           let cursorScreenPt = c.screenPoint(in: size, imageSize: imgSize, viewport: viewportState) {
-            let nextVp = viewportState.ensuringVisible(screenPoint: cursorScreenPt, boxSize: size, imageSize: imgSize)
-            if nextVp != viewportState {
-                updateViewport(nextVp)
-            }
+        let dx = loc.x - lastPt.x; let dy = loc.y - lastPt.y; var c = cursorState; let (nx, ny) = c.applyDelta(dx: dx, dy: dy, contentSize: size, viewportScale: viewportState.scale); c.dragging = isDrag; updateCursor(c)
+        if viewportState.isZoomed, let imgSize = imageSize, let cursorScreenPt = c.screenPoint(in: size, imageSize: imgSize, viewport: viewportState) {
+            let nextVp = viewportState.ensuringVisible(screenPoint: cursorScreenPt, boxSize: size, imageSize: imgSize); if nextVp != viewportState { updateViewport(nextVp) }
         }
-        if let pt = mapNormalizedPoint?(nx, ny) {
-            emitMoveThrottled(pt, now: now)
-        }
+        if let pt = mapNormalizedPoint?(nx, ny) { emitMoveThrottled(pt, now: now) }
     }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTouches(touches, cancelled: false)
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTouches(touches, cancelled: true)
-    }
-
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, cancelled: false) }; override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, cancelled: true) }
     private func finishTouches(_ ended: Set<UITouch>, cancelled: Bool) {
-        let now = CACurrentMediaTime()
-        let size = currentSize()
-        let prevCount = activeTouches.count
-        activeTouches.removeAll { ended.contains($0) }
-        let remCount = activeTouches.count
-
+        let now = CACurrentMediaTime(); let size = currentSize(); let prevCount = activeTouches.count; activeTouches.removeAll { ended.contains($0) }; let remCount = activeTouches.count
         if cancelled {
-            cancelLongPressTimer()
-            releaseActiveDragIfNeeded()
+            cancelLongPressTimer(); releaseActiveDragIfNeeded()
             if remCount == 0 {
-                if viewportState.isZoomed {
-                    updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize))
-                }
-                state = .idle
-            } else {
-                state = .waitingAllUp
-            }
+                if viewportState.isZoomed { updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize)) }; state = .idle
+            } else { state = .waitingAllUp }
             return
         }
-
         if prevCount >= 2 {
             switch state {
             case .twoFingerPending(let startMid, _, _, _, let startTime):
                 if !readOnly && DesktopTwoFingerGesture.isRightClickTap(duration: now - startTime) {
                     if pointerMode == .trackpad {
                         if let pt = mappedCursorPoint() {
-                            platformTriggerDesktopHaptic(.rightClick)
-                            emitPointer("right_click", pt, button: "right", clickCount: 1)
-                            onTapFeedback?(startMid, true)
+                            platformTriggerDesktopHaptic(.rightClick); emitPointer("right_click", pt, button: "right", clickCount: 1); onTapFeedback?(startMid, true)
                         }
                     } else if let pt = mappedPoint(screenPoint: startMid, clamp: false) {
-                        platformTriggerDesktopHaptic(.rightClick)
-                        emitPointer("right_click", pt, button: "right", clickCount: 1)
-                        onTapFeedback?(startMid, true)
+                        platformTriggerDesktopHaptic(.rightClick); emitPointer("right_click", pt, button: "right", clickCount: 1); onTapFeedback?(startMid, true)
                     }
                 }
                 state = remCount == 0 ? .idle : .waitingAllUp
             case .pinchPan:
                 if remCount < 2 {
-                    updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize))
-                    state = remCount == 0 ? .idle : .waitingAllUp
+                    updateViewport(viewportState.snappedAfterGesture(boxSize: size, imageSize: imageSize)); state = remCount == 0 ? .idle : .waitingAllUp
                 }
             case .twoFingerScroll:
                 if remCount < 2 {
-                    flushPendingWheel(now: now)
-                    state = remCount == 0 ? .idle : .waitingAllUp
+                    flushPendingWheel(now: now); state = remCount == 0 ? .idle : .waitingAllUp
                 }
-            default:
-                if remCount == 0 {
-                    state = .idle
-                }
+            default: if remCount == 0 { state = .idle }
             }
             return
         }
-
         if remCount == 0 {
             cancelLongPressTimer()
             switch state {
             case .singleDown(let startPt, _, _, _):
-                if readOnly {
-                    onReadOnlyTap?()
-                } else if pointerMode == .directTouch {
-                    let contentPt = viewportState.viewportToContent(startPt, boxSize: size)
-                    let clicks = doubleTapTracker.recordTap(at: contentPt, now: now)
+                if readOnly { onReadOnlyTap?() } else if pointerMode == .directTouch {
+                    let contentPt = viewportState.viewportToContent(startPt, boxSize: size); let clicks = doubleTapTracker.recordTap(at: contentPt, now: now)
                     if let pt = mappedPoint(screenPoint: startPt, clamp: false) {
-                        platformTriggerDesktopHaptic(.tap)
-                        emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks)
-                        onTapFeedback?(startPt, false)
-                        var c = cursorState
-                        c.sync(nx: pt.nx, ny: pt.ny)
-                        updateCursor(c)
+                        platformTriggerDesktopHaptic(.tap); emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false); var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c)
                     }
                 } else {
                     if let pt = mappedCursorPoint() {
-                        let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000)
-                        let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now)
-                        lastTrackpadTapAt = now
-                        platformTriggerDesktopHaptic(.tap)
-                        emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks)
-                        onTapFeedback?(startPt, false)
+                        let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000); let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now); lastTrackpadTapAt = now; platformTriggerDesktopHaptic(.tap); emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false)
                     }
                 }
             case .directDrag(let lastMapped):
-                let endLoc = ended.first?.location(in: self)
-                let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped
-                if let pt = releasePt {
-                    emitPointer("up", pt, button: "left")
-                }
+                let endLoc = ended.first?.location(in: self); let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped; if let pt = releasePt { emitPointer("up", pt, button: "left") }
             case .trackpadDrag:
-                if let pt = mappedCursorPoint() {
-                    emitPointer("up", pt, button: "left")
-                }
-                var c = cursorState
-                c.dragging = false
-                updateCursor(c)
-            case .viewportPan, .trackpadMove, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll:
-                break
+                if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; var c = cursorState; c.dragging = false; updateCursor(c)
+            case .viewportPan, .trackpadMove, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll: break
             }
             state = .idle
         }

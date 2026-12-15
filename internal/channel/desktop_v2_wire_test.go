@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,6 @@ func loadDesktopV2Fixture(t *testing.T, name string, out any) {
 		t.Fatalf("unmarshal fixture %s: %v", p, err)
 	}
 }
-
 func mustDecodeHex(t *testing.T, s string) []byte {
 	t.Helper()
 	b, err := hex.DecodeString(s)
@@ -52,23 +52,7 @@ type framingHeaderFixture struct {
 }
 
 func (f framingHeaderFixture) toHeader() V2FrameHeader {
-	return V2FrameHeader{
-		Version:     f.Ver,
-		MsgType:     f.MsgType,
-		Codec:       f.Codec,
-		Flags:       f.Flags,
-		StreamEpoch: f.StreamEpoch,
-		Reserved:    f.Reserved,
-		PTSUs:       f.PTSUs,
-		Seq:         f.Seq,
-		PayloadLen:  f.PayloadLen,
-		Width:       f.Width,
-		Height:      f.Height,
-		LogicalW:    f.LogicalW,
-		LogicalH:    f.LogicalH,
-		LogicalX:    f.LogicalX,
-		LogicalY:    f.LogicalY,
-	}
+	return V2FrameHeader{Version: f.Ver, MsgType: f.MsgType, Codec: f.Codec, Flags: f.Flags, StreamEpoch: f.StreamEpoch, Reserved: f.Reserved, PTSUs: f.PTSUs, Seq: f.Seq, PayloadLen: f.PayloadLen, Width: f.Width, Height: f.Height, LogicalW: f.LogicalW, LogicalH: f.LogicalH, LogicalX: f.LogicalX, LogicalY: f.LogicalY}
 }
 
 type framingVectorFile struct {
@@ -111,31 +95,20 @@ type framingVectorFile struct {
 
 func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 	t.Parallel()
-
 	var doc framingVectorFile
 	loadDesktopV2Fixture(t, "framing_vectors.json", &doc)
-
 	if doc.WireVersion != int(V2WireVersion) || doc.HeaderSize != V2FrameHeaderLen {
 		t.Fatalf("fixture wireVersion=%d headerSize=%d, want %d/%d", doc.WireVersion, doc.HeaderSize, V2WireVersion, V2FrameHeaderLen)
 	}
-	if doc.Constants.MsgTypes["codecConfig"] != V2MsgCodecConfig ||
-		doc.Constants.MsgTypes["videoFrame"] != V2MsgVideoFrame ||
-		doc.Constants.MsgTypes["stillJPEG"] != V2MsgStillJPEG {
+	if doc.Constants.MsgTypes["codecConfig"] != V2MsgCodecConfig || doc.Constants.MsgTypes["videoFrame"] != V2MsgVideoFrame || doc.Constants.MsgTypes["stillJPEG"] != V2MsgStillJPEG {
 		t.Fatalf("msgType constants drift: %+v", doc.Constants.MsgTypes)
 	}
-	if doc.Constants.Codecs["h264"] != V2CodecH264 ||
-		doc.Constants.Codecs["hevc"] != V2CodecHEVC ||
-		doc.Constants.Codecs["jpeg"] != V2CodecJPEG {
+	if doc.Constants.Codecs["h264"] != V2CodecH264 || doc.Constants.Codecs["hevc"] != V2CodecHEVC || doc.Constants.Codecs["jpeg"] != V2CodecJPEG {
 		t.Fatalf("codec constants drift: %+v", doc.Constants.Codecs)
 	}
-	if doc.Constants.Flags["key"] != V2FlagKey ||
-		doc.Constants.Flags["configChanged"] != V2FlagConfigChanged ||
-		doc.Constants.Flags["discontinuity"] != V2FlagDiscontinuity ||
-		doc.Constants.Flags["remoteFallback"] != V2FlagRemoteFallback ||
-		doc.Constants.Flags["idleHeartbeat"] != V2FlagIdleHeartbeat {
+	if doc.Constants.Flags["key"] != V2FlagKey || doc.Constants.Flags["configChanged"] != V2FlagConfigChanged || doc.Constants.Flags["discontinuity"] != V2FlagDiscontinuity || doc.Constants.Flags["remoteFallback"] != V2FlagRemoteFallback || doc.Constants.Flags["idleHeartbeat"] != V2FlagIdleHeartbeat {
 		t.Fatalf("flag constants drift: %+v", doc.Constants.Flags)
 	}
-
 	var sawGolden86 bool
 	for _, tc := range doc.ValidFrames {
 		tc := tc
@@ -147,7 +120,6 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 					t.Fatalf("golden CodecConfig length = %d, want 86", len(raw))
 				}
 			}
-
 			gotHeader, payload, err := DecodeV2Frame(raw)
 			if err != nil {
 				t.Fatalf("DecodeV2Frame failed: %v", err)
@@ -156,7 +128,6 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 			if gotHeader != wantHeader {
 				t.Fatalf("header mismatch:\n got=%+v\nwant=%+v", gotHeader, wantHeader)
 			}
-
 			var reencoded []byte
 			switch gotHeader.MsgType {
 			case V2MsgCodecConfig:
@@ -167,16 +138,11 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("DecodeV2CodecConfig failed: %v", err)
 				}
-				wantDesc := mustDecodeHex(t, tc.CodecConfig.DescriptionHex)
-				wantPS := make([]V2ParamSet, len(tc.CodecConfig.ParamSets))
+				wantDesc, wantPS := mustDecodeHex(t, tc.CodecConfig.DescriptionHex), make([]V2ParamSet, len(tc.CodecConfig.ParamSets))
 				for i, ps := range tc.CodecConfig.ParamSets {
 					wantPS[i] = V2ParamSet{NALType: ps.NALType, Data: mustDecodeHex(t, ps.DataHex)}
 				}
-				wantCfg := V2CodecConfig{
-					CodecStr:    tc.CodecConfig.CodecStr,
-					Description: wantDesc,
-					ParamSets:   wantPS,
-				}
+				wantCfg := V2CodecConfig{CodecStr: tc.CodecConfig.CodecStr, Description: wantDesc, ParamSets: wantPS}
 				if !reflect.DeepEqual(cfg, wantCfg) {
 					t.Fatalf("CodecConfig mismatch:\n got=%+v\nwant=%+v", cfg, wantCfg)
 				}
@@ -184,7 +150,6 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("BuildV2CodecConfigFrame failed: %v", err)
 				}
-
 			case V2MsgVideoFrame:
 				nalus, err := ParseV2AVCCPayload(payload)
 				if err != nil {
@@ -208,33 +173,18 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 				if err != nil {
 					t.Fatalf("BuildV2VideoFrame failed: %v", err)
 				}
-
 			case V2MsgStillJPEG:
 				wantJPEG := mustDecodeHex(t, tc.JPEGHex)
 				if !bytes.Equal(payload, wantJPEG) {
 					t.Fatalf("JPEG payload = %x, want %x", payload, wantJPEG)
 				}
-				reencoded, err = BuildV2StillJPEGFrame(V2StillJPEGParams{
-					StreamEpoch: wantHeader.StreamEpoch,
-					Seq:         wantHeader.Seq,
-					PTSUs:       wantHeader.PTSUs,
-					Flags:       wantHeader.Flags,
-					Width:       wantHeader.Width,
-					Height:      wantHeader.Height,
-					LogicalW:    wantHeader.LogicalW,
-					LogicalH:    wantHeader.LogicalH,
-					LogicalX:    wantHeader.LogicalX,
-					LogicalY:    wantHeader.LogicalY,
-					JPEG:        wantJPEG,
-				})
+				reencoded, err = BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: wantHeader.StreamEpoch, Seq: wantHeader.Seq, PTSUs: wantHeader.PTSUs, Flags: wantHeader.Flags, Width: wantHeader.Width, Height: wantHeader.Height, LogicalW: wantHeader.LogicalW, LogicalH: wantHeader.LogicalH, LogicalX: wantHeader.LogicalX, LogicalY: wantHeader.LogicalY, JPEG: wantJPEG})
 				if err != nil {
 					t.Fatalf("BuildV2StillJPEGFrame failed: %v", err)
 				}
-
 			default:
 				t.Fatalf("unexpected msgType %d", gotHeader.MsgType)
 			}
-
 			if !bytes.Equal(reencoded, raw) {
 				t.Fatalf("round-trip byte mismatch:\n got=%x\nwant=%x", reencoded, raw)
 			}
@@ -243,7 +193,6 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 	if !sawGolden86 {
 		t.Fatal("missing canonical h264_codec_config_golden_86b vector")
 	}
-
 	for _, tc := range doc.ForwardCompatFrames {
 		tc := tc
 		t.Run("forward_compat/"+tc.Name, func(t *testing.T) {
@@ -252,33 +201,19 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeV2Frame rejected forward-compat reserved bytes: %v", err)
 			}
-			wantHeader := tc.Header.toHeader()
-			if gotHeader != wantHeader {
+			if wantHeader := tc.Header.toHeader(); gotHeader != wantHeader {
 				t.Fatalf("header mismatch:\n got=%+v\nwant=%+v", gotHeader, wantHeader)
 			}
 			reencoded, err := BuildV2VideoFrame(gotHeader, payload)
 			if err != nil {
 				t.Fatalf("BuildV2VideoFrame failed: %v", err)
 			}
-			wantNorm := mustDecodeHex(t, tc.NormalizedEncodeHex)
-			if !bytes.Equal(reencoded, wantNorm) {
+			if wantNorm := mustDecodeHex(t, tc.NormalizedEncodeHex); !bytes.Equal(reencoded, wantNorm) {
 				t.Fatalf("normalized re-encode mismatch:\n got=%x\nwant=%x", reencoded, wantNorm)
 			}
 		})
 	}
-
-	sentinelByKind := map[string]error{
-		"truncated_header":        ErrV2TruncatedHeader,
-		"invalid_version":         ErrV2InvalidVersion,
-		"unknown_msg_type":        ErrV2UnknownMsgType,
-		"unknown_codec":           ErrV2UnknownCodec,
-		"codec_mismatch":          ErrV2CodecMismatch,
-		"payload_length_mismatch": ErrV2PayloadLengthMismatch,
-		"invalid_dimensions":      ErrV2InvalidDimensions,
-		"invalid_codec_config":    ErrV2InvalidCodecConfig,
-		"invalid_video_payload":   ErrV2InvalidVideoPayload,
-	}
-
+	sentinelByKind := map[string]error{"truncated_header": ErrV2TruncatedHeader, "invalid_version": ErrV2InvalidVersion, "unknown_msg_type": ErrV2UnknownMsgType, "unknown_codec": ErrV2UnknownCodec, "codec_mismatch": ErrV2CodecMismatch, "payload_length_mismatch": ErrV2PayloadLengthMismatch, "invalid_dimensions": ErrV2InvalidDimensions, "invalid_codec_config": ErrV2InvalidCodecConfig, "invalid_video_payload": ErrV2InvalidVideoPayload}
 	for _, tc := range doc.InvalidFrames {
 		tc := tc
 		t.Run("invalid/"+tc.Name, func(t *testing.T) {
@@ -301,19 +236,9 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 		})
 	}
 }
-
 func TestDesktopV2StillJPEGDefaultLogicalBoundsAndHelpers(t *testing.T) {
 	t.Parallel()
-
-	frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{
-		StreamEpoch: 1,
-		Seq:         7,
-		PTSUs:       42,
-		Flags:       V2FlagRemoteFallback,
-		Width:       1280,
-		Height:      720,
-		JPEG:        []byte{0xff, 0xd8, 0xff, 0xd9},
-	})
+	frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: 1, Seq: 7, PTSUs: 42, Flags: V2FlagRemoteFallback, Width: 1280, Height: 720, JPEG: []byte{0xff, 0xd8, 0xff, 0xd9}})
 	if err != nil {
 		t.Fatalf("BuildV2StillJPEGFrame: %v", err)
 	}
@@ -324,7 +249,6 @@ func TestDesktopV2StillJPEGDefaultLogicalBoundsAndHelpers(t *testing.T) {
 	if h.LogicalW != 1280 || h.LogicalH != 720 || len(payload) != 4 {
 		t.Fatalf("unexpected default logical bounds: header=%+v payloadLen=%d", h, len(payload))
 	}
-
 	if V2CodecName(V2CodecH264) != "h264" || V2CodecName(V2CodecHEVC) != "hevc" || V2CodecName(V2CodecJPEG) != "jpeg" {
 		t.Fatal("V2CodecName mismatch")
 	}
@@ -380,13 +304,10 @@ func assertJSONEquivalent(t *testing.T, rawWant, rawGot []byte) {
 		t.Fatalf("JSON mismatch:\n got=%s\nwant=%s", string(rawGot), string(rawWant))
 	}
 }
-
 func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 	t.Parallel()
-
 	var doc controlVectorFile
 	loadDesktopV2Fixture(t, "control_vectors.json", &doc)
-
 	for _, tc := range doc.VideoMessages {
 		tc := tc
 		t.Run("video/"+tc.Name, func(t *testing.T) {
@@ -447,7 +368,6 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			assertJSONEquivalent(t, tc.Payload, reencoded)
 		})
 	}
-
 	for _, tc := range doc.ControlMessages {
 		tc := tc
 		t.Run("control/"+tc.Name, func(t *testing.T) {
@@ -513,7 +433,6 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			assertJSONEquivalent(t, tc.Payload, reencoded)
 		})
 	}
-
 	for _, tc := range doc.CoordinateResolutionCases {
 		tc := tc
 		t.Run("coords/"+tc.Name, func(t *testing.T) {
@@ -534,9 +453,7 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			}
 		})
 	}
-
-	catalog := V2ErrorDescriptors()
-	if len(doc.ErrorCodes) != 14 || len(catalog) != 14 {
+	if catalog := V2ErrorDescriptors(); len(doc.ErrorCodes) != 14 || len(catalog) != 14 {
 		t.Fatalf("error code count fixture=%d catalog=%d, want 14", len(doc.ErrorCodes), len(catalog))
 	}
 	for _, want := range doc.ErrorCodes {
@@ -544,14 +461,10 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 		if !ok {
 			t.Fatalf("error code %q missing from Go catalog", want.Code)
 		}
-		if got.Producer != want.Producer ||
-			got.I18nKey != want.I18nKey ||
-			got.Retryable != want.Retryable ||
-			got.DefaultMessage != want.DefaultEnglishMessage {
+		if got.Producer != want.Producer || got.I18nKey != want.I18nKey || got.Retryable != want.Retryable || got.DefaultMessage != want.DefaultEnglishMessage {
 			t.Fatalf("error code %q mismatch:\n got=%+v\nwant=%+v", want.Code, got, want)
 		}
-		errMsg := NewV2ErrorMsg(want.Code, "")
-		if errMsg.Type != "error" || errMsg.Code != want.Code || errMsg.Error != want.DefaultEnglishMessage || errMsg.Retryable != want.Retryable {
+		if errMsg := NewV2ErrorMsg(want.Code, ""); errMsg.Type != "error" || errMsg.Code != want.Code || errMsg.Error != want.DefaultEnglishMessage || errMsg.Retryable != want.Retryable {
 			t.Fatalf("NewV2ErrorMsg(%q) = %+v", want.Code, errMsg)
 		}
 	}
@@ -609,28 +522,16 @@ type stateMachineVectorFile struct {
 		} `json:"steps"`
 	} `json:"scenarios"`
 }
-
 type referenceDesktopFSM struct {
-	state                     string
-	ladder                    []string
-	tierIdx                   int
-	attemptID                 int
-	streamingSinceMs          int
-	streamingActive           bool
-	backoffIndex              int
-	nextBackoffMs             int
-	tierReconnectFailures     int
-	totalReconnectFailures    int
-	consecutiveDecodeErrors   int
-	consecutiveHTTPErrors     int
-	errorCode                 string
-	accessibilityBlocked      bool
-	backoffSchedule           []int
-	backoffResetStreamingMs   int
-	tierStepDownLimit         int
-	maxTotalReconnectFailures int
-	streamingDecodeFailLimit  int
-	httpPollMaxErrors         int
+	state                                                                                                                      string
+	ladder                                                                                                                     []string
+	tierIdx, attemptID, streamingSinceMs                                                                                       int
+	streamingActive                                                                                                            bool
+	backoffIndex, nextBackoffMs, tierReconnectFailures, totalReconnectFailures, consecutiveDecodeErrors, consecutiveHTTPErrors int
+	errorCode                                                                                                                  string
+	accessibilityBlocked                                                                                                       bool
+	backoffSchedule                                                                                                            []int
+	backoffResetStreamingMs, tierStepDownLimit, maxTotalReconnectFailures, streamingDecodeFailLimit, httpPollMaxErrors         int
 }
 
 func newReferenceDesktopFSM(doc *stateMachineVectorFile, supportsV2, supportsV2HEVC, isLocal, clientHWHEVC bool, initialState string) *referenceDesktopFSM {
@@ -644,29 +545,13 @@ func newReferenceDesktopFSM(doc *stateMachineVectorFile, supportsV2, supportsV2H
 	} else {
 		ladder = []string{"v2-h264", "v2-jpeg", "degraded-polling"}
 	}
-	return &referenceDesktopFSM{
-		state:                     initialState,
-		ladder:                    ladder,
-		backoffSchedule:           doc.Constants.ReconnectBackoffMs,
-		backoffResetStreamingMs:   doc.Constants.BackoffResetStreamingMs,
-		tierStepDownLimit:         doc.Constants.ReconnectTierStepDownFailures,
-		maxTotalReconnectFailures: doc.Constants.ReconnectMaxTotalFailures,
-		streamingDecodeFailLimit:  doc.Constants.StreamingDecodeFailureLimit,
-		httpPollMaxErrors:         doc.Constants.FramePollMaxConsecutiveErrors,
-	}
+	return &referenceDesktopFSM{state: initialState, ladder: ladder, backoffSchedule: doc.Constants.ReconnectBackoffMs, backoffResetStreamingMs: doc.Constants.BackoffResetStreamingMs, tierStepDownLimit: doc.Constants.ReconnectTierStepDownFailures, maxTotalReconnectFailures: doc.Constants.ReconnectMaxTotalFailures, streamingDecodeFailLimit: doc.Constants.StreamingDecodeFailureLimit, httpPollMaxErrors: doc.Constants.FramePollMaxConsecutiveErrors}
 }
-
-func (m *referenceDesktopFSM) tier() string {
-	return m.ladder[m.tierIdx]
-}
-
+func (m *referenceDesktopFSM) tier() string { return m.ladder[m.tierIdx] }
 func (m *referenceDesktopFSM) startAttempt(nextState string) {
 	m.attemptID++
-	m.state = nextState
-	m.streamingActive = false
-	m.consecutiveDecodeErrors = 0
+	m.state, m.streamingActive, m.consecutiveDecodeErrors = nextState, false, 0
 }
-
 func (m *referenceDesktopFSM) stepDownTier(fallbackCode string) {
 	if m.tierIdx+1 < len(m.ladder) {
 		m.tierIdx++
@@ -679,19 +564,14 @@ func (m *referenceDesktopFSM) stepDownTier(fallbackCode string) {
 		}
 		return
 	}
-	m.state = "Error"
-	m.streamingActive = false
-	m.errorCode = fallbackCode
+	m.state, m.streamingActive, m.errorCode = "Error", false, fallbackCode
 }
-
 func (m *referenceDesktopFSM) enterReconnect(atMs int) {
 	m.totalReconnectFailures++
 	m.tierReconnectFailures++
-	m.streamingActive = false
-	m.consecutiveDecodeErrors = 0
+	m.streamingActive, m.consecutiveDecodeErrors = false, 0
 	if m.totalReconnectFailures >= m.maxTotalReconnectFailures {
-		m.state = "Error"
-		m.errorCode = ErrCodeCaptureInterrupted
+		m.state, m.errorCode = "Error", ErrCodeCaptureInterrupted
 		return
 	}
 	if m.tierReconnectFailures >= m.tierStepDownLimit {
@@ -699,60 +579,36 @@ func (m *referenceDesktopFSM) enterReconnect(atMs int) {
 		return
 	}
 	idx := m.totalReconnectFailures - 1
-	if idx >= len(m.backoffSchedule) {
-		idx = len(m.backoffSchedule) - 1
-	}
+	zzSet(idx >= len(m.backoffSchedule), &idx, len(m.backoffSchedule)-1)
 	m.backoffIndex = idx
 	m.nextBackoffMs = m.backoffSchedule[idx]
 	m.startAttempt("Reconnecting")
 }
-
 func (m *referenceDesktopFSM) apply(event string, atMs, attemptID int, code, targetState string) {
 	if attemptID > 0 && attemptID != m.attemptID {
 		return
 	}
 	switch event {
 	case "userOpen":
-		m.tierIdx = 0
-		m.errorCode = ""
-		m.totalReconnectFailures = 0
-		m.tierReconnectFailures = 0
-		m.backoffIndex = 0
-		m.nextBackoffMs = 0
+		m.tierIdx, m.errorCode, m.totalReconnectFailures, m.tierReconnectFailures, m.backoffIndex, m.nextBackoffMs = 0, "", 0, 0, 0, 0
 		m.startAttempt("Connecting")
 	case "videoWsOpen":
-		if m.state == "Connecting" {
-			m.state = "WaitingFirstFrame"
-		}
+		zzSet(m.state == "Connecting", &m.state, "WaitingFirstFrame")
 	case "frameRendered":
 		if m.state == "WaitingFirstFrame" {
-			m.state = "Streaming"
-			m.streamingActive = true
-			m.streamingSinceMs = atMs
-			m.consecutiveDecodeErrors = 0
-			m.tierReconnectFailures = 0
-			m.errorCode = ""
+			m.state, m.streamingActive, m.streamingSinceMs, m.consecutiveDecodeErrors, m.tierReconnectFailures, m.errorCode = "Streaming", true, atMs, 0, 0, ""
 		}
 	case "reconnectedAndFrameRendered":
 		if m.state == "Reconnecting" {
-			m.state = "Streaming"
-			m.streamingActive = true
-			m.streamingSinceMs = atMs
-			m.consecutiveDecodeErrors = 0
-			m.tierReconnectFailures = 0
-			m.errorCode = ""
+			m.state, m.streamingActive, m.streamingSinceMs, m.consecutiveDecodeErrors, m.tierReconnectFailures, m.errorCode = "Streaming", true, atMs, 0, 0, ""
 		}
 	case "tick":
 		if m.state == "Streaming" && m.streamingActive && atMs-m.streamingSinceMs >= m.backoffResetStreamingMs {
-			m.backoffIndex = 0
-			m.nextBackoffMs = 0
-			m.totalReconnectFailures = 0
-			m.tierReconnectFailures = 0
+			m.backoffIndex, m.nextBackoffMs, m.totalReconnectFailures, m.tierReconnectFailures = 0, 0, 0, 0
 		}
 	case "userPause":
 		if m.state == "Streaming" || m.state == "DegradedPolling" {
-			m.state = "Paused"
-			m.streamingActive = false
+			m.state, m.streamingActive = "Paused", false
 		}
 	case "userResume":
 		if m.state == "Paused" {
@@ -761,27 +617,20 @@ func (m *referenceDesktopFSM) apply(event string, atMs, attemptID int, code, tar
 	case "connectTimeout", "decoderFailed", "firstFrameWatchdogTimeout":
 		if m.state == "Connecting" || m.state == "WaitingFirstFrame" {
 			fb := code
-			if fb == "" {
-				fb = ErrCodeStreamTimeout
-			}
+			fb = cmp.Or(fb, ErrCodeStreamTimeout)
 			m.stepDownTier(fb)
 		}
 	case "v2WsUnavailable":
 		if m.state == "Connecting" {
-			m.tierIdx = len(m.ladder) - 1
-			m.state = "DegradedPolling"
-			m.consecutiveHTTPErrors = 0
+			m.tierIdx, m.state, m.consecutiveHTTPErrors = len(m.ladder)-1, "DegradedPolling", 0
 		}
 	case "httpPollFrame":
-		if m.state == "DegradedPolling" {
-			m.consecutiveHTTPErrors = 0
-		}
+		zzSet(m.state == "DegradedPolling", &m.consecutiveHTTPErrors, 0)
 	case "httpPollError":
 		if m.state == "DegradedPolling" {
 			m.consecutiveHTTPErrors++
 			if m.consecutiveHTTPErrors >= m.httpPollMaxErrors {
-				m.state = "Error"
-				m.errorCode = ErrCodeStreamTimeout
+				m.state, m.errorCode = "Error", ErrCodeStreamTimeout
 			}
 		}
 	case "wsDropped", "pongTimeout":
@@ -801,84 +650,47 @@ func (m *referenceDesktopFSM) apply(event string, atMs, attemptID int, code, tar
 		}
 	case "serverError":
 		if code == ErrCodeScreenRecordingDenied {
-			m.state = "BlockedPermission"
-			m.streamingActive = false
-			m.errorCode = code
+			m.state, m.streamingActive, m.errorCode = "BlockedPermission", false, code
 		} else {
-			m.state = "Error"
-			m.streamingActive = false
-			m.errorCode = code
+			m.state, m.streamingActive, m.errorCode = "Error", false, code
 		}
 	case "accessibilityDenied":
 		m.accessibilityBlocked = true
 	case "targetState":
 		if targetState == "offline" || targetState == "stopped" || targetState == "frozen" {
-			m.state = "Error"
-			m.streamingActive = false
-			if code != "" {
-				m.errorCode = code
-			} else {
-				m.errorCode = ErrCodeTargetOffline
-			}
+			m.state, m.streamingActive, m.errorCode = "Error", false, zzPick(code != "", code, ErrCodeTargetOffline)
 		}
 	case "permGranted", "manualRetry":
-		m.tierIdx = 0
-		m.errorCode = ""
-		m.totalReconnectFailures = 0
-		m.tierReconnectFailures = 0
-		m.backoffIndex = 0
-		m.nextBackoffMs = 0
-		m.consecutiveHTTPErrors = 0
+		m.tierIdx, m.errorCode, m.totalReconnectFailures, m.tierReconnectFailures, m.backoffIndex, m.nextBackoffMs, m.consecutiveHTTPErrors = 0, "", 0, 0, 0, 0, 0
 		m.startAttempt("Connecting")
 	case "userSwitchCompat":
-		m.tierIdx = len(m.ladder) - 1
-		m.errorCode = ""
-		m.consecutiveHTTPErrors = 0
+		m.tierIdx, m.errorCode, m.consecutiveHTTPErrors = len(m.ladder)-1, "", 0
 		m.startAttempt("DegradedPolling")
 	}
 }
-
 func TestDesktopV2StateMachineGoldenConformance(t *testing.T) {
 	t.Parallel()
-
 	var doc stateMachineVectorFile
 	loadDesktopV2Fixture(t, "state_machine_vectors.json", &doc)
-
 	if len(doc.States) != 9 {
 		t.Fatalf("expected 9 canonical states, got %d: %v", len(doc.States), doc.States)
 	}
-	if doc.Constants.WSConnectTimeoutMs != 5000 ||
-		doc.Constants.FirstFrameWatchdogMs != 4000 ||
-		doc.Constants.PingIntervalMs != 5000 ||
-		doc.Constants.PongTimeoutMs != 15000 ||
-		doc.Constants.BackoffResetStreamingMs != 10000 ||
-		!reflect.DeepEqual(doc.Constants.ReconnectBackoffMs, []int{500, 1000, 2000, 4000, 8000}) {
+	if doc.Constants.WSConnectTimeoutMs != 5000 || doc.Constants.FirstFrameWatchdogMs != 4000 || doc.Constants.PingIntervalMs != 5000 || doc.Constants.PongTimeoutMs != 15000 || doc.Constants.BackoffResetStreamingMs != 10000 || !reflect.DeepEqual(doc.Constants.ReconnectBackoffMs, []int{500, 1000, 2000, 4000, 8000}) {
 		t.Fatalf("unexpected FSM constants: %+v", doc.Constants)
 	}
-
 	for _, tc := range doc.LocalTargetCases {
 		if got := IsLocalDesktopTarget(tc.Target, tc.SelfHostID, tc.TargetLocalFlag); got != tc.ExpectedLocal {
-			t.Errorf("localTarget/%s: IsLocalDesktopTarget(%q, %q, %v) = %v, want %v",
-				tc.Name, tc.Target, tc.SelfHostID, tc.TargetLocalFlag, got, tc.ExpectedLocal)
+			t.Errorf("localTarget/%s: IsLocalDesktopTarget(%q, %q, %v) = %v, want %v", tc.Name, tc.Target, tc.SelfHostID, tc.TargetLocalFlag, got, tc.ExpectedLocal)
 		}
 	}
-
 	validStateSet := make(map[string]bool, len(doc.States))
 	for _, s := range doc.States {
 		validStateSet[s] = true
 	}
-
 	for _, sc := range doc.Scenarios {
 		sc := sc
 		t.Run("fsm/"+sc.Name, func(t *testing.T) {
-			fsm := newReferenceDesktopFSM(
-				&doc,
-				sc.Capabilities.SupportsV2,
-				sc.Capabilities.SupportsV2HEVC,
-				sc.Capabilities.IsLocalTarget,
-				sc.Capabilities.ClientHWHEVC,
-				sc.InitialState,
-			)
+			fsm := newReferenceDesktopFSM(&doc, sc.Capabilities.SupportsV2, sc.Capabilities.SupportsV2HEVC, sc.Capabilities.IsLocalTarget, sc.Capabilities.ClientHWHEVC, sc.InitialState)
 			for i, step := range sc.Steps {
 				fsm.apply(step.Event, step.AtMs, step.AttemptID, step.Code, step.TargetState)
 				if !validStateSet[fsm.state] {

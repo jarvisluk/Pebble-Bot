@@ -1,6 +1,8 @@
 package pebbleapi
 
 import (
+	"bot-hub/internal/node"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,45 +11,27 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"bot-hub/internal/node"
 )
 
 type NodeExecRequest struct {
-	NodeID     string
-	Command    string
-	Cwd        string
-	TimeoutSec int
+	NodeID, Command, Cwd string
+	TimeoutSec           int
 }
-
 type NodeFileRequest struct {
-	NodeID  string
-	Op      string
-	Path    string
-	Content string
-	Append  bool
+	NodeID, Op, Path, Content string
+	Append                    bool
 }
-
 type DesktopTaskRequest struct {
-	Goal       string
-	Mode       string
-	NodeID     string
-	App        string
-	TimeoutSec int
-	Async      bool
-	Delivery   string
+	Goal, Mode, NodeID, App string
+	TimeoutSec              int
+	Async                   bool
+	Delivery                string
 }
-
 type DesktopTakeoverRequest struct {
-	Reason     string
-	NodeID     string
-	App        string
-	TaskID     string
-	DeviceID   string
-	TimeoutSec int
-	Async      bool
+	Reason, NodeID, App, TaskID, DeviceID string
+	TimeoutSec                            int
+	Async                                 bool
 }
-
 type HealthOptions struct {
 	StuckSec       int
 	CheckHarnesses *bool
@@ -58,9 +42,7 @@ func (c *Client) Health(ctx context.Context, opts HealthOptions) ([]byte, error)
 		return nil, err
 	}
 	q := url.Values{}
-	if opts.StuckSec > 0 {
-		q.Set("stuckSec", strconv.Itoa(opts.StuckSec))
-	}
+	zzIf(opts.StuckSec > 0, func() { q.Set("stuckSec", strconv.Itoa(opts.StuckSec)) })
 	if opts.CheckHarnesses != nil {
 		if *opts.CheckHarnesses {
 			q.Set("checkHarnesses", "1")
@@ -74,18 +56,14 @@ func (c *Client) Health(ctx context.Context, opts HealthOptions) ([]byte, error)
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) GetSettings(ctx context.Context, fresh bool) ([]byte, error) {
 	if err := c.Check(CapSettingsRead, "settings get"); err != nil {
 		return nil, err
 	}
 	apiPath := "/api/settings"
-	if fresh {
-		apiPath += "?fresh=1"
-	}
+	zzIf(fresh, func() { apiPath += "?fresh=1" })
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, error) {
 	if err := c.Check(CapSettingsRead, "settings models"); err != nil {
 		return nil, err
@@ -96,9 +74,7 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 			var botDoc struct {
 				Harness string `json:"harness"`
 			}
-			if json.Unmarshal(botBody, &botDoc) == nil && strings.TrimSpace(botDoc.Harness) != "" {
-				targetHarness = strings.TrimSpace(botDoc.Harness)
-			}
+			zzIf(json.Unmarshal(botBody, &botDoc) == nil && strings.TrimSpace(botDoc.Harness) != "", func() { targetHarness = strings.TrimSpace(botDoc.Harness) })
 		}
 	}
 	if targetHarness == "" {
@@ -106,15 +82,10 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 			var sDoc struct {
 				DefaultHarness string `json:"defaultHarness"`
 			}
-			if json.Unmarshal(sBody, &sDoc) == nil && strings.TrimSpace(sDoc.DefaultHarness) != "" {
-				targetHarness = strings.TrimSpace(sDoc.DefaultHarness)
-			}
+			zzIf(json.Unmarshal(sBody, &sDoc) == nil && strings.TrimSpace(sDoc.DefaultHarness) != "", func() { targetHarness = strings.TrimSpace(sDoc.DefaultHarness) })
 		}
 	}
-	if targetHarness == "" {
-		targetHarness = "opencode"
-	}
-
+	targetHarness = cmp.Or(targetHarness, "opencode")
 	q := url.Values{}
 	q.Set("harness", targetHarness)
 	body, err := c.DoJSON(ctx, http.MethodGet, "/api/models?"+q.Encode(), nil)
@@ -128,20 +99,13 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 	if err := json.Unmarshal(body, &mDoc); err != nil {
 		return body, nil
 	}
-	if mDoc.Models == nil {
-		mDoc.Models = []string{}
-	}
+	zzIf(mDoc.Models == nil, func() { mDoc.Models = []string{} })
 	return json.Marshal(struct {
 		Harness    string            `json:"harness"`
 		Models     []string          `json:"models"`
 		ModelNames map[string]string `json:"modelNames,omitempty"`
-	}{
-		Harness:    targetHarness,
-		Models:     mDoc.Models,
-		ModelNames: mDoc.ModelNames,
-	})
+	}{Harness: targetHarness, Models: mDoc.Models, ModelNames: mDoc.ModelNames})
 }
-
 func (c *Client) UpdateSettings(ctx context.Context, payload map[string]any, validate, dryRun bool) ([]byte, error) {
 	if err := c.Check(CapSettingsMutate, "settings set"); err != nil {
 		return nil, err
@@ -149,7 +113,6 @@ func (c *Client) UpdateSettings(ctx context.Context, payload map[string]any, val
 	apiPath := AppendValidateDryRunQuery("/api/settings", validate, dryRun)
 	return c.DoJSON(ctx, http.MethodPatch, apiPath, payload)
 }
-
 func (c *Client) ListRoutines(ctx context.Context, botID string) ([]byte, error) {
 	if err := c.Check(CapRoutineRead, "routine list"); err != nil {
 		return nil, err
@@ -160,7 +123,6 @@ func (c *Client) ListRoutines(ctx context.Context, botID string) ([]byte, error)
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/routines", nil)
 }
-
 func (c *Client) UpsertRoutine(ctx context.Context, botID string, payload map[string]any) ([]byte, error) {
 	if err := c.Check(CapRoutineMutate, "routine upsert"); err != nil {
 		return nil, err
@@ -171,7 +133,6 @@ func (c *Client) UpsertRoutine(ctx context.Context, botID string, payload map[st
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/routines?upsert=1", payload)
 }
-
 func (c *Client) DeleteRoutine(ctx context.Context, botID, routineID string) ([]byte, error) {
 	if err := c.Check(CapRoutineMutate, "routine delete"); err != nil {
 		return nil, err
@@ -186,7 +147,6 @@ func (c *Client) DeleteRoutine(ctx context.Context, botID, routineID string) ([]
 	}
 	return c.DoJSON(ctx, http.MethodDelete, "/api/bots/"+url.PathEscape(target)+"/routines/"+url.PathEscape(rid), nil)
 }
-
 func (c *Client) RunRoutine(ctx context.Context, botID, routineID string) ([]byte, error) {
 	if err := c.Check(CapRoutineMutate, "routine run"); err != nil {
 		return nil, err
@@ -201,14 +161,12 @@ func (c *Client) RunRoutine(ctx context.Context, botID, routineID string) ([]byt
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/routines/"+url.PathEscape(rid)+"/run", nil)
 }
-
 func (c *Client) ListNodes(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapNodeList, "node list"); err != nil {
 		return nil, err
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/nodes", nil)
 }
-
 func (c *Client) NodeExec(ctx context.Context, req NodeExecRequest) (string, bool) {
 	if err := c.Check(CapNodeExec, "node_exec"); err != nil {
 		return err.Error(), true
@@ -216,12 +174,8 @@ func (c *Client) NodeExec(ctx context.Context, req NodeExecRequest) (string, boo
 	if strings.TrimSpace(req.Command) == "" {
 		return "command is required", true
 	}
-	return c.CallNode(ctx, req.NodeID, "exec", map[string]any{
-		"command": req.Command,
-		"cwd":     req.Cwd,
-	}, req.TimeoutSec)
+	return c.CallNode(ctx, req.NodeID, "exec", map[string]any{"command": req.Command, "cwd": req.Cwd}, req.TimeoutSec)
 }
-
 func (c *Client) NodeFile(ctx context.Context, req NodeFileRequest) (string, bool) {
 	if err := c.Check(CapNodeFile, "node_file"); err != nil {
 		return err.Error(), true
@@ -229,22 +183,13 @@ func (c *Client) NodeFile(ctx context.Context, req NodeFileRequest) (string, boo
 	if strings.TrimSpace(req.Path) == "" {
 		return "op and path are required", true
 	}
-	actionMap := map[string]string{
-		"read":  "file_read",
-		"write": "file_write",
-		"list":  "file_list",
-	}
+	actionMap := map[string]string{"read": "file_read", "write": "file_write", "list": "file_list"}
 	rpcAction := actionMap[strings.TrimSpace(req.Op)]
 	if rpcAction == "" {
 		return "op must be read, write, or list", true
 	}
-	return c.CallNode(ctx, req.NodeID, rpcAction, map[string]any{
-		"path":    req.Path,
-		"content": req.Content,
-		"append":  req.Append,
-	}, 0)
+	return c.CallNode(ctx, req.NodeID, rpcAction, map[string]any{"path": req.Path, "content": req.Content, "append": req.Append}, 0)
 }
-
 func (c *Client) CallNode(ctx context.Context, nodeID, action string, args any, timeoutSec int) (string, bool) {
 	capKind := CapNodeExec
 	switch action {
@@ -254,16 +199,7 @@ func (c *Client) CallNode(ctx context.Context, nodeID, action string, args any, 
 	if err := c.Check(capKind, "node "+action); err != nil {
 		return err.Error(), true
 	}
-	targetID := strings.TrimSpace(nodeID)
-	if targetID == "" {
-		targetID = "_default"
-	}
-	payload := map[string]any{
-		"action":     action,
-		"args":       args,
-		"timeoutSec": timeoutSec,
-		"botId":      c.selfBotID,
-	}
+	targetID, payload := cmp.Or(strings.TrimSpace(nodeID), "_default"), map[string]any{"action": action, "args": args, "timeoutSec": timeoutSec, "botId": c.selfBotID}
 	body, err := c.DoJSON(ctx, http.MethodPost, "/api/nodes/"+url.PathEscape(targetID)+"/call", payload)
 	if err != nil {
 		return err.Error(), true
@@ -274,16 +210,11 @@ func (c *Client) CallNode(ctx context.Context, nodeID, action string, args any, 
 	}
 	return formatNodeResult(action, &res)
 }
-
 func formatNodeResult(action string, res *node.Result) (string, bool) {
 	if !res.OK {
 		msg := res.Error
-		if msg == "" {
-			msg = res.Output
-		}
-		if msg == "" {
-			msg = "node command failed"
-		}
+		msg = cmp.Or(msg, res.Output)
+		msg = cmp.Or(msg, "node command failed")
 		return msg, true
 	}
 	if res.SavedPath != "" {
@@ -300,7 +231,6 @@ func formatNodeResult(action string, res *node.Result) (string, bool) {
 	}
 	return "ok", false
 }
-
 func (c *Client) DesktopTargets(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapDesktopRead, "desktop targets"); err != nil {
 		return nil, err
@@ -311,7 +241,6 @@ func (c *Client) DesktopTargets(ctx context.Context) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) DesktopFocus(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapDesktopRead, "desktop focus"); err != nil {
 		return nil, err
@@ -322,7 +251,6 @@ func (c *Client) DesktopFocus(ctx context.Context) ([]byte, error) {
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
-
 func (c *Client) DesktopTask(ctx context.Context, req DesktopTaskRequest) ([]byte, error) {
 	if err := c.Check(CapDesktopTask, "desktop_task"); err != nil {
 		return nil, err
@@ -333,25 +261,16 @@ func (c *Client) DesktopTask(ctx context.Context, req DesktopTaskRequest) ([]byt
 	if strings.TrimSpace(req.Goal) == "" {
 		return nil, errors.New("goal is required")
 	}
-	payload := map[string]any{
-		"botId":      c.selfBotID,
-		"nodeId":     req.NodeID,
-		"goal":       req.Goal,
-		"app":        req.App,
-		"timeoutSec": req.TimeoutSec,
-	}
+	payload := map[string]any{"botId": c.selfBotID, "nodeId": req.NodeID, "goal": req.Goal, "app": req.App, "timeoutSec": req.TimeoutSec}
 	if mode := strings.TrimSpace(req.Mode); mode != "" {
 		payload["mode"] = mode
 	}
-	if req.Async {
-		payload["async"] = true
-	}
+	zzIf(req.Async, func() { payload["async"] = true })
 	if delivery := strings.TrimSpace(req.Delivery); delivery != "" {
 		payload["delivery"] = delivery
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/task", payload)
 }
-
 func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest) ([]byte, error) {
 	if err := c.Check(CapDesktopTakeover, "request_takeover"); err != nil {
 		return nil, err
@@ -359,44 +278,22 @@ func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest
 	if strings.TrimSpace(req.Reason) == "" {
 		return nil, errors.New("reason is required")
 	}
-	payload := map[string]any{
-		"target": req.NodeID,
-		"botId":  c.selfBotID,
-		"reason": req.Reason,
-		"app":    req.App,
-	}
-	taskID := strings.TrimSpace(req.TaskID)
-	if taskID == "" {
-		taskID = c.taskID
-	}
-	if taskID != "" {
-		payload["taskId"] = taskID
-	}
+	payload, taskID := map[string]any{"target": req.NodeID, "botId": c.selfBotID, "reason": req.Reason, "app": req.App}, strings.TrimSpace(req.TaskID)
+	taskID = cmp.Or(taskID, c.taskID)
+	zzIf(taskID != "", func() { payload["taskId"] = taskID })
 	deviceID := strings.TrimSpace(req.DeviceID)
-	if deviceID == "" {
-		deviceID = c.deviceID
-	}
-	if deviceID != "" {
-		payload["deviceId"] = deviceID
-	}
-	if req.TimeoutSec > 0 {
-		payload["timeoutSec"] = req.TimeoutSec
-	}
-	if req.Async {
-		payload["async"] = true
-	}
+	deviceID = cmp.Or(deviceID, c.deviceID)
+	zzIf(deviceID != "", func() { payload["deviceId"] = deviceID })
+	zzIf(req.TimeoutSec > 0, func() { payload["timeoutSec"] = req.TimeoutSec })
+	zzIf(req.Async, func() { payload["async"] = true })
 	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/takeover/request", payload)
 }
-
 func (c *Client) DesktopSetupRemote(ctx context.Context, target string) ([]byte, error) {
 	if err := c.Check(CapDesktopAdmin, "desktop setup"); err != nil {
 		return nil, err
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/setup", map[string]any{
-		"target": strings.TrimSpace(target),
-	})
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/setup", map[string]any{"target": strings.TrimSpace(target)})
 }
-
 func (c *Client) DesktopPower(ctx context.Context, target, action string) ([]byte, error) {
 	if err := c.Check(CapDesktopAdmin, "desktop power"); err != nil {
 		return nil, err
@@ -405,33 +302,26 @@ func (c *Client) DesktopPower(ctx context.Context, target, action string) ([]byt
 	if act == "" {
 		return nil, errors.New("action is required (wake|freeze|stop|keep_awake|allow_sleep)")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/power", map[string]any{
-		"target": strings.TrimSpace(target),
-		"action": act,
-	})
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/power", map[string]any{"target": strings.TrimSpace(target), "action": act})
 }
-
 func (c *Client) PatchUpdateConfig(ctx context.Context, patch any) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err
 	}
 	return c.DoJSON(ctx, http.MethodPatch, "/api/update/config", patch)
 }
-
 func (c *Client) GetUpdateStatus(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/update", nil)
 }
-
 func (c *Client) ApplyUpdate(ctx context.Context, body any) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/update/apply", body)
 }
-
 func (c *Client) CancelUpdate(ctx context.Context) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err

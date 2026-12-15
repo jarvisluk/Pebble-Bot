@@ -25,11 +25,9 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	}
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
-	lane.pendingRotate = false
-	lane.pendingHandoff = ""
+	lane.pendingRotate, lane.pendingHandoff = false, ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
-
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
@@ -40,30 +38,20 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	lane.enqueueMu.Lock()
 	h.drainQueuedLaneJobsWithErr(lane, errTurnUserStopped)
 	lane.enqueueMu.Unlock()
-	if h.cancelIsolatedByBot(botID) > 0 {
-		h.desktop.CancelTakeoversByBot(botID)
-	}
+	zzIf(h.cancelIsolatedByBot(botID) > 0, func() { h.desktop.CancelTakeoversByBot(botID) })
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
-
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", "")
 	if err == nil {
 		h.InvalidateBotStatusCache(botID)
 		_ = h.store.DismissPendingReceipts(botID)
 	}
 	if err == nil && existed {
-		h.appendMessage(state.ChatMessage{
-			BotID:     botID,
-			SessionID: prev.ID,
-			Role:      "system",
-			From:      "system",
-			Text:      fmt.Sprintf("Session reset (previous: %s). Workspace and memory/ preserved.", prev.SessionID),
-		})
+		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session reset (previous: %s). Workspace and memory/ preserved.", prev.SessionID)})
 		h.emitStatus(lane)
 	}
 	return prev, existed, err
 }
-
 func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (*RotateResult, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
@@ -74,46 +62,31 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	note := strings.TrimSpace(handoffNote)
 	if deferUntilTurnEnd && lane.busy.Load() {
 		lane.rotateMu.Lock()
-		lane.pendingRotate = true
-		lane.pendingHandoff = note
+		lane.pendingRotate, lane.pendingHandoff = true, note
 		lane.rotateMu.Unlock()
 		rec, _ := h.store.Get(botID)
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
 	}
-
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
-	lane.pendingRotate = false
-	lane.pendingHandoff = ""
+	lane.pendingRotate, lane.pendingHandoff = false, ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
 	h.CancelApprovalsByBot(botID)
 	h.clearSessionAllow(botID)
-
 	prev, existed, err := h.store.ArchiveActive(botID, "reset", "", note)
 	if err != nil {
 		return nil, err
 	}
 	h.InvalidateBotStatusCache(botID)
-	if h.store != nil {
-		_ = h.store.DismissPendingReceipts(botID)
-	}
+	zzIf(h.store != nil, func() { _ = h.store.DismissPendingReceipts(botID) })
 	if existed {
-		h.appendMessage(state.ChatMessage{
-			BotID:     botID,
-			SessionID: prev.ID,
-			Role:      "system",
-			From:      "system",
-			Text:      fmt.Sprintf("Session archived (%s). The next turn will start a new session.", prev.ID),
-		})
+		h.appendMessage(state.ChatMessage{BotID: botID, SessionID: prev.ID, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", prev.ID)})
 		h.emitStatus(lane)
-		if note == "" && prev.TurnCount >= 3 {
-			h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate")
-		}
+		zzIf(note == "" && prev.TurnCount >= 3, func() { h.triggerSessionFlushAsync(botID, prev.ID, "session_rotate") })
 	}
 	return &RotateResult{Rotated: existed, SessionID: prev.ID}, nil
 }
-
 func (h *Hub) privateBotIDsExcept(callerBotID string) []string {
 	if callerBotID == "" {
 		return nil
@@ -122,13 +95,10 @@ func (h *Hub) privateBotIDsExcept(callerBotID string) []string {
 	defer h.lanesMu.RUnlock()
 	var excluded []string
 	for id, lane := range h.lanes {
-		if id != callerBotID && lane.bot.PrivateSessions {
-			excluded = append(excluded, id)
-		}
+		zzIf(id != callerBotID && lane.bot.PrivateSessions, func() { excluded = append(excluded, id) })
 	}
 	return excluded
 }
-
 func (h *Hub) isPrivateFor(targetBotID, callerBotID string) bool {
 	if callerBotID == "" || targetBotID == "" || targetBotID == callerBotID {
 		return false
@@ -136,11 +106,9 @@ func (h *Hub) isPrivateFor(targetBotID, callerBotID string) bool {
 	b, ok := h.GetBot(targetBotID)
 	return ok && b.PrivateSessions
 }
-
 func (h *Hub) IsPrivateFor(targetBotID, callerBotID string) bool {
 	return h.isPrivateFor(strings.TrimSpace(targetBotID), strings.TrimSpace(callerBotID))
 }
-
 func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([]state.SessionSummary, error) {
 	if h.store == nil {
 		return []state.SessionSummary{}, nil
@@ -157,15 +125,12 @@ func (h *Hub) ListSessions(callerBotID string, opts state.SessionListOptions) ([
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
 	return h.store.ListSessions(opts)
 }
-
 func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*state.RecallResult, error) {
 	if h.store == nil {
 		return nil, state.ErrSessionNotFound
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
-	if opts.BotID == "" && callerBotID != "" && (opts.SessionID == "" || strings.EqualFold(opts.SessionID, "previous")) {
-		opts.BotID = callerBotID
-	}
+	zzIf(opts.BotID == "" && callerBotID != "" && (opts.SessionID == "" || strings.EqualFold(opts.SessionID, "previous")), func() { opts.BotID = callerBotID })
 	if opts.BotID != "" && opts.BotID != "*" && h.isPrivateFor(opts.BotID, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, opts.BotID)
 	}
@@ -179,25 +144,17 @@ func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*stat
 	h.trackPostRotationRecall(callerBotID, res.Session.BotID)
 	return res, nil
 }
-
 func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID string) {
-	if h == nil || h.store == nil || callerBotID == "" {
-		return
-	}
-	if targetBotID != "" && targetBotID != "*" && targetBotID != callerBotID {
+	if h == nil || h.store == nil || callerBotID == "" || targetBotID != "" && targetBotID != "*" && targetBotID != callerBotID {
 		return
 	}
 	if active, ok := h.store.Get(callerBotID); ok && active.ID != "" && active.TurnCount <= 2 {
 		_ = h.store.MarkRecentRotationRecalled(callerBotID, active.ID)
 	}
 }
-
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
 	if h.store == nil {
-		return &state.HistorySearchResult{
-			Query: strings.TrimSpace(opts.Query),
-			Hits:  []state.HistoryHit{},
-		}, nil
+		return &state.HistorySearchResult{Query: strings.TrimSpace(opts.Query), Hits: []state.HistoryHit{}}, nil
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	botFilter := strings.TrimSpace(opts.BotID)
@@ -210,7 +167,6 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
 	h.trackPostRotationRecall(callerBotID, botFilter)
-
 	lexRes, err := h.store.SearchHistory(opts)
 	if err != nil {
 		return nil, err
@@ -218,11 +174,8 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 	if h.memory == nil || !h.memory.EmbeddingReady() || strings.TrimSpace(opts.Query) == "" {
 		return lexRes, nil
 	}
-
 	limit := opts.Limit
-	if limit <= 0 {
-		limit = 10
-	}
+	zzIf(limit <= 0, func() { limit = 10 })
 	vecSessionID := strings.TrimSpace(opts.SessionID)
 	if vecSessionID != "" {
 		if rec, ok := h.store.GetSessionByID(vecSessionID); ok && rec.ID != "" {
@@ -230,20 +183,11 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 		}
 	}
 	vecCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	vecHits, vecErr := h.memory.SearchHistoryVector(vecCtx, memory.SessionVectorSearchOpts{
-		Query:          opts.Query,
-		BotID:          opts.BotID,
-		ExcludedBotIDs: opts.ExcludedBotIDs,
-		SessionID:      vecSessionID,
-		Before:         opts.Before,
-		After:          opts.After,
-		Limit:          limit,
-	})
+	vecHits, vecErr := h.memory.SearchHistoryVector(vecCtx, memory.SessionVectorSearchOpts{Query: opts.Query, BotID: opts.BotID, ExcludedBotIDs: opts.ExcludedBotIDs, SessionID: vecSessionID, Before: opts.Before, After: opts.After, Limit: limit})
 	cancel()
 	if vecErr != nil || len(vecHits) == 0 {
 		return lexRes, nil
 	}
-
 	type fusedHit struct {
 		hit   state.HistoryHit
 		score float64
@@ -251,10 +195,7 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 	byID := make(map[string]*fusedHit, len(lexRes.Hits)+len(vecHits))
 	const rrfK = 40.0
 	for i, hit := range lexRes.Hits {
-		byID[hit.MessageID] = &fusedHit{
-			hit:   hit,
-			score: 1.0 / (rrfK + float64(i+1)),
-		}
+		byID[hit.MessageID] = &fusedHit{hit: hit, score: 1.0 / (rrfK + float64(i+1))}
 	}
 	for i, vh := range vecHits {
 		vecScore := (1.0 / (rrfK + float64(i+1))) * (0.7 + 0.6*vh.Score)
@@ -262,20 +203,8 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 			existing.score += vecScore
 			continue
 		}
-		byID[vh.MessageID] = &fusedHit{
-			hit: state.HistoryHit{
-				MessageID: vh.MessageID,
-				SessionID: vh.SessionID,
-				BotID:     vh.BotID,
-				Turn:      vh.Turn,
-				Role:      "user",
-				Excerpt:   vh.Excerpt,
-				CreatedAt: vh.CreatedAt,
-			},
-			score: vecScore,
-		}
+		byID[vh.MessageID] = &fusedHit{hit: state.HistoryHit{MessageID: vh.MessageID, SessionID: vh.SessionID, BotID: vh.BotID, Turn: vh.Turn, Role: "user", Excerpt: vh.Excerpt, CreatedAt: vh.CreatedAt}, score: vecScore}
 	}
-
 	merged := make([]*fusedHit, 0, len(byID))
 	for _, item := range byID {
 		merged = append(merged, item)
@@ -286,24 +215,13 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 		}
 		return merged[i].hit.CreatedAt > merged[j].hit.CreatedAt
 	})
-
 	hasMore := lexRes.HasMore || len(merged) > limit
-	if len(merged) > limit {
-		merged = merged[:limit]
-	}
+	zzIf(len(merged) > limit, func() { merged = merged[:limit] })
 	outHits := make([]state.HistoryHit, len(merged))
 	for i, m := range merged {
 		outHits[i] = m.hit
 	}
 	total := lexRes.Total
-	if len(byID) > total {
-		total = len(byID)
-	}
-	return &state.HistorySearchResult{
-		Query:    lexRes.Query,
-		Total:    total,
-		Returned: len(outHits),
-		HasMore:  hasMore,
-		Hits:     outHits,
-	}, nil
+	zzIf(len(byID) > total, func() { total = len(byID) })
+	return &state.HistorySearchResult{Query: lexRes.Query, Total: total, Returned: len(outHits), HasMore: hasMore, Hits: outHits}, nil
 }

@@ -4,6 +4,4 @@ package desktop
 
 import "time"
 
-func nativePhysicalUserIdleDuration() (time.Duration, bool) {
-	return 0, false
-}
+func nativePhysicalUserIdleDuration() (time.Duration, bool) { return 0, false }

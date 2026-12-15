@@ -13,7 +13,6 @@ type CardField struct {
 	Value string `json:"value"`
 	Mono  bool   `json:"mono,omitempty"`
 }
-
 type CardOption struct {
 	ID          string         `json:"id"`
 	Label       string         `json:"label"`
@@ -21,7 +20,6 @@ type CardOption struct {
 	Badge       string         `json:"badge,omitempty"`
 	Payload     map[string]any `json:"payload,omitempty"`
 }
-
 type CardSetting struct {
 	Key     string `json:"key"`
 	Target  string `json:"target,omitempty"`
@@ -29,7 +27,6 @@ type CardSetting struct {
 	Harness string `json:"harness,omitempty"`
 	Value   any    `json:"value,omitempty"`
 }
-
 type CardAction struct {
 	ID      string         `json:"id"`
 	Label   string         `json:"label"`
@@ -37,7 +34,6 @@ type CardAction struct {
 	Kind    string         `json:"kind,omitempty"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
-
 type SendCardRequest struct {
 	BotID          string        `json:"-"`
 	Kind           string        `json:"kind,omitempty"`

@@ -15,30 +15,14 @@ import (
 )
 
 type embCacheKey struct {
-	chunkID string
-	sha256  string
+	chunkID, sha256 string
 }
 
 const docSelectCols = `doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json, status, pin, confidence, valid_from, valid_until, superseded_by, source_session, source_author, created_at, updated_at`
 
 func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 	mtimeISO := time.Unix(0, meta.mtime).UTC().Format(time.RFC3339)
-	doc := parsedDoc{
-		relPath:    meta.relPath,
-		scope:      meta.scope,
-		botID:      meta.botID,
-		projectID:  meta.projectID,
-		docType:    meta.docType,
-		status:     StatusActive,
-		confidence: DefaultConfidence,
-		createdAt:  mtimeISO,
-		updatedAt:  mtimeISO,
-		mtime:      meta.mtime,
-		size:       meta.size,
-		sha256:     sum,
-	}
-
-	bodyOffset := 1
+	doc, bodyOffset := parsedDoc{relPath: meta.relPath, scope: meta.scope, botID: meta.botID, projectID: meta.projectID, docType: meta.docType, status: StatusActive, confidence: DefaultConfidence, createdAt: mtimeISO, updatedAt: mtimeISO, mtime: meta.mtime, size: meta.size, sha256: sum}, 1
 	switch meta.docType {
 	case DocTypeItem:
 		fm, body, hasFM := ParseMarkdownItem(raw)
@@ -49,68 +33,48 @@ func parseDiskDoc(meta diskFileMeta, raw, sum string) parsedDoc {
 			}
 			doc.kind = NormalizeKind(fm.Kind)
 			doc.title = DeriveTitle(fm.Title, body)
-			doc.body = body
-			doc.why = strings.TrimSpace(fm.Why)
+			doc.body, doc.why = body, strings.TrimSpace(fm.Why)
 			doc.tags = NormalizeTags(fm.Tags)
 			doc.status = NormalizeStatus(fm.Status)
 			doc.pin = fm.Pin
-			if fm.Confidence > 0 {
-				doc.confidence = fm.Confidence
-			}
-			doc.validFrom = strings.TrimSpace(fm.ValidFrom)
-			doc.validUntil = strings.TrimSpace(fm.ValidUntil)
-			doc.supersededBy = strings.TrimSpace(fm.SupersededBy)
-			doc.sourceSession = strings.TrimSpace(fm.SourceSession)
+			zzIf(fm.Confidence > 0, func() { doc.confidence = fm.Confidence })
+			doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession = strings.TrimSpace(fm.ValidFrom), strings.TrimSpace(fm.ValidUntil), strings.TrimSpace(fm.SupersededBy), strings.TrimSpace(fm.SourceSession)
 			doc.sourceAuthor = NormalizeAuthor(fm.SourceAuthor)
-			if fm.CreatedAt != "" {
-				doc.createdAt = fm.CreatedAt
-			}
-			if fm.UpdatedAt != "" {
-				doc.updatedAt = fm.UpdatedAt
-			}
+			zzIf(fm.CreatedAt != "", func() { doc.createdAt = fm.CreatedAt })
+			zzIf(fm.UpdatedAt != "", func() { doc.updatedAt = fm.UpdatedAt })
 		} else {
-			doc.kind = KindFact
-			doc.body = strings.TrimSpace(raw)
+			doc.kind, doc.body = KindFact, strings.TrimSpace(raw)
 			doc.title = DeriveTitle(strings.TrimSuffix(filepath.Base(meta.relPath), ".md"), doc.body)
 			doc.sourceAuthor = AuthorUser
 		}
-		if doc.docID == "" {
-			doc.docID = "file_" + sha256Hex([]byte(meta.relPath))[:12]
-		}
+		zzIf(doc.docID == "", func() { doc.docID = "file_" + sha256Hex([]byte(meta.relPath))[:12] })
 	case DocTypeIndex:
 		doc.docID = indexDocID(meta.scope, meta.botID, meta.projectID)
-		doc.kind = OriginIndex
-		doc.title = "MEMORY.md"
-		doc.body = strings.TrimSpace(raw)
-		doc.sourceAuthor = AuthorUser
+		doc.kind, doc.title, doc.body, doc.sourceAuthor = OriginIndex, "MEMORY.md", strings.TrimSpace(raw), AuthorUser
 	case DocTypeDaily:
 		date := strings.TrimSuffix(filepath.Base(meta.relPath), ".md")
 		doc.docID = dailyDocID(meta.scope, meta.botID, meta.projectID, date)
-		doc.kind = KindEpisode
-		doc.title = "Daily log " + date
-		doc.body = strings.TrimSpace(raw)
-		doc.sourceAuthor = AuthorAgent
+		doc.kind, doc.title, doc.body, doc.sourceAuthor = KindEpisode, "Daily log "+date, strings.TrimSpace(raw), AuthorAgent
 	case DocTypeDream:
 		date := strings.TrimSuffix(filepath.Base(meta.relPath), ".md")
 		doc.docID = dreamDocID(meta.scope, meta.botID, meta.projectID, date)
-		doc.kind = KindEpisode
-		doc.title = "Dream diary " + date
-		doc.body = strings.TrimSpace(raw)
-		doc.sourceAuthor = AuthorDream
+		doc.kind, doc.title, doc.body, doc.sourceAuthor = KindEpisode, "Dream diary "+date, strings.TrimSpace(raw), AuthorDream
 	}
-
 	doc.chunks = chunkMarkdownWithTitle(doc.docID, doc.title, doc.body, bodyOffset)
 	return doc
 }
-
 func (s *Store) upsertParsedDocLocked(ctx context.Context, doc parsedDoc) error {
 	preserved := map[embCacheKey]savedEmbedding{}
-	if rows, err := s.db.QueryContext(ctx, `
+	if rows, err := s.db.QueryContext(
+		ctx,
+		`
 		SELECT e.chunk_id, c.sha256, e.model, e.dim, e.vec, e.updated_at
 		FROM memory_embeddings e
 		JOIN memory_chunks c ON c.chunk_id = e.chunk_id
 		WHERE c.doc_id = ?
-	`, doc.docID); err == nil {
+	`,
+		doc.docID,
+	); err == nil {
 		for rows.Next() {
 			var key embCacheKey
 			var se savedEmbedding
@@ -121,13 +85,11 @@ func (s *Store) upsertParsedDocLocked(ctx context.Context, doc parsedDoc) error 
 		}
 		_ = rows.Close()
 	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	if err := upsertParsedDocTx(ctx, tx, doc, preserved, true); err != nil {
 		return err
 	}
@@ -137,20 +99,16 @@ func (s *Store) upsertParsedDocLocked(ctx context.Context, doc parsedDoc) error 
 	s.invalidateVecCache()
 	return nil
 }
-
 func isReservedMemoryDocID(id string) bool {
 	return strings.HasPrefix(id, "index:") || strings.HasPrefix(id, "daily:") || strings.HasPrefix(id, "dream:")
 }
-
 func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved map[embCacheKey]savedEmbedding, replaceExisting bool) error {
 	var existPath, existScope, existBotID, existProjectID string
 	if qErr := tx.QueryRowContext(ctx, `SELECT path, scope, bot_id, project_id FROM memory_docs WHERE doc_id = ? LIMIT 1`, doc.docID).Scan(&existPath, &existScope, &existBotID, &existProjectID); qErr == nil {
 		if existScope != doc.scope || existBotID != doc.botID || existProjectID != doc.projectID {
-			return fmt.Errorf("%w: %q owned by %s/%s/%s (%s), rejected from %s/%s/%s (%s)",
-				ErrDocIDCollision, doc.docID, existScope, existBotID, existProjectID, existPath, doc.scope, doc.botID, doc.projectID, doc.relPath)
+			return fmt.Errorf("%w: %q owned by %s/%s/%s (%s), rejected from %s/%s/%s (%s)", ErrDocIDCollision, doc.docID, existScope, existBotID, existProjectID, existPath, doc.scope, doc.botID, doc.projectID, doc.relPath)
 		}
 	}
-
 	if replaceExisting {
 		var oldDocID string
 		if tx.QueryRowContext(ctx, `SELECT doc_id FROM memory_docs WHERE path = ? AND doc_id != ?`, doc.relPath, doc.docID).Scan(&oldDocID) == nil && oldDocID != "" {
@@ -159,19 +117,16 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 			}
 		}
 	}
-
 	tagsJSON := "[]"
 	if len(doc.tags) > 0 {
 		if raw, err := json.Marshal(doc.tags); err == nil {
 			tagsJSON = string(raw)
 		}
 	}
-	pinInt := 0
-	if doc.pin {
-		pinInt = 1
-	}
-
-	if _, err := tx.ExecContext(ctx, `
+	pinInt := zzPick(doc.pin, 1, 0)
+	if _, err := tx.ExecContext(
+		ctx,
+		`
 		INSERT INTO memory_docs(
 			doc_id, path, scope, bot_id, project_id, doc_type, kind, title, body, why, tags_json,
 			status, pin, confidence, valid_from, valid_until, superseded_by,
@@ -189,26 +144,17 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 			updated_at = excluded.updated_at, mtime_unix = excluded.mtime_unix,
 			size = excluded.size, sha256 = excluded.sha256
 	`,
-		doc.docID, doc.relPath, doc.scope, doc.botID, doc.projectID, doc.docType, doc.kind,
-		doc.title, doc.body, doc.why, tagsJSON, doc.status, pinInt, doc.confidence,
-		doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession,
-		doc.sourceAuthor, doc.createdAt, doc.updatedAt, doc.mtime, doc.size, doc.sha256,
+		doc.docID, doc.relPath, doc.scope, doc.botID, doc.projectID, doc.docType, doc.kind, doc.title, doc.body, doc.why, tagsJSON, doc.status, pinInt, doc.confidence, doc.validFrom, doc.validUntil, doc.supersededBy, doc.sourceSession, doc.sourceAuthor, doc.createdAt, doc.updatedAt, doc.mtime, doc.size, doc.sha256,
 	); err != nil {
 		return err
 	}
-
 	if replaceExisting {
-		for _, delSQL := range []string{
-			`DELETE FROM memory_fts_uni WHERE doc_id = ?`,
-			`DELETE FROM memory_fts_tri WHERE doc_id = ?`,
-			`DELETE FROM memory_chunks WHERE doc_id = ?`,
-		} {
+		for _, delSQL := range []string{`DELETE FROM memory_fts_uni WHERE doc_id = ?`, `DELETE FROM memory_fts_tri WHERE doc_id = ?`, `DELETE FROM memory_chunks WHERE doc_id = ?`} {
 			if _, err := tx.ExecContext(ctx, delSQL, doc.docID); err != nil {
 				return err
 			}
 		}
 	}
-
 	tagsText := strings.Join(doc.tags, " ")
 	for _, ch := range doc.chunks {
 		if _, err := tx.ExecContext(ctx, `
@@ -218,18 +164,12 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 			return err
 		}
 		ftsText := ch.text
-		if ch.heading != "" && !strings.Contains(ftsText, ch.heading) {
-			ftsText = ch.heading + "\n" + ftsText
-		}
-		if doc.why != "" && ch.chunkIndex == 0 {
-			ftsText += "\n" + doc.why
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_uni(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`,
-			ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
+		zzIf(ch.heading != "" && !strings.Contains(ftsText, ch.heading), func() { ftsText = ch.heading + "\n" + ftsText })
+		zzIf(doc.why != "" && ch.chunkIndex == 0, func() { ftsText += "\n" + doc.why })
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_uni(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`, ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_tri(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`,
-			ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts_tri(chunk_id, doc_id, title, tags, text) VALUES (?, ?, ?, ?, ?)`, ch.chunkID, doc.docID, doc.title, tagsText, ftsText); err != nil {
 			return err
 		}
 		if prevEmb, ok := preserved[embCacheKey{chunkID: ch.chunkID, sha256: ch.sha256}]; ok {
@@ -243,7 +183,6 @@ func upsertParsedDocTx(ctx context.Context, tx *sql.Tx, doc parsedDoc, preserved
 	}
 	return nil
 }
-
 func (s *Store) deleteDocFromIndexLocked(ctx context.Context, docID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -260,21 +199,14 @@ func (s *Store) deleteDocFromIndexLocked(ctx context.Context, docID string) erro
 	s.swapDiskCache(nil)
 	return nil
 }
-
 func deleteDocTx(ctx context.Context, tx *sql.Tx, docID string) error {
-	for _, stmt := range []string{
-		`DELETE FROM memory_fts_uni WHERE doc_id = ?`,
-		`DELETE FROM memory_fts_tri WHERE doc_id = ?`,
-		`DELETE FROM memory_chunks WHERE doc_id = ?`,
-		`DELETE FROM memory_docs WHERE doc_id = ?`,
-	} {
+	for _, stmt := range []string{`DELETE FROM memory_fts_uni WHERE doc_id = ?`, `DELETE FROM memory_fts_tri WHERE doc_id = ?`, `DELETE FROM memory_chunks WHERE doc_id = ?`, `DELETE FROM memory_docs WHERE doc_id = ?`} {
 		if _, err := tx.ExecContext(ctx, stmt, docID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
 func frontmatterBodyStartLine(raw string) int {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(norm, "---\n") {
@@ -286,7 +218,6 @@ func frontmatterBodyStartLine(raw string) int {
 	}
 	return 1 + strings.Count(norm[:4+endIdx+5], "\n")
 }
-
 func splitLongLine(line string, maxRunes int) []string {
 	runes := []rune(line)
 	if len(runes) <= maxRunes || maxRunes <= 0 {
@@ -294,9 +225,7 @@ func splitLongLine(line string, maxRunes int) []string {
 	}
 	var out []string
 	minSplit := maxRunes - maxRunes/5
-	if minSplit < 1 {
-		minSplit = 1
-	}
+	minSplit = max(minSplit, 1)
 	for len(runes) > maxRunes {
 		cut := maxRunes
 		for i := maxRunes; i >= minSplit; i-- {
@@ -318,82 +247,50 @@ func splitLongLine(line string, maxRunes int) []string {
 	}
 	return out
 }
-
 func chunkMarkdown(docID, body string, startLineOffset int) []docChunk {
 	return chunkMarkdownWithTitle(docID, "", body, startLineOffset)
 }
-
 func chunkMarkdownWithTitle(docID, title, body string, startLineOffset int) []docChunk {
 	const maxChunkRunes = 800
-	if startLineOffset <= 0 {
-		startLineOffset = 1
-	}
+	zzIf(startLineOffset <= 0, func() { startLineOffset = 1 })
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
-		return []docChunk{{
-			chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset, endLine: startLineOffset,
-			text: "", sha256: sha256Hex([]byte(title)),
-		}}
+		return []docChunk{{chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset, endLine: startLineOffset, text: "", sha256: sha256Hex([]byte(title))}}
 	}
-
 	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	var chunks []docChunk
 	var buf []string
-	curHeading := ""
-	curStart := startLineOffset
-	curRunes := 0
-
+	curHeading, curStart, curRunes := "", startLineOffset, 0
 	flush := func(endLine int) {
 		text := strings.TrimSpace(strings.Join(buf, "\n"))
 		if text == "" {
-			buf = nil
-			curRunes = 0
+			buf, curRunes = nil, 0
 			return
 		}
 		idx := len(chunks)
-		chunks = append(chunks, docChunk{
-			chunkID:    docID + "#" + strconv.Itoa(idx),
-			chunkIndex: idx,
-			heading:    curHeading,
-			startLine:  curStart,
-			endLine:    endLine,
-			text:       text,
-			sha256:     sha256Hex([]byte(title + "\n" + curHeading + "\n" + text)),
-		})
-		buf = nil
-		curRunes = 0
+		chunks = append(chunks, docChunk{chunkID: docID + "#" + strconv.Itoa(idx), chunkIndex: idx, heading: curHeading, startLine: curStart, endLine: endLine, text: text, sha256: sha256Hex([]byte(title + "\n" + curHeading + "\n" + text))})
+		buf, curRunes = nil, 0
 	}
-
 	for i, line := range lines {
-		lineNo := startLineOffset + i
-		trimmedLine := strings.TrimSpace(line)
-		lineRunes := len([]rune(line))
-		isHeading := strings.HasPrefix(trimmedLine, "#") && len(trimmedLine) > 1 && (trimmedLine[1] == ' ' || trimmedLine[1] == '#')
-		if isHeading {
-			if len(buf) > 0 {
-				flush(lineNo - 1)
-			}
+		lineNo, trimmedLine, lineRunes := startLineOffset+i, strings.TrimSpace(line), len([]rune(line))
+		if isHeading := strings.HasPrefix(trimmedLine, "#") && len(trimmedLine) > 1 && (trimmedLine[1] == ' ' || trimmedLine[1] == '#'); isHeading {
+			zzIf(len(buf) > 0, func() { flush(lineNo - 1) })
 			curHeading = truncateEmbedInput(strings.TrimSpace(strings.TrimLeft(trimmedLine, "# ")), 200)
 			if lineRunes > maxChunkRunes {
 				for _, part := range splitLongLine(line, maxChunkRunes) {
-					curStart = lineNo
-					buf = append(buf, part)
+					curStart, buf = lineNo, append(buf, part)
 					flush(lineNo)
 				}
 				continue
 			}
-			curStart = lineNo
-			buf = append(buf, line)
+			curStart, buf = lineNo, append(buf, line)
 			curRunes += lineRunes
 			continue
 		}
 		if lineRunes > maxChunkRunes {
-			if len(buf) > 0 {
-				flush(lineNo - 1)
-			}
+			zzIf(len(buf) > 0, func() { flush(lineNo - 1) })
 			for _, part := range splitLongLine(line, maxChunkRunes) {
-				curStart = lineNo
-				buf = append(buf, part)
+				curStart, buf = lineNo, append(buf, part)
 				flush(lineNo)
 			}
 			curStart = lineNo + 1
@@ -408,24 +305,16 @@ func chunkMarkdownWithTitle(docID, title, body string, startLineOffset int) []do
 			flush(lineNo - 1)
 			curStart = lineNo
 		}
-		if len(buf) == 0 {
-			curStart = lineNo
-		}
+		zzIf(len(buf) == 0, func() { curStart = lineNo })
 		buf = append(buf, line)
 		curRunes += lineRunes + 1
 	}
-	if len(buf) > 0 {
-		flush(startLineOffset + len(lines) - 1)
-	}
+	zzIf(len(buf) > 0, func() { flush(startLineOffset + len(lines) - 1) })
 	if len(chunks) == 0 {
-		chunks = append(chunks, docChunk{
-			chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset,
-			endLine: startLineOffset + len(lines) - 1, text: trimmed, sha256: sha256Hex([]byte(title + "\n\n" + trimmed)),
-		})
+		chunks = append(chunks, docChunk{chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset, endLine: startLineOffset + len(lines) - 1, text: trimmed, sha256: sha256Hex([]byte(title + "\n\n" + trimmed))})
 	}
 	return chunks
 }
-
 func indexDocID(scope, botID, projectID string) string {
 	switch scope {
 	case ScopeGlobal:
@@ -436,7 +325,6 @@ func indexDocID(scope, botID, projectID string) string {
 		return "index:bot:" + botID
 	}
 }
-
 func dailyDocID(scope, botID, projectID, date string) string {
 	switch scope {
 	case ScopeGlobal:
@@ -447,7 +335,6 @@ func dailyDocID(scope, botID, projectID, date string) string {
 		return "daily:bot:" + botID + ":" + date
 	}
 }
-
 func dreamDocID(scope, botID, projectID, date string) string {
 	switch scope {
 	case ScopeGlobal:
@@ -458,12 +345,10 @@ func dreamDocID(scope, botID, projectID, date string) string {
 		return "dream:bot:" + botID + ":" + date
 	}
 }
-
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
-
 func decodeTagsJSON(raw string) []string {
 	if raw == "" || raw == "[]" || raw == "null" {
 		return nil
@@ -474,7 +359,6 @@ func decodeTagsJSON(raw string) []string {
 	}
 	return out
 }
-
 func docTypeToOrigin(docType string) string {
 	switch docType {
 	case DocTypeDaily:
@@ -487,20 +371,11 @@ func docTypeToOrigin(docType string) string {
 		return OriginMemory
 	}
 }
-
 func itemFromDocRow(scanner interface{ Scan(...any) error }) (Item, string, error) {
-	var (
-		it       Item
-		docType  string
-		tagsJSON string
-		pinInt   int
-	)
-	if err := scanner.Scan(
-		&it.ID, &it.Path, &it.Scope, &it.BotID, &it.ProjectID, &docType, &it.Kind, &it.Title,
-		&it.Text, &it.Why, &tagsJSON, &it.Status, &pinInt, &it.Confidence,
-		&it.ValidFrom, &it.ValidUntil, &it.SupersededBy, &it.SourceSession,
-		&it.SourceAuthor, &it.CreatedAt, &it.UpdatedAt,
-	); err != nil {
+	var it Item
+	var docType, tagsJSON string
+	var pinInt int
+	if err := scanner.Scan(&it.ID, &it.Path, &it.Scope, &it.BotID, &it.ProjectID, &docType, &it.Kind, &it.Title, &it.Text, &it.Why, &tagsJSON, &it.Status, &pinInt, &it.Confidence, &it.ValidFrom, &it.ValidUntil, &it.SupersededBy, &it.SourceSession, &it.SourceAuthor, &it.CreatedAt, &it.UpdatedAt); err != nil {
 		return Item{}, "", err
 	}
 	it.Pin = pinInt != 0
@@ -508,7 +383,6 @@ func itemFromDocRow(scanner interface{ Scan(...any) error }) (Item, string, erro
 	it.Origin = docTypeToOrigin(docType)
 	return it, docType, nil
 }
-
 func fmtDocCountQuery(db *sql.DB, ctx context.Context, table string) int {
 	var n int
 	_ = db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s`, table)).Scan(&n)

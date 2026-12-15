@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,11 +18,8 @@ var memoryProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 func NormalizeScope(scope, botID string) (string, error) {
 	return NormalizeScopeWithProject(scope, botID, "")
 }
-
 func NormalizeScopeWithProject(scope, botID, projectID string) (string, error) {
-	s := strings.ToLower(strings.TrimSpace(scope))
-	b := strings.TrimSpace(botID)
-	p := strings.TrimSpace(projectID)
+	s, b, p := strings.ToLower(strings.TrimSpace(scope)), strings.TrimSpace(botID), strings.TrimSpace(projectID)
 	switch s {
 	case "":
 		if p != "" && p != "*" {
@@ -43,7 +41,6 @@ func NormalizeScopeWithProject(scope, botID, projectID string) (string, error) {
 		return "", fmt.Errorf("%w: %q", ErrInvalidScope, scope)
 	}
 }
-
 func NormalizeKind(kind string) string {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindProfile:
@@ -66,7 +63,6 @@ func NormalizeKind(kind string) string {
 		return KindFact
 	}
 }
-
 func NormalizeStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case StatusCandidate:
@@ -81,7 +77,6 @@ func NormalizeStatus(status string) string {
 		return StatusActive
 	}
 }
-
 func NormalizeAuthor(author string) string {
 	switch strings.ToLower(strings.TrimSpace(author)) {
 	case AuthorUser:
@@ -98,7 +93,6 @@ func NormalizeAuthor(author string) string {
 		return AuthorAgent
 	}
 }
-
 func NormalizeCoexistence(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case CoexistenceIsolated:
@@ -111,13 +105,11 @@ func NormalizeCoexistence(mode string) string {
 		return CoexistenceAuto
 	}
 }
-
 func NormalizeTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(tags))
-	out := make([]string, 0, len(tags))
+	seen, out := make(map[string]bool, len(tags)), make([]string, 0, len(tags))
 	for _, raw := range tags {
 		t := strings.TrimSpace(strings.TrimPrefix(raw, "#"))
 		if t == "" {
@@ -127,15 +119,13 @@ func NormalizeTags(tags []string) []string {
 		if seen[key] {
 			continue
 		}
-		seen[key] = true
-		out = append(out, t)
+		seen[key], out = true, append(out, t)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
 }
-
 func IsRecencyExempt(pin bool, kind string) bool {
 	if pin {
 		return true
@@ -147,7 +137,6 @@ func IsRecencyExempt(pin bool, kind string) bool {
 		return false
 	}
 }
-
 func Slugify(text string) string {
 	var b strings.Builder
 	prevDash := false
@@ -164,12 +153,8 @@ func Slugify(text string) string {
 		}
 	}
 	slug := strings.Trim(b.String(), "-")
-	if slug == "" {
-		return "note"
-	}
-	return slug
+	return cmp.Or(slug, "note")
 }
-
 func DeriveTitle(title, text string) string {
 	if t := strings.TrimSpace(title); t != "" {
 		return truncateRunes(strings.Join(strings.Fields(t), " "), 96)
@@ -183,13 +168,11 @@ func DeriveTitle(title, text string) string {
 	}
 	return "Untitled memory"
 }
-
 func Fingerprint(scope, botID, title, text string) string {
 	norm := normalizeForFingerprint(title + " " + text)
 	h := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(scope)) + "|" + strings.TrimSpace(botID) + "|" + norm))
 	return hex.EncodeToString(h[:16])
 }
-
 func normalizeForFingerprint(s string) string {
 	var b strings.Builder
 	prevSpace := false
@@ -204,7 +187,6 @@ func normalizeForFingerprint(s string) string {
 	}
 	return strings.TrimSpace(b.String())
 }
-
 func truncateRunes(s string, max int) string {
 	if max <= 0 {
 		return s
@@ -218,7 +200,6 @@ func truncateRunes(s string, max int) string {
 	}
 	return string(r[:max-1]) + "..."
 }
-
 func validateBotID(botID string) error {
 	id := strings.TrimSpace(botID)
 	if id == "" {
@@ -229,27 +210,20 @@ func validateBotID(botID string) error {
 	}
 	return nil
 }
-
 func validateProjectID(projectID string) error {
 	id := strings.TrimSpace(projectID)
 	if id == "" {
 		return fmt.Errorf("%w: projectId is required for project scope", ErrInvalidRequest)
 	}
-	if id != projectID || !memoryProjectIDRe.MatchString(id) ||
-		strings.Contains(id, "..") || strings.HasSuffix(id, ".") ||
-		strings.HasSuffix(strings.ToLower(id), ".git") || strings.HasSuffix(strings.ToLower(id), ".lock") {
+	if id != projectID || !memoryProjectIDRe.MatchString(id) || strings.Contains(id, "..") || strings.HasSuffix(id, ".") || strings.HasSuffix(strings.ToLower(id), ".git") || strings.HasSuffix(strings.ToLower(id), ".lock") {
 		return fmt.Errorf("%w: invalid projectId %q", ErrInvalidRequest, projectID)
 	}
 	return nil
 }
-
 func (c Config) summary() ConfigSummary {
 	maxChars := c.SnapshotMaxChars
-	if maxChars <= 0 {
-		maxChars = DefaultSnapshotMaxChars
-	}
-	provider := normalizeEmbedProvider(c.Semantic.Provider)
-	model := strings.TrimSpace(c.Semantic.Model)
+	zzIf(maxChars <= 0, func() { maxChars = DefaultSnapshotMaxChars })
+	provider, model := normalizeEmbedProvider(c.Semantic.Provider), strings.TrimSpace(c.Semantic.Model)
 	if provider == EmbedProviderLocal {
 		if p, ok := FindLocalEmbedPreset(c.Semantic.LocalModel); ok {
 			model = p.ID
@@ -257,47 +231,27 @@ func (c Config) summary() ConfigSummary {
 			model = strings.TrimSpace(c.Semantic.LocalModel)
 		}
 	}
-	return ConfigSummary{
-		Coexistence:      NormalizeCoexistence(c.Coexistence),
-		SnapshotMaxChars: maxChars,
-		DreamEnabled:     c.DreamEnabled,
-		DreamModel:       strings.TrimSpace(c.DreamModel),
-		SemanticEnabled:  c.Semantic.Enabled,
-		SemanticProvider: provider,
-		SemanticBaseURL:  strings.TrimSpace(c.Semantic.BaseURL),
-		SemanticModel:    model,
-		SemanticHasKey:   strings.TrimSpace(c.Semantic.APIKey) != "",
-	}
+	return ConfigSummary{Coexistence: NormalizeCoexistence(c.Coexistence), SnapshotMaxChars: maxChars, DreamEnabled: c.DreamEnabled, DreamModel: strings.TrimSpace(c.DreamModel), SemanticEnabled: c.Semantic.Enabled, SemanticProvider: provider, SemanticBaseURL: strings.TrimSpace(c.Semantic.BaseURL), SemanticModel: model, SemanticHasKey: strings.TrimSpace(c.Semantic.APIKey) != ""}
 }
-
 func sliceLines(raw string, startLine, endLine int) (content string, outStart, outEnd, total int, truncated bool) {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(norm, "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
+	zzIf(len(lines) > 0 && lines[len(lines)-1] == "", func() { lines = lines[:len(lines)-1] })
 	total = len(lines)
 	if total == 0 {
 		return "", 0, 0, 0, false
 	}
 	s := startLine
-	if s <= 0 {
-		s = 1
-	}
+	zzIf(s <= 0, func() { s = 1 })
 	e := endLine
-	if e <= 0 || e > total {
-		e = total
-	}
+	zzIf(e <= 0 || e > total, func() { e = total })
 	if s > total {
 		return "", s, total, total, false
 	}
-	if e < s {
-		e = s
-	}
+	zzIf(e < s, func() { e = s })
 	truncated = s > 1 || e < total
 	return strings.Join(lines[s-1:e], "\n"), s, e, total, truncated
 }
-
 func countNonEmptyOrLines(s string) int {
 	if s == "" {
 		return 0
@@ -309,13 +263,11 @@ func countNonEmptyOrLines(s string) int {
 	}
 	return 1 + strings.Count(trimmed, "\n")
 }
-
 func randomShortID(numBytes int) string {
 	b := make([]byte, numBytes)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
 func isWithinDir(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
@@ -324,7 +276,6 @@ func isWithinDir(root, target string) bool {
 	rel = filepath.ToSlash(rel)
 	return rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
 }
-
 func isSafeDateString(s string) bool {
 	if len(s) != 10 {
 		return false

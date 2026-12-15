@@ -21,20 +21,16 @@ func matchesAllTags(itemTags, reqTags []string) bool {
 	}
 	return true
 }
-
 func extractSearchTokens(raw string) []string {
 	var tokens []string
 	for _, f := range strings.Fields(strings.TrimSpace(raw)) {
 		clean := strings.TrimFunc(f, func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '-' && r != '.' && r != ':'
 		})
-		if clean != "" {
-			tokens = append(tokens, clean)
-		}
+		zzIf(clean != "", func() { tokens = append(tokens, clean) })
 	}
 	return tokens
 }
-
 func buildFTSMatchQuery(raw, op string) string {
 	tokens := extractSearchTokens(raw)
 	if len(tokens) == 0 {
@@ -46,17 +42,13 @@ func buildFTSMatchQuery(raw, op string) string {
 	}
 	return strings.Join(parts, " "+op+" ")
 }
-
 func buildTrigramMatchQuery(raw string) string {
 	var parts []string
 	for _, t := range extractSearchTokens(raw) {
-		if utf8.RuneCountInString(t) >= 3 {
-			parts = append(parts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
-		}
+		zzIf(utf8.RuneCountInString(t) >= 3, func() { parts = append(parts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`) })
 	}
 	return strings.Join(parts, " AND ")
 }
-
 func hasShortToken(raw string) bool {
 	for _, t := range extractSearchTokens(raw) {
 		if utf8.RuneCountInString(t) < 3 {
@@ -65,7 +57,6 @@ func hasShortToken(raw string) bool {
 	}
 	return false
 }
-
 func queryNeedsTrigram(raw string) bool {
 	for _, r := range raw {
 		if r >= 0x80 && (unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) || unicode.Is(unicode.Thai, r)) {
@@ -74,11 +65,9 @@ func queryNeedsTrigram(raw string) bool {
 	}
 	return false
 }
-
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
-
 func prefixColumns(cols, prefix string) string {
 	parts := strings.Split(cols, ",")
 	for i := range parts {
@@ -88,7 +77,6 @@ func prefixColumns(cols, prefix string) string {
 	}
 	return strings.Join(parts, ", ")
 }
-
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
@@ -97,7 +85,6 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
-
 func buildSnippet(text, query string, maxRunes int) string {
 	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
 	if clean == "" {
@@ -118,18 +105,13 @@ func buildSnippet(text, query string, maxRunes int) string {
 				start = max(0, end-maxRunes)
 			}
 			prefix, suffix := "", ""
-			if start > 0 {
-				prefix = "..."
-			}
-			if end < len(runes) {
-				suffix = "..."
-			}
+			zzIf(start > 0, func() { prefix = "..." })
+			zzIf(end < len(runes), func() { suffix = "..." })
 			return prefix + string(runes[start:end]) + suffix
 		}
 	}
 	return string(runes[:maxRunes-3]) + "..."
 }
-
 func textNgrams(s string) map[string]struct{} {
 	norm := normalizeForFingerprint(s)
 	if norm == "" {
@@ -139,9 +121,7 @@ func textNgrams(s string) map[string]struct{} {
 	for _, w := range strings.Fields(norm) {
 		runes := []rune(w)
 		if hasCJKRunes(runes) {
-			if len(runes) == 1 {
-				out[string(runes)] = struct{}{}
-			}
+			zzIf(len(runes) == 1, func() { out[string(runes)] = struct{}{} })
 			for i := 0; i+2 <= len(runes); i++ {
 				out[string(runes[i:i+2])] = struct{}{}
 			}
@@ -151,7 +131,6 @@ func textNgrams(s string) map[string]struct{} {
 	}
 	return out
 }
-
 func hasCJKRunes(runes []rune) bool {
 	for _, r := range runes {
 		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) {
@@ -160,7 +139,6 @@ func hasCJKRunes(runes []rune) bool {
 	}
 	return false
 }
-
 func jaccardSets(a, b map[string]struct{}) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0

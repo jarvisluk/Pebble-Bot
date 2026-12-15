@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"bot-hub/internal/state"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,8 +11,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"bot-hub/internal/state"
 )
 
 type ConflictDetail struct {
@@ -56,25 +55,19 @@ func ReadConflictDetail(projectRoot string, c state.SyncConflict, includePreview
 		}
 		if size > int64(len(raw)) {
 			for trim := 1; trim <= 3 && trim <= len(raw); trim++ {
-				tail := raw[len(raw)-trim:]
-				if utf8.RuneStart(tail[0]) {
-					if !utf8.FullRune(tail) {
-						raw = raw[:len(raw)-trim]
-					}
+				if tail := raw[len(raw)-trim:]; utf8.RuneStart(tail[0]) {
+					zzIf(!utf8.FullRune(tail), func() { raw = raw[:len(raw)-trim] })
 					break
 				}
 			}
 		}
-		if utf8.Valid(raw) {
-			preview = string(raw)
-		}
+		zzIf(utf8.Valid(raw), func() { preview = string(raw) })
 		return preview, size, mtime
 	}
 	d.LocalPreview, d.LocalSize, d.LocalMTime = readOne(c.Path)
 	d.ConflictPreview, d.ConflictSize, d.ConflictMTime = readOne(c.ConflictPath)
 	return d
 }
-
 func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID, action string) (state.SyncConflict, error) {
 	if store == nil {
 		return state.SyncConflict{}, errors.New("state store unavailable")
@@ -86,7 +79,6 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 	if !ok {
 		return state.SyncConflict{}, fmt.Errorf("sync conflict %q not found", conflictID)
 	}
-
 	act := strings.ToLower(strings.TrimSpace(action))
 	switch act {
 	case "keep_local", "keep_winner":
@@ -114,31 +106,18 @@ func ResolveConflict(projectRoot, hostID string, store *state.Store, conflictID,
 			return state.SyncConflict{}, err
 		}
 		_ = os.Remove(conflictAbs)
-
 		sum := sha256.Sum256(data)
 		sha := hex.EncodeToString(sum[:])
 		var vc VectorClock
 		if rec, exists, _ := store.GetSyncFile(c.Path); exists {
 			vc = ParseVectorClock(rec.VCJSON)
 		}
-		if vc == nil {
-			vc = make(VectorClock)
-		}
+		zzIf(vc == nil, func() { vc = make(VectorClock) })
 		vc = vc.Increment(hostID)
-		_ = store.UpsertSyncFile(state.SyncFileRecord{
-			Path:      c.Path,
-			SHA256:    sha,
-			Size:      int64(len(data)),
-			MTimeUnix: now.Unix(),
-			Deleted:   false,
-			VCJSON:    vc.MarshalJSONString(),
-			UpdatedBy: hostID,
-			UpdatedAt: now.Format(time.RFC3339),
-		})
+		_ = store.UpsertSyncFile(state.SyncFileRecord{Path: c.Path, SHA256: sha, Size: int64(len(data)), MTimeUnix: now.Unix(), Deleted: false, VCJSON: vc.MarshalJSONString(), UpdatedBy: hostID, UpdatedAt: now.Format(time.RFC3339)})
 	case "keep_both":
 	default:
 		return state.SyncConflict{}, fmt.Errorf("invalid conflict resolution action %q (want keep_local, keep_conflict, or keep_both)", action)
 	}
-
 	return store.ResolveSyncConflict(conflictID, act)
 }

@@ -11,10 +11,7 @@ import (
 	"time"
 )
 
-const (
-	batteryCacheTTL       = 30 * time.Second
-	batteryFirstWaitLimit = 20 * time.Millisecond
-)
+const batteryCacheTTL, batteryFirstWaitLimit = 30 * time.Second, 20 * time.Millisecond
 
 var batteryCache = struct {
 	mu      sync.Mutex
@@ -32,8 +29,7 @@ func DetectOnBattery() bool {
 		batteryCache.mu.Unlock()
 		return v
 	}
-	hasValue := !batteryCache.checked.IsZero()
-	cachedVal := batteryCache.val
+	hasValue, cachedVal := !batteryCache.checked.IsZero(), batteryCache.val
 	if batteryCache.probing {
 		waitCh := batteryCache.waitCh
 		batteryCache.mu.Unlock()
@@ -53,23 +49,16 @@ func DetectOnBattery() bool {
 		batteryCache.mu.Unlock()
 		return v
 	}
-
 	waitCh := make(chan struct{})
-	batteryCache.probing = true
-	batteryCache.waitCh = waitCh
+	batteryCache.probing, batteryCache.waitCh = true, waitCh
 	batteryCache.mu.Unlock()
-
 	go func() {
 		onBatt := detectOnBatteryUncached()
 		batteryCache.mu.Lock()
-		batteryCache.val = onBatt
-		batteryCache.checked = time.Now()
-		batteryCache.probing = false
-		batteryCache.waitCh = nil
+		batteryCache.val, batteryCache.checked, batteryCache.probing, batteryCache.waitCh = onBatt, time.Now(), false, nil
 		batteryCache.mu.Unlock()
 		close(waitCh)
 	}()
-
 	if hasValue {
 		return cachedVal
 	}
@@ -84,7 +73,6 @@ func DetectOnBattery() bool {
 	batteryCache.mu.Unlock()
 	return v
 }
-
 func detectOnBatteryUncached() bool {
 	switch runtime.GOOS {
 	case "linux":
@@ -95,14 +83,12 @@ func detectOnBatteryUncached() bool {
 		return false
 	}
 }
-
 func detectLinuxOnBattery() bool {
 	entries, err := os.ReadDir("/sys/class/power_supply")
 	if err != nil {
 		return false
 	}
-	sawBattery := false
-	sawACOnline := false
+	sawBattery, sawACOnline := false, false
 	for _, ent := range entries {
 		dir := filepath.Join("/sys/class/power_supply", ent.Name())
 		typBytes, err := os.ReadFile(filepath.Join(dir, "type"))
@@ -126,7 +112,6 @@ func detectLinuxOnBattery() bool {
 	}
 	return sawBattery && !sawACOnline
 }
-
 func detectDarwinOnBattery() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()

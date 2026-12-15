@@ -27,21 +27,17 @@ func (h *Hub) meshGitSyncCandidates(ctx context.Context, projectID string) []exe
 		if !h.isFullMeshPeerOnline(p.PeerID) {
 			continue
 		}
-		if p.HasProject(projectID) || len(p.Workspaces) == 0 {
-			cands = append(cands, p)
-		}
+		zzIf(p.HasProject(projectID) || len(p.Workspaces) == 0, func() { cands = append(cands, p) })
 	}
 	slices.SortFunc(cands, func(a, b execplane.PeerCapability) int {
 		aHas := a.HasProject(projectID)
-		bHas := b.HasProject(projectID)
-		if aHas != bHas {
+		if bHas := b.HasProject(projectID); aHas != bHas {
 			if aHas {
 				return -1
 			}
 			return 1
 		}
-		aw, bw := a.EffectiveWeight(), b.EffectiveWeight()
-		if aw != bw {
+		if aw, bw := a.EffectiveWeight(), b.EffectiveWeight(); aw != bw {
 			if aw > bw {
 				return -1
 			}
@@ -51,7 +47,6 @@ func (h *Hub) meshGitSyncCandidates(ctx context.Context, projectID string) []exe
 	})
 	return cands
 }
-
 func (h *Hub) tryCheckoutProjectFromMeshPeer(ctx context.Context, proj project.ProjectConfig, targetDir string) (*project.CheckoutResult, error) {
 	if h == nil {
 		return nil, errors.New("hub unavailable")
@@ -81,27 +76,15 @@ func (h *Hub) tryCheckoutProjectFromMeshPeer(ctx context.Context, proj project.P
 	}
 	return nil, fmt.Errorf("failed to fetch project %q from mesh peers", proj.ID)
 }
-
-func (h *Hub) checkoutProjectFromMeshPeerID(
-	ctx context.Context,
-	ms *eventlog.MeshSync,
-	proj project.ProjectConfig,
-	peerDeviceID string,
-	pid mesh.PeerID,
-	targetDir string,
-) (*project.CheckoutResult, error) {
+func (h *Hub) checkoutProjectFromMeshPeerID(ctx context.Context, ms *eventlog.MeshSync, proj project.ProjectConfig, peerDeviceID string, pid mesh.PeerID, targetDir string) (*project.CheckoutResult, error) {
 	if _, err := os.Stat(targetDir); err == nil {
-		entries, rerr := os.ReadDir(targetDir)
-		if rerr != nil || len(entries) > 0 {
+		if entries, rerr := os.ReadDir(targetDir); rerr != nil || len(entries) > 0 {
 			return nil, fmt.Errorf("target directory %q already exists and is not empty", targetDir)
 		}
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-
-	snap, err := ms.FetchGitSnapshotToDir(fetchCtx, pid, eventlog.GitPackAuthReq{
-		Workspace: proj.ID,
-	}, targetDir)
+	snap, err := ms.FetchGitSnapshotToDir(fetchCtx, pid, eventlog.GitPackAuthReq{Workspace: proj.ID}, targetDir)
 	if err != nil {
 		_ = os.RemoveAll(targetDir)
 		return nil, err
@@ -114,29 +97,13 @@ func (h *Hub) checkoutProjectFromMeshPeerID(
 		}
 		return nil, errors.New("mesh-fetched directory is not a valid git repository")
 	}
-	if wantRoot := strings.TrimSpace(proj.RootCommit); wantRoot != "" &&
-		strings.TrimSpace(probe.RootCommit) != "" &&
-		!strings.EqualFold(wantRoot, strings.TrimSpace(probe.RootCommit)) {
+	if wantRoot := strings.TrimSpace(proj.RootCommit); wantRoot != "" && strings.TrimSpace(probe.RootCommit) != "" && !strings.EqualFold(wantRoot, strings.TrimSpace(probe.RootCommit)) {
 		_ = os.RemoveAll(targetDir)
-		return nil, &project.Error{
-			Code:    project.ErrCodeRootCommitMismatch,
-			Message: fmt.Sprintf("mesh peer %q project %q root commit %s does not match expected %s", peerDeviceID, proj.ID, probe.RootCommit, wantRoot),
-		}
+		return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("mesh peer %q project %q root commit %s does not match expected %s", peerDeviceID, proj.ID, probe.RootCommit, wantRoot)}
 	}
 	headSHA := strings.TrimSpace(probe.HeadSHA)
-	if headSHA == "" {
-		headSHA = strings.TrimSpace(snap.CommitSHA)
-	}
+	zzIf(headSHA == "", func() { headSHA = strings.TrimSpace(snap.CommitSHA) })
 	rootCommit := strings.TrimSpace(probe.RootCommit)
-	if rootCommit == "" {
-		rootCommit = strings.TrimSpace(snap.RootCommit)
-	}
-	return &project.CheckoutResult{
-		TargetDir:     targetDir,
-		ClonedFrom:    "mesh://" + peerDeviceID + "/" + proj.ID,
-		OriginURL:     probe.OriginURL,
-		CurrentBranch: probe.CurrentBranch,
-		HeadSHA:       headSHA,
-		RootCommit:    rootCommit,
-	}, nil
+	zzIf(rootCommit == "", func() { rootCommit = strings.TrimSpace(snap.RootCommit) })
+	return &project.CheckoutResult{TargetDir: targetDir, ClonedFrom: "mesh://" + peerDeviceID + "/" + proj.ID, OriginURL: probe.OriginURL, CurrentBranch: probe.CurrentBranch, HeadSHA: headSHA, RootCommit: rootCommit}, nil
 }

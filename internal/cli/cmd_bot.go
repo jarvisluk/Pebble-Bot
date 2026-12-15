@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"errors"
 	"flag"
@@ -8,18 +9,14 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble bot <list|get|create|update|delete|trash|restore|message|send> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "list":
 		fs := newSubFlagSet("bot list", stderr, &co)
@@ -32,7 +29,6 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "get":
 		fs := newSubFlagSet("bot get", stderr, &co)
 		id := fs.String("id", "", "bot ID (defaults to current bot)")
@@ -48,25 +44,10 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "create":
 		fs := newSubFlagSet("bot create", stderr, &co)
-		id := fs.String("id", "", "unique bot ID")
-		name := fs.String("name", "", "display name")
-		tag := fs.String("tag", "", "short display tag (e.g. Chief, Infra)")
-		desc := fs.String("description", "", "bot description")
-		avatar := fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)")
-		color := fs.String("color", "", "avatar hex color (#rrggbb)")
-		instr := fs.String("instructions", "", "AGENTS.md markdown content")
-		instrFile := fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
-		model := fs.String("model", "", "model override")
-		harnessName := fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)")
-		priv := fs.Bool("private-sessions", false, "enable private sessions")
-		deskTarget := fs.String("desktop-target", "", "bound desktop screen target (e.g. local, virtual:<slot>, <nodeId>, <nodeId>:virtual:<slot>)")
-		projTarget := fs.String("project-target", "", "focused project target (e.g. <projectId> or <projectId>@<nodeId>)")
-		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
-		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
-		workspaceSandbox := fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
+		id, name, tag, desc, avatar, color, instr, instrFile := fs.String("id", "", "unique bot ID"), fs.String("name", "", "display name"), fs.String("tag", "", "short display tag (e.g. Chief, Infra)"), fs.String("description", "", "bot description"), fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)"), fs.String("color", "", "avatar hex color (#rrggbb)"), fs.String("instructions", "", "AGENTS.md markdown content"), fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
+		model, harnessName, priv, deskTarget, projTarget, browserMode, permMode, workspaceSandbox := fs.String("model", "", "model override"), fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)"), fs.Bool("private-sessions", false, "enable private sessions"), fs.String("desktop-target", "", "bound desktop screen target (e.g. local, virtual:<slot>, <nodeId>, <nodeId>:virtual:<slot>)"), fs.String("project-target", "", "focused project target (e.g. <projectId> or <projectId>@<nodeId>)"), fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)"), fs.String("permission-mode", "", "permission mode (auto|ask|plan)"), fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -84,10 +65,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if err != nil {
 			return err
 		}
-		payload := map[string]any{
-			"id":   strings.TrimSpace(*id),
-			"name": strings.TrimSpace(*name),
-		}
+		payload := map[string]any{"id": strings.TrimSpace(*id), "name": strings.TrimSpace(*name)}
 		if visited["tag"] {
 			payload["tag"] = *tag
 		}
@@ -132,29 +110,11 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "update":
 		fs := newSubFlagSet("bot update", stderr, &co)
-		id := fs.String("id", "", "bot ID (defaults to current bot)")
-		name := fs.String("name", "", "new display name")
-		tag := fs.String("tag", "", "new short display tag (empty string clears)")
-		desc := fs.String("description", "", "new description")
-		avatar := fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)")
-		color := fs.String("color", "", "avatar hex color (#rrggbb; empty string restores default)")
-		instr := fs.String("instructions", "", "new AGENTS.md markdown content")
-		instrFile := fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
-		model := fs.String("model", "", "model override (empty string inherits hub default)")
-		inheritModel := fs.Bool("inherit-model", false, "inherit hub default model (clears explicit model override)")
-		harnessName := fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)")
-		priv := fs.Bool("private-sessions", false, "enable private sessions")
-		deskTarget := fs.String("desktop-target", "", "bound desktop screen target (empty string follows default)")
-		projTarget := fs.String("project-target", "", "focused project target (<projectId> or <projectId>@<nodeId>; empty string clears)")
-		clearProjTarget := fs.Bool("clear-project-target", false, "clear focused project target")
-		browserMode := fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
-		permMode := fs.String("permission-mode", "", "permission mode (auto|ask|plan)")
-		workspaceSandbox := fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
-		dryRun := fs.Bool("dry-run", false, "validate and preview update without applying changes")
-		force := fs.Bool("force", false, "skip strict harness/model validation")
+		id, name, tag, desc, avatar, color, instr, instrFile := fs.String("id", "", "bot ID (defaults to current bot)"), fs.String("name", "", "new display name"), fs.String("tag", "", "new short display tag (empty string clears)"), fs.String("description", "", "new description"), fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)"), fs.String("color", "", "avatar hex color (#rrggbb; empty string restores default)"), fs.String("instructions", "", "new AGENTS.md markdown content"), fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
+		model, inheritModel, harnessName, priv, deskTarget, projTarget, clearProjTarget, browserMode := fs.String("model", "", "model override (empty string inherits hub default)"), fs.Bool("inherit-model", false, "inherit hub default model (clears explicit model override)"), fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)"), fs.Bool("private-sessions", false, "enable private sessions"), fs.String("desktop-target", "", "bound desktop screen target (empty string follows default)"), fs.String("project-target", "", "focused project target (<projectId> or <projectId>@<nodeId>; empty string clears)"), fs.Bool("clear-project-target", false, "clear focused project target"), fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
+		permMode, workspaceSandbox, dryRun, force := fs.String("permission-mode", "", "permission mode (auto|ask|plan)"), fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)"), fs.Bool("dry-run", false, "validate and preview update without applying changes"), fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -229,11 +189,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "delete":
 		fs := newSubFlagSet("bot delete", stderr, &co)
-		id := fs.String("id", "", "bot ID to delete")
-		confirmSelf := fs.Bool("confirm-self", false, "confirm deleting the currently active bot")
+		id, confirmSelf := fs.String("id", "", "bot ID to delete"), fs.Bool("confirm-self", false, "confirm deleting the currently active bot")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -256,13 +214,10 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "trash":
-		sub := "list"
-		subArgs := rest
+		sub, subArgs := "list", rest
 		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-			sub = rest[0]
-			subArgs = rest[1:]
+			sub, subArgs = rest[0], rest[1:]
 		}
 		switch sub {
 		case "list":
@@ -298,7 +253,6 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		default:
 			return fmt.Errorf("unknown bot trash subcommand %q (expected list or purge)", sub)
 		}
-
 	case "restore":
 		fs := newSubFlagSet("bot restore", stderr, &co)
 		id := fs.String("id", "", "trashed bot ID to restore")
@@ -318,12 +272,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "message":
 		fs := newSubFlagSet("bot message", stderr, &co)
-		id := fs.String("id", "", "target bot ID")
-		msg := fs.String("message", "", "message text")
-		async := fs.Bool("async", false, "dispatch asynchronously as a background task")
+		id, msg, async := fs.String("id", "", "target bot ID"), fs.String("message", "", "message text"), fs.Bool("async", false, "dispatch asynchronously as a background task")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -337,20 +288,14 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return errors.New("--id and --message are required")
 		}
 		c := resolveClient(co, cwd)
-		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{
-			BotID:   *id,
-			Message: *msg,
-			Async:   *async,
-		})
+		body, err := c.MessageBot(ctx, pebbleapi.BotMessageRequest{BotID: *id, Message: *msg, Async: *async})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "send":
 		fs := newSubFlagSet("bot send", stderr, &co)
-		id := fs.String("id", "", "bot ID (defaults to current bot)")
-		text := fs.String("text", "", "message text to send to user")
+		id, text := fs.String("id", "", "bot ID (defaults to current bot)"), fs.String("text", "", "message text to send to user")
 		var images multiStringFlag
 		var files multiStringFlag
 		fs.Var(&images, "image", "image file path to attach (repeatable)")
@@ -376,9 +321,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			if p == "" {
 				return ""
 			}
-			if !filepath.IsAbs(p) && cwd != "" {
-				p = filepath.Join(cwd, p)
-			}
+			zzSet(!filepath.IsAbs(p) && cwd != "", &p, filepath.Join(cwd, p))
 			return p
 		}
 		var imgList []pebbleapi.OutboundImage
@@ -393,17 +336,11 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 				fileList = append(fileList, pebbleapi.OutboundFile{Path: rp})
 			}
 		}
-		body, err := c.SendMessage(ctx, pebbleapi.SendMessageRequest{
-			BotID:  *id,
-			Text:   *text,
-			Images: imgList,
-			Files:  fileList,
-		})
+		body, err := c.SendMessage(ctx, pebbleapi.SendMessageRequest{BotID: *id, Text: *text, Images: imgList, Files: fileList})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown bot action %q (expected list|get|create|update|delete|message|send)", action)
 	}

@@ -1,22 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-SSH_HOST="${1:-predator}"
-REMOTE_BIN="${2:-/home/acer/srv/pebble/bin/pebble}"
-SERVICE_NAME="${3:-pebble.service}"
-HEALTH_URL="${4:-http://127.0.0.1:3789/healthz}"
-
+SSH_HOST="${1:-predator}"; REMOTE_BIN="${2:-/home/acer/srv/pebble/bin/pebble}"; SERVICE_NAME="${3:-pebble.service}"; HEALTH_URL="${4:-http://127.0.0.1:3789/healthz}"
 if [ "$SSH_HOST" = "predator" ]; then
   if ! ssh -o BatchMode=yes -o ConnectTimeout=3 predator true >/dev/null 2>&1; then
     SSH_HOST="acer"
   fi
 fi
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${VERSION:-$(python3 "$ROOT/scripts/version.py" show --field version)}"
 GIT_COMMIT="${GIT_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 BUILD_DATE="${BUILD_DATE:-$(TZ=UTC0 git -C "$ROOT" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)}"
-
 GO_TAGS="${GO_TAGS:-}"
 if [ -z "$GO_TAGS" ] && [ -f "$ROOT/scripts/go-build-tags.txt" ]; then
   GO_TAGS="$(grep -v '^#' "$ROOT/scripts/go-build-tags.txt" | grep -v '^$' | paste -sd, - || true)"
@@ -25,26 +18,19 @@ GO_TAG_ARGS=()
 if [ -n "$GO_TAGS" ]; then
   GO_TAG_ARGS=(-tags="$GO_TAGS")
 fi
-
 LDFLAGS="-s -w -X bot-hub/internal/protocol.AppVersion=$VERSION -X bot-hub/internal/protocol.BuildCommit=$GIT_COMMIT -X bot-hub/internal/protocol.BuildDate=$BUILD_DATE"
-
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 TMP_BIN="$TMP_DIR/pebble"
-
 (
   cd "$ROOT"
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath "${GO_TAG_ARGS[@]}" -ldflags="$LDFLAGS" -o "$TMP_BIN" ./cmd/pebble
 )
-
 BIN_DIR="$(dirname "$REMOTE_BIN")"
 BIN_NAME="$(basename "$REMOTE_BIN")"
-STAGING="${BIN_DIR}/.${BIN_NAME}.staging"
-BACKUP="${BIN_DIR}/.${BIN_NAME}.prev"
-
+STAGING="${BIN_DIR}/.${BIN_NAME}.staging"; BACKUP="${BIN_DIR}/.${BIN_NAME}.prev"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "mkdir -p $(printf '%q' "$BIN_DIR") && cat > $(printf '%q' "$STAGING") && chmod 755 $(printf '%q' "$STAGING")" < "$TMP_BIN"
-
 REMOTE_OUT="$TMP_DIR/remote.out"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_BIN" "$STAGING" "$BACKUP" "$SERVICE_NAME" "$HEALTH_URL" "$VERSION" "$GIT_COMMIT" <<'EOF' > "$REMOTE_OUT"
 set -euo pipefail
@@ -116,9 +102,7 @@ fi
 
 "$REMOTE_BIN" version --json
 EOF
-
 cat "$REMOTE_OUT"
-
 REMOTE_JSON="$(awk '/^\{/{line=$0} END{print line}' "$REMOTE_OUT")"
 python3 -c '
 import json, sys

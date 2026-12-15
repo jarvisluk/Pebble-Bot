@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SEED_PY="$SCRIPT_DIR/regression_seed.py"
-
 usage() {
   cat <<'EOF' >&2
 Usage:
@@ -24,11 +22,9 @@ Usage:
   scripts/regression-sandbox.sh status <dir>
 EOF
 }
-
 resolve_abs_path() {
   python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
-
 find_default_bin() {
   if [ -x "$REPO_ROOT/bin/pebble" ]; then
     echo "$REPO_ROOT/bin/pebble"
@@ -44,39 +40,38 @@ find_default_bin() {
   fi
   return 1
 }
-
 is_pid_alive() {
   local pid="$1"
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
-
 is_sandbox_pid() {
-  local pid="$1"
-  local sandbox_dir="$2"
-  local recorded_dir="${3:-}"
+  local pid="$1"; local sandbox_dir="$2"; local recorded_dir="${3:-}"
   [ -n "$pid" ] && [[ "$pid" =~ ^[0-9]+$ ]] || return 1
   is_pid_alive "$pid" || return 1
   local cmdline=""
   cmdline="$(ps -ww -p "$pid" -o command= 2>/dev/null || ps -ww -p "$pid" -o args= 2>/dev/null || true)"
-  [ -n "$cmdline" ] || return 1
-  python3 - "$cmdline" "$sandbox_dir" "$recorded_dir" <<'PY'
-import os, sys
-cmdline, sdir, rec_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+  python3 - "$pid" "$cmdline" "$sandbox_dir" "$recorded_dir" <<'PY'
+import ctypes, ctypes.util, os, sys
+pid, cmdline, sdir, rec_dir = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+if not cmdline and os.path.exists(f"/proc/{pid}/cmdline"):
+    cmdline = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\x00", b" ").decode("utf-8", "replace")
+if not cmdline and sys.platform == "darwin":
+    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+    mib, sz = (ctypes.c_int * 3)(1, 49, pid), ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(sz), None, 0) == 0 and sz.value > 4:
+        buf = ctypes.create_string_buffer(sz.value)
+        if libc.sysctl(mib, 3, buf, ctypes.byref(sz), None, 0) == 0:
+            cmdline = buf.raw[:sz.value].replace(b"\x00", b" ").decode("utf-8", "replace")
+if not cmdline: sys.exit(1)
 real_sdir = os.path.realpath(sdir)
 candidates = {os.path.abspath(sdir), real_sdir}
-if rec_dir and os.path.realpath(rec_dir) == real_sdir:
-    candidates.add(os.path.abspath(rec_dir))
-for d in candidates:
-    if os.path.join(d, "config", "bots.json") in cmdline:
-        sys.exit(0)
-sys.exit(1)
+if rec_dir and os.path.realpath(rec_dir) == real_sdir: candidates.add(os.path.abspath(rec_dir))
+sys.exit(0 if any(os.path.join(d, "config", "bots.json") in cmdline for d in candidates) else 1)
 PY
 }
-
 wait_pid_exit() {
-  local pid="$1"
-  local max_tenths="${2:-50}"
-  local i=0
+  local pid="$1"; local max_tenths="${2:-50}"; local i=0
   while [ "$i" -lt "$max_tenths" ]; do
     if ! is_pid_alive "$pid"; then
       return 0
@@ -86,15 +81,9 @@ wait_pid_exit() {
   done
   return 1
 }
-
 LAUNCHED_PID=""
-
 start_pebble_isolated() {
-  local sandbox_dir="$1"
-  local bin_path="$2"
-  local web_dir="$3"
-  local log_file="$4"
-
+  local sandbox_dir="$1"; local bin_path="$2"; local web_dir="$3"; local log_file="$4"
   (
     cd "$sandbox_dir"
     unset PEBBLE_API_TOKEN BOT_HUB_API_TOKEN PEBBLE_HUB_URL BOT_HUB_URL PEBBLE_CONFIG BOT_HUB_CONFIG
@@ -107,13 +96,8 @@ start_pebble_isolated() {
   ) &
   LAUNCHED_PID=$!
 }
-
 stop_pid_and_wait_port() {
-  local pid="$1"
-  local port="$2"
-  local sandbox_dir="${3:-}"
-  local recorded_dir="${4:-}"
-
+  local pid="$1"; local port="$2"; local sandbox_dir="${3:-}"; local recorded_dir="${4:-}"
   if [ -n "$pid" ] && [[ "$pid" =~ ^[0-9]+$ ]]; then
     if [ -n "$sandbox_dir" ]; then
       if is_sandbox_pid "$pid" "$sandbox_dir" "$recorded_dir"; then
@@ -135,20 +119,12 @@ stop_pid_and_wait_port() {
       fi
     fi
   fi
-
   if [ -n "$port" ] && [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ne 3789 ]; then
     python3 "$SEED_PY" wait-port-free --host 127.0.0.1 --port "$port" --timeout 5.0 || true
   fi
 }
-
 wait_healthz() {
-  local pid="$1"
-  local url="$2"
-  local log_file="$3"
-  local label="${4:-pebble sandbox}"
-  local max_attempts="${5:-150}"
-
-  local attempt=0
+  local pid="$1"; local url="$2"; local log_file="$3"; local label="${4:-pebble sandbox}"; local max_attempts="${5:-150}"; local attempt=0
   while [ "$attempt" -lt "$max_attempts" ]; do
     if ! is_pid_alive "$pid"; then
       echo "ERROR: ${label} process (pid $pid) exited prematurely" >&2
@@ -164,7 +140,6 @@ wait_healthz() {
     sleep 0.1
     attempt=$((attempt + 1))
   done
-
   echo "ERROR: ${label} timed out waiting for ${url}/healthz (15s)" >&2
   if [ -f "$log_file" ]; then
     echo "--- $(basename "$log_file") ---" >&2
@@ -174,21 +149,8 @@ wait_healthz() {
   wait_pid_exit "$pid" 30 || kill -KILL "$pid" 2>/dev/null || true
   return 1
 }
-
 cmd_start() {
-  local preset="full"
-  local bin_path=""
-  local web_dir="${PEBBLE_WEB_DIST_DIR:-}"
-  local sandbox_dir=""
-  local port=""
-  local token=""
-  local token_set=0
-  local no_token=0
-  local fixture_path=""
-  local seed_script=""
-  local out_json=0
-  local created_dir=0
-
+  local preset="full"; local bin_path=""; local web_dir="${PEBBLE_WEB_DIST_DIR:-}"; local sandbox_dir=""; local port=""; local token=""; local token_set=0; local no_token=0; local fixture_path=""; local seed_script=""; local out_json=0; local created_dir=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --preset=*) preset="${1#*=}" ;;
@@ -214,7 +176,6 @@ cmd_start() {
     esac
     shift
   done
-
   if [ -z "$bin_path" ]; then
     if ! bin_path="$(find_default_bin)"; then
       echo "ERROR: pebble binary not found. Run 'make build' or pass --bin=<path>." >&2
@@ -226,7 +187,6 @@ cmd_start() {
     echo "ERROR: pebble binary is not executable: $bin_path" >&2
     exit 1
   fi
-
   if [ -n "$web_dir" ]; then
     web_dir="$(resolve_abs_path "$web_dir")"
     if [ ! -d "$web_dir" ]; then
@@ -234,7 +194,6 @@ cmd_start() {
       exit 1
     fi
   fi
-
   if [ -n "$fixture_path" ]; then
     fixture_path="$(resolve_abs_path "$fixture_path")"
     if [ ! -f "$fixture_path" ]; then
@@ -242,7 +201,6 @@ cmd_start() {
       exit 1
     fi
   fi
-
   if [ -n "$seed_script" ]; then
     seed_script="$(resolve_abs_path "$seed_script")"
     if [ ! -f "$seed_script" ]; then
@@ -254,7 +212,6 @@ cmd_start() {
       exit 1
     fi
   fi
-
   if [ -n "$port" ]; then
     if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -eq 3789 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
       echo "ERROR: invalid --port '$port' (must be 1..65535 and never 3789)" >&2
@@ -263,11 +220,9 @@ cmd_start() {
   else
     port="$(python3 "$SEED_PY" free-port --host 127.0.0.1)"
   fi
-
   if [ "$no_token" -eq 0 ] && [ "$token_set" -eq 0 ]; then
     token="$(python3 "$SEED_PY" gen-token --prefix regress_)"
   fi
-
   if [ -z "$sandbox_dir" ]; then
     sandbox_dir="$(mktemp -d "${TMPDIR:-/tmp}/pebble-regress-XXXXXX")"
     created_dir=1
@@ -275,19 +230,11 @@ cmd_start() {
     mkdir -p "$sandbox_dir"
   fi
   sandbox_dir="$(resolve_abs_path "$sandbox_dir")"
-
   if [ "$sandbox_dir" = "$REPO_ROOT" ] || [ -e "$sandbox_dir/.git" ] || [ -e "$sandbox_dir/go.mod" ]; then
     echo "ERROR: refusing to run regression sandbox inside repository directory: $sandbox_dir" >&2
     exit 1
   fi
-
-  local bootstrap_log="$sandbox_dir/bootstrap.log"
-  local log_file="$sandbox_dir/sandbox.log"
-  local pid_file="$sandbox_dir/sandbox.pid"
-  local meta_file="$sandbox_dir/sandbox.json"
-  local db_file="$sandbox_dir/state/hub.db"
-  local url="http://127.0.0.1:${port}"
-
+  local bootstrap_log="$sandbox_dir/bootstrap.log"; local log_file="$sandbox_dir/sandbox.log"; local pid_file="$sandbox_dir/sandbox.pid"; local meta_file="$sandbox_dir/sandbox.json"; local db_file="$sandbox_dir/state/hub.db"; local url="http://127.0.0.1:${port}"
   local -a prep_args=(
     "$SEED_PY" prepare
     --dir "$sandbox_dir"
@@ -304,11 +251,9 @@ cmd_start() {
     fi
     exit 1
   fi
-
   start_pebble_isolated "$sandbox_dir" "$bin_path" "$web_dir" "$bootstrap_log"
   local boot_pid="$LAUNCHED_PID"
   echo "$boot_pid" > "$pid_file"
-
   if ! wait_healthz "$boot_pid" "$url" "$bootstrap_log" "pebble bootstrap"; then
     stop_pid_and_wait_port "$boot_pid" "$port" "$sandbox_dir"
     if [ "$created_dir" -eq 1 ]; then
@@ -316,10 +261,8 @@ cmd_start() {
     fi
     exit 1
   fi
-
   stop_pid_and_wait_port "$boot_pid" "$port" "$sandbox_dir"
   rm -f "$pid_file"
-
   if [ ! -f "$db_file" ]; then
     echo "ERROR: pebble bootstrap did not initialize $db_file" >&2
     if [ -f "$bootstrap_log" ]; then
@@ -331,7 +274,6 @@ cmd_start() {
     fi
     exit 1
   fi
-
   local -a pop_args=(
     "$SEED_PY" populate
     --dir "$sandbox_dir"
@@ -348,11 +290,9 @@ cmd_start() {
     fi
     exit 1
   fi
-
   start_pebble_isolated "$sandbox_dir" "$bin_path" "$web_dir" "$log_file"
   local pid="$LAUNCHED_PID"
   echo "$pid" > "$pid_file"
-
   if ! wait_healthz "$pid" "$url" "$log_file" "pebble sandbox"; then
     stop_pid_and_wait_port "$pid" "$port" "$sandbox_dir"
     if [ "$created_dir" -eq 1 ]; then
@@ -360,7 +300,6 @@ cmd_start() {
     fi
     exit 1
   fi
-
   python3 - "$meta_file" "$url" "$port" "$token" "$sandbox_dir" "$db_file" "$pid" "$preset" "$bin_path" "$web_dir" "$fixture_path" "$seed_script" <<'PY'
 import json, os, sys
 (
@@ -406,7 +345,6 @@ except Exception:
         pass
     raise
 PY
-
   if [ -n "$seed_script" ]; then
     local seed_rc=0
     (
@@ -436,7 +374,6 @@ PY
       exit "$seed_rc"
     fi
   fi
-
   if [ "$out_json" -eq 1 ]; then
     cat "$meta_file"
   else
@@ -453,7 +390,6 @@ print(f"export PEBBLE_SANDBOX_PID={shlex.quote(str(d['pid']))}")
 PY
   fi
 }
-
 cmd_stop() {
   local raw_dir="${1:-}"
   if [ -z "$raw_dir" ]; then
@@ -465,10 +401,8 @@ cmd_stop() {
     echo "sandbox directory already removed: $raw_dir" >&2
     exit 0
   fi
-
   local sandbox_dir
   sandbox_dir="$(resolve_abs_path "$raw_dir")"
-
   if [ "$sandbox_dir" = "$REPO_ROOT" ] || [ -e "$sandbox_dir/.git" ] || [ -e "$sandbox_dir/go.mod" ]; then
     echo "ERROR: refusing to stop/remove repository directory: $sandbox_dir" >&2
     exit 1
@@ -477,10 +411,7 @@ cmd_stop() {
     echo "ERROR: directory does not contain sandbox.pid or sandbox.json: $sandbox_dir" >&2
     exit 1
   fi
-
-  local pid=""
-  local port=""
-  local meta_dir=""
+  local pid=""; local port=""; local meta_dir=""
   if [ -f "$sandbox_dir/sandbox.pid" ]; then
     pid="$(tr -d '[:space:]' < "$sandbox_dir/sandbox.pid" || true)"
   fi
@@ -505,14 +436,11 @@ except Exception:
 PY
     )
     if [ -z "$pid" ]; then pid="$meta_pid"; fi
-    port="$meta_port"
-    meta_dir="$meta_sdir"
+    port="$meta_port"; meta_dir="$meta_sdir"
   fi
-
   stop_pid_and_wait_port "$pid" "$port" "$sandbox_dir" "$meta_dir"
   rm -rf "$sandbox_dir"
 }
-
 cmd_status() {
   local raw_dir="${1:-}"
   if [ -z "$raw_dir" ] || [ ! -f "$raw_dir/sandbox.json" ]; then
@@ -532,7 +460,6 @@ cmd_status() {
   echo "ERROR: sandbox pid '${pid}' is not running" >&2
   exit 1
 }
-
 main() {
   local subcmd="${1:-}"
   if [ -z "$subcmd" ]; then
@@ -548,5 +475,4 @@ main() {
     *) echo "ERROR: unknown subcommand: $subcmd" >&2; usage; exit 2 ;;
   esac
 }
-
 main "$@"

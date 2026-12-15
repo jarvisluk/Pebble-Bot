@@ -19,24 +19,16 @@ func setupBenchHub(b *testing.B, botCount int) (*hub.Hub, []string, string) {
 	b.Helper()
 	tmp := b.TempDir()
 	sharedDir := filepath.Join(tmp, "workspaces", "_shared")
-	if err := os.MkdirAll(sharedDir, 0o755); err != nil {
-		b.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(sharedDir, "shared-guide.md"), []byte("# Shared\n"), 0o644); err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, os.MkdirAll(sharedDir, 0o755))
+	tbMust(b, os.WriteFile(filepath.Join(sharedDir, "shared-guide.md"), []byte("# Shared\n"), 0o644))
 	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, err)
 	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "state", "messages"))
 	if err != nil {
 		_ = store.Close()
 		b.Fatal(err)
 	}
-
-	bots := make([]config.BotConfig, 0, botCount)
-	botIDs := make([]string, 0, botCount)
+	bots, botIDs := make([]config.BotConfig, 0, botCount), make([]string, 0, botCount)
 	for i := range botCount {
 		id := fmt.Sprintf("bench-bot-%d", i+1)
 		wsDir := filepath.Join(tmp, "workspaces", id)
@@ -50,39 +42,21 @@ func setupBenchHub(b *testing.B, botCount int) (*hub.Hub, []string, string) {
 			b.Fatal(err)
 		}
 		_ = os.Symlink(sharedDir, filepath.Join(wsDir, "_shared"))
-		bots = append(bots, config.BotConfig{
-			ID:        id,
-			Name:      fmt.Sprintf("Bench Bot %d", i+1),
-			Workspace: wsDir,
-			Harness:   "stress-mock",
-		})
-		botIDs = append(botIDs, id)
+		bots, botIDs = append(bots, config.BotConfig{ID: id, Name: fmt.Sprintf("Bench Bot %d", i+1), Workspace: wsDir, Harness: "stress-mock"}), append(botIDs, id)
 	}
 	reg := harness.NewRegistry()
 	reg.Register(&stressMockHarness{kind: "stress-mock"})
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   sharedDir,
-		StateFile:   filepath.Join(tmp, "state", "hub.db"),
-		MessagesDir: filepath.Join(tmp, "state", "messages"),
-		Bots:        bots,
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: sharedDir, StateFile: filepath.Join(tmp, "state", "hub.db"), MessagesDir: filepath.Join(tmp, "state", "messages"), Bots: bots}
 	h := hub.New(cfg, store, msgStore, reg)
 	b.Cleanup(func() { h.Close() })
 	return h, botIDs, tmp
 }
-
 func BenchmarkScopedTokenLookup(b *testing.B) {
 	h, botIDs, _ := setupBenchHub(b, 4)
 	tokens := make([]string, 256)
 	for i := range tokens {
-		tokens[i] = h.IssueScopedToken(hub.ScopedTokenClaims{
-			BotID:     botIDs[i%len(botIDs)],
-			TaskID:    fmt.Sprintf("tsk_%d", i),
-			ExpiresAt: time.Now().Add(time.Hour),
-		})
+		tokens[i] = h.IssueScopedToken(hub.ScopedTokenClaims{BotID: botIDs[i%len(botIDs)], TaskID: fmt.Sprintf("tsk_%d", i), ExpiresAt: time.Now().Add(time.Hour)})
 	}
-
 	b.Run("Serial", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -92,7 +66,6 @@ func BenchmarkScopedTokenLookup(b *testing.B) {
 			}
 		}
 	})
-
 	b.Run("Parallel", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -107,199 +80,93 @@ func BenchmarkScopedTokenLookup(b *testing.B) {
 		})
 	})
 }
-
 func BenchmarkScopedTokenIssueAndRevoke(b *testing.B) {
 	h, botIDs, _ := setupBenchHub(b, 4)
 	for i := range 128 {
-		h.IssueScopedToken(hub.ScopedTokenClaims{
-			BotID:     botIDs[i%len(botIDs)],
-			ExpiresAt: time.Now().Add(time.Hour),
-		})
+		h.IssueScopedToken(hub.ScopedTokenClaims{BotID: botIDs[i%len(botIDs)], ExpiresAt: time.Now().Add(time.Hour)})
 	}
-
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tok := h.IssueScopedToken(hub.ScopedTokenClaims{
-			BotID:     botIDs[i%len(botIDs)],
-			ExpiresAt: time.Now().Add(time.Hour),
-		})
+		tok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: botIDs[i%len(botIDs)], ExpiresAt: time.Now().Add(time.Hour)})
 		h.RevokeScopedToken(tok)
 	}
 }
-
 func BenchmarkStateStoreAppendMessage(b *testing.B) {
-	store, err := state.NewStore(filepath.Join(b.TempDir(), "hub.db"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	store := tbVal(state.NewStore(filepath.Join(b.TempDir(), "hub.db")))(b)
 	b.Cleanup(func() { _ = store.Close() })
-	sess, err := store.EnsureActiveSession("bench-bot", "stress-mock", "stress-fast-1")
-	if err != nil {
-		b.Fatal(err)
-	}
-
+	sess := tbVal(store.EnsureActiveSession("bench-bot", "stress-mock", "stress-fast-1"))(b)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := store.AppendMessage(state.ChatMessage{
-			BotID:     "bench-bot",
-			SessionID: sess.ID,
-			Turn:      i + 1,
-			Role:      "user",
-			From:      "user",
-			Text:      "Benchmark payload verifying SQLite WAL insert + FTS5 trigram trigger overhead.",
-		}); err != nil {
-			b.Fatal(err)
-		}
+		tbMust(b, tbDrop1(store.AppendMessage(state.ChatMessage{BotID: "bench-bot", SessionID: sess.ID, Turn: i + 1, Role: "user", From: "user", Text: "Benchmark payload verifying SQLite WAL insert + FTS5 trigram trigger overhead."})))
 	}
 }
-
 func BenchmarkStateStoreFTS5Search(b *testing.B) {
 	store, err := state.NewStore(filepath.Join(b.TempDir(), "hub.db"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, err)
 	b.Cleanup(func() { _ = store.Close() })
 	sess, err := store.EnsureActiveSession("bench-bot", "stress-mock", "stress-fast-1")
-	if err != nil {
-		b.Fatal(err)
-	}
-
-	bodies := []string{
-		"SQLite WAL concurrency benchmark with FTS5 trigram tokenization and session indexing.",
-		"WebSocket RPC framing protocol with disconnect grace period and capability negotiation.",
-		"\u5206\u5e03\u5f0f\u4efb\u52a1\u8c03\u5ea6\u4e0e\u4e2d\u6587\u4e09\u5143\u7ec4\u5168\u6587\u68c0\u7d22\u6027\u80fd\u57fa\u51c6",
-		"Prompt cache window calibration reduced token latency across long coding sessions.",
-	}
+	tbMust(b, err)
+	bodies := []string{"SQLite WAL concurrency benchmark with FTS5 trigram tokenization and session indexing.", "WebSocket RPC framing protocol with disconnect grace period and capability negotiation.", "\u5206\u5e03\u5f0f\u4efb\u52a1\u8c03\u5ea6\u4e0e\u4e2d\u6587\u4e09\u5143\u7ec4\u5168\u6587\u68c0\u7d22\u6027\u80fd\u57fa\u51c6", "Prompt cache window calibration reduced token latency across long coding sessions."}
 	for i := range 2000 {
-		if _, err := store.AppendMessage(state.ChatMessage{
-			BotID:     "bench-bot",
-			SessionID: sess.ID,
-			Turn:      i + 1,
-			Role:      "assistant",
-			Text:      fmt.Sprintf("[%d] %s", i, bodies[i%len(bodies)]),
-		}); err != nil {
-			b.Fatal(err)
-		}
+		tbMust(b, tbDrop1(store.AppendMessage(state.ChatMessage{BotID: "bench-bot", SessionID: sess.ID, Turn: i + 1, Role: "assistant", Text: fmt.Sprintf("[%d] %s", i, bodies[i%len(bodies)])})))
 	}
-
 	b.Run("English", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			res, err := store.SearchHistory(state.HistorySearchOptions{
-				Query: "trigram tokenization",
-				Limit: 20,
-			})
-			if err != nil || res.Total == 0 {
-				b.Fatalf("search failed: err=%v res=%+v", err, res)
-			}
+			res, err := store.SearchHistory(state.HistorySearchOptions{Query: "trigram tokenization", Limit: 20})
+			tbFailIf(b, err != nil || res.Total == 0, "search failed: err=%v res=%+v", err, res)
 		}
 	})
-
 	b.Run("CJK", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			res, err := store.SearchHistory(state.HistorySearchOptions{
-				Query: "\u5168\u6587\u68c0\u7d22",
-				Limit: 20,
-			})
-			if err != nil || res.Total == 0 {
-				b.Fatalf("cjk search failed: err=%v res=%+v", err, res)
-			}
+			res, err := store.SearchHistory(state.HistorySearchOptions{Query: "\u5168\u6587\u68c0\u7d22", Limit: 20})
+			tbFailIf(b, err != nil || res.Total == 0, "cjk search failed: err=%v res=%+v", err, res)
 		}
 	})
 }
-
 func BenchmarkMemoryStoreHybridSearch(b *testing.B) {
 	tmp := b.TempDir()
-	wsDir := filepath.Join(tmp, "workspaces")
-	botIDs := []string{"bm-bot-1", "bm-bot-2", "bm-bot-3"}
+	wsDir, botIDs := filepath.Join(tmp, "workspaces"), []string{"bm-bot-1", "bm-bot-2", "bm-bot-3"}
 	seedMemoryCorpus(b, wsDir, 300, 15, botIDs)
-
 	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
-	if err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, err)
 	b.Cleanup(func() { _ = store.Close() })
-
 	embedSrv := startMockEmbedServer(0, 64)
 	b.Cleanup(embedSrv.Close)
-
-	memStore, err := memory.NewStore(wsDir, store, memory.Config{
-		Coexistence: memory.CoexistenceIsolated,
-		Semantic: memory.EmbeddingConfig{
-			Enabled:    true,
-			Provider:   "custom",
-			BaseURL:    embedSrv.srv.URL,
-			Model:      "bench-embed-64d",
-			Dimensions: 64,
-			TimeoutSec: 10,
-		},
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
+	memStore, err := memory.NewStore(wsDir, store, memory.Config{Coexistence: memory.CoexistenceIsolated, Semantic: memory.EmbeddingConfig{Enabled: true, Provider: "custom", BaseURL: embedSrv.srv.URL, Model: "bench-embed-64d", Dimensions: 64, TimeoutSec: 10}})
+	tbMust(b, err)
 	b.Cleanup(memStore.Close)
-
 	ctx := context.Background()
-	if _, err := memStore.SyncFromDisk(ctx); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := memStore.SyncEmbeddings(ctx); err != nil {
-		b.Fatal(err)
-	}
-
-	if _, err := memStore.Search(ctx, memory.SearchOpts{
-		Scope: memory.ScopeAll,
-		Query: "sqlite wal concurrency",
-		Limit: 15,
-	}); err != nil {
-		b.Fatal(err)
-	}
-
+	tbMust(b, tbDrop1(memStore.SyncFromDisk(ctx)))
+	tbMust(b, tbDrop1(memStore.SyncEmbeddings(ctx)))
+	tbMust(b, tbDrop1(memStore.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, Query: "sqlite wal concurrency", Limit: 15})))
 	b.Run("HybridCachedQuery", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			resp, err := memStore.Search(ctx, memory.SearchOpts{
-				Scope: memory.ScopeAll,
-				Query: "sqlite wal concurrency",
-				Limit: 15,
-			})
-			if err != nil || len(resp.Items) == 0 {
+			if resp, err := memStore.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, Query: "sqlite wal concurrency", Limit: 15}); err != nil || len(resp.Items) == 0 {
 				b.Fatalf("hybrid search failed: err=%v len=%d", err, len(resp.Items))
 			}
 		}
 	})
-
 	b.Run("CJKHybrid", func(b *testing.B) {
-		_, _ = memStore.Search(ctx, memory.SearchOpts{
-			Scope: memory.ScopeAll,
-			Query: "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22",
-			Limit: 15,
-		})
+		_, _ = memStore.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, Query: "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22", Limit: 15})
 		b.ReportAllocs()
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			resp, err := memStore.Search(ctx, memory.SearchOpts{
-				Scope: memory.ScopeAll,
-				Query: "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22",
-				Limit: 15,
-			})
-			if err != nil || len(resp.Items) == 0 {
-				b.Fatalf("cjk hybrid search failed: err=%v", err)
-			}
+			resp, err := memStore.Search(ctx, memory.SearchOpts{Scope: memory.ScopeAll, Query: "\u5206\u5e03\u5f0f\u8bb0\u5fc6\u68c0\u7d22", Limit: 15})
+			tbFailIf(b, err != nil || len(resp.Items) == 0, "cjk hybrid search failed: err=%v", err)
 		}
 	})
 }
-
 func BenchmarkResolveWorkspacePath(b *testing.B) {
 	h, botIDs, _ := setupBenchHub(b, 2)
 	botID := botIDs[0]
-
 	b.Run("ValidNested", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -309,7 +176,6 @@ func BenchmarkResolveWorkspacePath(b *testing.B) {
 			}
 		}
 	})
-
 	b.Run("SharedSymlink", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -319,7 +185,6 @@ func BenchmarkResolveWorkspacePath(b *testing.B) {
 			}
 		}
 	})
-
 	b.Run("BlockedTraversal", func(b *testing.B) {
 		b.ReportAllocs()
 		b.ResetTimer()
@@ -330,7 +195,6 @@ func BenchmarkResolveWorkspacePath(b *testing.B) {
 		}
 	})
 }
-
 func BenchmarkSSEEventFanout(b *testing.B) {
 	for _, subCount := range []int{10, 50, 100} {
 		b.Run(fmt.Sprintf("Subs_%d", subCount), func(b *testing.B) {
@@ -353,7 +217,6 @@ func BenchmarkSSEEventFanout(b *testing.B) {
 				}
 				wg.Wait()
 			})
-
 			payload := map[string]any{"status": "running", "turn": 42}
 			b.ReportAllocs()
 			b.ResetTimer()

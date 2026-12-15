@@ -3,37 +3,24 @@
 package mesh
 
 import (
+	"github.com/creack/pty"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
-
-	"github.com/creack/pty"
 )
 
 func startCommandPTY(cmd *exec.Cmd, cols, rows uint16) (*os.File, error) {
-	if cols == 0 {
-		cols = 80
-	}
-	if rows == 0 {
-		rows = 24
-	}
-	return pty.StartWithSize(cmd, &pty.Winsize{
-		Cols: cols,
-		Rows: rows,
-	})
+	zzIf(cols == 0, func() { cols = 80 })
+	zzIf(rows == 0, func() { rows = 24 })
+	return pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
 }
-
 func resizePTY(f *os.File, cols, rows uint16) error {
 	if f == nil || cols == 0 || rows == 0 {
 		return nil
 	}
-	return pty.Setsize(f, &pty.Winsize{
-		Cols: cols,
-		Rows: rows,
-	})
+	return pty.Setsize(f, &pty.Winsize{Cols: cols, Rows: rows})
 }
-
 func defaultInteractiveShell(preferred string) string {
 	if p := strings.TrimSpace(preferred); p != "" {
 		return p
@@ -45,11 +32,7 @@ func defaultInteractiveShell(preferred string) string {
 	}
 	return "/bin/sh"
 }
-
-func execCommandArgs(command string) (string, []string) {
-	return "/bin/sh", []string{"-c", command}
-}
-
+func execCommandArgs(command string) (string, []string) { return "/bin/sh", []string{"-c", command} }
 func sendProcessSignal(cmd *exec.Cmd, sigName string) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil

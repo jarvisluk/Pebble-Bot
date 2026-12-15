@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,56 +20,39 @@ import (
 const maxLocalShellOutputBytes = 512 * 1024
 
 type TurnRequest struct {
-	TaskID              string
-	DispatchSeq         int64
-	IsFollowUp          bool
-	Bot                 config.BotConfig
-	Prompt              string
-	Attachments         []harness.Attachment
-	SessionID           string
-	Ephemeral           bool
-	NoPool              bool
-	SkipWorkspaceWrites bool
-	WorkspaceSandbox    bool
-	ReadOnlyPaths       []string
-	PermissionMode      string
-	ConfigWorkspace     string
-	Workdir             string
-	WorkspaceID         string
-	Isolation           string
-	WorktreePath        string
-	WorktreeBranch      string
-	BaseRef             string
-	ContextSummary      string
-	SystemPromptAppend  string
-	MCPHubURL           string
-	MCPCommand          []string
-	MCPEnv              map[string]string
-	ExtraEnv            map[string]string
-	TimeoutSec          int
-	OnText              func(chunk string)
-	OnToolUse           func(toolName string)
-	OnStatus            func(status string)
-	OnCheckpoint        func(checkpointRef string)
-	OnQuestion          func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
-	OnPermission        func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
-	SteerCh             <-chan harness.SteerRequest
+	TaskID                                                                                                                                                 string
+	DispatchSeq                                                                                                                                            int64
+	IsFollowUp                                                                                                                                             bool
+	Bot                                                                                                                                                    config.BotConfig
+	Prompt                                                                                                                                                 string
+	Attachments                                                                                                                                            []harness.Attachment
+	SessionID                                                                                                                                              string
+	Ephemeral, NoPool, SkipWorkspaceWrites, WorkspaceSandbox                                                                                               bool
+	ReadOnlyPaths                                                                                                                                          []string
+	PermissionMode, ConfigWorkspace, Workdir, WorkspaceID, Isolation, WorktreePath, WorktreeBranch, BaseRef, ContextSummary, SystemPromptAppend, MCPHubURL string
+	MCPCommand                                                                                                                                             []string
+	MCPEnv, ExtraEnv                                                                                                                                       map[string]string
+	TimeoutSec                                                                                                                                             int
+	OnText                                                                                                                                                 func(chunk string)
+	OnToolUse                                                                                                                                              func(toolName string)
+	OnStatus                                                                                                                                               func(status string)
+	OnCheckpoint                                                                                                                                           func(checkpointRef string)
+	OnQuestion                                                                                                                                             func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
+	OnPermission                                                                                                                                           func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+	SteerCh                                                                                                                                                <-chan harness.SteerRequest
 }
-
 type ShellRequest struct {
 	Command    string            `json:"command"`
 	Cwd        string            `json:"cwd,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	TimeoutSec int               `json:"timeoutSec,omitempty"`
 }
-
 type ShellResult struct {
 	OK       bool   `json:"ok"`
 	ExitCode int    `json:"exitCode"`
 	Output   string `json:"output,omitempty"`
 	Error    string `json:"error,omitempty"`
 }
-
 type Executor interface {
 	PeerID() string
 	IsLocal() bool
@@ -77,52 +61,32 @@ type Executor interface {
 	RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error)
 	InspectCapabilities(ctx context.Context) (PeerCapability, error)
 }
-
 type LocalExecutorConfig struct {
-	PeerID    string
-	Name      string
-	Harnesses *harness.Registry
-	InspectFn func(ctx context.Context) PeerCapability
+	PeerID, Name string
+	Harnesses    *harness.Registry
+	InspectFn    func(ctx context.Context) PeerCapability
 }
-
 type localCancelEntry struct {
 	dispatchSeq int64
 	cancel      context.CancelFunc
 }
-
 type LocalExecutor struct {
-	peerID    string
-	name      string
-	harnesses *harness.Registry
-	inspectFn func(ctx context.Context) PeerCapability
-
-	mu      sync.Mutex
-	cancels map[string]localCancelEntry
+	peerID, name string
+	harnesses    *harness.Registry
+	inspectFn    func(ctx context.Context) PeerCapability
+	mu           sync.Mutex
+	cancels      map[string]localCancelEntry
 }
 
 var _ Executor = (*LocalExecutor)(nil)
 
 func NewLocalExecutor(cfg LocalExecutorConfig) *LocalExecutor {
-	id := strings.TrimSpace(cfg.PeerID)
-	if id == "" {
-		id = "local"
-	}
-	name := strings.TrimSpace(cfg.Name)
-	if name == "" {
-		name = id
-	}
-	return &LocalExecutor{
-		peerID:    id,
-		name:      name,
-		harnesses: cfg.Harnesses,
-		inspectFn: cfg.InspectFn,
-		cancels:   make(map[string]localCancelEntry),
-	}
+	id := cmp.Or(strings.TrimSpace(cfg.PeerID), "local")
+	name := cmp.Or(strings.TrimSpace(cfg.Name), id)
+	return &LocalExecutor{peerID: id, name: name, harnesses: cfg.Harnesses, inspectFn: cfg.InspectFn, cancels: make(map[string]localCancelEntry)}
 }
-
 func (e *LocalExecutor) PeerID() string { return e.peerID }
 func (e *LocalExecutor) IsLocal() bool  { return true }
-
 func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
 	if e == nil || e.harnesses == nil {
 		return nil, errors.New("local harness registry unavailable")
@@ -148,31 +112,8 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 	} else {
 		defer cancel()
 	}
-
-	return runner.RunTurn(turnCtx, harness.RunOptions{
-		Bot:                 req.Bot,
-		Prompt:              req.Prompt,
-		Attachments:         req.Attachments,
-		SessionID:           req.SessionID,
-		Ephemeral:           req.Ephemeral,
-		NoPool:              req.NoPool,
-		SkipWorkspaceWrites: req.SkipWorkspaceWrites,
-		WorkspaceSandbox:    req.WorkspaceSandbox || req.Bot.WorkspaceSandbox,
-		ReadOnlyPaths:       append([]string(nil), req.ReadOnlyPaths...),
-		PermissionMode:      req.PermissionMode,
-		ConfigWorkspace:     req.ConfigWorkspace,
-		SystemPromptAppend:  req.SystemPromptAppend,
-		MCPCommand:          req.MCPCommand,
-		MCPEnv:              req.MCPEnv,
-		ExtraEnv:            req.ExtraEnv,
-		OnText:              req.OnText,
-		OnToolUse:           req.OnToolUse,
-		OnQuestion:          req.OnQuestion,
-		OnPermission:        req.OnPermission,
-		SteerCh:             req.SteerCh,
-	})
+	return runner.RunTurn(turnCtx, harness.RunOptions{Bot: req.Bot, Prompt: req.Prompt, Attachments: req.Attachments, SessionID: req.SessionID, Ephemeral: req.Ephemeral, NoPool: req.NoPool, SkipWorkspaceWrites: req.SkipWorkspaceWrites, WorkspaceSandbox: req.WorkspaceSandbox || req.Bot.WorkspaceSandbox, ReadOnlyPaths: append([]string(nil), req.ReadOnlyPaths...), PermissionMode: req.PermissionMode, ConfigWorkspace: req.ConfigWorkspace, SystemPromptAppend: req.SystemPromptAppend, MCPCommand: req.MCPCommand, MCPEnv: req.MCPEnv, ExtraEnv: req.ExtraEnv, OnText: req.OnText, OnToolUse: req.OnToolUse, OnQuestion: req.OnQuestion, OnPermission: req.OnPermission, SteerCh: req.SteerCh})
 }
-
 func (e *LocalExecutor) CancelTurn(_ context.Context, taskID string, dispatchSeq int64, _ string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -193,7 +134,6 @@ func (e *LocalExecutor) CancelTurn(_ context.Context, taskID string, dispatchSeq
 	}
 	return nil
 }
-
 func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
 	cmdText := strings.TrimSpace(req.Command)
 	if cmdText == "" {
@@ -224,10 +164,8 @@ func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellR
 		cmd.Env = env
 	}
 	buf := &cappedBuffer{limit: maxLocalShellOutputBytes}
-	cmd.Stdout = buf
-	cmd.Stderr = buf
-	err := cmd.Run()
-	out := buf.String()
+	cmd.Stdout, cmd.Stderr = buf, buf
+	err, out := cmd.Run(), buf.String()
 	if buf.truncated {
 		out += "\n[output truncated at 512KB]"
 	}
@@ -240,12 +178,10 @@ func (e *LocalExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellR
 	}
 	return &ShellResult{OK: true, ExitCode: 0, Output: out}, nil
 }
-
 func (e *LocalExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
 	e.mu.Lock()
 	activeCount := len(e.cancels)
 	e.mu.Unlock()
-
 	if e.inspectFn != nil {
 		cap := e.inspectFn(ctx)
 		if strings.TrimSpace(cap.PeerID) == "" {
@@ -254,39 +190,17 @@ func (e *LocalExecutor) InspectCapabilities(ctx context.Context) (PeerCapability
 		if strings.TrimSpace(cap.Name) == "" {
 			cap.Name = e.name
 		}
-		cap.IsLocal = true
-		cap.Online = true
-		cap.RTTMs = 0
-		if activeCount > cap.ActiveTasks {
-			cap.ActiveTasks = activeCount
-		}
+		cap.IsLocal, cap.Online, cap.RTTMs = true, true, 0
+		zzSet(activeCount > cap.ActiveTasks, &cap.ActiveTasks, activeCount)
 		return cap, nil
 	}
-
 	var harnesses []HarnessCap
 	if e.harnesses != nil {
 		for _, r := range e.harnesses.All() {
-			harnesses = append(harnesses, HarnessCap{
-				Kind:       r.Kind(),
-				Label:      r.Label(),
-				Installed:  true,
-				AuthStatus: "ready",
-			})
+			harnesses = append(harnesses, HarnessCap{Kind: r.Kind(), Label: r.Label(), Installed: true, AuthStatus: "ready"})
 		}
 	}
-	return PeerCapability{
-		PeerID:         e.peerID,
-		Name:           e.name,
-		IsLocal:        true,
-		Online:         true,
-		PriorityTier:   PriorityStandard,
-		PriorityWeight: DefaultWeightStandard,
-		ActiveTasks:    activeCount,
-		RTTMs:          0,
-		Harnesses:      harnesses,
-		HasAgent:       e.harnesses != nil,
-		HasShell:       true,
-	}, nil
+	return PeerCapability{PeerID: e.peerID, Name: e.name, IsLocal: true, Online: true, PriorityTier: PriorityStandard, PriorityWeight: DefaultWeightStandard, ActiveTasks: activeCount, RTTMs: 0, Harnesses: harnesses, HasAgent: e.harnesses != nil, HasShell: true}, nil
 }
 
 type cappedBuffer struct {
@@ -311,43 +225,28 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-
 func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
 
-const (
-	RemoteEventChunk   = "chunk"
-	RemoteEventToolUse = "tool_use"
-	RemoteEventStatus  = "status"
-	RemoteEventDone    = "done"
-	RemoteEventError   = "error"
-)
+const RemoteEventChunk, RemoteEventToolUse, RemoteEventStatus, RemoteEventDone, RemoteEventError = "chunk", "tool_use", "status", "done", "error"
 
 type RemoteTurnEvent struct {
-	TaskID        string
-	DispatchSeq   int64
-	Type          string
-	Chunk         string
-	ToolName      string
-	Status        string
-	Text          string
-	SessionID     string
-	Tools         []string
-	DurationMs    int64
-	Usage         *harness.Usage
-	CheckpointRef string
-	Error         string
+	TaskID                                         string
+	DispatchSeq                                    int64
+	Type, Chunk, ToolName, Status, Text, SessionID string
+	Tools                                          []string
+	DurationMs                                     int64
+	Usage                                          *harness.Usage
+	CheckpointRef, Error                           string
 }
-
 type RemoteTurnCallbacks struct {
 	OnEvent    func(RemoteTurnEvent)
 	OnApproval func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	OnQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 }
-
 type RemoteNodeBridge interface {
 	InspectPeer(ctx context.Context, peerID string) (PeerCapability, bool)
 	StartTurn(ctx context.Context, peerID string, req TurnRequest, cb RemoteTurnCallbacks) error
@@ -355,7 +254,6 @@ type RemoteNodeBridge interface {
 	CancelTurn(ctx context.Context, peerID, taskID string, dispatchSeq int64, reason string) error
 	RunShell(ctx context.Context, peerID string, req ShellRequest) (*ShellResult, error)
 }
-
 type remoteTurnStream struct {
 	mu           sync.Mutex
 	dispatchSeq  int64
@@ -366,19 +264,9 @@ type remoteTurnStream struct {
 	onQuestion   func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 }
 
-func newRemoteTurnStream(
-	dispatchSeq int64,
-	onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error),
-	onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error),
-) *remoteTurnStream {
-	return &remoteTurnStream{
-		dispatchSeq:  dispatchSeq,
-		notifyCh:     make(chan struct{}, 1),
-		onPermission: onPermission,
-		onQuestion:   onQuestion,
-	}
+func newRemoteTurnStream(dispatchSeq int64, onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error), onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)) *remoteTurnStream {
+	return &remoteTurnStream{dispatchSeq: dispatchSeq, notifyCh: make(chan struct{}, 1), onPermission: onPermission, onQuestion: onQuestion}
 }
-
 func (s *remoteTurnStream) push(evt RemoteTurnEvent) {
 	s.mu.Lock()
 	if s.dispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != s.dispatchSeq {
@@ -395,7 +283,6 @@ func (s *remoteTurnStream) push(evt RemoteTurnEvent) {
 	default:
 	}
 }
-
 func (s *remoteTurnStream) popAll() []RemoteTurnEvent {
 	s.mu.Lock()
 	if len(s.queue) == 0 {
@@ -407,7 +294,6 @@ func (s *remoteTurnStream) popAll() []RemoteTurnEvent {
 	s.mu.Unlock()
 	return out
 }
-
 func (s *remoteTurnStream) hasStarted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -415,9 +301,8 @@ func (s *remoteTurnStream) hasStarted() bool {
 }
 
 type RemoteNodeExecutor struct {
-	peerID string
-	bridge RemoteNodeBridge
-
+	peerID  string
+	bridge  RemoteNodeBridge
 	mu      sync.Mutex
 	streams map[string]*remoteTurnStream
 	started map[string]bool
@@ -426,17 +311,10 @@ type RemoteNodeExecutor struct {
 var _ Executor = (*RemoteNodeExecutor)(nil)
 
 func NewRemoteNodeExecutor(peerID string, bridge RemoteNodeBridge) *RemoteNodeExecutor {
-	return &RemoteNodeExecutor{
-		peerID:  strings.TrimSpace(peerID),
-		bridge:  bridge,
-		streams: make(map[string]*remoteTurnStream),
-		started: make(map[string]bool),
-	}
+	return &RemoteNodeExecutor{peerID: strings.TrimSpace(peerID), bridge: bridge, streams: make(map[string]*remoteTurnStream), started: make(map[string]bool)}
 }
-
 func (e *RemoteNodeExecutor) PeerID() string { return e.peerID }
 func (e *RemoteNodeExecutor) IsLocal() bool  { return false }
-
 func (e *RemoteNodeExecutor) InspectCapabilities(ctx context.Context) (PeerCapability, error) {
 	if e == nil || e.bridge == nil {
 		return PeerCapability{PeerID: e.peerID, Online: false}, fmt.Errorf("remote device %q is unavailable", e.peerID)
@@ -447,7 +325,6 @@ func (e *RemoteNodeExecutor) InspectCapabilities(ctx context.Context) (PeerCapab
 	}
 	return cap, nil
 }
-
 func (e *RemoteNodeExecutor) PushExternalEvent(taskID string, evt RemoteTurnEvent) {
 	e.mu.Lock()
 	s := e.streams[strings.TrimSpace(taskID)]
@@ -456,7 +333,6 @@ func (e *RemoteNodeExecutor) PushExternalEvent(taskID string, evt RemoteTurnEven
 		s.push(evt)
 	}
 }
-
 func (e *RemoteNodeExecutor) EvictTask(taskID string) {
 	tid := strings.TrimSpace(taskID)
 	e.mu.Lock()
@@ -464,38 +340,27 @@ func (e *RemoteNodeExecutor) EvictTask(taskID string) {
 	delete(e.streams, tid)
 	e.mu.Unlock()
 }
-
 func (e *RemoteNodeExecutor) HasStartedTask(taskID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.started[strings.TrimSpace(taskID)]
 }
-
 func normalizeRemoteError(errMsg string) string {
 	msg := strings.TrimSpace(errMsg)
-	lower := strings.ToLower(msg)
-	if strings.Contains(lower, "remote device node disconnected") ||
-		strings.Contains(lower, "remote device node offline") ||
-		strings.Contains(lower, "remote device offline") {
+	if lower := strings.ToLower(msg); strings.Contains(lower, "remote device node disconnected") || strings.Contains(lower, "remote device node offline") || strings.Contains(lower, "remote device offline") {
 		return "remote device offline"
 	}
-	if msg == "" {
-		return "remote task failed"
-	}
-	return msg
+	return cmp.Or(msg, "remote task failed")
 }
-
 func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.TurnResult, error) {
 	if e == nil || e.bridge == nil {
 		return nil, fmt.Errorf("remote device %q is unavailable", e.peerID)
 	}
-	taskID := strings.TrimSpace(req.TaskID)
-	stream := newRemoteTurnStream(req.DispatchSeq, req.OnPermission, req.OnQuestion)
+	taskID, stream := strings.TrimSpace(req.TaskID), newRemoteTurnStream(req.DispatchSeq, req.OnPermission, req.OnQuestion)
 	e.mu.Lock()
 	wasStarted := e.started[taskID]
 	e.streams[taskID] = stream
 	e.mu.Unlock()
-
 	failed := false
 	defer func() {
 		e.mu.Lock()
@@ -509,11 +374,8 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		}
 		e.mu.Unlock()
 	}()
-
 	callbacks := RemoteTurnCallbacks{
-		OnEvent: func(evt RemoteTurnEvent) {
-			e.PushExternalEvent(taskID, evt)
-		},
+		OnEvent: func(evt RemoteTurnEvent) { e.PushExternalEvent(taskID, evt) },
 		OnApproval: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
 			e.mu.Lock()
 			cur := e.streams[taskID]
@@ -533,7 +395,6 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 			return harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}, nil
 		},
 	}
-
 	var dispatchErr error
 	if req.IsFollowUp && wasStarted {
 		dispatchErr = e.bridge.SendTurn(ctx, e.peerID, req)
@@ -546,18 +407,11 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	if dispatchErr != nil {
 		return nil, dispatchErr
 	}
-
 	var chunkBuf strings.Builder
 	var tools []string
 	buildPartial := func() *harness.TurnResult {
-		return &harness.TurnResult{
-			BotID:     req.Bot.ID,
-			SessionID: req.SessionID,
-			Text:      strings.TrimSpace(chunkBuf.String()),
-			Tools:     append([]string(nil), tools...),
-		}
+		return &harness.TurnResult{BotID: req.Bot.ID, SessionID: req.SessionID, Text: strings.TrimSpace(chunkBuf.String()), Tools: append([]string(nil), tools...)}
 	}
-
 	for {
 		for _, evt := range stream.popAll() {
 			if req.DispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != req.DispatchSeq {
@@ -598,14 +452,7 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				if evt.Usage != nil {
 					usage = *evt.Usage
 				}
-				return &harness.TurnResult{
-					BotID:      req.Bot.ID,
-					SessionID:  evt.SessionID,
-					Text:       text,
-					Tools:      finalTools,
-					DurationMs: evt.DurationMs,
-					Usage:      usage,
-				}, nil
+				return &harness.TurnResult{BotID: req.Bot.ID, SessionID: evt.SessionID, Text: text, Tools: finalTools, DurationMs: evt.DurationMs, Usage: usage}, nil
 			case RemoteEventError:
 				if ckpt := strings.TrimSpace(evt.CheckpointRef); ckpt != "" && req.OnCheckpoint != nil {
 					req.OnCheckpoint(ckpt)
@@ -614,7 +461,6 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 				return buildPartial(), errors.New(normalizeRemoteError(evt.Error))
 			}
 		}
-
 		select {
 		case <-stream.notifyCh:
 		case <-ctx.Done():
@@ -626,14 +472,12 @@ func (e *RemoteNodeExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		}
 	}
 }
-
 func (e *RemoteNodeExecutor) CancelTurn(ctx context.Context, taskID string, dispatchSeq int64, reason string) error {
 	if e == nil || e.bridge == nil {
 		return nil
 	}
 	return e.bridge.CancelTurn(ctx, e.peerID, taskID, dispatchSeq, reason)
 }
-
 func (e *RemoteNodeExecutor) RunShell(ctx context.Context, req ShellRequest) (*ShellResult, error) {
 	if e == nil || e.bridge == nil {
 		return nil, fmt.Errorf("remote device %q is unavailable", e.peerID)
@@ -653,32 +497,24 @@ func NewRegistry(local Executor, router *Router) *Registry {
 	if router == nil {
 		router = NewRouter()
 	}
-	return &Registry{
-		local:   local,
-		remotes: make(map[string]Executor),
-		router:  router,
-	}
+	return &Registry{local: local, remotes: make(map[string]Executor), router: router}
 }
-
 func (r *Registry) Router() *Router {
 	if r == nil || r.router == nil {
 		return NewRouter()
 	}
 	return r.router
 }
-
 func (r *Registry) SetDynamicRemoteProvider(fn func(ctx context.Context) []Executor) {
 	r.mu.Lock()
 	r.dynamicFn = fn
 	r.mu.Unlock()
 }
-
 func (r *Registry) Local() Executor {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.local
 }
-
 func (r *Registry) Register(exec Executor) {
 	if exec == nil {
 		return
@@ -698,7 +534,6 @@ func (r *Registry) Register(exec Executor) {
 	}
 	r.remotes[id] = exec
 }
-
 func (r *Registry) Unregister(peerID string) {
 	id := strings.TrimSpace(peerID)
 	if id == "" {
@@ -708,12 +543,10 @@ func (r *Registry) Unregister(peerID string) {
 	delete(r.remotes, id)
 	r.mu.Unlock()
 }
-
 func (r *Registry) Get(peerID string) (Executor, bool) {
 	id := strings.TrimSpace(peerID)
 	r.mu.RLock()
-	local := r.local
-	if id == "" || strings.EqualFold(id, "local") || (local != nil && local.PeerID() == id) {
+	if local := r.local; id == "" || strings.EqualFold(id, "local") || (local != nil && local.PeerID() == id) {
 		r.mu.RUnlock()
 		return local, local != nil
 	}
@@ -723,7 +556,6 @@ func (r *Registry) Get(peerID string) (Executor, bool) {
 	}
 	dyn := r.dynamicFn
 	r.mu.RUnlock()
-
 	if dyn != nil {
 		for _, ex := range dyn(context.Background()) {
 			if ex != nil && strings.TrimSpace(ex.PeerID()) == id {
@@ -733,23 +565,19 @@ func (r *Registry) Get(peerID string) (Executor, bool) {
 	}
 	return nil, false
 }
-
 func (r *Registry) InspectAll(ctx context.Context) []PeerCapability {
 	r.mu.RLock()
-	local := r.local
-	staticRemotes := make([]Executor, 0, len(r.remotes))
+	local, staticRemotes := r.local, make([]Executor, 0, len(r.remotes))
 	for _, ex := range r.remotes {
 		staticRemotes = append(staticRemotes, ex)
 	}
 	dyn := r.dynamicFn
 	r.mu.RUnlock()
-
 	seen := make(map[string]bool)
 	var out []PeerCapability
 	if local != nil {
 		if cap, err := local.InspectCapabilities(ctx); err == nil {
-			out = append(out, cap)
-			seen[cap.PeerID] = true
+			out, seen[cap.PeerID] = append(out, cap), true
 		}
 	}
 	appendRemote := func(ex Executor) {
@@ -762,9 +590,7 @@ func (r *Registry) InspectAll(ctx context.Context) []PeerCapability {
 		}
 		seen[pid] = true
 		cap, _ := ex.InspectCapabilities(ctx)
-		if strings.TrimSpace(cap.PeerID) == "" {
-			cap.PeerID = pid
-		}
+		zzSet(strings.TrimSpace(cap.PeerID) == "", &cap.PeerID, pid)
 		out = append(out, cap)
 	}
 	for _, ex := range staticRemotes {
@@ -783,7 +609,6 @@ func (r *Registry) InspectAll(ctx context.Context) []PeerCapability {
 	})
 	return out
 }
-
 func (r *Registry) DecidePlacement(ctx context.Context, req PlacementRequest) (PlacementDecision, error) {
 	peers := r.InspectAll(ctx)
 	return r.Router().DecidePlacement(peers, req)

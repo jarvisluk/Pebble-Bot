@@ -13,32 +13,20 @@ import (
 )
 
 type CodexHarness struct {
-	binary   string
-	stateDir string
-
-	pool               procPool[*codexAppProc]
-	probeMu            sync.Mutex
-	appServerSupported map[string]bool
-	probeTimeout       time.Duration
-	initTimeout        time.Duration
+	binary, stateDir          string
+	pool                      procPool[*codexAppProc]
+	probeMu                   sync.Mutex
+	appServerSupported        map[string]bool
+	probeTimeout, initTimeout time.Duration
 }
 
-func NewCodexHarness() *CodexHarness {
-	return NewCodexHarnessWithStateDir("")
-}
-
+func NewCodexHarness() *CodexHarness { return NewCodexHarnessWithStateDir("") }
 func NewCodexHarnessWithStateDir(stateDir string) *CodexHarness {
-	return &CodexHarness{
-		binary:             envOr("CODEX_BIN", "codex"),
-		stateDir:           strings.TrimSpace(stateDir),
-		appServerSupported: make(map[string]bool),
-	}
+	return &CodexHarness{binary: envOr("CODEX_BIN", "codex"), stateDir: strings.TrimSpace(stateDir), appServerSupported: make(map[string]bool)}
 }
-
 func (h *CodexHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("CODEX_BIN", "codex", h.binary)
 }
-
 func (h *CodexHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
 		return bin
@@ -48,69 +36,35 @@ func (h *CodexHarness) effectiveBinary() string {
 	}
 	return envOr("CODEX_BIN", "codex")
 }
-
-func (h *CodexHarness) Kind() string { return "codex" }
-
+func (h *CodexHarness) Kind() string  { return "codex" }
 func (h *CodexHarness) Label() string { return "Codex" }
-
 func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
-	return PermissionCapabilities{
-		Modes: []string{
-			config.PermissionModeAuto,
-			config.PermissionModeAsk,
-			config.PermissionModePlan,
-		},
-		InteractiveApproval:   true,
-		SupportsAllowAlways:   true,
-		SupportsNativeSandbox: true,
-	}
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}
 }
-
 func (h *CodexHarness) SupportsCompact() bool { return true }
-
-func (h *CodexHarness) SupportsSteer() bool { return true }
-
+func (h *CodexHarness) SupportsSteer() bool   { return true }
 func (h *CodexHarness) MediaCapabilities() MediaCapabilities {
-	return MediaCapabilities{
-		ImageDelivery:       ImageDeliveryLocalPath,
-		MaxInlineImageBytes: 8 << 20,
-		MaxImageDimension:   2048,
-		MaxImagesPerTurn:    20,
-	}
+	return MediaCapabilities{ImageDelivery: ImageDeliveryLocalPath, MaxInlineImageBytes: 8 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-
 func (h *CodexHarness) Models(context.Context) ([]string, error) {
 	return []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"}, nil
 }
-
 func (h *CodexHarness) ModelDisplayNames(context.Context) map[string]string {
-	return map[string]string{
-		"gpt-5.4":       "GPT-5.4",
-		"gpt-5.3-codex": "GPT-5.3 Codex",
-		"gpt-5.2-codex": "GPT-5.2 Codex",
-		"o3":            "o3",
-	}
+	return map[string]string{"gpt-5.4": "GPT-5.4", "gpt-5.3-codex": "GPT-5.3 Codex", "gpt-5.2-codex": "GPT-5.2 Codex", "o3": "o3"}
 }
-
-func (h *CodexHarness) Close() {
-	h.pool.close()
-}
-
+func (h *CodexHarness) Close() { h.pool.close() }
 func (h *CodexHarness) Reload() {
 	h.pool.clear()
 	h.probeMu.Lock()
 	h.appServerSupported = make(map[string]bool)
 	h.probeMu.Unlock()
 }
-
 func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
 	}
-	procs := h.pool.popMatching(func(p *codexAppProc) bool {
-		return p.threadID == sessionID
-	})
+	procs := h.pool.popMatching(func(p *codexAppProc) bool { return p.threadID == sessionID })
 	for _, p := range procs {
 		if p.alive() && p.threadID != "" {
 			archCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -121,22 +75,8 @@ func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) err
 	}
 	return nil
 }
-
 func (h *CodexHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
-		{Name: "new", Description: "Start a new session", Source: "harness"},
-		{Name: "clear", Description: "Clear session history", Source: "harness"},
-		{Name: "review", Description: "Review current code changes", Source: "harness"},
-		{Name: "plan", Description: "Enter plan mode", Source: "harness"},
-		{Name: "model", Description: "View or switch model", Source: "harness"},
-		{Name: "diff", Description: "View workspace diff", Source: "harness"},
-		{Name: "mention", Description: "Mention files or directories", Source: "harness"},
-		{Name: "mcp", Description: "Show MCP server status", Source: "harness"},
-		{Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"},
-		{Name: "status", Description: "View current session status", Source: "harness"},
-		{Name: "help", Description: "Show available commands", Source: "harness"},
-	}
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "review", Description: "Review current code changes", Source: "harness"}, {Name: "plan", Description: "Enter plan mode", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "diff", Description: "View workspace diff", Source: "harness"}, {Name: "mention", Description: "Mention files or directories", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"}, {Name: "status", Description: "View current session status", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	var local []SlashCommand
 	if bot.Workspace != "" {
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".codex", "prompts"), "harness")...)
@@ -149,32 +89,26 @@ func (h *CodexHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(builtins, local), nil
 }
-
 func (h *CodexHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
-	if bot.Workspace != "" {
-		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".codex", "agents"))...)
-	}
+	zzIf(bot.Workspace != "", func() { local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".codex", "agents"))...) })
 	if home, err := os.UserHomeDir(); err == nil {
 		local = append(local, scanAgentsDir(filepath.Join(home, ".codex", "agents"))...)
 	}
 	return mergeAgents(local), nil
 }
-
 func (h *CodexHarness) effectiveProbeTimeout() time.Duration {
 	if h.probeTimeout > 0 {
 		return h.probeTimeout
 	}
 	return 3 * time.Second
 }
-
 func (h *CodexHarness) effectiveInitTimeout() time.Duration {
 	if h.initTimeout > 0 {
 		return h.initTimeout
 	}
 	return 30 * time.Second
 }
-
 func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool, error) {
 	h.probeMu.Lock()
 	if h.appServerSupported != nil {
@@ -184,11 +118,9 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 		}
 	}
 	h.probeMu.Unlock()
-
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-
 	pctx, cancel := context.WithTimeout(ctx, h.effectiveProbeTimeout())
 	defer cancel()
 	probeCmd := exec.CommandContext(pctx, bin, "app-server", "--help")
@@ -213,26 +145,20 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 	h.setAppServerSupported(bin, supported)
 	return supported, nil
 }
-
 func (h *CodexHarness) setAppServerSupported(bin string, supported bool) {
 	h.probeMu.Lock()
-	if h.appServerSupported == nil {
-		h.appServerSupported = make(map[string]bool)
-	}
+	zzIf(h.appServerSupported == nil, func() { h.appServerSupported = make(map[string]bool) })
 	h.appServerSupported[bin] = supported
 	h.probeMu.Unlock()
 }
-
 func (h *CodexHarness) isAppServerConfirmed(bin string) bool {
 	h.probeMu.Lock()
 	defer h.probeMu.Unlock()
 	return h.appServerSupported[bin]
 }
-
 func codexPolicies(mode string) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
 	return codexPoliciesWithSandbox(mode, false)
 }
-
 func codexPoliciesWithSandbox(mode string, workspaceSandbox bool) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
 	switch mode {
 	case config.PermissionModeAsk:

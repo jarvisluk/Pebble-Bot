@@ -21,15 +21,13 @@ func writeAttachmentErr(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, status, map[string]any{"error": err.Error()})
 }
-
 func (s *HTTPServer) handleListAttachments(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot attachments are private"})
 		return
 	}
-	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
-	limit := 50
+	sessionID, limit := strings.TrimSpace(r.URL.Query().Get("sessionId")), 50
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
@@ -42,7 +40,6 @@ func (s *HTTPServer) handleListAttachments(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"attachments": items})
 }
-
 func (s *HTTPServer) handleCheckAttachmentHash(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	var req struct {
@@ -61,20 +58,16 @@ func (s *HTTPServer) handleCheckAttachmentHash(w http.ResponseWriter, r *http.Re
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleDeleteStagedAttachment(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	attID := r.PathValue("attId")
+	botID, attID := r.PathValue("id"), r.PathValue("attId")
 	if err := s.hub.DeleteStagedAttachment(botID, attID); err != nil {
 		writeAttachmentErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": attID})
 }
-
 func (s *HTTPServer) handleMaterializeAttachment(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	attID := r.PathValue("attId")
+	botID, attID := r.PathValue("id"), r.PathValue("attId")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot attachments are private"})
 		return
@@ -86,7 +79,6 @@ func (s *HTTPServer) handleMaterializeAttachment(w http.ResponseWriter, r *http.
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleInitChunkedUpload(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	var req struct {
@@ -105,10 +97,8 @@ func (s *HTTPServer) handleInitChunkedUpload(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, sess)
 }
-
 func (s *HTTPServer) handleAppendUploadChunk(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	uploadID := r.PathValue("uploadId")
+	botID, uploadID := r.PathValue("id"), r.PathValue("uploadId")
 	var offset int64
 	if rawOff := strings.TrimSpace(r.URL.Query().Get("offset")); rawOff != "" {
 		n, err := strconv.ParseInt(rawOff, 10, 64)
@@ -129,10 +119,7 @@ func (s *HTTPServer) handleAppendUploadChunk(w http.ResponseWriter, r *http.Requ
 	sess, err := s.hub.AppendUploadChunk(botID, uploadID, offset, r.Body)
 	if err != nil {
 		if errors.Is(err, hub.ErrUploadOffsetInvalid) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":         err.Error(),
-				"receivedBytes": sess.ReceivedBytes,
-			})
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "receivedBytes": sess.ReceivedBytes})
 			return
 		}
 		writeAttachmentErr(w, err)
@@ -140,10 +127,8 @@ func (s *HTTPServer) handleAppendUploadChunk(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, sess)
 }
-
 func (s *HTTPServer) handleCompleteChunkedUpload(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	uploadID := r.PathValue("uploadId")
+	botID, uploadID := r.PathValue("id"), r.PathValue("uploadId")
 	att, err := s.hub.CompleteChunkedUpload(r.Context(), botID, uploadID)
 	if err != nil {
 		writeAttachmentErr(w, err)
@@ -151,10 +136,8 @@ func (s *HTTPServer) handleCompleteChunkedUpload(w http.ResponseWriter, r *http.
 	}
 	writeJSON(w, http.StatusOK, att)
 }
-
 func (s *HTTPServer) handleAbortChunkedUpload(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	uploadID := r.PathValue("uploadId")
+	botID, uploadID := r.PathValue("id"), r.PathValue("uploadId")
 	if err := s.hub.AbortChunkedUpload(botID, uploadID); err != nil {
 		writeAttachmentErr(w, err)
 		return

@@ -1,6 +1,7 @@
 package pebbleapi
 
 import (
+	"bot-hub/internal/config"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,28 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
-const (
-	defaultCRUDHTTPTimeout     = 2 * time.Minute
-	defaultDialTimeout         = 30 * time.Second
-	defaultDialKeepAlive       = 30 * time.Second
-	defaultTLSHandshakeTimeout = 10 * time.Second
-	defaultExpectContinue      = 1 * time.Second
-	defaultIdleConnTimeout     = 90 * time.Second
-	defaultCRUDHeaderTimeout   = 60 * time.Second
-)
+const defaultCRUDHTTPTimeout, defaultDialTimeout, defaultDialKeepAlive, defaultTLSHandshakeTimeout, defaultExpectContinue, defaultIdleConnTimeout, defaultCRUDHeaderTimeout = 2 * time.Minute, 30 * time.Second, 30 * time.Second, 10 * time.Second, 1 * time.Second, 90 * time.Second, 60 * time.Second
 
-var dialRetryBackoffs = []time.Duration{
-	150 * time.Millisecond,
-	300 * time.Millisecond,
-	600 * time.Millisecond,
-	1000 * time.Millisecond,
-	1500 * time.Millisecond,
-	2000 * time.Millisecond,
-}
+var dialRetryBackoffs = []time.Duration{150 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, 1000 * time.Millisecond, 1500 * time.Millisecond, 2000 * time.Millisecond}
 
 func isDialConnectError(err error) bool {
 	if err == nil {
@@ -43,101 +27,46 @@ func isDialConnectError(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
-
 func (c *Client) shouldRetryDialOnRestart() bool {
 	if c == nil {
 		return false
 	}
-	return strings.TrimSpace(c.selfBotID) != "" ||
-		strings.TrimSpace(c.taskID) != "" ||
-		c.policy.ScopedToken
+	return strings.TrimSpace(c.selfBotID) != "" || strings.TrimSpace(c.taskID) != "" || c.policy.ScopedToken
 }
 
 type Client struct {
-	hubURL               string
-	selfBotID            string
-	configPath           string
-	httpClient           *http.Client
-	longHTTPClient       *http.Client
-	policy               Policy
-	explicitCoordApprove bool
-	hop                  int
-	taskID               string
-	taskKind             string
-	projectID            string
-	deviceID             string
-	rippleID             string
-	rippleAlias          string
-
-	mu          sync.Mutex
-	cachedToken string
+	hubURL, selfBotID, configPath                                string
+	httpClient, longHTTPClient                                   *http.Client
+	policy                                                       Policy
+	explicitCoordApprove                                         bool
+	hop                                                          int
+	taskID, taskKind, projectID, deviceID, rippleID, rippleAlias string
+	mu                                                           sync.Mutex
+	cachedToken                                                  string
 }
 
 func NewClient(opts Options) *Client {
 	return newClientResolved(ResolveOptions(opts, ""), opts.CoordinatorCanApprove != nil)
 }
-
 func NewClientFromWorkspace(explicit Options, cwd string) *Client {
 	return newClientResolved(ResolveOptions(explicit, cwd), explicit.CoordinatorCanApprove != nil)
 }
-
 func newBaseTransport(responseHeaderTimeout time.Duration) *http.Transport {
-	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   defaultDialTimeout,
-			KeepAlive: defaultDialKeepAlive,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       defaultIdleConnTimeout,
-		TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
-		ExpectContinueTimeout: defaultExpectContinue,
-		ResponseHeaderTimeout: responseHeaderTimeout,
-	}
+	return &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: defaultDialKeepAlive}).DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: defaultIdleConnTimeout, TLSHandshakeTimeout: defaultTLSHandshakeTimeout, ExpectContinueTimeout: defaultExpectContinue, ResponseHeaderTimeout: responseHeaderTimeout}
 }
-
 func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	canApprove := false
-	if resolved.CoordinatorCanApprove != nil {
-		canApprove = *resolved.CoordinatorCanApprove
-	}
+	zzIf(resolved.CoordinatorCanApprove != nil, func() { canApprove = *resolved.CoordinatorCanApprove })
 	hop := 0
-	if resolved.Hop != nil {
-		hop = *resolved.Hop
-	}
-	return &Client{
-		hubURL:         resolved.HubURL,
-		selfBotID:      resolved.BotID,
-		configPath:     resolved.ConfigPath,
-		httpClient:     &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)},
-		longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)},
-		policy: Policy{
-			Role:                  resolved.Role,
-			CoordinatorCanApprove: canApprove,
-			SelfBotID:             resolved.BotID,
-			ScopedToken:           strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != "",
-		},
-		explicitCoordApprove: explicitCoordApprove,
-		hop:                  hop,
-		taskID:               resolved.TaskID,
-		taskKind:             resolved.TaskKind,
-		projectID:            resolved.ProjectID,
-		deviceID:             resolved.DeviceID,
-		rippleID:             resolved.RippleID,
-		rippleAlias:          resolved.RippleAlias,
-		cachedToken:          resolved.Token,
-	}
+	zzIf(resolved.Hop != nil, func() { hop = *resolved.Hop })
+	return &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias, cachedToken: resolved.Token}
 }
-
 func (c *Client) HubURL() string     { return c.hubURL }
 func (c *Client) SelfBotID() string  { return c.selfBotID }
 func (c *Client) ConfigPath() string { return c.configPath }
 func (c *Client) Policy() Policy {
 	p := c.policy
-	if !c.explicitCoordApprove {
-		p.CoordinatorCanApprove = config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1"
-	}
+	zzIf(!c.explicitCoordApprove, func() { p.CoordinatorCanApprove = config.LookupEnv("PEBBLE_COORDINATOR_CAN_APPROVE", "") == "1" })
 	return p
 }
 func (c *Client) Hop() int            { return c.hop }
@@ -146,18 +75,15 @@ func (c *Client) TaskKind() string    { return c.taskKind }
 func (c *Client) DeviceID() string    { return c.deviceID }
 func (c *Client) RippleID() string    { return c.rippleID }
 func (c *Client) RippleAlias() string { return c.rippleAlias }
-
 func (c *Client) IsSubBotSession() bool {
 	if c.taskID == "" {
 		return false
 	}
 	return !strings.EqualFold(c.taskKind, "routine")
 }
-
 func (c *Client) Check(cap Capability, actionLabel string) error {
 	return c.Policy().Check(cap, actionLabel)
 }
-
 func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	p := c.Policy()
 	if p.IsComputerUse() {
@@ -167,9 +93,7 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	if c.explicitCoordApprove || c.selfBotID == "" || c.hubURL == "" {
 		return fallback
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	qctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	body, err := c.DoJSON(qctx, http.MethodGet, "/api/bots/"+url.PathEscape(c.selfBotID), nil)
@@ -184,15 +108,11 @@ func (c *Client) LiveCoordinatorCanApprove(ctx context.Context) bool {
 	}
 	return fallback
 }
-
 func (c *Client) CheckLive(ctx context.Context, cap Capability, actionLabel string) error {
 	p := c.Policy()
-	if cap == CapTaskApprove && !p.IsComputerUse() && (p.ScopedToken || strings.TrimSpace(p.SelfBotID) != "") {
-		p.CoordinatorCanApprove = c.LiveCoordinatorCanApprove(ctx)
-	}
+	zzIf(cap == CapTaskApprove && !p.IsComputerUse() && (p.ScopedToken || strings.TrimSpace(p.SelfBotID) != ""), func() { p.CoordinatorCanApprove = c.LiveCoordinatorCanApprove(ctx) })
 	return p.Check(cap, actionLabel)
 }
-
 func (c *Client) ResolveBotID(explicit string) string {
 	if id := strings.TrimSpace(explicit); id != "" {
 		return id
@@ -201,51 +121,33 @@ func (c *Client) ResolveBotID(explicit string) string {
 }
 
 type APIError = HTTPStatusError
-
 type HTTPStatusError struct {
-	StatusCode int
-	Message    string
-	Code       string
-	Conflicts  []string
-	Files      []string
-	Branch     string
-	RawBody    []byte
+	StatusCode       int
+	Message, Code    string
+	Conflicts, Files []string
+	Branch           string
+	RawBody          []byte
 }
 
 func (e *HTTPStatusError) Error() string {
 	base := e.Message
-	if base == "" {
-		base = fmt.Sprintf("HTTP %d", e.StatusCode)
-	}
+	zzIf(base == "", func() { base = fmt.Sprintf("HTTP %d", e.StatusCode) })
 	var details []string
-	if e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != "") {
-		details = append(details, "code="+e.Code)
-	}
-	if e.Branch != "" {
-		details = append(details, "branch="+e.Branch)
-	}
-	if len(e.Conflicts) > 0 {
-		details = append(details, "conflicts="+strings.Join(e.Conflicts, ", "))
-	}
-	if len(e.Files) > 0 {
-		details = append(details, "files="+strings.Join(e.Files, ", "))
-	}
+	zzIf(e.Code != "" && (len(e.Conflicts) > 0 || len(e.Files) > 0 || e.Branch != ""), func() { details = append(details, "code="+e.Code) })
+	zzIf(e.Branch != "", func() { details = append(details, "branch="+e.Branch) })
+	zzIf(len(e.Conflicts) > 0, func() { details = append(details, "conflicts="+strings.Join(e.Conflicts, ", ")) })
+	zzIf(len(e.Files) > 0, func() { details = append(details, "files="+strings.Join(e.Files, ", ")) })
 	if len(details) > 0 {
 		return base + " (" + strings.Join(details, "; ") + ")"
 	}
 	return base
 }
-
 func (c *Client) token() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cachedToken == "" && c.configPath != "" &&
-		c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
-		c.cachedToken = config.ReadAPIToken(c.configPath)
-	}
+	zzIf(c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse(), func() { c.cachedToken = config.ReadAPIToken(c.configPath) })
 	return c.cachedToken
 }
-
 func isLongRunningEndpoint(method, path string) bool {
 	cleanPath, rawQuery, _ := strings.Cut(path, "?")
 	cleanPath = strings.TrimRight(cleanPath, "/")
@@ -257,51 +159,34 @@ func isLongRunningEndpoint(method, path string) bool {
 		}
 	}
 	switch {
-	case cleanPath == "/api/desktop/task",
-		cleanPath == "/api/desktop/takeover/request",
-		cleanPath == "/api/desktop/setup",
-		cleanPath == "/api/memory/dream",
-		cleanPath == "/api/memory/reindex",
-		cleanPath == "/api/memory/import/magpie",
-		cleanPath == "/api/memory/local-embed/install",
-		cleanPath == "/api/update/apply":
+	case cleanPath == "/api/desktop/task", cleanPath == "/api/desktop/takeover/request", cleanPath == "/api/desktop/setup", cleanPath == "/api/memory/dream", cleanPath == "/api/memory/reindex", cleanPath == "/api/memory/import/magpie", cleanPath == "/api/memory/local-embed/install", cleanPath == "/api/update/apply":
 		return true
 	case strings.HasSuffix(cleanPath, "/wait"):
 		return true
-	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") &&
-		(strings.HasSuffix(cleanPath, "/message") ||
-			strings.HasSuffix(cleanPath, "/secrets") ||
-			strings.HasSuffix(cleanPath, "/tasks") ||
-			strings.HasSuffix(cleanPath, "/ripples")):
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && (strings.HasSuffix(cleanPath, "/message") || strings.HasSuffix(cleanPath, "/secrets") || strings.HasSuffix(cleanPath, "/tasks") || strings.HasSuffix(cleanPath, "/ripples")):
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.Contains(cleanPath, "/routines/") && strings.HasSuffix(cleanPath, "/run"):
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/tasks/") && strings.HasSuffix(cleanPath, "/land"):
 		return true
-	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/ripples/") &&
-		(strings.HasSuffix(cleanPath, "/members") || strings.HasSuffix(cleanPath, "/land")):
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/ripples/") && (strings.HasSuffix(cleanPath, "/members") || strings.HasSuffix(cleanPath, "/land")):
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/nodes/") && strings.HasSuffix(cleanPath, "/call"):
 		return true
-	case method == http.MethodPost && (cleanPath == "/api/projects" || (strings.HasPrefix(cleanPath, "/api/projects/") &&
-		(strings.HasSuffix(cleanPath, "/sync") || strings.HasSuffix(cleanPath, "/attach") || strings.HasSuffix(cleanPath, "/checkout")))):
+	case method == http.MethodPost && (cleanPath == "/api/projects" || (strings.HasPrefix(cleanPath, "/api/projects/") && (strings.HasSuffix(cleanPath, "/sync") || strings.HasSuffix(cleanPath, "/attach") || strings.HasSuffix(cleanPath, "/checkout")))):
 		return true
 	default:
 		return false
 	}
 }
-
 func (c *Client) clientForRequest(method, path string) *http.Client {
 	if isLongRunningEndpoint(method, path) && c.longHTTPClient != nil {
 		return c.longHTTPClient
 	}
 	return c.httpClient
 }
-
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	var rawBody []byte
 	if payload != nil {
 		var err error
@@ -310,23 +195,16 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			return nil, err
 		}
 	}
-
 	hc := c.clientForRequest(method, path)
 	doOnce := func(tok string) (int, []byte, error) {
 		var bodyReader io.Reader
-		if rawBody != nil {
-			bodyReader = bytes.NewReader(rawBody)
-		}
+		zzIf(rawBody != nil, func() { bodyReader = bytes.NewReader(rawBody) })
 		req, err := http.NewRequestWithContext(ctx, method, c.hubURL+path, bodyReader)
 		if err != nil {
 			return 0, nil, err
 		}
-		if rawBody != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
+		zzIf(rawBody != nil, func() { req.Header.Set("Content-Type", "application/json") })
+		zzIf(tok != "", func() { req.Header.Set("Authorization", "Bearer "+tok) })
 		resp, err := hc.Do(req)
 		if err != nil {
 			return 0, nil, fmt.Errorf("pebble API unreachable at %s (is `pebble serve` running?): %w", c.hubURL, err)
@@ -335,7 +213,6 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		b, err := io.ReadAll(resp.Body)
 		return resp.StatusCode, b, err
 	}
-
 	tok := c.token()
 	code, b, err := doOnce(tok)
 	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
@@ -361,9 +238,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	if err != nil {
 		return nil, err
 	}
-	if code == http.StatusUnauthorized && c.configPath != "" &&
-		tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) &&
-		!c.policy.IsComputerUse() {
+	if code == http.StatusUnauthorized && c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
 		if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
 			c.mu.Lock()
 			c.cachedToken = fresh
@@ -385,42 +260,22 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		}
 		if json.Unmarshal(b, &errObj) == nil && (errObj.Error != "" || errObj.Code != "" || len(errObj.Conflicts) > 0 || len(errObj.Files) > 0) {
 			msg := strings.TrimSpace(errObj.Error)
-			if msg == "" {
-				msg = fmt.Sprintf("HTTP %d", code)
-			}
-			return nil, &HTTPStatusError{
-				StatusCode: code,
-				Message:    msg,
-				Code:       strings.TrimSpace(errObj.Code),
-				Conflicts:  errObj.Conflicts,
-				Files:      errObj.Files,
-				Branch:     strings.TrimSpace(errObj.Branch),
-				RawBody:    rawCopy,
-			}
+			zzIf(msg == "", func() { msg = fmt.Sprintf("HTTP %d", code) })
+			return nil, &HTTPStatusError{StatusCode: code, Message: msg, Code: strings.TrimSpace(errObj.Code), Conflicts: errObj.Conflicts, Files: errObj.Files, Branch: strings.TrimSpace(errObj.Branch), RawBody: rawCopy}
 		}
-		return nil, &HTTPStatusError{
-			StatusCode: code,
-			Message:    fmt.Sprintf("HTTP %d: %s", code, strings.TrimSpace(string(b))),
-			RawBody:    rawCopy,
-		}
+		return nil, &HTTPStatusError{StatusCode: code, Message: fmt.Sprintf("HTTP %d: %s", code, strings.TrimSpace(string(b))), RawBody: rawCopy}
 	}
 	return b, nil
 }
-
 func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
 	q := url.Values{}
-	if validate {
-		q.Set("validate", "1")
-	}
-	if dryRun {
-		q.Set("dryRun", "1")
-	}
+	zzIf(validate, func() { q.Set("validate", "1") })
+	zzIf(dryRun, func() { q.Set("dryRun", "1") })
 	if enc := q.Encode(); enc != "" {
 		return path + "?" + enc
 	}
 	return path
 }
-
 func PrettyJSON(raw []byte) string {
 	var buf bytes.Buffer
 	if err := json.Indent(&buf, raw, "", "  "); err != nil {

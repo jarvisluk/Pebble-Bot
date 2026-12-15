@@ -20,7 +20,6 @@ type codexPlanStep struct {
 	Step   string `json:"step"`
 	Status string `json:"status"`
 }
-
 type codexEvent struct {
 	Type           string          `json:"type"`
 	ThreadID       string          `json:"thread_id"`
@@ -53,9 +52,7 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 	opts = prependFirstTurnSystemPrompt(opts)
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
-	bot := opts.Bot
-
-	bin := h.effectiveBinary()
+	bot, bin := opts.Bot, h.effectiveBinary()
 	supported, probeErr := h.supportsAppServer(ctx, bin)
 	if probeErr != nil {
 		if ctx.Err() != nil {
@@ -64,8 +61,7 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 		return nil, probeErr
 	}
 	if supported {
-		res, fallback, err := h.runAppServerTurn(ctx, bin, opts, started)
-		if !fallback {
+		if res, fallback, err := h.runAppServerTurn(ctx, bin, opts, started); !fallback {
 			return res, err
 		}
 	}
@@ -77,7 +73,6 @@ func (h *CodexHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResul
 	}
 	return h.runExecTurn(ctx, bin, opts, started)
 }
-
 func resolveCodexInstructions(opts RunOptions) string {
 	if opts.isTextOnly() {
 		return ""
@@ -91,7 +86,6 @@ func resolveCodexInstructions(opts RunOptions) string {
 	}
 	return inst
 }
-
 func prependPlatformInstructions(prompt, inst string) string {
 	inst = strings.TrimSpace(inst)
 	if inst == "" {
@@ -104,18 +98,13 @@ func prependPlatformInstructions(prompt, inst string) string {
 	}
 	return prefix + inst + suffix + "\n\n" + prompt
 }
-
 func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (res *TurnResult, fallback bool, err error) {
 	bot := opts.Bot
-	var (
-		p        *codexAppProc
-		release  func()
-		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
-	)
+	var p *codexAppProc
+	var release func()
+	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) {
-			return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral)
-		})
+		p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) })
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
@@ -139,7 +128,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 		defer release()
 	}
-
 	dropProc := func() {
 		if unpooled {
 			release()
@@ -147,19 +135,15 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			h.pool.drop(bot.ID, p)
 		}
 	}
-
 	p.setTurn(ctx, opts)
 	defer p.clearTurn()
-
 	mode := EffectivePermissionMode(opts)
 	approvalPolicy, _, sandboxPolicyType := codexPoliciesWithSandbox(mode, opts.WorkspaceSandbox)
-
 	cwd := bot.Workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	isCompact := IsCompactCommand(opts.Prompt)
-	turnPrompt := opts.Prompt
+	isCompact, turnPrompt := IsCompactCommand(opts.Prompt), opts.Prompt
 	if p.needsInstructions && !isCompact {
 		if inst := resolveCodexInstructions(opts); inst != "" {
 			turnPrompt = prependPlatformInstructions(turnPrompt, inst)
@@ -167,26 +151,17 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		p.needsInstructions = false
 	}
 	caps := h.MediaCapabilities()
-	inputItems := buildCodexTurnInput(turnPrompt, opts.Attachments, caps)
-
-	sandboxPolicy := map[string]any{"type": sandboxPolicyType}
+	inputItems, sandboxPolicy := buildCodexTurnInput(turnPrompt, opts.Attachments, caps), map[string]any{"type": sandboxPolicyType}
 	if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 && (sandboxPolicyType == "workspaceWrite" || sandboxPolicyType == "readOnly") {
 		sandboxPolicy["readableRoots"] = roDirs
 	}
-	turnStartParams := map[string]any{
-		"threadId":       p.threadID,
-		"input":          inputItems,
-		"cwd":            cwd,
-		"approvalPolicy": approvalPolicy,
-		"sandboxPolicy":  sandboxPolicy,
-	}
+	turnStartParams := map[string]any{"threadId": p.threadID, "input": inputItems, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandboxPolicy": sandboxPolicy}
 	if m := normalizeCodexModel(bot.Model); m != "" {
 		turnStartParams["model"] = m
 	}
 	if agent := strings.TrimSpace(bot.Agent); agent != "" {
 		turnStartParams["agent"] = agent
 	}
-
 	resolvedProvider := p.provider
 	if resolvedProvider == "" {
 		resolvedProvider = codexProviderFromEnv(opts.ExtraEnv, bot.Env)
@@ -195,34 +170,18 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
 		resolvedModel = m
 	}
-	partial := &TurnResult{
-		BotID:     bot.ID,
-		SessionID: p.threadID,
-		Provider:  resolvedProvider,
-		Model:     resolvedModel,
-	}
-	baseTotalIn := p.prevTotalInput
-	baseTotalOut := p.prevTotalOutput
-	baseTotalCached := p.prevTotalCacheRead
-	hasTotalBaseline := p.hasTotalBaseline || opts.SessionID == ""
-	var (
-		textTracker       stepTextTracker
-		fallbackMsg       string
-		tools             []string
-		usage             = Usage{InputIncludesCache: true}
-		stepSumIn         int
-		stepSumOut        int
-		stepSumCached     int
-		hasLatestTotal    bool
-		latestTotalIn     int
-		latestTotalOut    int
-		latestTotalCached int
-		turnID            string
-		turnDone          bool
-		turnFailed        string
-		interrupted       bool
-	)
-
+	partial, baseTotalIn, baseTotalOut, baseTotalCached, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline || opts.SessionID == ""
+	var textTracker stepTextTracker
+	var fallbackMsg string
+	var tools []string
+	var usage = Usage{InputIncludesCache: true}
+	var stepSumIn, stepSumOut, stepSumCached int
+	var hasLatestTotal bool
+	var latestTotalIn, latestTotalOut, latestTotalCached int
+	var turnID string
+	var turnDone bool
+	var turnFailed string
+	var interrupted bool
 	onNotify := func(msg rpcMessage) {
 		switch msg.Method {
 		case "turn/started":
@@ -238,8 +197,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					turnID = ts.Turn.ID
 				}
 				if m := strings.TrimSpace(ts.Turn.Model); m != "" {
-					partial.Model = m
-					p.appliedModel = m
+					partial.Model, p.appliedModel = m, m
 				}
 			}
 		case "item/agentMessage/delta":
@@ -275,12 +233,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				} `json:"plan"`
 			}
 			if opts.OnPlan != nil && json.Unmarshal(msg.Params, &pl) == nil && len(pl.Plan) > 0 && (pl.ThreadID == "" || pl.ThreadID == p.threadID) {
-				done := 0
-				current := ""
-				firstPending := ""
+				done, current, firstPending := 0, "", ""
 				for _, step := range pl.Plan {
-					st := strings.ToLower(strings.TrimSpace(step.Status))
-					label := strings.TrimSpace(step.Step)
+					st, label := strings.ToLower(strings.TrimSpace(step.Status)), strings.TrimSpace(step.Step)
 					switch st {
 					case "completed", "done":
 						done++
@@ -385,28 +340,17 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					usage.CostUSD += tu.TokenUsage.Last.CostUSD
 				}
 				if tot := tu.TokenUsage.Total; tot != nil {
-					if hasLatestTotal &&
-						tot.InputTokens == latestTotalIn &&
-						tot.OutputTokens == latestTotalOut &&
-						tot.CachedInputTokens == latestTotalCached {
+					if hasLatestTotal && tot.InputTokens == latestTotalIn && tot.OutputTokens == latestTotalOut && tot.CachedInputTokens == latestTotalCached {
 						break
 					}
-					if !hasLatestTotal && hasTotalBaseline &&
-						(baseTotalIn > 0 || baseTotalOut > 0 || baseTotalCached > 0) &&
-						tot.InputTokens == baseTotalIn &&
-						tot.OutputTokens == baseTotalOut &&
-						tot.CachedInputTokens == baseTotalCached {
+					if !hasLatestTotal && hasTotalBaseline && (baseTotalIn > 0 || baseTotalOut > 0 || baseTotalCached > 0) && tot.InputTokens == baseTotalIn && tot.OutputTokens == baseTotalOut && tot.CachedInputTokens == baseTotalCached {
 						break
 					}
 				}
 				if tu.TokenUsage.Last != nil {
 					last := tu.TokenUsage.Last
 					if last.InputTokens > 0 || last.CachedInputTokens > 0 {
-						step := StepUsage{
-							InputTokens:     last.InputTokens,
-							OutputTokens:    last.OutputTokens,
-							CacheReadTokens: last.CachedInputTokens,
-						}
+						step := StepUsage{InputTokens: last.InputTokens, OutputTokens: last.OutputTokens, CacheReadTokens: last.CachedInputTokens}
 						usage.Steps++
 						if usage.FirstStep == nil {
 							firstCopy := step
@@ -420,28 +364,16 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					}
 				}
 				if tu.TokenUsage.Total != nil {
-					hasLatestTotal = true
-					latestTotalIn = tu.TokenUsage.Total.InputTokens
-					latestTotalOut = tu.TokenUsage.Total.OutputTokens
-					latestTotalCached = tu.TokenUsage.Total.CachedInputTokens
+					hasLatestTotal, latestTotalIn, latestTotalOut, latestTotalCached = true, tu.TokenUsage.Total.InputTokens, tu.TokenUsage.Total.OutputTokens, tu.TokenUsage.Total.CachedInputTokens
 					if hasTotalBaseline {
-						usage.InputTokens = max(0, latestTotalIn-baseTotalIn)
-						usage.OutputTokens = max(0, latestTotalOut-baseTotalOut)
-						usage.CacheReadTokens = max(0, latestTotalCached-baseTotalCached)
+						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = max(0, latestTotalIn-baseTotalIn), max(0, latestTotalOut-baseTotalOut), max(0, latestTotalCached-baseTotalCached)
 					} else if usage.Steps > 0 {
-						usage.InputTokens = stepSumIn
-						usage.OutputTokens = stepSumOut
-						usage.CacheReadTokens = stepSumCached
+						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = stepSumIn, stepSumOut, stepSumCached
 					} else {
-						usage.InputTokens = latestTotalIn
-						usage.OutputTokens = latestTotalOut
-						usage.CacheReadTokens = latestTotalCached
-						usage.AggregatedOnly = true
+						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.AggregatedOnly = latestTotalIn, latestTotalOut, latestTotalCached, true
 					}
 				} else if usage.Steps > 0 {
-					usage.InputTokens = stepSumIn
-					usage.OutputTokens = stepSumOut
-					usage.CacheReadTokens = stepSumCached
+					usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = stepSumIn, stepSumOut, stepSumCached
 				}
 			}
 		case "turn/completed":
@@ -496,7 +428,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		}
 	}
-
 	var rawStart json.RawMessage
 	if isCompact {
 		rawStart, err = p.call(ctx, "thread/compact/start", map[string]any{"threadId": p.threadID}, onNotify)
@@ -522,8 +453,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 	}
 	if m := normalizeCodexModel(bot.Model); m != "" {
-		p.model = m
-		p.appliedModel = m
+		p.model, p.appliedModel = m, m
 	}
 	var startOut struct {
 		Turn *struct {
@@ -534,12 +464,10 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if startOut.Turn != nil {
 		turnID = startOut.Turn.ID
 	}
-
 	steerCh := opts.SteerCh
 	if isCompact || opts.isTextOnly() {
 		steerCh = nil
 	}
-
 	for !turnDone {
 		select {
 		case <-ctx.Done():
@@ -568,11 +496,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				continue
 			}
 			steerCtx, steerCancel := context.WithTimeout(ctx, 10*time.Second)
-			_, steerErr := p.call(steerCtx, "turn/steer", map[string]any{
-				"threadId":       p.threadID,
-				"expectedTurnId": turnID,
-				"input":          buildCodexTurnInput(req.Prompt, req.Attachments, caps),
-			}, onNotify)
+			_, steerErr := p.call(steerCtx, "turn/steer", map[string]any{"threadId": p.threadID, "expectedTurnId": turnID, "input": buildCodexTurnInput(req.Prompt, req.Attachments, caps)}, onNotify)
 			steerCancel()
 			if req.ResultCh != nil {
 				select {
@@ -604,7 +528,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 		}
 	}
-
 	finalText := textTracker.finalText()
 	if finalText == "" {
 		finalText = fallbackMsg
@@ -615,10 +538,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		finalText = "Session context compacted."
 	}
 	if hasLatestTotal {
-		p.prevTotalInput = latestTotalIn
-		p.prevTotalOutput = latestTotalOut
-		p.prevTotalCacheRead = latestTotalCached
-		p.hasTotalBaseline = true
+		p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline = latestTotalIn, latestTotalOut, latestTotalCached, true
 	}
 	partial.Tools = tools
 	if interrupted {
@@ -637,31 +557,17 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	res.Tools = tools
 	return res, false, nil
 }
-
 func buildCodexTurnInput(prompt string, attachments []Attachment, caps MediaCapabilities) []map[string]any {
-	inputItems := []map[string]any{
-		{
-			"type": "text",
-			"text": AppendAttachmentContextWithCaps(prompt, attachments, caps),
-		},
-	}
-	imgCount := 0
+	inputItems, imgCount := []map[string]any{{"type": "text", "text": AppendAttachmentContextWithCaps(prompt, attachments, caps)}}, 0
 	for _, att := range attachments {
 		if att.Kind == "image" && att.Path != "" && imgCount < caps.effectiveMaxImages() {
 			imgCount++
-			inputItems = append(inputItems, map[string]any{
-				"type": "localImage",
-				"path": prepareLocalImagePath(att, caps),
-			})
+			inputItems = append(inputItems, map[string]any{"type": "localImage", "path": prepareLocalImagePath(att, caps)})
 		}
 	}
 	return inputItems
 }
-
-func codexExecModeArgs(mode string) []string {
-	return codexExecModeArgsWithSandbox(mode, false)
-}
-
+func codexExecModeArgs(mode string) []string { return codexExecModeArgsWithSandbox(mode, false) }
 func codexExecModeArgsWithSandbox(mode string, workspaceSandbox bool) []string {
 	switch mode {
 	case config.PermissionModeAsk:
@@ -675,17 +581,13 @@ func codexExecModeArgsWithSandbox(mode string, workspaceSandbox bool) []string {
 		return []string{"--full-auto"}
 	}
 }
-
 func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (*TurnResult, error) {
-	bot := opts.Bot
-	mode := EffectivePermissionMode(opts)
-
+	bot, mode := opts.Bot, EffectivePermissionMode(opts)
 	iso, err := prepareCodexHome(h.stateDir, opts)
 	if err != nil {
 		return nil, err
 	}
 	defer iso.cleanup()
-
 	args := []string{"exec"}
 	if !opts.Ephemeral && opts.SessionID != "" {
 		args = append(args, "resume", opts.SessionID)
@@ -703,8 +605,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if agent := strings.TrimSpace(bot.Agent); agent != "" {
 		args = append(args, "-c", "agent="+strconv.Quote(agent))
 	}
-	caps := h.MediaCapabilities()
-	imgCount := 0
+	caps, imgCount := h.MediaCapabilities(), 0
 	for _, att := range opts.Attachments {
 		if att.Kind == "image" && att.Path != "" && imgCount < caps.effectiveMaxImages() {
 			imgCount++
@@ -712,7 +613,6 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		}
 	}
 	args = append(args, "-")
-
 	cmd := exec.Command(bin, args...)
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
@@ -733,21 +633,17 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	cmd.Stdin = strings.NewReader(AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps))
 	configureProcessGroup(cmd)
-
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("codex stdout pipe: %w", err)
 	}
 	stderr := &tailWriter{}
 	cmd.Stderr = stderr
-
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start codex: %w", err)
 	}
-
 	var killMu sync.Mutex
-	reaped := false
-	doneWatch := make(chan struct{})
+	reaped, doneWatch := false, make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -759,24 +655,15 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		case <-doneWatch:
 		}
 	}()
-
 	initModel := strings.TrimSpace(bot.Model)
 	if initModel == "default" {
 		initModel = ""
 	}
-	partial := &TurnResult{
-		BotID:     bot.ID,
-		SessionID: opts.SessionID,
-		Provider:  codexProviderFromEnv(opts.ExtraEnv, bot.Env),
-		Model:     initModel,
-	}
+	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: codexProviderFromEnv(opts.ExtraEnv, bot.Env), Model: initModel}
 	var lastText string
-	var texts []string
-	var tools []string
-	seenToolIDs := make(map[string]bool)
-	usage := Usage{InputIncludesCache: true}
+	var texts, tools []string
+	seenToolIDs, usage := make(map[string]bool), Usage{InputIncludesCache: true}
 	var errMsg string
-
 	r := bufio.NewReaderSize(stdout, 64*1024)
 	for {
 		line, readErr := readBoundedLine(r, maxLineProcBytes)
@@ -873,9 +760,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 				case "turn.completed":
 					errMsg = ""
 					if evt.Usage != nil {
-						usage.InputTokens = evt.Usage.InputTokens
-						usage.OutputTokens = evt.Usage.OutputTokens
-						usage.CacheReadTokens = evt.Usage.CachedInputTokens
+						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = evt.Usage.InputTokens, evt.Usage.OutputTokens, evt.Usage.CachedInputTokens
 						if evt.Usage.CostUSD > 0 {
 							usage.CostUSD = evt.Usage.CostUSD
 						}
@@ -903,13 +788,11 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			break
 		}
 	}
-
 	waitErr := cmd.Wait()
 	killMu.Lock()
 	reaped = true
 	killMu.Unlock()
 	close(doneWatch)
-
 	if ctx.Err() != nil {
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
@@ -929,7 +812,6 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		partial.Tools = tools
 		return partial, fmt.Errorf("codex failed for bot %q: %s", bot.ID, detail)
 	}
-
 	finalText := lastNonEmptyText(texts)
 	if finalText == "" {
 		finalText = strings.TrimSpace(lastText)
@@ -938,17 +820,13 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	res.Tools = tools
 	return res, nil
 }
-
 func emitCodexPlan(steps []codexPlanStep, onPlan func(PlanProgress)) {
 	if onPlan == nil || len(steps) == 0 {
 		return
 	}
-	done := 0
-	current := ""
-	firstPending := ""
+	done, current, firstPending := 0, "", ""
 	for _, step := range steps {
-		st := strings.ToLower(strings.TrimSpace(step.Status))
-		label := strings.TrimSpace(step.Step)
+		st, label := strings.ToLower(strings.TrimSpace(step.Status)), strings.TrimSpace(step.Step)
 		switch st {
 		case "completed", "done":
 			done++

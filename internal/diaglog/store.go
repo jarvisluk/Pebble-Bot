@@ -2,6 +2,7 @@ package diaglog
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,15 +13,7 @@ import (
 	"time"
 )
 
-const (
-	DefaultCapacity     = 4000
-	DefaultMaxFileBytes = 2 << 20
-	MaxMessageBytes     = 1024
-	MaxFieldsPerEntry   = 16
-	MaxFieldKeyBytes    = 48
-	MaxFieldValBytes    = 256
-	MaxBatchEntries     = 100
-)
+const DefaultCapacity, DefaultMaxFileBytes, MaxMessageBytes, MaxFieldsPerEntry, MaxFieldKeyBytes, MaxFieldValBytes, MaxBatchEntries = 4000, 2 << 20, 1024, 16, 48, 256, 100
 
 type Entry struct {
 	Seq        uint64            `json:"seq"`
@@ -33,7 +26,6 @@ type Entry struct {
 	Message    string            `json:"message"`
 	Fields     map[string]string `json:"fields,omitempty"`
 }
-
 type SourceSummary struct {
 	Source     string `json:"source"`
 	SourceID   string `json:"sourceId,omitempty"`
@@ -42,24 +34,17 @@ type SourceSummary struct {
 	LastTS     int64  `json:"lastTs"`
 	ErrorCount int    `json:"errorCount,omitempty"`
 }
-
 type QueryFilter struct {
-	Source   string
-	SourceID string
-	Category string
-	Level    string
-	Query    string
-	SinceSeq uint64
-	Limit    int
+	Source, SourceID, Category, Level, Query string
+	SinceSeq                                 uint64
+	Limit                                    int
 }
-
 type QueryResult struct {
 	Entries   []Entry         `json:"entries"`
 	LatestSeq uint64          `json:"latestSeq"`
 	Sources   []SourceSummary `json:"sources"`
 	Total     int             `json:"total"`
 }
-
 type Store struct {
 	mu           sync.RWMutex
 	cap          int
@@ -72,21 +57,11 @@ type Store struct {
 var bearerRedactRe = regexp.MustCompile(`(?i)\b(bearer\s+)[a-z0-9._\-+/=]{8,}`)
 
 func NewStore(filePath string, capacity int) *Store {
-	if capacity <= 0 {
-		capacity = DefaultCapacity
-	}
-	s := &Store{
-		cap:          capacity,
-		entries:      make([]Entry, 0, min(capacity, 256)),
-		filePath:     strings.TrimSpace(filePath),
-		maxFileBytes: DefaultMaxFileBytes,
-	}
-	if s.filePath != "" {
-		s.loadTailFromDisk()
-	}
+	zzIf(capacity <= 0, func() { capacity = DefaultCapacity })
+	s := &Store{cap: capacity, entries: make([]Entry, 0, min(capacity, 256)), filePath: strings.TrimSpace(filePath), maxFileBytes: DefaultMaxFileBytes}
+	zzIf(s.filePath != "", func() { s.loadTailFromDisk() })
 	return s
 }
-
 func (s *Store) Append(e Entry) Entry {
 	out := s.AppendBatch([]Entry{e})
 	if len(out) == 0 {
@@ -94,16 +69,12 @@ func (s *Store) Append(e Entry) Entry {
 	}
 	return out[0]
 }
-
 func (s *Store) AppendBatch(in []Entry) []Entry {
 	if s == nil || len(in) == 0 {
 		return nil
 	}
-	if len(in) > MaxBatchEntries {
-		in = in[len(in)-MaxBatchEntries:]
-	}
-	nowMs := time.Now().UTC().UnixMilli()
-	sanitized := make([]Entry, 0, len(in))
+	zzIf(len(in) > MaxBatchEntries, func() { in = in[len(in)-MaxBatchEntries:] })
+	nowMs, sanitized := time.Now().UTC().UnixMilli(), make([]Entry, 0, len(in))
 	for _, raw := range in {
 		clean := sanitizeEntry(raw, nowMs)
 		if clean.Message == "" {
@@ -114,7 +85,6 @@ func (s *Store) AppendBatch(in []Entry) []Entry {
 	if len(sanitized) == 0 {
 		return nil
 	}
-
 	s.mu.Lock()
 	for i := range sanitized {
 		s.nextSeq++
@@ -126,61 +96,34 @@ func (s *Store) AppendBatch(in []Entry) []Entry {
 		}
 		s.entries = append(s.entries, sanitized[i])
 	}
-	path := s.filePath
-	maxBytes := s.maxFileBytes
+	path, maxBytes := s.filePath, s.maxFileBytes
 	s.mu.Unlock()
-
-	if path != "" {
-		s.appendToDisk(path, maxBytes, sanitized)
-	}
+	zzIf(path != "", func() { s.appendToDisk(path, maxBytes, sanitized) })
 	return sanitized
 }
-
 func (s *Store) Query(f QueryFilter) QueryResult {
 	if s == nil {
 		return QueryResult{Entries: []Entry{}, Sources: []SourceSummary{}}
 	}
 	limit := f.Limit
-	if limit <= 0 {
-		limit = 200
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	wantSource := strings.ToLower(strings.TrimSpace(f.Source))
-	wantSourceID := strings.TrimSpace(f.SourceID)
-	wantCategory := strings.ToLower(strings.TrimSpace(f.Category))
-	wantLevel := strings.ToLower(strings.TrimSpace(f.Level))
-	wantMinRank := levelRank(wantLevel)
-	wantQuery := strings.ToLower(strings.TrimSpace(f.Query))
-
+	zzIf(limit <= 0, func() { limit = 200 })
+	limit = min(limit, 1000)
+	wantSource, wantSourceID, wantCategory, wantLevel := strings.ToLower(strings.TrimSpace(f.Source)), strings.TrimSpace(f.SourceID), strings.ToLower(strings.TrimSpace(f.Category)), strings.ToLower(strings.TrimSpace(f.Level))
+	wantMinRank, wantQuery := levelRank(wantLevel), strings.ToLower(strings.TrimSpace(f.Query))
 	s.mu.RLock()
-	latestSeq := s.nextSeq
-	total := len(s.entries)
-	srcMap := make(map[string]*SourceSummary)
+	latestSeq, total, srcMap := s.nextSeq, len(s.entries), make(map[string]*SourceSummary)
 	for _, e := range s.entries {
 		key := e.Source + "|" + e.SourceID
 		sum := srcMap[key]
 		if sum == nil {
-			sum = &SourceSummary{
-				Source:     e.Source,
-				SourceID:   e.SourceID,
-				SourceName: e.SourceName,
-			}
+			sum = &SourceSummary{Source: e.Source, SourceID: e.SourceID, SourceName: e.SourceName}
 			srcMap[key] = sum
 		}
-		if sum.SourceName == "" && e.SourceName != "" {
-			sum.SourceName = e.SourceName
-		}
+		zzIf(sum.SourceName == "" && e.SourceName != "", func() { sum.SourceName = e.SourceName })
 		sum.Count++
-		if e.TS > sum.LastTS {
-			sum.LastTS = e.TS
-		}
-		if e.Level == "error" || e.Level == "warn" {
-			sum.ErrorCount++
-		}
+		zzIf(e.TS > sum.LastTS, func() { sum.LastTS = e.TS })
+		zzIf(e.Level == "error" || e.Level == "warn", func() { sum.ErrorCount++ })
 	}
-
 	matched := make([]Entry, 0, min(limit, len(s.entries)))
 	for i := len(s.entries) - 1; i >= 0; i-- {
 		e := s.entries[i]
@@ -208,11 +151,9 @@ func (s *Store) Query(f QueryFilter) QueryResult {
 		}
 	}
 	s.mu.RUnlock()
-
 	for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
 		matched[i], matched[j] = matched[j], matched[i]
 	}
-
 	sources := make([]SourceSummary, 0, len(srcMap))
 	for _, sum := range srcMap {
 		sources = append(sources, *sum)
@@ -226,15 +167,8 @@ func (s *Store) Query(f QueryFilter) QueryResult {
 		}
 		return sources[i].SourceID < sources[j].SourceID
 	})
-
-	return QueryResult{
-		Entries:   matched,
-		LatestSeq: latestSeq,
-		Sources:   sources,
-		Total:     total,
-	}
+	return QueryResult{Entries: matched, LatestSeq: latestSeq, Sources: sources, Total: total}
 }
-
 func (s *Store) Clear() {
 	if s == nil {
 		return
@@ -248,21 +182,18 @@ func (s *Store) Clear() {
 		_ = os.Remove(path + ".1")
 	}
 }
-
 func (s *Store) FilePath() string {
 	if s == nil {
 		return ""
 	}
 	return s.filePath
 }
-
 func (s *Store) loadTailFromDisk() {
 	f, err := os.Open(s.filePath)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), 256<<10)
 	loaded := make([]Entry, 0, min(s.cap, 256))
@@ -276,9 +207,7 @@ func (s *Store) loadTailFromDisk() {
 		if json.Unmarshal([]byte(line), &e) != nil || strings.TrimSpace(e.Message) == "" {
 			continue
 		}
-		if e.Seq > maxSeq {
-			maxSeq = e.Seq
-		}
+		zzIf(e.Seq > maxSeq, func() { maxSeq = e.Seq })
 		if len(loaded) >= s.cap {
 			copy(loaded, loaded[1:])
 			loaded[len(loaded)-1] = e
@@ -286,10 +215,8 @@ func (s *Store) loadTailFromDisk() {
 			loaded = append(loaded, e)
 		}
 	}
-	s.entries = loaded
-	s.nextSeq = maxSeq
+	s.entries, s.nextSeq = loaded, maxSeq
 }
-
 func (s *Store) appendToDisk(path string, maxBytes int64, batch []Entry) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
@@ -314,7 +241,6 @@ func (s *Store) appendToDisk(path string, maxBytes int64, batch []Entry) {
 		_, _ = f.Write(raw)
 	}
 }
-
 func NormalizeLevel(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "debug", "trace":
@@ -327,7 +253,6 @@ func NormalizeLevel(raw string) string {
 		return "info"
 	}
 }
-
 func NormalizeSource(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "hub", "server":
@@ -348,7 +273,6 @@ func NormalizeSource(raw string) string {
 		return "client"
 	}
 }
-
 func levelRank(lvl string) int {
 	switch strings.ToLower(strings.TrimSpace(lvl)) {
 	case "debug":
@@ -363,20 +287,14 @@ func levelRank(lvl string) int {
 		return 0
 	}
 }
-
 func sanitizeEntry(raw Entry, nowMs int64) Entry {
 	ts := raw.TS
-	if ts <= 0 {
-		ts = nowMs
-	}
+	zzIf(ts <= 0, func() { ts = nowMs })
 	cat := strings.ToLower(strings.TrimSpace(raw.Category))
-	if cat == "" {
-		cat = "general"
-	}
+	cat = cmp.Or(cat, "general")
 	cat = truncateStr(cat, 32)
 	msg := redactSensitiveText(strings.TrimSpace(raw.Message))
 	msg = truncateStr(msg, MaxMessageBytes)
-
 	var fields map[string]string
 	if len(raw.Fields) > 0 {
 		fields = make(map[string]string, min(len(raw.Fields), MaxFieldsPerEntry))
@@ -400,23 +318,10 @@ func sanitizeEntry(raw Entry, nowMs int64) Entry {
 			val := redactSensitiveText(strings.TrimSpace(raw.Fields[k]))
 			fields[cleanKey] = truncateStr(val, MaxFieldValBytes)
 		}
-		if len(fields) == 0 {
-			fields = nil
-		}
+		zzIf(len(fields) == 0, func() { fields = nil })
 	}
-
-	return Entry{
-		TS:         ts,
-		Level:      NormalizeLevel(raw.Level),
-		Source:     NormalizeSource(raw.Source),
-		SourceID:   truncateStr(strings.TrimSpace(raw.SourceID), 64),
-		SourceName: truncateStr(strings.TrimSpace(raw.SourceName), 64),
-		Category:   cat,
-		Message:    msg,
-		Fields:     fields,
-	}
+	return Entry{TS: ts, Level: NormalizeLevel(raw.Level), Source: NormalizeSource(raw.Source), SourceID: truncateStr(strings.TrimSpace(raw.SourceID), 64), SourceName: truncateStr(strings.TrimSpace(raw.SourceName), 64), Category: cat, Message: msg, Fields: fields}
 }
-
 func isSensitiveKey(k string) bool {
 	low := strings.ToLower(k)
 	for _, needle := range []string{"token", "secret", "password", "passwd", "authorization", "cookie", "apikey", "api_key", "private"} {
@@ -426,14 +331,12 @@ func isSensitiveKey(k string) bool {
 	}
 	return false
 }
-
 func redactSensitiveText(s string) string {
 	if s == "" {
 		return ""
 	}
 	return bearerRedactRe.ReplaceAllString(s, "${1}[redacted]")
 }
-
 func truncateStr(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
@@ -444,7 +347,6 @@ func truncateStr(s string, maxBytes int) string {
 	}
 	return string(b)
 }
-
 func cloneEntry(e Entry) Entry {
 	cp := e
 	if len(e.Fields) > 0 {
@@ -455,13 +357,8 @@ func cloneEntry(e Entry) Entry {
 	}
 	return cp
 }
-
 func matchesQuery(e Entry, q string) bool {
-	if strings.Contains(strings.ToLower(e.Message), q) ||
-		strings.Contains(strings.ToLower(e.Category), q) ||
-		strings.Contains(strings.ToLower(e.Source), q) ||
-		strings.Contains(strings.ToLower(e.SourceID), q) ||
-		strings.Contains(strings.ToLower(e.SourceName), q) {
+	if strings.Contains(strings.ToLower(e.Message), q) || strings.Contains(strings.ToLower(e.Category), q) || strings.Contains(strings.ToLower(e.Source), q) || strings.Contains(strings.ToLower(e.SourceID), q) || strings.Contains(strings.ToLower(e.SourceName), q) {
 		return true
 	}
 	for k, v := range e.Fields {

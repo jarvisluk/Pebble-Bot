@@ -102,10 +102,8 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 		c.Env = env
 	}
 	buf := &limitedBuffer{limit: maxExecOutputBytes}
-	c.Stdout = buf
-	c.Stderr = buf
-	err := c.Run()
-	out := buf.String()
+	c.Stdout, c.Stderr = buf, buf
+	err, out := c.Run(), buf.String()
 	if buf.truncated {
 		out += "\n[output truncated at 512KB]"
 	}
@@ -120,7 +118,6 @@ func (a *Agent) execShell(ctx context.Context, raw json.RawMessage) Result {
 	}
 	return Result{OK: true, ExitCode: 0, Output: out}
 }
-
 func (a *Agent) fileRead(raw json.RawMessage) Result {
 	var args struct {
 		Path     string `json:"path"`
@@ -137,9 +134,7 @@ func (a *Agent) fileRead(raw json.RawMessage) Result {
 	if capBytes <= 0 {
 		capBytes = defaultFileReadCap
 	}
-	if capBytes > maxFileReadBytes {
-		capBytes = maxFileReadBytes
-	}
+	capBytes = min(capBytes, maxFileReadBytes)
 	f, err := os.Open(p)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
@@ -159,7 +154,6 @@ func (a *Agent) fileRead(raw json.RawMessage) Result {
 	}
 	return Result{OK: true, Output: out}
 }
-
 func (a *Agent) fileWrite(raw json.RawMessage) Result {
 	var args struct {
 		Path    string `json:"path"`
@@ -196,7 +190,6 @@ func (a *Agent) fileWrite(raw json.RawMessage) Result {
 	}
 	return Result{OK: true, Output: fmt.Sprintf("wrote %d bytes to %s", len(args.Content), p)}
 }
-
 func (a *Agent) fileList(raw json.RawMessage) Result {
 	var args struct {
 		Path string `json:"path"`
@@ -241,7 +234,6 @@ func (a *Agent) fileList(raw json.RawMessage) Result {
 	}
 	return Result{OK: true, Output: text}
 }
-
 func setShellEnvVar(env []string, key, val string) []string {
 	prefix := key + "="
 	for i, item := range env {
@@ -252,7 +244,6 @@ func setShellEnvVar(env []string, key, val string) []string {
 	}
 	return append(env, prefix+val)
 }
-
 func expandHome(p, home string) string {
 	p = strings.TrimSpace(p)
 	if p == "" || home == "" {
@@ -266,7 +257,6 @@ func expandHome(p, home string) string {
 	}
 	return p
 }
-
 func nodeScratchRootDir() string {
 	base, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(base) == "" {
@@ -274,10 +264,6 @@ func nodeScratchRootDir() string {
 	}
 	return filepath.Join(base, "pebble-node")
 }
-
-// resolvePathFollowingSymlinks resolves p to a clean absolute path while
-// following both existing symlinks and dangling symlinks (whose target does
-// not yet exist) so callers cannot escape an authorized workspace root.
 func resolvePathFollowingSymlinks(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -287,7 +273,6 @@ func resolvePathFollowingSymlinks(p string) (string, error) {
 	var suffix []string
 	const maxSymlinkHops = 40
 	hops := 0
-
 	for {
 		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
 			for i := len(suffix) - 1; i >= 0; i-- {
@@ -310,8 +295,7 @@ func resolvePathFollowingSymlinks(p string) (string, error) {
 			for i := len(suffix) - 1; i >= 0; i-- {
 				target = filepath.Join(target, suffix[i])
 			}
-			suffix = nil
-			cur = filepath.Clean(target)
+			suffix, cur = nil, filepath.Clean(target)
 			continue
 		}
 		parent := filepath.Dir(cur)
@@ -321,11 +305,9 @@ func resolvePathFollowingSymlinks(p string) (string, error) {
 			}
 			return filepath.Clean(cur), nil
 		}
-		suffix = append(suffix, filepath.Base(cur))
-		cur = parent
+		suffix, cur = append(suffix, filepath.Base(cur)), parent
 	}
 }
-
 func pathWithinAuthorizedRoot(root, candidate string) bool {
 	realRoot, err1 := resolvePathFollowingSymlinks(root)
 	realCand, err2 := resolvePathFollowingSymlinks(candidate)
@@ -338,7 +320,6 @@ func pathWithinAuthorizedRoot(root, candidate string) bool {
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
-
 func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 	p := expandHome(rawPath, a.homeDir)
 	if p == "" {
@@ -366,7 +347,6 @@ func (a *Agent) validateWorkspacePath(rawPath string) (string, error) {
 	}
 	return "", fmt.Errorf("path %q is outside authorized workspaces", rawPath)
 }
-
 func (a *Agent) defaultAuthorizedExecDir() string {
 	workspaces := a.snapshotWorkspaces()
 	if len(workspaces) == 0 {
@@ -408,7 +388,6 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-
 func (b *limitedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

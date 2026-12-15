@@ -7,12 +7,7 @@ import (
 	"strings"
 )
 
-const (
-	WorkspaceContextDir     = ".pebble"
-	WorkspaceContextFile    = "context.json"
-	WorkspaceContextRelPath = ".pebble/context.json"
-	WorkspaceContextVersion = 1
-)
+const WorkspaceContextDir, WorkspaceContextFile, WorkspaceContextRelPath, WorkspaceContextVersion = ".pebble", "context.json", ".pebble/context.json", 1
 
 type WorkspaceContext struct {
 	Version    int    `json:"version"`
@@ -23,12 +18,8 @@ type WorkspaceContext struct {
 }
 
 func (c WorkspaceContext) IsEmpty() bool {
-	return strings.TrimSpace(c.HubURL) == "" &&
-		strings.TrimSpace(c.BotID) == "" &&
-		strings.TrimSpace(c.ConfigPath) == "" &&
-		strings.TrimSpace(c.APIToken) == ""
+	return strings.TrimSpace(c.HubURL) == "" && strings.TrimSpace(c.BotID) == "" && strings.TrimSpace(c.ConfigPath) == "" && strings.TrimSpace(c.APIToken) == ""
 }
-
 func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 	if bot == nil || cfg == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil
@@ -38,19 +29,12 @@ func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 		return err
 	}
 	_ = os.Chmod(dir, 0o700)
-
-	doc := WorkspaceContext{
-		Version:    WorkspaceContextVersion,
-		HubURL:     strings.TrimRight(strings.TrimSpace(cfg.HTTP.BaseURL()), "/"),
-		BotID:      strings.TrimSpace(bot.ID),
-		ConfigPath: strings.TrimSpace(cfg.ConfigPath),
-	}
+	doc := WorkspaceContext{Version: WorkspaceContextVersion, HubURL: strings.TrimRight(strings.TrimSpace(cfg.HTTP.BaseURL()), "/"), BotID: strings.TrimSpace(bot.ID), ConfigPath: strings.TrimSpace(cfg.ConfigPath)}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
 	out = append(out, '\n')
-
 	target := filepath.Join(dir, WorkspaceContextFile)
 	if cur, err := os.ReadFile(target); err == nil && string(cur) == string(out) {
 		if info, serr := os.Stat(target); serr == nil && info.Mode().Perm() != 0o600 {
@@ -58,7 +42,6 @@ func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 		}
 		return nil
 	}
-
 	tmpFile, err := os.CreateTemp(dir, ".context-*.tmp")
 	if err != nil {
 		return err
@@ -90,7 +73,6 @@ func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 	}
 	return nil
 }
-
 func ReadWorkspaceContext(dir string) (WorkspaceContext, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return WorkspaceContext{}, false

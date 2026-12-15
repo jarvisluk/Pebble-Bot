@@ -9,30 +9,13 @@ import (
 )
 
 type Frontmatter struct {
-	ID               string
-	Scope            string
-	BotID            string
-	ProjectID        string
-	Kind             string
-	Title            string
-	Status           string
-	Confidence       float64
-	Pin              bool
-	Explicit         bool
-	Tags             []string
-	EvidenceCount    int
-	EvidenceBots     []string
-	EvidenceSessions []string
-	EvidenceDates    []string
-	LastConfirmedAt  string
-	CreatedAt        string
-	UpdatedAt        string
-	ValidFrom        string
-	ValidUntil       string
-	SupersededBy     string
-	SourceSession    string
-	SourceAuthor     string
-	Why              string
+	ID, Scope, BotID, ProjectID, Kind, Title, Status                                                             string
+	Confidence                                                                                                   float64
+	Pin, Explicit                                                                                                bool
+	Tags                                                                                                         []string
+	EvidenceCount                                                                                                int
+	EvidenceBots, EvidenceSessions, EvidenceDates                                                                []string
+	LastConfirmedAt, CreatedAt, UpdatedAt, ValidFrom, ValidUntil, SupersededBy, SourceSession, SourceAuthor, Why string
 }
 
 func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
@@ -41,30 +24,21 @@ func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
 		return Frontmatter{}, strings.TrimSpace(normalized), false
 	}
 	rest := normalized[4:]
-	endIdx := strings.Index(rest, "\n---\n")
-	bodyStart := 0
-	fmBlock := ""
+	endIdx, bodyStart, fmBlock := strings.Index(rest, "\n---\n"), 0, ""
 	if endIdx >= 0 {
-		fmBlock = rest[:endIdx]
-		bodyStart = endIdx + 5
+		fmBlock, bodyStart = rest[:endIdx], endIdx+5
 	} else if strings.HasSuffix(rest, "\n---") {
-		fmBlock = rest[:len(rest)-4]
-		bodyStart = len(rest)
+		fmBlock, bodyStart = rest[:len(rest)-4], len(rest)
 	} else {
 		return Frontmatter{}, strings.TrimSpace(normalized), false
 	}
-
-	fm := parseFrontmatterBlock(fmBlock)
-	body := strings.TrimSpace(rest[bodyStart:])
+	fm, body := parseFrontmatterBlock(fmBlock), strings.TrimSpace(rest[bodyStart:])
 	return fm, body, true
 }
-
 func parseFrontmatterBlock(block string) Frontmatter {
 	var fm Frontmatter
 	fm.Confidence = DefaultConfidence
-
-	lines := strings.Split(block, "\n")
-	activeListKey := ""
+	lines, activeListKey := strings.Split(block, "\n"), ""
 	for _, rawLine := range lines {
 		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -89,14 +63,11 @@ func parseFrontmatterBlock(block string) Frontmatter {
 			continue
 		}
 		activeListKey = ""
-
 		colonIdx := strings.IndexByte(rawLine, ':')
 		if colonIdx <= 0 {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(rawLine[:colonIdx]))
-		rawVal := strings.TrimSpace(rawLine[colonIdx+1:])
-
+		key, rawVal := strings.ToLower(strings.TrimSpace(rawLine[:colonIdx])), strings.TrimSpace(rawLine[colonIdx+1:])
 		switch key {
 		case "id":
 			fm.ID = parseYAMLScalar(rawVal)
@@ -178,7 +149,6 @@ func parseFrontmatterBlock(block string) Frontmatter {
 	fm.EvidenceDates = dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)
 	return fm
 }
-
 func RenderMarkdownItem(fm Frontmatter, body string) string {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -259,14 +229,12 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 	}
 	return b.String()
 }
-
 func writeYAMLField(b *strings.Builder, key, val string) {
 	b.WriteString(key)
 	b.WriteString(": ")
 	b.WriteString(formatYAMLScalar(val))
 	b.WriteByte('\n')
 }
-
 func writeYAMLStringList(b *strings.Builder, key string, items []string) {
 	quoted := make([]string, len(items))
 	for i, item := range items {
@@ -277,15 +245,11 @@ func writeYAMLStringList(b *strings.Builder, key string, items []string) {
 	b.WriteString(strings.Join(quoted, ", "))
 	b.WriteString("]\n")
 }
-
 func formatYAMLScalar(s string) string {
 	if s == "" {
 		return `""`
 	}
-	needsQuote := strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") ||
-		strings.ContainsAny(s, ":#[]{}\n\r\t\"'&*!|>%@`?,") ||
-		strings.EqualFold(s, "true") || strings.EqualFold(s, "false") ||
-		strings.EqualFold(s, "null") || strings.EqualFold(s, "~")
+	needsQuote := strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") || strings.ContainsAny(s, ":#[]{}\n\r\t\"'&*!|>%@`?,") || strings.EqualFold(s, "true") || strings.EqualFold(s, "false") || strings.EqualFold(s, "null") || strings.EqualFold(s, "~")
 	if !needsQuote {
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
 			needsQuote = true
@@ -296,7 +260,6 @@ func formatYAMLScalar(s string) string {
 	}
 	return strconv.Quote(s)
 }
-
 func parseYAMLScalar(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "null" || s == "~" {
@@ -313,7 +276,6 @@ func parseYAMLScalar(raw string) string {
 	}
 	return s
 }
-
 func parseYAMLList(raw string) []string {
 	s := strings.TrimSpace(raw)
 	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
@@ -329,8 +291,7 @@ func parseYAMLList(raw string) []string {
 	}
 	var out []string
 	var cur strings.Builder
-	inDouble := false
-	inSingle := false
+	inDouble, inSingle := false, false
 	for i := 0; i < len(inner); i++ {
 		c := inner[i]
 		switch {
@@ -372,7 +333,6 @@ func parseYAMLList(raw string) []string {
 	}
 	return out
 }
-
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -382,14 +342,12 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
+	tmpPath, cleanup := tmp.Name(), true
 	defer func() {
 		if cleanup {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err

@@ -1,6 +1,10 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/tunnel"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,15 +16,10 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"rsc.io/qr"
 	"strings"
 	"sync"
 	"time"
-
-	"rsc.io/qr"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/mesh"
-	"bot-hub/internal/tunnel"
 )
 
 type ctxKey int
@@ -30,13 +29,11 @@ const viaTailcatKey ctxKey = 0
 func viaTailcat(r *http.Request) bool { v, _ := r.Context().Value(viaTailcatKey).(bool); return v }
 
 type tailcatServe struct {
-	mu     sync.Mutex
-	state  string
-	link   string
-	err    string
-	srv    *http.Server
-	handle *tunnel.TailcatHandle
-	stop   func()
+	mu               sync.Mutex
+	state, link, err string
+	srv              *http.Server
+	handle           *tunnel.TailcatHandle
+	stop             func()
 }
 
 func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
@@ -46,8 +43,7 @@ func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
 	tunnel.RegisterTailcatUnderlayDialer(mn)
 	t := &s.tailcat
 	t.mu.Lock()
-	state := t.state
-	handle := t.handle
+	state, handle := t.state, t.handle
 	t.mu.Unlock()
 	if state == "ready" && handle != nil {
 		if err := handle.AttachMesh(s.serverBaseContext(), mn); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, context.Canceled) {
@@ -55,7 +51,6 @@ func (s *HTTPServer) attachTailcatMeshUnderlay(mn *mesh.Node) {
 		}
 	}
 }
-
 func (s *HTTPServer) startTailcat(handler http.Handler) {
 	s.cfgMu.RLock()
 	enabled := s.cfg.TailcatEnabled()
@@ -64,7 +59,6 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 		derpMapURL = s.cfg.Tailcat.DERPMapURL
 	}
 	s.cfgMu.RUnlock()
-
 	t := &s.tailcat
 	t.mu.Lock()
 	if !enabled {
@@ -78,18 +72,14 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 	}
 	t.state, t.err, t.link, t.handle = "connecting", "", "", nil
 	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context {
-			return s.serverBaseContext()
-		},
+		Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, viaTailcatKey, true)
 		},
 	}
 	t.srv = srv
 	t.mu.Unlock()
-
 	go func() {
 		identity := filepath.Join(filepath.Dir(s.hub.Config().StateFile), "tailcat-identity.json")
 		handle, err := tunnel.ListenHandle(s.serverBaseContext(), identity, derpMapURL)
@@ -120,12 +110,10 @@ func (s *HTTPServer) startTailcat(handler http.Handler) {
 		}
 	}()
 }
-
 func (t *tailcatServe) shutdown(ctx context.Context) {
 	t.mu.Lock()
 	srv, stop := t.srv, t.stop
-	t.srv, t.stop, t.handle = nil, nil, nil
-	t.state, t.link, t.err = "disabled", "", ""
+	t.srv, t.stop, t.handle, t.state, t.link, t.err = nil, nil, nil, "disabled", "", ""
 	t.mu.Unlock()
 	if srv != nil {
 		if err := srv.Shutdown(ctx); err != nil {
@@ -136,7 +124,6 @@ func (t *tailcatServe) shutdown(ctx context.Context) {
 		stop()
 	}
 }
-
 func newAPIToken() (string, error) {
 	b := make([]byte, 18)
 	if _, err := rand.Read(b); err != nil {
@@ -144,38 +131,26 @@ func newAPIToken() (string, error) {
 	}
 	return hex.EncodeToString(b), nil
 }
-
 func (s *HTTPServer) tailcatStatus(reveal bool) map[string]any {
 	t := &s.tailcat
 	t.mu.Lock()
 	state, link, errMsg := t.state, t.link, t.err
 	t.mu.Unlock()
-	if state == "" {
-		state = "disabled"
-	}
-	tok := s.apiToken()
-	envRef := ""
+	state = cmp.Or(state, "disabled")
+	tok, envRef := s.apiToken(), ""
 	if s.hub != nil {
 		envRef = config.RawAPITokenEnvRef(s.hub.Config().ConfigPath)
 	}
-	out := map[string]any{
-		"state":       state,
-		"link":        link,
-		"error":       errMsg,
-		"hasToken":    tok != "",
-		"tokenEnvRef": envRef,
-	}
+	out := map[string]any{"state": state, "link": link, "error": errMsg, "hasToken": tok != "", "tokenEnvRef": envRef}
 	if reveal && envRef == "" && tok != "" {
 		out["apiToken"] = tok
 	}
 	return out
 }
-
 func (s *HTTPServer) handleTailcat(w http.ResponseWriter, r *http.Request) {
 	reveal := r.URL.Query().Get("reveal") == "1"
 	writeJSON(w, http.StatusOK, s.tailcatStatus(reveal))
 }
-
 func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled    *bool  `json:"enabled"`
@@ -191,24 +166,19 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "apiToken cannot contain ${VAR} environment references via API; edit config/bots.json or .env directly"})
 		return
 	}
-
 	if (req.ResetToken || req.APIToken != "") && s.hub != nil {
 		if envRef := config.RawAPITokenEnvRef(s.hub.Config().ConfigPath); envRef != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("token is provided by environment variable %s; edit .env to change it", envRef)})
 			return
 		}
 	}
-
 	s.cfgMu.RLock()
-	curEnabled := s.cfg.TailcatEnabled()
-	prevToken := s.cfg.APIToken
+	curEnabled, prevToken := s.cfg.TailcatEnabled(), s.cfg.APIToken
 	s.cfgMu.RUnlock()
-
 	enable := curEnabled
 	if req.Enabled != nil {
 		enable = *req.Enabled
 	}
-
 	token := prevToken
 	if req.ResetToken {
 		var err error
@@ -227,7 +197,6 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
 		if req.Enabled != nil {
 			if enable {
@@ -248,7 +217,6 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save config: %v", err)})
 		return
 	}
-
 	s.cfgMu.Lock()
 	if req.Enabled != nil {
 		if enable {
@@ -262,24 +230,14 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg.APIToken = token
 	s.cfgMu.Unlock()
-
 	if token != prevToken {
 		if s.hub != nil {
 			s.hub.SetAPIToken(token)
 		}
 		s.notifyTokenChanged(token)
 	}
-
 	if token != "" && (token != prevToken || enable) {
-		http.SetCookie(w, &http.Cookie{
-			Name:     authCookie,
-			Value:    token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			Secure:   r.TLS != nil,
-			MaxAge:   30 * 24 * 3600,
-		})
+		http.SetCookie(w, &http.Cookie{Name: authCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 30 * 24 * 3600})
 	}
 	if req.Enabled != nil {
 		if enable {
@@ -292,10 +250,8 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 			s.tailcat.shutdown(ctx)
 		}
 	}
-
 	writeJSON(w, http.StatusOK, s.tailcatStatus(token != prevToken))
 }
-
 func (s *HTTPServer) handleTailcatQR(w http.ResponseWriter, _ *http.Request) {
 	t := &s.tailcat
 	t.mu.Lock()

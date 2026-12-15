@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,19 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 func TestClaudeNonACPPassthrough(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	pidLog := filepath.Join(dir, "pids.log")
-	argsLog := filepath.Join(dir, "args.log")
-	inLog := filepath.Join(dir, "in.log")
-	script := filepath.Join(dir, "mock-claude-passthrough")
-
+	pidLog, argsLog, inLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "args.log"), filepath.Join(dir, "in.log"), filepath.Join(dir, "mock-claude-passthrough")
 	body := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 echo "$*" >> "` + argsLog + `"
@@ -65,45 +60,24 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewClaudeHarness()
-	h.binary = script
-	h.interruptWait = 2 * time.Second
+	h.binary, h.interruptWait = script, 2*time.Second
 	defer h.Close()
-
 	var plans []PlanProgress
 	var askedTitle string
 	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"},
-		Prompt: "trigger_full",
-		OnPlan: func(p PlanProgress) { plans = append(plans, p) },
+		Bot: config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"}, Prompt: "trigger_full", OnPlan: func(p PlanProgress) { plans = append(plans, p) },
 		OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
-			if len(req.Fields) > 0 {
-				askedTitle = req.Fields[0].Title
-			}
+			tbIf(len(req.Fields) > 0, func() { askedTitle = req.Fields[0].Title })
 			return QuestionResponse{Answers: map[string]any{"Which env?": "prod"}}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("turn 1 error: %v", err)
-	}
-	if askedTitle != "Env" {
-		t.Fatalf("OnQuestion title = %q, want Env", askedTitle)
-	}
-	if len(res1.Tools) < 4 || res1.Tools[0] != "Bash" {
-		t.Fatalf("TurnResult.Tools = %v, want Bash + TodoWrite + TaskCreate + TaskUpdate", res1.Tools)
-	}
-	if len(plans) < 2 {
-		t.Fatalf("expected >= 2 OnPlan updates, got %+v", plans)
-	}
-	if plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Fixing harness" {
-		t.Fatalf("first plan = %+v, want done=1 total=2 current='Fixing harness'", plans[0])
-	}
-
-	// Turn 2: graceful interrupt should send control_request interrupt and preserve pooled proc.
+	tbFailIf(t, err != nil, "turn 1 error: %v", err)
+	tbFailIf(t, askedTitle != "Env", "OnQuestion title = %q, want Env", askedTitle)
+	tbLazyF(t, len(res1.Tools) < 4 || res1.Tools[0] != "Bash", "TurnResult.Tools = %v, want Bash + TodoWrite + TaskCreate + TaskUpdate", func() []any { return []any{res1.Tools} })
+	tbFailIf(t, len(plans) < 2, "expected >= 2 OnPlan updates, got %+v", plans)
+	tbFailIf(t, plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Fixing harness", "first plan = %+v, want done=1 total=2 current='Fixing harness'", plans[0])
 	ctxInt, cancelInt := context.WithCancel(context.Background())
 	gotChunk := make(chan struct{})
 	go func() {
@@ -111,9 +85,7 @@ done
 		cancelInt()
 	}()
 	_, intErr := h.RunTurn(ctxInt, RunOptions{
-		Bot:       config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"},
-		SessionID: res1.SessionID,
-		Prompt:    "trigger_interrupt",
+		Bot: config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"}, SessionID: res1.SessionID, Prompt: "trigger_interrupt",
 		OnText: func(c string) {
 			select {
 			case <-gotChunk:
@@ -122,20 +94,12 @@ done
 			}
 		},
 	})
-	if intErr == nil {
-		t.Fatal("expected error on interrupted claude turn")
-	}
-
-	// Turn 3: mid-turn steer on the SAME pooled proc (same PID!) triggers OnTextBreak.
+	tbFailNowIf(t, intErr == nil, "expected error on interrupted claude turn")
 	steerCh := make(chan SteerRequest, 1)
 	var textBreaks int
 	var sentSteer atomic.Bool
 	res3, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:         config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"},
-		SessionID:   res1.SessionID,
-		Prompt:      "trigger_steer",
-		SteerCh:     steerCh,
-		OnTextBreak: func() { textBreaks++ },
+		Bot: config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "architect"}, SessionID: res1.SessionID, Prompt: "trigger_steer", SteerCh: steerCh, OnTextBreak: func() { textBreaks++ },
 		OnText: func(c string) {
 			if c == "before" && sentSteer.CompareAndSwap(false, true) {
 				resCh := make(chan error, 1)
@@ -143,81 +107,34 @@ done
 			}
 		},
 	})
-	if err != nil {
-		t.Fatalf("turn 3 steer error: %v", err)
-	}
-	if res3.Text != "after" {
-		t.Fatalf("turn 3 text = %q, want after", res3.Text)
-	}
-	if textBreaks == 0 {
-		t.Fatal("expected OnTextBreak after mid-turn steer")
-	}
-
-	// Verify PIDs so far: still 1 pooled proc (graceful interrupt preserved pool!).
+	tbFailIf(t, err != nil, "turn 3 steer error: %v", err)
+	tbFailIf(t, res3.Text != "after", "turn 3 text = %q, want after", res3.Text)
+	tbFailNowIf(t, textBreaks == 0, "expected OnTextBreak after mid-turn steer")
 	pidLines := nonEmptyLines(t, pidLog)
-	if len(pidLines) != 1 {
-		t.Fatalf("expected 1 pooled claude PID across graceful interrupt + steer, got %d: %v", len(pidLines), pidLines)
-	}
-
-	// Changing Agent must recycle the pooled proc (PID count -> 2).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "reviewer"},
-		SessionID: res1.SessionID,
-		Prompt:    "hello",
-	}); err != nil {
-		t.Fatalf("turn 4 agent switch error: %v", err)
-	}
+	tbFailIf(t, len(pidLines) != 1, "expected 1 pooled claude PID across graceful interrupt + steer, got %d: %v", len(pidLines), pidLines)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "reviewer"}, SessionID: res1.SessionID, Prompt: "hello"})), "turn 4 agent switch error: %v")
 	pidLines = nonEmptyLines(t, pidLog)
-	if len(pidLines) != 2 {
-		t.Fatalf("expected 2 claude PIDs after agent change, got %d: %v", len(pidLines), pidLines)
-	}
-
-	// CleanupSession must evict and kill the pooled proc (next turn -> PID count 3).
-	if err := h.CleanupSession(context.Background(), res1.SessionID); err != nil {
-		t.Fatalf("CleanupSession error: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "reviewer"},
-		SessionID: res1.SessionID,
-		Prompt:    "after cleanup",
-	}); err != nil {
-		t.Fatalf("turn 5 after cleanup error: %v", err)
-	}
+	tbFailIf(t, len(pidLines) != 2, "expected 2 claude PIDs after agent change, got %d: %v", len(pidLines), pidLines)
+	tbMustf(t, h.CleanupSession(context.Background(), res1.SessionID), "CleanupSession error: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-p1", Workspace: dir, Agent: "reviewer"}, SessionID: res1.SessionID, Prompt: "after cleanup"})), "turn 5 after cleanup error: %v")
 	pidLines = nonEmptyLines(t, pidLog)
-	if len(pidLines) != 3 {
-		t.Fatalf("expected 3 claude PIDs after CleanupSession, got %d: %v", len(pidLines), pidLines)
-	}
-
-	argsRaw, _ := os.ReadFile(argsLog)
-	if !strings.Contains(string(argsRaw), "--agent architect") || !strings.Contains(string(argsRaw), "--agent reviewer") {
+	tbFailIf(t, len(pidLines) != 3, "expected 3 claude PIDs after CleanupSession, got %d: %v", len(pidLines), pidLines)
+	if argsRaw, _ := os.ReadFile(argsLog); !strings.Contains(string(argsRaw), "--agent architect") || !strings.Contains(string(argsRaw), "--agent reviewer") {
 		t.Fatalf("expected --agent flags in args log, got:\n%s", argsRaw)
 	}
 	inRaw, _ := os.ReadFile(inLog)
-	if !strings.Contains(string(inRaw), `"answers":{"Which env?":"prod"}`) {
-		t.Fatalf("expected AskUserQuestion answers in stdin log, got:\n%s", inRaw)
-	}
-	if !strings.Contains(string(inRaw), `"subtype":"interrupt"`) {
-		t.Fatalf("expected graceful interrupt control_request in stdin log, got:\n%s", inRaw)
-	}
+	tbFailIf(t, !strings.Contains(string(inRaw), `"answers":{"Which env?":"prod"}`), "expected AskUserQuestion answers in stdin log, got:\n%s", inRaw)
+	tbFailIf(t, !strings.Contains(string(inRaw), `"subtype":"interrupt"`), "expected graceful interrupt control_request in stdin log, got:\n%s", inRaw)
 }
-
 func TestCodexNonACPPassthrough(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	ws := filepath.Join(dir, "ws")
-	ro1 := filepath.Join(dir, "ro1")
-	ro2 := filepath.Join(dir, "ro2")
+	ws, ro1, ro2 := filepath.Join(dir, "ws"), filepath.Join(dir, "ro1"), filepath.Join(dir, "ro2")
 	for _, d := range []string{ws, ro1, ro2} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
-	pidLog := filepath.Join(dir, "pids.log")
-	argsLog := filepath.Join(dir, "args.log")
-	rpcLog := filepath.Join(dir, "rpc.log")
-	script := filepath.Join(dir, "mock-codex-passthrough")
-
+	pidLog, argsLog, rpcLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "args.log"), filepath.Join(dir, "rpc.log"), filepath.Join(dir, "mock-codex-passthrough")
 	body := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -248,95 +165,39 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewCodexHarness()
-	h.binary = script
-	h.appServerSupported = map[string]bool{script: true}
+	h.binary, h.appServerSupported = script, map[string]bool{script: true}
 	defer h.Close()
-
-	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:           config.BotConfig{ID: "cx-p", Workspace: ws, Model: "gpt-5.4", Agent: "coder", PermissionMode: config.PermissionModeAsk},
-		ReadOnlyPaths: []string{ro1, ro2},
-		Prompt:        "turn 1",
-	})
-	if err != nil {
-		t.Fatalf("turn 1 error: %v", err)
-	}
-	if res1.Usage.CostUSD != 0.125 {
-		t.Fatalf("CostUSD = %v, want 0.125", res1.Usage.CostUSD)
-	}
-
-	// Subset ReadOnlyPaths must reuse the pooled app-server (still 1 PID).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:           config.BotConfig{ID: "cx-p", Workspace: ws, Model: "gpt-5.4", Agent: "coder", PermissionMode: config.PermissionModeAsk},
-		SessionID:     res1.SessionID,
-		ReadOnlyPaths: []string{ro1},
-		Prompt:        "turn 2 subset ro",
-	}); err != nil {
-		t.Fatalf("turn 2 error: %v", err)
-	}
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p", Workspace: ws, Model: "gpt-5.4", Agent: "coder", PermissionMode: config.PermissionModeAsk}, ReadOnlyPaths: []string{ro1, ro2}, Prompt: "turn 1"}))(t, "turn 1 error: %v")
+	tbFailIf(t, res1.Usage.CostUSD != 0.125, "CostUSD = %v, want 0.125", res1.Usage.CostUSD)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p", Workspace: ws, Model: "gpt-5.4", Agent: "coder", PermissionMode: config.PermissionModeAsk}, SessionID: res1.SessionID, ReadOnlyPaths: []string{ro1}, Prompt: "turn 2 subset ro"})), "turn 2 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 1 {
 		t.Fatalf("expected 1 pooled codex PID for subset ReadOnlyPaths, got %d: %v", len(pids), pids)
 	}
-
-	// Explicit "default" model must recycle a model-pinned proc (2 PIDs).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:           config.BotConfig{ID: "cx-p", Workspace: ws, Model: "default", Agent: "coder", PermissionMode: config.PermissionModeAsk},
-		SessionID:     res1.SessionID,
-		ReadOnlyPaths: []string{ro1},
-		Prompt:        "turn 3 default model",
-	}); err != nil {
-		t.Fatalf("turn 3 error: %v", err)
-	}
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p", Workspace: ws, Model: "default", Agent: "coder", PermissionMode: config.PermissionModeAsk}, SessionID: res1.SessionID, ReadOnlyPaths: []string{ro1}, Prompt: "turn 3 default model"})), "turn 3 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 2 {
 		t.Fatalf("expected 2 codex PIDs after explicit default model reset, got %d: %v", len(pids), pids)
 	}
-
-	// CleanupSession must send thread/archive and kill the pooled proc (next turn -> 3 PIDs).
-	if err := h.CleanupSession(context.Background(), res1.SessionID); err != nil {
-		t.Fatalf("CleanupSession error: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:           config.BotConfig{ID: "cx-p", Workspace: ws, Agent: "coder", PermissionMode: config.PermissionModeAsk},
-		SessionID:     res1.SessionID,
-		ReadOnlyPaths: []string{ro1},
-		Prompt:        "turn 4 after cleanup",
-	}); err != nil {
-		t.Fatalf("turn 4 error: %v", err)
-	}
+	tbMustf(t, h.CleanupSession(context.Background(), res1.SessionID), "CleanupSession error: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-p", Workspace: ws, Agent: "coder", PermissionMode: config.PermissionModeAsk}, SessionID: res1.SessionID, ReadOnlyPaths: []string{ro1}, Prompt: "turn 4 after cleanup"})), "turn 4 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 3 {
 		t.Fatalf("expected 3 codex PIDs after CleanupSession, got %d: %v", len(pids), pids)
 	}
-
 	argsRaw, _ := os.ReadFile(argsLog)
-	if !strings.Contains(string(argsRaw), "--add-dir "+ro1) || !strings.Contains(string(argsRaw), "--add-dir "+ro2) {
-		t.Fatalf("expected --add-dir flags in args log:\n%s", argsRaw)
-	}
+	tbFailIf(t, !strings.Contains(string(argsRaw), "--add-dir "+ro1) || !strings.Contains(string(argsRaw), "--add-dir "+ro2), "expected --add-dir flags in args log:\n%s", argsRaw)
 	rpcRaw, _ := os.ReadFile(rpcLog)
-	for _, want := range []string{
-		`"agent":"coder"`,
-		`"readableRoots":[`,
-		`"method":"thread/archive"`,
-	} {
-		if !strings.Contains(string(rpcRaw), want) {
-			t.Fatalf("rpc log missing %q:\n%s", want, rpcRaw)
-		}
+	for _, want := range []string{`"agent":"coder"`, `"readableRoots":[`, `"method":"thread/archive"`} {
+		tbFailIf(t, !strings.Contains(string(rpcRaw), want), "rpc log missing %q:\n%s", want, rpcRaw)
 	}
 }
-
 func TestCodexExecNonACPPassthrough(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
 	roDir := filepath.Join(dir, "ro")
-	if err := os.MkdirAll(roDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	argsLog := filepath.Join(dir, "args.log")
-	script := filepath.Join(dir, "mock-codex-exec-pass")
+	tbMust(t, os.MkdirAll(roDir, 0o755))
+	argsLog, script := filepath.Join(dir, "args.log"), filepath.Join(dir, "mock-codex-exec-pass")
 	body := `#!/bin/sh
 echo "$*" >> "` + argsLog + `"
 cat >/dev/null
@@ -346,44 +207,22 @@ echo '{"type":"item.completed","item":{"id":"f1","type":"file_change"}}'
 echo '{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"exec pass ok"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":12,"output_tokens":6,"cached_input_tokens":4,"cost_usd":0.05}}'
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := &CodexHarness{binary: script, appServerSupported: map[string]bool{script: false}}
 	var plans []PlanProgress
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:           config.BotConfig{ID: "cx-ex", Workspace: dir, Agent: "auditor"},
-		ReadOnlyPaths: []string{roDir},
-		Prompt:        "check",
-		OnPlan:        func(p PlanProgress) { plans = append(plans, p) },
-	})
-	if err != nil {
-		t.Fatalf("exec RunTurn error: %v", err)
-	}
-	if len(res.Tools) != 1 || res.Tools[0] != "file_change" {
-		t.Fatalf("Tools = %v, want [file_change]", res.Tools)
-	}
-	if res.Usage.CostUSD != 0.05 {
-		t.Fatalf("CostUSD = %v, want 0.05", res.Usage.CostUSD)
-	}
-	if len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Patch" {
-		t.Fatalf("plans = %+v, want done=1 total=2 current=Patch", plans)
-	}
-	argsRaw, _ := os.ReadFile(argsLog)
-	if !strings.Contains(string(argsRaw), "--add-dir "+roDir) || !strings.Contains(string(argsRaw), `agent="auditor"`) {
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-ex", Workspace: dir, Agent: "auditor"}, ReadOnlyPaths: []string{roDir}, Prompt: "check", OnPlan: func(p PlanProgress) { plans = append(plans, p) }}))(t, "exec RunTurn error: %v")
+	tbLazyF(t, len(res.Tools) != 1 || res.Tools[0] != "file_change", "Tools = %v, want [file_change]", func() []any { return []any{res.Tools} })
+	tbFailIf(t, res.Usage.CostUSD != 0.05, "CostUSD = %v, want 0.05", res.Usage.CostUSD)
+	tbFailIf(t, len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Patch", "plans = %+v, want done=1 total=2 current=Patch", plans)
+	if argsRaw, _ := os.ReadFile(argsLog); !strings.Contains(string(argsRaw), "--add-dir "+roDir) || !strings.Contains(string(argsRaw), `agent="auditor"`) {
 		t.Fatalf("exec args missing --add-dir or agent config:\n%s", argsRaw)
 	}
 }
-
 func TestPiNonACPPassthrough(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	pidLog := filepath.Join(dir, "pids.log")
-	argsLog := filepath.Join(dir, "args.log")
-	script := filepath.Join(dir, "mock-pi-pass")
-
+	pidLog, argsLog, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "args.log"), filepath.Join(dir, "mock-pi-pass")
 	body := `#!/bin/sh
 echo "$$" >> "` + pidLog + `"
 echo "$*" >> "` + argsLog + `"
@@ -414,124 +253,57 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewPiHarnessWithStateDir(filepath.Join(dir, "state"))
 	h.binary = script
 	defer h.Close()
-
 	steerCh := make(chan SteerRequest, 1)
 	var thoughts []string
 	var plans []PlanProgress
 	var textBreaks int
 	var sentSteer atomic.Bool
 	res1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:         config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "openai/gpt-5", Agent: "planner"},
-		Prompt:      "with_steer",
-		SteerCh:     steerCh,
-		OnThought:   func(c string) { thoughts = append(thoughts, c) },
-		OnPlan:      func(p PlanProgress) { plans = append(plans, p) },
-		OnTextBreak: func() { textBreaks++ },
+		Bot: config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "openai/gpt-5", Agent: "planner"}, Prompt: "with_steer", SteerCh: steerCh, OnThought: func(c string) { thoughts = append(thoughts, c) }, OnPlan: func(p PlanProgress) { plans = append(plans, p) }, OnTextBreak: func() { textBreaks++ },
 		OnText: func(c string) {
-			if c == "part1" && sentSteer.CompareAndSwap(false, true) {
-				steerCh <- SteerRequest{Prompt: "adjust", ResultCh: make(chan error, 1)}
-			}
+			tbIf(c == "part1" && sentSteer.CompareAndSwap(false, true), func() { steerCh <- SteerRequest{Prompt: "adjust", ResultCh: make(chan error, 1)} })
 		},
 	})
-	if err != nil {
-		t.Fatalf("pi turn 1 error: %v", err)
-	}
-	if len(res1.Tools) != 1 || res1.Tools[0] != "bash" {
-		t.Fatalf("pi Tools = %v, want [bash]", res1.Tools)
-	}
-	if strings.Join(thoughts, "") != "deep thought" {
-		t.Fatalf("pi thoughts = %v, want ['deep thought']", thoughts)
-	}
-	if len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Editing file" {
-		t.Fatalf("pi plans = %+v", plans)
-	}
-	if textBreaks == 0 {
-		t.Fatal("expected OnTextBreak after mid-turn steer in Pi")
-	}
-
-	// Clearing Bot.Model back to "" must recycle the model-pinned proc (2 PIDs).
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "", Agent: "planner"},
-		SessionID: res1.SessionID,
-		Prompt:    "reset model",
-	}); err != nil {
-		t.Fatalf("pi turn 2 error: %v", err)
-	}
+	tbFailIf(t, err != nil, "pi turn 1 error: %v", err)
+	tbLazyF(t, len(res1.Tools) != 1 || res1.Tools[0] != "bash", "pi Tools = %v, want [bash]", func() []any { return []any{res1.Tools} })
+	tbFailIf(t, strings.Join(thoughts, "") != "deep thought", "pi thoughts = %v, want ['deep thought']", thoughts)
+	tbFailIf(t, len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Editing file", "pi plans = %+v", plans)
+	tbFailNowIf(t, textBreaks == 0, "expected OnTextBreak after mid-turn steer in Pi")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "", Agent: "planner"}, SessionID: res1.SessionID, Prompt: "reset model"})), "pi turn 2 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 2 {
 		t.Fatalf("expected 2 pi PIDs after clearing model, got %d: %v", len(pids), pids)
 	}
-
-	// CleanupSession must kill the pooled proc (next turn -> 3 PIDs).
-	if err := h.CleanupSession(context.Background(), res1.SessionID); err != nil {
-		t.Fatalf("pi CleanupSession error: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "", Agent: "planner"},
-		SessionID: res1.SessionID,
-		Prompt:    "after cleanup",
-	}); err != nil {
-		t.Fatalf("pi turn 3 error: %v", err)
-	}
+	tbMustf(t, h.CleanupSession(context.Background(), res1.SessionID), "pi CleanupSession error: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "", Agent: "planner"}, SessionID: res1.SessionID, Prompt: "after cleanup"})), "pi turn 3 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 3 {
 		t.Fatalf("expected 3 pi PIDs after CleanupSession, got %d: %v", len(pids), pids)
 	}
-
 	argsRaw, _ := os.ReadFile(argsLog)
-	if !strings.Contains(string(argsRaw), "--agent planner") {
-		t.Fatalf("expected --agent planner in pi args:\n%s", argsRaw)
-	}
+	tbFailIf(t, !strings.Contains(string(argsRaw), "--agent planner"), "expected --agent planner in pi args:\n%s", argsRaw)
 }
-
 func TestOpenCodeNonACPPassthrough(t *testing.T) {
 	t.Parallel()
-
-	// 1. CleanupSession on idle harness must NOT cold-start opencode serve.
 	idleH := NewOpenCodeHarness("")
 	idleH.binary = "/nonexistent-opencode-bin"
-	if err := idleH.CleanupSession(context.Background(), "sess-idle"); err != nil {
-		t.Fatalf("idle CleanupSession should be no-op, got: %v", err)
-	}
-
-	// 2. buildIsolatedOpenCodeConfig maps ReadOnlyPaths into permission.external_directory without clobbering existing rules.
-	ws := t.TempDir()
-	ro1 := t.TempDir()
-	ro2 := t.TempDir()
-	if err := os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(fmt.Sprintf(`{"permission":{"external_directory":{%q:"deny"}}}`, ro1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tmpDir, _, cfgJSON, err := buildIsolatedOpenCodeConfig(RunOptions{
-		Bot:           config.BotConfig{ID: "oc-ro", Workspace: ws},
-		ReadOnlyPaths: []string{ro1, ro2},
-	})
-	if err != nil {
-		t.Fatalf("buildIsolatedOpenCodeConfig error: %v", err)
-	}
+	tbMustf(t, idleH.CleanupSession(context.Background(), "sess-idle"), "idle CleanupSession should be no-op, got: %v")
+	ws, ro1, ro2 := t.TempDir(), t.TempDir(), t.TempDir()
+	tbMust(t, os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(fmt.Sprintf(`{"permission":{"external_directory":{%q:"deny"}}}`, ro1)), 0o644))
+	tmpDir, _, cfgJSON, err := buildIsolatedOpenCodeConfig(RunOptions{Bot: config.BotConfig{ID: "oc-ro", Workspace: ws}, ReadOnlyPaths: []string{ro1, ro2}})
+	tbFailIf(t, err != nil, "buildIsolatedOpenCodeConfig error: %v", err)
 	defer os.RemoveAll(tmpDir)
 	var parsedCfg map[string]any
-	if err := json.Unmarshal(cfgJSON, &parsedCfg); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, json.Unmarshal(cfgJSON, &parsedCfg))
 	extDir := parsedCfg["permission"].(map[string]any)["external_directory"].(map[string]any)
-	if extDir[ro1] != "deny" {
-		t.Fatalf("existing permission for ro1 overwritten: got %v, want deny", extDir[ro1])
-	}
-	if extDir[ro2] != "allow" {
-		t.Fatalf("ReadOnlyPaths ro2 not allowed: got %v, want allow", extDir[ro2])
-	}
-
-	// 3. Full external OpenCode server test: ListAgents before turn, Models context window cache, Tools, OnPlan, CostUSD, SteerCh.
+	tbFailIf(t, extDir[ro1] != "deny", "existing permission for ro1 overwritten: got %v, want deny", extDir[ro1])
+	tbFailIf(t, extDir[ro2] != "allow", "ReadOnlyPaths ro2 not allowed: got %v, want allow", extDir[ro2])
 	var mu sync.Mutex
 	var promptTexts []string
 	var sseCh = make(chan string, 32)
 	var steerDone = make(chan struct{})
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
@@ -541,18 +313,14 @@ func TestOpenCodeNonACPPassthrough(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
 			_, _ = w.Write([]byte("data: {\"type\":\"server.connected\"}\n\n"))
-			if flusher != nil {
-				flusher.Flush()
-			}
+			tbIf(flusher != nil, func() { flusher.Flush() })
 			for {
 				select {
 				case <-r.Context().Done():
 					return
 				case msg := <-sseCh:
 					_, _ = w.Write([]byte("data: " + msg + "\n\n"))
-					if flusher != nil {
-						flusher.Flush()
-					}
+					tbIf(flusher != nil, func() { flusher.Flush() })
 				}
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/api/agent":
@@ -592,73 +360,37 @@ func TestOpenCodeNonACPPassthrough(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-
 	h := NewOpenCodeHarness(srv.URL)
 	defer h.Close()
-
-	if !SupportsSteer(h) {
-		t.Fatal("expected OpenCodeHarness.SupportsSteer() == true")
-	}
-
-	// ListAgents must fetch remote agents from external server before any RunTurn.
+	tbFailNowIf(t, !SupportsSteer(h), "expected OpenCodeHarness.SupportsSteer() == true")
 	agents, err := h.ListAgents(context.Background(), config.BotConfig{ID: "oc1", Workspace: ws})
-	if err != nil {
-		t.Fatalf("ListAgents error: %v", err)
-	}
+	tbFailIf(t, err != nil, "ListAgents error: %v", err)
 	assertHasAgent(t, agents, "remote-builder")
-
-	// Models populates context window cache.
-	if _, err := h.Models(context.Background()); err != nil {
-		t.Fatalf("Models error: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.Models(context.Background())), "Models error: %v")
 	steerCh := make(chan SteerRequest, 1)
 	var plans []PlanProgress
 	var textBreaks int
 	var sentSteer atomic.Bool
 	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:         config.BotConfig{ID: "oc1", Workspace: ws, Model: "anthropic/claude-sonnet-4-6"},
-		Prompt:      "start work",
-		SteerCh:     steerCh,
-		OnPlan:      func(p PlanProgress) { plans = append(plans, p) },
-		OnTextBreak: func() { textBreaks++ },
+		Bot: config.BotConfig{ID: "oc1", Workspace: ws, Model: "anthropic/claude-sonnet-4-6"}, Prompt: "start work", SteerCh: steerCh, OnPlan: func(p PlanProgress) { plans = append(plans, p) }, OnTextBreak: func() { textBreaks++ },
 		OnText: func(c string) {
-			if c == "hello " && sentSteer.CompareAndSwap(false, true) {
-				steerCh <- SteerRequest{Prompt: "change direction", ResultCh: make(chan error, 1)}
-			}
+			tbIf(c == "hello " && sentSteer.CompareAndSwap(false, true), func() { steerCh <- SteerRequest{Prompt: "change direction", ResultCh: make(chan error, 1)} })
 		},
 	})
-	if err != nil {
-		t.Fatalf("OpenCode RunTurn error: %v", err)
-	}
-	if len(res.Tools) != 1 || res.Tools[0] != "read" {
-		t.Fatalf("OpenCode Tools = %v, want [read]", res.Tools)
-	}
-	if res.Usage.CostUSD != 0.042 {
-		t.Fatalf("OpenCode CostUSD = %v, want 0.042", res.Usage.CostUSD)
-	}
-	if res.Usage.ContextWindowTokens != 200000 {
-		t.Fatalf("OpenCode ContextWindowTokens = %d, want 200000", res.Usage.ContextWindowTokens)
-	}
-	if len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Working step 2" {
-		t.Fatalf("OpenCode plans = %+v", plans)
-	}
-	if textBreaks == 0 {
-		t.Fatal("expected OnTextBreak after mid-turn steer in OpenCode")
-	}
+	tbFailIf(t, err != nil, "OpenCode RunTurn error: %v", err)
+	tbLazyF(t, len(res.Tools) != 1 || res.Tools[0] != "read", "OpenCode Tools = %v, want [read]", func() []any { return []any{res.Tools} })
+	tbFailIf(t, res.Usage.CostUSD != 0.042, "OpenCode CostUSD = %v, want 0.042", res.Usage.CostUSD)
+	tbFailIf(t, res.Usage.ContextWindowTokens != 200000, "OpenCode ContextWindowTokens = %d, want 200000", res.Usage.ContextWindowTokens)
+	tbFailIf(t, len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Working step 2", "OpenCode plans = %+v", plans)
+	tbFailNowIf(t, textBreaks == 0, "expected OnTextBreak after mid-turn steer in OpenCode")
 	mu.Lock()
 	defer mu.Unlock()
-	if len(promptTexts) != 2 || promptTexts[1] != "change direction" {
-		t.Fatalf("expected 2 prompts with steer 'change direction', got %v", promptTexts)
-	}
+	tbFailIf(t, len(promptTexts) != 2 || promptTexts[1] != "change direction", "expected 2 prompts with steer 'change direction', got %v", promptTexts)
 }
-
 func nonEmptyLines(t *testing.T, path string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	tbFailIf(t, err != nil, "read %s: %v", path, err)
 	var out []string
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		if s := strings.TrimSpace(line); s != "" {

@@ -10,22 +10,11 @@ import (
 
 func TestBotClientRetriesDialRefusedDuringHubRestart(t *testing.T) {
 	origBackoffs := dialRetryBackoffs
-	dialRetryBackoffs = []time.Duration{
-		20 * time.Millisecond,
-		30 * time.Millisecond,
-		50 * time.Millisecond,
-		80 * time.Millisecond,
-		100 * time.Millisecond,
-	}
+	dialRetryBackoffs = []time.Duration{20 * time.Millisecond, 30 * time.Millisecond, 50 * time.Millisecond, 80 * time.Millisecond, 100 * time.Millisecond}
 	t.Cleanup(func() { dialRetryBackoffs = origBackoffs })
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := tbVal(net.Listen("tcp", "127.0.0.1:0"))(t)
 	addr := ln.Addr().String()
 	_ = ln.Close()
-
 	srvErrCh := make(chan error, 1)
 	go func() {
 		time.Sleep(60 * time.Millisecond)
@@ -44,20 +33,8 @@ func TestBotClientRetriesDialRefusedDuringHubRestart(t *testing.T) {
 		srvErrCh <- nil
 		_ = srv.Serve(rebound)
 	}()
-
-	botClient := NewClient(Options{
-		HubURL: "http://" + addr,
-		BotID:  "forge",
-		Token:  "pbl_scoped_test",
-	})
-	body, err := botClient.DoJSON(context.Background(), http.MethodPost, "/api/test", map[string]string{"a": "b"})
-	if err != nil {
-		t.Fatalf("expected bot client to succeed after hub rebound, got: %v", err)
-	}
-	if string(body) != `{"ok":true}` {
-		t.Fatalf("unexpected body: %s", string(body))
-	}
-	if srvErr := <-srvErrCh; srvErr != nil {
-		t.Fatalf("rebound listener failed: %v", srvErr)
-	}
+	botClient := NewClient(Options{HubURL: "http://" + addr, BotID: "forge", Token: "pbl_scoped_test"})
+	body := tbVal(botClient.DoJSON(context.Background(), http.MethodPost, "/api/test", map[string]string{"a": "b"}))(t, "expected bot client to succeed after hub rebound, got: %v")
+	tbFailIf(t, string(body) != `{"ok":true}`, "unexpected body: %s", string(body))
+	tbMustf(t, <-srvErrCh, "rebound listener failed: %v")
 }

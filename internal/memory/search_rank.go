@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"math"
@@ -13,9 +14,7 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	if len(cands) == 0 {
 		return nil
 	}
-
 	statsMap := s.loadAccessCounts(ctx, cands)
-
 	var lexList, vecList []*searchCandidate
 	for _, c := range cands {
 		c.accessCount = statsMap[c.docID]
@@ -38,7 +37,6 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 		}
 		return vecList[i].updatedAt > vecList[j].updatedAt
 	})
-
 	const rrfK = 60.0
 	rrf := make(map[string]float64, len(cands))
 	for i, c := range lexList {
@@ -49,9 +47,7 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 			rrf[c.docID] += 1.0 / (rrfK + float64(i+1))
 		}
 	}
-
-	now := s.now().UTC()
-	pool := make([]*searchCandidate, 0, len(cands))
+	now, pool := s.now().UTC(), make([]*searchCandidate, 0, len(cands))
 	for _, c := range cands {
 		base := rrf[c.docID]
 		if !vecActive && c.lexScore > 0 {
@@ -60,48 +56,34 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 		if vecActive && c.vecScore > 0 {
 			base *= 1.0 + 0.15*c.vecScore
 		}
-		recency := recencyFactorFields(c.pin, c.kind, c.updatedAt, c.createdAt, now)
-		pinBoost := 1.0
-		if c.pin {
-			pinBoost = 1.20
-		}
+		recency, pinBoost := recencyFactorFields(c.pin, c.kind, c.updatedAt, c.createdAt, now), 1.0
+		zzSet(c.pin, &pinBoost, 1.20)
 		freqBoost := math.Min(1.40, 1.0+0.08*math.Log1p(float64(c.accessCount)))
 		c.finalScore = base * recency * pinBoost * freqBoost
 		pool = append(pool, c)
 	}
-
 	sort.Slice(pool, func(i, j int) bool {
 		if pool[i].finalScore != pool[j].finalScore {
 			return pool[i].finalScore > pool[j].finalScore
 		}
 		return pool[i].updatedAt > pool[j].updatedAt
 	})
-
 	if len(pool) <= 1 {
 		return pool
 	}
 	s.hydrateTextForLexicalMMR(ctx, pool)
-
 	const lambda = 0.75
 	maxScore := pool[0].finalScore
-	if maxScore <= 0 {
-		maxScore = 1
-	}
-
-	selected := make([]*searchCandidate, 0, min(limit, len(pool)))
-	used := make([]bool, len(pool))
-	selected = append(selected, pool[0])
-	used[0] = true
-
+	zzSet(maxScore <= 0, &maxScore, 1)
+	selected, used := make([]*searchCandidate, 0, min(limit, len(pool))), make([]bool, len(pool))
+	selected, used[0] = append(selected, pool[0]), true
 	for len(selected) < limit && len(selected) < len(pool) {
-		bestIdx := -1
-		bestVal := -math.MaxFloat64
+		bestIdx, bestVal := -1, -math.MaxFloat64
 		for i, cand := range pool {
 			if used[i] {
 				continue
 			}
-			rel := cand.finalScore / maxScore
-			maxSim := 0.0
+			rel, maxSim := cand.finalScore/maxScore, 0.0
 			for _, sel := range selected {
 				if sim := candidateSimilarity(cand, sel); sim > maxSim {
 					maxSim = sim
@@ -109,19 +91,16 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 			}
 			val := lambda*rel - (1.0-lambda)*maxSim
 			if val > bestVal {
-				bestVal = val
-				bestIdx = i
+				bestVal, bestIdx = val, i
 			}
 		}
 		if bestIdx < 0 {
 			break
 		}
-		used[bestIdx] = true
-		selected = append(selected, pool[bestIdx])
+		used[bestIdx], selected = true, append(selected, pool[bestIdx])
 	}
 	return selected
 }
-
 func (s *Store) loadAccessCounts(ctx context.Context, cands map[string]*searchCandidate) map[string]int {
 	if len(cands) == 0 {
 		return make(map[string]int)
@@ -136,11 +115,9 @@ func (s *Store) loadAccessCounts(ctx context.Context, cands map[string]*searchCa
 	if s.readerDB() == nil {
 		return out
 	}
-	placeholders := make([]string, 0, len(cands))
-	args := make([]any, 0, len(cands))
+	placeholders, args := make([]string, 0, len(cands)), make([]any, 0, len(cands))
 	for id := range cands {
-		placeholders = append(placeholders, "?")
-		args = append(args, id)
+		placeholders, args = append(placeholders, "?"), append(args, id)
 	}
 	rows, err := s.readerDB().QueryContext(ctx, `SELECT doc_id, access_count FROM memory_stats WHERE doc_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
@@ -156,43 +133,38 @@ func (s *Store) loadAccessCounts(ctx context.Context, cands map[string]*searchCa
 	}
 	return out
 }
-
 func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query string, limit int) []Item {
 	if s.readerDB() == nil || limit <= 0 || opts.Scope == ScopeGlobal || opts.Scope == ScopeProject {
 		return nil
 	}
 	where := []string{"m.text != ''", "m.role NOT IN ('internal', 'context_rotation')"}
 	var args []any
-
 	if opts.BotID != "" && opts.BotID != "*" {
-		where = append(where, "m.bot_id = ?")
-		args = append(args, opts.BotID)
+		where, args = append(where, "m.bot_id = ?"), append(args, opts.BotID)
 	}
 	if len(opts.ExcludedBotIDs) > 0 {
 		ph := make([]string, len(opts.ExcludedBotIDs))
 		for i, id := range opts.ExcludedBotIDs {
-			ph[i] = "?"
-			args = append(args, id)
+			ph[i], args = "?", append(args, id)
 		}
 		where = append(where, "m.bot_id NOT IN ("+strings.Join(ph, ",")+")")
 	}
-
 	runQuery := func(textCond string, textArg any) (*sql.Rows, error) {
-		w := append(append([]string(nil), where...), textCond)
-		a := append(append([]any(nil), args...), textArg, limit)
-		return s.readerDB().QueryContext(ctx, `
+		w, a := append(append([]string(nil), where...), textCond), append(append([]any(nil), args...), textArg, limit)
+		return s.readerDB().QueryContext(
+			ctx,
+			`
 			SELECT m.msg_uid, m.session_id, m.bot_id, m.role, m.text, m.created_at
 			FROM messages m
 			WHERE `+strings.Join(w, " AND ")+`
 			ORDER BY m.id DESC
 			LIMIT ?
-		`, a...)
+		`,
+			a...,
+		)
 	}
-
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	var rows *sql.Rows
+	var err error
 	usedFTS := false
 	if triQ := buildTrigramMatchQuery(query); triQ != "" && !hasShortToken(query) {
 		usedFTS = true
@@ -206,7 +178,6 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 		return nil
 	}
 	defer rows.Close()
-
 	byMsg := make(map[string]Item, limit*2)
 	var order []string
 	for rows.Next() {
@@ -214,56 +185,19 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 		if rows.Scan(&msgUID, &sessID, &botID, &role, &text, &createdAt) != nil {
 			continue
 		}
-		it := Item{
-			ID:            "session:" + sessID + ":" + msgUID,
-			Scope:         ScopeBot,
-			BotID:         botID,
-			Kind:          KindEpisode,
-			Title:         "Session " + sessID + " (" + role + ")",
-			Text:          text,
-			Snippet:       buildSnippet(text, query, 240),
-			Status:        StatusActive,
-			SourceSession: sessID,
-			Origin:        OriginSession,
-			Score:         0.25,
-			CreatedAt:     createdAt,
-			UpdatedAt:     createdAt,
-		}
-		byMsg[msgUID] = it
-		order = append(order, msgUID)
+		it := Item{ID: "session:" + sessID + ":" + msgUID, Scope: ScopeBot, BotID: botID, Kind: KindEpisode, Title: "Session " + sessID + " (" + role + ")", Text: text, Snippet: buildSnippet(text, query, 240), Status: StatusActive, SourceSession: sessID, Origin: OriginSession, Score: 0.25, CreatedAt: createdAt, UpdatedAt: createdAt}
+		byMsg[msgUID], order = it, append(order, msgUID)
 	}
-
-	if vecHits, vErr := s.SearchHistoryVector(ctx, SessionVectorSearchOpts{
-		Query:          query,
-		BotID:          opts.BotID,
-		ExcludedBotIDs: opts.ExcludedBotIDs,
-		Limit:          limit,
-	}); vErr == nil {
+	if vecHits, vErr := s.SearchHistoryVector(ctx, SessionVectorSearchOpts{Query: query, BotID: opts.BotID, ExcludedBotIDs: opts.ExcludedBotIDs, Limit: limit}); vErr == nil {
 		for _, vh := range vecHits {
 			if existing, ok := byMsg[vh.MessageID]; ok {
 				existing.Score = math.Round((existing.Score+vh.Score)*10000) / 10000
 				byMsg[vh.MessageID] = existing
 				continue
 			}
-			byMsg[vh.MessageID] = Item{
-				ID:            "session:" + vh.SessionID + ":" + vh.MessageID,
-				Scope:         ScopeBot,
-				BotID:         vh.BotID,
-				Kind:          KindEpisode,
-				Title:         "Session " + vh.SessionID,
-				Text:          vh.Excerpt,
-				Snippet:       vh.Excerpt,
-				Status:        StatusActive,
-				SourceSession: vh.SessionID,
-				Origin:        OriginSession,
-				Score:         vh.Score,
-				CreatedAt:     vh.CreatedAt,
-				UpdatedAt:     vh.CreatedAt,
-			}
-			order = append(order, vh.MessageID)
+			byMsg[vh.MessageID], order = Item{ID: "session:" + vh.SessionID + ":" + vh.MessageID, Scope: ScopeBot, BotID: vh.BotID, Kind: KindEpisode, Title: "Session " + vh.SessionID, Text: vh.Excerpt, Snippet: vh.Excerpt, Status: StatusActive, SourceSession: vh.SessionID, Origin: OriginSession, Score: vh.Score, CreatedAt: vh.CreatedAt, UpdatedAt: vh.CreatedAt}, append(order, vh.MessageID)
 		}
 	}
-
 	out := make([]Item, 0, len(order))
 	for _, msgUID := range order {
 		out = append(out, byMsg[msgUID])
@@ -279,11 +213,9 @@ func (s *Store) searchSessions(ctx context.Context, opts SearchOpts, query strin
 	}
 	return out
 }
-
 func (s *Store) FindSimilar(ctx context.Context, scope, botID, title, text string, limit int) ([]Item, error) {
 	return s.findSimilarScoped(ctx, scope, botID, "", title, text, limit)
 }
-
 func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, title, text string, limit int) ([]Item, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
@@ -291,35 +223,32 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 5
-	}
+	zzSet(limit <= 0, &limit, 5)
 	targetGrams := textNgrams(title + " " + text)
 	if len(targetGrams) == 0 {
 		return nil, nil
 	}
-
-	where := []string{"doc_type = ?", "status = ?", "scope = ?"}
-	args := []any{DocTypeItem, StatusActive, scope}
+	where, args := []string{"doc_type = ?", "status = ?", "scope = ?"}, []any{DocTypeItem, StatusActive, scope}
 	if scope == ScopeBot {
-		where = append(where, "bot_id = ?")
-		args = append(args, botID)
+		where, args = append(where, "bot_id = ?"), append(args, botID)
 	} else if scope == ScopeProject {
-		where = append(where, "project_id = ?")
-		args = append(args, projectID)
+		where, args = append(where, "project_id = ?"), append(args, projectID)
 	}
-	rows, err := s.readerDB().QueryContext(ctx, `
+	rows, err := s.readerDB().QueryContext(
+		ctx,
+		`
 		SELECT `+docSelectCols+`
 		FROM memory_docs
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY updated_at DESC
 		LIMIT 200
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	type scored struct {
 		item Item
 		sim  float64
@@ -346,7 +275,6 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 	}
 	return out, nil
 }
-
 func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error) {
 	var c Counts
 	snap, err := s.getOrLoadMetaCache(ctx)
@@ -436,68 +364,51 @@ func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error
 	}
 	return c, nil
 }
-
 func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 	var where []string
 	var args []any
-
 	if opts.IncludeDaily {
-		where = append(where, alias+".doc_type IN (?, ?)")
-		args = append(args, DocTypeItem, DocTypeDaily)
+		where, args = append(where, alias+".doc_type IN (?, ?)"), append(args, DocTypeItem, DocTypeDaily)
 	} else {
-		where = append(where, alias+".doc_type = ?")
-		args = append(args, DocTypeItem)
+		where, args = append(where, alias+".doc_type = ?"), append(args, DocTypeItem)
 	}
-
 	switch opts.Scope {
 	case ScopeGlobal:
-		where = append(where, alias+".scope = ?")
-		args = append(args, ScopeGlobal)
+		where, args = append(where, alias+".scope = ?"), append(args, ScopeGlobal)
 	case ScopeBot:
 		if opts.BotID != "" && opts.BotID != "*" {
-			where = append(where, alias+".scope = ? AND "+alias+".bot_id = ?")
-			args = append(args, ScopeBot, opts.BotID)
+			where, args = append(where, alias+".scope = ? AND "+alias+".bot_id = ?"), append(args, ScopeBot, opts.BotID)
 		} else {
-			where = append(where, alias+".scope = ?")
-			args = append(args, ScopeBot)
+			where, args = append(where, alias+".scope = ?"), append(args, ScopeBot)
 		}
 	case ScopeProject:
 		if opts.ProjectID != "" && opts.ProjectID != "*" {
-			where = append(where, alias+".scope = ? AND "+alias+".project_id = ?")
-			args = append(args, ScopeProject, opts.ProjectID)
+			where, args = append(where, alias+".scope = ? AND "+alias+".project_id = ?"), append(args, ScopeProject, opts.ProjectID)
 		} else {
-			where = append(where, alias+".scope = ?")
-			args = append(args, ScopeProject)
+			where, args = append(where, alias+".scope = ?"), append(args, ScopeProject)
 		}
 	case ScopeAll:
-		hasBotFilter := opts.BotID != "" && opts.BotID != "*"
-		hasProjFilter := opts.ProjectID != "" && opts.ProjectID != "*"
+		hasBotFilter, hasProjFilter := opts.BotID != "" && opts.BotID != "*", opts.ProjectID != "" && opts.ProjectID != "*"
 		if hasBotFilter || hasProjFilter {
 			branches := []string{alias + ".scope = ?"}
 			args = append(args, ScopeGlobal)
 			if hasBotFilter {
-				branches = append(branches, "("+alias+".scope = ? AND "+alias+".bot_id = ?)")
-				args = append(args, ScopeBot, opts.BotID)
+				branches, args = append(branches, "("+alias+".scope = ? AND "+alias+".bot_id = ?)"), append(args, ScopeBot, opts.BotID)
 			} else {
-				branches = append(branches, alias+".scope = ?")
-				args = append(args, ScopeBot)
+				branches, args = append(branches, alias+".scope = ?"), append(args, ScopeBot)
 			}
 			if hasProjFilter {
-				branches = append(branches, "("+alias+".scope = ? AND "+alias+".project_id = ?)")
-				args = append(args, ScopeProject, opts.ProjectID)
+				branches, args = append(branches, "("+alias+".scope = ? AND "+alias+".project_id = ?)"), append(args, ScopeProject, opts.ProjectID)
 			} else {
-				branches = append(branches, alias+".scope = ?")
-				args = append(args, ScopeProject)
+				branches, args = append(branches, alias+".scope = ?"), append(args, ScopeProject)
 			}
 			where = append(where, "("+strings.Join(branches, " OR ")+")")
 		}
 	}
-
 	if len(opts.ExcludedBotIDs) > 0 {
 		ph := make([]string, len(opts.ExcludedBotIDs))
 		for i, id := range opts.ExcludedBotIDs {
-			ph[i] = "?"
-			args = append(args, id)
+			ph[i], args = "?", append(args, id)
 		}
 		where = append(where, "("+alias+".scope != 'bot' OR "+alias+".bot_id NOT IN ("+strings.Join(ph, ",")+"))")
 	}
@@ -513,8 +424,7 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 		} else {
 			ph := make([]string, len(cleanAllowed))
 			for i, id := range cleanAllowed {
-				ph[i] = "?"
-				args = append(args, id)
+				ph[i], args = "?", append(args, id)
 			}
 			where = append(where, "("+alias+".scope != 'project' OR "+alias+".project_id IN ("+strings.Join(ph, ",")+"))")
 		}
@@ -523,11 +433,8 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 		where = append(where, alias+".kind = ?")
 		args = append(args, NormalizeKind(k))
 	}
-
 	st := strings.ToLower(strings.TrimSpace(opts.Status))
-	if st == "" {
-		st = StatusActive
-	}
+	st = cmp.Or(st, StatusActive)
 	if st != "all" {
 		parts := strings.Split(st, ",")
 		if len(parts) == 1 {
@@ -548,13 +455,11 @@ func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 	}
 	if reqTags := NormalizeTags(opts.Tags); len(reqTags) > 0 {
 		for _, tag := range reqTags {
-			where = append(where, "EXISTS (SELECT 1 FROM json_each("+alias+".tags_json) je WHERE LOWER(LTRIM(TRIM(je.value), '#')) = ?)")
-			args = append(args, strings.ToLower(tag))
+			where, args = append(where, "EXISTS (SELECT 1 FROM json_each("+alias+".tags_json) je WHERE LOWER(LTRIM(TRIM(je.value), '#')) = ?)"), append(args, strings.ToLower(tag))
 		}
 	}
 	return where, args
 }
-
 func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCandidate) {
 	rdb := s.readerDB()
 	if rdb == nil || len(pool) <= 1 {
@@ -580,9 +485,7 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 		snap.hydrateCandidates(pool)
 		return
 	}
-	byID := make(map[string]*searchCandidate, len(pool))
-	ph := make([]string, 0, len(pool))
-	args := make([]any, 0, len(pool))
+	byID, ph, args := make(map[string]*searchCandidate, len(pool)), make([]string, 0, len(pool)), make([]any, 0, len(pool))
 	for _, c := range pool {
 		if c.item.Title != "" || c.item.Text != "" {
 			continue
@@ -590,9 +493,7 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 		if _, dup := byID[c.docID]; dup {
 			continue
 		}
-		byID[c.docID] = c
-		ph = append(ph, "?")
-		args = append(args, c.docID)
+		byID[c.docID], ph, args = c, append(ph, "?"), append(args, c.docID)
 	}
 	if len(args) == 0 {
 		return
@@ -606,17 +507,14 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 		var id, title, body string
 		if rows.Scan(&id, &title, &body) == nil {
 			if c, ok := byID[id]; ok {
-				c.item.Title = title
-				c.item.Text = body
+				c.item.Title, c.item.Text = title, body
 			}
 		}
 	}
 }
-
 func recencyFactor(it Item, now time.Time) float64 {
 	return recencyFactorFields(it.Pin, it.Kind, it.UpdatedAt, it.CreatedAt, now)
 }
-
 func recencyFactorFields(pin bool, kind, updatedAt, createdAt string, now time.Time) float64 {
 	if IsRecencyExempt(pin, kind) {
 		return 1.0
@@ -631,7 +529,6 @@ func recencyFactorFields(pin bool, kind, updatedAt, createdAt string, now time.T
 	}
 	return 0.5 + 0.5*math.Exp(-ageDays/90.0)
 }
-
 func candidateSimilarity(a, b *searchCandidate) float64 {
 	if len(a.vec) > 0 && len(a.vec) == len(b.vec) {
 		if a.vecNorm > 0 && b.vecNorm > 0 {

@@ -11,14 +11,8 @@ import (
 
 var errPTYUnsupported = errors.New("pty allocation is not supported on windows")
 
-func startCommandPTY(_ *exec.Cmd, _, _ uint16) (*os.File, error) {
-	return nil, errPTYUnsupported
-}
-
-func resizePTY(_ *os.File, _, _ uint16) error {
-	return nil
-}
-
+func startCommandPTY(_ *exec.Cmd, _, _ uint16) (*os.File, error) { return nil, errPTYUnsupported }
+func resizePTY(_ *os.File, _, _ uint16) error                    { return nil }
 func defaultInteractiveShell(preferred string) string {
 	if p := strings.TrimSpace(preferred); p != "" {
 		return p
@@ -28,11 +22,9 @@ func defaultInteractiveShell(preferred string) string {
 	}
 	return "cmd.exe"
 }
-
 func execCommandArgs(command string) (string, []string) {
 	return defaultInteractiveShell(""), []string{"/C", command}
 }
-
 func sendProcessSignal(cmd *exec.Cmd, sigName string) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil

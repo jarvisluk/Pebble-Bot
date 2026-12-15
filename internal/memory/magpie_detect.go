@@ -21,12 +21,9 @@ type magpieDetectCache struct {
 }
 
 func newMagpieDetectCache(ttl time.Duration) *magpieDetectCache {
-	if ttl <= 0 {
-		ttl = 30 * time.Second
-	}
+	zzIf(ttl <= 0, func() { ttl = 30 * time.Second })
 	return &magpieDetectCache{ttl: ttl}
 }
-
 func (c *magpieDetectCache) get(fetch func() MagpieStatus) MagpieStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -40,13 +37,11 @@ func (c *magpieDetectCache) get(fetch func() MagpieStatus) MagpieStatus {
 	c.valid = true
 	return cloneMagpieStatus(st)
 }
-
 func (c *magpieDetectCache) invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.valid = false
 }
-
 func cloneMagpieStatus(st MagpieStatus) MagpieStatus {
 	if len(st.InjectedHarnesses) > 0 {
 		cp := make([]string, len(st.InjectedHarnesses))
@@ -55,7 +50,6 @@ func cloneMagpieStatus(st MagpieStatus) MagpieStatus {
 	}
 	return st
 }
-
 func DefaultMagpieConfigDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -63,23 +57,17 @@ func DefaultMagpieConfigDir() string {
 	}
 	return filepath.Join(home, ".config", "magpie")
 }
-
 func (s *Store) DetectMagpieMemory(ctx context.Context) MagpieStatus {
 	_ = ctx
-	dir := ""
-	explicitDir := false
+	dir, explicitDir := "", false
 	if s != nil {
 		cfg, _ := s.runtimeConfig()
 		dir = strings.TrimSpace(cfg.MagpieConfigDir)
 		explicitDir = dir != ""
 	}
-	if dir == "" {
-		dir = DefaultMagpieConfigDir()
-	}
+	zzIf(dir == "", func() { dir = DefaultMagpieConfigDir() })
 	if s != nil && s.magpieCache != nil {
-		return s.magpieCache.get(func() MagpieStatus {
-			return detectMagpieMemoryDir(dir, explicitDir)
-		})
+		return s.magpieCache.get(func() MagpieStatus { return detectMagpieMemoryDir(dir, explicitDir) })
 	}
 	return detectMagpieMemoryDir(dir, explicitDir)
 }
@@ -95,20 +83,16 @@ func (s *Store) detectExternalMemoryForHarness(ctx context.Context, harnessKind 
 	}
 	return externalMemoryPresence{}
 }
-
 func (s *Store) HarnessHasMagpieMemory(ctx context.Context, harnessKind string) bool {
 	return s.DetectMagpieMemory(ctx).HarnessHasMagpieMemory(harnessKind)
 }
-
 func DetectMagpieMemory(ctx context.Context) MagpieStatus {
 	_ = ctx
 	return detectMagpieMemoryDir(DefaultMagpieConfigDir(), false)
 }
-
 func DetectMagpieMemoryInDir(configDir string) MagpieStatus {
 	return detectMagpieMemoryDir(strings.TrimSpace(configDir), true)
 }
-
 func (m MagpieStatus) HarnessHasMagpieMemory(harnessKind string) bool {
 	if !m.Installed || len(m.InjectedHarnesses) == 0 {
 		return false
@@ -127,7 +111,6 @@ func (m MagpieStatus) HarnessHasMagpieMemory(harnessKind string) bool {
 	}
 	return false
 }
-
 func detectMagpieMemoryDir(configDir string, explicitDir bool) MagpieStatus {
 	st := MagpieStatus{ConfigDir: configDir}
 	if configDir != "" {
@@ -143,14 +126,11 @@ func detectMagpieMemoryDir(configDir string, explicitDir bool) MagpieStatus {
 	if !st.Installed || configDir == "" {
 		return st
 	}
-
 	st.InjectedHarnesses = parseMagpieLibraryHarnesses(filepath.Join(configDir, "library.json"))
 	count := countMagpieLegacyItems(filepath.Join(configDir, "memory"))
-	st.LegacyCount = count
-	st.HasLegacyItems = count > 0
+	st.LegacyCount, st.HasLegacyItems = count, count > 0
 	return st
 }
-
 func parseMagpieLibraryHarnesses(libraryPath string) []string {
 	raw, err := os.ReadFile(libraryPath)
 	if err != nil {
@@ -168,7 +148,6 @@ func parseMagpieLibraryHarnesses(libraryPath string) []string {
 	if err := json.Unmarshal(raw, &lib); err != nil {
 		return nil
 	}
-
 	seen := map[string]bool{}
 	var out []string
 	for _, entry := range lib.MCP {
@@ -180,32 +159,24 @@ func parseMagpieLibraryHarnesses(libraryPath string) []string {
 			if norm == "" || seen[norm] {
 				continue
 			}
-			seen[norm] = true
-			out = append(out, norm)
+			seen[norm], out = true, append(out, norm)
 		}
 	}
 	sort.Strings(out)
 	return out
 }
-
 func isMagpieMemoryMCP(name string, args []string) bool {
 	if strings.EqualFold(strings.TrimSpace(name), "magpie-memory") {
 		return true
 	}
-	hasMCP := false
-	hasMem := false
+	hasMCP, hasMem := false, false
 	for _, a := range args {
 		low := strings.ToLower(strings.TrimSpace(a))
-		if low == "mcp" {
-			hasMCP = true
-		}
-		if low == "memory" {
-			hasMem = true
-		}
+		zzIf(low == "mcp", func() { hasMCP = true })
+		zzIf(low == "memory", func() { hasMem = true })
 	}
 	return hasMCP && hasMem
 }
-
 func countMagpieLegacyItems(memDir string) int {
 	if memDir == "" {
 		return 0
@@ -233,15 +204,13 @@ func countMagpieLegacyItems(memDir string) int {
 		if strings.TrimSpace(body) == "" {
 			continue
 		}
-		st := strings.ToLower(strings.TrimSpace(fm.Status))
-		if st == StatusArchived || st == StatusSuperseded || st == "deleted" {
+		if st := strings.ToLower(strings.TrimSpace(fm.Status)); st == StatusArchived || st == StatusSuperseded || st == "deleted" {
 			continue
 		}
 		count++
 	}
 	return count
 }
-
 func countMagpieIndexJSON(indexPath string) (int, bool) {
 	raw, err := os.ReadFile(indexPath)
 	if err != nil {
@@ -260,8 +229,7 @@ func countMagpieIndexJSON(indexPath string) (int, bool) {
 	}
 	count := 0
 	for _, f := range idx.Files {
-		st := strings.ToLower(strings.TrimSpace(f.Memory.Status))
-		if st == StatusArchived || st == StatusSuperseded || st == "deleted" {
+		if st := strings.ToLower(strings.TrimSpace(f.Memory.Status)); st == StatusArchived || st == StatusSuperseded || st == "deleted" {
 			continue
 		}
 		if strings.TrimSpace(f.Memory.Text) == "" {
@@ -271,7 +239,6 @@ func countMagpieIndexJSON(indexPath string) (int, bool) {
 	}
 	return count, true
 }
-
 func harnessAliases(harnessKind string) []string {
 	k := strings.ToLower(strings.TrimSpace(harnessKind))
 	switch k {

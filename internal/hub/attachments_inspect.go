@@ -2,6 +2,7 @@ package hub
 
 import (
 	"archive/zip"
+	"bot-hub/internal/state"
 	"bytes"
 	"encoding/csv"
 	"fmt"
@@ -15,51 +16,34 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"bot-hub/internal/state"
 )
 
-const (
-	maxInspectTextBytes    = 2 << 20
-	maxInspectPDFBytes     = 8 << 20
-	maxInspectZipEntries   = 15
-	maxInspectCSVColHeader = 12
-)
+const maxInspectTextBytes, maxInspectPDFBytes, maxInspectZipEntries, maxInspectCSVColHeader = 2 << 20, 8 << 20, 15, 12
 
-var (
-	pdfPageTypeRe = regexp.MustCompile(`/Type\s*/Page\b`)
-	pdfCountRe    = regexp.MustCompile(`/Count\s+(\d+)`)
-)
+var pdfPageTypeRe, pdfCountRe = regexp.MustCompile(`/Type\s*/Page\b`), regexp.MustCompile(`/Count\s+(\d+)`)
 
 func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.AttachmentMetadata {
 	var meta state.AttachmentMetadata
 	if kind == "image" {
 		if f, err := os.Open(filePath); err == nil {
 			if cfg, _, cerr := image.DecodeConfig(f); cerr == nil && cfg.Width > 0 && cfg.Height > 0 {
-				meta.Width = cfg.Width
-				meta.Height = cfg.Height
+				meta.Width, meta.Height = cfg.Width, cfg.Height
 			}
 			_ = f.Close()
 		}
 		return meta
 	}
-
-	ext := strings.ToLower(filepath.Ext(filename))
-	baseMIME := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
-
+	ext, baseMIME := strings.ToLower(filepath.Ext(filename)), strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
 	if baseMIME == "application/pdf" || ext == ".pdf" {
 		if pages := estimatePDFPages(filePath); pages > 0 {
-			meta.PageCount = pages
-			meta.Summary = fmt.Sprintf("%d pages", pages)
+			meta.PageCount, meta.Summary = pages, fmt.Sprintf("%d pages", pages)
 		}
 		return meta
 	}
-
 	if baseMIME == "application/zip" || ext == ".zip" {
 		entries, total := inspectZipEntries(filePath)
 		if total > 0 {
-			meta.ArchiveEntries = entries
-			meta.ArchiveCount = total
+			meta.ArchiveEntries, meta.ArchiveCount = entries, total
 			preview := strings.Join(entries[:min(len(entries), 5)], ", ")
 			if total > 5 {
 				meta.Summary = fmt.Sprintf("%d files (%s, ...)", total, preview)
@@ -69,30 +53,20 @@ func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.Atta
 		}
 		return meta
 	}
-
 	if baseMIME == "text/csv" || ext == ".csv" || ext == ".tsv" {
-		cols, rows := inspectCSVFile(filePath, ext == ".tsv")
-		if rows > 0 || len(cols) > 0 {
-			meta.CSVColumns = cols
-			meta.CSVRows = rows
+		if cols, rows := inspectCSVFile(filePath, ext == ".tsv"); rows > 0 || len(cols) > 0 {
+			meta.CSVColumns, meta.CSVRows = cols, rows
 			var parts []string
-			if rows > 0 {
-				parts = append(parts, fmt.Sprintf("%d rows", rows))
-			}
+			zzIf(rows > 0, func() { parts = append(parts, fmt.Sprintf("%d rows", rows)) })
 			if len(cols) > 0 {
-				shown := cols
-				suffix := ""
-				if len(shown) > 6 {
-					shown = shown[:6]
-					suffix = ", ..."
-				}
+				shown, suffix := cols, ""
+				zzIf(len(shown) > 6, func() { shown, suffix = shown[:6], ", ..." })
 				parts = append(parts, "cols: "+strings.Join(shown, ", ")+suffix)
 			}
 			meta.Summary = strings.Join(parts, ", ")
 			return meta
 		}
 	}
-
 	if isLikelyTextAttachment(baseMIME, ext) {
 		lines, truncated := countTextLines(filePath)
 		if lines > 0 {
@@ -106,7 +80,6 @@ func inspectAttachmentFile(filePath, filename, mimeType, kind string) state.Atta
 	}
 	return meta
 }
-
 func isLikelyTextAttachment(baseMIME, ext string) bool {
 	if strings.HasPrefix(baseMIME, "text/") {
 		return true
@@ -116,14 +89,11 @@ func isLikelyTextAttachment(baseMIME, ext string) bool {
 		return true
 	}
 	switch ext {
-	case ".txt", ".md", ".markdown", ".log", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".css",
-		".js", ".jsx", ".ts", ".tsx", ".go", ".py", ".rs", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp",
-		".sh", ".zsh", ".bash", ".sql", ".ini", ".conf", ".env", ".diff", ".patch":
+	case ".txt", ".md", ".markdown", ".log", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".js", ".jsx", ".ts", ".tsx", ".go", ".py", ".rs", ".java", ".kt", ".swift", ".c", ".cc", ".cpp", ".h", ".hpp", ".sh", ".zsh", ".bash", ".sql", ".ini", ".conf", ".env", ".diff", ".patch":
 		return true
 	}
 	return false
 }
-
 func countTextLines(filePath string) (int, bool) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -132,10 +102,7 @@ func countTextLines(filePath string) (int, bool) {
 	defer f.Close()
 	buf := make([]byte, 32*1024)
 	var readTotal int64
-	lines := 0
-	sawAny := false
-	lastByte := byte(0)
-	truncated := false
+	lines, sawAny, lastByte, truncated := 0, false, byte(0), false
 	for {
 		n, rerr := f.Read(buf)
 		if n > 0 {
@@ -161,12 +128,9 @@ func countTextLines(filePath string) (int, bool) {
 			break
 		}
 	}
-	if sawAny && lastByte != '\n' {
-		lines++
-	}
+	zzIf(sawAny && lastByte != '\n', func() { lines++ })
 	return lines, truncated
 }
-
 func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -175,11 +139,8 @@ func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 	defer f.Close()
 	lr := io.LimitReader(f, maxInspectTextBytes)
 	cr := csv.NewReader(lr)
-	cr.FieldsPerRecord = -1
-	cr.LazyQuotes = true
-	if isTSV {
-		cr.Comma = '\t'
-	}
+	cr.FieldsPerRecord, cr.LazyQuotes = -1, true
+	zzIf(isTSV, func() { cr.Comma = '\t' })
 	header, err := cr.Read()
 	if err != nil {
 		return nil, 0
@@ -190,9 +151,7 @@ func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 		if h == "" {
 			continue
 		}
-		if len(h) > 32 {
-			h = h[:32]
-		}
+		zzIf(len(h) > 32, func() { h = h[:32] })
 		cols = append(cols, h)
 		if len(cols) >= maxInspectCSVColHeader {
 			break
@@ -200,15 +159,13 @@ func inspectCSVFile(filePath string, isTSV bool) ([]string, int) {
 	}
 	rows := 0
 	for {
-		_, rerr := cr.Read()
-		if rerr != nil {
+		if _, rerr := cr.Read(); rerr != nil {
 			break
 		}
 		rows++
 	}
 	return cols, rows
 }
-
 func estimatePDFPages(filePath string) int {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -227,22 +184,18 @@ func estimatePDFPages(filePath string) int {
 		if len(m) == 2 {
 			var n int
 			_, _ = fmt.Sscanf(string(m[1]), "%d", &n)
-			if n > best && n < 100000 {
-				best = n
-			}
+			zzIf(n > best && n < 100000, func() { best = n })
 		}
 	}
 	return best
 }
-
 func inspectZipEntries(filePath string) ([]string, int) {
 	zr, err := zip.OpenReader(filePath)
 	if err != nil {
 		return nil, 0
 	}
 	defer zr.Close()
-	total := 0
-	entries := make([]string, 0, maxInspectZipEntries)
+	total, entries := 0, make([]string, 0, maxInspectZipEntries)
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -250,9 +203,7 @@ func inspectZipEntries(filePath string) ([]string, int) {
 		total++
 		if len(entries) < maxInspectZipEntries {
 			name := filepath.ToSlash(strings.TrimSpace(f.Name))
-			if name != "" {
-				entries = append(entries, name)
-			}
+			zzIf(name != "", func() { entries = append(entries, name) })
 		}
 	}
 	return entries, total

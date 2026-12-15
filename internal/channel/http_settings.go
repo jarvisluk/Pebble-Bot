@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -39,35 +40,32 @@ type settingsNodePatch struct {
 	PriorityTier   *string `json:"priorityTier,omitempty"`
 	PriorityWeight *int    `json:"priorityWeight,omitempty"`
 }
-
 type settingsDesktopPatch struct {
 	AllowPeerView    *bool `json:"allowPeerView,omitempty"`
 	AllowPeerControl *bool `json:"allowPeerControl,omitempty"`
 }
-
 type settingsBody struct {
-	PrimaryBotID           *string                      `json:"primaryBotId,omitempty"`
-	DefaultHarness         *string                      `json:"defaultHarness,omitempty"`
-	DefaultPermissionMode  *string                      `json:"defaultPermissionMode,omitempty"`
-	DefaultRunningSendMode *string                      `json:"defaultRunningSendMode,omitempty"`
-	DefaultModel           *string                      `json:"defaultModel,omitempty"`
-	DefaultModels         map[string]string            `json:"defaultModels,omitempty"`
-	DefaultModelsPatch    map[string]string            `json:"defaultModelsPatch,omitempty"`
-	DesktopHarness        *string                         `json:"desktopHarness,omitempty"`
-	DesktopModel          *string                         `json:"desktopModel,omitempty"`
-	BackgroundModel       *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
-	SharedUserMD          *string                         `json:"sharedUserMd,omitempty"`
-	OnboardingCompleted   *bool                        `json:"onboardingCompleted,omitempty"`
-	LocalSetupCompleted   *bool                        `json:"localSetupCompleted,omitempty"`
-	Memory                *hub.MemoryConfigPatch       `json:"memory,omitempty"`
-	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
-	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
-	Node                  *settingsNodePatch           `json:"node,omitempty"`
-	Desktop               *settingsDesktopPatch        `json:"desktop,omitempty"`
+	PrimaryBotID           *string                         `json:"primaryBotId,omitempty"`
+	DefaultHarness         *string                         `json:"defaultHarness,omitempty"`
+	DefaultPermissionMode  *string                         `json:"defaultPermissionMode,omitempty"`
+	DefaultRunningSendMode *string                         `json:"defaultRunningSendMode,omitempty"`
+	DefaultModel           *string                         `json:"defaultModel,omitempty"`
+	DefaultModels          map[string]string               `json:"defaultModels,omitempty"`
+	DefaultModelsPatch     map[string]string               `json:"defaultModelsPatch,omitempty"`
+	DesktopHarness         *string                         `json:"desktopHarness,omitempty"`
+	DesktopModel           *string                         `json:"desktopModel,omitempty"`
+	BackgroundModel        *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
+	SharedUserMD           *string                         `json:"sharedUserMd,omitempty"`
+	OnboardingCompleted    *bool                           `json:"onboardingCompleted,omitempty"`
+	LocalSetupCompleted    *bool                           `json:"localSetupCompleted,omitempty"`
+	Memory                 *hub.MemoryConfigPatch          `json:"memory,omitempty"`
+	SessionContext         *settingsSessionContextPatch    `json:"sessionContext,omitempty"`
+	ShowContextStats       *bool                           `json:"showContextStats,omitempty"`
+	Node                   *settingsNodePatch              `json:"node,omitempty"`
+	Desktop                *settingsDesktopPatch           `json:"desktop,omitempty"`
 }
 
 var DesktopResetFunc func()
-
 var OnAPITokenChanged func(token string)
 
 func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) {
@@ -82,13 +80,10 @@ func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	DesktopResetFunc()
 }
-
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if r.URL.Query().Get("fresh") == "1" {
-		harness.InvalidateAuthCache()
-	}
+	zzIf(r.URL.Query().Get("fresh") == "1", func() { harness.InvalidateAuthCache() })
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
 	harnesses := s.hub.Harnesses(ctx)
@@ -101,28 +96,17 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	meshReadyHarnesses := []meshReadyHarnessEntry{}
 	for _, hi := range harnesses {
-		if hi.Installed || len(hi.MeshInstalledPeers) > 0 {
-			installedIDs = append(installedIDs, hi.ID)
-		}
+		zzIf(hi.Installed || len(hi.MeshInstalledPeers) > 0, func() { installedIDs = append(installedIDs, hi.ID) })
 		readyPeers := hi.MeshReadyPeers
-		if len(readyPeers) == 0 {
-			readyPeers = hi.MeshInstalledPeers
-		}
+		zzIf(len(readyPeers) == 0, func() { readyPeers = hi.MeshInstalledPeers })
 		if len(readyPeers) > 0 {
-			meshReadyHarnesses = append(meshReadyHarnesses, meshReadyHarnessEntry{
-				ID:    hi.ID,
-				Label: hi.Label,
-				Peers: append([]hub.HarnessPeerRef(nil), readyPeers...),
-			})
+			meshReadyHarnesses = append(meshReadyHarnesses, meshReadyHarnessEntry{ID: hi.ID, Label: hi.Label, Peers: append([]hub.HarnessPeerRef(nil), readyPeers...)})
 		}
 	}
 	completed := s.hub.OnboardingCompleted()
 	hasConversation := completed
-	if !completed {
-		hasConversation = s.hub.HasAnyConversation()
-	}
-	localSetupCompleted := s.hub.LocalSetupCompleted()
-	hasSyncPeers := false
+	zzIf(!completed, func() { hasConversation = s.hub.HasAnyConversation() })
+	localSetupCompleted, hasSyncPeers := s.hub.LocalSetupCompleted(), false
 	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil && len(cfg.Sync.Peers) > 0 {
 		hasSyncPeers = true
 	}
@@ -135,44 +119,9 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	recommendedTier := s.hub.RecommendedPriorityTier(hasOtherPrimary, localCap.OnBattery)
-	nodeSnap := s.hub.NodeSettings()
-	sessionCtx := s.hub.SessionContextConfig()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"primaryBotId":           s.hub.PrimaryBotID(),
-		"desktopHarness":        deskHarness,
-		"desktopModel":          deskModel,
-		"backgroundModel":       s.hub.BackgroundModelConfig(),
-		"defaultHarness":         s.hub.DefaultHarness(),
-		"defaultPermissionMode":  s.hub.DefaultPermissionMode(),
-		"defaultRunningSendMode": s.hub.DefaultRunningSendMode(),
-		"defaultModel":           defaultModel,
-		"defaultModels":         defaultModels,
-		"sharedUserMd":          s.hub.SharedUserMD(),
-		"memory":                s.hub.MemoryConfig(),
-		"sessionContext":        sessionCtx,
-		"showContextStats":      sessionCtx.ShouldShowContextStats(),
-		"node":                  nodeSnap,
-		"desktop":               s.hub.DesktopSharingSnapshot(),
-		"mesh":                  s.meshStatus(),
-		"harnesses":             harnesses,
-		"canResetDesktopMode":   DesktopResetFunc != nil,
-		"onboarding": map[string]any{
-			"completed":           completed,
-			"needsSetup":          (!completed && !hasConversation) || !localSetupCompleted,
-			"meshInitialized":     meshInitialized,
-			"localSetupCompleted": localSetupCompleted,
-			"needsLocalSetup":     !localSetupCompleted,
-			"installedHarnesses":  installedIDs,
-			"meshReadyHarnesses":  meshReadyHarnesses,
-			"recommendedTier":     recommendedTier,
-			"deviceName":          nodeSnap.Name,
-			"priorityTier":        nodeSnap.PriorityTier,
-			"meshId":              s.meshFingerprint(),
-		},
-	})
+	recommendedTier, nodeSnap, sessionCtx := s.hub.RecommendedPriorityTier(hasOtherPrimary, localCap.OnBattery), s.hub.NodeSettings(), s.hub.SessionContextConfig()
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": s.hub.MemoryConfig(), "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "mesh": s.meshStatus(), "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
-
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -181,7 +130,6 @@ func sortedMapKeys(m map[string]string) []string {
 	sort.Strings(keys)
 	return keys
 }
-
 func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var body settingsBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
@@ -192,7 +140,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot specify both defaultModels and defaultModelsPatch"})
 		return
 	}
-
 	curPrimaryBotID := s.hub.PrimaryBotID()
 	nextPrimaryBotID := curPrimaryBotID
 	if body.PrimaryBotID != nil {
@@ -207,7 +154,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		nextPrimaryBotID = trimmed
 	}
-
 	curDefaultHarness := s.hub.DefaultHarness()
 	nextDefaultHarness := curDefaultHarness
 	if body.DefaultHarness != nil {
@@ -228,7 +174,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			nextDefaultHarness = "opencode"
 		}
 	}
-
 	curDefaultModel, curPerHarness := s.hub.DefaultModelsSnapshot()
 	nextDefaultModel := curDefaultModel
 	if body.DefaultModel != nil {
@@ -238,7 +183,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	nextPerHarness := make(map[string]string, len(curPerHarness))
 	for k, v := range curPerHarness {
 		nextPerHarness[k] = v
@@ -279,7 +223,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	curDeskHarness, curDeskModel := s.hub.DesktopWorkerSnapshot()
 	nextDeskHarness, nextDeskModel := curDeskHarness, curDeskModel
 	if body.DesktopHarness != nil {
@@ -311,13 +254,9 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var scPatch *config.SessionContextConfig
-	if body.SessionContext != nil {
-		scPatch = &body.SessionContext.SessionContextConfig
-	}
+	zzIf(body.SessionContext != nil, func() { scPatch = &body.SessionContext.SessionContextConfig })
 	if body.ShowContextStats != nil {
-		if scPatch == nil {
-			scPatch = &config.SessionContextConfig{}
-		}
+		zzIf(scPatch == nil, func() { scPatch = &config.SessionContextConfig{} })
 		if scPatch.ShowContextStats == nil {
 			v := *body.ShowContextStats
 			scPatch.ShowContextStats = &v
@@ -349,7 +288,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	if queryBool(r, "validate") {
 		vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer vcancel()
@@ -367,8 +305,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.DefaultModelsPatch != nil {
 			for _, rawK := range sortedMapKeys(body.DefaultModelsPatch) {
-				k := strings.TrimSpace(rawK)
-				v := strings.TrimSpace(body.DefaultModelsPatch[rawK])
+				k, v := strings.TrimSpace(rawK), strings.TrimSpace(body.DefaultModelsPatch[rawK])
 				if v == "" {
 					continue
 				}
@@ -406,31 +343,17 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		desktopTargetChanged := nextDeskHarness != curDeskHarness || (nextDeskHarness == "" && nextDefaultHarness != curDefaultHarness)
 		if (body.DesktopModel != nil || desktopTargetChanged) && nextDeskModel != "" {
 			target := nextDeskHarness
-			if target == "" {
-				target = nextDefaultHarness
-			}
+			target = cmp.Or(target, nextDefaultHarness)
 			if err := s.hub.ValidateModelForHarness(vctx, target, nextDeskModel); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 		}
 	}
-
 	if queryBool(r, "dryRun") {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"dryRun":         true,
-			"valid":          true,
-			"primaryBotId":   nextPrimaryBotID,
-			"defaultHarness": nextDefaultHarness,
-			"defaultModel":   nextDefaultModel,
-			"defaultModels":  nextPerHarness,
-			"desktopHarness": nextDeskHarness,
-			"desktopModel":   nextDeskModel,
-			"affectedBots":   s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness),
-		})
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
 		return
 	}
-
 	if body.PrimaryBotID != nil {
 		if err := s.hub.SetPrimaryBotID(nextPrimaryBotID); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -523,7 +446,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.handleSettings(w, r)
 }
-
 func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Request) {
 	var patch *hub.BackgroundModelConfigPatch
 	if r.Body != nil && r.ContentLength != 0 {
@@ -532,16 +454,13 @@ func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Re
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 			return
 		}
-		if body.Provider != nil || body.Harness != nil || body.Model != nil || body.BaseURL != nil || body.APIKey != nil || body.ClearAPIKey != nil {
-			patch = &body
-		}
+		zzIf(body.Provider != nil || body.Harness != nil || body.Model != nil || body.BaseURL != nil || body.APIKey != nil || body.ClearAPIKey != nil, func() { patch = &body })
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	res := s.hub.TestBackgroundModel(ctx, patch)
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleHarnessInstallStart(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(r.PathValue("id"))
 	if kind == "" {
@@ -571,7 +490,6 @@ func (s *HTTPServer) handleHarnessInstallStart(w http.ResponseWriter, r *http.Re
 	}
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleHarnessInstallStatus(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(r.PathValue("id"))
 	if kind == "" {
@@ -596,7 +514,6 @@ func (s *HTTPServer) handleHarnessInstallStatus(w http.ResponseWriter, r *http.R
 	}
 	writeJSON(w, http.StatusOK, harness.GetInstallStatus(kind))
 }
-
 func (s *HTTPServer) handleHarnessLoginStart(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(r.PathValue("id"))
 	if kind == "" {
@@ -627,7 +544,6 @@ func (s *HTTPServer) handleHarnessLoginStart(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleHarnessLoginStatus(w http.ResponseWriter, r *http.Request) {
 	kind := strings.TrimSpace(r.PathValue("id"))
 	if kind == "" {
@@ -654,7 +570,6 @@ func (s *HTTPServer) handleHarnessLoginStatus(w http.ResponseWriter, r *http.Req
 	defer cancel()
 	writeJSON(w, http.StatusOK, harness.GetLoginStatus(ctx, kind))
 }
-
 func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -670,34 +585,24 @@ func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp := map[string]any{"models": models}
-		if len(names) > 0 {
-			resp["modelNames"] = names
-		}
+		zzIf(len(names) > 0, func() { resp["modelNames"] = names })
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	models, err := s.hub.Models(ctx, kind)
 	var names map[string]string
-	if err == nil {
-		names = s.hub.ModelDisplayNames(ctx, kind)
-	}
+	zzIf(err == nil, func() { names = s.hub.ModelDisplayNames(ctx, kind) })
 	if (err != nil || len(models) == 0) && !isPeerForwardedRequest(r) && kind != "" {
 		if peerModels, peerNames, found := s.fetchModelsFromEligiblePeer(ctx, kind); found {
-			models = peerModels
-			names = peerNames
-			err = nil
+			models, names, err = peerModels, peerNames, nil
 		}
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	if models == nil {
-		models = []string{}
-	}
+	zzIf(models == nil, func() { models = []string{} })
 	resp := map[string]any{"models": models}
-	if len(names) > 0 {
-		resp["modelNames"] = names
-	}
+	zzIf(len(names) > 0, func() { resp["modelNames"] = names })
 	writeJSON(w, http.StatusOK, resp)
 }

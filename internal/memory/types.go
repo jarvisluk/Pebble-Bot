@@ -6,71 +6,12 @@ import (
 	"time"
 )
 
-const (
-	BackendPebble = "pebble"
+const BackendPebble, ScopeGlobal, ScopeBot, ScopeProject, ScopeAll, DocTypeItem, DocTypeIndex, DocTypeDaily, DocTypeDream, KindProfile, KindPreference, KindRule = "pebble", "global", "bot", "project", "all", "item", "index", "daily", "dream", "profile", "preference", "rule"
+const KindFact, KindDecision, KindProcedure, KindReference, KindEpisode, StatusActive, StatusCandidate, StatusSuperseded, StatusArchived, AuthorUser, AuthorAgent, AuthorDream = "fact", "decision", "procedure", "reference", "episode", "active", "candidate", "superseded", "archived", "user", "agent", "dream"
+const AuthorImport, AuthorMagpieImport, OriginMemory, OriginDaily, OriginDream, OriginIndex, OriginSession, CoexistenceAuto, CoexistenceIsolated, CoexistencePebbleOnly, CoexistenceDual, GlobalIndexMaxLines = "import", "magpie_import", "memory", "daily", "dream", "index", "session", "auto", "isolated", "pebble_only", "dual", 100
+const GlobalIndexMaxBytes, BotIndexMaxLines, BotIndexMaxBytes, ProjectIndexMaxLines, ProjectIndexMaxBytes, DefaultSnapshotMaxChars, DefaultConfidence = 4096, 150, 6144, 150, 6144, 6000, 0.8
 
-	ScopeGlobal  = "global"
-	ScopeBot     = "bot"
-	ScopeProject = "project"
-	ScopeAll     = "all"
-
-	DocTypeItem  = "item"
-	DocTypeIndex = "index"
-	DocTypeDaily = "daily"
-	DocTypeDream = "dream"
-
-	KindProfile    = "profile"
-	KindPreference = "preference"
-	KindRule       = "rule"
-	KindFact       = "fact"
-	KindDecision   = "decision"
-	KindProcedure  = "procedure"
-	KindReference  = "reference"
-	KindEpisode    = "episode"
-
-	StatusActive     = "active"
-	StatusCandidate  = "candidate"
-	StatusSuperseded = "superseded"
-	StatusArchived   = "archived"
-
-	AuthorUser         = "user"
-	AuthorAgent        = "agent"
-	AuthorDream        = "dream"
-	AuthorImport       = "import"
-	AuthorMagpieImport = "magpie_import"
-
-	OriginMemory  = "memory"
-	OriginDaily   = "daily"
-	OriginDream   = "dream"
-	OriginIndex   = "index"
-	OriginSession = "session"
-
-	CoexistenceAuto       = "auto"
-	CoexistenceIsolated   = "isolated"
-	CoexistencePebbleOnly = "pebble_only"
-	CoexistenceDual       = "dual"
-
-	GlobalIndexMaxLines  = 100
-	GlobalIndexMaxBytes  = 4096
-	BotIndexMaxLines     = 150
-	BotIndexMaxBytes     = 6144
-	ProjectIndexMaxLines = 150
-	ProjectIndexMaxBytes = 6144
-
-	DefaultSnapshotMaxChars = 6000
-	DefaultConfidence       = 0.8
-)
-
-var (
-	ErrNotFound        = errors.New("memory item not found")
-	ErrSecretDetected  = errors.New("secret detected in memory content")
-	ErrInvalidScope    = errors.New("invalid memory scope")
-	ErrInvalidRequest  = errors.New("invalid memory request")
-	ErrPathOutsideJail = errors.New("path is outside allowed memory directories")
-	ErrProtectedFile   = errors.New("protected workspace file cannot be modified")
-	ErrIndexTooLarge   = errors.New("memory index exceeds allowed line limit")
-	ErrDocIDCollision  = errors.New("memory doc_id collides with another owner")
-)
+var ErrNotFound, ErrSecretDetected, ErrInvalidScope, ErrInvalidRequest, ErrPathOutsideJail, ErrProtectedFile, ErrIndexTooLarge, ErrDocIDCollision = errors.New("memory item not found"), errors.New("secret detected in memory content"), errors.New("invalid memory scope"), errors.New("invalid memory request"), errors.New("path is outside allowed memory directories"), errors.New("protected workspace file cannot be modified"), errors.New("memory index exceeds allowed line limit"), errors.New("memory doc_id collides with another owner")
 
 type SecretError struct {
 	Code    string `json:"code"`
@@ -88,10 +29,7 @@ func (e *SecretError) Error() string {
 	}
 	return fmt.Sprintf("secret detected (%s)", e.Kind)
 }
-
-func (e *SecretError) Unwrap() error {
-	return ErrSecretDetected
-}
+func (e *SecretError) Unwrap() error { return ErrSecretDetected }
 
 type EmbeddingConfig struct {
 	Enabled        bool   `json:"enabled"`
@@ -105,7 +43,6 @@ type EmbeddingConfig struct {
 	Dimensions     int    `json:"dimensions,omitempty"`
 	TimeoutSec     int    `json:"timeoutSec,omitempty"`
 }
-
 type LocalEmbedModelInfo struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -117,7 +54,6 @@ type LocalEmbedModelInfo struct {
 	Installed   bool   `json:"installed"`
 	Active      bool   `json:"active,omitempty"`
 }
-
 type LocalEmbedInstallState struct {
 	Active     bool   `json:"active"`
 	ModelID    string `json:"modelId,omitempty"`
@@ -126,7 +62,6 @@ type LocalEmbedInstallState struct {
 	BytesTotal int64  `json:"bytesTotal,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
-
 type LocalEmbedStatus struct {
 	Supported        bool                    `json:"supported"`
 	Platform         string                  `json:"platform,omitempty"`
@@ -139,17 +74,14 @@ type LocalEmbedStatus struct {
 	Install          *LocalEmbedInstallState `json:"install,omitempty"`
 	Models           []LocalEmbedModelInfo   `json:"models"`
 }
-
 type Config struct {
-	Coexistence      string          `json:"coexistence,omitempty"`
-	Semantic         EmbeddingConfig `json:"semantic"`
-	SnapshotMaxChars int             `json:"snapshotMaxChars,omitempty"`
-	DreamEnabled     bool            `json:"dreamEnabled,omitempty"`
-	DreamModel       string          `json:"dreamModel,omitempty"`
-	MagpieConfigDir  string          `json:"-"`
-	LocalEmbedDir    string          `json:"-"`
+	Coexistence                    string          `json:"coexistence,omitempty"`
+	Semantic                       EmbeddingConfig `json:"semantic"`
+	SnapshotMaxChars               int             `json:"snapshotMaxChars,omitempty"`
+	DreamEnabled                   bool            `json:"dreamEnabled,omitempty"`
+	DreamModel                     string          `json:"dreamModel,omitempty"`
+	MagpieConfigDir, LocalEmbedDir string          `json:"-"`
 }
-
 type ConfigSummary struct {
 	Coexistence      string `json:"coexistence"`
 	SnapshotMaxChars int    `json:"snapshotMaxChars"`
@@ -161,7 +93,6 @@ type ConfigSummary struct {
 	SemanticModel    string `json:"semanticModel,omitempty"`
 	SemanticHasKey   bool   `json:"semanticHasKey,omitempty"`
 }
-
 type MeshEmbedPeerInfo struct {
 	PeerID  string   `json:"peerId"`
 	Name    string   `json:"name"`
@@ -169,7 +100,6 @@ type MeshEmbedPeerInfo struct {
 	Warm    bool     `json:"warm,omitempty"`
 	Models  []string `json:"models,omitempty"`
 }
-
 type SemanticStatus struct {
 	Enabled        bool                `json:"enabled"`
 	Provider       string              `json:"provider,omitempty"`
@@ -186,7 +116,6 @@ type SemanticStatus struct {
 	RouteIsLocal   bool                `json:"routeIsLocal,omitempty"`
 	MeshPeers      []MeshEmbedPeerInfo `json:"meshPeers,omitempty"`
 }
-
 type MagpieStatus struct {
 	Installed         bool     `json:"installed"`
 	ConfigDir         string   `json:"configDir,omitempty"`
@@ -194,7 +123,6 @@ type MagpieStatus struct {
 	LegacyCount       int      `json:"legacyCount"`
 	InjectedHarnesses []string `json:"injectedHarnesses,omitempty"`
 }
-
 type Counts struct {
 	Total      int `json:"total"`
 	Active     int `json:"active"`
@@ -207,19 +135,18 @@ type Counts struct {
 	Daily      int `json:"daily,omitempty"`
 	Dream      int `json:"dream,omitempty"`
 }
-
 type Item struct {
-	ID            string   `json:"id"`
-	Path          string   `json:"path,omitempty"`
-	Scope         string   `json:"scope"`
-	BotID         string   `json:"botId,omitempty"`
-	ProjectID     string   `json:"projectId,omitempty"`
-	Kind          string   `json:"kind,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Text          string   `json:"text,omitempty"`
-	Snippet       string   `json:"snippet,omitempty"`
-	Why           string   `json:"why,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
+	ID               string   `json:"id"`
+	Path             string   `json:"path,omitempty"`
+	Scope            string   `json:"scope"`
+	BotID            string   `json:"botId,omitempty"`
+	ProjectID        string   `json:"projectId,omitempty"`
+	Kind             string   `json:"kind,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Text             string   `json:"text,omitempty"`
+	Snippet          string   `json:"snippet,omitempty"`
+	Why              string   `json:"why,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
 	Status           string   `json:"status,omitempty"`
 	Pin              bool     `json:"pin,omitempty"`
 	Explicit         bool     `json:"explicit,omitempty"`
@@ -229,16 +156,15 @@ type Item struct {
 	EvidenceSessions []string `json:"evidenceSessions,omitempty"`
 	LastConfirmedAt  string   `json:"lastConfirmedAt,omitempty"`
 	ValidFrom        string   `json:"validFrom,omitempty"`
-	ValidUntil    string   `json:"validUntil,omitempty"`
-	SupersededBy  string   `json:"supersededBy,omitempty"`
-	SourceSession string   `json:"sourceSession,omitempty"`
-	SourceAuthor  string   `json:"sourceAuthor,omitempty"`
-	Origin        string   `json:"origin,omitempty"`
-	Score         float64  `json:"score,omitempty"`
-	CreatedAt     string   `json:"createdAt,omitempty"`
-	UpdatedAt     string   `json:"updatedAt,omitempty"`
+	ValidUntil       string   `json:"validUntil,omitempty"`
+	SupersededBy     string   `json:"supersededBy,omitempty"`
+	SourceSession    string   `json:"sourceSession,omitempty"`
+	SourceAuthor     string   `json:"sourceAuthor,omitempty"`
+	Origin           string   `json:"origin,omitempty"`
+	Score            float64  `json:"score,omitempty"`
+	CreatedAt        string   `json:"createdAt,omitempty"`
+	UpdatedAt        string   `json:"updatedAt,omitempty"`
 }
-
 type ListResponse struct {
 	Backend   string          `json:"backend"`
 	Installed bool            `json:"installed"`
@@ -249,14 +175,12 @@ type ListResponse struct {
 	Counts    Counts          `json:"counts"`
 	Items     []Item          `json:"items"`
 }
-
 type IndexDoc struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	Lines    int    `json:"lines"`
 	MaxLines int    `json:"maxLines"`
 }
-
 type DreamRecord struct {
 	Scope     string `json:"scope"`
 	BotID     string `json:"botId,omitempty"`
@@ -266,7 +190,6 @@ type DreamRecord struct {
 	Summary   string `json:"summary,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
-
 type StatusSummary struct {
 	Backend      string          `json:"backend"`
 	Config       ConfigSummary   `json:"config"`
@@ -277,34 +200,21 @@ type StatusSummary struct {
 	Magpie       *MagpieStatus   `json:"magpie,omitempty"`
 	RecentDreams []DreamRecord   `json:"recentDreams,omitempty"`
 }
-
 type SearchOpts struct {
-	Scope                string
-	BotID                string
-	ProjectID            string
-	ExcludedBotIDs       []string
-	ProjectACLRestricted bool
-	AllowedProjects      []string
-	Query                string
-	Kind                 string
-	Tags                 []string
-	Status               string
-	IncludeSessions      bool
-	IncludeDaily         bool
-	Compact              bool
-	Limit                int
+	Scope, BotID, ProjectID                string
+	ExcludedBotIDs                         []string
+	ProjectACLRestricted                   bool
+	AllowedProjects                        []string
+	Query, Kind                            string
+	Tags                                   []string
+	Status                                 string
+	IncludeSessions, IncludeDaily, Compact bool
+	Limit                                  int
 }
-
 type GetOpts struct {
-	ID        string
-	Path      string
-	Scope     string
-	BotID     string
-	ProjectID string
-	StartLine int
-	EndLine   int
+	ID, Path, Scope, BotID, ProjectID string
+	StartLine, EndLine                int
 }
-
 type GetResult struct {
 	Item       *Item  `json:"item,omitempty"`
 	Path       string `json:"path"`
@@ -314,17 +224,16 @@ type GetResult struct {
 	TotalLines int    `json:"totalLines"`
 	Truncated  bool   `json:"truncated,omitempty"`
 }
-
 type SaveReq struct {
-	ID            string   `json:"id,omitempty"`
-	Scope         string   `json:"scope,omitempty"`
-	BotID         string   `json:"botId,omitempty"`
-	ProjectID     string   `json:"projectId,omitempty"`
-	Kind          string   `json:"kind,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Text          string   `json:"text"`
-	Why           string   `json:"why,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
+	ID               string   `json:"id,omitempty"`
+	Scope            string   `json:"scope,omitempty"`
+	BotID            string   `json:"botId,omitempty"`
+	ProjectID        string   `json:"projectId,omitempty"`
+	Kind             string   `json:"kind,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Text             string   `json:"text"`
+	Why              string   `json:"why,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
 	Status           string   `json:"status,omitempty"`
 	Pin              *bool    `json:"pin,omitempty"`
 	Explicit         bool     `json:"explicit,omitempty"`
@@ -335,20 +244,18 @@ type SaveReq struct {
 	EvidenceDates    []string `json:"evidenceDates,omitempty"`
 	LastConfirmedAt  string   `json:"lastConfirmedAt,omitempty"`
 	ValidFrom        string   `json:"validFrom,omitempty"`
-	ValidUntil    string   `json:"validUntil,omitempty"`
-	SourceSession string   `json:"sourceSession,omitempty"`
-	SourceAuthor  string   `json:"sourceAuthor,omitempty"`
-	Daily         bool     `json:"daily,omitempty"`
-	Date          string   `json:"date,omitempty"`
+	ValidUntil       string   `json:"validUntil,omitempty"`
+	SourceSession    string   `json:"sourceSession,omitempty"`
+	SourceAuthor     string   `json:"sourceAuthor,omitempty"`
+	Daily            bool     `json:"daily,omitempty"`
+	Date             string   `json:"date,omitempty"`
 }
-
 type SaveResult struct {
 	Item            Item   `json:"item"`
 	Created         bool   `json:"created"`
 	Path            string `json:"path"`
 	SimilarExisting []Item `json:"similarExisting,omitempty"`
 }
-
 type PatchReq struct {
 	Title        *string   `json:"title,omitempty"`
 	Text         *string   `json:"text,omitempty"`
@@ -362,21 +269,18 @@ type PatchReq struct {
 	ValidUntil   *string   `json:"validUntil,omitempty"`
 	SupersededBy *string   `json:"supersededBy,omitempty"`
 }
-
 type ForgetOpts struct {
 	HardDelete   bool   `json:"hardDelete,omitempty"`
 	Dismiss      bool   `json:"dismiss,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	SupersededBy string `json:"supersededBy,omitempty"`
 }
-
 type ForgetResult struct {
 	ID        string `json:"id"`
 	Action    string `json:"action"`
 	Dismissed bool   `json:"dismissed,omitempty"`
 	Path      string `json:"path,omitempty"`
 }
-
 type SyncStats struct {
 	Scanned   int `json:"scanned"`
 	Indexed   int `json:"indexed"`
@@ -384,24 +288,19 @@ type SyncStats struct {
 	Deleted   int `json:"deleted"`
 	Chunks    int `json:"chunks"`
 }
-
 type SnapshotOpts struct {
-	BotID           string
-	ProjectID       string
-	Harness         string
-	PrivateSessions bool
-	Coexistence     string
-	MaxChars        int
-	Now             time.Time
+	BotID, ProjectID, Harness string
+	PrivateSessions           bool
+	Coexistence               string
+	MaxChars                  int
+	Now                       time.Time
 }
-
 type ImportOpts struct {
 	Mode      string `json:"mode,omitempty"`
 	BotID     string `json:"botId,omitempty"`
 	DryRun    bool   `json:"dryRun,omitempty"`
 	MagpieDir string `json:"-"`
 }
-
 type ImportResult struct {
 	Imported    int            `json:"imported"`
 	Skipped     int            `json:"skipped"`

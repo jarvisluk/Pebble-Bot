@@ -10,18 +10,13 @@ import (
 
 type PowerState string
 
-const (
-	PowerRunning PowerState = "running"
-	PowerFrozen  PowerState = "frozen"
-	PowerStopped PowerState = "stopped"
-)
+const PowerRunning, PowerFrozen, PowerStopped PowerState = "running", "frozen", "stopped"
 
 type VirtualConfig struct {
 	Mode                  string
 	AutoInstall           bool
 	Resolution            string
-	IdleFreeze            time.Duration
-	IdleStop              time.Duration
+	IdleFreeze, IdleStop  time.Duration
 	StopOnlyWhenNoWindows bool
 }
 
@@ -49,15 +44,12 @@ func normalizeVirtualConfig(cfg VirtualConfig) VirtualConfig {
 }
 
 type ProbeInfo struct {
-	HasNativeDisplay bool
-	DisplayServer    string
-	VirtualSupported bool
-	VirtualReady     bool
-	Installable      bool
-	MissingDeps      []string
-	InstallCommand   string
+	HasNativeDisplay                            bool
+	DisplayServer                               string
+	VirtualSupported, VirtualReady, Installable bool
+	MissingDeps                                 []string
+	InstallCommand                              string
 }
-
 type SetupResult struct {
 	OK             bool     `json:"ok"`
 	Installed      bool     `json:"installed"`
@@ -67,19 +59,14 @@ type SetupResult struct {
 	Output         string   `json:"output,omitempty"`
 	Error          string   `json:"error,omitempty"`
 }
-
 type VirtualStatus struct {
-	Virtual        bool
-	PowerState     PowerState
-	KeepAwake      bool
-	Installable    bool
-	MissingDeps    []string
-	InstallCommand string
-	DisplayServer  string
-	VirtualReady   bool
-	UsingNative    bool
+	Virtual                       bool
+	PowerState                    PowerState
+	KeepAwake, Installable        bool
+	MissingDeps                   []string
+	InstallCommand, DisplayServer string
+	VirtualReady, UsingNative     bool
 }
-
 type virtualBackend interface {
 	Probe() ProbeInfo
 	Start(ctx context.Context, resolution string) error
@@ -90,20 +77,18 @@ type virtualBackend interface {
 	HasWindows(ctx context.Context) (bool, error)
 	Install(ctx context.Context) (*SetupResult, error)
 }
-
 type virtualManager struct {
-	cfg         VirtualConfig
-	backend     virtualBackend
-	mu          sync.Mutex
-	state       PowerState
-	lastActive  time.Time
-	frozenAt    time.Time
-	leases      int
-	keepAwake   bool
-	hasTakeover func() bool
-	now         func() time.Time
-	stopCh      chan struct{}
-	closeOnce   sync.Once
+	cfg                  VirtualConfig
+	backend              virtualBackend
+	mu                   sync.Mutex
+	state                PowerState
+	lastActive, frozenAt time.Time
+	leases               int
+	keepAwake            bool
+	hasTakeover          func() bool
+	now                  func() time.Time
+	stopCh               chan struct{}
+	closeOnce            sync.Once
 }
 
 func newVirtualManager(cfg VirtualConfig, backend virtualBackend) *virtualManager {
@@ -111,17 +96,10 @@ func newVirtualManager(cfg VirtualConfig, backend virtualBackend) *virtualManage
 		backend = newPlatformVirtualBackend()
 	}
 	cfg = normalizeVirtualConfig(cfg)
-	m := &virtualManager{
-		cfg:     cfg,
-		backend: backend,
-		state:   PowerStopped,
-		now:     time.Now,
-		stopCh:  make(chan struct{}),
-	}
+	m := &virtualManager{cfg: cfg, backend: backend, state: PowerStopped, now: time.Now, stopCh: make(chan struct{})}
 	go m.idleLoop()
 	return m
 }
-
 func (m *virtualManager) idleLoop() {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -134,13 +112,11 @@ func (m *virtualManager) idleLoop() {
 		}
 	}
 }
-
 func (m *virtualManager) SetHasTakeover(fn func() bool) {
 	m.mu.Lock()
 	m.hasTakeover = fn
 	m.mu.Unlock()
 }
-
 func (m *virtualManager) isVirtualModeLocked(probe ProbeInfo) bool {
 	if !probe.VirtualSupported {
 		return false
@@ -154,55 +130,40 @@ func (m *virtualManager) isVirtualModeLocked(probe ProbeInfo) bool {
 		return !probe.HasNativeDisplay
 	}
 }
-
 func (m *virtualManager) Status() VirtualStatus {
 	probe := m.backend.Probe()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	useVirtual := m.isVirtualModeLocked(probe)
-	st := VirtualStatus{
-		Virtual:        useVirtual,
-		KeepAwake:      m.keepAwake,
-		DisplayServer:  probe.DisplayServer,
-		VirtualReady:   probe.VirtualReady,
-		UsingNative:    probe.HasNativeDisplay && !useVirtual,
-		InstallCommand: probe.InstallCommand,
-	}
+	st := VirtualStatus{Virtual: useVirtual, KeepAwake: m.keepAwake, DisplayServer: probe.DisplayServer, VirtualReady: probe.VirtualReady, UsingNative: probe.HasNativeDisplay && !useVirtual, InstallCommand: probe.InstallCommand}
 	if useVirtual {
 		st.PowerState = m.state
 		if !probe.VirtualReady {
-			st.Installable = probe.Installable
-			st.MissingDeps = append([]string(nil), probe.MissingDeps...)
+			st.Installable, st.MissingDeps = probe.Installable, append([]string(nil), probe.MissingDeps...)
 		}
 	}
 	return st
 }
-
 func (m *virtualManager) Env() []string {
 	probe := m.backend.Probe()
 	m.mu.Lock()
-	useVirtual := m.isVirtualModeLocked(probe)
-	state := m.state
+	useVirtual, state := m.isVirtualModeLocked(probe), m.state
 	m.mu.Unlock()
 	if !useVirtual || state == PowerStopped {
 		return nil
 	}
 	return m.backend.Env()
 }
-
 func (m *virtualManager) Touch() {
 	m.mu.Lock()
 	m.lastActive = m.now()
 	m.mu.Unlock()
 }
-
 func (m *virtualManager) AcquireLease() func() {
 	m.mu.Lock()
 	m.leases++
 	m.lastActive = m.now()
 	m.mu.Unlock()
-
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -215,12 +176,10 @@ func (m *virtualManager) AcquireLease() func() {
 		})
 	}
 }
-
 func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 	probe := m.backend.Probe()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if !m.isVirtualModeLocked(probe) {
 		return false, nil
 	}
@@ -230,7 +189,6 @@ func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 		}
 		return true, errors.New("virtual desktop environment is not ready")
 	}
-
 	switch m.state {
 	case PowerRunning:
 		m.lastActive = m.now()
@@ -253,18 +211,13 @@ func (m *virtualManager) EnsureAwake(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 }
-
 func (m *virtualManager) Power(ctx context.Context, action string) error {
-	act := strings.ToLower(strings.TrimSpace(action))
-	probe := m.backend.Probe()
-
+	act, probe := strings.ToLower(strings.TrimSpace(action)), m.backend.Probe()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if !m.isVirtualModeLocked(probe) {
 		return errors.New("virtual desktop power control is not available in native desktop mode")
 	}
-
 	switch act {
 	case "wake", "start", "resume":
 		if !probe.VirtualReady {
@@ -291,7 +244,6 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 			m.frozenAt = time.Time{}
 			return nil
 		}
-
 	case "freeze":
 		if m.state == PowerStopped {
 			return errors.New("virtual desktop is already stopped")
@@ -305,7 +257,6 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 		m.state = PowerFrozen
 		m.frozenAt = m.now()
 		return nil
-
 	case "stop":
 		if m.state == PowerStopped {
 			return nil
@@ -316,28 +267,22 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 		if err := m.backend.Stop(); err != nil {
 			return err
 		}
-		m.state = PowerStopped
-		m.frozenAt = time.Time{}
+		m.state, m.frozenAt = PowerStopped, time.Time{}
 		return nil
-
 	case "keep_awake":
 		m.keepAwake = true
 		m.lastActive = m.now()
 		return nil
-
 	case "allow_sleep":
 		m.keepAwake = false
 		m.lastActive = m.now()
 		return nil
-
 	default:
 		return errors.New("unsupported power action (supported: wake / freeze / stop / keep_awake / allow_sleep)")
 	}
 }
-
 func (m *virtualManager) CheckIdle(ctx context.Context) {
 	probe := m.backend.Probe()
-
 	m.mu.Lock()
 	if !m.isVirtualModeLocked(probe) || m.state == PowerStopped {
 		m.mu.Unlock()
@@ -349,30 +294,20 @@ func (m *virtualManager) CheckIdle(ctx context.Context) {
 	}
 	takeoverFn := m.hasTakeover
 	m.mu.Unlock()
-
 	if takeoverFn != nil && takeoverFn() {
 		return
 	}
-
 	now := m.now()
-
 	m.mu.Lock()
 	if m.leases > 0 || m.keepAwake {
 		m.mu.Unlock()
 		return
 	}
-	state := m.state
-	lastActive := m.lastActive
-	frozenAt := m.frozenAt
-	idleFreeze := m.cfg.IdleFreeze
-	idleStop := m.cfg.IdleStop
-	stopOnlyNoWin := m.cfg.StopOnlyWhenNoWindows
-
+	state, lastActive, frozenAt, idleFreeze, idleStop, stopOnlyNoWin := m.state, m.lastActive, m.frozenAt, m.cfg.IdleFreeze, m.cfg.IdleStop, m.cfg.StopOnlyWhenNoWindows
 	if state == PowerRunning {
 		if idleFreeze > 0 && !lastActive.IsZero() && now.Sub(lastActive) >= idleFreeze {
 			if err := m.backend.Freeze(); err == nil {
-				m.state = PowerFrozen
-				m.frozenAt = now
+				m.state, m.frozenAt = PowerFrozen, now
 			}
 			m.mu.Unlock()
 			return
@@ -385,7 +320,6 @@ func (m *virtualManager) CheckIdle(ctx context.Context) {
 		m.mu.Unlock()
 		return
 	}
-
 	if state == PowerFrozen {
 		if idleStop > 0 && !frozenAt.IsZero() && now.Sub(frozenAt) >= idleStop {
 			m.mu.Unlock()
@@ -395,7 +329,6 @@ func (m *virtualManager) CheckIdle(ctx context.Context) {
 	}
 	m.mu.Unlock()
 }
-
 func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin bool) {
 	if stopOnlyNoWin {
 		m.mu.Lock()
@@ -404,15 +337,12 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 			_ = m.backend.Resume()
 		}
 		m.mu.Unlock()
-
 		hasWin, err := m.backend.HasWindows(ctx)
-
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if m.leases > 0 || m.keepAwake {
 			if wasFrozen && m.state == PowerFrozen {
-				m.state = PowerRunning
-				m.frozenAt = time.Time{}
+				m.state, m.frozenAt = PowerRunning, time.Time{}
 				m.lastActive = m.now()
 			}
 			return
@@ -424,11 +354,9 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 			return
 		}
 		_ = m.backend.Stop()
-		m.state = PowerStopped
-		m.frozenAt = time.Time{}
+		m.state, m.frozenAt = PowerStopped, time.Time{}
 		return
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.leases > 0 || m.keepAwake || m.state == PowerStopped {
@@ -438,28 +366,18 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 		_ = m.backend.Resume()
 	}
 	_ = m.backend.Stop()
-	m.state = PowerStopped
-	m.frozenAt = time.Time{}
+	m.state, m.frozenAt = PowerStopped, time.Time{}
 }
-
 func (m *virtualManager) Setup(ctx context.Context) (*SetupResult, error) {
 	probe := m.backend.Probe()
 	if !probe.VirtualSupported {
-		return &SetupResult{
-			OK:    false,
-			Error: "virtual desktop installation is not required on this OS",
-		}, nil
+		return &SetupResult{OK: false, Error: "virtual desktop installation is not required on this OS"}, nil
 	}
 	if probe.VirtualReady {
-		return &SetupResult{
-			OK:           true,
-			AlreadyReady: true,
-			Output:       "virtual desktop dependencies are ready",
-		}, nil
+		return &SetupResult{OK: true, AlreadyReady: true, Output: "virtual desktop dependencies are ready"}, nil
 	}
 	return m.backend.Install(ctx)
 }
-
 func (m *virtualManager) Close() {
 	m.closeOnce.Do(func() {
 		close(m.stopCh)
@@ -474,7 +392,6 @@ func (m *virtualManager) Close() {
 		}
 	})
 }
-
 func mergeEnv(base, extra []string) []string {
 	if len(extra) == 0 {
 		return base
@@ -485,14 +402,12 @@ func mergeEnv(base, extra []string) []string {
 			m[k] = v
 		}
 	}
-	out := make([]string, 0, len(base)+len(extra))
-	seen := make(map[string]bool, len(extra))
+	out, seen := make([]string, 0, len(base)+len(extra)), make(map[string]bool, len(extra))
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
 		if ok {
 			if v, override := m[k]; override {
-				out = append(out, k+"="+v)
-				seen[k] = true
+				out, seen[k] = append(out, k+"="+v), true
 				continue
 			}
 		}

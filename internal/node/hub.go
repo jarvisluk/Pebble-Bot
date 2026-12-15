@@ -1,6 +1,12 @@
 package node
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/update"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -14,22 +20,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/diaglog"
-	"bot-hub/internal/harness"
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/update"
 )
 
-const (
-	PermFiles   = "files"
-	PermExec    = "exec"
-	PermDesktop = "desktop"
-	PermAgent   = "agent"
-
-	defaultDisconnectGracePeriod = 30 * time.Second
-)
+const PermFiles, PermExec, PermDesktop, PermAgent, defaultDisconnectGracePeriod = "files", "exec", "desktop", "agent", 30 * time.Second
 
 var validNodeIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
@@ -37,7 +30,6 @@ func IsValidNodeID(id string) bool {
 	id = strings.TrimSpace(id)
 	return id != "" && id != "." && id != ".." && validNodeIDRe.MatchString(id)
 }
-
 func ValidPerms(in []string) []string {
 	has := make(map[string]bool, len(in))
 	for _, p := range in {
@@ -51,7 +43,6 @@ func ValidPerms(in []string) []string {
 	}
 	return out
 }
-
 func PermLabel(p string) string {
 	switch p {
 	case PermFiles:
@@ -66,25 +57,15 @@ func PermLabel(p string) string {
 		return p
 	}
 }
-
 func RequiredPerm(action string) (string, error) {
 	switch action {
-	case "file_read", "file_write", "file_list",
-		"project_probe", "project_context", "project_attach", "project_sync", "project_checkout":
+	case "file_read", "file_write", "file_list", "project_probe", "project_context", "project_attach", "project_sync", "project_checkout":
 		return PermFiles, nil
 	case "exec", "osascript", "secret_write", "secret_revoke":
 		return PermExec, nil
-	case "screenshot", "open",
-		"desktop_status", "desktop_permissions", "desktop_permission_request",
-		"desktop_windows", "desktop_focus",
-		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input",
-		"desktop_setup", "desktop_power":
+	case "screenshot", "open", "desktop_status", "desktop_permissions", "desktop_permission_request", "desktop_windows", "desktop_focus", "desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input", "desktop_setup", "desktop_power":
 		return PermDesktop, nil
-	case "agent_start", "agent_send", "agent_cancel",
-		"worktree_prepare", "worktree_checkpoint", "worktree_diff",
-		"worktree_land", "worktree_rollback", "worktree_remove",
-		"worktree_ensure_target", "worktree_cleanup_target",
-		"worktree_list", "worktree_prune":
+	case "agent_start", "agent_send", "agent_cancel", "worktree_prepare", "worktree_checkpoint", "worktree_diff", "worktree_land", "worktree_rollback", "worktree_remove", "worktree_ensure_target", "worktree_cleanup_target", "worktree_list", "worktree_prune":
 		return PermAgent, nil
 	case "embed":
 		return "", nil
@@ -92,11 +73,9 @@ func RequiredPerm(action string) (string, error) {
 		return "", fmt.Errorf("unsupported node action %q", action)
 	}
 }
-
 func RequiredPermForCall(action string, rawArgs json.RawMessage) (string, error) {
 	return RequiredPermForCallOnOS(action, rawArgs, runtime.GOOS)
 }
-
 func RequiredPermForCallOnOS(action string, rawArgs json.RawMessage, _ string) (string, error) {
 	if action == "open" {
 		var args struct {
@@ -105,8 +84,7 @@ func RequiredPermForCallOnOS(action string, rawArgs json.RawMessage, _ string) (
 		}
 		if len(rawArgs) > 0 && json.Unmarshal(rawArgs, &args) == nil {
 			target := strings.TrimSpace(args.Target)
-			app := strings.TrimSpace(args.App)
-			if app == "" && isSafeDesktopOpenURL(target) {
+			if app := strings.TrimSpace(args.App); app == "" && isSafeDesktopOpenURL(target) {
 				return PermDesktop, nil
 			}
 		}
@@ -114,7 +92,6 @@ func RequiredPermForCallOnOS(action string, rawArgs json.RawMessage, _ string) (
 	}
 	return RequiredPerm(action)
 }
-
 func permissionRank(mode string) (int, bool) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case config.PermissionModePlan:
@@ -127,7 +104,6 @@ func permissionRank(mode string) (int, bool) {
 		return 0, false
 	}
 }
-
 func IntersectPermissionMode(requested, ceiling string) string {
 	req := strings.ToLower(strings.TrimSpace(requested))
 	if req == "" {
@@ -143,18 +119,13 @@ func IntersectPermissionMode(requested, ceiling string) string {
 	}
 	rRank, rOK := permissionRank(req)
 	if !rOK {
-		req = config.PermissionModeAsk
-		rRank = 1
+		req, rRank = config.PermissionModeAsk, 1
 	}
 	cRank, cOK := permissionRank(ceil)
 	if !cOK {
-		ceil = config.PermissionModePlan
-		cRank = 0
+		ceil, cRank = config.PermissionModePlan, 0
 	}
-	if cRank < rRank {
-		return ceil
-	}
-	return req
+	return zzPick(cRank < rRank, ceil, req)
 }
 
 type NodeHarnessInfo struct {
@@ -165,7 +136,6 @@ type NodeHarnessInfo struct {
 	AuthDetail             string                         `json:"authDetail,omitempty"`
 	PermissionCapabilities harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
 }
-
 type NodeWorkspace struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
@@ -184,7 +154,6 @@ type NodeWorkspace struct {
 func (w NodeWorkspace) IsSyncEnabled() bool {
 	return strings.TrimSpace(w.ProjectID) != "" && (w.SyncEnabled == nil || *w.SyncEnabled)
 }
-
 func cloneBoolPtr(p *bool) *bool {
 	if p == nil {
 		return nil
@@ -192,7 +161,6 @@ func cloneBoolPtr(p *bool) *bool {
 	v := *p
 	return &v
 }
-
 func equalBoolPtr(a, b *bool) bool {
 	if a == nil && b == nil {
 		return true
@@ -202,14 +170,12 @@ func equalBoolPtr(a, b *bool) bool {
 	}
 	return *a == *b
 }
-
 func cloneNodeWorkspace(ws NodeWorkspace) NodeWorkspace {
 	cp := ws
 	cp.SyncEnabled = cloneBoolPtr(ws.SyncEnabled)
 	cp.ShadowWIP = cloneBoolPtr(ws.ShadowWIP)
 	return cp
 }
-
 func cloneNodeWorkspaces(in []NodeWorkspace) []NodeWorkspace {
 	if len(in) == 0 {
 		return nil
@@ -220,40 +186,23 @@ func cloneNodeWorkspaces(in []NodeWorkspace) []NodeWorkspace {
 	}
 	return out
 }
-
 func equalNodeWorkspaces(a, b []NodeWorkspace) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].ID != b[i].ID ||
-			a[i].Name != b[i].Name ||
-			a[i].Path != b[i].Path ||
-			a[i].IsGit != b[i].IsGit ||
-			a[i].DefaultBranch != b[i].DefaultBranch ||
-			a[i].ProjectID != b[i].ProjectID ||
-			!equalBoolPtr(a[i].SyncEnabled, b[i].SyncEnabled) ||
-			a[i].AutoFastForward != b[i].AutoFastForward ||
-			!equalBoolPtr(a[i].ShadowWIP, b[i].ShadowWIP) ||
-			a[i].RootCommit != b[i].RootCommit ||
-			a[i].CanonicalOrigin != b[i].CanonicalOrigin ||
-			a[i].UpstreamURL != b[i].UpstreamURL {
+		if a[i].ID != b[i].ID || a[i].Name != b[i].Name || a[i].Path != b[i].Path || a[i].IsGit != b[i].IsGit || a[i].DefaultBranch != b[i].DefaultBranch || a[i].ProjectID != b[i].ProjectID || !equalBoolPtr(a[i].SyncEnabled, b[i].SyncEnabled) || a[i].AutoFastForward != b[i].AutoFastForward || !equalBoolPtr(a[i].ShadowWIP, b[i].ShadowWIP) || a[i].RootCommit != b[i].RootCommit || a[i].CanonicalOrigin != b[i].CanonicalOrigin || a[i].UpstreamURL != b[i].UpstreamURL {
 			return false
 		}
 	}
 	return true
 }
-
 func equalNodeHarnesses(a, b []NodeHarnessInfo) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if a[i].Kind != b[i].Kind ||
-			a[i].Label != b[i].Label ||
-			a[i].Installed != b[i].Installed ||
-			a[i].AuthStatus != b[i].AuthStatus ||
-			a[i].AuthDetail != b[i].AuthDetail {
+		if a[i].Kind != b[i].Kind || a[i].Label != b[i].Label || a[i].Installed != b[i].Installed || a[i].AuthStatus != b[i].AuthStatus || a[i].AuthDetail != b[i].AuthDetail {
 			return false
 		}
 	}
@@ -300,16 +249,10 @@ type NodeInfo struct {
 func (n NodeInfo) HasCapability(capName string) bool {
 	return protocol.HasCapability(n.Capabilities, capName)
 }
-
 func (n NodeInfo) IsOutdated() bool {
-	return protocol.NormalizeProtocol(n.ProtocolVersion) < protocol.CurrentProtocol ||
-		n.CompatStatus == protocol.CompatOutdated ||
-		n.CompatStatus == protocol.CompatIncompatible
+	return protocol.NormalizeProtocol(n.ProtocolVersion) < protocol.CurrentProtocol || n.CompatStatus == protocol.CompatOutdated || n.CompatStatus == protocol.CompatIncompatible
 }
-
-func (n NodeInfo) IsIncompatible() bool {
-	return n.CompatStatus == protocol.CompatIncompatible
-}
+func (n NodeInfo) IsIncompatible() bool { return n.CompatStatus == protocol.CompatIncompatible }
 
 type PollRequest struct {
 	ID                  string            `json:"id"`
@@ -338,14 +281,12 @@ type PollRequest struct {
 	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
 	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 }
-
 type Command struct {
 	CallID     string          `json:"callId"`
 	Action     string          `json:"action"`
 	Args       json.RawMessage `json:"args,omitempty"`
 	TimeoutSec int             `json:"timeoutSec,omitempty"`
 }
-
 type Result struct {
 	CallID     string `json:"callId"`
 	NodeID     string `json:"nodeId"`
@@ -357,45 +298,36 @@ type Result struct {
 	Error      string `json:"error,omitempty"`
 	SavedPath  string `json:"savedPath,omitempty"`
 }
-
 type NodeAuth struct {
-	TokenID          string
-	AllowedNodeID    string
-	ForbiddenNodeIDs map[string]bool
+	TokenID, AllowedNodeID string
+	ForbiddenNodeIDs       map[string]bool
 }
-
 type nodeEntry struct {
-	info                   NodeInfo
-	ownerTokenID           string
-	lastSeen               time.Time
-	activePolls            int
-	connected              bool
-	inGrace                bool
-	transport              string
-	cmdCh                  chan Command
-	ws                     *wsConn
-	offlineTimer           *time.Timer
-	graceTimer             *time.Timer
-	activeTasks            map[string]struct{}
-	reportedActiveTasks    int
-	rttMs                  int
-	priorityOverride       bool
-	reportedPriorityTier   string
-	reportedPriorityWeight int
+	info                       NodeInfo
+	ownerTokenID               string
+	lastSeen                   time.Time
+	activePolls                int
+	connected, inGrace         bool
+	transport                  string
+	cmdCh                      chan Command
+	ws                         *wsConn
+	offlineTimer, graceTimer   *time.Timer
+	activeTasks                map[string]struct{}
+	reportedActiveTasks, rttMs int
+	priorityOverride           bool
+	reportedPriorityTier       string
+	reportedPriorityWeight     int
 }
-
 type NodeLifecycleHooks struct {
 	OnNodeReconnected   func(nodeID string, info NodeInfo, activeTaskIDs []string)
 	OnNodeOffline       func(nodeID string, activeTaskIDs []string)
 	OnProjectSyncPushed func(nodeID string, payload ProjectSyncPushedPayload)
 }
-
 type AgentTaskCallbacks struct {
 	OnEvent    func(evt AgentEvent)
 	OnApproval func(ctx context.Context, req AgentApprovalRequest) (harness.PermissionResponse, error)
 	OnQuestion func(ctx context.Context, req AgentQuestionRequest) (harness.QuestionResponse, error)
 }
-
 type NodeAgentDispatcher interface {
 	StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error
 	SendAgentTask(ctx context.Context, nodeID string, req AgentSendRequest) error
@@ -406,14 +338,13 @@ type NodeAgentDispatcher interface {
 const defaultMaxIdleAgentTasks = 64
 
 type agentTaskEntry struct {
-	nodeID      string
-	taskID      string
-	dispatchSeq int64
-	cb          AgentTaskCallbacks
-	running     bool
-	doneAt      time.Time
-	ctx         context.Context
-	cancel      context.CancelFunc
+	nodeID, taskID string
+	dispatchSeq    int64
+	cb             AgentTaskCallbacks
+	running        bool
+	doneAt         time.Time
+	ctx            context.Context
+	cancel         context.CancelFunc
 }
 
 var _ NodeAgentDispatcher = (*Registry)(nil)
@@ -434,18 +365,8 @@ type Registry struct {
 }
 
 func NewRegistry(onChange func()) *Registry {
-	return &Registry{
-		nodes:                 make(map[string]*nodeEntry),
-		tokenNode:             make(map[string]string),
-		pending:               make(map[string]chan Result),
-		pendingNode:           make(map[string]string),
-		agentTasks:            make(map[string]*agentTaskEntry),
-		maxIdleAgentTasks:     defaultMaxIdleAgentTasks,
-		disconnectGracePeriod: defaultDisconnectGracePeriod,
-		onChange:              onChange,
-	}
+	return &Registry{nodes: make(map[string]*nodeEntry), tokenNode: make(map[string]string), pending: make(map[string]chan Result), pendingNode: make(map[string]string), agentTasks: make(map[string]*agentTaskEntry), maxIdleAgentTasks: defaultMaxIdleAgentTasks, disconnectGracePeriod: defaultDisconnectGracePeriod, onChange: onChange}
 }
-
 func (r *Registry) RemoveAgentTask(taskID string) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -467,7 +388,6 @@ func (r *Registry) RemoveAgentTask(taskID string) {
 		cancel()
 	}
 }
-
 func (r *Registry) NodeIDForToken(tokenID string) (string, bool) {
 	tokID := strings.TrimSpace(tokenID)
 	if tokID == "" {
@@ -478,7 +398,6 @@ func (r *Registry) NodeIDForToken(tokenID string) (string, bool) {
 	id, ok := r.tokenNode[tokID]
 	return id, ok && id != ""
 }
-
 func (r *Registry) authorizeNodeBindingLocked(id string, e *nodeEntry, exists bool, _ time.Time, auth NodeAuth) error {
 	tokID := strings.TrimSpace(auth.TokenID)
 	if tokID == "" {
@@ -503,12 +422,9 @@ func (r *Registry) authorizeNodeBindingLocked(id string, e *nodeEntry, exists bo
 	}
 	return nil
 }
-
 func (r *Registry) bindNodeOwnershipLocked(id string, e *nodeEntry, auth NodeAuth) {
-	tokID := strings.TrimSpace(auth.TokenID)
-	if tokID != "" {
-		e.ownerTokenID = tokID
-		r.tokenNode[tokID] = id
+	if tokID := strings.TrimSpace(auth.TokenID); tokID != "" {
+		e.ownerTokenID, r.tokenNode[tokID] = tokID, id
 		return
 	}
 	if e.ownerTokenID != "" {
@@ -516,28 +432,22 @@ func (r *Registry) bindNodeOwnershipLocked(id string, e *nodeEntry, auth NodeAut
 		e.ownerTokenID = ""
 	}
 }
-
 func (r *Registry) SetDisconnectGracePeriod(d time.Duration) {
-	if d < 0 {
-		d = 0
-	}
+	d = max(d, 0)
 	r.mu.Lock()
 	r.disconnectGracePeriod = d
 	r.mu.Unlock()
 }
-
 func (r *Registry) SetLifecycleHooks(hooks NodeLifecycleHooks) {
 	r.mu.Lock()
 	r.hooks = hooks
 	r.mu.Unlock()
 }
-
 func (r *Registry) SetUpdateOfferProvider(fn func() NodeUpdateOffer) {
 	r.mu.Lock()
 	r.updateOfferFn = fn
 	r.mu.Unlock()
 }
-
 func (r *Registry) currentUpdateOffer() NodeUpdateOffer {
 	r.mu.Lock()
 	fn := r.updateOfferFn
@@ -546,23 +456,13 @@ func (r *Registry) currentUpdateOffer() NodeUpdateOffer {
 		return fn()
 	}
 	target := update.DetectInstallTarget("")
-	return NodeUpdateOffer{
-		Version:             protocol.AppVersion,
-		Commit:              protocol.BuildCommit,
-		OS:                  runtime.GOOS,
-		Arch:                runtime.GOARCH,
-		InstallKind:         target.Kind,
-		MinNodeVersion:      protocol.MinNodeVersion,
-		SelfBundleAvailable: target.Supported,
-	}
+	return NodeUpdateOffer{Version: protocol.AppVersion, Commit: protocol.BuildCommit, OS: runtime.GOOS, Arch: runtime.GOARCH, InstallKind: target.Kind, MinNodeVersion: protocol.MinNodeVersion, SelfBundleAvailable: target.Supported}
 }
-
 func (r *Registry) notify() {
 	if r.onChange != nil {
 		go r.onChange()
 	}
 }
-
 func isConnectedLocked(e *nodeEntry, now time.Time) bool {
 	if !e.connected {
 		return false
@@ -572,12 +472,9 @@ func isConnectedLocked(e *nodeEntry, now time.Time) bool {
 	}
 	return e.activePolls > 0 || now.Sub(e.lastSeen) < 15*time.Second
 }
-
 func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	info := e.info
-	info.Permissions = append([]string(nil), e.info.Permissions...)
-	info.Capabilities = append([]string(nil), e.info.Capabilities...)
-	info.Harnesses = append([]NodeHarnessInfo(nil), e.info.Harnesses...)
+	info.Permissions, info.Capabilities, info.Harnesses = append([]string(nil), e.info.Permissions...), append([]string(nil), e.info.Capabilities...), append([]NodeHarnessInfo(nil), e.info.Harnesses...)
 	info.Workspaces = cloneNodeWorkspaces(e.info.Workspaces)
 	info.MeshListenAddrs = append([]string(nil), e.info.MeshListenAddrs...)
 	if len(e.activeTasks) > 0 {
@@ -596,30 +493,25 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	if e.reportedActiveTasks > activeCount {
 		activeCount = e.reportedActiveTasks
 	}
-	info.ActiveTaskCount = activeCount
-	info.RTTMs = e.rttMs
+	info.ActiveTaskCount, info.RTTMs = activeCount, e.rttMs
 	info.ProtocolVersion = protocol.NormalizeProtocol(e.info.ProtocolVersion)
 	info.Connected = isConnectedLocked(e, now)
-	info.Reconnecting = e.inGrace
-	info.Transport = e.transport
+	info.Reconnecting, info.Transport = e.inGrace, e.transport
 	if !e.lastSeen.IsZero() {
 		info.LastSeenAt = e.lastSeen.UTC().Format(time.RFC3339)
 	}
 	return info
 }
-
 func (r *Registry) List() []NodeInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := time.Now()
-	out := make([]NodeInfo, 0, len(r.nodes))
+	now, out := time.Now(), make([]NodeInfo, 0, len(r.nodes))
 	for _, e := range r.nodes {
 		out = append(out, snapshotInfoLocked(e, now))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
-
 func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	id := strings.TrimSpace(nodeID)
 	if id == "" {
@@ -633,7 +525,6 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	}
 	return snapshotInfoLocked(e, time.Now()), true
 }
-
 func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 	id := strings.TrimSpace(target)
 	if id == "" {
@@ -643,8 +534,7 @@ func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 	defer r.mu.Unlock()
 	now := time.Now()
 	if e, ok := r.nodes[id]; ok {
-		info := snapshotInfoLocked(e, now)
-		if info.Connected {
+		if info := snapshotInfoLocked(e, now); info.Connected {
 			return info, true
 		}
 	}
@@ -655,8 +545,7 @@ func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 		if !info.Connected {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(info.ID), id) ||
-			strings.EqualFold(strings.TrimSpace(info.Name), id) {
+		if strings.EqualFold(strings.TrimSpace(info.ID), id) || strings.EqualFold(strings.TrimSpace(info.Name), id) {
 			matched = info
 			matches++
 		}
@@ -681,24 +570,20 @@ func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeIn
 		if err != nil {
 			return NodeInfo{}, err
 		}
-		if normTier == "" {
-			normTier = protocol.PeerPriorityStandard
-		}
+		normTier = cmp.Or(normTier, protocol.PeerPriorityStandard)
 	}
 	if weight != nil {
 		if err := protocol.ValidatePriorityWeight(*weight); err != nil {
 			return NodeInfo{}, err
 		}
 	}
-
 	r.mu.Lock()
 	e, ok := r.nodes[id]
 	if !ok {
 		r.mu.Unlock()
 		return NodeInfo{}, fmt.Errorf("node %q not found: %w", id, ErrNodeNotFound)
 	}
-	nextTier := protocol.EffectivePriorityTier(e.info.PriorityTier)
-	nextWeight := e.info.PriorityWeight
+	nextTier, nextWeight := protocol.EffectivePriorityTier(e.info.PriorityTier), e.info.PriorityWeight
 	if tier != nil {
 		nextTier = normTier
 		if weight == nil {
@@ -712,37 +597,23 @@ func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeIn
 		nextWeight = 0
 	}
 	changed := e.info.PriorityTier != nextTier || e.info.PriorityWeight != nextWeight
-	e.info.PriorityTier = nextTier
-	e.info.PriorityWeight = nextWeight
-	e.priorityOverride = true
+	e.info.PriorityTier, e.info.PriorityWeight, e.priorityOverride = nextTier, nextWeight, true
 	snap := snapshotInfoLocked(e, time.Now())
 	r.mu.Unlock()
-
 	if changed {
 		r.notify()
 	}
 	return snap, nil
 }
-
 func (r *Registry) Poll(ctx context.Context, req PollRequest, wait time.Duration) (*Command, error) {
 	return r.PollWithAuth(ctx, req, wait, NodeAuth{})
 }
-
 func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.Duration, auth NodeAuth) (*Command, error) {
 	id := strings.TrimSpace(req.ID)
 	if !IsValidNodeID(id) {
 		return nil, fmt.Errorf("invalid node id %q", req.ID)
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = id
-	}
-	perms := ValidPerms(req.Permissions)
-	proto := protocol.NormalizeProtocol(req.ProtocolVersion)
-	caps := protocol.NormalizeCapabilities(req.Capabilities)
-	ver := strings.TrimSpace(req.Version)
-	now := time.Now()
-
+	name, perms, proto, caps, ver, now := cmp.Or(strings.TrimSpace(req.Name), id), ValidPerms(req.Permissions), protocol.NormalizeProtocol(req.ProtocolVersion), protocol.NormalizeCapabilities(req.Capabilities), strings.TrimSpace(req.Version), time.Now()
 	r.mu.Lock()
 	e, ok := r.nodes[id]
 	if err := r.authorizeNodeBindingLocked(id, e, ok, now, auth); err != nil {
@@ -764,32 +635,12 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
 		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
 	} else {
-		e.reportedPriorityTier = prioTier
-		e.reportedPriorityWeight = prioWeight
-		e.priorityOverride = false
+		e.reportedPriorityTier, e.reportedPriorityWeight, e.priorityOverride = prioTier, prioWeight, false
 	}
 	reportedActive := req.ActiveTaskCount
-	if reportedActive < 0 {
-		reportedActive = 0
-	}
-	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
-	wasConnected := isConnectedLocked(e, now)
-	changed := !ok || !wasConnected ||
-		e.info.Name != name ||
-		e.info.OS != req.OS ||
-		e.info.Arch != req.Arch ||
-		e.info.Hostname != req.Hostname ||
-		e.info.HomeDir != req.HomeDir ||
-		e.info.PriorityTier != prioTier ||
-		e.info.PriorityWeight != prioWeight ||
-		e.info.OnBattery != req.OnBattery ||
-		e.info.ProtocolVersion != proto ||
-		e.info.Version != ver ||
-		e.info.InstallKind != strings.TrimSpace(req.InstallKind) ||
-		e.info.SelfUpdateSupported != req.SelfUpdateSupported ||
-		e.info.UpdateState != strings.TrimSpace(req.UpdateState) ||
-		e.info.CompatStatus != compat.Status ||
-		e.info.CompatReason != compat.Reason ||
+	reportedActive = max(reportedActive, 0)
+	compat, wasConnected := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion), isConnectedLocked(e, now)
+	changed := !ok || !wasConnected || e.info.Name != name || e.info.OS != req.OS || e.info.Arch != req.Arch || e.info.Hostname != req.Hostname || e.info.HomeDir != req.HomeDir || e.info.PriorityTier != prioTier || e.info.PriorityWeight != prioWeight || e.info.OnBattery != req.OnBattery || e.info.ProtocolVersion != proto || e.info.Version != ver || e.info.InstallKind != strings.TrimSpace(req.InstallKind) || e.info.SelfUpdateSupported != req.SelfUpdateSupported || e.info.UpdateState != strings.TrimSpace(req.UpdateState) || e.info.CompatStatus != compat.Status || e.info.CompatReason != compat.Reason ||
 		e.info.RequiredVersion != compat.RequiredVersion ||
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
@@ -800,7 +651,6 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		!slices.Equal(e.info.MeshListenAddrs, req.MeshListenAddrs) ||
 		!slices.Equal(e.info.EmbeddingModels, req.EmbeddingModels) ||
 		e.info.EmbeddingWarm != req.EmbeddingWarm
-
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
 		e.offlineTimer = nil
@@ -809,49 +659,15 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		e.graceTimer.Stop()
 		e.graceTimer = nil
 	}
-	e.inGrace = false
-	e.transport = "poll"
-	e.reportedActiveTasks = reportedActive
-	e.info = NodeInfo{
-		ID:                  id,
-		Name:                name,
-		OS:                  req.OS,
-		Arch:                req.Arch,
-		Hostname:            req.Hostname,
-		HomeDir:             req.HomeDir,
-		PriorityTier:        prioTier,
-		PriorityWeight:      prioWeight,
-		ActiveTaskCount:     reportedActive,
-		OnBattery:           req.OnBattery,
-		Permissions:         perms,
-		ProtocolVersion:     proto,
-		Capabilities:        caps,
-		Version:             ver,
-		InstallKind:         strings.TrimSpace(req.InstallKind),
-		SelfUpdateSupported: req.SelfUpdateSupported,
-		UpdateState:         strings.TrimSpace(req.UpdateState),
-		CompatStatus:        compat.Status,
-		CompatReason:        compat.Reason,
-		RequiredVersion:     compat.RequiredVersion,
-		Harnesses:           append([]NodeHarnessInfo(nil), req.Harnesses...),
-		HarnessesProbed:     req.HarnessesProbed,
-		Workspaces:          cloneNodeWorkspaces(req.Workspaces),
-		MaxPermissionMode:   maxPerm,
-		MeshPeerID:          strings.TrimSpace(req.MeshPeerID),
-		MeshListenAddrs:     append([]string(nil), req.MeshListenAddrs...),
-		EmbeddingModels:     append([]string(nil), req.EmbeddingModels...),
-		EmbeddingWarm:       req.EmbeddingWarm,
-	}
-	e.connected = true
-	e.lastSeen = now
+	e.inGrace, e.transport, e.reportedActiveTasks = false, "poll", reportedActive
+	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
+	e.connected, e.lastSeen = true, now
 	e.activePolls++
 	cmdCh := e.cmdCh
 	r.mu.Unlock()
-
 	if changed {
 		r.notify()
 	}
-
 	defer func() {
 		r.mu.Lock()
 		e.activePolls--
@@ -867,21 +683,18 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 					r.mu.Unlock()
 					return
 				}
-				cur.connected = false
-				cur.offlineTimer = nil
+				cur.connected, cur.offlineTimer = false, nil
 				r.mu.Unlock()
 				r.notify()
 			})
 		}
 		r.mu.Unlock()
 	}()
-
 	if wait <= 0 {
 		wait = 25 * time.Second
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
-
 	select {
 	case cmd := <-cmdCh:
 		return &cmd, nil
@@ -891,7 +704,6 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		return nil, ctx.Err()
 	}
 }
-
 func (r *Registry) Disconnect(nodeID string) {
 	id := strings.TrimSpace(nodeID)
 	if id == "" {
@@ -912,12 +724,9 @@ func (r *Registry) Disconnect(nodeID string) {
 		e.graceTimer = nil
 	}
 	wasConnected := e.connected
-	e.connected = false
-	e.inGrace = false
-	e.reportedActiveTasks = 0
+	e.connected, e.inGrace, e.reportedActiveTasks = false, false, 0
 	ws := e.ws
 	e.ws = nil
-
 	type pendingFail struct {
 		callID string
 		ch     chan Result
@@ -946,10 +755,8 @@ drained:
 		}
 		delete(r.pendingNode, callID)
 	}
-
 	lostTasks, offlineHook := r.failNodeTasksLocked(e)
 	r.mu.Unlock()
-
 	if ws != nil {
 		go ws.closeNormal("node disconnected")
 	}
@@ -964,7 +771,6 @@ drained:
 		r.notify()
 	}
 }
-
 func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(string, []string)) {
 	nodeID := e.info.ID
 	var lost []*agentTaskEntry
@@ -990,7 +796,6 @@ func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(st
 	}
 	return lost, r.hooks.OnNodeOffline
 }
-
 func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlineHook func(string, []string), reason string) {
 	if len(lost) == 0 {
 		return
@@ -999,12 +804,7 @@ func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlin
 	for _, task := range lost {
 		lostIDs = append(lostIDs, task.taskID)
 		if task.cb.OnEvent != nil {
-			task.cb.OnEvent(AgentEvent{
-				TaskID:      task.taskID,
-				DispatchSeq: task.dispatchSeq,
-				Type:        AgentEventError,
-				Error:       reason,
-			})
+			task.cb.OnEvent(AgentEvent{TaskID: task.taskID, DispatchSeq: task.dispatchSeq, Type: AgentEventError, Error: reason})
 		}
 	}
 	sort.Strings(lostIDs)
@@ -1012,7 +812,6 @@ func (r *Registry) notifyLostTasks(nodeID string, lost []*agentTaskEntry, offlin
 		go offlineHook(nodeID, lostIDs)
 	}
 }
-
 func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, timeout time.Duration) (*Result, string, error) {
 	var rawArgs json.RawMessage
 	if args != nil {
@@ -1038,25 +837,15 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 	if timeout > 5*time.Minute {
 		timeout = 5 * time.Minute
 	}
-
 	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, "")
 	if err != nil {
 		return nil, targetID, err
 	}
 	if e.info.IsIncompatible() {
-		ver := e.info.Version
-		minVer := e.info.RequiredVersion
-		if minVer == "" {
-			minVer = protocol.MinNodeVersion
-		}
+		ver, minVer := e.info.Version, e.info.RequiredVersion
+		minVer = cmp.Or(minVer, protocol.MinNodeVersion)
 		r.mu.Unlock()
-		return nil, targetID, &protocol.UpgradeError{
-			Code:           protocol.ErrCodeNodeVersionTooOld,
-			Message:        fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer),
-			MinVersion:     minVer,
-			CurrentVersion: ver,
-			ServerVersion:  protocol.AppVersion,
-		}
+		return nil, targetID, &protocol.UpgradeError{Code: protocol.ErrCodeNodeVersionTooOld, Message: fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer), MinVersion: minVer, CurrentVersion: ver, ServerVersion: protocol.AppVersion}
 	}
 	reqPerm, permErr := RequiredPermForCallOnOS(action, rawArgs, e.info.OS)
 	if permErr != nil {
@@ -1067,30 +856,17 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 		r.mu.Unlock()
 		return nil, targetID, fmt.Errorf("node %q does not have %q permission enabled", targetID, PermLabel(reqPerm))
 	}
-
-	callID := newCallID()
-	resCh := make(chan Result, 1)
-	r.pending[callID] = resCh
-	r.pendingNode[callID] = targetID
-	cmdCh := e.cmdCh
-	ws := e.ws
-	inGrace := e.inGrace
+	callID, resCh := newCallID(), make(chan Result, 1)
+	r.pending[callID], r.pendingNode[callID] = resCh, targetID
+	cmdCh, ws, inGrace := e.cmdCh, e.ws, e.inGrace
 	r.mu.Unlock()
-
 	defer func() {
 		r.mu.Lock()
 		delete(r.pending, callID)
 		delete(r.pendingNode, callID)
 		r.mu.Unlock()
 	}()
-
-	cmd := Command{
-		CallID:     callID,
-		Action:     action,
-		Args:       rawArgs,
-		TimeoutSec: int(timeout.Seconds()),
-	}
-
+	cmd := Command{CallID: callID, Action: action, Args: rawArgs, TimeoutSec: int(timeout.Seconds())}
 	if ws != nil {
 		if werr := ws.writeFrame(ctx, FrameRPCCall, cmd); werr != nil {
 			return nil, targetID, fmt.Errorf("failed to send rpc_call to node %q: %w", targetID, werr)
@@ -1109,15 +885,11 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 			return nil, targetID, ctx.Err()
 		}
 	}
-
 	waitTimer := time.NewTimer(timeout)
 	defer waitTimer.Stop()
-
 	select {
 	case res := <-resCh:
-		if res.NodeID == "" {
-			res.NodeID = targetID
-		}
+		res.NodeID = cmp.Or(res.NodeID, targetID)
 		return &res, targetID, nil
 	case <-waitTimer.C:
 		return nil, targetID, fmt.Errorf("node %q timed out (%s)", targetID, timeout)
@@ -1125,7 +897,6 @@ func (r *Registry) Call(ctx context.Context, nodeID, action string, args any, ti
 		return nil, targetID, ctx.Err()
 	}
 }
-
 func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *nodeEntry, error) {
 	targetID := strings.TrimSpace(nodeID)
 	r.mu.Lock()
@@ -1149,7 +920,6 @@ func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *
 			return "", nil, fmt.Errorf("multiple devices connected (%s); specify nodeId", strings.Join(connected, ", "))
 		}
 	}
-
 	e, ok := r.nodes[targetID]
 	if !ok || !isConnectedLocked(e, now) {
 		r.mu.Unlock()
@@ -1161,7 +931,6 @@ func (r *Registry) resolveConnectedNodeLocked(nodeID, reqPerm string) (string, *
 	}
 	return targetID, e, nil
 }
-
 func (r *Registry) DeliverFromNode(senderNodeID string, res Result) bool {
 	if res.CallID == "" {
 		return false
@@ -1173,8 +942,7 @@ func (r *Registry) DeliverFromNode(senderNodeID string, res Result) bool {
 		r.mu.Unlock()
 		return false
 	}
-	expectedNode := strings.TrimSpace(r.pendingNode[res.CallID])
-	if expectedNode != "" && sender != "" && expectedNode != sender {
+	if expectedNode := strings.TrimSpace(r.pendingNode[res.CallID]); expectedNode != "" && sender != "" && expectedNode != sender {
 		r.mu.Unlock()
 		return false
 	}
@@ -1191,11 +959,7 @@ func (r *Registry) DeliverFromNode(senderNodeID string, res Result) bool {
 		return false
 	}
 }
-
-func (r *Registry) Deliver(res Result) bool {
-	return r.DeliverFromNode(res.NodeID, res)
-}
-
+func (r *Registry) Deliver(res Result) bool { return r.DeliverFromNode(res.NodeID, res) }
 func newCallID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])

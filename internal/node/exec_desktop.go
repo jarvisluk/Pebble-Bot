@@ -20,20 +20,14 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 	var slotArgs struct {
 		Slot string `json:"slot"`
 	}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &slotArgs)
-	}
+	zzIf(len(raw) > 0, func() { _ = json.Unmarshal(raw, &slotArgs) })
 	eng, err := a.desktopPool().ForSlot(slotArgs.Slot)
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	jsonOut := func(v any, err error) Result {
 		if err != nil {
-			a.emitDiag("warn", "desktop", "node desktop action failed", map[string]string{
-				"action": action,
-				"slot":   slotArgs.Slot,
-				"err":    err.Error(),
-			})
+			a.emitDiag("warn", "desktop", "node desktop action failed", map[string]string{"action": action, "slot": slotArgs.Slot, "err": err.Error()})
 			return Result{OK: false, Error: err.Error()}
 		}
 		b, merr := json.Marshal(v)
@@ -42,7 +36,6 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		}
 		return Result{OK: true, Output: string(b)}
 	}
-
 	switch action {
 	case "desktop_status":
 		st, err := eng.Status(ctx)
@@ -59,17 +52,11 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Permission) == "" {
 			return Result{OK: false, Error: "permission is required"}
 		}
-		res, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
-			ID:           args.Permission,
-			OpenSettings: args.OpenSettings,
-			Reset:        args.Reset,
-		})
+		res, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{ID: args.Permission, OpenSettings: args.OpenSettings, Reset: args.Reset})
 		return jsonOut(res, err)
 	case "desktop_windows":
 		wins, err := eng.Windows(ctx)
-		if wins == nil {
-			wins = []desktop.WindowInfo{}
-		}
+		zzIf(wins == nil, func() { wins = []desktop.WindowInfo{} })
 		return jsonOut(map[string]any{"windows": wins}, err)
 	case "desktop_focus":
 		var args struct {
@@ -97,45 +84,20 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			IfNoneMatchHash string `json:"ifNoneMatchHash"`
 		}
 		_ = json.Unmarshal(raw, &args)
-		if args.MaxDim <= 0 {
-			args.MaxDim = 640
-		}
-		if args.Quality <= 0 {
-			args.Quality = 62
-		}
+		zzIf(args.MaxDim <= 0, func() { args.MaxDim = 640 })
+		zzIf(args.Quality <= 0, func() { args.Quality = 62 })
 		fr, hash, powerState, err := eng.FrameIfAwake(ctx, args.MaxDim, args.Quality)
 		if errors.Is(err, desktop.ErrVirtualScreenAsleep) {
-			return jsonOut(map[string]any{
-				"asleep":     true,
-				"powerState": string(powerState),
-			}, nil)
+			return jsonOut(map[string]any{"asleep": true, "powerState": string(powerState)}, nil)
 		}
 		if err != nil {
-			a.emitDiag("warn", "desktop", "node desktop_thumb failed", map[string]string{
-				"slot": slotArgs.Slot,
-				"err":  err.Error(),
-			})
+			a.emitDiag("warn", "desktop", "node desktop_thumb failed", map[string]string{"slot": slotArgs.Slot, "err": err.Error()})
 			return Result{OK: false, Error: err.Error()}
 		}
 		if args.IfNoneMatchHash != "" && hash == args.IfNoneMatchHash {
-			return jsonOut(map[string]any{
-				"unchanged":  true,
-				"hash":       hash,
-				"powerState": string(powerState),
-			}, nil)
+			return jsonOut(map[string]any{"unchanged": true, "hash": hash, "powerState": string(powerState)}, nil)
 		}
-		return jsonOut(map[string]any{
-			"jpegBase64":    fr.JPEGBase64,
-			"imageWidth":    fr.ImageWidth,
-			"imageHeight":   fr.ImageHeight,
-			"logicalX":      fr.LogicalX,
-			"logicalY":      fr.LogicalY,
-			"logicalWidth":  fr.LogicalWidth,
-			"logicalHeight": fr.LogicalHeight,
-			"hash":          hash,
-			"powerState":    string(powerState),
-			"timestamp":     fr.Timestamp,
-		}, nil)
+		return jsonOut(map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(powerState), "timestamp": fr.Timestamp}, nil)
 	case "desktop_input":
 		var ev desktop.UnifiedInput
 		if err := json.Unmarshal(raw, &ev); err != nil {
@@ -168,48 +130,34 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		return Result{OK: false, Error: "unknown desktop action"}
 	}
 }
-
 func (a *Agent) takeScreenshot(ctx context.Context, raw json.RawMessage) Result {
 	var args struct {
 		MaxWidth int `json:"maxWidth"`
 	}
 	_ = json.Unmarshal(raw, &args)
 	maxWidth := args.MaxWidth
-	if maxWidth <= 0 {
-		maxWidth = 1920
-	}
-
+	zzIf(maxWidth <= 0, func() { maxWidth = 1920 })
 	tmpDir, err := os.MkdirTemp("", "pebble-shot-*")
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	defer os.RemoveAll(tmpDir)
-
 	switch runtime.GOOS {
 	case "darwin":
 		pngPath := filepath.Join(tmpDir, "screen.png")
 		capCmd := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-t", "png", pngPath)
 		if out, err := capCmd.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = err.Error()
-			}
+			zzIf(msg == "", func() { msg = err.Error() })
 			return Result{OK: false, Error: fmt.Sprintf("screencapture failed (check System Settings -> Privacy & Security -> Screen Recording for Pebble): %s", msg)}
 		}
-
 		jpgPath := filepath.Join(tmpDir, "screen.jpg")
 		sipsCmd := exec.CommandContext(ctx, "/usr/bin/sips", "-Z", strconv.Itoa(maxWidth), "-s", "format", "jpeg", "-s", "formatOptions", "80", pngPath, "--out", jpgPath)
 		if err := sipsCmd.Run(); err == nil {
 			if data, rerr := os.ReadFile(jpgPath); rerr == nil && len(data) > 0 && len(data) <= maxScreenshotBytes {
-				return Result{
-					OK:         true,
-					MimeType:   "image/jpeg",
-					DataBase64: base64.StdEncoding.EncodeToString(data),
-					Output:     fmt.Sprintf("captured %d bytes (image/jpeg)", len(data)),
-				}
+				return Result{OK: true, MimeType: "image/jpeg", DataBase64: base64.StdEncoding.EncodeToString(data), Output: fmt.Sprintf("captured %d bytes (image/jpeg)", len(data))}
 			}
 		}
-
 		data, err := os.ReadFile(pngPath)
 		if err != nil {
 			return Result{OK: false, Error: err.Error()}
@@ -217,13 +165,7 @@ func (a *Agent) takeScreenshot(ctx context.Context, raw json.RawMessage) Result 
 		if len(data) > maxScreenshotBytes {
 			return Result{OK: false, Error: fmt.Sprintf("screenshot too large (%d bytes)", len(data))}
 		}
-		return Result{
-			OK:         true,
-			MimeType:   "image/png",
-			DataBase64: base64.StdEncoding.EncodeToString(data),
-			Output:     fmt.Sprintf("captured %d bytes (image/png)", len(data)),
-		}
-
+		return Result{OK: true, MimeType: "image/png", DataBase64: base64.StdEncoding.EncodeToString(data), Output: fmt.Sprintf("captured %d bytes (image/png)", len(data))}
 	case "windows":
 		jpgPath := filepath.Join(tmpDir, "screen.jpg")
 		ps := `
@@ -244,15 +186,10 @@ $bmp.Save($env:BOTHUB_SHOT_PATH, [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $bmp.Dispose()
 `
 		c := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-		c.Env = append(os.Environ(),
-			"BOTHUB_SHOT_PATH="+jpgPath,
-			"BOTHUB_SHOT_MAXW="+strconv.Itoa(maxWidth),
-		)
+		c.Env = append(os.Environ(), "BOTHUB_SHOT_PATH="+jpgPath, "BOTHUB_SHOT_MAXW="+strconv.Itoa(maxWidth))
 		if out, err := c.CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
-			if msg == "" {
-				msg = err.Error()
-			}
+			zzIf(msg == "", func() { msg = err.Error() })
 			return Result{OK: false, Error: fmt.Sprintf("windows screenshot failed: %s", msg)}
 		}
 		data, err := os.ReadFile(jpgPath)
@@ -262,30 +199,17 @@ $bmp.Dispose()
 		if len(data) > maxScreenshotBytes {
 			return Result{OK: false, Error: fmt.Sprintf("screenshot too large (%d bytes)", len(data))}
 		}
-		return Result{
-			OK:         true,
-			MimeType:   "image/jpeg",
-			DataBase64: base64.StdEncoding.EncodeToString(data),
-			Output:     fmt.Sprintf("captured %d bytes (image/jpeg)", len(data)),
-		}
-
+		return Result{OK: true, MimeType: "image/jpeg", DataBase64: base64.StdEncoding.EncodeToString(data), Output: fmt.Sprintf("captured %d bytes (image/jpeg)", len(data))}
 	case "linux":
 		fr, err := a.desktopEngine().Frame(ctx, "", maxWidth, 80)
 		if err != nil {
 			return Result{OK: false, Error: fmt.Sprintf("linux screenshot failed: %v", err)}
 		}
-		return Result{
-			OK:         true,
-			MimeType:   "image/jpeg",
-			DataBase64: fr.JPEGBase64,
-			Output:     fmt.Sprintf("captured %dx%d (image/jpeg)", fr.ImageWidth, fr.ImageHeight),
-		}
-
+		return Result{OK: true, MimeType: "image/jpeg", DataBase64: fr.JPEGBase64, Output: fmt.Sprintf("captured %dx%d (image/jpeg)", fr.ImageWidth, fr.ImageHeight)}
 	default:
 		return Result{OK: false, Error: "screenshot is supported on macOS, Windows, and Linux nodes"}
 	}
 }
-
 func (a *Agent) runOSAScript(ctx context.Context, raw json.RawMessage) Result {
 	var args struct {
 		Script   string `json:"script"`
@@ -300,31 +224,24 @@ func (a *Agent) runOSAScript(ctx context.Context, raw json.RawMessage) Result {
 	}
 	return Result{OK: true, Output: out}
 }
-
 func RunOSAScript(ctx context.Context, script, language string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", errors.New("osascript is only supported on macOS")
 	}
 	var cmdArgs []string
-	if strings.EqualFold(language, "JavaScript") || strings.EqualFold(language, "jxa") {
-		cmdArgs = append(cmdArgs, "-l", "JavaScript")
-	}
+	zzIf(strings.EqualFold(language, "JavaScript") || strings.EqualFold(language, "jxa"), func() { cmdArgs = append(cmdArgs, "-l", "JavaScript") })
 	cmdArgs = append(cmdArgs, "-")
 	c := exec.CommandContext(ctx, "/usr/bin/osascript", cmdArgs...)
 	c.Stdin = strings.NewReader(script)
 	buf := &limitedBuffer{limit: maxExecOutputBytes}
-	c.Stdout = buf
-	c.Stderr = buf
+	c.Stdout, c.Stderr = buf, buf
 	if err := c.Run(); err != nil {
 		out := strings.TrimSpace(buf.String())
-		if out == "" {
-			out = err.Error()
-		}
+		zzIf(out == "", func() { out = err.Error() })
 		return "", errors.New(out)
 	}
 	return strings.TrimRight(buf.String(), "\r\n"), nil
 }
-
 func (a *Agent) openTarget(ctx context.Context, raw json.RawMessage) Result {
 	var args struct {
 		Target string `json:"target"`
@@ -338,7 +255,6 @@ func (a *Agent) openTarget(ctx context.Context, raw json.RawMessage) Result {
 	}
 	return Result{OK: true, Output: "opened"}
 }
-
 func isSafeDesktopOpenURL(target string) bool {
 	target = strings.TrimSpace(target)
 	if target == "" || strings.HasPrefix(target, "-") || strings.ContainsAny(target, "\x00\r\n\"") {
@@ -358,7 +274,6 @@ func isSafeDesktopOpenURL(target string) bool {
 		return false
 	}
 }
-
 func hasBlockedOpenScheme(target string) (string, bool) {
 	if len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':' {
 		if len(target) == 2 || target[2] == '\\' || target[2] == '/' {
@@ -377,10 +292,8 @@ func hasBlockedOpenScheme(target string) (string, bool) {
 		return scheme, true
 	}
 }
-
 func OpenTarget(ctx context.Context, target, app, homeDir string) error {
-	target = strings.TrimSpace(target)
-	app = strings.TrimSpace(app)
+	target, app = strings.TrimSpace(target), strings.TrimSpace(app)
 	if target == "" && app == "" {
 		return errors.New("target or app is required")
 	}
@@ -404,24 +317,17 @@ func OpenTarget(ctx context.Context, target, app, homeDir string) error {
 			target = expandHome(target, homeDir)
 		}
 	}
-
 	var c *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
 		var cmdArgs []string
-		if app != "" {
-			cmdArgs = append(cmdArgs, "-a", app)
-		}
-		if target != "" {
-			cmdArgs = append(cmdArgs, target)
-		}
+		zzIf(app != "", func() { cmdArgs = append(cmdArgs, "-a", app) })
+		zzIf(target != "", func() { cmdArgs = append(cmdArgs, target) })
 		c = exec.CommandContext(ctx, "/usr/bin/open", cmdArgs...)
 	case "windows":
 		if app != "" {
 			var cmdArgs []string
-			if target != "" {
-				cmdArgs = append(cmdArgs, target)
-			}
+			zzIf(target != "", func() { cmdArgs = append(cmdArgs, target) })
 			c = exec.CommandContext(ctx, app, cmdArgs...)
 		} else {
 			if strings.ContainsRune(target, '"') {
@@ -432,9 +338,7 @@ func OpenTarget(ctx context.Context, target, app, homeDir string) error {
 	case "linux":
 		if app != "" {
 			var cmdArgs []string
-			if target != "" {
-				cmdArgs = append(cmdArgs, target)
-			}
+			zzIf(target != "", func() { cmdArgs = append(cmdArgs, target) })
 			c = exec.CommandContext(ctx, app, cmdArgs...)
 		} else {
 			c = exec.CommandContext(ctx, "xdg-open", target)
@@ -442,12 +346,9 @@ func OpenTarget(ctx context.Context, target, app, homeDir string) error {
 	default:
 		return errors.New("open is supported on macOS, Windows, and Linux")
 	}
-
 	if out, err := c.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
+		zzIf(msg == "", func() { msg = err.Error() })
 		return errors.New(msg)
 	}
 	return nil

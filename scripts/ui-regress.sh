@@ -1,12 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SEED_PY="$SCRIPT_DIR/regression_seed.py"
-COLLAGE_PY="$SCRIPT_DIR/regression_collage.py"
-SANDBOX_SH="$SCRIPT_DIR/regression-sandbox.sh"
-
+SEED_PY="$SCRIPT_DIR/regression_seed.py"; COLLAGE_PY="$SCRIPT_DIR/regression_collage.py"; SANDBOX_SH="$SCRIPT_DIR/regression-sandbox.sh"
 usage() {
   cat <<'EOF' >&2
 Usage:
@@ -51,14 +47,11 @@ Options:
   --settle-ms <ms>             UI settle wait after each route navigation (default: 900)
 EOF
 }
-
 resolve_abs_path() {
   python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
-
 find_cli() {
-  local name="$1"
-  local found=""
+  local name="$1"; local found=""
   found="$(command -v "$name" 2>/dev/null || true)"
   if [ -n "$found" ] && [ -x "$found" ]; then
     echo "$found"
@@ -72,7 +65,6 @@ find_cli() {
   done
   return 1
 }
-
 resolve_driver_bin() {
   local raw="$1"
   [ -z "$raw" ] && return 1
@@ -87,7 +79,6 @@ resolve_driver_bin() {
   fi
   find_cli "$raw"
 }
-
 find_adb() {
   local found=""
   found="$(command -v adb 2>/dev/null || true)"
@@ -106,7 +97,6 @@ find_adb() {
   fi
   return 1
 }
-
 detect_ios_bundle_id() {
   local xcconfig=""
   for xcconfig in \
@@ -123,7 +113,6 @@ detect_ios_bundle_id() {
   done
   echo "local.pebble.mobile"
 }
-
 find_android_fast_apk() {
   local dir="$REPO_ROOT/apps/android/app/build/outputs/apk/fastRelease"
   if [ -f "$dir/app-fastRelease.apk" ]; then
@@ -140,23 +129,15 @@ find_android_fast_apk() {
   fi
   return 1
 }
-
 sanitize_slug() {
   printf '%s' "$1" | tr '/?&=:' '_____' | tr -cd 'a-zA-Z0-9._-'
 }
-
 sleep_ms() {
   local ms="${1:-800}"
   python3 -c 'import sys,time; time.sleep(max(0.05, int(sys.argv[1])/1000.0))' "$ms"
 }
-
 write_target_result() {
-  local out_json="$1"
-  local target="$2"
-  local status="$3"
-  local reason="$4"
-  local cleanup="$5"
-  local captures_jsonl="$6"
+  local out_json="$1"; local target="$2"; local status="$3"; local reason="$4"; local cleanup="$5"; local captures_jsonl="$6"
   python3 - "$out_json" "$target" "$status" "$reason" "$cleanup" "$captures_jsonl" <<'PY'
 import json, sys
 from pathlib import Path
@@ -178,14 +159,8 @@ payload = {
 Path(out_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 PY
 }
-
 append_capture_record() {
-  local captures_jsonl="$1"
-  local route="$2"
-  local theme="$3"
-  local lang="$4"
-  local viewport="$5"
-  local png_path="$6"
+  local captures_jsonl="$1"; local route="$2"; local theme="$3"; local lang="$4"; local viewport="$5"; local png_path="$6"
   local check_json
   check_json="$(python3 "$SEED_PY" check-png "$png_path" 2>/dev/null || echo '{"valid":false,"bytes":0,"error":"check failed"}')"
   python3 - "$captures_jsonl" "$route" "$theme" "$lang" "$viewport" "$png_path" "$check_json" <<'PY'
@@ -207,15 +182,9 @@ with Path(cap_file).open("a", encoding="utf-8") as f:
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 PY
 }
-
 run_after_route_hook() {
-  local target="$1"
-  local route="$2"
-  local theme="$3"
-  local browser_session="${4:-}"
-  local device_bin="${5:-}"
+  local target="$1"; local route="$2"; local theme="$3"; local browser_session="${4:-}"; local device_bin="${5:-}"
   [ -z "$AFTER_ROUTE_SCRIPT" ] && return 0
-
   local -a cmd
   if [ -x "$AFTER_ROUTE_SCRIPT" ]; then
     cmd=("$AFTER_ROUTE_SCRIPT")
@@ -224,7 +193,6 @@ run_after_route_hook() {
   else
     cmd=(bash "$AFTER_ROUTE_SCRIPT")
   fi
-
   if ! PEBBLE_REGRESS_TARGET="$target" \
     PEBBLE_REGRESS_ROUTE="$route" \
     PEBBLE_REGRESS_THEME="$theme" \
@@ -236,13 +204,9 @@ run_after_route_hook() {
     echo "WARN: --after-route hook failed for target=$target route=$route theme=$theme" >&2
   fi
 }
-
 mobile_open_app() {
-  local platform="$1"
-  local driver_bin="${2:-}"
-  local explicit_id="${3:-}"
+  local platform="$1"; local driver_bin="${2:-}"; local explicit_id="${3:-}"
   [ -z "$driver_bin" ] && return 0
-
   local app_id="ai.pebble.android"
   if [ "$platform" = "ios" ] || [ "$platform" = "ipad" ]; then
     app_id="$(detect_ios_bundle_id)"
@@ -257,14 +221,8 @@ mobile_open_app() {
   fi
   "$driver_bin" open "$app_id" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1 || true
 }
-
 mobile_open_url() {
-  local platform="$1"
-  local url="$2"
-  local driver_bin="${3:-}"
-  local device_id="${4:-}"
-  local adb_bin="${5:-}"
-
+  local platform="$1"; local url="$2"; local driver_bin="${3:-}"; local device_id="${4:-}"; local adb_bin="${5:-}"
   if [ -n "$driver_bin" ]; then
     local app_id="ai.pebble.android"
     if [ "$platform" = "ios" ] || [ "$platform" = "ipad" ]; then
@@ -291,25 +249,18 @@ mobile_open_url() {
     "$driver_bin" open "$url" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1
     return $?
   fi
-
   if [ "$platform" = "ios" ] || [ "$platform" = "ipad" ]; then
     xcrun simctl openurl "$device_id" "$url" >/dev/null 2>&1
     return $?
   fi
-
   if [ "$platform" = "android" ]; then
     adb_start_view_intent "$adb_bin" "$device_id" "$url"
     return $?
   fi
-
   return 1
 }
-
 mobile_set_appearance() {
-  local platform="$1"
-  local driver_bin="${2:-}"
-  local theme="${3:-}"
-  local explicit_id="${4:-}"
+  local platform="$1"; local driver_bin="${2:-}"; local theme="${3:-}"; local explicit_id="${4:-}"
   if [ -z "$driver_bin" ]; then
     return 0
   fi
@@ -326,14 +277,8 @@ mobile_set_appearance() {
   fi
   "$driver_bin" settings appearance "$theme" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1 || true
 }
-
 mobile_screenshot() {
-  local platform="$1"
-  local png_path="$2"
-  local driver_bin="${3:-}"
-  local device_id="${4:-}"
-  local adb_bin="${5:-}"
-
+  local platform="$1"; local png_path="$2"; local driver_bin="${3:-}"; local device_id="${4:-}"; local adb_bin="${5:-}"
   if [ -n "$driver_bin" ]; then
     local -a extra_args=()
     if [ -n "$device_id" ]; then
@@ -346,22 +291,17 @@ mobile_screenshot() {
     "$driver_bin" screenshot "$png_path" ${extra_args[@]+"${extra_args[@]}"} >/dev/null 2>&1 || true
     return 0
   fi
-
   if [ "$platform" = "ios" ] || [ "$platform" = "ipad" ]; then
     xcrun simctl io "$device_id" screenshot "$png_path" >/dev/null 2>&1 || true
     return 0
   fi
-
   if [ "$platform" = "android" ]; then
     "$adb_bin" -s "$device_id" exec-out screencap -p > "$png_path" 2>/dev/null || true
     return 0
   fi
 }
-
 web_wait_settle() {
-  local browser_bin="$1"
-  local session_id="$2"
-  local paint_ms=200
+  local browser_bin="$1"; local session_id="$2"; local paint_ms=200
   if [ "$SETTLE_MS_EXPLICIT" -eq 1 ]; then
     paint_ms="$SETTLE_MS"
   fi
@@ -371,13 +311,8 @@ web_wait_settle() {
     "$browser_bin" --session "$session_id" wait "$SETTLE_MS" >/dev/null 2>&1 || true
   fi
 }
-
 macos_send_cmd() {
-  local cmd_file="$1"
-  local ack_file="$2"
-  local seq="$3"
-  local url="$4"
-  local timeout_sec="${5:-5.0}"
+  local cmd_file="$1"; local ack_file="$2"; local seq="$3"; local url="$4"; local timeout_sec="${5:-5.0}"
   python3 - "$cmd_file" "$ack_file" "$seq" "$url" "$timeout_sec" <<'PY'
 import json, os, sys, time
 from pathlib import Path
@@ -406,29 +341,23 @@ while time.monotonic() < deadline:
 sys.exit(1)
 PY
 }
-
 run_target_web() {
-  local result_json="$1"
-  local captures_jsonl="$RUN_META_DIR/captures_web.jsonl"
-  local browser_bin=""
+  local result_json="$1"; local captures_jsonl="$RUN_META_DIR/captures_web.jsonl"; local browser_bin=""
   if ! browser_bin="$(find_cli agent-browser)"; then
     write_target_result "$result_json" "web" "skipped" "agent-browser not found in PATH" "none" "$captures_jsonl"
     return 0
   fi
-
   local session_id="pebble-ui-regress-$$-$(date +%s)"
   export AGENT_BROWSER_SESSION="$session_id"
   cleanup_web() {
     "$browser_bin" --session "$session_id" close >/dev/null 2>&1 || true
   }
   trap cleanup_web EXIT
-
   if ! "$browser_bin" --session "$session_id" open "$URL" >/dev/null 2>&1; then
     write_target_result "$result_json" "web" "skipped" "agent-browser failed to open $URL" "closed browser session $session_id" "$captures_jsonl"
     return 0
   fi
   "$browser_bin" --session "$session_id" wait 600 >/dev/null 2>&1 || true
-
   if [ -n "$TOKEN" ]; then
     local login_js
     login_js="$(python3 -c 'import json,sys; tok=sys.argv[1]; print(f"(async()=>{{const r=await fetch(\"/api/login\",{{method:\"POST\",headers:{{\"Content-Type\":\"application/json\"}},body:JSON.stringify({{token:{json.dumps(tok)}}})}}); return r.ok;}})()")' "$TOKEN")"
@@ -437,9 +366,7 @@ run_target_web() {
     "$browser_bin" --session "$session_id" wait 600 >/dev/null 2>&1 || true
   fi
   web_wait_settle "$browser_bin" "$session_id"
-
-  local any_ok=0
-  local any_fail=0
+  local any_ok=0; local any_fail=0
   local vp_spec
   for vp_spec in "wide:1440:900" "narrow:390:844"; do
     local vp_name="${vp_spec%%:*}"
@@ -447,7 +374,6 @@ run_target_web() {
     local vp_w="${rest%%:*}"
     local vp_h="${rest#*:}"
     "$browser_bin" --session "$session_id" set viewport "$vp_w" "$vp_h" >/dev/null 2>&1 || true
-
     local theme route
     for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
       "$browser_bin" --session "$session_id" set media "$theme" >/dev/null 2>&1 || true
@@ -459,7 +385,6 @@ run_target_web() {
         "$browser_bin" --session "$session_id" eval "$nav_js" >/dev/null 2>&1 || true
         web_wait_settle "$browser_bin" "$session_id"
         run_after_route_hook "web" "$route" "$theme" "$session_id" ""
-
         local slug
         slug="$(sanitize_slug "$route")"
         local png_path="$OUT_DIR/web_${vp_name}_${slug}_${theme}.png"
@@ -473,41 +398,30 @@ run_target_web() {
       done
     done
   done
-
   cleanup_web
   trap - EXIT
-  local status="ok"
-  local reason=""
+  local status="ok"; local reason=""
   if [ "$any_ok" -eq 0 ]; then
-    status="skipped"
-    reason="Web capture produced no valid PNG files"
+    status="skipped"; reason="Web capture produced no valid PNG files"
   elif [ "$any_fail" -eq 1 ]; then
-    status="partial"
-    reason="Some Web screenshots failed sanity check"
+    status="partial"; reason="Some Web screenshots failed sanity check"
   fi
   write_target_result "$result_json" "web" "$status" "$reason" "closed browser session $session_id" "$captures_jsonl"
 }
-
 list_app_pids() {
   local exec_prefix="$1"
   ps -axo pid=,command= 2>/dev/null | awk -v pfx="$exec_prefix" 'index($0, pfx) > 0 {print $1}' | LC_ALL=C sort -u || true
 }
-
 list_sorted_window_ids() {
   local desktop_bin="$1"
   "$desktop_bin" list-windows --app Pebble 2>/dev/null | python3 "$SEED_PY" window-ids | LC_ALL=C sort -u || true
 }
-
 diff_new_line() {
-  local before_list="$1"
-  local after_list="$2"
+  local before_list="$1"; local after_list="$2"
   LC_ALL=C comm -13 <(printf '%s\n' "$before_list" | sed '/^$/d' | LC_ALL=C sort -u) <(printf '%s\n' "$after_list" | sed '/^$/d' | LC_ALL=C sort -u) | head -n 1 || true
 }
-
 run_target_macos() {
-  local result_json="$1"
-  local captures_jsonl="$RUN_META_DIR/captures_macos.jsonl"
-
+  local result_json="$1"; local captures_jsonl="$RUN_META_DIR/captures_macos.jsonl"
   if [ "$(uname -s)" != "Darwin" ]; then
     write_target_result "$result_json" "macos" "skipped" "macOS target requires Darwin host" "none" "$captures_jsonl"
     return 0
@@ -524,21 +438,15 @@ run_target_macos() {
   local app_abs
   app_abs="$(resolve_abs_path "$MACOS_APP")"
   local exec_prefix="${app_abs}/Contents/MacOS/"
-
   local before_pids before_wids
   before_pids="$(list_app_pids "$exec_prefix")"
   before_wids="$(list_sorted_window_ids "$desktop_bin")"
-
-  local first_theme="${THEME_ARR[0]:-dark}"
-  local first_route="${ROUTE_ARR[0]:-bot/assistant}"
+  local first_theme="${THEME_ARR[0]:-dark}"; local first_route="${ROUTE_ARR[0]:-bot/assistant}"
   local first_route_url
   first_route_url="$(python3 "$SEED_PY" route-url --platform macos --base-url "$URL" --route "$first_route" --theme "$first_theme" --lang "$LANG_CODE")"
-
-  local cmd_file="$RUN_META_DIR/macos_cmd.json"
-  local ack_file="$RUN_META_DIR/macos_ack.json"
+  local cmd_file="$RUN_META_DIR/macos_cmd.json"; local ack_file="$RUN_META_DIR/macos_ack.json"
   printf '{"seq":0,"url":""}\n' > "$cmd_file"
   printf '{"seq":0,"ok":true,"url":""}\n' > "$ack_file"
-
   local spawned_pid=""
   cleanup_macos() {
     if [ -n "$spawned_pid" ] && kill -0 "$spawned_pid" 2>/dev/null; then
@@ -554,7 +462,6 @@ run_target_macos() {
     fi
   }
   trap cleanup_macos EXIT
-
   local -a open_args=(
     -g -n -F "$app_abs"
     --env "PEBBLE_REGRESSION_URL=$URL"
@@ -571,9 +478,7 @@ run_target_macos() {
     write_target_result "$result_json" "macos" "skipped" "failed to launch $app_abs via open -g -n" "none" "$captures_jsonl"
     return 0
   fi
-
-  local win_id=""
-  local wait_i=0
+  local win_id=""; local wait_i=0
   while [ "$wait_i" -lt 40 ]; do
     if [ -z "$spawned_pid" ]; then
       local cur_pids
@@ -589,17 +494,13 @@ run_target_macos() {
     sleep 0.25
     wait_i=$((wait_i + 1))
   done
-
   if [ -z "$win_id" ]; then
     cleanup_macos
     trap - EXIT
     write_target_result "$result_json" "macos" "skipped" "timed out locating new Pebble macOS window via agent-desktop" "terminated spawned pid ${spawned_pid:-unknown}" "$captures_jsonl"
     return 0
   fi
-
-  local any_ok=0
-  local any_fail=0
-  local cmd_seq=0
+  local any_ok=0; local any_fail=0; local cmd_seq=0
   local theme route
   for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
     for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
@@ -609,7 +510,6 @@ run_target_macos() {
       macos_send_cmd "$cmd_file" "$ack_file" "$cmd_seq" "$deeplink" 5.0 || true
       sleep_ms "$SETTLE_MS"
       run_after_route_hook "macos" "$route" "$theme" "" ""
-
       local slug
       slug="$(sanitize_slug "$route")"
       local png_path="$OUT_DIR/macos_${slug}_${theme}.png"
@@ -622,25 +522,18 @@ run_target_macos() {
       fi
     done
   done
-
   cleanup_macos
   trap - EXIT
-  local status="ok"
-  local reason=""
+  local status="ok"; local reason=""
   if [ "$any_ok" -eq 0 ]; then
-    status="skipped"
-    reason="macOS capture produced no valid PNG files"
+    status="skipped"; reason="macOS capture produced no valid PNG files"
   elif [ "$any_fail" -eq 1 ]; then
-    status="partial"
-    reason="Some macOS screenshots failed sanity check"
+    status="partial"; reason="Some macOS screenshots failed sanity check"
   fi
   write_target_result "$result_json" "macos" "$status" "$reason" "terminated macOS regression pid ${spawned_pid:-none}" "$captures_jsonl"
 }
-
 run_target_wails() {
-  local result_json="$1"
-  local captures_jsonl="$RUN_META_DIR/captures_wails.jsonl"
-
+  local result_json="$1"; local captures_jsonl="$RUN_META_DIR/captures_wails.jsonl"
   if [ "$(uname -s)" != "Darwin" ]; then
     write_target_result "$result_json" "wails" "skipped" "Wails macOS window capture requires Darwin host" "none" "$captures_jsonl"
     return 0
@@ -659,11 +552,9 @@ run_target_wails() {
   local exec_prefix="${app_abs}/Contents/MacOS/"
   local wails_data_dir
   wails_data_dir="$(mktemp -d "${TMPDIR:-/tmp}/pebble-wails-regress-XXXXXX")"
-
   local before_pids before_wids
   before_pids="$(list_app_pids "$exec_prefix")"
   before_wids="$(list_sorted_window_ids "$desktop_bin")"
-
   local spawned_pid=""
   cleanup_wails() {
     if [ -n "$spawned_pid" ] && kill -0 "$spawned_pid" 2>/dev/null; then
@@ -680,7 +571,6 @@ run_target_wails() {
     rm -rf "$wails_data_dir"
   }
   trap cleanup_wails EXIT
-
   if ! open -g -n -F "$app_abs" \
     --env "BOT_HUB_DATA_DIR=$wails_data_dir" \
     --env "PEBBLE_DATA_DIR=$wails_data_dir" >/dev/null 2>&1; then
@@ -689,9 +579,7 @@ run_target_wails() {
     write_target_result "$result_json" "wails" "skipped" "failed to launch $app_abs via open -g -n" "removed temp data dir" "$captures_jsonl"
     return 0
   fi
-
-  local win_id=""
-  local wait_i=0
+  local win_id=""; local wait_i=0
   while [ "$wait_i" -lt 40 ]; do
     if [ -z "$spawned_pid" ]; then
       local cur_pids
@@ -707,34 +595,26 @@ run_target_wails() {
     sleep 0.25
     wait_i=$((wait_i + 1))
   done
-
   if [ -z "$win_id" ]; then
     cleanup_wails
     trap - EXIT
     write_target_result "$result_json" "wails" "skipped" "timed out locating new Wails window via agent-desktop" "terminated pid ${spawned_pid:-unknown} and removed temp dir" "$captures_jsonl"
     return 0
   fi
-
   sleep_ms "$SETTLE_MS"
   run_after_route_hook "wails" "desktop-setup" "system" "" ""
   local png_path="$OUT_DIR/wails_desktop_setup.png"
   "$desktop_bin" screenshot --window-id "$win_id" "$png_path" >/dev/null 2>&1 || true
   append_capture_record "$captures_jsonl" "desktop-setup" "system" "$LANG_CODE" "Wails window" "$png_path"
-
-  local status="ok"
-  local reason=""
+  local status="ok"; local reason=""
   if ! python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
-    status="skipped"
-    reason="Wails screenshot failed sanity check"
+    status="skipped"; reason="Wails screenshot failed sanity check"
   fi
-
   cleanup_wails
   trap - EXIT
   write_target_result "$result_json" "wails" "$status" "$reason" "terminated Wails pid ${spawned_pid:-none} and removed isolated data dir" "$captures_jsonl"
 }
-
 SIM_APP_BUNDLE="$REPO_ROOT/build/apple-ios-sim/Build/Products/Debug-iphonesimulator/Pebble.app"
-
 sim_is_booted() {
   local udid="$1"
   xcrun simctl list devices booted -j 2>/dev/null | python3 -c 'import json,sys
@@ -749,7 +629,6 @@ for devs in (data.get("devices") or {}).values():
             sys.exit(0)
 sys.exit(1)' "$udid" 2>/dev/null
 }
-
 sim_boot_and_wait() {
   local udid="$1"
   if ! xcrun simctl boot "$udid" >/dev/null 2>&1; then
@@ -760,7 +639,6 @@ sim_boot_and_wait() {
   fi
   xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1
 }
-
 sim_install_app_bundle() {
   local udid="$1"
   if [ -d "$SIM_APP_BUNDLE" ]; then
@@ -768,10 +646,8 @@ sim_install_app_bundle() {
     xcrun simctl install "$udid" "$SIM_APP_BUNDLE" >&2
   fi
 }
-
 sim_shutdown_owned() {
-  local target="$1"
-  local udid="$2"
+  local target="$1"; local udid="$2"
   if [ "$KEEP_SIM" -eq 1 ]; then
     echo "[sim] keeping simulator $udid booted for ${target} (--keep-sim)" >&2
     return 0
@@ -779,21 +655,8 @@ sim_shutdown_owned() {
   echo "[sim] shutting down on-demand simulator $udid after ${target} capture" >&2
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 }
-
 run_target_sim() {
-  local target="$1"
-  local sim_kind="$2"
-  local explicit_udid="$3"
-  local raw_driver="$4"
-  local result_json="$5"
-  local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"
-
-  local driver_bin=""
-  local device_id=""
-  local viewport_label="${sim_kind} simulator"
-  local cleanup_msg=""
-  local booted_by_us=0
-
+  local target="$1"; local sim_kind="$2"; local explicit_udid="$3"; local raw_driver="$4"; local result_json="$5"; local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"; local driver_bin=""; local device_id=""; local viewport_label="${sim_kind} simulator"; local cleanup_msg=""; local booted_by_us=0
   if [ -n "$raw_driver" ]; then
     if ! driver_bin="$(resolve_driver_bin "$raw_driver")"; then
       write_target_result "$result_json" "$target" "skipped" "${target} agent-device binary not found or not executable: $raw_driver" "none" "$captures_jsonl"
@@ -832,10 +695,8 @@ run_target_sim() {
     fi
     cleanup_msg="simulator $device_id left clean (no daemon spawned)"
   fi
-
   local connect_url
   connect_url="$(python3 "$SEED_PY" connect-url --base-url "$URL" --token "$TOKEN" --ephemeral)"
-
   if [ -n "$driver_bin" ]; then
     mobile_open_app "$target" "$driver_bin" "$device_id"
     if ! mobile_open_url "$target" "$connect_url" "$driver_bin" "$device_id"; then
@@ -853,9 +714,7 @@ run_target_sim() {
     fi
   fi
   sleep_ms "$((SETTLE_MS + 600))"
-
-  local any_ok=0
-  local any_fail=0
+  local any_ok=0; local any_fail=0
   local theme route
   for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
     mobile_set_appearance "$target" "$driver_bin" "$theme" "$device_id"
@@ -865,7 +724,6 @@ run_target_sim() {
       mobile_open_url "$target" "$deeplink" "$driver_bin" "$device_id" || true
       sleep_ms "$SETTLE_MS"
       run_after_route_hook "$target" "$route" "$theme" "" "$driver_bin"
-
       local slug
       slug="$(sanitize_slug "$route")"
       local png_path="$OUT_DIR/${target}_${slug}_${theme}.png"
@@ -878,15 +736,11 @@ run_target_sim() {
       fi
     done
   done
-
-  local status="ok"
-  local reason=""
+  local status="ok"; local reason=""
   if [ "$any_ok" -eq 0 ]; then
-    status="skipped"
-    reason="${target} capture produced no valid PNG files"
+    status="skipped"; reason="${target} capture produced no valid PNG files"
   elif [ "$any_fail" -eq 1 ]; then
-    status="partial"
-    reason="Some ${target} screenshots failed sanity check"
+    status="partial"; reason="Some ${target} screenshots failed sanity check"
   fi
   if [ "$booted_by_us" -eq 1 ]; then
     sim_shutdown_owned "$target" "$device_id"
@@ -898,26 +752,14 @@ run_target_sim() {
   fi
   write_target_result "$result_json" "$target" "$status" "$reason" "$cleanup_msg" "$captures_jsonl"
 }
-
 adb_start_view_intent() {
-  local adb_bin="$1"
-  local serial="$2"
-  local intent_url="$3"
+  local adb_bin="$1"; local serial="$2"; local intent_url="$3"
   local remote_cmd
   remote_cmd="$(python3 -c 'import shlex,sys; print(" ".join(shlex.quote(a) for a in ["am", "start", "-a", "android.intent.action.VIEW", "-d", sys.argv[1], "ai.pebble.android/.MainActivity"]))' "$intent_url")"
   "$adb_bin" -s "$serial" shell "$remote_cmd" >/dev/null 2>&1 || true
 }
-
 run_target_android() {
-  local result_json="$1"
-  local captures_jsonl="$RUN_META_DIR/captures_android.jsonl"
-
-  local driver_bin=""
-  local adb_bin=""
-  local serial="$ANDROID_SERIAL"
-  local driver_serial="$ANDROID_SERIAL"
-  local viewport_label=""
-
+  local result_json="$1"; local captures_jsonl="$RUN_META_DIR/captures_android.jsonl"; local driver_bin=""; local adb_bin=""; local serial="$ANDROID_SERIAL"; local driver_serial="$ANDROID_SERIAL"; local viewport_label=""
   if [ -n "$ANDROID_AGENT_DEVICE" ]; then
     if ! driver_bin="$(resolve_driver_bin "$ANDROID_AGENT_DEVICE")"; then
       write_target_result "$result_json" "android" "skipped" "android agent-device binary not found or not executable: $ANDROID_AGENT_DEVICE" "none" "$captures_jsonl"
@@ -946,7 +788,6 @@ run_target_android() {
     fi
     viewport_label="Android ($serial)"
   fi
-
   local reverse_port=""
   reverse_port="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port if (u.hostname in ("127.0.0.1","localhost","::1") and u.port) else "")' "$URL")"
   local reverse_added=0
@@ -956,13 +797,11 @@ run_target_android() {
     fi
   }
   trap cleanup_android EXIT
-
   if [ -n "$reverse_port" ] && [ -n "$adb_bin" ] && [ -n "$serial" ]; then
     if "$adb_bin" -s "$serial" reverse "tcp:${reverse_port}" "tcp:${reverse_port}" >/dev/null 2>&1; then
       reverse_added=1
     fi
   fi
-
   local connect_url
   connect_url="$(python3 "$SEED_PY" connect-url --base-url "$URL" --token "$TOKEN" --ephemeral)"
   local open_device_id="$serial"
@@ -972,9 +811,7 @@ run_target_android() {
   fi
   mobile_open_url "android" "$connect_url" "$driver_bin" "$open_device_id" "$adb_bin" || true
   sleep_ms "$((SETTLE_MS + 600))"
-
-  local any_ok=0
-  local any_fail=0
+  local any_ok=0; local any_fail=0
   local theme route
   for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
     mobile_set_appearance "android" "$driver_bin" "$theme" "$open_device_id"
@@ -984,7 +821,6 @@ run_target_android() {
       mobile_open_url "android" "$deeplink" "$driver_bin" "$open_device_id" "$adb_bin" || true
       sleep_ms "$SETTLE_MS"
       run_after_route_hook "android" "$route" "$theme" "" "$driver_bin"
-
       local slug
       slug="$(sanitize_slug "$route")"
       local png_path="$OUT_DIR/android_${slug}_${theme}.png"
@@ -997,17 +833,13 @@ run_target_android() {
       fi
     done
   done
-
   cleanup_android
   trap - EXIT
-  local status="ok"
-  local reason=""
+  local status="ok"; local reason=""
   if [ "$any_ok" -eq 0 ]; then
-    status="skipped"
-    reason="Android capture produced no valid PNG files"
+    status="skipped"; reason="Android capture produced no valid PNG files"
   elif [ "$any_fail" -eq 1 ]; then
-    status="partial"
-    reason="Some Android screenshots failed sanity check"
+    status="partial"; reason="Some Android screenshots failed sanity check"
   fi
   local cleanup_msg=""
   if [ -n "$driver_bin" ]; then
@@ -1023,14 +855,8 @@ run_target_android() {
   fi
   write_target_result "$result_json" "android" "$status" "$reason" "$cleanup_msg" "$captures_jsonl"
 }
-
 build_requested_targets() {
-  local want_web=0
-  local want_macos=0
-  local want_ios=0
-  local want_ipad=0
-  local want_android=0
-
+  local want_web=0; local want_macos=0; local want_ios=0; local want_ipad=0; local want_android=0
   local t
   for t in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
     case "$t" in
@@ -1041,7 +867,6 @@ build_requested_targets() {
       android) want_android=1 ;;
     esac
   done
-
   if [ "$want_web" -eq 1 ]; then
     echo "[build] building web (make web)..." >&2
     make -C "$REPO_ROOT" web >&2
@@ -1049,7 +874,6 @@ build_requested_targets() {
       SANDBOX_WEB_DIR="$REPO_ROOT/internal/web/dist"
     fi
   fi
-
   if [ "$want_macos" -eq 1 ] && [ "$(uname -s)" = "Darwin" ]; then
     echo "[build] building macOS app (make app-ui)..." >&2
     local default_mac_abs cur_mac_abs
@@ -1061,7 +885,6 @@ build_requested_targets() {
       make -C "$REPO_ROOT" app-ui APP="$MACOS_APP" >&2
     fi
   fi
-
   if { [ "$want_ios" -eq 1 ] || [ "$want_ipad" -eq 1 ]; } && [ "$(uname -s)" = "Darwin" ]; then
     echo "[build] building iOS simulator app (make ios-sim)..." >&2
     make -C "$REPO_ROOT" ios-sim >&2
@@ -1085,7 +908,6 @@ build_requested_targets() {
       fi
     fi
   fi
-
   if [ "$want_android" -eq 1 ]; then
     echo "[build] building Android fastRelease APK (make android-fast)..." >&2
     make -C "$REPO_ROOT" android-fast >&2
@@ -1102,43 +924,8 @@ build_requested_targets() {
     fi
   fi
 }
-
-URL=""
-TOKEN=""
-OUT_DIR=""
-TARGETS_CSV="web,macos,ios,ipad,android"
-ROUTES_CSV="bot/assistant,settings/general"
-THEMES_CSV="dark,light"
-LANG_CODE="zh-CN"
-GALLERY_PATH=""
-MACOS_APP="$REPO_ROOT/bin/Pebble.app"
-WAILS_APP=""
-IOS_UDID=""
-IPAD_UDID=""
-ANDROID_SERIAL=""
-IOS_AGENT_DEVICE="${PEBBLE_IOS_AGENT_DEVICE:-}"
-IPAD_AGENT_DEVICE="${PEBBLE_IPAD_AGENT_DEVICE:-}"
-ANDROID_AGENT_DEVICE="${PEBBLE_ANDROID_AGENT_DEVICE:-}"
-AUTO_SANDBOX=0
-SANDBOX_PRESET="full"
-FIXTURE_PATH=""
-SEED_SCRIPT=""
-AFTER_ROUTE_SCRIPT=""
-DO_BUILD=0
-SANDBOX_BIN=""
-SANDBOX_WEB_DIR=""
-SETTLE_MS=900
-SETTLE_MS_EXPLICIT=0
-KEEP_SIM=0
-BASELINE_PATH=""
-NO_COLLAGE=0
-DIFF_PANEL=0
-ONLY_CHANGED=0
-WITH_CROSS=0
-COLLAGE_BG="auto"
-SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"
-SIM_LOCK_WAIT_SECONDS=1800
-
+URL=""; TOKEN=""; OUT_DIR=""; TARGETS_CSV="web,macos,ios,ipad,android"; ROUTES_CSV="bot/assistant,settings/general"; THEMES_CSV="dark,light"; LANG_CODE="zh-CN"; GALLERY_PATH=""; MACOS_APP="$REPO_ROOT/bin/Pebble.app"; WAILS_APP=""; IOS_UDID=""; IPAD_UDID=""; ANDROID_SERIAL=""; IOS_AGENT_DEVICE="${PEBBLE_IOS_AGENT_DEVICE:-}"; IPAD_AGENT_DEVICE="${PEBBLE_IPAD_AGENT_DEVICE:-}"; ANDROID_AGENT_DEVICE="${PEBBLE_ANDROID_AGENT_DEVICE:-}"; AUTO_SANDBOX=0; SANDBOX_PRESET="full"; FIXTURE_PATH=""; SEED_SCRIPT=""; AFTER_ROUTE_SCRIPT=""; DO_BUILD=0; SANDBOX_BIN=""; SANDBOX_WEB_DIR=""; SETTLE_MS=900
+SETTLE_MS_EXPLICIT=0; KEEP_SIM=0; BASELINE_PATH=""; NO_COLLAGE=0; DIFF_PANEL=0; ONLY_CHANGED=0; WITH_CROSS=0; COLLAGE_BG="auto"; SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"; SIM_LOCK_WAIT_SECONDS=1800
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url=*) URL="${1#*=}" ;;
@@ -1203,7 +990,6 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-
 if [ -z "$OUT_DIR" ]; then
   echo "ERROR: --out <dir> is required" >&2
   usage
@@ -1214,7 +1000,6 @@ if [ "$AUTO_SANDBOX" -eq 0 ] && [ -z "$URL" ]; then
   usage
   exit 2
 fi
-
 if [ -n "$FIXTURE_PATH" ]; then
   FIXTURE_PATH="$(resolve_abs_path "$FIXTURE_PATH")"
   if [ ! -f "$FIXTURE_PATH" ]; then
@@ -1243,29 +1028,24 @@ if [ -n "$BASELINE_PATH" ]; then
     exit 2
   fi
 fi
-
 IFS=',' read -r -a TARGET_ARR <<< "$TARGETS_CSV"
 IFS=',' read -r -a _RAW_ROUTES <<< "$ROUTES_CSV"
 IFS=',' read -r -a _RAW_THEMES <<< "$THEMES_CSV"
-
 NORM_TARGETS=()
 for _raw_t in ${TARGET_ARR[@]+"${TARGET_ARR[@]}"}; do
   _nt="$(printf '%s' "$_raw_t" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   [ -n "$_nt" ] && NORM_TARGETS+=("$_nt")
 done
-
 ROUTE_ARR=()
 for _r in ${_RAW_ROUTES[@]+"${_RAW_ROUTES[@]}"}; do
   _r="$(printf '%s' "$_r" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   [ -n "$_r" ] && ROUTE_ARR+=("$_r")
 done
-
 THEME_ARR=()
 for _t in ${_RAW_THEMES[@]+"${_RAW_THEMES[@]}"}; do
   _t="$(printf '%s' "$_t" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   [ -n "$_t" ] && THEME_ARR+=("$_t")
 done
-
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(resolve_abs_path "$OUT_DIR")"
 if [ -z "$GALLERY_PATH" ]; then
@@ -1273,15 +1053,12 @@ if [ -z "$GALLERY_PATH" ]; then
 else
   GALLERY_PATH="$(resolve_abs_path "$GALLERY_PATH")"
 fi
-
 if [ -d "/tmp" ] && [ -w "/tmp" ]; then
   RUN_META_DIR="$(mktemp -d "/tmp/pebble-ui-regress-meta-XXXXXX")"
 else
   RUN_META_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pebble-ui-regress-meta-XXXXXX")"
 fi
-AUTO_SANDBOX_DIR=""
-SANDBOX_STOPPED=0
-
+AUTO_SANDBOX_DIR=""; SANDBOX_STOPPED=0
 cleanup_orchestrator() {
   if [ -n "$AUTO_SANDBOX_DIR" ] && [ "$SANDBOX_STOPPED" -eq 0 ]; then
     "$SANDBOX_SH" stop "$AUTO_SANDBOX_DIR" >/dev/null 2>&1 || true
@@ -1290,11 +1067,9 @@ cleanup_orchestrator() {
   rm -rf "$RUN_META_DIR"
 }
 trap cleanup_orchestrator EXIT
-
 if [ "$DO_BUILD" -eq 1 ]; then
   build_requested_targets
 fi
-
 if [ "$AUTO_SANDBOX" -eq 1 ]; then
   sb_args=(start --preset="$SANDBOX_PRESET" --json)
   if [ -n "$SANDBOX_BIN" ]; then
@@ -1319,25 +1094,15 @@ if [ "$AUTO_SANDBOX" -eq 1 ]; then
     IFS= read -r AUTO_SANDBOX_DIR || true
   } < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["url"]); print(d.get("token","")); print(d["dir"])' "$sb_json")
 fi
-
 URL_PORT="$(python3 -c 'import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.port or "")' "$URL")"
 if [ "$URL_PORT" = "3789" ]; then
   echo "ERROR: refusing to run UI regression against default production port 3789 ($URL)" >&2
   exit 1
 fi
-
 PIDS=()
 RESULT_FILES=()
-
 run_target_sim_locked() {
-  local target="$1"
-  local sim_kind="$2"
-  local explicit_udid="$3"
-  local raw_driver="$4"
-  local result_json="$5"
-  local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"
-  local lock_file="${SIM_LOCK_PREFIX}-${target}.lock"
-
+  local target="$1"; local sim_kind="$2"; local explicit_udid="$3"; local raw_driver="$4"; local result_json="$5"; local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"; local lock_file="${SIM_LOCK_PREFIX}-${target}.lock"
   if command -v flock >/dev/null 2>&1; then
     exec 9>"$lock_file"
     if ! flock -w "$SIM_LOCK_WAIT_SECONDS" 9; then
@@ -1351,7 +1116,6 @@ run_target_sim_locked() {
     run_target_sim "$target" "$sim_kind" "$explicit_udid" "$raw_driver" "$result_json" || true
   fi
 }
-
 for target in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
   res_file="$RUN_META_DIR/result_${target}.json"
   RESULT_FILES+=("$res_file")
@@ -1385,22 +1149,17 @@ for target in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
       ;;
   esac
 done
-
 if [ "${#PIDS[@]}" -gt 0 ]; then
   for pid in "${PIDS[@]}"; do
     wait "$pid" || true
   done
 fi
-
 CLEANUP_SUMMARY="隔离实例保持由调用方管理"
 if [ -n "$AUTO_SANDBOX_DIR" ]; then
   "$SANDBOX_SH" stop "$AUTO_SANDBOX_DIR" >/dev/null 2>&1 || true
-  SANDBOX_STOPPED=1
-  CLEANUP_SUMMARY="已自动终止隔离测试服务（端口 ${URL_PORT} 已释放）并清理临时目录"
+  SANDBOX_STOPPED=1; CLEANUP_SUMMARY="已自动终止隔离测试服务（端口 ${URL_PORT} 已释放）并清理临时目录"
 fi
-
 GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-
 COMBINED_META="$OUT_DIR/run_meta.json"
 PEBBLE_PROV_REPO="$REPO_ROOT" \
 PEBBLE_PROV_COMMIT="$GIT_COMMIT" \
@@ -1491,11 +1250,9 @@ payload = {
 }
 Path(out_file).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY
-
 COLLAGE_MANIFEST=""
 if [ "$NO_COLLAGE" -eq 0 ] && [ -f "$COLLAGE_PY" ]; then
-  COLLAGE_DIR="$OUT_DIR/collages"
-  COLLAGE_MANIFEST_CAND="$OUT_DIR/collage_manifest.json"
+  COLLAGE_DIR="$OUT_DIR/collages"; COLLAGE_MANIFEST_CAND="$OUT_DIR/collage_manifest.json"
   collage_args=(compose --meta "$COMBINED_META" --out-dir "$COLLAGE_DIR" --manifest "$COLLAGE_MANIFEST_CAND" --bg "$COLLAGE_BG")
   if [ -n "$BASELINE_PATH" ]; then
     collage_args+=(--baseline "$BASELINE_PATH")
@@ -1515,7 +1272,6 @@ if [ "$NO_COLLAGE" -eq 0 ] && [ -f "$COLLAGE_PY" ]; then
     echo "WARN: collage composition failed; falling back to individual screenshots" >&2
   fi
 fi
-
 gal_args=(generate-gallery --meta "$COMBINED_META" --out "$GALLERY_PATH")
 if [ -n "$COLLAGE_MANIFEST" ]; then
   gal_args+=(--collage-manifest "$COLLAGE_MANIFEST")

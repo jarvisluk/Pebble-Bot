@@ -20,41 +20,24 @@ import (
 )
 
 type linuxVirtualBackend struct {
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	pgid      int
-	display   string
-	xauthPath string
-	dbus      string
+	mu                       sync.Mutex
+	cmd                      *exec.Cmd
+	pgid                     int
+	display, xauthPath, dbus string
 }
 
-func newPlatformVirtualBackend() virtualBackend {
-	return &linuxVirtualBackend{}
-}
-
+func newPlatformVirtualBackend() virtualBackend { return &linuxVirtualBackend{} }
 func (b *linuxVirtualBackend) Probe() ProbeInfo {
 	hasNative, srv := detectLinuxNativeDisplay()
 	missing := detectMissingVirtualDeps()
 	pkgMgr, installCmd := detectLinuxPackageInstall(missing)
-
-	return ProbeInfo{
-		HasNativeDisplay: hasNative,
-		DisplayServer:    srv,
-		VirtualSupported: true,
-		VirtualReady:     len(missing) == 0,
-		Installable:      pkgMgr != "",
-		MissingDeps:      missing,
-		InstallCommand:   installCmd,
-	}
+	return ProbeInfo{HasNativeDisplay: hasNative, DisplayServer: srv, VirtualSupported: true, VirtualReady: len(missing) == 0, Installable: pkgMgr != "", MissingDeps: missing, InstallCommand: installCmd}
 }
-
 func detectLinuxNativeDisplay() (bool, string) {
 	if wd := strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")); wd != "" {
 		if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
 			sock := wd
-			if !filepath.IsAbs(sock) {
-				sock = filepath.Join(runtimeDir, wd)
-			}
+			zzIf(!filepath.IsAbs(sock), func() { sock = filepath.Join(runtimeDir, wd) })
 			if _, err := os.Stat(sock); err == nil {
 				return true, "wayland"
 			}
@@ -67,7 +50,6 @@ func detectLinuxNativeDisplay() (bool, string) {
 	}
 	return false, "none"
 }
-
 func x11SocketExists(disp string) bool {
 	idx := strings.LastIndex(disp, ":")
 	if idx < 0 {
@@ -85,14 +67,12 @@ func x11SocketExists(disp string) bool {
 	if info, err := os.Stat(sock); err == nil && (info.Mode()&os.ModeSocket != 0) {
 		return true
 	}
-	conn, err := net.DialTimeout("unix", sock, 150*time.Millisecond)
-	if err == nil {
+	if conn, err := net.DialTimeout("unix", sock, 150*time.Millisecond); err == nil {
 		_ = conn.Close()
 		return true
 	}
 	return false
 }
-
 func detectMissingVirtualDeps() []string {
 	var missing []string
 	if _, err := exec.LookPath("Xvfb"); err != nil {
@@ -108,7 +88,6 @@ func detectMissingVirtualDeps() []string {
 	}
 	return missing
 }
-
 func detectLinuxPackageInstall(missing []string) (pkgMgr string, cmd string) {
 	if _, err := exec.LookPath("apt-get"); err == nil {
 		return "apt-get", "sudo apt-get update && sudo apt-get install -y xvfb openbox dbus-x11 at-spi2-core fonts-noto-cjk"
@@ -126,10 +105,8 @@ func detectLinuxPackageInstall(missing []string) (pkgMgr string, cmd string) {
 	return "", ""
 }
 
-var (
-	reservedDisplayMu sync.Mutex
-	reservedDisplays  = map[string]bool{}
-)
+var reservedDisplayMu sync.Mutex
+var reservedDisplays = map[string]bool{}
 
 func reserveFreeDisplay() (string, error) {
 	reservedDisplayMu.Lock()
@@ -139,8 +116,7 @@ func reserveFreeDisplay() (string, error) {
 		if reservedDisplays[disp] {
 			continue
 		}
-		sock := fmt.Sprintf("/tmp/.X11-unix/X%d", n)
-		lock := fmt.Sprintf("/tmp/.X%d-lock", n)
+		sock, lock := fmt.Sprintf("/tmp/.X11-unix/X%d", n), fmt.Sprintf("/tmp/.X%d-lock", n)
 		if _, err := os.Stat(sock); err == nil {
 			continue
 		}
@@ -152,7 +128,6 @@ func reserveFreeDisplay() (string, error) {
 	}
 	return "", errors.New("no free virtual X11 display available")
 }
-
 func releaseDisplay(disp string) {
 	if disp == "" {
 		return
@@ -161,19 +136,16 @@ func releaseDisplay(disp string) {
 	delete(reservedDisplays, disp)
 	reservedDisplayMu.Unlock()
 }
-
 func parseResolution(res string) (int, int) {
 	parts := strings.Split(strings.ToLower(strings.TrimSpace(res)), "x")
 	if len(parts) == 2 {
 		w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-		h, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if err1 == nil && err2 == nil && w >= 640 && h >= 480 && w <= 7680 && h <= 4320 {
+		if h, err2 := strconv.Atoi(strings.TrimSpace(parts[1])); err1 == nil && err2 == nil && w >= 640 && h >= 480 && w <= 7680 && h <= 4320 {
 			return w, h
 		}
 	}
 	return 1440, 900
 }
-
 func (b *linuxVirtualBackend) Start(ctx context.Context, resolution string) error {
 	b.mu.Lock()
 	if b.cmd != nil && b.cmd.Process != nil && b.cmd.ProcessState == nil {
@@ -181,7 +153,6 @@ func (b *linuxVirtualBackend) Start(ctx context.Context, resolution string) erro
 		return nil
 	}
 	b.mu.Unlock()
-
 	disp, err := reserveFreeDisplay()
 	if err != nil {
 		return err
@@ -193,7 +164,6 @@ func (b *linuxVirtualBackend) Start(ctx context.Context, resolution string) erro
 	}
 	w, h := parseResolution(resolution)
 	screenArg := fmt.Sprintf("%dx%dx24", w, h)
-
 	script := fmt.Sprintf(
 		`Xvfb %s -screen 0 %s -nolisten tcp -auth "$XAUTHORITY" &
 XVFB_PID=$!
@@ -211,7 +181,6 @@ trap 'kill -TERM $OB_PID $XVFB_PID 2>/dev/null || true; wait' TERM INT
 wait $XVFB_PID`,
 		disp, screenArg, strings.TrimPrefix(disp, ":"), disp,
 	)
-
 	var cmd *exec.Cmd
 	if _, err := exec.LookPath("dbus-run-session"); err == nil {
 		cmd = exec.Command("dbus-run-session", "--", "/bin/sh", "-c", script)
@@ -220,17 +189,12 @@ wait $XVFB_PID`,
 	}
 	cmd.Env = mergeEnv(os.Environ(), []string{"XAUTHORITY=" + xauthPath})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
 	if err := cmd.Start(); err != nil {
 		releaseDisplay(disp)
 		_ = os.Remove(xauthPath)
 		return fmt.Errorf("failed to start virtual desktop: %w", err)
 	}
-
-	pgid := cmd.Process.Pid
-	sock := fmt.Sprintf("/tmp/.X11-unix/X%s", strings.TrimPrefix(disp, ":"))
-	deadline := time.Now().Add(5 * time.Second)
-	ready := false
+	pgid, sock, deadline, ready := cmd.Process.Pid, fmt.Sprintf("/tmp/.X11-unix/X%s", strings.TrimPrefix(disp, ":")), time.Now().Add(5*time.Second), false
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			break
@@ -241,7 +205,6 @@ wait $XVFB_PID`,
 		}
 		time.Sleep(80 * time.Millisecond)
 	}
-
 	if !ready {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -249,33 +212,19 @@ wait $XVFB_PID`,
 		_ = os.Remove(xauthPath)
 		return errors.New("Xvfb timed out; virtual display did not become ready")
 	}
-
 	b.mu.Lock()
-	b.cmd = cmd
-	b.pgid = pgid
-	b.display = disp
-	b.xauthPath = xauthPath
+	b.cmd, b.pgid, b.display, b.xauthPath = cmd, pgid, disp, xauthPath
 	b.mu.Unlock()
-
 	go func(c *exec.Cmd, d, xauth string) {
 		_ = c.Wait()
 		b.mu.Lock()
-		if b.cmd == c {
-			b.cmd = nil
-			b.pgid = 0
-			b.display = ""
-			b.xauthPath = ""
-		}
+		zzIf(b.cmd == c, func() { b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", "" })
 		b.mu.Unlock()
 		releaseDisplay(d)
-		if xauth != "" {
-			_ = os.Remove(xauth)
-		}
+		zzIf(xauth != "", func() { _ = os.Remove(xauth) })
 	}(cmd, disp, xauthPath)
-
 	return nil
 }
-
 func (b *linuxVirtualBackend) Freeze() error {
 	b.mu.Lock()
 	pgid := b.pgid
@@ -285,7 +234,6 @@ func (b *linuxVirtualBackend) Freeze() error {
 	}
 	return syscall.Kill(-pgid, syscall.SIGSTOP)
 }
-
 func (b *linuxVirtualBackend) Resume() error {
 	b.mu.Lock()
 	pgid := b.pgid
@@ -295,72 +243,43 @@ func (b *linuxVirtualBackend) Resume() error {
 	}
 	return syscall.Kill(-pgid, syscall.SIGCONT)
 }
-
 func (b *linuxVirtualBackend) Stop() error {
 	b.mu.Lock()
-	pgid := b.pgid
-	cmd := b.cmd
-	disp := b.display
-	xauth := b.xauthPath
+	pgid, cmd, disp, xauth := b.pgid, b.cmd, b.display, b.xauthPath
 	b.mu.Unlock()
-
 	if pgid <= 0 {
 		releaseDisplay(disp)
-		if xauth != "" {
-			_ = os.Remove(xauth)
-		}
+		zzIf(xauth != "", func() { _ = os.Remove(xauth) })
 		return nil
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
-
 	done := make(chan struct{})
 	go func() {
-		if cmd != nil {
-			_, _ = cmd.Process.Wait()
-		}
+		zzIf(cmd != nil, func() { _, _ = cmd.Process.Wait() })
 		close(done)
 	}()
-
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
-
 	b.mu.Lock()
-	if b.cmd == cmd {
-		b.cmd = nil
-		b.pgid = 0
-		b.display = ""
-		b.xauthPath = ""
-	}
+	zzIf(b.cmd == cmd, func() { b.cmd, b.pgid, b.display, b.xauthPath = nil, 0, "", "" })
 	b.mu.Unlock()
 	releaseDisplay(disp)
-	if xauth != "" {
-		_ = os.Remove(xauth)
-	}
+	zzIf(xauth != "", func() { _ = os.Remove(xauth) })
 	return nil
 }
-
 func (b *linuxVirtualBackend) Env() []string {
 	b.mu.Lock()
-	disp := b.display
-	xauth := b.xauthPath
-	dbus := b.dbus
+	disp, xauth, dbus := b.display, b.xauthPath, b.dbus
 	b.mu.Unlock()
 	var env []string
-	if disp != "" {
-		env = append(env, "DISPLAY="+disp)
-	}
-	if xauth != "" {
-		env = append(env, "XAUTHORITY="+xauth)
-	}
-	if dbus != "" {
-		env = append(env, "DBUS_SESSION_BUS_ADDRESS="+dbus)
-	}
+	zzIf(disp != "", func() { env = append(env, "DISPLAY="+disp) })
+	zzIf(xauth != "", func() { env = append(env, "XAUTHORITY="+xauth) })
+	zzIf(dbus != "", func() { env = append(env, "DBUS_SESSION_BUS_ADDRESS="+dbus) })
 	return env
 }
-
 func (b *linuxVirtualBackend) HasWindows(ctx context.Context) (bool, error) {
 	bin, err := exec.LookPath("agent-desktop")
 	if err != nil {
@@ -380,7 +299,6 @@ func (b *linuxVirtualBackend) HasWindows(ctx context.Context) (bool, error) {
 	}
 	return len(wins) > 0, nil
 }
-
 func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error) {
 	missing := detectMissingVirtualDeps()
 	if len(missing) == 0 {
@@ -388,13 +306,8 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	}
 	pkgMgr, manualCmd := detectLinuxPackageInstall(missing)
 	if pkgMgr == "" {
-		return &SetupResult{
-			OK:          false,
-			MissingDeps: missing,
-			Error:       "no supported package manager detected (apt-get/dnf/pacman/apk); install manually: " + strings.Join(missing, ", "),
-		}, nil
+		return &SetupResult{OK: false, MissingDeps: missing, Error: "no supported package manager detected (apt-get/dnf/pacman/apk); install manually: " + strings.Join(missing, ", ")}, nil
 	}
-
 	var installArgs []string
 	switch pkgMgr {
 	case "apt-get":
@@ -406,47 +319,26 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	case "apk":
 		installArgs = []string{"apk", "add", "--no-cache", "xvfb", "openbox", "dbus", "at-spi2-core", "font-noto-cjk"}
 	}
-
 	var cmd *exec.Cmd
 	if os.Geteuid() == 0 {
 		cmd = exec.CommandContext(ctx, installArgs[0], installArgs[1:]...)
 	} else {
 		cmd = exec.CommandContext(ctx, "sudo", append([]string{"-n"}, installArgs...)...)
 	}
-
 	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	err := cmd.Run()
-	outStr := strings.TrimSpace(buf.String())
-
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	err, outStr := cmd.Run(), strings.TrimSpace(buf.String())
 	if err != nil {
 		errMsg := outStr
-		if errMsg == "" {
-			errMsg = err.Error()
-		}
+		zzIf(errMsg == "", func() { errMsg = err.Error() })
 		if os.Geteuid() != 0 {
 			errMsg = fmt.Sprintf("automatic installation requires root or passwordless sudo (%s); run manually in terminal: %s", errMsg, manualCmd)
 		}
-		return &SetupResult{
-			OK:             false,
-			MissingDeps:    detectMissingVirtualDeps(),
-			InstallCommand: manualCmd,
-			Output:         outStr,
-			Error:          errMsg,
-		}, nil
+		return &SetupResult{OK: false, MissingDeps: detectMissingVirtualDeps(), InstallCommand: manualCmd, Output: outStr, Error: errMsg}, nil
 	}
-
 	rem := detectMissingVirtualDeps()
-	return &SetupResult{
-		OK:             len(rem) == 0,
-		Installed:      true,
-		MissingDeps:    rem,
-		InstallCommand: manualCmd,
-		Output:         outStr,
-	}, nil
+	return &SetupResult{OK: len(rem) == 0, Installed: true, MissingDeps: rem, InstallCommand: manualCmd, Output: outStr}, nil
 }
-
 func parseAgentDesktopWindows(raw []byte) ([]WindowInfo, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -471,10 +363,8 @@ func parseAgentDesktopWindows(raw []byte) ([]WindowInfo, error) {
 	return nil, errors.New("failed to parse agent-desktop window list")
 }
 
-var (
-	linuxWakeMu   sync.Mutex
-	linuxLastWake time.Time
-)
+var linuxWakeMu sync.Mutex
+var linuxLastWake time.Time
 
 func wakeLinuxNativeDisplay() {
 	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
@@ -486,9 +376,7 @@ func wakeLinuxNativeDisplay() {
 	}
 	linuxWakeMu.Lock()
 	shouldRun := linuxLastWake.IsZero() || time.Since(linuxLastWake) > 5*time.Second
-	if shouldRun {
-		linuxLastWake = time.Now()
-	}
+	zzIf(shouldRun, func() { linuxLastWake = time.Now() })
 	linuxWakeMu.Unlock()
 	if !shouldRun {
 		return

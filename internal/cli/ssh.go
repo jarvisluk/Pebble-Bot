@@ -1,17 +1,17 @@
 package cli
 
 import (
+	"bot-hub/internal/mesh"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"golang.org/x/term"
 	"io"
 	"os"
 	"strings"
 	"time"
-
-	"bot-hub/internal/mesh"
-	"golang.org/x/term"
 )
 
 func runSSHMain(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -27,24 +27,11 @@ func runSSHMain(ctx context.Context, args []string, cwd string, stdin io.Reader,
 	}
 	return code
 }
-
 func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	fs := flag.NewFlagSet("ssh", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	stateDir := fs.String("state-dir", "", "optional directory storing mesh-identity.json")
-	peerOverride := fs.String("peer", "", "optional expected remote peer ID")
-	relayAddr := fs.String("relay", "", "optional stateless UDP/WSS relay address or URL")
-	relayToken := fs.String("relay-token", "", "optional relay auth token (defaults to PEBBLE_RELAY_TOKEN)")
-	sessionID := fs.String("session", "", "persistent reconnectable remote shell session ID")
-	sessionShort := fs.String("s", "", "shorthand for --session")
-	user := fs.String("user", "pebble", "SSH session user metadata")
-	userShort := fs.String("u", "", "shorthand for --user")
-	timeout := fs.Duration("timeout", 15*time.Second, "dial and handshake timeout")
-	forcePTY := fs.Bool("tty", false, "force pseudo-terminal allocation")
-	forcePTYShort := fs.Bool("t", false, "shorthand for --tty")
-	noPTY := fs.Bool("no-tty", false, "disable pseudo-terminal allocation")
-	noPTYShort := fs.Bool("T", false, "shorthand for --no-tty")
-
+	stateDir, peerOverride, relayAddr, relayToken, sessionID, sessionShort := fs.String("state-dir", "", "optional directory storing mesh-identity.json"), fs.String("peer", "", "optional expected remote peer ID"), fs.String("relay", "", "optional stateless UDP/WSS relay address or URL"), fs.String("relay-token", "", "optional relay auth token (defaults to PEBBLE_RELAY_TOKEN)"), fs.String("session", "", "persistent reconnectable remote shell session ID"), fs.String("s", "", "shorthand for --session")
+	user, userShort, timeout, forcePTY, forcePTYShort, noPTY, noPTYShort := fs.String("user", "pebble", "SSH session user metadata"), fs.String("u", "", "shorthand for --user"), fs.Duration("timeout", 15*time.Second, "dial and handshake timeout"), fs.Bool("tty", false, "force pseudo-terminal allocation"), fs.Bool("t", false, "shorthand for --tty"), fs.Bool("no-tty", false, "disable pseudo-terminal allocation"), fs.Bool("T", false, "shorthand for --no-tty")
 	if err := fs.Parse(args); err != nil {
 		return 2, err
 	}
@@ -52,19 +39,13 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 	if len(rest) == 0 {
 		return 1, errors.New("usage: pebble ssh [flags] <peer-addr-or-id> [-- <cmd>]")
 	}
-
-	target := strings.TrimSpace(rest[0])
-	cmdArgs := rest[1:]
-	if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
-		cmdArgs = cmdArgs[1:]
-	}
-
+	target, cmdArgs := strings.TrimSpace(rest[0]), rest[1:]
+	zzIf(len(cmdArgs) > 0 && cmdArgs[0] == "--", func() { cmdArgs = cmdArgs[1:] })
 	parsedTarget, err := mesh.ParsePeerTargetFull(target)
 	if err != nil {
 		return 1, err
 	}
-	expectedPeer := parsedTarget.Peer
-	addr := parsedTarget.Addr
+	expectedPeer, addr := parsedTarget.Peer, parsedTarget.Addr
 	if po := strings.TrimSpace(*peerOverride); po != "" {
 		parsed, perr := mesh.ParsePeerID(po)
 		if perr != nil {
@@ -72,47 +53,30 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 		}
 		expectedPeer = &parsed
 	}
-
 	sid := strings.TrimSpace(*sessionID)
-	if sid == "" {
-		sid = strings.TrimSpace(*sessionShort)
-	}
+	zzIf(sid == "", func() { sid = strings.TrimSpace(*sessionShort) })
 	sshUser := strings.TrimSpace(*userShort)
-	if sshUser == "" {
-		sshUser = strings.TrimSpace(*user)
-	}
-
+	zzIf(sshUser == "", func() { sshUser = strings.TrimSpace(*user) })
 	id, err := loadMeshClientIdentity(*stateDir, cwd)
 	if err != nil {
 		return 1, err
 	}
-
 	rctx, rcancel := context.WithTimeout(ctx, *timeout)
 	relay, err := dialMeshRelayForCLI(rctx, id.PeerID, *relayAddr, parsedTarget.Relay, *relayToken, addr != "")
 	rcancel()
 	if err != nil {
 		return 1, err
 	}
-
-	node, err := mesh.NewNode(mesh.NodeConfig{
-		Identity:   id,
-		ListenAddr: ":0",
-		Relay:      relay,
-	})
+	node, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: ":0", Relay: relay})
 	if err != nil {
-		if relay != nil {
-			_ = relay.Close()
-		}
+		zzIf(relay != nil, func() { _ = relay.Close() })
 		return 1, err
 	}
 	defer func() { _ = node.Close() }()
-
 	dialCtx, dialCancel := context.WithTimeout(ctx, *timeout)
 	var peerID mesh.PeerID
 	if expectedPeer != nil {
-		if addr != "" {
-			node.AddPeer(*expectedPeer, addr)
-		}
+		zzIf(addr != "", func() { node.AddPeer(*expectedPeer, addr) })
 		_, err = node.DialPeer(dialCtx, *expectedPeer)
 		peerID = *expectedPeer
 	} else if addr != "" {
@@ -124,18 +88,12 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 		dialCancel()
 		return 1, fmt.Errorf("connect mesh peer: %w", err)
 	}
-
-	client, err := mesh.DialSSH(dialCtx, node, peerID, mesh.SSHDialOptions{
-		User:      sshUser,
-		SessionID: sid,
-		Timeout:   *timeout,
-	})
+	client, err := mesh.DialSSH(dialCtx, node, peerID, mesh.SSHDialOptions{User: sshUser, SessionID: sid, Timeout: *timeout})
 	dialCancel()
 	if err != nil {
 		return 1, err
 	}
 	defer func() { _ = client.Close() }()
-
 	if len(cmdArgs) > 0 {
 		command := strings.Join(cmdArgs, " ")
 		exitCode, execErr := client.ExecStream(ctx, command, stdin, stdout, stderr)
@@ -144,30 +102,23 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 		}
 		return exitCode, nil
 	}
-
-	var (
-		inFD    int
-		isTTY   bool
-		width   = 80
-		height  = 24
-		restore func()
-	)
+	var inFD int
+	var isTTY bool
+	var width, height = 80, 24
+	var restore func()
 	if f, ok := stdin.(*os.File); ok {
 		fd := int(f.Fd())
 		if term.IsTerminal(fd) {
-			inFD = fd
-			isTTY = true
+			inFD, isTTY = fd, true
 			if w, h, serr := term.GetSize(fd); serr == nil && w > 0 && h > 0 {
 				width, height = w, h
 			}
 		}
 	}
-
 	wantPTY := (*forcePTY || *forcePTYShort) || (!(*noPTY || *noPTYShort) && isTTY)
 	var resizeCh chan mesh.WindowSize
 	stopResize := make(chan struct{})
 	defer close(stopResize)
-
 	if isTTY && wantPTY {
 		oldState, rerr := term.MakeRaw(inFD)
 		if rerr == nil {
@@ -196,24 +147,8 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 			}
 		}(inFD, width, height)
 	}
-
-	termName := strings.TrimSpace(os.Getenv("TERM"))
-	if termName == "" {
-		termName = "xterm-256color"
-	}
-
-	shellErr := client.InteractiveShell(ctx, mesh.ShellOptions{
-		SessionID: sid,
-		Term:      termName,
-		Width:     width,
-		Height:    height,
-		PTY:       wantPTY,
-		Stdin:     stdin,
-		Stdout:    stdout,
-		Stderr:    stderr,
-		ResizeCh:  resizeCh,
-	})
-	if shellErr != nil {
+	termName := cmp.Or(strings.TrimSpace(os.Getenv("TERM")), "xterm-256color")
+	if shellErr := client.InteractiveShell(ctx, mesh.ShellOptions{SessionID: sid, Term: termName, Width: width, Height: height, PTY: wantPTY, Stdin: stdin, Stdout: stdout, Stderr: stderr, ResizeCh: resizeCh}); shellErr != nil {
 		if ctx.Err() != nil && errors.Is(shellErr, ctx.Err()) {
 			return 0, nil
 		}

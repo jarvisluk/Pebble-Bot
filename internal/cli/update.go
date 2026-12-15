@@ -1,6 +1,11 @@
 package cli
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/desktophost"
+	"bot-hub/internal/pebbleapi"
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/update"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,22 +18,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/desktophost"
-	"bot-hub/internal/pebbleapi"
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/update"
 )
 
 func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
-	action := "check"
-	rest := args
+	action, rest := "check", args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		action = strings.ToLower(strings.TrimSpace(args[0]))
-		rest = args[1:]
+		action, rest = strings.ToLower(strings.TrimSpace(args[0])), args[1:]
 	}
-
 	switch action {
 	case "check":
 		return runUpdateCheckCmd(ctx, rest, cwd, stdout, stderr)
@@ -52,7 +48,6 @@ func runUpdateCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		return fmt.Errorf("unknown update action %q (expected check|apply|cancel|status|auto|peer|channel|proxy)", action)
 	}
 }
-
 func resolveUpdateStateDir(co connOpts, cwd string) string {
 	if envDir := strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_STATE_DIR")); envDir != "" {
 		return envDir
@@ -68,19 +63,14 @@ func resolveUpdateStateDir(co connOpts, cwd string) string {
 	}
 	if cfgPath != "" {
 		absCfg := cfgPath
-		if !filepath.IsAbs(absCfg) && cwd != "" {
-			absCfg = filepath.Join(cwd, absCfg)
-		}
+		zzSet(!filepath.IsAbs(absCfg) && cwd != "", &absCfg, filepath.Join(cwd, absCfg))
 		if raw, err := os.ReadFile(absCfg); err == nil {
 			var doc struct {
 				StateFile string `json:"stateFile"`
 			}
 			if json.Unmarshal(raw, &doc) == nil && strings.TrimSpace(doc.StateFile) != "" {
-				root := filepath.Dir(filepath.Dir(absCfg))
-				sf := doc.StateFile
-				if !filepath.IsAbs(sf) {
-					sf = filepath.Join(root, sf)
-				}
+				root, sf := filepath.Dir(filepath.Dir(absCfg)), doc.StateFile
+				zzSet(!filepath.IsAbs(sf), &sf, filepath.Join(root, sf))
 				return filepath.Dir(sf)
 			}
 		}
@@ -100,13 +90,8 @@ func resolveUpdateStateDir(co connOpts, cwd string) string {
 var cliUpdateAllowPrivateHostsForTest bool
 
 func newCLIUpdateManager(co connOpts, cwd string) *update.Manager {
-	return update.NewManager(update.Options{
-		StateDir:          resolveUpdateStateDir(co, cwd),
-		CurrentVersion:    protocol.AppVersion,
-		AllowPrivateHosts: cliUpdateAllowPrivateHostsForTest,
-	})
+	return update.NewManager(update.Options{StateDir: resolveUpdateStateDir(co, cwd), CurrentVersion: protocol.AppVersion, AllowPrivateHosts: cliUpdateAllowPrivateHostsForTest})
 }
-
 func isHubAuthOrPermissionError(err error) bool {
 	var httpErr *pebbleapi.HTTPStatusError
 	if errors.As(err, &httpErr) {
@@ -114,7 +99,6 @@ func isHubAuthOrPermissionError(err error) bool {
 	}
 	return false
 }
-
 func requireAdminUpdateClient(c *pebbleapi.Client, subcmd string) error {
 	if err := c.Check(pebbleapi.CapUpdate, "update"); err != nil {
 		return err
@@ -124,7 +108,6 @@ func requireAdminUpdateClient(c *pebbleapi.Client, subcmd string) error {
 	}
 	return nil
 }
-
 func syncUpdateConfigToRunningHub(ctx context.Context, co connOpts, cwd string, patch update.ConfigPatch) (*update.Status, bool, error) {
 	if strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_STATE_DIR")) != "" && strings.TrimSpace(co.hubURL) == "" {
 		return nil, false, nil
@@ -145,13 +128,10 @@ func syncUpdateConfigToRunningHub(ctx context.Context, co connOpts, cwd string, 
 	}
 	return &st, true, nil
 }
-
 func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update check", stderr, &co)
-	ch := fs.String("channel", "", "release channel: stable or prerelease")
-	proxy := fs.String("proxy", "", "http(s):// or socks5:// proxy URL")
-	jsonOut := fs.Bool("json", false, "output result as JSON")
+	ch, proxy, jsonOut := fs.String("channel", "", "release channel: stable or prerelease"), fs.String("proxy", "", "http(s):// or socks5:// proxy URL"), fs.Bool("json", false, "output result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -167,7 +147,6 @@ func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if _, _, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd); authErr != nil {
 		return authErr
 	}
-
 	mgr := newCLIUpdateManager(co, cwd)
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -186,7 +165,6 @@ func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, s
 		}
 		return nil
 	}
-
 	if st.State == update.StateError {
 		return errors.New(st.Error)
 	}
@@ -205,7 +183,6 @@ func runUpdateCheckCmd(ctx context.Context, args []string, cwd string, stdout, s
 	}
 	return nil
 }
-
 func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update auto", stderr, &co)
@@ -217,7 +194,6 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 		return err
 	}
 	pos := fs.Args()
-
 	var patch update.ConfigPatch
 	hasPatch := false
 	for _, raw := range pos {
@@ -225,21 +201,17 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 		switch arg {
 		case "on", "true":
 			v := true
-			patch.AutoCheck = &v
-			hasPatch = true
+			patch.AutoCheck, hasPatch = &v, true
 		case "off", "false":
 			v := false
-			patch.AutoCheck = &v
-			hasPatch = true
+			patch.AutoCheck, hasPatch = &v, true
 		case "30m", "1h", "6h", "24h":
 			v := arg
-			patch.Interval = &v
-			hasPatch = true
+			patch.Interval, hasPatch = &v, true
 		default:
 			return fmt.Errorf("invalid argument %q (expected on|off or 30m|1h|6h|24h)", raw)
 		}
 	}
-
 	var st update.Status
 	if hasPatch {
 		synced, ok, authErr := syncUpdateConfigToRunningHub(ctx, co, cwd, patch)
@@ -266,20 +238,15 @@ func runUpdateAutoCmd(ctx context.Context, args []string, cwd string, stdout, st
 			st = newCLIUpdateManager(co, cwd).Status()
 		}
 	}
-
 	if *jsonOut {
 		b, _ := json.MarshalIndent(st.Config, "", "  ")
 		_, err := fmt.Fprintln(stdout, string(b))
 		return err
 	}
-	stateWord := "off"
-	if st.Config.AutoCheck {
-		stateWord = "on"
-	}
+	stateWord := zzPick(st.Config.AutoCheck, "on", "off")
 	_, err := fmt.Fprintf(stdout, "autoCheck: %s (interval: %s)\n", stateWord, st.Config.Interval)
 	return err
 }
-
 func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update peer", stderr, &co)
@@ -294,7 +261,6 @@ func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, st
 	if len(pos) > 1 {
 		return errors.New("usage: pebble update peer [on|off]")
 	}
-
 	var st update.Status
 	if len(pos) == 1 {
 		var val bool
@@ -331,20 +297,15 @@ func runUpdatePeerCmd(ctx context.Context, args []string, cwd string, stdout, st
 			st = newCLIUpdateManager(co, cwd).Status()
 		}
 	}
-
 	if *jsonOut {
 		b, _ := json.MarshalIndent(st.Config, "", "  ")
 		_, err := fmt.Fprintln(stdout, string(b))
 		return err
 	}
-	word := "off"
-	if st.Config.AutoFollowPeers {
-		word = "on"
-	}
+	word := zzPick(st.Config.AutoFollowPeers, "on", "off")
 	_, err := fmt.Fprintf(stdout, "autoFollowPeers: %s\n", word)
 	return err
 }
-
 func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update channel", stderr, &co)
@@ -359,7 +320,6 @@ func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout,
 	if len(pos) > 1 {
 		return errors.New("usage: pebble update channel [stable|prerelease]")
 	}
-
 	var st update.Status
 	if len(pos) == 1 {
 		ch := strings.ToLower(strings.TrimSpace(pos[0]))
@@ -388,7 +348,6 @@ func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout,
 			st = newCLIUpdateManager(co, cwd).Status()
 		}
 	}
-
 	if *jsonOut {
 		b, _ := json.MarshalIndent(st.Config, "", "  ")
 		_, err := fmt.Fprintln(stdout, string(b))
@@ -397,7 +356,6 @@ func runUpdateChannelCmd(ctx context.Context, args []string, cwd string, stdout,
 	_, err := fmt.Fprintf(stdout, "channel: %s\n", st.Config.Channel)
 	return err
 }
-
 func runUpdateProxyCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update proxy", stderr, &co)
@@ -412,13 +370,10 @@ func runUpdateProxyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if len(pos) > 1 {
 		return errors.New("usage: pebble update proxy [<url>|off]")
 	}
-
 	var st update.Status
 	if len(pos) == 1 {
 		val := strings.TrimSpace(pos[0])
-		if strings.EqualFold(val, "off") || strings.EqualFold(val, "none") {
-			val = ""
-		}
+		zzSet(strings.EqualFold(val, "off") || strings.EqualFold(val, "none"), &val, "")
 		patch := update.ConfigPatch{Proxy: &val}
 		synced, ok, authErr := syncUpdateConfigToRunningHub(ctx, co, cwd, patch)
 		if authErr != nil {
@@ -444,7 +399,6 @@ func runUpdateProxyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			st = newCLIUpdateManager(co, cwd).Status()
 		}
 	}
-
 	if *jsonOut {
 		b, _ := json.MarshalIndent(st.Config, "", "  ")
 		_, err := fmt.Fprintln(stdout, string(b))
@@ -457,7 +411,6 @@ func runUpdateProxyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	_, err := fmt.Fprintf(stdout, "proxy: %s\n", st.Config.Proxy)
 	return err
 }
-
 func fetchRunningHubUpdateStatus(ctx context.Context, co connOpts, cwd string) (*update.Status, bool, error) {
 	if strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_STATE_DIR")) != "" && strings.TrimSpace(co.hubURL) == "" {
 		return nil, false, nil
@@ -478,7 +431,6 @@ func fetchRunningHubUpdateStatus(ctx context.Context, co connOpts, cwd string) (
 	}
 	return &st, true, nil
 }
-
 func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update status", stderr, &co)
@@ -489,7 +441,6 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 	if err := requireAdminUpdateClient(resolveClient(co, cwd), "status"); err != nil {
 		return err
 	}
-
 	var st update.Status
 	live, ok, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
 	if authErr != nil {
@@ -500,7 +451,6 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 	} else {
 		st = newCLIUpdateManager(co, cwd).Status()
 	}
-
 	if *jsonOut {
 		b, err := json.MarshalIndent(st, "", "  ")
 		if err != nil {
@@ -509,7 +459,6 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 		_, err = fmt.Fprintln(stdout, string(b))
 		return err
 	}
-
 	fmt.Fprintf(stdout, "Version: %s (state: %s)\n", st.CurrentVersion, st.State)
 	if st.SelfUpdateSupported {
 		fmt.Fprintf(stdout, "Self-update: supported (%s)\n", st.InstallKind)
@@ -532,11 +481,9 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 	}
 	if st.Drain != nil {
 		if st.State == update.StateWaitingIdle {
-			fmt.Fprintf(stdout, "Waiting for idle (%ds): turns=%d queued=%d tasks=%d pendingInputs=%d\n",
-				st.Drain.IdleSeconds, st.Drain.ActiveTurns, st.Drain.QueuedTurns, st.Drain.ActiveTasks, st.Drain.PendingInputs)
+			fmt.Fprintf(stdout, "Waiting for idle (%ds): turns=%d queued=%d tasks=%d pendingInputs=%d\n", st.Drain.IdleSeconds, st.Drain.ActiveTurns, st.Drain.QueuedTurns, st.Drain.ActiveTasks, st.Drain.PendingInputs)
 		} else {
-			fmt.Fprintf(stdout, "Draining: turns=%d queued=%d tasks=%d pendingInputs=%d\n",
-				st.Drain.ActiveTurns, st.Drain.QueuedTurns, st.Drain.ActiveTasks, st.Drain.PendingInputs)
+			fmt.Fprintf(stdout, "Draining: turns=%d queued=%d tasks=%d pendingInputs=%d\n", st.Drain.ActiveTurns, st.Drain.QueuedTurns, st.Drain.ActiveTasks, st.Drain.PendingInputs)
 		}
 	}
 	if st.HasUpdate && st.Latest != nil {
@@ -547,7 +494,6 @@ func runUpdateStatusCmd(ctx context.Context, args []string, cwd string, stdout, 
 	}
 	return nil
 }
-
 func parseIdleWaitSeconds(raw string) (int, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "0" {
@@ -570,25 +516,14 @@ func parseIdleWaitSeconds(raw string) (int, error) {
 		return 0, nil
 	}
 	sec := int((d + time.Second - 1) / time.Second)
-	if sec < 1 {
-		sec = 1
-	}
+	sec = max(sec, 1)
 	return sec, nil
 }
-
 func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update apply", stderr, &co)
-	version := fs.String("version", "", "target release version or tag (defaults to latest available)")
-	ch := fs.String("channel", "", "release channel: stable or prerelease")
-	proxy := fs.String("proxy", "", "http(s):// or socks5:// proxy URL")
-	fromPath := fs.String("from", "", "local Pebble.app bundle or pebble binary path to install instead of downloading")
-	fromPeer := fs.String("from-peer", "", "peer host ID to pull update bundle from over the node network")
-	whenIdle := fs.String("when-idle", "", "wait for continuous hub idle duration before restarting (e.g. 30s, 2m; 0 drains immediately)")
-	timeoutSec := fs.Int("timeout", 0, "optional drain/idle wait timeout in seconds (0 waits until idle or cancelled)")
-	force := fs.Bool("force", false, "re-apply even if already on target version")
-	noWait := fs.Bool("no-wait", false, "return immediately after starting update on running hub (auto-enabled inside bot turns)")
-	jsonOut := fs.Bool("json", false, "output result as JSON")
+	version, ch, proxy, fromPath, fromPeer, whenIdle, timeoutSec := fs.String("version", "", "target release version or tag (defaults to latest available)"), fs.String("channel", "", "release channel: stable or prerelease"), fs.String("proxy", "", "http(s):// or socks5:// proxy URL"), fs.String("from", "", "local Pebble.app bundle or pebble binary path to install instead of downloading"), fs.String("from-peer", "", "peer host ID to pull update bundle from over the node network"), fs.String("when-idle", "", "wait for continuous hub idle duration before restarting (e.g. 30s, 2m; 0 drains immediately)"), fs.Int("timeout", 0, "optional drain/idle wait timeout in seconds (0 waits until idle or cancelled)")
+	force, noWait, jsonOut := fs.Bool("force", false, "re-apply even if already on target version"), fs.Bool("no-wait", false, "return immediately after starting update on running hub (auto-enabled inside bot turns)"), fs.Bool("json", false, "output result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -609,37 +544,23 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if err != nil {
 		return err
 	}
-
 	absFrom := strings.TrimSpace(*fromPath)
 	if absFrom != "" {
-		if !filepath.IsAbs(absFrom) && strings.TrimSpace(cwd) != "" {
-			absFrom = filepath.Join(cwd, absFrom)
-		}
+		zzSet(!filepath.IsAbs(absFrom) && strings.TrimSpace(cwd) != "", &absFrom, filepath.Join(cwd, absFrom))
 		resolved, absErr := filepath.Abs(absFrom)
 		if absErr != nil {
 			return fmt.Errorf("resolve --from path: %w", absErr)
 		}
 		absFrom = filepath.Clean(resolved)
 	}
-
 	inBotTurn := strings.TrimSpace(os.Getenv("PEBBLE_BOT_ID")) != ""
 	effectiveNoWait := *noWait || inBotTurn
-
 	_, hubAlive, authErr := fetchRunningHubUpdateStatus(ctx, co, cwd)
 	if authErr != nil {
 		return authErr
 	}
 	if hubAlive {
-		reqBody := map[string]any{
-			"version":         strings.TrimSpace(*version),
-			"channel":         strings.TrimSpace(*ch),
-			"proxy":           strings.TrimSpace(*proxy),
-			"localPath":       absFrom,
-			"fromPeer":        strings.TrimSpace(*fromPeer),
-			"idleSeconds":     idleSec,
-			"drainTimeoutSec": *timeoutSec,
-			"force":           *force,
-		}
+		reqBody := map[string]any{"version": strings.TrimSpace(*version), "channel": strings.TrimSpace(*ch), "proxy": strings.TrimSpace(*proxy), "localPath": absFrom, "fromPeer": strings.TrimSpace(*fromPeer), "idleSeconds": idleSec, "drainTimeoutSec": *timeoutSec, "force": *force}
 		raw, err := client.ApplyUpdate(ctx, reqBody)
 		if err != nil {
 			return err
@@ -665,7 +586,6 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			}
 			return nil
 		}
-
 		lastLine := ""
 		printProgress := func(cur update.Status) {
 			if *jsonOut {
@@ -679,15 +599,13 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 				line = fmt.Sprintf("Verifying v%s...", cur.TargetVersion)
 			case update.StateWaitingIdle:
 				if cur.Drain != nil {
-					line = fmt.Sprintf("Waiting for %ds idle before restarting (turns=%d, queued=%d, tasks=%d, pendingInputs=%d)...",
-						cur.Drain.IdleSeconds, cur.Drain.ActiveTurns, cur.Drain.QueuedTurns, cur.Drain.ActiveTasks, cur.Drain.PendingInputs)
+					line = fmt.Sprintf("Waiting for %ds idle before restarting (turns=%d, queued=%d, tasks=%d, pendingInputs=%d)...", cur.Drain.IdleSeconds, cur.Drain.ActiveTurns, cur.Drain.QueuedTurns, cur.Drain.ActiveTasks, cur.Drain.PendingInputs)
 				} else {
 					line = "Waiting for hub to become idle before restarting..."
 				}
 			case update.StateDraining:
 				if cur.Drain != nil {
-					line = fmt.Sprintf("Waiting for %d active jobs to finish before restarting (turns=%d, queued=%d, tasks=%d, pendingInputs=%d)...",
-						cur.Drain.Total(), cur.Drain.ActiveTurns, cur.Drain.QueuedTurns, cur.Drain.ActiveTasks, cur.Drain.PendingInputs)
+					line = fmt.Sprintf("Waiting for %d active jobs to finish before restarting (turns=%d, queued=%d, tasks=%d, pendingInputs=%d)...", cur.Drain.Total(), cur.Drain.ActiveTurns, cur.Drain.QueuedTurns, cur.Drain.ActiveTasks, cur.Drain.PendingInputs)
 				} else {
 					line = "Draining active work before restarting..."
 				}
@@ -700,16 +618,13 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			}
 		}
 		printProgress(st)
-
-		targetVer := st.TargetVersion
-		ticker := time.NewTicker(400 * time.Millisecond)
+		targetVer, ticker := st.TargetVersion, time.NewTicker(400*time.Millisecond)
 		defer ticker.Stop()
 		sawRestart := st.State == update.StateRestarting
 		var restartDeadline time.Time
 		if sawRestart {
 			restartDeadline = time.Now().Add(30 * time.Second)
 		}
-
 		for {
 			select {
 			case <-ctx.Done():
@@ -766,19 +681,11 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 			}
 		}
 	}
-
 	if strings.TrimSpace(*fromPeer) != "" {
 		return errors.New("--from-peer requires a running Pebble hub")
 	}
 	mgr := newCLIUpdateManager(co, cwd)
-	st, err := mgr.ApplySync(ctx, update.ApplyOptions{
-		Version:   strings.TrimSpace(*version),
-		Channel:   strings.TrimSpace(*ch),
-		Proxy:     strings.TrimSpace(*proxy),
-		LocalPath: absFrom,
-		Force:     *force,
-		NoRestart: true,
-	})
+	st, err := mgr.ApplySync(ctx, update.ApplyOptions{Version: strings.TrimSpace(*version), Channel: strings.TrimSpace(*ch), Proxy: strings.TrimSpace(*proxy), LocalPath: absFrom, Force: *force, NoRestart: true})
 	if *jsonOut {
 		b, _ := json.MarshalIndent(st, "", "  ")
 		_, _ = fmt.Fprintln(stdout, string(b))
@@ -797,7 +704,6 @@ func runUpdateApplyCmd(ctx context.Context, args []string, cwd string, stdout, s
 	}
 	return nil
 }
-
 func runUpdateCancelCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("update cancel", stderr, &co)
@@ -837,24 +743,14 @@ func (s *intSliceFlag) Set(val string) error {
 	*s = append(*s, n)
 	return nil
 }
-
 func runUpdateApplyAppHelperCmd(args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("update __apply-app", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	target := fs.String("target", "", "target .app bundle path")
-	staged := fs.String("staged", "", "staged .app bundle path")
-	stageDir := fs.String("stage-dir", "", "staging parent directory to clean up")
-	relaunch := fs.Bool("relaunch", false, "relaunch target app after swap")
+	target, staged, stageDir, relaunch := fs.String("target", "", "target .app bundle path"), fs.String("staged", "", "staged .app bundle path"), fs.String("stage-dir", "", "staging parent directory to clean up"), fs.Bool("relaunch", false, "relaunch target app after swap")
 	var waitPIDs intSliceFlag
 	fs.Var(&waitPIDs, "wait-pid", "PID to wait for exit before swapping (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return update.ApplyAppSwapHelper(update.AppSwapHelperOptions{
-		TargetApp: *target,
-		StagedApp: *staged,
-		StageDir:  *stageDir,
-		WaitPIDs:  waitPIDs,
-		Relaunch:  *relaunch,
-	})
+	return update.ApplyAppSwapHelper(update.AppSwapHelperOptions{TargetApp: *target, StagedApp: *staged, StageDir: *stageDir, WaitPIDs: waitPIDs, Relaunch: *relaunch})
 }

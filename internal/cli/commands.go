@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"errors"
 	"flag"
@@ -9,15 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 type connOpts struct {
-	hubURL string
-	botID  string
-	cfg    string
-	token  string
+	hubURL, botID, cfg, token string
 }
 
 func registerConnFlags(fs *flag.FlagSet, o *connOpts) {
@@ -26,36 +22,15 @@ func registerConnFlags(fs *flag.FlagSet, o *connOpts) {
 	fs.StringVar(&o.cfg, "config", "", "path to bots.json config file")
 	fs.StringVar(&o.token, "token", "", "pebble API token")
 }
-
 func APICommandGroups() []string {
-	return []string{
-		"bot",
-		"stage",
-		"terminal",
-		"card",
-		"secret",
-		"settings",
-		"session",
-		"cache",
-		"routine",
-		"task",
-		"ripple",
-		"memory",
-		"node",
-		"project",
-		"desktop",
-		"health",
-	}
+	return []string{"bot", "stage", "terminal", "card", "secret", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health"}
 }
-
 func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "missing command")
 		return 1
 	}
-	sub := args[0]
-	rest := args[1:]
-
+	sub, rest := args[0], args[1:]
 	var err error
 	switch sub {
 	case "bot":
@@ -96,35 +71,24 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = fmt.Errorf("unknown command %q", sub)
 	}
 	if err != nil {
-		if !errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintf(stderr, "error: %v\n", err)
-		}
+		zzIf(!errors.Is(err, flag.ErrHelp), func() { fmt.Fprintf(stderr, "error: %v\n", err) })
 		return 1
 	}
 	return 0
 }
-
 func resolveClient(o connOpts, cwd string) *pebbleapi.Client {
-	return pebbleapi.NewClientFromWorkspace(pebbleapi.Options{
-		HubURL:     o.hubURL,
-		BotID:      o.botID,
-		ConfigPath: o.cfg,
-		Token:      o.token,
-	}, cwd)
+	return pebbleapi.NewClientFromWorkspace(pebbleapi.Options{HubURL: o.hubURL, BotID: o.botID, ConfigPath: o.cfg, Token: o.token}, cwd)
 }
-
 func newSubFlagSet(name string, stderr io.Writer, co *connOpts) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	registerConnFlags(fs, co)
 	return fs
 }
-
 func writeJSONOut(w io.Writer, raw []byte) error {
 	_, err := fmt.Fprintln(w, pebbleapi.PrettyJSON(raw))
 	return err
 }
-
 func readTextInput(inline, filePath, cwd string, inlineSet, fileSet bool, flagBase string) (string, bool, error) {
 	if inlineSet && fileSet {
 		return "", false, fmt.Errorf("cannot specify both --%s and --%s-file", flagBase, flagBase)
@@ -134,9 +98,7 @@ func readTextInput(inline, filePath, cwd string, inlineSet, fileSet bool, flagBa
 		if p == "" {
 			return "", false, fmt.Errorf("--%s-file cannot be empty", flagBase)
 		}
-		if !filepath.IsAbs(p) && cwd != "" {
-			p = filepath.Join(cwd, p)
-		}
+		zzIf(!filepath.IsAbs(p) && cwd != "", func() { p = filepath.Join(cwd, p) })
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return "", false, fmt.Errorf("read %s file: %w", flagBase, err)
@@ -152,7 +114,6 @@ func readTextInput(inline, filePath, cwd string, inlineSet, fileSet bool, flagBa
 type multiStringFlag []string
 
 func (m *multiStringFlag) String() string { return strings.Join(*m, ",") }
-
 func (m *multiStringFlag) Set(v string) error {
 	*m = append(*m, v)
 	return nil

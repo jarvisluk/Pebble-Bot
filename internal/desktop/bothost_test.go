@@ -11,17 +11,11 @@ import (
 )
 
 func TestBotHostClientRaceAndCleanClose(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script helper requires POSIX sh")
-	}
-
+	tbIf(runtime.GOOS == "windows", func() { t.Skip("shell script helper requires POSIX sh") })
 	dir := t.TempDir()
 	exitBin := filepath.Join(dir, "bot-host-exit")
-	if err := os.WriteFile(exitBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(exitBin, []byte("#!/bin/sh\nexit 0\n"), 0o755))
 	t.Setenv("BOT_HOST_BIN", exitBin)
-
 	client := newBotHostClient()
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -39,7 +33,6 @@ func TestBotHostClientRaceAndCleanClose(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	client.Close()
 	wg.Wait()
-
 	echoBin := filepath.Join(dir, "bot-host-echo")
 	script := `#!/bin/sh
 while IFS= read -r line; do
@@ -49,11 +42,8 @@ while IFS= read -r line; do
   fi
 done
 `
-	if err := os.WriteFile(echoBin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(echoBin, []byte(script), 0o755))
 	t.Setenv("BOT_HOST_BIN", echoBin)
-
 	client2 := newBotHostClient()
 	defer client2.Close()
 	var res struct {
@@ -61,12 +51,8 @@ done
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := client2.Request(ctx, "ping", nil, &res); err != nil {
-		t.Fatalf("echo Request failed: %v", err)
-	}
-	if !res.OK {
-		t.Fatal("expected ok=true response")
-	}
+	tbMustf(t, client2.Request(ctx, "ping", nil, &res), "echo Request failed: %v")
+	tbFailNowIf(t, !res.OK, "expected ok=true response")
 	client2.Close()
 	client2.Close()
 }

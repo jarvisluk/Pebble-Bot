@@ -1,10 +1,13 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"net/url"
@@ -16,70 +19,27 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/pkg/sftp"
-	"golang.org/x/crypto/ssh"
 )
 
-const (
-	// EnvSSHSessionID is the SSH env variable used to create or reattach a persistent shell session.
-	EnvSSHSessionID = "PEBBLE_SSH_SESSION"
-	// EnvSSHWorkspace is the SSH env variable optionally requesting a workspace name.
-	EnvSSHWorkspace = "PEBBLE_SSH_WORKSPACE"
+const EnvSSHSessionID, EnvSSHWorkspace, defaultScrollbackBytes, defaultSessionIdleTTL, maxPersistentSessionID = "PEBBLE_SSH_SESSION", "PEBBLE_SSH_WORKSPACE", 64 * 1024, 30 * time.Minute, 128
 
-	defaultScrollbackBytes = 64 * 1024
-	defaultSessionIdleTTL  = 30 * time.Minute
-	maxPersistentSessionID = 128
-)
+var ErrSSHUnauthorized, ErrSSHInvalidPolicy, ErrPathEscapesRoot = errors.New("mesh ssh unauthorized"), errors.New("invalid mesh ssh policy"), errors.New("path escapes allowed workspace root")
 
-var (
-	// ErrSSHUnauthorized indicates the peer failed SSH policy authorization.
-	ErrSSHUnauthorized = errors.New("mesh ssh unauthorized")
-	// ErrSSHInvalidPolicy indicates the authorization callback returned an unsafe or invalid policy.
-	ErrSSHInvalidPolicy = errors.New("invalid mesh ssh policy")
-	// ErrPathEscapesRoot indicates an SFTP or cwd path attempted to escape AllowedRoot.
-	ErrPathEscapesRoot = errors.New("path escapes allowed workspace root")
-)
-
-// SSHAuthReq describes an incoming SSH session authorization request over StreamSSH.
 type SSHAuthReq struct {
-	User      string
-	SessionID string
-	Workspace string
+	User, SessionID, Workspace string
 }
-
-// SSHPolicy pins the filesystem root, working directory, and capabilities for an authorized peer.
 type SSHPolicy struct {
-	// AllowedRoot is the mandatory directory root that pins cwd and SFTP access.
-	AllowedRoot string
-	// WorkDir is the initial working directory (defaults to AllowedRoot; must reside inside AllowedRoot).
-	WorkDir string
-	// AllowExec allows non-interactive SSH exec commands.
-	AllowExec bool
-	// AllowShell allows interactive PTY / persistent shell sessions.
-	AllowShell bool
-	// AllowSFTP allows SFTP file transfer scoped strictly to AllowedRoot.
-	AllowSFTP bool
-	// ReadOnlySFTP restricts SFTP operations to read-only access.
-	ReadOnlySFTP bool
-	// Shell overrides the interactive shell binary (defaults to $SHELL or /bin/sh).
-	Shell string
-	// Env appends additional KEY=VALUE environment entries for executed processes.
-	Env []string
-	// MaxSessionIdle sets how long a detached persistent shell survives before automatic cleanup.
-	// Zero uses the default (30m); negative disables idle expiration.
-	MaxSessionIdle time.Duration
-	// ScrollbackBytes sets the replay buffer capacity for persistent shells (default 64 KiB).
-	ScrollbackBytes int
+	AllowedRoot, WorkDir                           string
+	AllowExec, AllowShell, AllowSFTP, ReadOnlySFTP bool
+	Shell                                          string
+	Env                                            []string
+	MaxSessionIdle                                 time.Duration
+	ScrollbackBytes                                int
 }
-
-// SSHAuthorizer authorizes an already mTLS-verified PeerID and returns its pinned SSHPolicy.
 type SSHAuthorizer func(peer PeerID, req SSHAuthReq) (SSHPolicy, error)
-
 type validatedSSHPolicy struct {
 	SSHPolicy
-	realRoot string
-	workDir  string
+	realRoot, workDir string
 }
 
 func validateSSHPolicy(p SSHPolicy) (*validatedSSHPolicy, error) {
@@ -99,14 +59,11 @@ func validateSSHPolicy(p SSHPolicy) (*validatedSSHPolicy, error) {
 	if err != nil || !st.IsDir() {
 		return nil, fmt.Errorf("%w: AllowedRoot must be an existing directory", ErrSSHInvalidPolicy)
 	}
-
 	workDir := strings.TrimSpace(p.WorkDir)
 	if workDir == "" {
 		workDir = realRoot
 	} else {
-		if !filepath.IsAbs(workDir) {
-			workDir = filepath.Join(realRoot, workDir)
-		}
+		zzSet(!filepath.IsAbs(workDir), &workDir, filepath.Join(realRoot, workDir))
 		absWork, err := filepath.Abs(workDir)
 		if err != nil {
 			return nil, fmt.Errorf("%w: resolve WorkDir: %v", ErrSSHInvalidPolicy, err)
@@ -115,8 +72,7 @@ func validateSSHPolicy(p SSHPolicy) (*validatedSSHPolicy, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: WorkDir unavailable: %v", ErrSSHInvalidPolicy, err)
 		}
-		wst, err := os.Stat(realWork)
-		if err != nil || !wst.IsDir() {
+		if wst, err := os.Stat(realWork); err != nil || !wst.IsDir() {
 			return nil, fmt.Errorf("%w: WorkDir must be an existing directory", ErrSSHInvalidPolicy)
 		}
 		if !isSubpath(realRoot, realWork) {
@@ -124,34 +80,20 @@ func validateSSHPolicy(p SSHPolicy) (*validatedSSHPolicy, error) {
 		}
 		workDir = realWork
 	}
-
-	if p.ScrollbackBytes <= 0 {
-		p.ScrollbackBytes = defaultScrollbackBytes
-	}
-	if p.MaxSessionIdle == 0 {
-		p.MaxSessionIdle = defaultSessionIdleTTL
-	}
-	return &validatedSSHPolicy{
-		SSHPolicy: p,
-		realRoot:  realRoot,
-		workDir:   workDir,
-	}, nil
+	zzSet(p.ScrollbackBytes <= 0, &p.ScrollbackBytes, defaultScrollbackBytes)
+	zzSet(p.MaxSessionIdle == 0, &p.MaxSessionIdle, defaultSessionIdleTTL)
+	return &validatedSSHPolicy{SSHPolicy: p, realRoot: realRoot, workDir: workDir}, nil
 }
 
-// SSHServer serves embedded SSH exec, interactive PTY, persistent reconnectable shells,
-// and root-scoped SFTP directly over QUIC StreamSSH without opening TCP port 22 or using authorized_keys.
 type SSHServer struct {
 	hostSigner ssh.Signer
 	authorize  SSHAuthorizer
-
-	mu       sync.Mutex
-	closed   bool
-	sessions map[persistentSessionKey]*persistentSession
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	sessions   map[persistentSessionKey]*persistentSession
+	wg         sync.WaitGroup
 }
 
-// NewSSHServer constructs an embedded SSHServer using id's Ed25519 key as the SSH host key.
-// authorize must be non-nil (fail closed).
 func NewSSHServer(id *Identity, authorize SSHAuthorizer) (*SSHServer, error) {
 	if id == nil || len(id.PrivateKey) == 0 {
 		return nil, errors.New("valid mesh identity is required for SSH server")
@@ -163,43 +105,28 @@ func NewSSHServer(id *Identity, authorize SSHAuthorizer) (*SSHServer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create SSH host signer from Ed25519 identity: %w", err)
 	}
-	return &SSHServer{
-		hostSigner: signer,
-		authorize:  authorize,
-		sessions:   make(map[persistentSessionKey]*persistentSession),
-	}, nil
+	return &SSHServer{hostSigner: signer, authorize: authorize, sessions: make(map[persistentSessionKey]*persistentSession)}, nil
 }
-
-// AttachToNode registers this SSHServer to handle StreamSSH streams on node.
 func (s *SSHServer) AttachToNode(node *Node) {
 	if node == nil {
 		return
 	}
 	node.HandleStream(StreamSSH, s.HandleStream)
 }
-
-// HandleStream serves one inbound StreamSSH connection from an already mTLS-verified peer.
 func (s *SSHServer) HandleStream(ctx context.Context, peer PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
-
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
 	if closed || peer.IsZero() {
 		return
 	}
-
 	conn := asNetConn(stream, peer)
-
-	var (
-		policyMu sync.Mutex
-		policy   *validatedSSHPolicy
-		authReq  SSHAuthReq
-	)
-
+	var policyMu sync.Mutex
+	var policy *validatedSSHPolicy
+	var authReq SSHAuthReq
 	srvCfg := &ssh.ServerConfig{
-		ServerVersion: "SSH-2.0-PebbleMesh",
-		NoClientAuth:  true,
+		ServerVersion: "SSH-2.0-PebbleMesh", NoClientAuth: true,
 		NoClientAuthCallback: func(meta ssh.ConnMetadata) (*ssh.Permissions, error) {
 			req := parseSSHUserMetadata(meta.User())
 			pol, err := s.authorize(peer, req)
@@ -211,32 +138,23 @@ func (s *SSHServer) HandleStream(ctx context.Context, peer PeerID, stream io.Rea
 				return nil, err
 			}
 			policyMu.Lock()
-			policy = vpol
-			authReq = req
+			policy, authReq = vpol, req
 			policyMu.Unlock()
-			return &ssh.Permissions{
-				Extensions: map[string]string{
-					"peer_id": peer.String(),
-				},
-			}, nil
+			return &ssh.Permissions{Extensions: map[string]string{"peer_id": peer.String()}}, nil
 		},
 	}
 	srvCfg.AddHostKey(s.hostSigner)
-
 	sconn, chans, reqs, err := ssh.NewServerConn(conn, srvCfg)
 	if err != nil {
 		return
 	}
 	defer func() { _ = sconn.Close() }()
-
 	policyMu.Lock()
-	activePolicy := policy
-	initialReq := authReq
+	activePolicy, initialReq := policy, authReq
 	policyMu.Unlock()
 	if activePolicy == nil {
 		return
 	}
-
 	connDone := make(chan struct{})
 	defer close(connDone)
 	go func() {
@@ -246,9 +164,7 @@ func (s *SSHServer) HandleStream(ctx context.Context, peer PeerID, stream io.Rea
 		case <-connDone:
 		}
 	}()
-
 	go ssh.DiscardRequests(reqs)
-
 	for newChan := range chans {
 		if newChan.ChannelType() != "session" {
 			_ = newChan.Reject(ssh.UnknownChannelType, "only session channels are supported")
@@ -265,8 +181,6 @@ func (s *SSHServer) HandleStream(ctx context.Context, peer PeerID, stream io.Rea
 		}(ch, chReqs)
 	}
 }
-
-// ActiveSessions returns the active persistent shell session IDs belonging to peer.
 func (s *SSHServer) ActiveSessions(peer PeerID) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -275,16 +189,13 @@ func (s *SSHServer) ActiveSessions(peer PeerID) []string {
 	for k, ps := range s.sessions {
 		if k.peer == peer && !ps.isExited() {
 			if _, ok := seen[k.id]; !ok {
-				seen[k.id] = struct{}{}
-				ids = append(ids, k.id)
+				seen[k.id], ids = struct{}{}, append(ids, k.id)
 			}
 		}
 	}
 	sort.Strings(ids)
 	return ids
 }
-
-// CloseSession terminates and removes all persistent shell sessions owned by peer with sessionID.
 func (s *SSHServer) CloseSession(peer PeerID, sessionID string) error {
 	s.mu.Lock()
 	var matched []*persistentSession
@@ -303,8 +214,6 @@ func (s *SSHServer) CloseSession(peer PeerID, sessionID string) error {
 	}
 	return nil
 }
-
-// Close shuts down all persistent shell sessions managed by the SSHServer.
 func (s *SSHServer) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -318,7 +227,6 @@ func (s *SSHServer) Close() error {
 	}
 	s.sessions = make(map[persistentSessionKey]*persistentSession)
 	s.mu.Unlock()
-
 	for _, ps := range sessions {
 		ps.terminate()
 	}
@@ -327,41 +235,22 @@ func (s *SSHServer) Close() error {
 }
 
 type ptyConfig struct {
-	requested bool
-	term      string
-	cols      uint16
-	rows      uint16
+	requested  bool
+	term       string
+	cols, rows uint16
 }
 
-func (s *SSHServer) handleSessionChannel(
-	ctx context.Context,
-	peer PeerID,
-	policy *validatedSSHPolicy,
-	initialReq SSHAuthReq,
-	ch ssh.Channel,
-	reqs <-chan *ssh.Request,
-) {
+func (s *SSHServer) handleSessionChannel(ctx context.Context, peer PeerID, policy *validatedSSHPolicy, initialReq SSHAuthReq, ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer func() { _ = ch.Close() }()
-
-	var (
-		ptyCfg       ptyConfig
-		activePolicy = policy
-		activeReq    = initialReq
-		sessionID    = strings.TrimSpace(initialReq.SessionID)
-		clientEnv    = make(map[string]string)
-		started      bool
-	)
-
-	var (
-		procMu    sync.Mutex
-		activeCmd *exec.Cmd
-		activePTY *os.File
-		activePS  *persistentSession
-	)
-
+	var ptyCfg ptyConfig
+	var activePolicy, activeReq, sessionID, clientEnv = policy, initialReq, strings.TrimSpace(initialReq.SessionID), make(map[string]string)
+	var started bool
+	var procMu sync.Mutex
+	var activeCmd *exec.Cmd
+	var activePTY *os.File
+	var activePS *persistentSession
 	reqDone := make(chan struct{})
 	var startCh = make(chan func(), 1)
-
 	go func() {
 		defer close(reqDone)
 		for req := range reqs {
@@ -374,22 +263,15 @@ func (s *SSHServer) handleSessionChannel(
 					}
 					continue
 				}
-				ptyCfg = ptyConfig{
-					requested: true,
-					term:      termName,
-					cols:      cols,
-					rows:      rows,
-				}
+				ptyCfg = ptyConfig{requested: true, term: termName, cols: cols, rows: rows}
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-
 			case "window-change":
 				cols, rows, ok := parseWindowChange(req.Payload)
 				if ok {
 					procMu.Lock()
-					p := activePTY
-					ps := activePS
+					p, ps := activePTY, activePS
 					procMu.Unlock()
 					if ps != nil {
 						_ = ps.resize(cols, rows)
@@ -400,7 +282,6 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(ok, nil)
 				}
-
 			case "env":
 				k, v, ok := parseEnvReq(req.Payload)
 				accepted := ok && !started
@@ -420,9 +301,7 @@ func (s *SSHServer) handleSessionChannel(
 							} else if vpol, verr := validateSSHPolicy(pol); verr != nil {
 								accepted = false
 							} else {
-								activeReq = nextReq
-								activePolicy = vpol
-								sessionID = nextReq.SessionID
+								activeReq, activePolicy, sessionID = nextReq, vpol, nextReq.SessionID
 							}
 						}
 					default:
@@ -434,13 +313,11 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(accepted, nil)
 				}
-
 			case "signal":
 				sigName, ok := parseSingleString(req.Payload)
 				if ok {
 					procMu.Lock()
-					cmd := activeCmd
-					ps := activePS
+					cmd, ps := activeCmd, activePS
 					procMu.Unlock()
 					if ps != nil {
 						_ = ps.signal(sigName)
@@ -451,7 +328,6 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(ok, nil)
 				}
-
 			case "exec":
 				cmdStr, ok := parseSingleString(req.Payload)
 				if !ok || started || !activePolicy.AllowExec {
@@ -464,19 +340,15 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				capturedPTY := ptyCfg
-				capturedEnv := copyStringMap(clientEnv)
-				capturedPolicy := activePolicy
+				capturedPTY, capturedEnv, capturedPolicy := ptyCfg, copyStringMap(clientEnv), activePolicy
 				startCh <- func() {
 					code := s.runExec(ctx, capturedPolicy, cmdStr, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
 						procMu.Lock()
-						activeCmd = cmd
-						activePTY = p
+						activeCmd, activePTY = cmd, p
 						procMu.Unlock()
 					})
 					sendExitStatus(ch, code)
 				}
-
 			case "shell":
 				if started || !activePolicy.AllowShell {
 					if req.WantReply {
@@ -488,10 +360,7 @@ func (s *SSHServer) handleSessionChannel(
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
-				capturedPTY := ptyCfg
-				capturedEnv := copyStringMap(clientEnv)
-				capturedSID := sessionID
-				capturedPolicy := activePolicy
+				capturedPTY, capturedEnv, capturedSID, capturedPolicy := ptyCfg, copyStringMap(clientEnv), sessionID, activePolicy
 				startCh <- func() {
 					if capturedSID != "" {
 						code, exited := s.runPersistentShell(ctx, peer, capturedPolicy, capturedSID, capturedPTY, capturedEnv, ch, func(ps *persistentSession) {
@@ -505,14 +374,12 @@ func (s *SSHServer) handleSessionChannel(
 					} else {
 						code := s.runEphemeralShell(ctx, capturedPolicy, capturedPTY, capturedEnv, ch, func(cmd *exec.Cmd, p *os.File) {
 							procMu.Lock()
-							activeCmd = cmd
-							activePTY = p
+							activeCmd, activePTY = cmd, p
 							procMu.Unlock()
 						})
 						sendExitStatus(ch, code)
 					}
 				}
-
 			case "subsystem":
 				subName, ok := parseSingleString(req.Payload)
 				if !ok || started || subName != "sftp" || !activePolicy.AllowSFTP {
@@ -532,7 +399,6 @@ func (s *SSHServer) handleSessionChannel(
 					_ = srv.Serve()
 					_ = srv.Close()
 				}
-
 			default:
 				if req.WantReply {
 					_ = req.Reply(false, nil)
@@ -540,7 +406,6 @@ func (s *SSHServer) handleSessionChannel(
 			}
 		}
 	}()
-
 	select {
 	case fn := <-startCh:
 		fn()
@@ -550,13 +415,9 @@ func (s *SSHServer) handleSessionChannel(
 	_ = ch.Close()
 	<-reqDone
 }
-
 func (s *SSHServer) buildProcessEnv(policy *validatedSSHPolicy, ptyCfg ptyConfig, clientEnv map[string]string) []string {
 	env := append([]string(nil), os.Environ()...)
-	env = append(env,
-		"PWD="+policy.workDir,
-		"PEBBLE_WORKSPACE="+policy.realRoot,
-	)
+	env = append(env, "PWD="+policy.workDir, "PEBBLE_WORKSPACE="+policy.realRoot)
 	if ptyCfg.requested && strings.TrimSpace(ptyCfg.term) != "" {
 		env = append(env, "TERM="+ptyCfg.term)
 	}
@@ -566,34 +427,20 @@ func (s *SSHServer) buildProcessEnv(policy *validatedSSHPolicy, ptyCfg ptyConfig
 	env = append(env, policy.Env...)
 	return env
 }
-
-func (s *SSHServer) runExec(
-	ctx context.Context,
-	policy *validatedSSHPolicy,
-	command string,
-	ptyCfg ptyConfig,
-	clientEnv map[string]string,
-	ch ssh.Channel,
-	onStart func(*exec.Cmd, *os.File),
-) uint32 {
+func (s *SSHServer) runExec(ctx context.Context, policy *validatedSSHPolicy, command string, ptyCfg ptyConfig, clientEnv map[string]string, ch ssh.Channel, onStart func(*exec.Cmd, *os.File)) uint32 {
 	bin, args := execCommandArgs(command)
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
 	cmd := exec.CommandContext(cmdCtx, bin, args...)
 	cmd.Dir = policy.workDir
 	cmd.Env = s.buildProcessEnv(policy, ptyCfg, clientEnv)
-
 	if ptyCfg.requested {
-		ptmx, err := startCommandPTY(cmd, ptyCfg.cols, ptyCfg.rows)
-		if err == nil {
+		if ptmx, err := startCommandPTY(cmd, ptyCfg.cols, ptyCfg.rows); err == nil {
 			onStart(cmd, ptmx)
 			return bridgePTYChannel(cmd, ptmx, ch, cancel)
 		}
 	}
-
-	cmd.Stdin = ch
-	cmd.Stdout = ch
+	cmd.Stdin, cmd.Stdout = ch, ch
 	cmd.Stderr = ch.Stderr()
 	if err := cmd.Start(); err != nil {
 		_, _ = fmt.Fprintf(ch.Stderr(), "exec failed: %v\n", err)
@@ -602,31 +449,19 @@ func (s *SSHServer) runExec(
 	onStart(cmd, nil)
 	return waitExitCode(cmd)
 }
-
-func (s *SSHServer) runEphemeralShell(
-	ctx context.Context,
-	policy *validatedSSHPolicy,
-	ptyCfg ptyConfig,
-	clientEnv map[string]string,
-	ch ssh.Channel,
-	onStart func(*exec.Cmd, *os.File),
-) uint32 {
+func (s *SSHServer) runEphemeralShell(ctx context.Context, policy *validatedSSHPolicy, ptyCfg ptyConfig, clientEnv map[string]string, ch ssh.Channel, onStart func(*exec.Cmd, *os.File)) uint32 {
 	shellBin := defaultInteractiveShell(policy.Shell)
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
 	cmd := exec.CommandContext(cmdCtx, shellBin)
 	cmd.Dir = policy.workDir
 	cmd.Env = s.buildProcessEnv(policy, ptyCfg, clientEnv)
-
 	if ptyCfg.requested {
-		ptmx, err := startCommandPTY(cmd, ptyCfg.cols, ptyCfg.rows)
-		if err == nil {
+		if ptmx, err := startCommandPTY(cmd, ptyCfg.cols, ptyCfg.rows); err == nil {
 			onStart(cmd, ptmx)
 			return bridgePTYChannel(cmd, ptmx, ch, cancel)
 		}
 	}
-
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		return 1
@@ -644,7 +479,6 @@ func (s *SSHServer) runEphemeralShell(
 		return 127
 	}
 	onStart(cmd, nil)
-
 	var outWG sync.WaitGroup
 	outWG.Add(2)
 	go func() {
@@ -659,30 +493,23 @@ func (s *SSHServer) runEphemeralShell(
 		_, _ = io.Copy(stdinPipe, ch)
 		_ = stdinPipe.Close()
 	}()
-
 	outWG.Wait()
 	return waitExitCode(cmd)
 }
-
 func bridgePTYChannel(cmd *exec.Cmd, ptmx *os.File, ch ssh.Channel, cancel context.CancelFunc) uint32 {
 	defer func() { _ = ptmx.Close() }()
-
 	doneOut := make(chan struct{})
 	go func() {
 		defer close(doneOut)
 		_, _ = io.Copy(ch, ptmx)
 	}()
-
 	go func() {
 		_, _ = io.Copy(ptmx, ch)
-		// On client close/EOF for ephemeral shell, cancel context so shell exits cleanly.
 		cancel()
 	}()
-
 	<-doneOut
 	return waitExitCode(cmd)
 }
-
 func waitExitCode(cmd *exec.Cmd) uint32 {
 	err := cmd.Wait()
 	if err == nil {
@@ -690,8 +517,7 @@ func waitExitCode(cmd *exec.Cmd) uint32 {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		code := exitErr.ExitCode()
-		if code >= 0 {
+		if code := exitErr.ExitCode(); code >= 0 {
 			return uint32(code)
 		}
 	}
@@ -699,17 +525,14 @@ func waitExitCode(cmd *exec.Cmd) uint32 {
 }
 
 type persistentSessionKey struct {
-	peer     PeerID
-	realRoot string
-	id       string
+	peer         PeerID
+	realRoot, id string
 }
-
 type attachedClient struct {
-	w        io.Writer
-	writeMu  sync.Mutex
-	detachCh chan struct{}
-	activity chan struct{}
-	once     sync.Once
+	w                  io.Writer
+	writeMu            sync.Mutex
+	detachCh, activity chan struct{}
+	once               sync.Once
 }
 
 func (a *attachedClient) write(p []byte) (int, error) {
@@ -724,21 +547,15 @@ func (a *attachedClient) write(p []byte) (int, error) {
 	}
 	return n, err
 }
-
-func (a *attachedClient) detach() {
-	a.once.Do(func() {
-		close(a.detachCh)
-	})
-}
+func (a *attachedClient) detach() { a.once.Do(func() { close(a.detachCh) }) }
 
 type persistentSession struct {
-	server *SSHServer
-	key    persistentSessionKey
-	cmd    *exec.Cmd
-	ptmx   *os.File
-	stdin  io.WriteCloser
-	idle   time.Duration
-
+	server     *SSHServer
+	key        persistentSessionKey
+	cmd        *exec.Cmd
+	ptmx       *os.File
+	stdin      io.WriteCloser
+	idle       time.Duration
 	mu         sync.Mutex
 	scrollback *ringBuffer
 	attached   *attachedClient
@@ -749,40 +566,24 @@ type persistentSession struct {
 	termOnce   sync.Once
 }
 
-func (s *SSHServer) runPersistentShell(
-	ctx context.Context,
-	peer PeerID,
-	policy *validatedSSHPolicy,
-	sessionID string,
-	ptyCfg ptyConfig,
-	clientEnv map[string]string,
-	ch ssh.Channel,
-	onAttach func(*persistentSession),
-) (uint32, bool) {
+func (s *SSHServer) runPersistentShell(ctx context.Context, peer PeerID, policy *validatedSSHPolicy, sessionID string, ptyCfg ptyConfig, clientEnv map[string]string, ch ssh.Channel, onAttach func(*persistentSession)) (uint32, bool) {
 	if len(sessionID) > maxPersistentSessionID {
 		_, _ = fmt.Fprintf(ch.Stderr(), "invalid session id: exceeds %d bytes\n", maxPersistentSessionID)
 		return 2, true
 	}
-
 	ps, err := s.getOrCreatePersistentSession(peer, sessionID, policy, ptyCfg, clientEnv)
 	if err != nil {
 		_, _ = fmt.Fprintf(ch.Stderr(), "persistent shell error: %v\n", err)
 		return 1, true
 	}
 	onAttach(ps)
-
 	if ptyCfg.requested {
 		_ = ps.resize(ptyCfg.cols, ptyCfg.rows)
 	}
-
 	att, alreadyExited, exitCode := ps.attach(ch)
 	if alreadyExited {
 		return exitCode, true
 	}
-
-	// Copy stdin from the currently attached SSH channel into the persistent shell.
-	// When the client disconnects (e.g. Wi-Fi switch or sleep), ch.Read returns EOF/error
-	// and we ONLY detach the client — the underlying shell process keeps running!
 	stdinDone := make(chan struct{})
 	go func() {
 		defer close(stdinDone)
@@ -799,11 +600,8 @@ func (s *SSHServer) runPersistentShell(
 			}
 		}
 	}()
-
 	select {
 	case <-stdinDone:
-		// If the client closed only stdin (e.g. piped commands) while keeping the SSH channel open,
-		// allow buffered commands to flush output or exit before detaching without killing the shell.
 		drainTimer := time.NewTimer(150 * time.Millisecond)
 		defer drainTimer.Stop()
 	drainLoop:
@@ -840,7 +638,6 @@ func (s *SSHServer) runPersistentShell(
 		}
 		return 0, false
 	case <-att.detachCh:
-		// Superseded by a newer client attachment or session shutdown.
 		if ps.isExited() {
 			<-ps.doneCh
 			return ps.getExitCode(), true
@@ -854,16 +651,8 @@ func (s *SSHServer) runPersistentShell(
 		return 0, false
 	}
 }
-
-func (s *SSHServer) getOrCreatePersistentSession(
-	peer PeerID,
-	sessionID string,
-	policy *validatedSSHPolicy,
-	ptyCfg ptyConfig,
-	clientEnv map[string]string,
-) (*persistentSession, error) {
+func (s *SSHServer) getOrCreatePersistentSession(peer PeerID, sessionID string, policy *validatedSSHPolicy, ptyCfg ptyConfig, clientEnv map[string]string) (*persistentSession, error) {
 	key := persistentSessionKey{peer: peer, realRoot: policy.realRoot, id: sessionID}
-
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -874,25 +663,18 @@ func (s *SSHServer) getOrCreatePersistentSession(
 		return existing, nil
 	}
 	s.mu.Unlock()
-
 	shellBin := defaultInteractiveShell(policy.Shell)
 	cmd := exec.Command(shellBin)
 	cmd.Dir = policy.workDir
 	cmd.Env = s.buildProcessEnv(policy, ptyCfg, clientEnv)
-
-	var (
-		ptmx   *os.File
-		stdin  io.WriteCloser
-		stdout io.ReadCloser
-		stderr io.ReadCloser
-		err    error
-	)
-
+	var ptmx *os.File
+	var stdin io.WriteCloser
+	var stdout, stderr io.ReadCloser
+	var err error
 	if ptyCfg.requested {
 		ptmx, err = startCommandPTY(cmd, ptyCfg.cols, ptyCfg.rows)
 	}
 	if ptmx == nil {
-		// Fall back to standard pipes when PTY was not requested or unavailable.
 		cmd = exec.Command(shellBin)
 		cmd.Dir = policy.workDir
 		cmd.Env = s.buildProcessEnv(policy, ptyCfg, clientEnv)
@@ -912,18 +694,7 @@ func (s *SSHServer) getOrCreatePersistentSession(
 			return nil, err
 		}
 	}
-
-	ps := &persistentSession{
-		server:     s,
-		key:        key,
-		cmd:        cmd,
-		ptmx:       ptmx,
-		stdin:      stdin,
-		idle:       policy.MaxSessionIdle,
-		scrollback: newRingBuffer(policy.ScrollbackBytes),
-		doneCh:     make(chan struct{}),
-	}
-
+	ps := &persistentSession{server: s, key: key, cmd: cmd, ptmx: ptmx, stdin: stdin, idle: policy.MaxSessionIdle, scrollback: newRingBuffer(policy.ScrollbackBytes), doneCh: make(chan struct{})}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -938,18 +709,14 @@ func (s *SSHServer) getOrCreatePersistentSession(
 	s.sessions[key] = ps
 	s.wg.Add(1)
 	s.mu.Unlock()
-
 	go func() {
 		defer s.wg.Done()
 		ps.runOutputLoop(stdout, stderr)
 	}()
-
 	return ps, nil
 }
-
 func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 	defer close(ps.doneCh)
-
 	pump := func(r io.Reader) {
 		buf := make([]byte, 4096)
 		for {
@@ -970,7 +737,6 @@ func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 			}
 		}
 	}
-
 	if ps.ptmx != nil {
 		pump(ps.ptmx)
 	} else {
@@ -980,12 +746,9 @@ func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 		go func() { defer wg.Done(); pump(stderr) }()
 		wg.Wait()
 	}
-
 	code := waitExitCode(ps.cmd)
-
 	ps.mu.Lock()
-	ps.exited = true
-	ps.exitCode = code
+	ps.exited, ps.exitCode = true, code
 	if ps.idleTimer != nil {
 		ps.idleTimer.Stop()
 		ps.idleTimer = nil
@@ -993,7 +756,6 @@ func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 	att := ps.attached
 	ps.attached = nil
 	ps.mu.Unlock()
-
 	if att != nil {
 		att.detach()
 	}
@@ -1003,21 +765,14 @@ func (ps *persistentSession) runOutputLoop(stdout, stderr io.ReadCloser) {
 	if ps.stdin != nil {
 		_ = ps.stdin.Close()
 	}
-
 	ps.server.mu.Lock()
 	if ps.server.sessions[ps.key] == ps {
 		delete(ps.server.sessions, ps.key)
 	}
 	ps.server.mu.Unlock()
 }
-
 func (ps *persistentSession) attach(w io.Writer) (*attachedClient, bool, uint32) {
-	att := &attachedClient{
-		w:        w,
-		detachCh: make(chan struct{}),
-		activity: make(chan struct{}, 1),
-	}
-
+	att := &attachedClient{w: w, detachCh: make(chan struct{}), activity: make(chan struct{}, 1)}
 	ps.mu.Lock()
 	if ps.idleTimer != nil {
 		ps.idleTimer.Stop()
@@ -1032,12 +787,10 @@ func (ps *persistentSession) attach(w io.Writer) (*attachedClient, bool, uint32)
 		}
 		return nil, true, code
 	}
-
 	prev := ps.attached
 	att.writeMu.Lock()
 	ps.attached = att
 	ps.mu.Unlock()
-
 	if prev != nil {
 		prev.detach()
 	}
@@ -1047,13 +800,11 @@ func (ps *persistentSession) attach(w io.Writer) (*attachedClient, bool, uint32)
 	att.writeMu.Unlock()
 	return att, false, 0
 }
-
 func (ps *persistentSession) detach(att *attachedClient) {
 	if att == nil {
 		return
 	}
 	att.detach()
-
 	ps.mu.Lock()
 	if ps.attached == att {
 		ps.attached = nil
@@ -1073,7 +824,6 @@ func (ps *persistentSession) detach(att *attachedClient) {
 	}
 	ps.mu.Unlock()
 }
-
 func (ps *persistentSession) writeInput(p []byte) (int, error) {
 	if ps.ptmx != nil {
 		return ps.ptmx.Write(p)
@@ -1083,32 +833,25 @@ func (ps *persistentSession) writeInput(p []byte) (int, error) {
 	}
 	return 0, io.ErrClosedPipe
 }
-
 func (ps *persistentSession) resize(cols, rows uint16) error {
 	if ps.ptmx == nil {
 		return nil
 	}
 	return resizePTY(ps.ptmx, cols, rows)
 }
-
-func (ps *persistentSession) signal(sigName string) error {
-	return sendProcessSignal(ps.cmd, sigName)
-}
-
+func (ps *persistentSession) signal(sigName string) error { return sendProcessSignal(ps.cmd, sigName) }
 func (ps *persistentSession) isExited() bool {
 	ps.mu.Lock()
 	ex := ps.exited
 	ps.mu.Unlock()
 	return ex
 }
-
 func (ps *persistentSession) getExitCode() uint32 {
 	ps.mu.Lock()
 	c := ps.exitCode
 	ps.mu.Unlock()
 	return c
 }
-
 func (ps *persistentSession) terminate() {
 	ps.termOnce.Do(func() {
 		ps.mu.Lock()
@@ -1135,22 +878,14 @@ func (ps *persistentSession) terminate() {
 }
 
 type ringBuffer struct {
-	buf  []byte
-	cap  int
-	head int
-	size int
+	buf             []byte
+	cap, head, size int
 }
 
 func newRingBuffer(capacity int) *ringBuffer {
-	if capacity <= 0 {
-		capacity = defaultScrollbackBytes
-	}
-	return &ringBuffer{
-		buf: make([]byte, capacity),
-		cap: capacity,
-	}
+	zzSet(capacity <= 0, &capacity, defaultScrollbackBytes)
+	return &ringBuffer{buf: make([]byte, capacity), cap: capacity}
 }
-
 func (rb *ringBuffer) Write(p []byte) {
 	if len(p) == 0 || rb.cap == 0 {
 		return
@@ -1171,13 +906,11 @@ func (rb *ringBuffer) Write(p []byte) {
 		}
 	}
 }
-
 func (rb *ringBuffer) Bytes() []byte {
 	if rb.size == 0 {
 		return nil
 	}
-	out := make([]byte, rb.size)
-	first := min(rb.cap-rb.head, rb.size)
+	out, first := make([]byte, rb.size), min(rb.cap-rb.head, rb.size)
 	copy(out[:first], rb.buf[rb.head:rb.head+first])
 	if first < rb.size {
 		copy(out[first:], rb.buf[:rb.size-first])
@@ -1185,41 +918,27 @@ func (rb *ringBuffer) Bytes() []byte {
 	return out
 }
 
-// --- Root-Scoped SFTP Handler ---
-
 type scopedSFTP struct {
 	realRoot string
 	readOnly bool
 }
 
-var (
-	_ sftp.FileReader           = (*scopedSFTP)(nil)
-	_ sftp.OpenFileWriter       = (*scopedSFTP)(nil)
-	_ sftp.PosixRenameFileCmder = (*scopedSFTP)(nil)
-	_ sftp.LstatFileLister      = (*scopedSFTP)(nil)
-	_ sftp.RealPathFileLister   = (*scopedSFTP)(nil)
-	_ sftp.ReadlinkFileLister   = (*scopedSFTP)(nil)
-)
+var _ sftp.FileReader = (*scopedSFTP)(nil)
+var _ sftp.OpenFileWriter = (*scopedSFTP)(nil)
+var _ sftp.PosixRenameFileCmder = (*scopedSFTP)(nil)
+var _ sftp.LstatFileLister = (*scopedSFTP)(nil)
+var _ sftp.RealPathFileLister = (*scopedSFTP)(nil)
+var _ sftp.ReadlinkFileLister = (*scopedSFTP)(nil)
 
 func newScopedSFTPHandlers(realRoot string, readOnly bool) sftp.Handlers {
-	h := &scopedSFTP{
-		realRoot: realRoot,
-		readOnly: readOnly,
-	}
-	return sftp.Handlers{
-		FileGet:  h,
-		FilePut:  h,
-		FileCmd:  h,
-		FileList: h,
-	}
+	h := &scopedSFTP{realRoot: realRoot, readOnly: readOnly}
+	return sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}
 }
-
 func (h *scopedSFTP) resolvePath(reqPath string, followFinalSymlink bool) (hostPath, virtPath string, err error) {
 	if strings.ContainsRune(reqPath, '\x00') {
 		return "", "", ErrPathEscapesRoot
 	}
-	norm := strings.ReplaceAll(reqPath, "\\", "/")
-	depth := 0
+	norm, depth := strings.ReplaceAll(reqPath, "\\", "/"), 0
 	for _, seg := range strings.Split(norm, "/") {
 		switch seg {
 		case "", ".":
@@ -1232,27 +951,21 @@ func (h *scopedSFTP) resolvePath(reqPath string, followFinalSymlink bool) (hostP
 			depth++
 		}
 	}
-
 	virt := path.Clean("/" + norm)
-	rel := strings.TrimPrefix(virt, "/")
-	host := h.realRoot
+	rel, host := strings.TrimPrefix(virt, "/"), h.realRoot
 	if rel != "" {
 		host = filepath.Join(h.realRoot, filepath.FromSlash(rel))
 	}
 	if !isSubpath(h.realRoot, host) {
 		return "", "", fmt.Errorf("%w: %q", ErrPathEscapesRoot, reqPath)
 	}
-
 	checkTarget := host
-	if !followFinalSymlink && host != h.realRoot {
-		checkTarget = filepath.Dir(host)
-	}
+	zzSet(!followFinalSymlink && host != h.realRoot, &checkTarget, filepath.Dir(host))
 	if err := h.verifySymlinkContainment(checkTarget); err != nil {
 		return "", "", err
 	}
 	return host, virt, nil
 }
-
 func (h *scopedSFTP) verifySymlinkContainment(target string) error {
 	cur := target
 	for {
@@ -1277,7 +990,6 @@ func (h *scopedSFTP) verifySymlinkContainment(target string) error {
 		cur = parent
 	}
 }
-
 func (h *scopedSFTP) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	host, _, err := h.resolvePath(r.Filepath, true)
 	if err != nil {
@@ -1285,7 +997,6 @@ func (h *scopedSFTP) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	}
 	return os.Open(host)
 }
-
 func (h *scopedSFTP) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	if h.readOnly {
 		return nil, os.ErrPermission
@@ -1296,7 +1007,6 @@ func (h *scopedSFTP) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	}
 	return os.OpenFile(host, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 }
-
 func (h *scopedSFTP) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	pflags := r.Pflags()
 	if h.readOnly && (pflags.Write || pflags.Creat || pflags.Trunc || pflags.Excl || pflags.Append) {
@@ -1324,10 +1034,8 @@ func (h *scopedSFTP) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	if pflags.Excl {
 		flags |= os.O_EXCL
 	}
-	// Note: Do not set os.O_APPEND because pkg/sftp uses WriteAt with explicit offsets.
 	return os.OpenFile(host, flags, 0o644)
 }
-
 func (h *scopedSFTP) Filecmd(r *sftp.Request) error {
 	if h.readOnly {
 		return os.ErrPermission
@@ -1338,8 +1046,7 @@ func (h *scopedSFTP) Filecmd(r *sftp.Request) error {
 		if err != nil {
 			return os.ErrPermission
 		}
-		attrs := r.Attributes()
-		af := r.AttrFlags()
+		attrs, af := r.Attributes(), r.AttrFlags()
 		if af.Permissions {
 			if err := os.Chmod(host, attrs.FileMode()); err != nil {
 				return err
@@ -1356,31 +1063,26 @@ func (h *scopedSFTP) Filecmd(r *sftp.Request) error {
 			}
 		}
 		return nil
-
 	case "Rename":
 		return h.PosixRename(r)
-
 	case "Rmdir":
 		host, _, err := h.resolvePath(r.Filepath, false)
 		if err != nil || host == h.realRoot {
 			return os.ErrPermission
 		}
 		return os.Remove(host)
-
 	case "Remove":
 		host, _, err := h.resolvePath(r.Filepath, false)
 		if err != nil || host == h.realRoot {
 			return os.ErrPermission
 		}
 		return os.Remove(host)
-
 	case "Mkdir":
 		host, _, err := h.resolvePath(r.Filepath, false)
 		if err != nil {
 			return os.ErrPermission
 		}
 		return os.Mkdir(host, 0o755)
-
 	case "Link":
 		oldHost, _, err := h.resolvePath(r.Filepath, true)
 		if err != nil {
@@ -1391,9 +1093,7 @@ func (h *scopedSFTP) Filecmd(r *sftp.Request) error {
 			return os.ErrPermission
 		}
 		return os.Link(oldHost, newHost)
-
 	case "Symlink":
-		// Verify both link path and target resolve within AllowedRoot.
 		linkHost, _, err := h.resolvePath(r.Target, false)
 		if err != nil {
 			return os.ErrPermission
@@ -1403,12 +1103,10 @@ func (h *scopedSFTP) Filecmd(r *sftp.Request) error {
 			return os.ErrPermission
 		}
 		return os.Symlink(targetHost, linkHost)
-
 	default:
 		return sftp.ErrSSHFxOpUnsupported
 	}
 }
-
 func (h *scopedSFTP) PosixRename(r *sftp.Request) error {
 	if h.readOnly {
 		return os.ErrPermission
@@ -1423,7 +1121,6 @@ func (h *scopedSFTP) PosixRename(r *sftp.Request) error {
 	}
 	return os.Rename(oldHost, newHost)
 }
-
 func (h *scopedSFTP) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	switch r.Method {
 	case "List":
@@ -1442,7 +1139,6 @@ func (h *scopedSFTP) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 			}
 		}
 		return fileInfoLister(infos), nil
-
 	case "Stat":
 		host, _, err := h.resolvePath(r.Filepath, true)
 		if err != nil {
@@ -1453,12 +1149,10 @@ func (h *scopedSFTP) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 			return nil, err
 		}
 		return fileInfoLister{st}, nil
-
 	default:
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
 }
-
 func (h *scopedSFTP) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 	host, _, err := h.resolvePath(r.Filepath, false)
 	if err != nil {
@@ -1470,7 +1164,6 @@ func (h *scopedSFTP) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 	}
 	return fileInfoLister{st}, nil
 }
-
 func (h *scopedSFTP) RealPath(p string) (string, error) {
 	_, virt, err := h.resolvePath(p, true)
 	if err != nil {
@@ -1478,7 +1171,6 @@ func (h *scopedSFTP) RealPath(p string) (string, error) {
 	}
 	return virt, nil
 }
-
 func (h *scopedSFTP) Readlink(p string) (string, error) {
 	host, _, err := h.resolvePath(p, false)
 	if err != nil {
@@ -1488,9 +1180,7 @@ func (h *scopedSFTP) Readlink(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(host), target)
-	}
+	zzSet(!filepath.IsAbs(target), &target, filepath.Join(filepath.Dir(host), target))
 	realTarget, err := filepath.EvalSymlinks(target)
 	if err != nil || !isSubpath(h.realRoot, realTarget) {
 		return "", os.ErrPermission
@@ -1517,12 +1207,8 @@ func (l fileInfoLister) ListAt(dst []os.FileInfo, offset int64) (int, error) {
 	}
 	return n, nil
 }
-
-// --- Wire Helpers ---
-
 func isSubpath(root, candidate string) bool {
-	root = filepath.Clean(root)
-	candidate = filepath.Clean(candidate)
+	root, candidate = filepath.Clean(root), filepath.Clean(candidate)
 	if candidate == root {
 		return true
 	}
@@ -1532,14 +1218,8 @@ func isSubpath(root, candidate string) bool {
 	}
 	return strings.HasPrefix(candidate, root+sep)
 }
-
 func encodeSSHUserMetadata(user, sessionID, workspace string) string {
-	u := strings.TrimSpace(user)
-	if u == "" {
-		u = "pebble"
-	}
-	sid := strings.TrimSpace(sessionID)
-	ws := strings.TrimSpace(workspace)
+	u, sid, ws := cmp.Or(strings.TrimSpace(user), "pebble"), strings.TrimSpace(sessionID), strings.TrimSpace(workspace)
 	if sid == "" && ws == "" {
 		return u
 	}
@@ -1552,34 +1232,23 @@ func encodeSSHUserMetadata(user, sessionID, workspace string) string {
 	}
 	return u + "?" + q.Encode()
 }
-
 func parseSSHUserMetadata(raw string) SSHAuthReq {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return SSHAuthReq{User: "pebble"}
 	}
 	if idx := strings.IndexByte(raw, '?'); idx >= 0 {
-		u := strings.TrimSpace(raw[:idx])
-		if u == "" {
-			u = "pebble"
-		}
-		q, err := url.ParseQuery(raw[idx+1:])
-		if err == nil {
-			return SSHAuthReq{
-				User:      u,
-				SessionID: strings.TrimSpace(q.Get("session")),
-				Workspace: strings.TrimSpace(q.Get("workspace")),
-			}
+		u := cmp.Or(strings.TrimSpace(raw[:idx]), "pebble")
+		if q, err := url.ParseQuery(raw[idx+1:]); err == nil {
+			return SSHAuthReq{User: u, SessionID: strings.TrimSpace(q.Get("session")), Workspace: strings.TrimSpace(q.Get("workspace"))}
 		}
 	}
 	req := SSHAuthReq{User: raw}
 	if strings.HasPrefix(raw, "session:") {
-		req.SessionID = strings.TrimSpace(strings.TrimPrefix(raw, "session:"))
-		req.User = "pebble"
+		req.SessionID, req.User = strings.TrimSpace(strings.TrimPrefix(raw, "session:")), "pebble"
 	}
 	return req
 }
-
 func isSafeClientEnvKey(k string) bool {
 	if k == "" || len(k) > 64 {
 		return false
@@ -1595,7 +1264,6 @@ func isSafeClientEnvKey(k string) bool {
 	}
 	return true
 }
-
 func copyStringMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
@@ -1603,13 +1271,11 @@ func copyStringMap(m map[string]string) map[string]string {
 	}
 	return out
 }
-
 func sendExitStatus(ch ssh.Channel, code uint32) {
 	var payload [4]byte
 	binary.BigEndian.PutUint32(payload[:], code)
 	_, _ = ch.SendRequest("exit-status", false, payload[:])
 }
-
 func parseSingleString(payload []byte) (string, bool) {
 	if len(payload) < 4 {
 		return "", false
@@ -1620,7 +1286,6 @@ func parseSingleString(payload []byte) (string, bool) {
 	}
 	return string(payload[4 : 4+n]), true
 }
-
 func parseEnvReq(payload []byte) (string, string, bool) {
 	if len(payload) < 4 {
 		return "", "", false
@@ -1629,8 +1294,7 @@ func parseEnvReq(payload []byte) (string, string, bool) {
 	if int(klen) > len(payload)-4 {
 		return "", "", false
 	}
-	k := string(payload[4 : 4+klen])
-	rest := payload[4+klen:]
+	k, rest := string(payload[4:4+klen]), payload[4+klen:]
 	if len(rest) < 4 {
 		return "", "", false
 	}
@@ -1641,7 +1305,6 @@ func parseEnvReq(payload []byte) (string, string, bool) {
 	v := string(rest[4 : 4+vlen])
 	return k, v, true
 }
-
 func parsePTYReq(payload []byte) (term string, cols, rows uint16, ok bool) {
 	if len(payload) < 4 {
 		return "", 0, 0, false
@@ -1655,38 +1318,21 @@ func parsePTYReq(payload []byte) (term string, cols, rows uint16, ok bool) {
 	if len(rest) < 8 {
 		return "", 0, 0, false
 	}
-	c := binary.BigEndian.Uint32(rest[0:4])
-	r := binary.BigEndian.Uint32(rest[4:8])
-	if c == 0 {
-		c = 80
-	}
-	if r == 0 {
-		r = 24
-	}
-	if c > 0xffff {
-		c = 0xffff
-	}
-	if r > 0xffff {
-		r = 0xffff
-	}
+	c, r := binary.BigEndian.Uint32(rest[0:4]), binary.BigEndian.Uint32(rest[4:8])
+	zzSet(c == 0, &c, 80)
+	zzSet(r == 0, &r, 24)
+	c, r = min(c, 0xffff), min(r, 0xffff)
 	return term, uint16(c), uint16(r), true
 }
-
 func parseWindowChange(payload []byte) (cols, rows uint16, ok bool) {
 	if len(payload) < 8 {
 		return 0, 0, false
 	}
-	c := binary.BigEndian.Uint32(payload[0:4])
-	r := binary.BigEndian.Uint32(payload[4:8])
+	c, r := binary.BigEndian.Uint32(payload[0:4]), binary.BigEndian.Uint32(payload[4:8])
 	if c == 0 || r == 0 {
 		return 0, 0, false
 	}
-	if c > 0xffff {
-		c = 0xffff
-	}
-	if r > 0xffff {
-		r = 0xffff
-	}
+	c, r = min(c, 0xffff), min(r, 0xffff)
 	return uint16(c), uint16(r), true
 }
 
@@ -1701,7 +1347,6 @@ func asNetConn(rwc io.ReadWriteCloser, peer PeerID) net.Conn {
 	}
 	return &rwcNetConn{ReadWriteCloser: rwc, peer: peer}
 }
-
 func (c *rwcNetConn) LocalAddr() net.Addr                { return MeshPeerAddr{} }
 func (c *rwcNetConn) RemoteAddr() net.Addr               { return MeshPeerAddr{Peer: c.peer} }
 func (c *rwcNetConn) SetDeadline(_ time.Time) error      { return nil }

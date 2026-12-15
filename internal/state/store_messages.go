@@ -39,7 +39,6 @@ func (s *Store) botMsgCounter(botID string, create bool) *atomic.Uint64 {
 	s.msgVerMu.Unlock()
 	return c
 }
-
 func (s *Store) bumpBotMessageVersion(botID string) {
 	if s == nil {
 		return
@@ -51,7 +50,6 @@ func (s *Store) bumpBotMessageVersion(botID string) {
 	}
 	s.botMsgCounter(botID, true).Add(1)
 }
-
 func (s *Store) BotMessageVersion(botID string) (string, uint64) {
 	if s == nil {
 		return "", 0
@@ -62,7 +60,6 @@ func (s *Store) BotMessageVersion(botID string) (string, uint64) {
 	}
 	return s.msgVerEpoch, perBot + s.msgGlobalVer.Load()
 }
-
 func (s *Store) HasAnyConversation() bool {
 	if s == nil || s.reader() == nil {
 		return false
@@ -74,7 +71,6 @@ func (s *Store) HasAnyConversation() bool {
 	`).Scan(&exists)
 	return err == nil && exists != 0
 }
-
 func reverseChatMessages(msgs []ChatMessage) {
 	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
@@ -82,17 +78,12 @@ func reverseChatMessages(msgs []ChatMessage) {
 }
 
 type MessageTurnMeta struct {
-	Tools            []string
-	DurationMs       int64
-	CostUSD          float64
-	InputTokens      int
-	OutputTokens     int
-	CacheReadTokens        int
-	CacheWriteTokens       int
-	ContextTokens          int
-	FirstStepContextTokens int
-	CacheHitRate           *float64
-	Stage            *StageRef
+	Tools                                                                                               []string
+	DurationMs                                                                                          int64
+	CostUSD                                                                                             float64
+	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ContextTokens, FirstStepContextTokens int
+	CacheHitRate                                                                                        *float64
+	Stage                                                                                               *StageRef
 }
 
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
@@ -138,17 +129,11 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			rotationJSON = string(b)
 		}
 	}
-
-	steeredInt := 0
-	if msg.Steered {
-		steeredInt = 1
-	}
-	botReadAt := strings.TrimSpace(msg.BotReadAt)
+	steeredInt, botReadAt := zzPick(msg.Steered, 1, 0), strings.TrimSpace(msg.BotReadAt)
 	var summary string
 	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
 		summary = firstLineSummary(msg.Text, 120)
 	}
-
 	var rowID int64
 	if summary == "" && s.stmtInsertMessage != nil {
 		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, msg.CreatedAt)
@@ -162,7 +147,6 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			return msg, err
 		}
 		defer func() { _ = tx.Rollback() }()
-
 		res, err := tx.Exec(`
 			INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -171,16 +155,17 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			return msg, err
 		}
 		rowID, _ = res.LastInsertId()
-
 		if summary != "" {
-			_, _ = tx.Exec(`
+			_, _ = tx.Exec(
+				`
 				UPDATE sessions
 				SET title = CASE WHEN title = '' THEN ? ELSE title END,
 				    last_active_at = ?
 				WHERE id = ?
-			`, summary, msg.CreatedAt, msg.SessionID)
+			`,
+				summary, msg.CreatedAt, msg.SessionID,
+			)
 		}
-
 		if err := tx.Commit(); err != nil {
 			return msg, err
 		}
@@ -189,7 +174,6 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, nil
 }
-
 func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error {
 	if msgID == "" || sessionID == "" {
 		return nil
@@ -199,7 +183,6 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	var botID, text, createdAt string
 	err = tx.QueryRow(`SELECT bot_id, text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&botID, &text, &createdAt)
 	if err != nil {
@@ -212,12 +195,15 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 		return err
 	}
 	if summary := firstLineSummary(text, 120); summary != "" {
-		_, _ = tx.Exec(`
+		_, _ = tx.Exec(
+			`
 			UPDATE sessions
 			SET title = CASE WHEN title = '' THEN ? ELSE title END,
 			    last_active_at = ?
 			WHERE id = ?
-		`, summary, createdAt, sessionID)
+		`,
+			summary, createdAt, sessionID,
+		)
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -226,7 +212,6 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	s.bumpBotMessageVersion(botID)
 	return nil
 }
-
 func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) (ChatMessage, bool, error) {
 	if msgID == "" {
 		return ChatMessage{}, false, nil
@@ -237,28 +222,31 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 			toolsJSON = string(b)
 		}
 	}
-	var (
-		res sql.Result
-		err error
-	)
+	var res sql.Result
+	var err error
 	if len(cacheToks) > 0 {
-		cacheRead := cacheToks[0]
-		cacheWrite := 0
+		cacheRead, cacheWrite := cacheToks[0], 0
 		if len(cacheToks) > 1 {
 			cacheWrite = cacheToks[1]
 		}
-		res, err = s.db.Exec(`
+		res, err = s.db.Exec(
+			`
 			UPDATE messages
 			SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
 			    cache_read_tokens = ?, cache_write_tokens = ?
 			WHERE msg_uid = ?
-		`, toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID)
+		`,
+			toolsJSON, durationMs, costUSD, inTok, outTok, cacheRead, cacheWrite, msgID,
+		)
 	} else {
-		res, err = s.db.Exec(`
+		res, err = s.db.Exec(
+			`
 			UPDATE messages
 			SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?
 			WHERE msg_uid = ?
-		`, toolsJSON, durationMs, costUSD, inTok, outTok, msgID)
+		`,
+			toolsJSON, durationMs, costUSD, inTok, outTok, msgID,
+		)
 	}
 	if err != nil {
 		return ChatMessage{}, false, err
@@ -282,7 +270,6 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-
 func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
 	if msgID == "" {
 		return ChatMessage{}, false, nil
@@ -303,14 +290,16 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 			stageJSON = string(b)
 		}
 	}
-	res, err := s.db.Exec(`
+	res, err := s.db.Exec(
+		`
 		UPDATE messages
 		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
 		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, first_step_context_tokens = ?, cache_hit_rate = ?,
 		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END
 		WHERE msg_uid = ?
-	`, toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens,
-		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, msgID)
+	`,
+		toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens, meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, msgID,
+	)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -333,7 +322,6 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-
 func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
 	if msgUID == "" {
 		return ChatMessage{}, false, nil
@@ -364,7 +352,6 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-
 func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(msgUID) == "" {
 		return ChatMessage{}, false, nil
@@ -379,7 +366,6 @@ func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
 	}
 	return msg, true, nil
 }
-
 func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bool, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
 		return ChatMessage{}, false, nil
@@ -410,7 +396,6 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-
 func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMessage, error) {
 	if s == nil || s.db == nil || len(msgUIDs) == 0 {
 		return nil, nil
@@ -421,9 +406,7 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	} else {
 		readAt = NormalizeTimestampUTC(readAt)
 	}
-
-	ids := make([]string, 0, len(msgUIDs))
-	seen := make(map[string]struct{}, len(msgUIDs))
+	ids, seen := make([]string, 0, len(msgUIDs)), make(map[string]struct{}, len(msgUIDs))
 	for _, raw := range msgUIDs {
 		id := strings.TrimSpace(raw)
 		if id == "" {
@@ -432,13 +415,11 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
+		seen[id], ids = struct{}{}, append(ids, id)
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-
 	if len(ids) == 1 {
 		id := ids[0]
 		res, err := s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
@@ -454,21 +435,16 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		}
 		return []ChatMessage{}, nil
 	}
-
-	placeholders := make([]string, len(ids))
-	inArgs := make([]any, len(ids))
+	placeholders, inArgs := make([]string, len(ids)), make([]any, len(ids))
 	for i, id := range ids {
-		placeholders[i] = "?"
-		inArgs[i] = id
+		placeholders[i], inArgs[i] = "?", id
 	}
 	inClause := strings.Join(placeholders, ",")
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	pendingRows, err := tx.Query(`SELECT msg_uid FROM messages WHERE bot_read_at = '' AND msg_uid IN (`+inClause+`)`, inArgs...)
 	if err != nil {
 		return nil, err
@@ -485,29 +461,22 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		return nil, err
 	}
 	_ = pendingRows.Close()
-
 	if len(pendingSet) == 0 {
 		return []ChatMessage{}, nil
 	}
-
-	updPlaceholders := make([]string, 0, len(pendingSet))
-	updArgs := make([]any, 0, len(pendingSet)+1)
+	updPlaceholders, updArgs := make([]string, 0, len(pendingSet)), make([]any, 0, len(pendingSet)+1)
 	updArgs = append(updArgs, readAt)
 	selArgs := make([]any, 0, len(pendingSet))
 	for _, id := range ids {
 		if _, ok := pendingSet[id]; !ok {
 			continue
 		}
-		updPlaceholders = append(updPlaceholders, "?")
-		updArgs = append(updArgs, id)
-		selArgs = append(selArgs, id)
+		updPlaceholders, updArgs, selArgs = append(updPlaceholders, "?"), append(updArgs, id), append(selArgs, id)
 	}
 	updInClause := strings.Join(updPlaceholders, ",")
-
 	if _, err := tx.Exec(`UPDATE messages SET bot_read_at = ? WHERE bot_read_at = '' AND msg_uid IN (`+updInClause+`)`, updArgs...); err != nil {
 		return nil, err
 	}
-
 	selRows, err := tx.Query(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid IN (`+updInClause+`)`, selArgs...)
 	if err != nil {
 		return nil, err
@@ -526,13 +495,10 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		return nil, err
 	}
 	_ = selRows.Close()
-
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-
-	updated := make([]ChatMessage, 0, len(byUID))
-	bumpedBots := make(map[string]struct{}, 4)
+	updated, bumpedBots := make([]ChatMessage, 0, len(byUID)), make(map[string]struct{}, 4)
 	for _, id := range ids {
 		if m, ok := byUID[id]; ok {
 			updated = append(updated, m)
@@ -544,32 +510,23 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	}
 	return updated, nil
 }
-
 func (s *Store) RecentContextMessages(botID string, limit int) ([]ChatMessage, error) {
 	return s.RecentContextMessagesBefore(botID, limit, "")
 }
-
 func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUID string) ([]ChatMessage, error) {
 	if limit <= 0 {
 		return []ChatMessage{}, nil
 	}
-	var (
-		beforeRowID     int64
-		beforeCreatedAt string
-	)
+	var beforeRowID int64
+	var beforeCreatedAt string
 	if beforeMsgUID != "" {
-		_ = s.reader().QueryRow(
-			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
-			beforeMsgUID,
-		).Scan(&beforeRowID, &beforeCreatedAt)
+		_ = s.reader().QueryRow(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
 	}
-
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	var rows *sql.Rows
+	var err error
 	if beforeRowID > 0 {
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+messageSelectCols+`
 			FROM messages
 			WHERE bot_id = ?
@@ -580,9 +537,12 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			  AND (created_at < ? OR (created_at = ? AND id < ?))
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
-		`, botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
+		`,
+			botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit,
+		)
 	} else {
-		rows, err = s.reader().Query(`
+		rows, err = s.reader().Query(
+			`
 			SELECT `+messageSelectCols+`
 			FROM messages
 			WHERE bot_id = ?
@@ -592,13 +552,14 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			  AND TRIM(text) != ''
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
-		`, botID, limit)
+		`,
+			botID, limit,
+		)
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []ChatMessage{}
 	for rows.Next() {
 		m, err := scanMessageRow(rows)
@@ -614,22 +575,78 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	return out, nil
 }
 
+type msgListCacheKey struct {
+	botID string
+	limit int
+}
+type msgListCacheEntry struct {
+	ver  uint64
+	msgs []ChatMessage
+}
+
+func cloneChatMessage(m ChatMessage) ChatMessage {
+	if len(m.Media) > 0 {
+		m.Media = append([]MessageMedia(nil), m.Media...)
+	}
+	if len(m.Tools) > 0 {
+		m.Tools = append([]string(nil), m.Tools...)
+	}
+	if m.Stage != nil {
+		cp := *m.Stage
+		m.Stage = &cp
+	}
+	if m.Card != nil {
+		cp := *m.Card
+		if len(cp.Actions) > 0 {
+			cp.Actions = append([]ChatCardAction(nil), cp.Actions...)
+		}
+		m.Card = &cp
+	}
+	if m.CacheHitRate != nil {
+		v := *m.CacheHitRate
+		m.CacheHitRate = &v
+	}
+	if m.Rotation != nil {
+		cp := *m.Rotation
+		m.Rotation = &cp
+	}
+	return m
+}
+func cloneChatMessages(in []ChatMessage) []ChatMessage {
+	out := make([]ChatMessage, len(in))
+	for i, m := range in {
+		out[i] = cloneChatMessage(m)
+	}
+	return out
+}
 func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.reader().Query(`
+	_, ver := s.BotMessageVersion(botID)
+	key := msgListCacheKey{botID: botID, limit: limit}
+	if ver > 0 {
+		s.msgCacheMu.RLock()
+		ent, ok := s.msgListCache[key]
+		s.msgCacheMu.RUnlock()
+		if ok && ent.ver == ver {
+			return cloneChatMessages(ent.msgs), nil
+		}
+	}
+	rows, err := s.reader().Query(
+		`
 		SELECT `+messageSelectCols+`
 		FROM messages
 		WHERE bot_id = ? AND role != 'internal'
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
-	`, botID, limit)
+	`,
+		botID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := make([]ChatMessage, 0, min(limit, 256))
 	for rows.Next() {
 		m, err := scanMessageRow(rows)
@@ -642,9 +659,20 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 		return nil, err
 	}
 	reverseChatMessages(out)
-	return reorderRotationDividers(out), nil
+	out = reorderRotationDividers(out)
+	if ver > 0 {
+		if _, verAfter := s.BotMessageVersion(botID); verAfter == ver {
+			cached := cloneChatMessages(out)
+			s.msgCacheMu.Lock()
+			if s.msgListCache == nil || len(s.msgListCache) >= 64 {
+				s.msgListCache = make(map[msgListCacheKey]msgListCacheEntry, 16)
+			}
+			s.msgListCache[key] = msgListCacheEntry{ver: ver, msgs: cached}
+			s.msgCacheMu.Unlock()
+		}
+	}
+	return out, nil
 }
-
 func reorderRotationDividers(msgs []ChatMessage) []ChatMessage {
 	for i := 0; i < len(msgs); i++ {
 		m := msgs[i]
@@ -665,24 +693,25 @@ func reorderRotationDividers(msgs []ChatMessage) []ChatMessage {
 	}
 	return msgs
 }
-
 func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessage, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	peerTag := "bot:" + peerID
-	rows, err := s.reader().Query(`
+	rows, err := s.reader().Query(
+		`
 		SELECT `+messageSelectCols+`
 		FROM messages
 		WHERE bot_id = ? AND role != 'internal' AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
-	`, botID, peerTag, peerTag, limit)
+	`,
+		botID, peerTag, peerTag, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []ChatMessage{}
 	for rows.Next() {
 		m, err := scanMessageRow(rows)

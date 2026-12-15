@@ -1,991 +1,365 @@
 import Foundation
-
 extension HubStore {
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }
-        let d: BotsResp = try await callAPI("/api/bots")
-        serverInfo = d.server
-        let list = d.bots ?? []
-        bots = list
-        syncLiveTurns(from: list)
-        scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let d: BotsResp = try await callAPI("/api/bots"); serverInfo = d.server; let list = d.bots ?? []; bots = list; syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
                 for bot in list {
-                    let bid = bot.id
-                    group.addTask {
-                        _ = try? await self.fetchBotTasks(bid, limit: 30)
-                        _ = try? await self.fetchBotRipples(bid, limit: 20)
-                    }
+                    let bid = bot.id; group.addTask { _ = try? await self.fetchBotTasks(bid, limit: 30); _ = try? await self.fetchBotRipples(bid, limit: 20) }
                 }
             }
         }
     }
-
-    var canPersistChatCache: Bool {
-        !ephemeralPrefs && ephemeralServer == nil
-    }
-
-    func cancelPersistTask(for botId: String) {
-        persistCacheTasks.removeValue(forKey: botId)?.cancel()
-    }
-
+    var canPersistChatCache: Bool { !ephemeralPrefs && ephemeralServer == nil }; func cancelPersistTask(for botId: String) { persistCacheTasks.removeValue(forKey: botId)?.cancel() }
     func cancelAllPersistTasks() {
-        for (_, task) in persistCacheTasks { task.cancel() }
-        persistCacheTasks.removeAll()
-        persistBotSnapshotTask?.cancel()
-        persistBotSnapshotTask = nil
+        for (_, task) in persistCacheTasks { task.cancel() }; persistCacheTasks.removeAll(); persistBotSnapshotTask?.cancel(); persistBotSnapshotTask = nil
     }
-
     func persistBotSnapshotImmediate() {
-        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
-        persistBotSnapshotTask?.cancel()
-        persistBotSnapshotTask = nil
-        let cache = chatCache
-        let snapshotBots = bots
-        let snapshotLast = last
-        Task {
-            await cache.writeBotSnapshot(scope: scope, bots: snapshotBots, last: snapshotLast)
-        }
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }; persistBotSnapshotTask?.cancel(); persistBotSnapshotTask = nil; let cache = chatCache; let snapshotBots = bots; let snapshotLast = last; Task { await cache.writeBotSnapshot(scope: scope, bots: snapshotBots, last: snapshotLast) }
     }
-
     func scheduleBotSnapshotPersist() {
-        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
-        persistBotSnapshotTask?.cancel()
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }; persistBotSnapshotTask?.cancel()
         persistBotSnapshotTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled, let self else { return }
-            guard self.canPersistChatCache, self.activeCacheScope == scope else { return }
-            self.persistBotSnapshotTask = nil
-            await self.chatCache.writeBotSnapshot(scope: scope, bots: self.bots, last: self.last)
+            try? await Task.sleep(nanoseconds: 400_000_000); guard !Task.isCancelled, let self else { return }; guard self.canPersistChatCache, self.activeCacheScope == scope else { return }; self.persistBotSnapshotTask = nil; await self.chatCache.writeBotSnapshot(scope: scope, bots: self.bots, last: self.last)
         }
     }
-
     func prehydrateCachedScope(_ scope: String) {
-        guard canPersistChatCache, !scope.isEmpty else { return }
-        activeCacheScope = scope
-        guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }
-        let cachedBots = sanitizeCachedBots(snap.bots)
-        bots = cachedBots
-        last = snap.last
-        let seq = connSeq
+        guard canPersistChatCache, !scope.isEmpty else { return }; activeCacheScope = scope; guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }; let cachedBots = sanitizeCachedBots(snap.bots); bots = cachedBots; last = snap.last; let seq = connSeq
         Task { [weak self] in
-            guard let self else { return }
-            await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
+            guard let self else { return }; await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
         }
     }
-
-    func invalidateSyncedMessages() {
-        syncedMessageBots.removeAll()
-        derivedCache.tasksFetchedAtByBot.removeAll()
-        derivedCache.ripplesFetchedAtByBot.removeAll()
-        derivedCache.desktopTargetsFetchedAt = nil
-    }
-
+    func invalidateSyncedMessages() { syncedMessageBots.removeAll(); derivedCache.tasksFetchedAtByBot.removeAll(); derivedCache.ripplesFetchedAtByBot.removeAll(); derivedCache.desktopTargetsFetchedAt = nil }
     func markMessageUpdated(_ msgId: String) {
-        guard !msgId.isEmpty else { return }
-        messageUpdateSeq += 1
-        messageUpdatedVer[msgId] = messageUpdateSeq
+        guard !msgId.isEmpty else { return }; messageUpdateSeq += 1; messageUpdatedVer[msgId] = messageUpdateSeq
         if messageUpdatedVer.count > 2000 {
-            let cutoff = messageUpdateSeq - 1500
-            messageUpdatedVer = messageUpdatedVer.filter { $0.value > cutoff }
+            let cutoff = messageUpdateSeq - 1500; messageUpdatedVer = messageUpdatedVer.filter { $0.value > cutoff }
         }
     }
-
     func collectUpdatedSince(_ items: [ChatMessage], sinceVer: Int) -> Set<String> {
-        guard messageUpdateSeq > sinceVer, !items.isEmpty else { return [] }
-        var out: Set<String> = []
+        guard messageUpdateSeq > sinceVer, !items.isEmpty else { return [] }; var out: Set<String> = []
         for m in items {
-            if !m.id.isEmpty, (messageUpdatedVer[m.id] ?? 0) > sinceVer {
-                out.insert(m.id)
-            }
+            if !m.id.isEmpty, (messageUpdatedVer[m.id] ?? 0) > sinceVer { out.insert(m.id) }
         }
         return out
     }
-
     func persistBotCacheImmediate(botId: String, messages: [ChatMessage], etag: String) {
-        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty else { return }
-        cancelPersistTask(for: botId)
-        let cache = chatCache
-        Task {
-            await cache.writeBot(scope: scope, botId: botId, messages: messages, etag: etag)
-        }
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty else { return }; cancelPersistTask(for: botId); let cache = chatCache; Task { await cache.writeBot(scope: scope, botId: botId, messages: messages, etag: etag) }
     }
-
     func scheduleBotCachePersist(_ botId: String) {
-        guard canPersistChatCache,
-              let scope = activeCacheScope, !scope.isEmpty,
-              !botId.isEmpty,
-              hydratedMessageBots.contains(botId) else { return }
-        cancelPersistTask(for: botId)
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty, hydratedMessageBots.contains(botId) else { return }; cancelPersistTask(for: botId)
         persistCacheTasks[botId] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled, let self else { return }
-            guard self.canPersistChatCache,
-                  self.activeCacheScope == scope,
-                  self.hydratedMessageBots.contains(botId),
-                  let latest = self.msgs[botId] else { return }
-            self.persistCacheTasks.removeValue(forKey: botId)
-            let etag = self.messageEtags[botId] ?? ""
-            await self.chatCache.writeBot(scope: scope, botId: botId, messages: latest, etag: etag)
+            try? await Task.sleep(nanoseconds: 300_000_000); guard !Task.isCancelled, let self else { return }; guard self.canPersistChatCache, self.activeCacheScope == scope, self.hydratedMessageBots.contains(botId), let latest = self.msgs[botId] else { return }; self.persistCacheTasks.removeValue(forKey: botId); let etag = self.messageEtags[botId] ?? ""; await self.chatCache.writeBot(scope: scope, botId: botId, messages: latest, etag: etag)
         }
     }
-
     func hydrateChatCache(scope: String?, bots list: [BotStatus], seq: Int) async {
-        guard canPersistChatCache, let scope, !scope.isEmpty else { return }
-        let botIds = list.map(\.id)
-        let entries = await chatCache.readScope(scope, botIds: botIds)
-        guard seq == connSeq, activeCacheScope == scope else { return }
+        guard canPersistChatCache, let scope, !scope.isEmpty else { return }; let botIds = list.map(\.id); let entries = await chatCache.readScope(scope, botIds: botIds); guard seq == connSeq, activeCacheScope == scope else { return }
         for b in list {
-            if hydratedMessageBots.contains(b.id) { continue }
-            guard let entry = entries[b.id] else { continue }
-            let inMem = msgs[b.id] ?? []
-            let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem)
-            hydratedMessageBots.insert(b.id)
-            if !dirty && !entry.etag.isEmpty {
-                messageEtags[b.id] = entry.etag
-            } else {
-                messageEtags.removeValue(forKey: b.id)
-            }
-            if msgs[b.id] != merged {
-                msgs[b.id] = merged
-            }
-            prewarmRecentMarkdown(for: b.id, limit: 8)
-            if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) {
-                last[b.id] = prev
-            }
-            if dirty {
-                persistBotCacheImmediate(botId: b.id, messages: merged, etag: "")
-            }
+            if hydratedMessageBots.contains(b.id) { continue }; guard let entry = entries[b.id] else { continue }; let inMem = msgs[b.id] ?? []; let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem); hydratedMessageBots.insert(b.id); if !dirty && !entry.etag.isEmpty { messageEtags[b.id] = entry.etag } else { messageEtags.removeValue(forKey: b.id) }; if msgs[b.id] != merged { msgs[b.id] = merged }; prewarmRecentMarkdown(for: b.id, limit: 8); if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) { last[b.id] = prev }; if dirty { persistBotCacheImmediate(botId: b.id, messages: merged, etag: "") }
         }
-        let validIds = Set(botIds)
-        let cache = chatCache
-        Task {
-            await cache.pruneScope(scope, validBotIds: validIds)
-        }
+        let validIds = Set(botIds); let cache = chatCache; Task { await cache.pruneScope(scope, validBotIds: validIds) }
     }
-
     func ensureBotHydratedFromCache(_ botId: String) async {
-        guard canPersistChatCache,
-              let scope = activeCacheScope, !scope.isEmpty,
-              !botId.isEmpty,
-              !hydratedMessageBots.contains(botId),
-              !syncedMessageBots.contains(botId) else { return }
-        let entry = await chatCache.readBot(scope: scope, botId: botId)
-        guard activeCacheScope == scope,
-              !hydratedMessageBots.contains(botId),
-              !syncedMessageBots.contains(botId),
-              let entry else { return }
-        let inMem = msgs[botId] ?? []
-        let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem)
-        hydratedMessageBots.insert(botId)
-        if !dirty && !entry.etag.isEmpty {
-            messageEtags[botId] = entry.etag
-        } else {
-            messageEtags.removeValue(forKey: botId)
-        }
-        if msgs[botId] != merged {
-            msgs[botId] = merged
-        }
-        prewarmRecentMarkdown(for: botId, limit: 16)
-        if last[botId] == nil, let prev = pickLastPreviewMessage(from: merged) {
-            last[botId] = prev
-        }
-        if dirty {
-            persistBotCacheImmediate(botId: botId, messages: merged, etag: "")
-        }
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty, !botId.isEmpty, !hydratedMessageBots.contains(botId), !syncedMessageBots.contains(botId) else { return }; let entry = await chatCache.readBot(scope: scope, botId: botId); guard activeCacheScope == scope, !hydratedMessageBots.contains(botId), !syncedMessageBots.contains(botId), let entry else { return }; let inMem = msgs[botId] ?? []; let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem); hydratedMessageBots.insert(botId); if !dirty && !entry.etag.isEmpty { messageEtags[botId] = entry.etag } else { messageEtags.removeValue(forKey: botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16); if last[botId] == nil, let prev = pickLastPreviewMessage(from: merged) { last[botId] = prev }; if dirty { persistBotCacheImmediate(botId: botId, messages: merged, etag: "") }
     }
-
     func loadMessages(_ botId: String, force: Bool = false) async throws {
-        await ensureBotHydratedFromCache(botId)
-        guard !baseURL.isEmpty, isConnected || force else { return }
-        if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) {
-            return
-        }
-        let seq = (messageLoadSeq[botId] ?? 0) + 1
-        messageLoadSeq[botId] = seq
-        let connSeqAtStart = connSeq
-        let scopeAtStart = activeCacheScope
-        let sseOnlineAtStart = online
-        let sseGenAtStart = sseGen
-        let sentEtag = messageEtags[botId] ?? ""
-        let fetchStartUpdateSeq = messageUpdateSeq
-        let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty })
-        loadingMessageBots.insert(botId)
+        await ensureBotHydratedFromCache(botId); guard !baseURL.isEmpty, isConnected || force else { return }; if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) { return }; let seq = (messageLoadSeq[botId] ?? 0) + 1; messageLoadSeq[botId] = seq; let connSeqAtStart = connSeq; let scopeAtStart = activeCacheScope; let sseOnlineAtStart = online; let sseGenAtStart = sseGen; let sentEtag = messageEtags[botId] ?? ""; let fetchStartUpdateSeq = messageUpdateSeq; let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty }); loadingMessageBots.insert(botId)
         defer {
-            if messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart {
-                loadingMessageBots.remove(botId)
-            }
+            if messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart { loadingMessageBots.remove(botId) }
         }
-
-        let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }
-        guard messageLoadSeq[botId] == seq,
-              connSeq == connSeqAtStart,
-              activeCacheScope == scopeAtStart,
-              !Task.isCancelled else { return }
-
+        let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }; guard messageLoadSeq[botId] == seq, connSeq == connSeqAtStart, activeCacheScope == scopeAtStart, !Task.isCancelled else { return }
         switch res {
         case .notModified:
-            hydratedMessageBots.insert(botId)
-            if sseOnlineAtStart && online && sseGen == sseGenAtStart {
-                syncedMessageBots.insert(botId)
-            }
-            if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) {
-                last[botId] = m
-            }
-            if messageSyncSeq[botId] == nil {
-                messageSyncSeq[botId] = 1
-            }
+            hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }; if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag):
-            let cur = msgs[botId] ?? []
-            let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq)
-            let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(
-                fetched: list,
-                current: cur,
-                preFetchIds: preFetchIds,
-                updatedIds: updatedIds
-            )
-            let effectiveEtag = hasConcurrentDurableChange ? "" : etag
-            if !effectiveEtag.isEmpty {
-                messageEtags[botId] = effectiveEtag
-            } else {
-                messageEtags.removeValue(forKey: botId)
-            }
-            hydratedMessageBots.insert(botId)
-            if sseOnlineAtStart && online && sseGen == sseGenAtStart {
-                syncedMessageBots.insert(botId)
-            }
-            if msgs[botId] != merged {
-                msgs[botId] = merged
-            }
-            prewarmRecentMarkdown(for: botId, limit: 16)
+            let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: list, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
-                if last[botId] != m {
-                    last[botId] = m
-                }
-            } else if let curLast = last[botId], preFetchIds.contains(curLast.id) {
-                last.removeValue(forKey: botId)
-            }
-            messageSyncSeq[botId, default: 0] += 1
-            persistBotCacheImmediate(botId: botId, messages: merged, etag: effectiveEtag)
+                if last[botId] != m { last[botId] = m }
+            } else if let curLast = last[botId], preFetchIds.contains(curLast.id) { last.removeValue(forKey: botId) }
+            messageSyncSeq[botId, default: 0] += 1; persistBotCacheImmediate(botId: botId, messages: merged, etag: effectiveEtag)
         }
     }
-
     func loadCollabMessages(_ botId: String, peerId: String, limit: Int = 200) async throws -> [ChatMessage] {
-        guard !baseURL.isEmpty else { return [] }
-        let d: MessagesResp = try await callAPI("/api/bots/\(enc(botId))/collab/\(enc(peerId))?limit=\(limit)")
-        return d.messages ?? []
+        guard !baseURL.isEmpty else { return [] }; let d: MessagesResp = try await callAPI("/api/bots/\(enc(botId))/collab/\(enc(peerId))?limit=\(limit)"); return d.messages ?? []
     }
-
     func fetchMediaData(_ path: String) async throws -> Data {
-        let target = try api.resolveRequestTarget(path, requireSameOrigin: true)
-        let key = target.url.absoluteString as NSString
-        if let cached = mediaCache.object(forKey: key) {
-            return Data(referencing: cached)
-        }
-        let data = try await rawAPI(path, requireSameOrigin: true)
-        mediaCache.setObject(data as NSData, forKey: key)
-        return data
+        let target = try api.resolveRequestTarget(path, requireSameOrigin: true); let key = target.url.absoluteString as NSString; if let cached = mediaCache.object(forKey: key) { return Data(referencing: cached) }; let data = try await rawAPI(path, requireSameOrigin: true); mediaCache.setObject(data as NSData, forKey: key); return data
     }
-
     func fetchCommands(_ botId: String, force: Bool = false) async throws -> [SlashCommandItem] {
         guard !botId.isEmpty, !baseURL.isEmpty else { return [] }
         if !force {
-            if let hit = cachedCommandsFresh(for: botId) {
-                return hit
-            }
-            if let existing = derivedCache.commandTasksByBot[botId] {
-                return try await existing.1.value
-            }
+            if let hit = cachedCommandsFresh(for: botId) { return hit }; if let existing = derivedCache.commandTasksByBot[botId] { return try await existing.1.value }
         }
         let token = UUID()
         let task = Task<[SlashCommandItem], Error> { @MainActor in
-            let resp: CommandsResp = try await self.callAPI("/api/bots/\(enc(botId))/commands")
-            let list = resp.commands ?? []
-            self.derivedCache.commandsByBot[botId] = (fetchedAt: .now, items: list)
-            return list
+            let resp: CommandsResp = try await self.callAPI("/api/bots/\(enc(botId))/commands"); let list = resp.commands ?? []; self.derivedCache.commandsByBot[botId] = (fetchedAt: .now, items: list); return list
         }
         derivedCache.commandTasksByBot[botId] = (token, task)
         defer {
-            if derivedCache.commandTasksByBot[botId]?.0 == token {
-                derivedCache.commandTasksByBot.removeValue(forKey: botId)
-            }
+            if derivedCache.commandTasksByBot[botId]?.0 == token { derivedCache.commandTasksByBot.removeValue(forKey: botId) }
         }
         return try await task.value
     }
-
     func fetchMentions(_ botId: String, query: String) async throws -> [MentionCandidate] {
-        let resp: MentionsResp = try await callAPI("/api/bots/\(enc(botId))/mentions?q=\(enc(query))")
-        return resp.items ?? []
+        let resp: MentionsResp = try await callAPI("/api/bots/\(enc(botId))/mentions?q=\(enc(query))"); return resp.items ?? []
     }
-
     func searchChatHistory(_ botId: String, query: String) async throws -> [ChatHistoryHit] {
-        let resp: ChatHistorySearchResp = try await callAPI(
-            "/api/bots/\(enc(botId))/history?query=\(enc(query))&limit=\(ChatSearchLogic.limit)&maxChars=\(ChatSearchLogic.maxChars)"
-        )
-        return resp.hits ?? []
+        let resp: ChatHistorySearchResp = try await callAPI("/api/bots/\(enc(botId))/history?query=\(enc(query))&limit=\(ChatSearchLogic.limit)&maxChars=\(ChatSearchLogic.maxChars)"); return resp.hits ?? []
     }
-
-    func uploadAttachment(
-        _ botId: String,
-        data: Data,
-        filename: String,
-        mimeType: String,
-        onProgress: (@Sendable (Double) -> Void)? = nil
-    ) async throws -> InboundAttachmentResponse {
-        try await performAPI {
-            try await $0.uploadAttachmentSmart(
-                botId: botId,
-                data: data,
-                filename: filename,
-                mimeType: mimeType,
-                onProgress: onProgress
-            )
-        }
+    func uploadAttachment(_ botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
+        try await performAPI { try await $0.uploadAttachmentSmart(botId: botId, data: data, filename: filename, mimeType: mimeType, onProgress: onProgress) }
     }
-
     func deleteStagedAttachment(_ botId: String, attachmentId: String) async {
-        _ = try? await performAPI {
-            await $0.deleteStagedAttachment(botId: botId, attachmentId: attachmentId)
-            return true
-        }
+        _ = try? await performAPI { await $0.deleteStagedAttachment(botId: botId, attachmentId: attachmentId); return true }
     }
-
-    @discardableResult
-    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil) async throws -> String? {
-        guard isConnected && !baseURL.isEmpty else {
-            throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed"))
-        }
-        var body: [String: Any] = ["message": text, "source": "mobile", "async": true]
-        if !mediaIds.isEmpty {
-            body["mediaIds"] = mediaIds
-        }
-        if let mode, !mode.isEmpty {
-            body["mode"] = mode
-        }
-        let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed)
-            || trimmed.hasPrefix("/mode ")
-            || trimmed.hasPrefix("/project ")),
-           let out = d.text, !out.isEmpty {
-            pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId,
-                                            role: "system", from: "command", text: out,
-                                            createdAt: ISO8601DateFormatter().string(from: Date())))
-        }
-        if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }
-        return d.appliedMode
+    @discardableResult func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil) async throws -> String? {
+        guard isConnected && !baseURL.isEmpty else { throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed")) }; var body: [String: Any] = ["message": text, "source": "mobile", "async": true]; if !mediaIds.isEmpty { body["mediaIds"] = mediaIds }; if let mode, !mode.isEmpty { body["mode"] = mode }; let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600); let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines); if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")), let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: ISO8601DateFormatter().string(from: Date()))) }; if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d.appliedMode
     }
-
     func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")
     }
-
     func updateBotQueueItem(_ botId: String, itemId: Int64, text: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
     }
-
-    @discardableResult
-    func steerBotQueueItem(_ botId: String, itemId: Int64) async throws -> String? {
-        let r: TextResp = try await callAPI("/api/bots/\(enc(botId))/queue/\(itemId)/steer", method: "POST")
-        return r.appliedMode
+    @discardableResult func steerBotQueueItem(_ botId: String, itemId: Int64) async throws -> String? {
+        let r: TextResp = try await callAPI("/api/bots/\(enc(botId))/queue/\(itemId)/steer", method: "POST"); return r.appliedMode
     }
-
     func resumeBotQueue(_ botId: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/queue/resume", method: "POST")
     }
-
     func interruptBot(_ botId: String) async throws -> Bool {
-        let r: InterruptResp = try await callAPI("/api/bots/\(enc(botId))/interrupt", method: "POST")
-        return r.interrupted ?? false
+        let r: InterruptResp = try await callAPI("/api/bots/\(enc(botId))/interrupt", method: "POST"); return r.interrupted ?? false
     }
-
     func resetBot(_ botId: String) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))/reset", method: "POST")
-        try await refreshBots()
+        _ = try await rawAPI("/api/bots/\(enc(botId))/reset", method: "POST"); try await refreshBots()
     }
-
     func botDetail(_ botId: String) async throws -> BotStatus {
         try await callAPI("/api/bots/\(enc(botId))")
     }
-
     func createBot(_ body: [String: Any]) async throws -> BotStatus {
-        let st: BotStatus = try await callAPI("/api/bots", method: "POST", body: body)
-        if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
-        scheduleBotSnapshotPersist()
-        return st
+        let st: BotStatus = try await callAPI("/api/bots", method: "POST", body: body); if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }; scheduleBotSnapshotPersist(); return st
     }
-
-    @discardableResult
-    func updateBot(
-        _ botId: String,
-        _ body: [String: Any],
-        sessionContext: SessionContextConfig? = nil,
-        clearSessionContext: Bool = false,
-        allowedProjects: [String]? = nil
-    ) async throws -> BotStatus {
-        var payload = body
-        if let allowedProjects {
-            payload["allowedProjects"] = allowedProjects
+    @discardableResult func updateBot(_ botId: String, _ body: [String: Any], sessionContext: SessionContextConfig? = nil, clearSessionContext: Bool = false, allowedProjects: [String]? = nil) async throws -> BotStatus {
+        var payload = body; if let allowedProjects { payload["allowedProjects"] = allowedProjects }
+        if clearSessionContext { payload["clearSessionContext"] = true } else if let sc = sessionContext {
+            var scDict: [String: Any] = [:]; if let autoRotate = sc.autoRotate { scDict["autoRotate"] = autoRotate }; if let recentMessages = sc.recentMessages { scDict["recentMessages"] = recentMessages }; if let minRotateTokens = sc.minRotateTokens { scDict["minRotateTokens"] = minRotateTokens }; if let seedMaxChars = sc.seedMaxChars { scDict["seedMaxChars"] = seedMaxChars }; if let fallbackTtlSec = sc.fallbackTtlSec { scDict["fallbackTtlSec"] = fallbackTtlSec }; if let showContextStats = sc.showContextStats { scDict["showContextStats"] = showContextStats }; if let contextWindowTokens = sc.contextWindowTokens { scDict["contextWindowTokens"] = contextWindowTokens }; if let autoCompact = sc.autoCompact { scDict["autoCompact"] = autoCompact }; if let autoCompactThresholdPct = sc.autoCompactThresholdPct { scDict["autoCompactThresholdPct"] = autoCompactThresholdPct }; if let autoCompactHarnesses = sc.autoCompactHarnesses { scDict["autoCompactHarnesses"] = autoCompactHarnesses }; payload["sessionContext"] = scDict
         }
-        if clearSessionContext {
-            payload["clearSessionContext"] = true
-        } else if let sc = sessionContext {
-            var scDict: [String: Any] = [:]
-            if let autoRotate = sc.autoRotate { scDict["autoRotate"] = autoRotate }
-            if let recentMessages = sc.recentMessages { scDict["recentMessages"] = recentMessages }
-            if let minRotateTokens = sc.minRotateTokens { scDict["minRotateTokens"] = minRotateTokens }
-            if let seedMaxChars = sc.seedMaxChars { scDict["seedMaxChars"] = seedMaxChars }
-            if let fallbackTtlSec = sc.fallbackTtlSec { scDict["fallbackTtlSec"] = fallbackTtlSec }
-            if let showContextStats = sc.showContextStats { scDict["showContextStats"] = showContextStats }
-            if let contextWindowTokens = sc.contextWindowTokens { scDict["contextWindowTokens"] = contextWindowTokens }
-            if let autoCompact = sc.autoCompact { scDict["autoCompact"] = autoCompact }
-            if let autoCompactThresholdPct = sc.autoCompactThresholdPct { scDict["autoCompactThresholdPct"] = autoCompactThresholdPct }
-            if let autoCompactHarnesses = sc.autoCompactHarnesses { scDict["autoCompactHarnesses"] = autoCompactHarnesses }
-            payload["sessionContext"] = scDict
-        }
-        let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload)
-        if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st }
-        scheduleBotSnapshotPersist()
-        return st
+        let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload); if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st }; scheduleBotSnapshotPersist(); return st
     }
-
     func deleteBot(_ botId: String) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))", method: "DELETE")
-        removeBotState(botId)
-        try? await loadTrashedBots()
+        _ = try await rawAPI("/api/bots/\(enc(botId))", method: "DELETE"); removeBotState(botId); try? await loadTrashedBots()
     }
-
-    @discardableResult
-    func loadTrashedBots() async throws -> [TrashedBotSummary] {
-        let resp: TrashedBotsResp = try await callAPI("/api/bots/trash")
-        let items = resp.bots ?? []
-        trashedBots = items
-        return items
+    @discardableResult func loadTrashedBots() async throws -> [TrashedBotSummary] {
+        let resp: TrashedBotsResp = try await callAPI("/api/bots/trash"); let items = resp.bots ?? []; trashedBots = items; return items
     }
-
-    @discardableResult
-    func restoreTrashedBot(_ botId: String) async throws -> BotStatus {
-        let st: BotStatus = try await callAPI("/api/bots/trash/\(enc(botId))/restore", method: "POST")
-        if let idx = bots.firstIndex(where: { $0.id == st.id }) {
-            bots[idx] = st
-        } else {
-            bots.append(st)
-        }
-        trashedBots.removeAll { $0.id == botId }
-        scheduleBotSnapshotPersist()
-        return st
+    @discardableResult func restoreTrashedBot(_ botId: String) async throws -> BotStatus {
+        let st: BotStatus = try await callAPI("/api/bots/trash/\(enc(botId))/restore", method: "POST"); if let idx = bots.firstIndex(where: { $0.id == st.id }) { bots[idx] = st } else { bots.append(st) }; trashedBots.removeAll { $0.id == botId }; scheduleBotSnapshotPersist(); return st
     }
-
     func purgeTrashedBot(_ botId: String) async throws {
-        _ = try await rawAPI("/api/bots/trash/\(enc(botId))", method: "DELETE")
-        trashedBots.removeAll { $0.id == botId }
+        _ = try await rawAPI("/api/bots/trash/\(enc(botId))", method: "DELETE"); trashedBots.removeAll { $0.id == botId }
     }
-
-    @discardableResult
-    func fetchRoutines(_ botId: String) async throws -> [RoutineItem] {
+    @discardableResult func fetchRoutines(_ botId: String) async throws -> [RoutineItem] {
         let r: RoutinesResp = try await callAPI("/api/bots/\(enc(botId))/routines")
         let items = (r.routines ?? []).map { item -> RoutineItem in
-            var copy = item
-            if (copy.botId ?? "").isEmpty { copy.botId = botId }
-            return copy
+            var copy = item; if (copy.botId ?? "").isEmpty { copy.botId = botId }; return copy
         }
-        routines[botId] = items
-        syncBotRoutineErrorCount(botId)
-        return items
+        routines[botId] = items; syncBotRoutineErrorCount(botId); return items
     }
-
     var totalRoutineErrors: Int {
         bots.reduce(0) { $0 + $1.failingRoutineCount }
     }
-
     func syncBotRoutineErrorCount(_ botId: String) {
-        guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }
-        let items = routines[botId] ?? []
+        guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }; let items = routines[botId] ?? []
         let count = items.reduce(0) { acc, rt in
-            guard rt.enabled != false else { return acc }
-            let hasRunErr = rt.lastRun?.status == "error"
-            let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0
-            return acc + ((hasRunErr || hasWatchErr) ? 1 : 0)
+            guard rt.enabled != false else { return acc }; let hasRunErr = rt.lastRun?.status == "error"; let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0; return acc + ((hasRunErr || hasWatchErr) ? 1 : 0)
         }
-        let next: Int? = count > 0 ? count : nil
-        if bots[idx].routineErrorCount != next {
-            bots[idx].routineErrorCount = next
-        }
+        let next: Int? = count > 0 ? count : nil; if bots[idx].routineErrorCount != next { bots[idx].routineErrorCount = next }
     }
-
-    @discardableResult
-    func fetchAllRoutines() async throws -> [RoutineItem] {
+    @discardableResult func fetchAllRoutines() async throws -> [RoutineItem] {
         do {
-            let r: RoutinesResp = try await callAPI("/api/routines")
-            let list = r.routines ?? []
-            var grouped: [String: [RoutineItem]] = [:]
-            for b in bots { grouped[b.id] = [] }
+            let r: RoutinesResp = try await callAPI("/api/routines"); let list = r.routines ?? []; var grouped: [String: [RoutineItem]] = [:]; for b in bots { grouped[b.id] = [] }
             for item in list {
-                let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !bid.isEmpty else { continue }
-                grouped[bid, default: []].append(item)
+                let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !bid.isEmpty else { continue }; grouped[bid, default: []].append(item)
             }
-            for (bid, items) in grouped {
-                routines[bid] = items
-                syncBotRoutineErrorCount(bid)
-            }
-            return list
+            for (bid, items) in grouped { routines[bid] = items; syncBotRoutineErrorCount(bid) }; return list
         } catch let err as HubError where err.isUnsupportedCapability {
             var all: [RoutineItem] = []
             for b in bots {
-                if let items = try? await fetchRoutines(b.id) {
-                    all.append(contentsOf: items)
-                }
+                if let items = try? await fetchRoutines(b.id) { all.append(contentsOf: items) }
             }
             return all
         }
     }
-
     func createRoutine(_ botId: String, _ body: [String: Any]) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))/routines", method: "POST", body: body)
-        try await fetchRoutines(botId)
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines", method: "POST", body: body); try await fetchRoutines(botId)
     }
-
     func updateRoutine(_ botId: String, _ rid: String, _ body: [String: Any]) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))", method: "PATCH", body: body)
-        try await fetchRoutines(botId)
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))", method: "PATCH", body: body); try await fetchRoutines(botId)
     }
-
     func deleteRoutine(_ botId: String, _ rid: String) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))", method: "DELETE")
-        try await fetchRoutines(botId)
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))", method: "DELETE"); try await fetchRoutines(botId)
     }
-
     func runRoutine(_ botId: String, _ rid: String) async throws {
-        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/run?async=1", method: "POST")
-        try await fetchRoutines(botId)
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/run?async=1", method: "POST"); try await fetchRoutines(botId)
     }
-
     func fetchRoutineRuns(_ botId: String, _ rid: String, limit: Int = 6) async throws -> [RoutineRun] {
-        let r: RunsResp = try await callAPI("/api/bots/\(enc(botId))/routine-runs?routineId=\(enc(rid))&limit=\(limit)")
-        return r.runs ?? []
+        let r: RunsResp = try await callAPI("/api/bots/\(enc(botId))/routine-runs?routineId=\(enc(rid))&limit=\(limit)"); return r.runs ?? []
     }
-
     func syncTaskLiveState(_ task: BotTask) {
-        if !task.isActive || task.status != "running" {
-            setTaskTool(task.id, nil)
-            setTaskStreamText(task.id, nil)
-            return
-        }
-        if let live = task.liveText, !live.isEmpty,
-           live.count > (taskStreamText[task.id]?.count ?? 0) {
-            setTaskStreamText(task.id, live)
-        }
+        if !task.isActive || task.status != "running" { setTaskTool(task.id, nil); setTaskStreamText(task.id, nil); return }; if let live = task.liveText, !live.isEmpty, live.count > (taskStreamText[task.id]?.count ?? 0) { setTaskStreamText(task.id, live) }
     }
-
     func upsertBotTask(_ task: BotTask) {
-        var list = tasks[task.botId] ?? []
-        var merged = task
+        var list = tasks[task.botId] ?? []; var merged = task
         if let idx = list.firstIndex(where: { $0.id == task.id }) {
-            if merged.placement == nil {
-                merged.placement = list[idx].placement
-            }
-            let prevStatus = list[idx].status
-            list[idx] = merged
-            if prevStatus != "running" && merged.status == "running" {
-                setTaskStreamText(merged.id, merged.liveText ?? "")
-                setTaskTool(merged.id, nil)
-            }
-        } else {
-            list.insert(merged, at: 0)
-        }
-        tasks[merged.botId] = list
-        syncTaskLiveState(merged)
-        let botName = bots.first(where: { $0.id == merged.botId })?.displayName
-        LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName)
+            if merged.placement == nil { merged.placement = list[idx].placement }; let prevStatus = list[idx].status; list[idx] = merged; if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
+        } else { list.insert(merged, at: 0) }
+        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bots.first(where: { $0.id == merged.botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName)
     }
-
-    @discardableResult
-    func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
+    @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty
         if isUnfiltered && limit == 50 {
-            if let existing = tasks[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.tasksFetchedAtByBot[botId]) {
-                return existing
-            }
-            if let inflight = derivedCache.taskFetchTasksByBot[botId] {
-                return try await inflight.1.value
-            }
-            let seq = (taskLoadSeq[botId] ?? 0) + 1
-            taskLoadSeq[botId] = seq
-            let token = UUID()
+            if let existing = tasks[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.tasksFetchedAtByBot[botId]) { return existing }; if let inflight = derivedCache.taskFetchTasksByBot[botId] { return try await inflight.1.value }; let seq = (taskLoadSeq[botId] ?? 0) + 1; taskLoadSeq[botId] = seq; let token = UUID()
             let task = Task<[BotTask], Error> { @MainActor in
-                let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)")
-                let list = r.tasks ?? []
+                let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)"); let list = r.tasks ?? []
                 if self.taskLoadSeq[botId] == seq, !Task.isCancelled {
-                    self.derivedCache.tasksFetchedAtByBot[botId] = .now
-                    if self.tasks[botId] != list {
-                        self.tasks[botId] = list
-                    }
-                    for tk in list { self.syncTaskLiveState(tk) }
-                    let botName = self.bots.first(where: { $0.id == botId })?.displayName
-                    LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
+                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bots.first(where: { $0.id == botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
                 }
                 return list
             }
             derivedCache.taskFetchTasksByBot[botId] = (token, task)
             defer {
-                if derivedCache.taskFetchTasksByBot[botId]?.0 == token {
-                    derivedCache.taskFetchTasksByBot.removeValue(forKey: botId)
-                }
+                if derivedCache.taskFetchTasksByBot[botId]?.0 == token { derivedCache.taskFetchTasksByBot.removeValue(forKey: botId) }
             }
             return try await task.value
         }
-        var items = [URLQueryItem(name: "limit", value: "\(limit)")]
-        if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }
-        if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
-        var comps = URLComponents()
-        comps.queryItems = items
-        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
-        let r: TasksResp = try await callAPI("/api/bots/\(enc(botId))/tasks\(qs)")
-        return r.tasks ?? []
+        var items = [URLQueryItem(name: "limit", value: "\(limit)")]; if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }; if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }; var comps = URLComponents(); comps.queryItems = items; let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""; let r: TasksResp = try await callAPI("/api/bots/\(enc(botId))/tasks\(qs)"); return r.tasks ?? []
     }
-
-    @discardableResult
-    func spawnBotTask(
-        _ botId: String,
-        title: String? = nil,
-        prompt: String,
-        kind: String = "worker",
-        deviceId: String = "local",
-        harness: String? = nil,
-        model: String? = nil,
-        permissionMode: String? = nil,
-        workdir: String? = nil,
-        delivery: String = "receipt"
-    ) async throws -> BotTask {
-        var body: [String: Any] = [
-            "prompt": prompt,
-            "kind": kind.isEmpty ? "worker" : kind,
-            "deviceId": deviceId.isEmpty ? "local" : deviceId,
-            "delivery": delivery.isEmpty ? "receipt" : delivery,
-        ]
-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            body["title"] = title
-        }
-        if let harness = harness?.trimmingCharacters(in: .whitespacesAndNewlines), !harness.isEmpty {
-            body["harness"] = harness
-        }
-        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            body["model"] = model
-        }
-        if let permissionMode = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines), !permissionMode.isEmpty {
-            body["permissionMode"] = permissionMode
-        }
-        if let workdir = workdir?.trimmingCharacters(in: .whitespacesAndNewlines), !workdir.isEmpty {
-            body["workdir"] = workdir
-        }
-        let created: BotTask = try await callAPI("/api/bots/\(enc(botId))/tasks", method: "POST", body: body)
-        upsertBotTask(created)
-        return created
+    @discardableResult func spawnBotTask(_ botId: String, title: String? = nil, prompt: String, kind: String = "worker", deviceId: String = "local", harness: String? = nil, model: String? = nil, permissionMode: String? = nil, workdir: String? = nil, delivery: String = "receipt") async throws -> BotTask {
+        var body: [String: Any] = ["prompt": prompt, "kind": kind.isEmpty ? "worker" : kind, "deviceId": deviceId.isEmpty ? "local" : deviceId, "delivery": delivery.isEmpty ? "receipt" : delivery]; if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { body["title"] = title }; if let harness = harness?.trimmingCharacters(in: .whitespacesAndNewlines), !harness.isEmpty { body["harness"] = harness }; if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty { body["model"] = model }; if let permissionMode = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines), !permissionMode.isEmpty { body["permissionMode"] = permissionMode }; if let workdir = workdir?.trimmingCharacters(in: .whitespacesAndNewlines), !workdir.isEmpty { body["workdir"] = workdir }; let created: BotTask = try await callAPI("/api/bots/\(enc(botId))/tasks", method: "POST", body: body); upsertBotTask(created); return created
     }
-
-    @discardableResult
-    func fetchTaskEvents(_ taskId: String, afterSeq: Int64 = 0, limit: Int = 200, excludeChunks: Bool = false) async throws -> [BotTaskEvent] {
-        var qs = "?limit=\(limit)"
-        if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }
-        if excludeChunks { qs += "&excludeChunks=1" }
-        let r: TaskEventsResp = try await callAPI("/api/tasks/\(enc(taskId))/events\(qs)")
-        let incoming = r.events ?? []
-        if let maxIn = incoming.map(\.seq).max(), maxIn > (taskFetchedMaxSeq[taskId] ?? 0) {
-            taskFetchedMaxSeq[taskId] = maxIn
-        }
+    @discardableResult func fetchTaskEvents(_ taskId: String, afterSeq: Int64 = 0, limit: Int = 200, excludeChunks: Bool = false) async throws -> [BotTaskEvent] {
+        var qs = "?limit=\(limit)"; if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }; if excludeChunks { qs += "&excludeChunks=1" }; let r: TaskEventsResp = try await callAPI("/api/tasks/\(enc(taskId))/events\(qs)"); let incoming = r.events ?? []; if let maxIn = incoming.map(\.seq).max(), maxIn > (taskFetchedMaxSeq[taskId] ?? 0) { taskFetchedMaxSeq[taskId] = maxIn }
         if afterSeq <= 0 {
-            let maxIn = incoming.map(\.seq).max() ?? 0
-            let extraLive = (taskEvents[taskId] ?? []).filter { $0.seq > maxIn }
-            if extraLive.isEmpty {
-                setTaskEvents(taskId, incoming)
-            } else {
-                var merged = incoming
-                let seen = Set(merged.map(\.seq))
-                for ev in extraLive where !seen.contains(ev.seq) {
-                    merged.append(ev)
-                }
-                merged.sort { $0.seq < $1.seq }
-                setTaskEvents(taskId, merged)
+            let maxIn = incoming.map(\.seq).max() ?? 0; let extraLive = (taskEvents[taskId] ?? []).filter { $0.seq > maxIn }
+            if extraLive.isEmpty { setTaskEvents(taskId, incoming) } else {
+                var merged = incoming; let seen = Set(merged.map(\.seq)); for ev in extraLive where !seen.contains(ev.seq) { merged.append(ev) }; merged.sort { $0.seq < $1.seq }; setTaskEvents(taskId, merged)
             }
             return taskEvents[taskId] ?? []
         }
         if !incoming.isEmpty {
-            var existing = taskEvents[taskId] ?? []
-            let seen = Set(existing.map(\.seq))
-            for ev in incoming where !seen.contains(ev.seq) {
-                existing.append(ev)
-            }
-            existing.sort { $0.seq < $1.seq }
-            setTaskEvents(taskId, existing)
+            var existing = taskEvents[taskId] ?? []; let seen = Set(existing.map(\.seq)); for ev in incoming where !seen.contains(ev.seq) { existing.append(ev) }; existing.sort { $0.seq < $1.seq }; setTaskEvents(taskId, existing)
         }
         return taskEvents[taskId] ?? []
     }
-
-    @discardableResult
-    func sendToTask(_ taskId: String, message: String, mediaIds: [String] = [], mode: String? = nil) async throws -> BotTask {
-        var body: [String: Any] = ["message": message]
-        if !mediaIds.isEmpty {
-            body["mediaIds"] = mediaIds
-        }
-        if let mode, !mode.isEmpty {
-            body["mode"] = mode
-        }
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/send", method: "POST", body: body)
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func sendToTask(_ taskId: String, message: String, mediaIds: [String] = [], mode: String? = nil) async throws -> BotTask {
+        var body: [String: Any] = ["message": message]; if !mediaIds.isEmpty { body["mediaIds"] = mediaIds }; if let mode, !mode.isEmpty { body["mode"] = mode }; let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/send", method: "POST", body: body); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE")
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE"); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
-        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
-        upsertBotTask(res.task)
-        return res.task
+    @discardableResult func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
+        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text]); upsertBotTask(res.task); return res.task
     }
-
-    @discardableResult
-    func steerTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)/steer", method: "POST")
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func steerTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)/steer", method: "POST"); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func resumeTaskQueue(_ taskId: String) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/resume", method: "POST")
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func resumeTaskQueue(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/resume", method: "POST"); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func updateTask(_ taskId: String, _ patch: [String: Any]) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))", method: "PATCH", body: patch)
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func updateTask(_ taskId: String, _ patch: [String: Any]) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))", method: "PATCH", body: patch); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func cancelTask(_ taskId: String) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/cancel", method: "POST")
-        upsertBotTask(updated)
-        taskTools.removeValue(forKey: taskId)
-        return updated
+    @discardableResult func cancelTask(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/cancel", method: "POST"); upsertBotTask(updated); taskTools.removeValue(forKey: taskId); return updated
     }
-
-    @discardableResult
-    func fetchTask(_ taskId: String) async throws -> BotTask {
-        let fetched: BotTask = try await callAPI("/api/tasks/\(enc(taskId))")
-        upsertBotTask(fetched)
-        return fetched
+    @discardableResult func fetchTask(_ taskId: String) async throws -> BotTask {
+        let fetched: BotTask = try await callAPI("/api/tasks/\(enc(taskId))"); upsertBotTask(fetched); return fetched
     }
-
     func fetchTaskDiff(_ taskId: String) async throws -> TaskDiffResult {
         try await callAPI("/api/tasks/\(enc(taskId))/diff")
     }
-
-    @discardableResult
-    func rollbackTask(_ taskId: String, removeWorktree: Bool = false) async throws -> TaskRollbackResult {
+    @discardableResult func rollbackTask(_ taskId: String, removeWorktree: Bool = false) async throws -> TaskRollbackResult {
         try await callAPI("/api/tasks/\(enc(taskId))/rollback", method: "POST", body: ["removeWorktree": removeWorktree])
     }
-
-    @discardableResult
-    func landTask(_ taskId: String, removeWorktree: Bool = false) async throws -> TaskLandResult {
+    @discardableResult func landTask(_ taskId: String, removeWorktree: Bool = false) async throws -> TaskLandResult {
         try await callAPI("/api/tasks/\(enc(taskId))/land", method: "POST", body: ["removeWorktree": removeWorktree])
     }
-
     func upsertRipple(_ ripple: Ripple) {
-        var list = ripples[ripple.botId] ?? []
-        if let idx = list.firstIndex(where: { $0.id == ripple.id }) {
-            list[idx] = ripple
-        } else {
-            list.insert(ripple, at: 0)
-        }
-        ripples[ripple.botId] = list
+        var list = ripples[ripple.botId] ?? []; if let idx = list.firstIndex(where: { $0.id == ripple.id }) { list[idx] = ripple } else { list.insert(ripple, at: 0) }; ripples[ripple.botId] = list
     }
-
-    @discardableResult
-    func fetchBotRipples(_ botId: String, status: String? = nil, limit: Int = 30) async throws -> [Ripple] {
+    @discardableResult func fetchBotRipples(_ botId: String, status: String? = nil, limit: Int = 30) async throws -> [Ripple] {
         let isUnfiltered = (status ?? "").isEmpty
         if isUnfiltered && limit == 30 {
-            if let existing = ripples[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.ripplesFetchedAtByBot[botId]) {
-                return existing
-            }
-            if let inflight = derivedCache.rippleFetchTasksByBot[botId] {
-                return try await inflight.1.value
-            }
-            let seq = (rippleLoadSeq[botId] ?? 0) + 1
-            rippleLoadSeq[botId] = seq
-            let token = UUID()
+            if let existing = ripples[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.ripplesFetchedAtByBot[botId]) { return existing }; if let inflight = derivedCache.rippleFetchTasksByBot[botId] { return try await inflight.1.value }; let seq = (rippleLoadSeq[botId] ?? 0) + 1; rippleLoadSeq[botId] = seq; let token = UUID()
             let task = Task<[Ripple], Error> { @MainActor in
-                let r: RipplesResp = try await self.callAPI("/api/bots/\(enc(botId))/ripples?limit=\(limit)")
-                let list = r.ripples ?? []
+                let r: RipplesResp = try await self.callAPI("/api/bots/\(enc(botId))/ripples?limit=\(limit)"); let list = r.ripples ?? []
                 if self.rippleLoadSeq[botId] == seq, !Task.isCancelled {
-                    self.derivedCache.ripplesFetchedAtByBot[botId] = .now
-                    if self.ripples[botId] != list {
-                        self.ripples[botId] = list
-                    }
+                    self.derivedCache.ripplesFetchedAtByBot[botId] = .now; if self.ripples[botId] != list { self.ripples[botId] = list }
                 }
                 return list
             }
             derivedCache.rippleFetchTasksByBot[botId] = (token, task)
             defer {
-                if derivedCache.rippleFetchTasksByBot[botId]?.0 == token {
-                    derivedCache.rippleFetchTasksByBot.removeValue(forKey: botId)
-                }
+                if derivedCache.rippleFetchTasksByBot[botId]?.0 == token { derivedCache.rippleFetchTasksByBot.removeValue(forKey: botId) }
             }
             return try await task.value
         }
-        var items = [URLQueryItem(name: "limit", value: "\(limit)")]
-        if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
-        var comps = URLComponents()
-        comps.queryItems = items
-        let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
-        let r: RipplesResp = try await callAPI("/api/bots/\(enc(botId))/ripples\(qs)")
-        return r.ripples ?? []
+        var items = [URLQueryItem(name: "limit", value: "\(limit)")]; if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }; var comps = URLComponents(); comps.queryItems = items; let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""; let r: RipplesResp = try await callAPI("/api/bots/\(enc(botId))/ripples\(qs)"); return r.ripples ?? []
     }
-
-    @discardableResult
-    func fetchRipple(_ rippleId: String) async throws -> Ripple {
-        let r: Ripple = try await callAPI("/api/ripples/\(enc(rippleId))")
-        upsertRipple(r)
-        return r
+    @discardableResult func fetchRipple(_ rippleId: String) async throws -> Ripple {
+        let r: Ripple = try await callAPI("/api/ripples/\(enc(rippleId))"); upsertRipple(r); return r
     }
-
-    @discardableResult
-    func updateRipple(
-        _ rippleId: String,
-        title: String? = nil,
-        status: String? = nil,
-        cleanupWorktrees: Bool? = nil
-    ) async throws -> Ripple {
-        var body: [String: Any] = [:]
-        if let title { body["title"] = title }
-        if let status { body["status"] = status }
-        if let cleanupWorktrees { body["cleanupWorktrees"] = cleanupWorktrees }
-        let updated: Ripple = try await callAPI("/api/ripples/\(enc(rippleId))", method: "PATCH", body: body)
-        upsertRipple(updated)
-        return updated
+    @discardableResult func updateRipple(_ rippleId: String, title: String? = nil, status: String? = nil, cleanupWorktrees: Bool? = nil) async throws -> Ripple {
+        var body: [String: Any] = [:]; if let title { body["title"] = title }; if let status { body["status"] = status }; if let cleanupWorktrees { body["cleanupWorktrees"] = cleanupWorktrees }; let updated: Ripple = try await callAPI("/api/ripples/\(enc(rippleId))", method: "PATCH", body: body); upsertRipple(updated); return updated
     }
-
-    @discardableResult
-    func addRippleMembers(_ rippleId: String, _ body: [String: Any]) async throws -> [BotTask] {
-        let resp: RippleMembersResp = try await callAPI("/api/ripples/\(enc(rippleId))/members", method: "POST", body: body)
-        let list = resp.members ?? []
-        for m in list { upsertBotTask(m) }
-        return list
+    @discardableResult func addRippleMembers(_ rippleId: String, _ body: [String: Any]) async throws -> [BotTask] {
+        let resp: RippleMembersResp = try await callAPI("/api/ripples/\(enc(rippleId))/members", method: "POST", body: body); let list = resp.members ?? []; for m in list { upsertBotTask(m) }; return list
     }
-
-    @discardableResult
-    func fetchRipplePosts(_ rippleId: String, afterSeq: Int64 = 0, limit: Int = 300) async throws -> [RipplePost] {
-        var qs = "?limit=\(limit)"
-        if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }
-        let r: RipplePostsResp = try await callAPI("/api/ripples/\(enc(rippleId))/posts\(qs)")
-        let incoming = r.posts ?? []
-        if let maxIn = incoming.map(\.seq).max(), maxIn > (rippleFetchedMaxSeq[rippleId] ?? 0) {
-            rippleFetchedMaxSeq[rippleId] = maxIn
-        }
+    @discardableResult func fetchRipplePosts(_ rippleId: String, afterSeq: Int64 = 0, limit: Int = 300) async throws -> [RipplePost] {
+        var qs = "?limit=\(limit)"; if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }; let r: RipplePostsResp = try await callAPI("/api/ripples/\(enc(rippleId))/posts\(qs)"); let incoming = r.posts ?? []; if let maxIn = incoming.map(\.seq).max(), maxIn > (rippleFetchedMaxSeq[rippleId] ?? 0) { rippleFetchedMaxSeq[rippleId] = maxIn }
         if afterSeq <= 0 {
-            let maxIn = incoming.map(\.seq).max() ?? 0
-            let extraLive = (ripplePosts[rippleId] ?? []).filter { $0.seq > maxIn }
-            if extraLive.isEmpty {
-                ripplePosts[rippleId] = incoming
-            } else {
-                var merged = incoming
-                let seen = Set(incoming.map(\.seq))
-                for p in extraLive where !seen.contains(p.seq) {
-                    merged.append(p)
-                }
-                merged.sort { $0.seq < $1.seq }
-                ripplePosts[rippleId] = merged
+            let maxIn = incoming.map(\.seq).max() ?? 0; let extraLive = (ripplePosts[rippleId] ?? []).filter { $0.seq > maxIn }
+            if extraLive.isEmpty { ripplePosts[rippleId] = incoming } else {
+                var merged = incoming; let seen = Set(incoming.map(\.seq)); for p in extraLive where !seen.contains(p.seq) { merged.append(p) }; merged.sort { $0.seq < $1.seq }; ripplePosts[rippleId] = merged
             }
             return ripplePosts[rippleId] ?? incoming
         }
         if !incoming.isEmpty {
-            var existing = ripplePosts[rippleId] ?? []
-            let seen = Set(existing.map(\.seq))
-            for p in incoming where !seen.contains(p.seq) {
-                existing.append(p)
-            }
-            existing.sort { $0.seq < $1.seq }
-            ripplePosts[rippleId] = existing
+            var existing = ripplePosts[rippleId] ?? []; let seen = Set(existing.map(\.seq)); for p in incoming where !seen.contains(p.seq) { existing.append(p) }; existing.sort { $0.seq < $1.seq }; ripplePosts[rippleId] = existing
         }
         return ripplePosts[rippleId] ?? []
     }
-
-    @discardableResult
-    func postRippleBoard(_ rippleId: String, body: String, authorKind: String = "user", authorAlias: String = "user") async throws -> RipplePost {
-        let post: RipplePost = try await callAPI(
-            "/api/ripples/\(enc(rippleId))/posts",
-            method: "POST",
-            body: ["authorKind": authorKind, "authorAlias": authorAlias, "body": body]
-        )
-        var existing = ripplePosts[rippleId] ?? []
+    @discardableResult func postRippleBoard(_ rippleId: String, body: String, authorKind: String = "user", authorAlias: String = "user") async throws -> RipplePost {
+        let post: RipplePost = try await callAPI("/api/ripples/\(enc(rippleId))/posts", method: "POST", body: ["authorKind": authorKind, "authorAlias": authorAlias, "body": body]); var existing = ripplePosts[rippleId] ?? []
         if !existing.contains(where: { $0.seq == post.seq }) {
-            existing.append(post)
-            existing.sort { $0.seq < $1.seq }
-            ripplePosts[rippleId] = existing
+            existing.append(post); existing.sort { $0.seq < $1.seq }; ripplePosts[rippleId] = existing
         }
         return post
     }
-
-    @discardableResult
-    func switchRippleMemberModel(_ rippleId: String, alias: String, harness: String? = nil, model: String? = nil, reason: String? = nil) async throws -> BotTask {
-        var body: [String: Any] = [:]
-        if let harness = harness?.trimmingCharacters(in: .whitespacesAndNewlines), !harness.isEmpty { body["harness"] = harness }
-        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty { body["model"] = model }
-        if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty { body["reason"] = reason }
-        let updated: BotTask = try await callAPI("/api/ripples/\(enc(rippleId))/members/\(enc(alias))/model", method: "POST", body: body)
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func switchRippleMemberModel(_ rippleId: String, alias: String, harness: String? = nil, model: String? = nil, reason: String? = nil) async throws -> BotTask {
+        var body: [String: Any] = [:]; if let harness = harness?.trimmingCharacters(in: .whitespacesAndNewlines), !harness.isEmpty { body["harness"] = harness }; if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty { body["model"] = model }; if let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty { body["reason"] = reason }; let updated: BotTask = try await callAPI("/api/ripples/\(enc(rippleId))/members/\(enc(alias))/model", method: "POST", body: body); upsertBotTask(updated); return updated
     }
-
-    @discardableResult
-    func landRippleMember(_ rippleId: String, alias: String, removeWorktree: Bool = false) async throws -> TaskLandResult {
+    @discardableResult func landRippleMember(_ rippleId: String, alias: String, removeWorktree: Bool = false) async throws -> TaskLandResult {
         try await callAPI("/api/ripples/\(enc(rippleId))/members/\(enc(alias))/land", method: "POST", body: ["removeWorktree": removeWorktree])
     }
-
-    @discardableResult
-    func retireRippleMember(_ rippleId: String, alias: String, force: Bool = false) async throws -> BotTask {
-        let updated: BotTask = try await callAPI("/api/ripples/\(enc(rippleId))/members/\(enc(alias))/retire", method: "POST", body: ["force": force])
-        upsertBotTask(updated)
-        return updated
+    @discardableResult func retireRippleMember(_ rippleId: String, alias: String, force: Bool = false) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/ripples/\(enc(rippleId))/members/\(enc(alias))/retire", method: "POST", body: ["force": force]); upsertBotTask(updated); return updated
     }
-
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult {
         try await performAPI { try await $0.listWorkspaceFiles(botId: botId, path: path, showHidden: showHidden) }
     }
-
     func readWorkspaceFile(botId: String, path: String) async throws -> WorkspaceFileContent {
         try await performAPI { try await $0.readWorkspaceFile(botId: botId, path: path) }
     }
-
     func workspaceFileImageURL(botId: String, path: String) async throws -> URL? {
-        let tk = try await performAPI { try await $0.issueWorkspaceFileTicket(botId: botId, path: path) }
-        return api.workspaceFileRawURL(botId: botId, path: path, ticket: tk.ticket, download: false)
+        let tk = try await performAPI { try await $0.issueWorkspaceFileTicket(botId: botId, path: path) }; return api.workspaceFileRawURL(botId: botId, path: path, ticket: tk.ticket, download: false)
     }
-
     func downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) async throws -> URL {
         try await performAPI { try await $0.downloadWorkspaceFileToTemp(botId: botId, path: path, fileName: fileName) }
     }
-
-    func insertIntoChat(_ text: String, botId: String? = nil) {
-        let nextSeq = (pendingChatInsert?.seq ?? 0) + 1
-        pendingChatInsert = PendingChatInsert(seq: nextSeq, text: text, botId: botId)
-    }
-
+    func insertIntoChat(_ text: String, botId: String? = nil) { let nextSeq = (pendingChatInsert?.seq ?? 0) + 1; pendingChatInsert = PendingChatInsert(seq: nextSeq, text: text, botId: botId) }
     func consumePendingChatInsert(seq: Int) {
-        if pendingChatInsert?.seq == seq {
-            pendingChatInsert = nil
-        }
+        if pendingChatInsert?.seq == seq { pendingChatInsert = nil }
     }
 }

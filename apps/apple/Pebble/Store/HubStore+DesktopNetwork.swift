@@ -1,494 +1,168 @@
-import Foundation
-import Network
-
+import Foundation; import Network
 private final class DesktopNetworkPathMonitor: @unchecked Sendable {
-    static let shared = DesktopNetworkPathMonitor()
-
-    private let monitor = NWPathMonitor()
-    private let queue = DispatchQueue(label: "ai.pebble.desktop.netpath", qos: .utility)
-    private let lock = NSLock()
-    private var cellular = false
-
+    static let shared = DesktopNetworkPathMonitor(); private let monitor = NWPathMonitor(); private let queue = DispatchQueue(label: "ai.pebble.desktop.netpath", qos: .utility); private let lock = NSLock(); private var cellular = false
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            guard let self else { return }
-            let isCell = path.usesInterfaceType(.cellular)
-                || (path.isExpensive && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet))
-            self.lock.lock()
-            self.cellular = isCell
-            self.lock.unlock()
+            guard let self else { return }; let isCell = path.usesInterfaceType(.cellular) || (path.isExpensive && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)); self.lock.lock(); self.cellular = isCell; self.lock.unlock()
         }
         monitor.start(queue: queue)
     }
-
-    var isCellular: Bool {
-        lock.lock()
-        let v = cellular
-        lock.unlock()
-        return v
-    }
+    var isCellular: Bool { lock.lock(); let v = cellular; lock.unlock(); return v }
 }
-
 extension HubStore {
-    var isCellularNetwork: Bool {
-        DesktopNetworkPathMonitor.shared.isCellular
-    }
+    var isCellularNetwork: Bool { DesktopNetworkPathMonitor.shared.isCellular }
     func refreshNodes() async throws {
-        guard !baseURL.isEmpty else { return }
-        let d: NodesResp = try await callAPI("/api/nodes")
-        nodes = d.nodes ?? []
+        guard !baseURL.isEmpty else { return }; let d: NodesResp = try await callAPI("/api/nodes"); nodes = d.nodes ?? []
     }
-
     func updateNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = nil) async throws {
-        let normTier = NodePriorityTiers.normalize(priorityTier)
-        let data = try await performAPI {
-            try await $0.patchNodePriority(id: nodeId, priorityTier: normTier, priorityWeight: priorityWeight)
-        }
-        if let updatedNode = try? JSONDecoder().decode(NodeInfo.self, from: data),
-           !updatedNode.id.isEmpty,
-           let idx = nodes.firstIndex(where: { $0.id == updatedNode.id }) {
-            nodes[idx] = updatedNode
-        } else if let localSnap = try? JSONDecoder().decode(NodeSettingsSnapshot.self, from: data),
-                  localSnap.priorityTier != nil {
-            if var cur = settings {
-                cur.node = localSnap
-                settings = cur
-            }
-        } else {
-            _ = try? await refreshNodes()
-        }
+        let normTier = NodePriorityTiers.normalize(priorityTier); let data = try await performAPI { try await $0.patchNodePriority(id: nodeId, priorityTier: normTier, priorityWeight: priorityWeight) }
+        if let updatedNode = try? JSONDecoder().decode(NodeInfo.self, from: data), !updatedNode.id.isEmpty, let idx = nodes.firstIndex(where: { $0.id == updatedNode.id }) { nodes[idx] = updatedNode } else if let localSnap = try? JSONDecoder().decode(NodeSettingsSnapshot.self, from: data), localSnap.priorityTier != nil {
+            if var cur = settings { cur.node = localSnap; settings = cur }
+        } else { _ = try? await refreshNodes() }
     }
-
     private func applyRotatedAPIToken(_ newTok: String?) {
-        guard let tok = newTok, !tok.isEmpty, tok != authToken else { return }
-        authToken = tok
-        if !managedMode, let id = activeServerId, let i = servers.firstIndex(where: { $0.id == id }) {
-            servers[i].token = tok
-            persistServers()
-        }
-        PushManager.shared.configureConnection(base: baseURL, token: tok)
-        if !baseURL.isEmpty {
-            startStream(baseURL, tok)
-        }
+        guard let tok = newTok, !tok.isEmpty, tok != authToken else { return }; authToken = tok; if !managedMode, let id = activeServerId, let i = servers.firstIndex(where: { $0.id == id }) { servers[i].token = tok; persistServers() }; PushManager.shared.configureConnection(base: baseURL, token: tok); if !baseURL.isEmpty { startStream(baseURL, tok) }
         #if os(macOS)
         if managedMode {
             Task { await DesktopHostManager.shared.refreshStatus() }
         }
         #endif
     }
-
     func refreshTailcat() async throws {
         tailcat = try await callAPI("/api/tailcat")
     }
-
     func revealTailcatToken() async throws -> String {
-        let d: TailcatStatus = try await callAPI("/api/tailcat?reveal=1")
-        return d.apiToken ?? ""
+        let d: TailcatStatus = try await callAPI("/api/tailcat?reveal=1"); return d.apiToken ?? ""
     }
-
     func setTailcat(_ body: [String: Any]) async throws -> TailcatStatus {
-        let res: TailcatStatus = try await callAPI("/api/tailcat", method: "POST", body: body)
-        tailcat = res
-        applyRotatedAPIToken(res.apiToken)
-        return res
+        let res: TailcatStatus = try await callAPI("/api/tailcat", method: "POST", body: body); tailcat = res; applyRotatedAPIToken(res.apiToken); return res
     }
-
     func fetchTailcatQR() async throws -> Data {
         try await rawAPI("/api/tailcat/qr.png")
     }
-
     func refreshHostTailscale() async throws {
         hostTailscale = try await callAPI("/api/tailscale")
     }
-
     func setHostTailscale(_ body: [String: Any]) async throws -> HostTailscaleStatus {
-        let res: HostTailscaleStatus = try await callAPI("/api/tailscale", method: "POST", body: body)
-        hostTailscale = res
-        applyRotatedAPIToken(res.apiToken)
-        return res
+        let res: HostTailscaleStatus = try await callAPI("/api/tailscale", method: "POST", body: body); hostTailscale = res; applyRotatedAPIToken(res.apiToken); return res
     }
-
     func fetchHostTailscaleQR() async throws -> Data {
         try await rawAPI("/api/tailscale/qr.png")
     }
-
     func refreshMobileTailscale(includePeers: Bool = true) async {
-        let st = await Tunnel.tailscaleStatus(includePeers: includePeers)
-        mobileTailscale = st
-        if st.state == "running" {
-            tsBound = true
-        }
+        let st = await Tunnel.tailscaleStatus(includePeers: includePeers); mobileTailscale = st; if st.state == "running" { tsBound = true }
     }
-
     func bindTailscale(authKey: String = "", controlUrl: String = "") async {
-        tsBinding = true
-        defer { tsBinding = false }
-        let ctrl = controlUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        var st = await Tunnel.tailscaleStart(controlUrl: ctrl, authKey: key)
-        mobileTailscale = st
-        var openedAuth = ""
-        if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, let u = validatedExternalWebURL(auth) {
-            openedAuth = auth
-            openExternalURL(u)
-        }
-        let deadline = Date().addingTimeInterval(180)
+        tsBinding = true; defer { tsBinding = false }; let ctrl = controlUrl.trimmingCharacters(in: .whitespacesAndNewlines); let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines); var st = await Tunnel.tailscaleStart(controlUrl: ctrl, authKey: key); mobileTailscale = st; var openedAuth = ""; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }; let deadline = Date().addingTimeInterval(180)
         while (st.state == "starting" || st.state == "needs_login") && Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(1500))
-            st = await Tunnel.tailscaleStatus(includePeers: true)
-            mobileTailscale = st
-            if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, auth != openedAuth, let u = validatedExternalWebURL(auth) {
-                openedAuth = auth
-                openExternalURL(u)
-            }
+            try? await Task.sleep(for: .milliseconds(1500)); st = await Tunnel.tailscaleStatus(includePeers: true); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, !auth.isEmpty, auth != openedAuth, let u = validatedExternalWebURL(auth) { openedAuth = auth; openExternalURL(u) }
         }
         if st.state == "running" {
-            tsBound = true
-            tsControlUrl = ctrl
-            if (st.peers ?? []).isEmpty {
-                await refreshMobileTailscale(includePeers: true)
-            }
+            tsBound = true; tsControlUrl = ctrl; if (st.peers ?? []).isEmpty { await refreshMobileTailscale(includePeers: true) }
         }
     }
-
-    func logoutTailscale() async {
-        _ = await Tunnel.tailscaleLogout()
-        tsBound = false
-        tsControlUrl = ""
-        mobileTailscale = nil
-    }
-
-    @discardableResult
-    func refreshDesktopTargets(force: Bool = false) async throws -> [DesktopTarget] {
+    func logoutTailscale() async { _ = await Tunnel.tailscaleLogout(); tsBound = false; tsControlUrl = ""; mobileTailscale = nil }
+    @discardableResult func refreshDesktopTargets(force: Bool = false) async throws -> [DesktopTarget] {
         if !force {
-            if !desktopTargets.isEmpty && shouldCoalesceDesktopTargets() {
-                return desktopTargets
-            }
-            if let inflight = derivedCache.desktopTargetsTask {
-                return try await inflight.1.value
-            }
+            if !desktopTargets.isEmpty && shouldCoalesceDesktopTargets() { return desktopTargets }; if let inflight = derivedCache.desktopTargetsTask { return try await inflight.1.value }
         }
         let token = UUID()
         let task = Task<[DesktopTarget], Error> { @MainActor in
-            let d: TargetsResp = try await self.callAPI("/api/desktop/targets")
-            let list = d.targets ?? []
-            self.derivedCache.desktopTargetsFetchedAt = .now
-            self.desktopTargets = list
-            if let activeHost = d.clusterActiveHostId {
-                self.clusterActiveHostId = activeHost
-            }
-            if let same = d.clientSameHost {
-                self.desktopClientSameHost = same
-            }
-            if let at = d.activeTarget {
-                self.activeDesktopTarget = at
-            }
-            self.takeovers = d.takeovers ?? []
-            return list
+            let d: TargetsResp = try await self.callAPI("/api/desktop/targets"); let list = d.targets ?? []; self.derivedCache.desktopTargetsFetchedAt = .now; self.desktopTargets = list; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at }; self.takeovers = d.takeovers ?? []; return list
         }
         derivedCache.desktopTargetsTask = (token, task)
         defer {
-            if derivedCache.desktopTargetsTask?.0 == token {
-                derivedCache.desktopTargetsTask = nil
-            }
+            if derivedCache.desktopTargetsTask?.0 == token { derivedCache.desktopTargetsTask = nil }
         }
         return try await task.value
     }
-
     func setActiveDesktopTarget(_ target: String) async throws {
-        let res: ActiveTargetResp = try await callAPI("/api/desktop/target", method: "PUT", body: ["target": target])
-        if let at = res.activeTarget {
-            activeDesktopTarget = at
-        }
+        let res: ActiveTargetResp = try await callAPI("/api/desktop/target", method: "PUT", body: ["target": target]); if let at = res.activeTarget { activeDesktopTarget = at }
     }
-
     func fetchDesktopState(_ target: String) async throws -> DesktopState {
-        let d: DesktopState = try await callAPI("/api/desktop/state?target=\(enc(target))")
-        takeovers = d.takeovers ?? []
-        return d
+        let d: DesktopState = try await callAPI("/api/desktop/state?target=\(enc(target))"); takeovers = d.takeovers ?? []; return d
     }
-
     func fetchDesktopPermissions(_ target: String) async throws -> DesktopPermissionsResp {
         try await callAPI("/api/desktop/permissions?target=\(enc(target))")
     }
-
     func requestDesktopPermission(target: String, permission: String, openSettings: Bool = false, reset: Bool = false) async throws -> DesktopPermissionRequestResp {
-        var body: [String: Any] = [
-            "target": target,
-            "permission": permission,
-            "openSettings": openSettings,
-        ]
-        if reset {
-            body["reset"] = true
-        }
-        return try await callAPI("/api/desktop/permissions/request", method: "POST", body: body)
+        var body: [String: Any] = ["target": target, "permission": permission, "openSettings": openSettings]; if reset { body["reset"] = true }; return try await callAPI("/api/desktop/permissions/request", method: "POST", body: body)
     }
-
     func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
-        let vo = viewOnly ? "&viewOnly=1" : ""
-        return try await callAPI(
-            "/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)",
-            timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0
-        )
+        let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)", timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0)
     }
-
     func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc", viewOnly: Bool = false) -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
-        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
-        comps.path = "/api/desktop/stream/ws"
-        var q = [
-            URLQueryItem(name: "target", value: target),
-            URLQueryItem(name: "codec", value: codec.isEmpty ? "hevc" : codec),
-        ]
-        if let preset, !preset.isEmpty {
-            q.append(URLQueryItem(name: "preset", value: preset))
-        }
-        if viewOnly {
-            q.append(URLQueryItem(name: "viewOnly", value: "1"))
-        }
-        comps.queryItems = q
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty {
-            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        }
-        return req
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/stream/ws"; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "hevc" : codec)]; if let preset, !preset.isEmpty { q.append(URLQueryItem(name: "preset", value: preset)) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
-
-    func makeDesktopV2VideoWSRequest(
-        target: String,
-        preset: String? = "auto",
-        codec: String = "hevc",
-        maxWidth: Int = 0,
-        maxHeight: Int = 0,
-        cellular: Bool? = nil,
-        viewOnly: Bool = false
-    ) -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
-        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
-        comps.path = "/api/desktop/v2/video/ws"
-        let isCell = cellular ?? isCellularNetwork
-        var q = [
-            URLQueryItem(name: "target", value: target),
-            URLQueryItem(name: "codec", value: codec.isEmpty ? "auto" : codec),
-        ]
-        let cleanPreset = (preset ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanPreset.isEmpty {
-            q.append(URLQueryItem(name: "preset", value: cleanPreset))
-        }
-        let effW = maxWidth > 0 ? maxWidth : (isCell ? 1920 : 0)
-        let effH = maxHeight > 0 ? maxHeight : (isCell ? 1080 : 0)
-        if effW > 0 {
-            q.append(URLQueryItem(name: "maxW", value: String(effW)))
-        }
-        if effH > 0 {
-            q.append(URLQueryItem(name: "maxH", value: String(effH)))
-        }
-        if isCell {
-            q.append(URLQueryItem(name: "net", value: "cellular"))
-        }
-        if viewOnly {
-            q.append(URLQueryItem(name: "viewOnly", value: "1"))
-        }
-        comps.queryItems = q
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty {
-            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        }
-        return req
+    func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc", maxWidth: Int = 0, maxHeight: Int = 0, cellular: Bool? = nil, viewOnly: Bool = false) -> URLRequest? {
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/v2/video/ws"; let isCell = cellular ?? isCellularNetwork; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "auto" : codec)]; let cleanPreset = (preset ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines); if !cleanPreset.isEmpty { q.append(URLQueryItem(name: "preset", value: cleanPreset)) }; let effW = maxWidth > 0 ? maxWidth : (isCell ? 1920 : 0); let effH = maxHeight > 0 ? maxHeight : (isCell ? 1080 : 0); if effW > 0 { q.append(URLQueryItem(name: "maxW", value: String(effW))) }; if effH > 0 { q.append(URLQueryItem(name: "maxH", value: String(effH))) }; if isCell { q.append(URLQueryItem(name: "net", value: "cellular")) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
-
     func makeDesktopV2ControlWSRequest(target: String) -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
-        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
-        comps.path = "/api/desktop/v2/control/ws"
-        var q = [URLQueryItem(name: "target", value: target)]
-        if isCellularNetwork {
-            q.append(URLQueryItem(name: "net", value: "cellular"))
-        }
-        comps.queryItems = q
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty {
-            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        }
-        return req
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/v2/control/ws"; var q = [URLQueryItem(name: "target", value: target)]; if isCellularNetwork { q.append(URLQueryItem(name: "net", value: "cellular")) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
-
     func makeDesktopGridWSRequest() -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
-        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
-        comps.path = "/api/desktop/grid/ws"
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        APIClient.attachClientHeaders(&req)
-        if !authToken.isEmpty {
-            req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization")
-        }
-        return req
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/grid/ws"; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
-
     func fetchDesktopDirectory() async throws -> TargetsResp {
-        let d: TargetsResp = try await callAPI("/api/desktop/targets")
-        desktopTargets = d.targets ?? []
-        if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
-        if let same = d.clientSameHost { desktopClientSameHost = same }
-        if let at = d.activeTarget { activeDesktopTarget = at }
-        takeovers = d.takeovers ?? []
-        return d
+        let d: TargetsResp = try await callAPI("/api/desktop/targets"); desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }; if let same = d.clientSameHost { desktopClientSameHost = same }; if let at = d.activeTarget { activeDesktopTarget = at }; takeovers = d.takeovers ?? []; return d
     }
-
     func wakeDesktopTarget(_ target: String) async throws {
         _ = try await rawAPI("/api/desktop/power", method: "POST", body: ["target": target, "action": "wake"])
     }
-
-    func reportViewerFocus(
-        clientId: String,
-        botId: String? = nil,
-        mode: String = "single",
-        target: String? = nil,
-        targets: [String]? = nil,
-        name: String? = nil,
-        clear: Bool = false
-    ) async {
-        guard isConnected else { return }
-        var body: [String: Any] = ["clientId": clientId]
-        if clear {
-            body["clear"] = true
-        } else {
-            body["mode"] = mode
-            if let botId, !botId.isEmpty { body["botId"] = botId }
-            if let target, !target.isEmpty { body["target"] = target }
-            if let targets, !targets.isEmpty { body["targets"] = targets }
-            if let name, !name.isEmpty { body["name"] = name }
+    func reportViewerFocus(clientId: String, botId: String? = nil, mode: String = "single", target: String? = nil, targets: [String]? = nil, name: String? = nil, clear: Bool = false) async {
+        guard isConnected else { return }; var body: [String: Any] = ["clientId": clientId]
+        if clear { body["clear"] = true } else {
+            body["mode"] = mode; if let botId, !botId.isEmpty { body["botId"] = botId }; if let target, !target.isEmpty { body["target"] = target }; if let targets, !targets.isEmpty { body["targets"] = targets }; if let name, !name.isEmpty { body["name"] = name }
         }
         _ = try? await rawAPI("/api/desktop/viewer", method: "POST", body: body)
     }
-
     func fetchClusterStatus() async throws -> ClusterStatus {
-        let st: ClusterStatus = try await callAPI("/api/cluster/status")
-        if let m = st.mesh {
-            meshStatus = m
-        }
-        return st
+        let st: ClusterStatus = try await callAPI("/api/cluster/status"); if let m = st.mesh { meshStatus = m }; return st
     }
-
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
         try await performAPI { try await $0.previewClusterJoin(request) }
     }
-
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse {
         try await performAPI { try await $0.executeClusterJoin(request) }
     }
-
     func reorderClusterHosts(_ hostIds: [String]) async throws {
         _ = try await rawAPI("/api/cluster/hosts/reorder", method: "POST", body: ["hostIds": hostIds])
     }
-
-    @discardableResult
-    func reorderMeshDevices(_ deviceOrder: [String], onDemandDevices: [String]? = nil) async throws -> MeshDeviceScheduleResp {
-        var body: [String: Any] = ["deviceOrder": deviceOrder]
-        if let onDemandDevices {
-            body["onDemandDevices"] = onDemandDevices
-        }
-        return try await callAPI("/api/mesh/devices/order", method: "POST", body: body)
+    @discardableResult func reorderMeshDevices(_ deviceOrder: [String], onDemandDevices: [String]? = nil) async throws -> MeshDeviceScheduleResp {
+        var body: [String: Any] = ["deviceOrder": deviceOrder]; if let onDemandDevices { body["onDemandDevices"] = onDemandDevices }; return try await callAPI("/api/mesh/devices/order", method: "POST", body: body)
     }
-
-    @discardableResult
-    func setPeerScheduleMode(_ peerId: String, mode: String) async throws -> MeshDeviceScheduleResp {
-        let encoded = enc(peerId)
-        return try await callAPI("/api/mesh/devices/\(encoded)/schedule", method: "POST", body: ["mode": mode])
+    @discardableResult func setPeerScheduleMode(_ peerId: String, mode: String) async throws -> MeshDeviceScheduleResp {
+        let encoded = enc(peerId); return try await callAPI("/api/mesh/devices/\(encoded)/schedule", method: "POST", body: ["mode": mode])
     }
-
     func removeClusterHost(_ hostId: String, confirmLocalAuth: Bool) async throws {
-        _ = try await rawAPI("/api/cluster/hosts/remove", method: "POST",
-                             body: ["hostId": hostId, "confirmLocalAuth": confirmLocalAuth])
+        _ = try await rawAPI("/api/cluster/hosts/remove", method: "POST", body: ["hostId": hostId, "confirmLocalAuth": confirmLocalAuth])
     }
-
     func syncClusterNow() async throws {
         _ = try await rawAPI("/api/sync/now", method: "POST", timeout: 120)
     }
-
     func fetchSyncConflicts(diff: Bool = true) async throws -> [SyncConflictDetail] {
-        let q = diff ? "?diff=1" : ""
-        let r: SyncConflictsResp = try await callAPI("/api/sync/conflicts\(q)")
-        return r.items ?? []
+        let q = diff ? "?diff=1" : ""; let r: SyncConflictsResp = try await callAPI("/api/sync/conflicts\(q)"); return r.items ?? []
     }
-
     func resolveSyncConflict(id: String, action: String) async throws {
         _ = try await rawAPI("/api/sync/conflicts/\(enc(id))/resolve", method: "POST", body: ["action": action])
     }
-
     func sendDesktopInput(_ body: [String: Any]) async throws {
         _ = try await rawAPI("/api/desktop/input", method: "POST", body: body)
     }
-
     func resolveTakeover(_ id: String) async throws {
-        let r: TakeoversResp = try await callAPI("/api/desktop/takeover/resolve", method: "POST",
-                                                  body: ["id": id, "note": L.t("takeoverResolvedNote")])
-        takeovers = r.items ?? []
+        let r: TakeoversResp = try await callAPI("/api/desktop/takeover/resolve", method: "POST", body: ["id": id, "note": L.t("takeoverResolvedNote")]); takeovers = r.items ?? []
     }
-
     func replyQuestion(id: String, answers: [String: Any], cancelled: Bool) async throws {
-        let r: QuestionsResp = try await callAPI("/api/questions/\(enc(id))/reply", method: "POST",
-                                                  body: ["answers": answers, "cancelled": cancelled])
-        questions = r.items ?? []
+        let r: QuestionsResp = try await callAPI("/api/questions/\(enc(id))/reply", method: "POST", body: ["answers": answers, "cancelled": cancelled]); questions = r.items ?? []
     }
-
-    func respondSecret(
-        id: String,
-        action: String,
-        value: String? = nil,
-        values: [String: String]? = nil,
-        provider: String? = nil,
-        itemId: String? = nil
-    ) async throws {
-        var body: [String: Any] = ["action": action]
-        if let value { body["value"] = value }
-        if let values { body["values"] = values }
-        if let provider, !provider.isEmpty { body["provider"] = provider }
-        if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
-        let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body)
-        secrets = r.items ?? []
+    func respondSecret(id: String, action: String, value: String? = nil, values: [String: String]? = nil, provider: String? = nil, itemId: String? = nil) async throws {
+        var body: [String: Any] = ["action": action]; if let value { body["value"] = value }; if let values { body["values"] = values }; if let provider, !provider.isEmpty { body["provider"] = provider }; if let itemId, !itemId.isEmpty { body["itemId"] = itemId }; let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body); secrets = r.items ?? []
     }
-
     func replyApproval(id: String, decision: String, optionId: String? = nil, reason: String? = nil) async throws {
-        var body: [String: Any] = ["decision": decision]
-        if let optionId, !optionId.isEmpty { body["optionId"] = optionId }
-        if let reason, !reason.isEmpty { body["reason"] = reason }
-        let r: ApprovalsResp = try await callAPI("/api/approvals/\(enc(id))/reply", method: "POST", body: body)
-        approvals = r.items ?? []
-        LiveActivityManager.shared.handleApprovals(approvals, bots: bots)
+        var body: [String: Any] = ["decision": decision]; if let optionId, !optionId.isEmpty { body["optionId"] = optionId }; if let reason, !reason.isEmpty { body["reason"] = reason }; let r: ApprovalsResp = try await callAPI("/api/approvals/\(enc(id))/reply", method: "POST", body: body); approvals = r.items ?? []; LiveActivityManager.shared.handleApprovals(approvals, bots: bots)
     }
-
-    private struct CardRespondResp: Decodable {
-        var message: ChatMessage?
-        var resultSummary: String?
-        var wokeBot: Bool?
-    }
-
-    func respondCard(
-        cardID: String,
-        actionID: String,
-        selectedOption: String? = nil,
-        values: [String: JSONValue]? = nil
-    ) async throws {
-        var body: [String: Any] = ["actionId": actionID]
-        if let selectedOption, !selectedOption.isEmpty {
-            body["selectedOption"] = selectedOption
-        }
-        if let values, !values.isEmpty {
-            body["values"] = values.mapValues(\.anyValue)
-        }
-        let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body)
-        if let updated = r.message, let bid = updated.botId, !bid.isEmpty {
-            updateIncoming(bid, updated)
-        }
-        try? await refreshBots()
-        _ = try? await loadSettings()
+    private struct CardRespondResp: Decodable { var message: ChatMessage?; var resultSummary: String?; var wokeBot: Bool? }
+    func respondCard(cardID: String, actionID: String, selectedOption: String? = nil, values: [String: JSONValue]? = nil) async throws {
+        var body: [String: Any] = ["actionId": actionID]; if let selectedOption, !selectedOption.isEmpty { body["selectedOption"] = selectedOption }; if let values, !values.isEmpty { body["values"] = values.mapValues(\.anyValue) }; let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body); if let updated = r.message, let bid = updated.botId, !bid.isEmpty { updateIncoming(bid, updated) }; try? await refreshBots(); _ = try? await loadSettings()
     }
 }

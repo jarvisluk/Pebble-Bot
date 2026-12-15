@@ -1,7 +1,10 @@
 package hub
 
 import (
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,41 +18,23 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"bot-hub/internal/harness"
-	"bot-hub/internal/state"
 )
 
-const (
-	stagedAttachmentTTL        = 24 * time.Hour
-	chunkedUploadTTL           = 6 * time.Hour
-	defaultUploadChunkBytes    = 4 << 20
-	attachmentGCInterval       = 30 * time.Minute
-	runAttachmentStaleTTL      = 72 * time.Hour
-)
+const stagedAttachmentTTL, chunkedUploadTTL, defaultUploadChunkBytes, attachmentGCInterval, runAttachmentStaleTTL = 24 * time.Hour, 6 * time.Hour, 4 << 20, 30 * time.Minute, 72 * time.Hour
 
-var (
-	ErrAttachmentNotFound  = errors.New("attachment not found")
-	ErrAttachmentCommitted = errors.New("attachment already committed")
-	ErrAttachmentTooLarge  = errors.New("attachment exceeds size limit")
-	ErrUploadNotFound      = errors.New("chunked upload session not found")
-	ErrUploadOffsetInvalid = errors.New("chunked upload offset mismatch")
-	ErrUploadHashMismatch  = errors.New("chunked upload sha256 mismatch")
-)
+var ErrAttachmentNotFound, ErrAttachmentCommitted, ErrAttachmentTooLarge, ErrUploadNotFound, ErrUploadOffsetInvalid, ErrUploadHashMismatch = errors.New("attachment not found"), errors.New("attachment already committed"), errors.New("attachment exceeds size limit"), errors.New("chunked upload session not found"), errors.New("chunked upload offset mismatch"), errors.New("chunked upload sha256 mismatch")
 
 type ChunkedUploadSession struct {
-	ID            string    `json:"uploadId"`
-	BotID         string    `json:"botId"`
-	Filename      string    `json:"filename"`
-	ExpectedSize  int64     `json:"expectedSize,omitempty"`
-	ExpectedSHA   string    `json:"sha256,omitempty"`
-	ChunkSize     int64     `json:"chunkSize"`
-	ReceivedBytes int64     `json:"receivedBytes"`
-	TempPath      string    `json:"-"`
-	CreatedAt     time.Time `json:"-"`
-	UpdatedAt     time.Time `json:"-"`
+	ID                   string    `json:"uploadId"`
+	BotID                string    `json:"botId"`
+	Filename             string    `json:"filename"`
+	ExpectedSize         int64     `json:"expectedSize,omitempty"`
+	ExpectedSHA          string    `json:"sha256,omitempty"`
+	ChunkSize            int64     `json:"chunkSize"`
+	ReceivedBytes        int64     `json:"receivedBytes"`
+	TempPath             string    `json:"-"`
+	CreatedAt, UpdatedAt time.Time `json:"-"`
 }
-
 type AttachmentHashCheckResult struct {
 	Hit        bool               `json:"hit"`
 	Attachment *InboundAttachment `json:"attachment,omitempty"`
@@ -61,14 +46,12 @@ func (h *Hub) uploadStagingDir() string {
 	}
 	return filepath.Join(h.mediaDir, ".staging")
 }
-
 func (h *Hub) localOriginPeerID() string {
 	if mn := h.MeshNode(); mn != nil {
 		return mn.PeerID().String()
 	}
 	return ""
 }
-
 func (h *Hub) localOriginHostID() string {
 	h.lanesMu.RLock()
 	cfg := h.cfg
@@ -81,38 +64,26 @@ func (h *Hub) localOriginHostID() string {
 	host, _ := os.Hostname()
 	return strings.TrimSpace(host)
 }
-
 func generateMediaID(ext string) string {
 	rb := make([]byte, 4)
 	_, _ = rand.Read(rb)
 	return fmt.Sprintf("med_%d_%s%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(rb), ext)
 }
-
 func detectAttachmentKindAndMIME(filename string, head []byte) (kind, mimeType, ext string) {
 	detected := http.DetectContentType(head)
 	if imgExt, ok := imageExtForMIME(detected); ok {
 		return "image", detected, imgExt
 	}
 	rawExt := strings.ToLower(filepath.Ext(filename))
-	if safeFileExtRe.MatchString(rawExt) {
-		ext = rawExt
-	}
-	if ext != "" {
-		mimeType = mime.TypeByExtension(ext)
-	}
-	if mimeType == "" {
-		mimeType = detected
-	}
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
+	zzIf(safeFileExtRe.MatchString(rawExt), func() { ext = rawExt })
+	zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
+	mimeType = cmp.Or(mimeType, detected)
+	mimeType = cmp.Or(mimeType, "application/octet-stream")
 	return "file", mimeType, ext
 }
-
 func (h *Hub) SaveInboundAttachment(botID, filename string, raw []byte) (InboundAttachment, error) {
 	return h.SaveInboundAttachmentStream(context.Background(), botID, filename, bytes.NewReader(raw))
 }
-
 func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename string, r io.Reader) (InboundAttachment, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return InboundAttachment{}, ErrBotNotFound
@@ -127,22 +98,15 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
 		return InboundAttachment{}, fmt.Errorf("create staging dir: %w", err)
 	}
-
 	tmpFile, err := os.CreateTemp(stagingDir, "in-*")
 	if err != nil {
 		return InboundAttachment{}, fmt.Errorf("create temp upload: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
+	tmpPath, cleanupTmp := tmpFile.Name(), true
 	defer func() {
-		if tmpFile != nil {
-			_ = tmpFile.Close()
-		}
-		if cleanupTmp && tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
+		zzIf(tmpFile != nil, func() { _ = tmpFile.Close() })
+		zzIf(cleanupTmp && tmpPath != "", func() { _ = os.Remove(tmpPath) })
 	}()
-
 	hasher := sha256.New()
 	var headBuf bytes.Buffer
 	buf := make([]byte, 32*1024)
@@ -160,9 +124,7 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 			chunk := buf[:n]
 			if headBuf.Len() < 512 {
 				need := 512 - headBuf.Len()
-				if len(chunk) < need {
-					need = len(chunk)
-				}
+				zzIf(len(chunk) < need, func() { need = len(chunk) })
 				headBuf.Write(chunk[:need])
 			}
 			if _, werr := tmpFile.Write(chunk); werr != nil {
@@ -185,18 +147,14 @@ func (h *Hub) SaveInboundAttachmentStream(ctx context.Context, botID, filename s
 		return InboundAttachment{}, fmt.Errorf("close temp upload: %w", err)
 	}
 	tmpFile = nil
-
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	att, committed, err := h.finalizeInboundTempFile(ctx, botID, filename, tmpPath, headBuf.Bytes(), total, shaHex)
 	if err != nil {
 		return InboundAttachment{}, err
 	}
-	if committed {
-		cleanupTmp = false
-	}
+	zzIf(committed, func() { cleanupTmp = false })
 	return att, nil
 }
-
 func (h *Hub) finalizeInboundTempFile(ctx context.Context, botID, filename, tmpPath string, head []byte, size int64, shaHex string) (InboundAttachment, bool, error) {
 	safeName := sanitizeUploadFilename(filename)
 	kind, mimeType, ext := detectAttachmentKindAndMIME(safeName, head)
@@ -206,25 +164,17 @@ func (h *Hub) finalizeInboundTempFile(ctx context.Context, botID, filename, tmpP
 	if size > maxOutboundFileBytes {
 		return InboundAttachment{}, false, fmt.Errorf("%w: file exceeds %d bytes limit", ErrAttachmentTooLarge, maxOutboundFileBytes)
 	}
-
 	attID := generateMediaID(ext)
-	storageMediaID := attID
-	storagePath := filepath.Join(h.mediaDir, attID)
-	movedTmp := false
-	dedupHit := false
-
+	storageMediaID, storagePath, movedTmp, dedupHit := attID, filepath.Join(h.mediaDir, attID), false, false
 	if h.store != nil && shaHex != "" {
 		if existing, ok, err := h.store.GetAttachmentBySHA256(shaHex); err == nil && ok {
 			existingStorageID := existing.StorageMediaID()
 			existingPath := filepath.Join(h.mediaDir, existingStorageID)
 			if st, serr := os.Stat(existingPath); serr == nil && !st.IsDir() && st.Size() == size {
-				storageMediaID = existingStorageID
-				storagePath = existingPath
-				dedupHit = true
+				storageMediaID, storagePath, dedupHit = existingStorageID, existingPath, true
 			}
 		}
 	}
-
 	if !dedupHit {
 		if err := os.Chmod(tmpPath, 0o644); err != nil {
 			return InboundAttachment{}, false, fmt.Errorf("chmod upload: %w", err)
@@ -234,39 +184,14 @@ func (h *Hub) finalizeInboundTempFile(ctx context.Context, botID, filename, tmpP
 		}
 		movedTmp = true
 	}
-
 	meta := inspectAttachmentFile(storagePath, safeName, mimeType, kind)
-	if storageMediaID != attID {
-		meta.MediaFileID = storageMediaID
-	}
-
-	blobHash := h.putFileIntoEventLogBlob(ctx, storagePath, mimeType)
-	now := time.Now().UTC()
-	rec := state.AttachmentRecord{
-		ID:         attID,
-		BotID:      botID,
-		BlobHash:   blobHash,
-		SHA256:     shaHex,
-		Filename:   safeName,
-		Kind:       kind,
-		MimeType:   mimeType,
-		Size:       size,
-		Status:     state.AttachmentStatusStaged,
-		OriginHost: h.localOriginHostID(),
-		OriginPeer: h.localOriginPeerID(),
-		Meta:       meta,
-		CreatedAt:  now.Format(time.RFC3339Nano),
-		UpdatedAt:  now.Format(time.RFC3339Nano),
-		ExpiresAt:  now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano),
-	}
-	if h.store != nil {
-		_ = h.store.UpsertAttachment(rec)
-	}
-
+	zzIf(storageMediaID != attID, func() { meta.MediaFileID = storageMediaID })
+	blobHash, now := h.putFileIntoEventLogBlob(ctx, storagePath, mimeType), time.Now().UTC()
+	rec := state.AttachmentRecord{ID: attID, BotID: botID, BlobHash: blobHash, SHA256: shaHex, Filename: safeName, Kind: kind, MimeType: mimeType, Size: size, Status: state.AttachmentStatusStaged, OriginHost: h.localOriginHostID(), OriginPeer: h.localOriginPeerID(), Meta: meta, CreatedAt: now.Format(time.RFC3339Nano), UpdatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano)}
+	zzIf(h.store != nil, func() { _ = h.store.UpsertAttachment(rec) })
 	att := h.cacheAndBuildInboundAttachment(rec, storagePath, dedupHit)
 	return att, movedTmp, nil
 }
-
 func (h *Hub) putFileIntoEventLogBlob(ctx context.Context, filePath, mimeType string) string {
 	evLog := h.EventLog()
 	if evLog == nil {
@@ -277,48 +202,21 @@ func (h *Hub) putFileIntoEventLogBlob(ctx context.Context, filePath, mimeType st
 		return ""
 	}
 	defer f.Close()
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	ref, err := evLog.PutBlob(ctx, mimeType, f)
 	if err != nil {
 		return ""
 	}
 	return ref.Hex()
 }
-
 func (h *Hub) cacheAndBuildInboundAttachment(rec state.AttachmentRecord, storagePath string, deduplicated bool) InboundAttachment {
-	media := rec.ToMessageMedia()
-	hAtt := harness.Attachment{
-		ID:           rec.ID,
-		Kind:         rec.Kind,
-		Name:         rec.Filename,
-		MimeType:     rec.MimeType,
-		Path:         storagePath,
-		Size:         rec.Size,
-		BlobHash:     rec.BlobHash,
-		OriginPeerID: rec.OriginPeer,
-		Width:        rec.Meta.Width,
-		Height:       rec.Meta.Height,
-		Summary:      rec.Meta.Summary,
-	}
+	media, hAtt := rec.ToMessageMedia(), harness.Attachment{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, OriginPeerID: rec.OriginPeer, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}
 	h.inboundAttsMu.Lock()
-	if h.inboundAtts == nil {
-		h.inboundAtts = make(map[string]inboundAttEntry)
-	}
-	h.inboundAtts[rec.ID] = inboundAttEntry{
-		media: media,
-		att:   hAtt,
-	}
+	zzIf(h.inboundAtts == nil, func() { h.inboundAtts = make(map[string]inboundAttEntry) })
+	h.inboundAtts[rec.ID] = inboundAttEntry{media: media, att: hAtt}
 	h.inboundAttsMu.Unlock()
-
-	return InboundAttachment{
-		Media:        media,
-		Meta:         &rec.Meta,
-		Deduplicated: deduplicated,
-	}
+	return InboundAttachment{Media: media, Meta: &rec.Meta, Deduplicated: deduplicated}
 }
-
 func (h *Hub) CheckInboundAttachmentByHash(ctx context.Context, botID, sha256Hex, filename string, size int64) (AttachmentHashCheckResult, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return AttachmentHashCheckResult{}, ErrBotNotFound
@@ -337,44 +235,21 @@ func (h *Hub) CheckInboundAttachmentByHash(ctx context.Context, botID, sha256Hex
 	if serr != nil || info.IsDir() || (size > 0 && info.Size() != size) {
 		return AttachmentHashCheckResult{Hit: false}, nil
 	}
-
 	safeName := sanitizeUploadFilename(filename)
-	if safeName == "file" && existing.Filename != "" {
-		safeName = existing.Filename
-	}
+	zzIf(safeName == "file" && existing.Filename != "", func() { safeName = existing.Filename })
 	ext := strings.ToLower(filepath.Ext(storageID))
-	attID := generateMediaID(ext)
-	meta := existing.Meta
+	attID, meta := generateMediaID(ext), existing.Meta
 	meta.MediaFileID = storageID
 	blobHash := existing.BlobHash
-	if blobHash == "" {
-		blobHash = h.putFileIntoEventLogBlob(ctx, storagePath, existing.MimeType)
-	}
+	zzIf(blobHash == "", func() { blobHash = h.putFileIntoEventLogBlob(ctx, storagePath, existing.MimeType) })
 	now := time.Now().UTC()
-	rec := state.AttachmentRecord{
-		ID:         attID,
-		BotID:      botID,
-		BlobHash:   blobHash,
-		SHA256:     cleanSHA,
-		Filename:   safeName,
-		Kind:       existing.Kind,
-		MimeType:   existing.MimeType,
-		Size:       info.Size(),
-		Status:     state.AttachmentStatusStaged,
-		OriginHost: h.localOriginHostID(),
-		OriginPeer: h.localOriginPeerID(),
-		Meta:       meta,
-		CreatedAt:  now.Format(time.RFC3339Nano),
-		UpdatedAt:  now.Format(time.RFC3339Nano),
-		ExpiresAt:  now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano),
-	}
+	rec := state.AttachmentRecord{ID: attID, BotID: botID, BlobHash: blobHash, SHA256: cleanSHA, Filename: safeName, Kind: existing.Kind, MimeType: existing.MimeType, Size: info.Size(), Status: state.AttachmentStatusStaged, OriginHost: h.localOriginHostID(), OriginPeer: h.localOriginPeerID(), Meta: meta, CreatedAt: now.Format(time.RFC3339Nano), UpdatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(stagedAttachmentTTL).Format(time.RFC3339Nano)}
 	if err := h.store.UpsertAttachment(rec); err != nil {
 		return AttachmentHashCheckResult{}, err
 	}
 	att := h.cacheAndBuildInboundAttachment(rec, storagePath, true)
 	return AttachmentHashCheckResult{Hit: true, Attachment: &att}, nil
 }
-
 func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia, []harness.Attachment) {
 	if len(mediaIDs) == 0 {
 		return nil, nil
@@ -390,8 +265,7 @@ func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia
 		entry, ok := h.inboundAtts[id]
 		h.inboundAttsMu.Unlock()
 		if ok {
-			media = append(media, entry.media)
-			atts = append(atts, entry.att)
+			media, atts = append(media, entry.media), append(atts, entry.att)
 			continue
 		}
 		if h.store != nil {
@@ -399,38 +273,20 @@ func (h *Hub) resolveInboundAttachments(mediaIDs []string) ([]state.MessageMedia
 			if err == nil && found && rec.Status != state.AttachmentStatusDeleted {
 				storagePath := filepath.Join(h.mediaDir, rec.StorageMediaID())
 				if st, serr := os.Stat(storagePath); serr == nil && !st.IsDir() {
-					m := rec.ToMessageMedia()
-					a := harness.Attachment{
-						ID:           rec.ID,
-						Kind:         rec.Kind,
-						Name:         rec.Filename,
-						MimeType:     rec.MimeType,
-						Path:         storagePath,
-						Size:         rec.Size,
-						BlobHash:     rec.BlobHash,
-						OriginPeerID: rec.OriginPeer,
-						Width:        rec.Meta.Width,
-						Height:       rec.Meta.Height,
-						Summary:      rec.Meta.Summary,
-					}
-					media = append(media, m)
-					atts = append(atts, a)
+					m, a := rec.ToMessageMedia(), harness.Attachment{ID: rec.ID, Kind: rec.Kind, Name: rec.Filename, MimeType: rec.MimeType, Path: storagePath, Size: rec.Size, BlobHash: rec.BlobHash, OriginPeerID: rec.OriginPeer, Width: rec.Meta.Width, Height: rec.Meta.Height, Summary: rec.Meta.Summary}
+					media, atts = append(media, m), append(atts, a)
 				}
 			}
 		}
 	}
 	return media, atts
 }
-
 func (h *Hub) commitInboundAttachments(mediaIDs []string, sessionID, messageUID string) {
 	if len(mediaIDs) == 0 {
 		return
 	}
-	if h.store != nil {
-		_ = h.store.CommitAttachments(mediaIDs, sessionID, messageUID)
-	}
+	zzIf(h.store != nil, func() { _ = h.store.CommitAttachments(mediaIDs, sessionID, messageUID) })
 }
-
 func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	if _, ok := h.GetBot(botID); !ok {
 		return ErrBotNotFound
@@ -439,7 +295,6 @@ func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 	if attID == "" {
 		return ErrAttachmentNotFound
 	}
-
 	var storageID string
 	if h.store != nil {
 		rec, found, err := h.store.GetAttachment(attID)
@@ -467,17 +322,12 @@ func (h *Hub) DeleteStagedAttachment(botID, attID string) error {
 			return err
 		}
 	}
-
 	h.inboundAttsMu.Lock()
 	delete(h.inboundAtts, attID)
 	h.inboundAttsMu.Unlock()
-
-	if storageID != "" {
-		h.removeUnreferencedMediaFile(storageID)
-	}
+	zzIf(storageID != "", func() { h.removeUnreferencedMediaFile(storageID) })
 	return nil
 }
-
 func (h *Hub) removeUnreferencedMediaFile(storageID string) {
 	storageID = strings.TrimSpace(storageID)
 	if storageID == "" || !validMediaIDRe.MatchString(storageID) {
@@ -491,7 +341,6 @@ func (h *Hub) removeUnreferencedMediaFile(storageID string) {
 	_ = os.Remove(filepath.Join(h.mediaDir, storageID))
 	h.removeMediaThumbs(storageID)
 }
-
 func (h *Hub) ListBotAttachments(botID, sessionID string, limit int) ([]state.AttachmentRecord, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return nil, ErrBotNotFound
@@ -501,7 +350,6 @@ func (h *Hub) ListBotAttachments(botID, sessionID string, limit int) ([]state.At
 	}
 	return h.store.ListBotAttachments(botID, sessionID, limit)
 }
-
 func (h *Hub) InitChunkedUpload(botID, filename string, expectedSize int64, expectedSHA string) (ChunkedUploadSession, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return ChunkedUploadSession{}, ErrBotNotFound
@@ -522,29 +370,14 @@ func (h *Hub) InitChunkedUpload(botID, filename string, expectedSize int64, expe
 		return ChunkedUploadSession{}, fmt.Errorf("create chunk file: %w", err)
 	}
 	_ = f.Close()
-
 	now := time.Now().UTC()
-	sess := ChunkedUploadSession{
-		ID:            uploadID,
-		BotID:         botID,
-		Filename:      sanitizeUploadFilename(filename),
-		ExpectedSize:  expectedSize,
-		ExpectedSHA:   strings.ToLower(strings.TrimSpace(expectedSHA)),
-		ChunkSize:     defaultUploadChunkBytes,
-		ReceivedBytes: 0,
-		TempPath:      tmpPath,
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
+	sess := ChunkedUploadSession{ID: uploadID, BotID: botID, Filename: sanitizeUploadFilename(filename), ExpectedSize: expectedSize, ExpectedSHA: strings.ToLower(strings.TrimSpace(expectedSHA)), ChunkSize: defaultUploadChunkBytes, ReceivedBytes: 0, TempPath: tmpPath, CreatedAt: now, UpdatedAt: now}
 	h.chunkUploadsMu.Lock()
-	if h.chunkUploads == nil {
-		h.chunkUploads = make(map[string]*ChunkedUploadSession)
-	}
+	zzIf(h.chunkUploads == nil, func() { h.chunkUploads = make(map[string]*ChunkedUploadSession) })
 	h.chunkUploads[uploadID] = &sess
 	h.chunkUploadsMu.Unlock()
 	return sess, nil
 }
-
 func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reader) (ChunkedUploadSession, error) {
 	h.chunkUploadsMu.Lock()
 	sess, ok := h.chunkUploads[uploadID]
@@ -557,10 +390,8 @@ func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reade
 		h.chunkUploadsMu.Unlock()
 		return cur, fmt.Errorf("%w: got offset %d, expected %d", ErrUploadOffsetInvalid, offset, cur.ReceivedBytes)
 	}
-	tmpPath := sess.TempPath
-	maxRemain := int64(maxOutboundFileBytes) - sess.ReceivedBytes
+	tmpPath, maxRemain := sess.TempPath, int64(maxOutboundFileBytes)-sess.ReceivedBytes
 	h.chunkUploadsMu.Unlock()
-
 	if maxRemain <= 0 {
 		return ChunkedUploadSession{}, ErrAttachmentTooLarge
 	}
@@ -580,7 +411,6 @@ func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reade
 		_ = os.Truncate(tmpPath, offset)
 		return ChunkedUploadSession{}, ErrAttachmentTooLarge
 	}
-
 	h.chunkUploadsMu.Lock()
 	sess, ok = h.chunkUploads[uploadID]
 	if !ok {
@@ -593,7 +423,6 @@ func (h *Hub) AppendUploadChunk(botID, uploadID string, offset int64, r io.Reade
 	h.chunkUploadsMu.Unlock()
 	return out, nil
 }
-
 func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string) (InboundAttachment, error) {
 	h.chunkUploadsMu.Lock()
 	sess, ok := h.chunkUploads[uploadID]
@@ -604,21 +433,14 @@ func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string)
 	snap := *sess
 	delete(h.chunkUploads, uploadID)
 	h.chunkUploadsMu.Unlock()
-
 	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(snap.TempPath)
-		}
-	}()
-
+	defer func() { zzIf(cleanup, func() { _ = os.Remove(snap.TempPath) }) }()
 	if snap.ReceivedBytes == 0 {
 		return InboundAttachment{}, fmt.Errorf("attachment is empty")
 	}
 	if snap.ExpectedSize > 0 && snap.ReceivedBytes != snap.ExpectedSize {
 		return InboundAttachment{}, fmt.Errorf("upload size mismatch: got %d, want %d", snap.ReceivedBytes, snap.ExpectedSize)
 	}
-
 	f, err := os.Open(snap.TempPath)
 	if err != nil {
 		return InboundAttachment{}, err
@@ -645,7 +467,6 @@ func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string)
 		}
 	}
 	_ = f.Close()
-
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
 	if snap.ExpectedSHA != "" && !strings.EqualFold(snap.ExpectedSHA, shaHex) {
 		return InboundAttachment{}, ErrUploadHashMismatch
@@ -657,12 +478,9 @@ func (h *Hub) CompleteChunkedUpload(ctx context.Context, botID, uploadID string)
 	if err != nil {
 		return InboundAttachment{}, err
 	}
-	if moved {
-		cleanup = false
-	}
+	zzIf(moved, func() { cleanup = false })
 	return att, nil
 }
-
 func (h *Hub) AbortChunkedUpload(botID, uploadID string) error {
 	h.chunkUploadsMu.Lock()
 	sess, ok := h.chunkUploads[uploadID]
@@ -676,7 +494,6 @@ func (h *Hub) AbortChunkedUpload(botID, uploadID string) error {
 	_ = os.Remove(tmpPath)
 	return nil
 }
-
 func (h *Hub) RunAttachmentGC(now time.Time) int {
 	if h == nil {
 		return 0
@@ -695,7 +512,6 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 			}
 		}
 	}
-
 	h.chunkUploadsMu.Lock()
 	var expiredUploads []string
 	for id, sess := range h.chunkUploads {
@@ -709,7 +525,6 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 		_ = os.Remove(p)
 		cleaned++
 	}
-
 	if entries, err := os.ReadDir(h.uploadStagingDir()); err == nil {
 		for _, ent := range entries {
 			if info, ierr := ent.Info(); ierr == nil && now.Sub(info.ModTime()) > chunkedUploadTTL {
@@ -718,7 +533,6 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 			}
 		}
 	}
-
 	if entries, err := os.ReadDir(h.runAttachmentsRootDir()); err == nil {
 		for _, ent := range entries {
 			if !strings.HasPrefix(ent.Name(), "task-") {
@@ -732,7 +546,6 @@ func (h *Hub) RunAttachmentGC(now time.Time) int {
 	}
 	return cleaned
 }
-
 func (h *Hub) startAttachmentGCLoop() {
 	if h == nil {
 		return

@@ -17,43 +17,30 @@ type RedactWriter struct {
 }
 
 func NewRedactWriter(dst io.Writer, secrets []string) *RedactWriter {
-	seen := make(map[string]struct{}, len(secrets))
-	list := make([]string, 0, len(secrets))
+	seen, list := make(map[string]struct{}, len(secrets)), make([]string, 0, len(secrets))
 	for _, s := range secrets {
 		if s == "" {
 			continue
 		}
 		if _, ok := seen[s]; !ok {
-			seen[s] = struct{}{}
-			list = append(list, s)
+			seen[s], list = struct{}{}, append(list, s)
 		}
 		trimmed := strings.TrimRight(s, "\r\n")
 		if trimmed != "" && trimmed != s {
 			if _, ok := seen[trimmed]; !ok {
-				seen[trimmed] = struct{}{}
-				list = append(list, trimmed)
+				seen[trimmed], list = struct{}{}, append(list, trimmed)
 			}
 		}
 	}
-	sort.Slice(list, func(i, j int) bool {
-		return len(list[i]) > len(list[j])
-	})
-	raw := make([][]byte, 0, len(list))
-	maxLen := 0
+	sort.Slice(list, func(i, j int) bool { return len(list[i]) > len(list[j]) })
+	raw, maxLen := make([][]byte, 0, len(list)), 0
 	for _, s := range list {
 		b := []byte(s)
 		raw = append(raw, b)
-		if len(b) > maxLen {
-			maxLen = len(b)
-		}
+		zzIf(len(b) > maxLen, func() { maxLen = len(b) })
 	}
-	return &RedactWriter{
-		dst:     dst,
-		secrets: raw,
-		maxLen:  maxLen,
-	}
+	return &RedactWriter{dst: dst, secrets: raw, maxLen: maxLen}
 }
-
 func (w *RedactWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -64,9 +51,7 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 	w.pending = append(w.pending, p...)
 	w.pending = redactAll(w.pending, w.secrets)
 	keep := w.maxLen - 1
-	if keep < 0 {
-		keep = 0
-	}
+	keep = max(keep, 0)
 	if len(w.pending) > keep {
 		emit := w.pending[:len(w.pending)-keep]
 		if _, err := w.dst.Write(emit); err != nil {
@@ -78,7 +63,6 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-
 func (w *RedactWriter) Flush() error {
 	if len(w.pending) == 0 {
 		return nil
@@ -88,14 +72,10 @@ func (w *RedactWriter) Flush() error {
 	_, err := w.dst.Write(out)
 	return err
 }
-
 func redactAll(data []byte, secrets [][]byte) []byte {
-	out := data
-	repl := []byte(RedactedPlaceholder)
+	out, repl := data, []byte(RedactedPlaceholder)
 	for _, sec := range secrets {
-		if len(sec) > 0 && bytes.Contains(out, sec) {
-			out = bytes.ReplaceAll(out, sec, repl)
-		}
+		zzIf(len(sec) > 0 && bytes.Contains(out, sec), func() { out = bytes.ReplaceAll(out, sec, repl) })
 	}
 	return out
 }

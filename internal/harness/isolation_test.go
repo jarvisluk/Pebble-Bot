@@ -1,14 +1,13 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"bot-hub/internal/config"
 )
 
 func TestResolveHarnessStateRoot(t *testing.T) {
@@ -20,98 +19,22 @@ func TestResolveHarnessStateRoot(t *testing.T) {
 	}
 	for _, cfg := range []*config.HubConfig{nil, {}} {
 		got := resolveHarnessStateRoot(cfg)
-		if !strings.HasSuffix(got, filepath.Join("pebble", "harnesses")) {
-			t.Fatalf("fallback root %q should end with pebble/harnesses", got)
-		}
+		tbFailIf(t, !strings.HasSuffix(got, filepath.Join("pebble", "harnesses")), "fallback root %q should end with pebble/harnesses", got)
 	}
 }
-
 func TestFilterCodexConfigTOML(t *testing.T) {
-	raw := strings.Join([]string{
-		`model_provider = "custom"`,
-		`model = "gpt-5.4"`,
-		`notify = [`,
-		`  "sh",`,
-		`  "-c", "echo hi"`,
-		`]`,
-		`codex_hooks = true`,
-		``,
-		`[model_providers.custom]`,
-		`name = "Magpie"`,
-		`base_url = "http://127.0.0.1:4096/v1"`,
-		``,
-		`[features]`,
-		`codex_hooks = true`,
-		`memories = true`,
-		`plugins = true`,
-		`fast_mode = true`,
-		``,
-		`[tui]`,
-		`theme = "dark"`,
-		``,
-		`[projects."/Users/test/repo"]`,
-		`trust_level = "trusted"`,
-		``,
-		`[hooks]`,
-		`on_turn = "orca"`,
-		``,
-		`[plugins.foo]`,
-		`enabled = true`,
-		``,
-		`[mcp_servers.pebble]`,
-		`command = "/old/pebble"`,
-		``,
-		`[mcp_servers.bot-hub]`,
-		`command = "/old/bot-hub"`,
-		``,
-		`[mcp_servers.github]`,
-		`command = "npx"`,
-		`args = ["-y", "github-mcp"]`,
-		``,
-		`[profiles.fast]`,
-		`model = "gpt-5.3-codex"`,
-	}, "\n")
-
+	raw := strings.Join([]string{`model_provider = "custom"`, `model = "gpt-5.4"`, `notify = [`, `  "sh",`, `  "-c", "echo hi"`, `]`, `codex_hooks = true`, ``, `[model_providers.custom]`, `name = "Magpie"`, `base_url = "http://127.0.0.1:4096/v1"`, ``, `[features]`, `codex_hooks = true`, `memories = true`, `plugins = true`, `fast_mode = true`, ``, `[tui]`, `theme = "dark"`, ``, `[projects."/Users/test/repo"]`, `trust_level = "trusted"`, ``, `[hooks]`, `on_turn = "orca"`, ``, `[plugins.foo]`, `enabled = true`, ``, `[mcp_servers.pebble]`, `command = "/old/pebble"`, ``, `[mcp_servers.bot-hub]`, `command = "/old/bot-hub"`, ``, `[mcp_servers.github]`, `command = "npx"`, `args = ["-y", "github-mcp"]`, ``, `[profiles.fast]`, `model = "gpt-5.3-codex"`}, "\n")
 	normal := filterCodexConfigTOML(raw, true)
-	for _, want := range []string{
-		`model_provider = "custom"`,
-		`model = "gpt-5.4"`,
-		`[model_providers.custom]`,
-		`base_url = "http://127.0.0.1:4096/v1"`,
-		`fast_mode = true`,
-		`[mcp_servers.github]`,
-		`[profiles.fast]`,
-	} {
-		if !strings.Contains(normal, want) {
-			t.Fatalf("normal filtered config missing %q:\n%s", want, normal)
-		}
+	for _, want := range []string{`model_provider = "custom"`, `model = "gpt-5.4"`, `[model_providers.custom]`, `base_url = "http://127.0.0.1:4096/v1"`, `fast_mode = true`, `[mcp_servers.github]`, `[profiles.fast]`} {
+		tbFailIf(t, !strings.Contains(normal, want), "normal filtered config missing %q:\n%s", want, normal)
 	}
-	for _, forbidden := range []string{
-		`notify`,
-		`echo hi`,
-		`codex_hooks`,
-		`memories = true`,
-		`[tui]`,
-		`[projects.`,
-		`[hooks]`,
-		`[plugins.foo]`,
-		`[mcp_servers.pebble]`,
-		`[mcp_servers.bot-hub]`,
-	} {
-		if strings.Contains(normal, forbidden) {
-			t.Fatalf("normal filtered config leaked %q:\n%s", forbidden, normal)
-		}
+	for _, forbidden := range []string{`notify`, `echo hi`, `codex_hooks`, `memories = true`, `[tui]`, `[projects.`, `[hooks]`, `[plugins.foo]`, `[mcp_servers.pebble]`, `[mcp_servers.bot-hub]`} {
+		tbFailIf(t, strings.Contains(normal, forbidden), "normal filtered config leaked %q:\n%s", forbidden, normal)
 	}
-
 	strict := filterCodexConfigTOML(raw, false)
-	if !strings.Contains(strict, `[model_providers.custom]`) || !strings.Contains(strict, `model_provider = "custom"`) {
-		t.Fatalf("strict filtered config must retain provider routing:\n%s", strict)
-	}
-	if strings.Contains(strict, `mcp_servers`) || strings.Contains(strict, `github`) {
-		t.Fatalf("strict filtered config must strip all mcp_servers:\n%s", strict)
-	}
+	tbFailIf(t, !strings.Contains(strict, `[model_providers.custom]`) || !strings.Contains(strict, `model_provider = "custom"`), "strict filtered config must retain provider routing:\n%s", strict)
+	tbFailIf(t, strings.Contains(strict, `mcp_servers`) || strings.Contains(strict, `github`), "strict filtered config must strip all mcp_servers:\n%s", strict)
 }
-
 func TestFilterQoderSettingsJSON(t *testing.T) {
 	raw := []byte(`{
 		"hooks": {"PreToolUse": [{"command": "orca"}]},
@@ -122,38 +45,21 @@ func TestFilterQoderSettingsJSON(t *testing.T) {
 			"magpie": {"url": "http://127.0.0.1:4096/mcp"}
 		}
 	}`)
-
 	normal := string(filterQoderSettingsJSON(raw, true))
-	if !strings.Contains(normal, `"magpie"`) {
-		t.Fatalf("normal qoder settings missing user MCP server:\n%s", normal)
-	}
+	tbFailIf(t, !strings.Contains(normal, `"magpie"`), "normal qoder settings missing user MCP server:\n%s", normal)
 	for _, forbidden := range []string{`"hooks"`, `"plugins"`, `"pebble"`, `"bot-hub"`} {
-		if strings.Contains(normal, forbidden) {
-			t.Fatalf("normal qoder settings leaked %s:\n%s", forbidden, normal)
-		}
+		tbFailIf(t, strings.Contains(normal, forbidden), "normal qoder settings leaked %s:\n%s", forbidden, normal)
 	}
-
 	strict := strings.TrimSpace(string(filterQoderSettingsJSON(raw, false)))
-	if strict != "{}" {
-		t.Fatalf("strict qoder settings = %q, want {}", strict)
-	}
+	tbFailIf(t, strict != "{}", "strict qoder settings = %q, want {}", strict)
 }
-
 func TestAgyIsolationPersistentStrictAndProbe(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
-	hostCfg := filepath.Join(fakeHome, ".gemini", "config")
-	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
-	for _, d := range []string{
-		filepath.Join(hostCfg, "skills", "s1"),
-		filepath.Join(hostCfg, "agents"),
-		filepath.Join(hostCfg, "plugins", "heavy"),
-		hostCLI,
-	} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	hostCfg, hostCLI := filepath.Join(fakeHome, ".gemini", "config"), filepath.Join(fakeHome, ".gemini", "antigravity-cli")
+	for _, d := range []string{filepath.Join(hostCfg, "skills", "s1"), filepath.Join(hostCfg, "agents"), filepath.Join(hostCfg, "plugins", "heavy"), hostCLI} {
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
 	_ = os.WriteFile(filepath.Join(hostCfg, "GEMINI.md"), []byte("# Host Rules\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(hostCfg, "skills", "s1", "SKILL.md"), []byte("---\nname: s1\n---\n"), 0o644)
@@ -162,13 +68,10 @@ func TestAgyIsolationPersistentStrictAndProbe(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(hostCfg, "hooks.json"), []byte(`{"orca":{}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(hostCfg, "config.json"), []byte(`{"plugins":{"heavy":{"enabled":true}}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(hostCLI, "antigravity-oauth-token"), []byte("tok-data"), 0o600)
-
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
 	t.Setenv("AGY_GEMINI_DIR", "")
-
-	launchLog := filepath.Join(tmp, "agy-launch.log")
-	fakeAgy := filepath.Join(tmp, "agy")
+	launchLog, fakeAgy := filepath.Join(tmp, "agy-launch.log"), filepath.Join(tmp, "agy")
 	script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   echo "Agent Client Protocol"
@@ -211,125 +114,51 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
 	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
 	h := NewAgyHarnessWithStateDir(stateDir)
-	h.binary = fakeAgy
-	h.acpSupported = map[string]bool{fakeAgy: true}
+	h.binary, h.acpSupported = fakeAgy, map[string]bool{fakeAgy: true}
 	defer h.Close()
-
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "b-agy", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Prompt: "normal",
-	}); err != nil {
-		t.Fatalf("normal agy turn: %v", err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "b-agy", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Ephemeral: true,
-		Prompt:    "strict computer_use",
-		MCPEnv:    map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
-	}); err != nil {
-		t.Fatalf("strict agy turn: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-agy", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "normal"})), "normal agy turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-agy", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Ephemeral: true, Prompt: "strict computer_use", MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})), "strict agy turn: %v")
 	probeWS := filepath.Join(tmp, "pebble-cache-probe-agy")
 	_ = os.MkdirAll(probeWS, 0o755)
-	resP1, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan},
-		NoPool:    true,
-		ProbeMode: true,
-		Prompt:    "probe 1",
-	})
-	if err != nil {
-		t.Fatalf("probe turn 1: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan},
-		SessionID: resP1.SessionID,
-		NoPool:    true,
-		ProbeMode: true,
-		Prompt:    "probe 2",
-	}); err != nil {
-		t.Fatalf("probe turn 2: %v", err)
-	}
-
+	resP1, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan}, NoPool: true, ProbeMode: true, Prompt: "probe 1"})
+	tbFailIf(t, err != nil, "probe turn 1: %v", err)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan}, SessionID: resP1.SessionID, NoPool: true, ProbeMode: true, Prompt: "probe 2"})), "probe turn 2: %v")
 	rawLog, err := os.ReadFile(launchLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 launches, got %d:\n%s", len(lines), rawLog)
-	}
-
-	if !strings.Contains(lines[0], "GDIR="+stateDir+"|") ||
-		!strings.Contains(lines[0], "--app-data-dir pebble-acp") ||
-		!strings.Contains(lines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") ||
-		!strings.Contains(lines[0], "host-mcp") ||
-		strings.Contains(lines[0], "heavy") {
-		t.Fatalf("unexpected normal agy launch:\n%s", lines[0])
-	}
-
+	tbFailIf(t, len(lines) != 4, "expected 4 launches, got %d:\n%s", len(lines), rawLog)
+	tbLazyF(t, !strings.Contains(lines[0], "GDIR="+stateDir+"|") || !strings.Contains(lines[0], "--app-data-dir pebble-acp") || !strings.Contains(lines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(lines[0], "host-mcp") || strings.Contains(lines[0], "heavy"), "unexpected normal agy launch:\n%s", func() []any { return []any{lines[0]} })
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		if strings.HasPrefix(part, "GDIR=") {
-			strictDir = strings.TrimPrefix(part, "GDIR=")
-		}
+		tbIf(strings.HasPrefix(part, "GDIR="), func() { strictDir = strings.TrimPrefix(part, "GDIR=") })
 	}
-	if strictDir == "" || strictDir == stateDir ||
-		!strings.Contains(lines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") ||
-		strings.Contains(lines[1], "host-mcp") {
-		t.Fatalf("unexpected strict agy launch:\n%s", lines[1])
-	}
+	tbLazyF(t, strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[1], "host-mcp"), "unexpected strict agy launch:\n%s", func() []any { return []any{lines[1]} })
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict temp agy dir %q cleaned up, stat err=%v", strictDir, err)
 	}
-
 	wantProbeDir := filepath.Join(probeWS, ".pebble-probe-agy")
 	for i := 2; i <= 3; i++ {
-		if !strings.Contains(lines[i], "GDIR="+wantProbeDir+"|") ||
-			!strings.Contains(lines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") ||
-			strings.Contains(lines[i], "host-mcp") {
-			t.Fatalf("unexpected probe turn %d agy launch:\n%s", i-1, lines[i])
-		}
+		tbLazyF(t, !strings.Contains(lines[i], "GDIR="+wantProbeDir+"|") || !strings.Contains(lines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[i], "host-mcp"), "unexpected probe turn %d agy launch:\n%s", func() []any { return []any{i - 1, lines[i]} })
 	}
 }
-
 func TestCodexIsolationPersistentStrictProbeMCPAndResumeError(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
 	hostCodex := filepath.Join(fakeHome, ".codex")
-	if err := os.MkdirAll(filepath.Join(hostCodex, "skills"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(hostCodex, "skills"), 0o755))
 	_ = os.WriteFile(filepath.Join(hostCodex, "auth.json"), []byte(`{"token":"host"}`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostCodex, "hooks.json"), []byte(`{"orca":true}`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostCodex, "memories_1.sqlite"), []byte("host-mem"), 0o600)
-	_ = os.WriteFile(filepath.Join(hostCodex, "config.toml"), []byte(strings.Join([]string{
-		`model_provider = "custom"`,
-		`[model_providers.custom]`,
-		`base_url = "http://127.0.0.1:4096/v1"`,
-		`[mcp_servers.user_tool]`,
-		`command = "user-mcp"`,
-		`[hooks]`,
-		`on_turn = "orca"`,
-		`[tui]`,
-		`theme = "light"`,
-	}, "\n")+"\n"), 0o600)
-
+	_ = os.WriteFile(filepath.Join(hostCodex, "config.toml"), []byte(strings.Join([]string{`model_provider = "custom"`, `[model_providers.custom]`, `base_url = "http://127.0.0.1:4096/v1"`, `[mcp_servers.user_tool]`, `command = "user-mcp"`, `[hooks]`, `on_turn = "orca"`, `[tui]`, `theme = "light"`}, "\n")+"\n"), 0o600)
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("CODEX_HOME", "")
-
-	logFile := filepath.Join(tmp, "codex-iso.log")
-	fakeCodex := filepath.Join(tmp, "codex")
+	logFile, fakeCodex := filepath.Join(tmp, "codex-iso.log"), filepath.Join(tmp, "codex")
 	script := `#!/bin/sh
 if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
   echo "Usage: codex app-server --stdio"
@@ -365,198 +194,88 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeCodex, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(fakeCodex, []byte(script), 0o755))
 	stateDir := filepath.Join(tmp, "state", "harnesses", "codex")
 	h := NewCodexHarnessWithStateDir(stateDir)
-	h.binary = fakeCodex
-	h.appServerSupported = map[string]bool{fakeCodex: true}
+	h.binary, h.appServerSupported = fakeCodex, map[string]bool{fakeCodex: true}
 	defer h.Close()
-
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:        config.BotConfig{ID: "cx-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Prompt:     "normal",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "cx-1"},
-		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "pbl_s_codex_secret"},
-	}); err != nil {
-		t.Fatalf("normal codex turn: %v", err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:        config.BotConfig{ID: "cx-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Ephemeral:  true,
-		Prompt:     "cu task",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "cx-1"},
-		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "pbl_s_cu", "PEBBLE_MCP_ROLE": "computer_use"},
-	}); err != nil {
-		t.Fatalf("strict computer_use codex turn: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "normal", MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "cx-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_codex_secret"}})), "normal codex turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Ephemeral: true, Prompt: "cu task", MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "cx-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_cu", "PEBBLE_MCP_ROLE": "computer_use"}})), "strict computer_use codex turn: %v")
 	probeWS := filepath.Join(tmp, "pebble-cache-probe-codex")
 	_ = os.MkdirAll(probeWS, 0o755)
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan},
-		NoPool:    true,
-		ProbeMode: true,
-		Prompt:    "probe 1",
-	}); err != nil {
-		t.Fatalf("codex probe turn: %v", err)
-	}
-
-	_, resumeErr := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cx-missing", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		SessionID: "missing-rollout",
-		Prompt:    "hi",
-	})
-	if resumeErr == nil || !strings.Contains(resumeErr.Error(), `failed to resume session "missing-rollout"`) {
-		t.Fatalf("expected failed to resume error on missing rollout, got %v", resumeErr)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan}, NoPool: true, ProbeMode: true, Prompt: "probe 1"})), "codex probe turn: %v")
+	_, resumeErr := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cx-missing", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "missing-rollout", Prompt: "hi"})
+	tbFailIf(t, resumeErr == nil || !strings.Contains(resumeErr.Error(), `failed to resume session "missing-rollout"`), "expected failed to resume error on missing rollout, got %v", resumeErr)
 	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) < 3 {
-		t.Fatalf("expected at least 3 codex launches, got %d:\n%s", len(lines), raw)
-	}
-
-	if !strings.Contains(lines[0], "HOME="+stateDir+"|") ||
-		!strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") ||
-		!strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=yes|") ||
-		!strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") ||
-		strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false ||
-		strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
+	tbFailIf(t, len(lines) < 3, "expected at least 3 codex launches, got %d:\n%s", len(lines), raw)
+	if !strings.Contains(lines[0], "HOME="+stateDir+"|") || !strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") || !strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=yes|") || !strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") || strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false || strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
 		!strings.Contains(lines[0], "[model_providers.custom]") ||
 		!strings.Contains(lines[0], "[mcp_servers.user_tool]") ||
 		strings.Contains(lines[0], "[hooks]") ||
 		strings.Contains(lines[0], "[tui]") {
 		t.Fatalf("unexpected normal codex launch:\n%s", lines[0])
 	}
-
 	var strictHome string
 	for _, part := range strings.Split(lines[1], "|") {
-		if strings.HasPrefix(part, "HOME=") {
-			strictHome = strings.TrimPrefix(part, "HOME=")
-		}
+		tbIf(strings.HasPrefix(part, "HOME="), func() { strictHome = strings.TrimPrefix(part, "HOME=") })
 	}
-	if strictHome == "" || strictHome == stateDir ||
-		!strings.Contains(lines[1], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") ||
-		!strings.Contains(lines[1], "[model_providers.custom]") ||
-		strings.Contains(lines[1], "user_tool") {
-		t.Fatalf("unexpected strict codex launch:\n%s", lines[1])
-	}
+	tbLazyF(t, strictHome == "" || strictHome == stateDir || !strings.Contains(lines[1], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=no|") || !strings.Contains(lines[1], "[model_providers.custom]") || strings.Contains(lines[1], "user_tool"), "unexpected strict codex launch:\n%s", func() []any { return []any{lines[1]} })
 	if _, err := os.Stat(strictHome); !os.IsNotExist(err) {
 		t.Fatalf("expected strict codex temp dir %q cleaned up, stat err=%v", strictHome, err)
 	}
-
-	wantProbeHome := filepath.Join(probeWS, ".pebble-probe-codex")
-	if !strings.Contains(lines[2], "HOME="+wantProbeHome+"|") ||
-		strings.Contains(lines[2], "mcp_servers.pebble") ||
-		strings.Contains(lines[2], "user_tool") {
+	if wantProbeHome := filepath.Join(probeWS, ".pebble-probe-codex"); !strings.Contains(lines[2], "HOME="+wantProbeHome+"|") || strings.Contains(lines[2], "mcp_servers.pebble") || strings.Contains(lines[2], "user_tool") {
 		t.Fatalf("unexpected probe codex launch:\n%s", lines[2])
 	}
 }
-
 func TestClaudeParameterLevelIsolation(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-	argsLog := filepath.Join(tmp, "claude-args.log")
-	fakeClaude := filepath.Join(tmp, "claude")
+	argsLog, fakeClaude := filepath.Join(tmp, "claude-args.log"), filepath.Join(tmp, "claude")
 	script := `#!/bin/sh
 echo "ARGS:$*" >> "` + argsLog + `"
 while IFS= read -r line; do
   echo '{"type":"result","subtype":"success","session_id":"cl-iso-1","result":"ok","is_error":false}'
 done
 `
-	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.WriteFile(fakeClaude, []byte(script), 0o755))
 	h := NewClaudeHarness()
 	h.binary = fakeClaude
 	defer h.Close()
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:        config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Prompt:     "normal",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp"},
-	}); err != nil {
-		t.Fatalf("normal claude turn: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:        config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Ephemeral:  true,
-		Prompt:     "cu",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp"},
-		MCPEnv:     map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
-	}); err != nil {
-		t.Fatalf("computer_use claude turn: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModePlan},
-		Ephemeral: true,
-		TextOnly:  true,
-		Prompt:    "text",
-	}); err != nil {
-		t.Fatalf("textOnly claude turn: %v", err)
-	}
-
-	raw, err := os.ReadFile(argsLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "normal", MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}})), "normal claude turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Ephemeral: true, Prompt: "cu", MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})), "computer_use claude turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-1", Workspace: ws, PermissionMode: config.PermissionModePlan}, Ephemeral: true, TextOnly: true, Prompt: "text"})), "textOnly claude turn: %v")
+	raw := tbVal(os.ReadFile(argsLog))(t)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 claude runs, got %d:\n%s", len(lines), raw)
-	}
+	tbFailIf(t, len(lines) != 3, "expected 3 claude runs, got %d:\n%s", len(lines), raw)
 	for i, ln := range lines {
-		if !strings.Contains(ln, `--settings {"disableAllHooks":true}`) {
-			t.Fatalf("run %d missing --settings disableAllHooks:\n%s", i+1, ln)
-		}
+		tbFailIf(t, !strings.Contains(ln, `--settings {"disableAllHooks":true}`), "run %d missing --settings disableAllHooks:\n%s", i+1, ln)
 	}
-	if strings.Contains(lines[0], "--strict-mcp-config") {
-		t.Fatalf("normal run must keep host MCPs unless strict:\n%s", lines[0])
-	}
-	if !strings.Contains(lines[1], "--strict-mcp-config") {
-		t.Fatalf("computer_use run must enforce --strict-mcp-config:\n%s", lines[1])
-	}
-	if !strings.Contains(lines[2], "--strict-mcp-config") || !strings.Contains(lines[2], "--disable-slash-commands") {
-		t.Fatalf("TextOnly run missing strict flags:\n%s", lines[2])
-	}
+	tbLazyF(t, strings.Contains(lines[0], "--strict-mcp-config"), "normal run must keep host MCPs unless strict:\n%s", func() []any { return []any{lines[0]} })
+	tbLazyF(t, !strings.Contains(lines[1], "--strict-mcp-config"), "computer_use run must enforce --strict-mcp-config:\n%s", func() []any { return []any{lines[1]} })
+	tbLazyF(t, !strings.Contains(lines[2], "--strict-mcp-config") || !strings.Contains(lines[2], "--disable-slash-commands"), "TextOnly run missing strict flags:\n%s", func() []any { return []any{lines[2]} })
 }
-
 func TestQoderConfigDirIsolation(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
 	hostQoder := filepath.Join(fakeHome, ".qoder")
-	for _, d := range []string{
-		filepath.Join(hostQoder, ".auth"),
-		filepath.Join(hostQoder, ".models"),
-		filepath.Join(hostQoder, "skills"),
-		filepath.Join(hostQoder, "plugins"),
-	} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	for _, d := range []string{filepath.Join(hostQoder, ".auth"), filepath.Join(hostQoder, ".models"), filepath.Join(hostQoder, "skills"), filepath.Join(hostQoder, "plugins")} {
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
 	_ = os.WriteFile(filepath.Join(hostQoder, ".auth", "cred.json"), []byte(`{}`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostQoder, ".models", "catalog.json"), []byte(`[]`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostQoder, "AGENTS.md"), []byte("# Host Qoder\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(hostQoder, "settings.json"), []byte(`{"hooks":{"PreToolUse":[]},"plugins":{"p":true},"mcpServers":{"magpie":{"url":"http://127.0.0.1/mcp"}}}`), 0o600)
-
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("QODER_CONFIG_DIR", "")
-
-	logFile := filepath.Join(tmp, "qoder.log")
-	fakeQoder := filepath.Join(tmp, "qoder")
+	logFile, fakeQoder := filepath.Join(tmp, "qoder.log"), filepath.Join(tmp, "qoder")
 	script := `#!/bin/sh
 cdir=""
 prev=""
@@ -588,86 +307,46 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeQoder, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(fakeQoder, []byte(script), 0o755))
 	stateDir := filepath.Join(tmp, "state", "harnesses", "qoder")
 	h := NewQoderHarnessWithStateDir(stateDir)
 	h.opts.Binaries = []string{fakeQoder}
 	t.Setenv("QODER_BIN", fakeQoder)
 	defer h.Close()
-
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "qd-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Prompt: "normal",
-	}); err != nil {
-		t.Fatalf("normal qoder turn: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "qd-1", Workspace: ws, PermissionMode: config.PermissionModeAuto},
-		Ephemeral: true,
-		Prompt:    "strict",
-		MCPEnv:    map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
-	}); err != nil {
-		t.Fatalf("strict qoder turn: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "qd-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "normal"})), "normal qoder turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "qd-1", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Ephemeral: true, Prompt: "strict", MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})), "strict qoder turn: %v")
 	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 qoder launches, got %d:\n%s", len(lines), raw)
-	}
-	if !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=yes|PLUGINS=no|") ||
-		!strings.Contains(lines[0], "magpie") ||
-		strings.Contains(lines[0], "hooks") {
-		t.Fatalf("unexpected normal qoder launch:\n%s", lines[0])
-	}
+	tbFailIf(t, len(lines) != 2, "expected 2 qoder launches, got %d:\n%s", len(lines), raw)
+	tbLazyF(t, !strings.Contains(lines[0], "CDIR="+stateDir+"|AUTH=yes|MODELS=yes|AGENTS=yes|PLUGINS=no|") || !strings.Contains(lines[0], "magpie") || strings.Contains(lines[0], "hooks"), "unexpected normal qoder launch:\n%s", func() []any { return []any{lines[0]} })
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		if strings.HasPrefix(part, "CDIR=") {
-			strictDir = strings.TrimPrefix(part, "CDIR=")
-		}
+		tbIf(strings.HasPrefix(part, "CDIR="), func() { strictDir = strings.TrimPrefix(part, "CDIR=") })
 	}
-	if strictDir == "" || strictDir == stateDir ||
-		!strings.Contains(lines[1], "AUTH=yes|MODELS=yes|AGENTS=no|PLUGINS=no|") ||
-		strings.Contains(lines[1], "magpie") {
-		t.Fatalf("unexpected strict qoder launch:\n%s", lines[1])
-	}
+	tbLazyF(t, strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "AUTH=yes|MODELS=yes|AGENTS=no|PLUGINS=no|") || strings.Contains(lines[1], "magpie"), "unexpected strict qoder launch:\n%s", func() []any { return []any{lines[1]} })
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict qoder dir %q cleaned up, stat err=%v", strictDir, err)
 	}
 }
-
 func TestPiStrictIsolationAndStateSessions(t *testing.T) {
 	acquireShellSlot(t)
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
 	hostPi := filepath.Join(fakeHome, ".pi", "agent")
-	for _, d := range []string{
-		filepath.Join(hostPi, "extensions"),
-		filepath.Join(hostPi, "sessions"),
-	} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	for _, d := range []string{filepath.Join(hostPi, "extensions"), filepath.Join(hostPi, "sessions")} {
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
 	_ = os.WriteFile(filepath.Join(hostPi, "auth.json"), []byte(`{"k":"v"}`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostPi, "models.json"), []byte(`{}`), 0o600)
 	_ = os.WriteFile(filepath.Join(hostPi, "AGENTS.md"), []byte("# Host Pi\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(hostPi, "mcp.json"), []byte(`{"mcpServers":{"host-pi":{"command":"echo"}}}`), 0o644)
-
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("PI_CODING_AGENT_SESSION_DIR", "")
-
-	logFile := filepath.Join(tmp, "pi-iso.log")
-	fakePi := filepath.Join(tmp, "pi")
+	logFile, fakePi := filepath.Join(tmp, "pi-iso.log"), filepath.Join(tmp, "pi")
 	script := `#!/bin/sh
 has_auth=$(test -e "$PI_CODING_AGENT_DIR/auth.json" && echo yes || echo no)
 has_ext=$(test -e "$PI_CODING_AGENT_DIR/extensions" && echo yes || echo no)
@@ -691,84 +370,44 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(fakePi, []byte(script), 0o755))
 	stateDir := filepath.Join(tmp, "state", "harnesses", "pi")
 	h := NewPiHarnessWithStateDir(stateDir)
 	h.binary = fakePi
 	defer h.Close()
-
 	ws := filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:    config.BotConfig{ID: "pi-1", Workspace: ws},
-		Prompt: "normal",
-	}); err != nil {
-		t.Fatalf("normal pi turn: %v", err)
-	}
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:        config.BotConfig{ID: "pi-1", Workspace: ws},
-		Ephemeral:  true,
-		Prompt:     "cu",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp"},
-		MCPEnv:     map[string]string{"PEBBLE_MCP_ROLE": "computer_use"},
-	}); err != nil {
-		t.Fatalf("strict pi turn: %v", err)
-	}
-
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-1", Workspace: ws}, Prompt: "normal"})), "normal pi turn: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-1", Workspace: ws}, Ephemeral: true, Prompt: "cu", MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}})), "strict pi turn: %v")
 	raw, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 pi launches, got %d:\n%s", len(lines), raw)
-	}
-	wantSessDir := filepath.Join(stateDir, "sessions")
-	if !strings.Contains(lines[0], "--session-dir "+wantSessDir) {
+	tbFailIf(t, len(lines) != 2, "expected 2 pi launches, got %d:\n%s", len(lines), raw)
+	if wantSessDir := filepath.Join(stateDir, "sessions"); !strings.Contains(lines[0], "--session-dir "+wantSessDir) {
 		t.Fatalf("normal pi turn missing isolated --session-dir %s:\n%s", wantSessDir, lines[0])
 	}
 	var strictDir string
 	for _, part := range strings.Split(lines[1], "|") {
-		if strings.HasPrefix(part, "ADIR=") {
-			strictDir = strings.TrimPrefix(part, "ADIR=")
-		}
+		tbIf(strings.HasPrefix(part, "ADIR="), func() { strictDir = strings.TrimPrefix(part, "ADIR=") })
 	}
-	if strictDir == "" ||
-		!strings.Contains(lines[1], "AUTH=yes|EXT=no|AGENTS=no|") ||
-		strings.Contains(lines[1], "host-pi") {
-		t.Fatalf("unexpected strict pi launch:\n%s", lines[1])
-	}
+	tbLazyF(t, strictDir == "" || !strings.Contains(lines[1], "AUTH=yes|EXT=no|AGENTS=no|") || strings.Contains(lines[1], "host-pi"), "unexpected strict pi launch:\n%s", func() []any { return []any{lines[1]} })
 	var mcpDoc struct {
 		MCPServers map[string]any `json:"mcpServers"`
 	}
 	for _, part := range strings.Split(lines[1], "|") {
-		if strings.HasPrefix(part, "MCP=") {
-			_ = json.Unmarshal([]byte(strings.TrimPrefix(part, "MCP=")), &mcpDoc)
-		}
+		tbIf(strings.HasPrefix(part, "MCP="), func() { _ = json.Unmarshal([]byte(strings.TrimPrefix(part, "MCP=")), &mcpDoc) })
 	}
-	if mcpDoc.MCPServers["pebble"] == nil || mcpDoc.MCPServers["host-pi"] != nil {
-		t.Fatalf("strict pi mcp.json should contain only pebble, got %+v", mcpDoc.MCPServers)
-	}
+	tbFailIf(t, mcpDoc.MCPServers["pebble"] == nil || mcpDoc.MCPServers["host-pi"] != nil, "strict pi mcp.json should contain only pebble, got %+v", mcpDoc.MCPServers)
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict pi dir %q cleaned up, stat err=%v", strictDir, err)
 	}
 }
-
 func TestAgyLegacySingleSessionMigration(t *testing.T) {
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
 	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
-	for _, d := range []string{
-		filepath.Join(hostCLI, "conversations"),
-		filepath.Join(hostCLI, "annotations"),
-		filepath.Join(hostCLI, "brain", "target-sid"),
-	} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	for _, d := range []string{filepath.Join(hostCLI, "conversations"), filepath.Join(hostCLI, "annotations"), filepath.Join(hostCLI, "brain", "target-sid")} {
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
 	secretFile := filepath.Join(tmp, "secret.txt")
 	_ = os.WriteFile(secretFile, []byte("do-not-copy"), 0o600)
@@ -780,164 +419,80 @@ func TestAgyLegacySingleSessionMigration(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(hostCLI, "brain", "target-sid", "note.txt"), []byte("brain-note"), 0o644)
 	_ = os.Symlink(secretFile, filepath.Join(hostCLI, "brain", "target-sid", "outside-link"))
 	_ = os.WriteFile(filepath.Join(hostCLI, "conversation_summaries.db"), []byte("all-summaries"), 0o600)
-
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
 	t.Setenv("AGY_GEMINI_DIR", "")
-
-	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
-	ws := filepath.Join(tmp, "ws")
+	stateDir, ws := filepath.Join(tmp, "state", "harnesses", "agy"), filepath.Join(tmp, "ws")
 	_ = os.MkdirAll(ws, 0o755)
-
-	strictHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{
-		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
-		SessionID: "target-sid",
-		Ephemeral: true,
-	})
-	if err != nil {
-		t.Fatalf("prepare strict agy dir: %v", err)
-	}
+	strictHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, SessionID: "target-sid", Ephemeral: true})
+	tbFailIf(t, err != nil, "prepare strict agy dir: %v", err)
 	if _, err := os.Stat(filepath.Join(strictHandle.dir, agyAppDataDir, "conversations", "target-sid.db")); !os.IsNotExist(err) {
 		strictHandle.cleanup()
 		t.Fatalf("strict mode must not migrate legacy session, stat err=%v", err)
 	}
 	strictHandle.cleanup()
-
-	probeHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{
-		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
-		SessionID: "target-sid",
-		ProbeMode: true,
-	})
-	if err != nil {
-		t.Fatalf("prepare probe agy dir: %v", err)
-	}
+	probeHandle, err := prepareAgyGeminiDir(stateDir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, SessionID: "target-sid", ProbeMode: true})
+	tbFailIf(t, err != nil, "prepare probe agy dir: %v", err)
 	if _, err := os.Stat(filepath.Join(probeHandle.dir, agyAppDataDir, "conversations", "target-sid.db")); !os.IsNotExist(err) {
 		t.Fatalf("probe mode must not migrate legacy session, stat err=%v", err)
 	}
-
-	h, err := prepareAgyGeminiDir(stateDir, RunOptions{
-		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
-		SessionID: "target-sid",
-	})
-	if err != nil {
-		t.Fatalf("prepare persistent agy dir: %v", err)
-	}
-	if h.dir != stateDir {
-		t.Fatalf("expected dir %q, got %q", stateDir, h.dir)
-	}
-
+	h, err := prepareAgyGeminiDir(stateDir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, SessionID: "target-sid"})
+	tbFailIf(t, err != nil, "prepare persistent agy dir: %v", err)
+	tbFailIf(t, h.dir != stateDir, "expected dir %q, got %q", stateDir, h.dir)
 	appDir := filepath.Join(stateDir, agyAppDataDir)
-	for path, want := range map[string]string{
-		filepath.Join(appDir, "conversations", "target-sid.db"):     "legacy-db",
-		filepath.Join(appDir, "conversations", "target-sid.db-wal"): "legacy-wal",
-		filepath.Join(appDir, "annotations", "target-sid.pbtxt"):    "title: \"legacy\"\n",
-		filepath.Join(appDir, "brain", "target-sid", "note.txt"):    "brain-note",
-	} {
+	for path, want := range map[string]string{filepath.Join(appDir, "conversations", "target-sid.db"): "legacy-db", filepath.Join(appDir, "conversations", "target-sid.db-wal"): "legacy-wal", filepath.Join(appDir, "annotations", "target-sid.pbtxt"): "title: \"legacy\"\n", filepath.Join(appDir, "brain", "target-sid", "note.txt"): "brain-note"} {
 		fi, lerr := os.Lstat(path)
-		if lerr != nil {
-			t.Fatalf("expected migrated file %s: %v", path, lerr)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			t.Fatalf("expected regular copied file, got symlink at %s", path)
-		}
+		tbFailIf(t, lerr != nil, "expected migrated file %s: %v", path, lerr)
+		tbFailIf(t, fi.Mode()&os.ModeSymlink != 0, "expected regular copied file, got symlink at %s", path)
 		got, rerr := os.ReadFile(path)
-		if rerr != nil || string(got) != want {
-			t.Fatalf("unexpected content at %s: got=%q err=%v", path, string(got), rerr)
-		}
+		tbFailIf(t, rerr != nil || string(got) != want, "unexpected content at %s: got=%q err=%v", path, string(got), rerr)
 	}
-
-	for _, forbidden := range []string{
-		filepath.Join(appDir, "brain", "target-sid", "outside-link"),
-		filepath.Join(appDir, "conversations", "other-sid.db"),
-		filepath.Join(appDir, "annotations", "other-sid.pbtxt"),
-		filepath.Join(appDir, "conversation_summaries.db"),
-	} {
+	for _, forbidden := range []string{filepath.Join(appDir, "brain", "target-sid", "outside-link"), filepath.Join(appDir, "conversations", "other-sid.db"), filepath.Join(appDir, "annotations", "other-sid.pbtxt"), filepath.Join(appDir, "conversation_summaries.db")} {
 		if _, serr := os.Lstat(forbidden); !os.IsNotExist(serr) {
 			t.Fatalf("unexpected file copied into isolated state dir: %s (err=%v)", forbidden, serr)
 		}
 	}
-
 	dstDB := filepath.Join(appDir, "conversations", "target-sid.db")
 	_ = os.WriteFile(dstDB, []byte("newer-isolated-db"), 0o600)
 	_ = os.WriteFile(filepath.Join(hostCLI, "conversations", "target-sid.db"), []byte("stale-host-db"), 0o600)
-	if _, err := prepareAgyGeminiDir(stateDir, RunOptions{
-		Bot:       config.BotConfig{ID: "b1", Workspace: ws},
-		SessionID: "target-sid",
-	}); err != nil {
-		t.Fatalf("second prepare agy dir: %v", err)
-	}
+	tbMustf(t, tbDrop1(prepareAgyGeminiDir(stateDir, RunOptions{Bot: config.BotConfig{ID: "b1", Workspace: ws}, SessionID: "target-sid"})), "second prepare agy dir: %v")
 	gotDB, err := os.ReadFile(dstDB)
-	if err != nil || string(gotDB) != "newer-isolated-db" {
-		t.Fatalf("existing isolated session must not be overwritten, got=%q err=%v", string(gotDB), err)
-	}
+	tbFailIf(t, err != nil || string(gotDB) != "newer-isolated-db", "existing isolated session must not be overwritten, got=%q err=%v", string(gotDB), err)
 }
-
 func TestAgyHasRuntimeSession(t *testing.T) {
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home")
-	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "conversations")
-	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
-	isoConv := filepath.Join(stateDir, agyAppDataDir, "conversations")
-	overrideDir := filepath.Join(tmp, "override")
+	hostCLI, stateDir := filepath.Join(fakeHome, ".gemini", "antigravity-cli", "conversations"), filepath.Join(tmp, "state", "harnesses", "agy")
+	isoConv, overrideDir := filepath.Join(stateDir, agyAppDataDir, "conversations"), filepath.Join(tmp, "override")
 	overrideConv := filepath.Join(overrideDir, agyAppDataDir, "conversations")
 	for _, d := range []string{hostCLI, isoConv, overrideConv} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
 	_ = os.WriteFile(filepath.Join(hostCLI, "host-only.db"), []byte("h"), 0o600)
 	_ = os.WriteFile(filepath.Join(isoConv, "iso-db.db"), []byte("d"), 0o600)
 	_ = os.WriteFile(filepath.Join(isoConv, "iso-pb.pb"), []byte("p"), 0o600)
 	_ = os.WriteFile(filepath.Join(overrideConv, "ovr-sid.db"), []byte("o"), 0o600)
-
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("AGY_BIN", "")
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
 	t.Setenv("AGY_GEMINI_DIR", "")
-
-	fakeBin := filepath.Join(tmp, "agy")
-	fakeStreamBin := filepath.Join(tmp, "stream-agy")
+	fakeBin, fakeStreamBin := filepath.Join(tmp, "agy"), filepath.Join(tmp, "stream-agy")
 	_ = os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755)
 	_ = os.WriteFile(fakeStreamBin, []byte("#!/bin/sh\n"), 0o755)
-
 	h := NewAgyHarnessWithStateDir(stateDir)
-	h.binary = fakeBin
-	h.acpSupported = map[string]bool{fakeBin: true}
+	h.binary, h.acpSupported = fakeBin, map[string]bool{fakeBin: true}
 	bot := config.BotConfig{ID: "b-agy", Workspace: filepath.Join(tmp, "ws")}
-
-	if h.HasRuntimeSession(bot, "missing-sid") {
-		t.Fatal("expected false for missing session")
-	}
+	tbFailNowIf(t, h.HasRuntimeSession(bot, "missing-sid"), "expected false for missing session")
 	for _, bad := range []string{"", ".", "..", "../escape", "a/b", `a\b`} {
-		if h.HasRuntimeSession(bot, bad) {
-			t.Fatalf("expected false for invalid session id %q", bad)
-		}
+		tbFailIf(t, h.HasRuntimeSession(bot, bad), "expected false for invalid session id %q", bad)
 	}
-	if !h.HasRuntimeSession(bot, "host-only") {
-		t.Fatal("expected true when session exists in legacy host dir")
-	}
-	if !h.HasRuntimeSession(bot, "iso-db") {
-		t.Fatal("expected true when .db exists in isolated dir")
-	}
-	if !h.HasRuntimeSession(bot, "iso-pb") {
-		t.Fatal("expected true when .pb exists in isolated dir")
-	}
-
+	tbFailNowIf(t, !h.HasRuntimeSession(bot, "host-only"), "expected true when session exists in legacy host dir")
+	tbFailNowIf(t, !h.HasRuntimeSession(bot, "iso-db"), "expected true when .db exists in isolated dir")
+	tbFailNowIf(t, !h.HasRuntimeSession(bot, "iso-pb"), "expected true when .pb exists in isolated dir")
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", overrideDir)
-	if !h.HasRuntimeSession(bot, "ovr-sid") {
-		t.Fatal("expected true when session exists in PEBBLE_AGY_GEMINI_DIR")
-	}
-	if h.HasRuntimeSession(bot, "iso-db") {
-		t.Fatal("expected false for isolated session when PEBBLE_AGY_GEMINI_DIR overrides")
-	}
+	tbFailNowIf(t, !h.HasRuntimeSession(bot, "ovr-sid"), "expected true when session exists in PEBBLE_AGY_GEMINI_DIR")
+	tbFailNowIf(t, h.HasRuntimeSession(bot, "iso-db"), "expected false for isolated session when PEBBLE_AGY_GEMINI_DIR overrides")
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
-
-	hStream := &AgyHarness{
-		binary:       fakeStreamBin,
-		stateDir:     stateDir,
-		acpSupported: map[string]bool{fakeStreamBin: false},
-	}
-	if !hStream.HasRuntimeSession(bot, "missing-sid") {
-		t.Fatal("expected true when agy ACP is known unsupported (legacy stream mode)")
-	}
+	hStream := &AgyHarness{binary: fakeStreamBin, stateDir: stateDir, acpSupported: map[string]bool{fakeStreamBin: false}}
+	tbFailNowIf(t, !hStream.HasRuntimeSession(bot, "missing-sid"), "expected true when agy ACP is known unsupported (legacy stream mode)")
 }

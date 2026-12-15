@@ -1,12 +1,11 @@
 package cachewindow
 
-import "strings"
-
-const (
-	defaultHarness  = "unknown"
-	defaultProvider = "default"
-	defaultModel    = "default"
+import (
+	"cmp"
+	"strings"
 )
+
+const defaultHarness, defaultProvider, defaultModel = "unknown", "default", "default"
 
 type Target struct {
 	Harness  string `json:"harness"`
@@ -14,56 +13,30 @@ type Target struct {
 	Model    string `json:"model"`
 }
 
-func (t Target) Key() string {
-	return ProfileKey(t.Harness, t.Provider, t.Model)
-}
-
+func (t Target) Key() string { return ProfileKey(t.Harness, t.Provider, t.Model) }
 func ProfileKey(harness, provider, model string) string {
-	h := normalizeSegment(harness, defaultHarness)
-	p := normalizeSegment(provider, defaultProvider)
-	m := normalizeSegment(model, defaultModel)
+	h, p, m := normalizeSegment(harness, defaultHarness), normalizeSegment(provider, defaultProvider), normalizeSegment(model, defaultModel)
 	return h + "::" + p + "::" + m
 }
-
 func NormalizeTarget(harness, runtimeProvider, runtimeModel, configuredModel string) Target {
-	h := normalizeSegment(harness, defaultHarness)
-	rp := cleanToken(runtimeProvider)
-	rm := cleanToken(runtimeModel)
-	cm := cleanToken(configuredModel)
-
-	provider := rp
-	model := rm
-	if model == "" {
-		model = cm
-	}
-
+	h, rp, rm, cm := normalizeSegment(harness, defaultHarness), cleanToken(runtimeProvider), cleanToken(runtimeModel), cleanToken(configuredModel)
+	provider, model := rp, rm
+	model = cmp.Or(model, cm)
 	if provider != "" {
 		prefix := provider + "/"
-		if strings.HasPrefix(model, prefix) && len(model) > len(prefix) {
-			model = strings.TrimSpace(model[len(prefix):])
-		}
+		zzIf(strings.HasPrefix(model, prefix) && len(model) > len(prefix), func() { model = strings.TrimSpace(model[len(prefix):]) })
 	} else {
 		if p, rest, ok := splitProviderModel(model); ok {
-			provider = p
-			model = rest
+			provider, model = p, rest
 		} else if rm != "" && cm != "" {
 			if p, _, ok := splitProviderModel(cm); ok {
 				provider = p
 			}
 		}
 	}
-
-	if provider == "" {
-		provider = inferDefaultProvider(h, model)
-	}
-
-	return Target{
-		Harness:  h,
-		Provider: normalizeSegment(provider, defaultProvider),
-		Model:    normalizeSegment(model, defaultModel),
-	}
+	zzIf(provider == "", func() { provider = inferDefaultProvider(h, model) })
+	return Target{Harness: h, Provider: normalizeSegment(provider, defaultProvider), Model: normalizeSegment(model, defaultModel)}
 }
-
 func splitProviderModel(raw string) (provider, model string, ok bool) {
 	p, rest, found := strings.Cut(raw, "/")
 	if !found {
@@ -76,7 +49,6 @@ func splitProviderModel(raw string) (provider, model string, ok bool) {
 	}
 	return p, rest, true
 }
-
 func inferDefaultProvider(harness, model string) string {
 	switch harness {
 	case "claude":
@@ -96,7 +68,6 @@ func inferDefaultProvider(harness, model string) string {
 		return defaultProvider
 	}
 }
-
 func inferProviderFromModelPrefix(model string) string {
 	m := cleanToken(model)
 	switch {
@@ -104,13 +75,7 @@ func inferProviderFromModelPrefix(model string) string {
 		return ""
 	case strings.HasPrefix(m, "claude"):
 		return "anthropic"
-	case strings.HasPrefix(m, "gpt-"),
-		strings.HasPrefix(m, "gpt4"),
-		strings.HasPrefix(m, "gpt5"),
-		strings.HasPrefix(m, "o1"),
-		strings.HasPrefix(m, "o3"),
-		strings.HasPrefix(m, "o4"),
-		strings.HasPrefix(m, "chatgpt"):
+	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "gpt4"), strings.HasPrefix(m, "gpt5"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "chatgpt"):
 		return "openai"
 	case strings.HasPrefix(m, "deepseek"):
 		return "deepseek"
@@ -122,11 +87,7 @@ func inferProviderFromModelPrefix(model string) string {
 		return ""
 	}
 }
-
-func cleanToken(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
-}
-
+func cleanToken(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 func normalizeSegment(s, fallback string) string {
 	v := cleanToken(s)
 	if v == "" {

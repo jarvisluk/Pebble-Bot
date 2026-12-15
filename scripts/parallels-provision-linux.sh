@@ -1,22 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-VM_NAME="${PEBBLE_LINUX_VM_NAME:-Pebble Linux}"
-VM_USER="${PEBBLE_LINUX_VM_USER:-pebble}"
-CPUS="${PEBBLE_LINUX_VM_CPUS:-4}"
-MEM_MB="${PEBBLE_LINUX_VM_MEM_MB:-4096}"
-DISK_SIZE="${PEBBLE_LINUX_VM_DISK_SIZE:-24G}"
-AGENT_DESKTOP_VERSION="${AGENT_DESKTOP_VERSION:-1.0.2}"
-DEBIAN_BASE_URL="${DEBIAN_CLOUD_IMAGE_BASE:-https://cloud.debian.org/images/cloud/trixie/latest}"
-DEBIAN_ARCHIVE="debian-13-generic-arm64.tar.xz"
-SSH_KEY_PATH="${PEBBLE_LINUX_SSH_KEY:-$HOME/.ssh/pebble_parallels_linux_ed25519}"
-CACHE_DIR="${PEBBLE_LINUX_CACHE_DIR:-$HOME/Library/Caches/Pebble/parallels-linux}"
-PRL_APP="/Applications/Parallels Desktop.app/Contents"
-PRL_DISK_TOOL="$PRL_APP/MacOS/prl_disk_tool"
-PRL_TOOLS_ISO="$PRL_APP/Resources/Tools/prl-tools-lin-arm.iso"
-KEEP_RUNNING=0
-FORCE=0
-
+VM_NAME="${PEBBLE_LINUX_VM_NAME:-Pebble Linux}"; VM_USER="${PEBBLE_LINUX_VM_USER:-pebble}"; CPUS="${PEBBLE_LINUX_VM_CPUS:-4}"; MEM_MB="${PEBBLE_LINUX_VM_MEM_MB:-4096}"; DISK_SIZE="${PEBBLE_LINUX_VM_DISK_SIZE:-24G}"; AGENT_DESKTOP_VERSION="${AGENT_DESKTOP_VERSION:-1.0.2}"; DEBIAN_BASE_URL="${DEBIAN_CLOUD_IMAGE_BASE:-https://cloud.debian.org/images/cloud/trixie/latest}"; DEBIAN_ARCHIVE="debian-13-generic-arm64.tar.xz"; SSH_KEY_PATH="${PEBBLE_LINUX_SSH_KEY:-$HOME/.ssh/pebble_parallels_linux_ed25519}"; CACHE_DIR="${PEBBLE_LINUX_CACHE_DIR:-$HOME/Library/Caches/Pebble/parallels-linux}"
+PRL_APP="/Applications/Parallels Desktop.app/Contents"; PRL_DISK_TOOL="$PRL_APP/MacOS/prl_disk_tool"; PRL_TOOLS_ISO="$PRL_APP/Resources/Tools/prl-tools-lin-arm.iso"; KEEP_RUNNING=0; FORCE=0
 usage() {
   cat <<'EOF' >&2
 Usage: scripts/parallels-provision-linux.sh [options]
@@ -34,7 +19,6 @@ Options:
   -h, --help            Show this help
 EOF
 }
-
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) VM_NAME="${2:-}"; shift 2 ;;
@@ -47,7 +31,6 @@ while [ $# -gt 0 ]; do
     *) echo "ERROR: unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
-
 for bin in prlctl curl tar xz hdiutil ssh ssh-keygen shasum; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "ERROR: required host tool missing: $bin" >&2
@@ -62,7 +45,6 @@ if [ ! -f "$PRL_TOOLS_ISO" ]; then
   echo "ERROR: Parallels Tools ARM64 Linux ISO not found at $PRL_TOOLS_ISO" >&2
   exit 1
 fi
-
 if prlctl status "$VM_NAME" >/dev/null 2>&1; then
   if [ "$FORCE" != "1" ]; then
     echo "VM '$VM_NAME' already exists (status: $(prlctl status "$VM_NAME")). Use --force to recreate."
@@ -72,16 +54,13 @@ if prlctl status "$VM_NAME" >/dev/null 2>&1; then
   prlctl stop "$VM_NAME" --kill >/dev/null 2>&1 || true
   prlctl delete "$VM_NAME"
 fi
-
 mkdir -p "$CACHE_DIR" "$(dirname "$SSH_KEY_PATH")"
 if [ ! -f "$SSH_KEY_PATH" ]; then
   echo "==> Generating dedicated SSH key: $SSH_KEY_PATH"
   ssh-keygen -t ed25519 -N "" -C "pebble-parallels-linux" -f "$SSH_KEY_PATH" >/dev/null
 fi
 SSH_PUB_KEY="$(cat "${SSH_KEY_PATH}.pub")"
-
-ARCHIVE_PATH="$CACHE_DIR/$DEBIAN_ARCHIVE"
-SUMS_PATH="$CACHE_DIR/SHA512SUMS"
+ARCHIVE_PATH="$CACHE_DIR/$DEBIAN_ARCHIVE"; SUMS_PATH="$CACHE_DIR/SHA512SUMS"
 echo "==> Fetching Debian 13 ARM64 checksums..."
 curl -fsSL "$DEBIAN_BASE_URL/SHA512SUMS" -o "$SUMS_PATH"
 WANT_SHA512="$(awk -v f="$DEBIAN_ARCHIVE" '$2 == f {print $1; exit}' "$SUMS_PATH")"
@@ -89,7 +68,6 @@ if [ -z "$WANT_SHA512" ]; then
   echo "ERROR: $DEBIAN_ARCHIVE not found in SHA512SUMS" >&2
   exit 1
 fi
-
 NEED_DL=1
 if [ -f "$ARCHIVE_PATH" ]; then
   GOT_SHA512="$(shasum -a 512 "$ARCHIVE_PATH" | awk '{print $1}')"
@@ -109,17 +87,14 @@ if [ "$NEED_DL" = "1" ]; then
   fi
   mv -f "${ARCHIVE_PATH}.part" "$ARCHIVE_PATH"
 fi
-
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pebble-linux-vm.XXXXXX")"
 cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
-
 echo "==> Extracting disk.raw from $DEBIAN_ARCHIVE..."
 tar -xJf "$ARCHIVE_PATH" -C "$WORK" disk.raw
 mv "$WORK/disk.raw" "$WORK/debian13.dmg"
-
 echo "==> Creating Parallels VM '$VM_NAME'..."
 prlctl create "$VM_NAME" -d debian --no-hdd
 VM_HOME="$(prlctl list --info "$VM_NAME" | awk -F': ' '/^Home: /{print $2; exit}')"
@@ -128,13 +103,11 @@ if [ -z "$VM_HOME" ] || [ ! -d "$VM_HOME" ]; then
   exit 1
 fi
 HDD_PATH="${VM_HOME%/}/harddisk.hdd"
-
 echo "==> Converting Debian 13 raw image into expanding Parallels disk ($DISK_SIZE)..."
 "$PRL_DISK_TOOL" create --hdd "$HDD_PATH" --dmg "$WORK/debian13.dmg"
 "$PRL_DISK_TOOL" convert --hdd "$HDD_PATH" --expanding
 rm -f "$WORK/debian13.dmg"
 "$PRL_DISK_TOOL" resize --hdd "$HDD_PATH" --size "$DISK_SIZE"
-
 echo "==> Generating cloud-init NoCloud seed ISO..."
 SEED_DIR="$WORK/cidata"
 mkdir -p "$SEED_DIR"
@@ -142,7 +115,6 @@ cat > "$SEED_DIR/meta-data" <<EOF
 instance-id: pebble-linux-$(date +%s)
 local-hostname: pebble-linux
 EOF
-
 cat > "$SEED_DIR/user-data" <<EOF
 #cloud-config
 users:
@@ -235,11 +207,9 @@ write_files:
 runcmd:
   - [ /usr/local/sbin/pebble-vm-finish.sh ]
 EOF
-
 SEED_ISO="${VM_HOME%/}/cidata.iso"
 rm -f "$SEED_ISO"
 hdiutil makehybrid -o "$SEED_ISO" -hfs -joliet -iso -default-volume-name cidata "$SEED_DIR" >/dev/null
-
 echo "==> Configuring VM hardware, shared folders, and boot media..."
 prlctl set "$VM_NAME" \
   --cpus "$CPUS" \
@@ -250,7 +220,6 @@ prlctl set "$VM_NAME" \
   --startup-view headless \
   --shf-host on \
   --shf-host-defined home
-
 prlctl set "$VM_NAME" --device-add hdd --image "$HDD_PATH" --iface sata
 if prlctl list --info "$VM_NAME" | grep -q "cdrom0"; then
   prlctl set "$VM_NAME" --device-set cdrom0 --image "$SEED_ISO" --connect
@@ -260,13 +229,10 @@ fi
 prlctl set "$VM_NAME" --device-add cdrom --image "$PRL_TOOLS_ISO" --iface sata
 prlctl set "$VM_NAME" --device-set cdrom1 --connect
 prlctl set "$VM_NAME" --device-bootorder "hdd0 cdrom0"
-
 echo "==> Starting VM '$VM_NAME' for first-boot cloud-init provisioning..."
 prlctl start "$VM_NAME"
-
 VM_IP=""
 SSH_OPTS=(-i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -o BatchMode=yes)
-
 echo "==> Waiting for VM network & SSH / cloud-init completion (up to 10 min)..."
 READY=0
 for i in $(seq 1 120); do
@@ -282,13 +248,11 @@ for i in $(seq 1 120); do
       echo "    Detected VM IP: $VM_IP"
     fi
   fi
-
   if prlctl exec "$VM_NAME" test -f /var/lib/pebble-vm-provisioned >/dev/null 2>&1; then
     echo "==> Provisioning complete (verified via prlctl exec after $((i*5))s)!"
     READY=1
     break
   fi
-
   if [ -n "$VM_IP" ]; then
     if ssh "${SSH_OPTS[@]}" "${VM_USER}@${VM_IP}" "test -f /var/lib/pebble-vm-provisioned" >/dev/null 2>&1; then
       echo "==> Provisioning complete (verified via SSH after $((i*5))s)!"
@@ -301,7 +265,6 @@ for i in $(seq 1 120); do
   fi
   sleep 5
 done
-
 if [ "$READY" != "1" ]; then
   echo "ERROR: timed out waiting for cloud-init provisioning on '$VM_NAME' (ip=${VM_IP:-unknown})" >&2
   if [ -n "$VM_IP" ]; then
@@ -309,7 +272,6 @@ if [ "$READY" != "1" ]; then
   fi
   exit 1
 fi
-
 echo "==> Rebooting VM cleanly to activate Parallels Tools and LightDM desktop session..."
 prlctl restart "$VM_NAME"
 for i in $(seq 1 60); do
@@ -319,15 +281,12 @@ for i in $(seq 1 60); do
   fi
   sleep 2
 done
-
 prlctl set "$VM_NAME" --device-set cdrom0 --disconnect >/dev/null 2>&1 || true
 prlctl set "$VM_NAME" --device-del cdrom1 >/dev/null 2>&1 || true
 rm -f "$SEED_ISO"
-
 if [ "$KEEP_RUNNING" != "1" ]; then
   echo "==> Suspending '$VM_NAME' so it stays parked until on-demand regression..."
   prlctl suspend "$VM_NAME"
 fi
-
 echo "==> Provisioned '$VM_NAME' successfully!"
 prlctl list "$VM_NAME"

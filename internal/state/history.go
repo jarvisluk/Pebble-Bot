@@ -5,23 +5,14 @@ import (
 	"strings"
 )
 
-const (
-	defaultHistorySearchLimit    = 10
-	maxHistorySearchLimit        = 100
-	defaultHistorySearchMaxChars = 320
-)
+const defaultHistorySearchLimit, maxHistorySearchLimit, defaultHistorySearchMaxChars = 10, 100, 320
 
 type HistorySearchOptions struct {
-	Query          string
-	BotID          string
-	ExcludedBotIDs []string
-	SessionID      string
-	Before         string
-	After          string
-	Limit          int
-	MaxChars       int
+	Query, BotID             string
+	ExcludedBotIDs           []string
+	SessionID, Before, After string
+	Limit, MaxChars          int
 }
-
 type HistoryHit struct {
 	MessageID string   `json:"messageId"`
 	SessionID string   `json:"sessionId"`
@@ -34,7 +25,6 @@ type HistoryHit struct {
 	CreatedAt string   `json:"createdAt"`
 	Tools     []string `json:"tools,omitempty"`
 }
-
 type HistorySearchResult struct {
 	Query    string       `json:"query"`
 	Total    int          `json:"total"`
@@ -46,37 +36,21 @@ type HistorySearchResult struct {
 func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, error) {
 	query := strings.TrimSpace(opts.Query)
 	if query == "" {
-		return &HistorySearchResult{
-			Query: "",
-			Hits:  []HistoryHit{},
-		}, nil
+		return &HistorySearchResult{Query: "", Hits: []HistoryHit{}}, nil
 	}
-
 	limit := opts.Limit
-	if limit <= 0 {
-		limit = defaultHistorySearchLimit
-	}
-	if limit > maxHistorySearchLimit {
-		limit = maxHistorySearchLimit
-	}
+	zzIf(limit <= 0, func() { limit = defaultHistorySearchLimit })
+	limit = min(limit, maxHistorySearchLimit)
 	maxChars := opts.MaxChars
-	if maxChars <= 0 {
-		maxChars = defaultHistorySearchMaxChars
-	}
-
+	zzIf(maxChars <= 0, func() { maxChars = defaultHistorySearchMaxChars })
 	baseWhere := []string{"m.role NOT IN ('internal', 'context_rotation')"}
 	var baseArgs []any
-
 	botFilter := strings.TrimSpace(opts.BotID)
-	if botFilter != "" && botFilter != "*" {
-		baseWhere = append(baseWhere, "m.bot_id = ?")
-		baseArgs = append(baseArgs, botFilter)
-	}
+	zzIf(botFilter != "" && botFilter != "*", func() { baseWhere, baseArgs = append(baseWhere, "m.bot_id = ?"), append(baseArgs, botFilter) })
 	if len(opts.ExcludedBotIDs) > 0 {
 		placeholders := make([]string, len(opts.ExcludedBotIDs))
 		for i, id := range opts.ExcludedBotIDs {
-			placeholders[i] = "?"
-			baseArgs = append(baseArgs, id)
+			placeholders[i], baseArgs = "?", append(baseArgs, id)
 		}
 		baseWhere = append(baseWhere, "m.bot_id NOT IN ("+strings.Join(placeholders, ",")+")")
 	}
@@ -86,52 +60,40 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 			resolvedSessionID = rec.ID
 		}
 	}
-	after := strings.TrimSpace(opts.After)
-	before := strings.TrimSpace(opts.Before)
-
+	after, before := strings.TrimSpace(opts.After), strings.TrimSpace(opts.Before)
 	if idx, idxErr := s.getOrLoadHistoryIndex(); idxErr == nil && idx != nil {
 		return s.searchHistoryInMemory(idx, query, botFilter, resolvedSessionID, after, before, opts.ExcludedBotIDs, limit, maxChars), nil
 	}
-
 	if resolvedSessionID != "" {
-		baseWhere = append(baseWhere, "m.session_id = ?")
-		baseArgs = append(baseArgs, resolvedSessionID)
+		baseWhere, baseArgs = append(baseWhere, "m.session_id = ?"), append(baseArgs, resolvedSessionID)
 	}
-	if after != "" {
-		baseWhere = append(baseWhere, "m.created_at >= ?")
-		baseArgs = append(baseArgs, after)
-	}
-	if before != "" {
-		baseWhere = append(baseWhere, "m.created_at < ?")
-		baseArgs = append(baseArgs, before)
-	}
-
+	zzIf(after != "", func() { baseWhere, baseArgs = append(baseWhere, "m.created_at >= ?"), append(baseArgs, after) })
+	zzIf(before != "", func() { baseWhere, baseArgs = append(baseWhere, "m.created_at < ?"), append(baseArgs, before) })
 	runQuery := func(textCond string, textArgs []any) (int, *sql.Rows, error) {
 		where := append(append([]string(nil), baseWhere...), textCond)
-		whereSQL := strings.Join(where, " AND ")
-
-		countArgs := append(append([]any(nil), baseArgs...), textArgs...)
+		whereSQL, countArgs := strings.Join(where, " AND "), append(append([]any(nil), baseArgs...), textArgs...)
 		var total int
 		if err := s.reader().QueryRow(`SELECT COUNT(*) FROM messages m WHERE `+whereSQL, countArgs...).Scan(&total); err != nil {
 			return 0, nil, err
 		}
-
 		selectArgs := append(append([]any(nil), baseArgs...), textArgs...)
 		selectArgs = append(selectArgs, limit+1)
-		rows, err := s.reader().Query(`
+		rows, err := s.reader().Query(
+			`
 			SELECT m.msg_uid, m.session_id, m.bot_id, m.turn, m.role, m.sender, m.recipient,
 			       m.text, m.tools_json, m.created_at
 			FROM messages m
 			WHERE `+whereSQL+`
 			ORDER BY m.created_at DESC, m.id DESC
 			LIMIT ?
-		`, selectArgs...)
+		`,
+			selectArgs...,
+		)
 		if err != nil {
 			return 0, nil, err
 		}
 		return total, rows, nil
 	}
-
 	textCond, textArgs := s.messageTextCondition(query)
 	total, rows, err := runQuery(textCond, textArgs)
 	if err != nil && canUseTrigramFTS(query) {
@@ -142,27 +104,11 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 		return nil, err
 	}
 	defer rows.Close()
-
-	hits := []HistoryHit{}
-	hasMore := false
+	hits, hasMore := []HistoryHit{}, false
 	for rows.Next() {
-		var (
-			hit       HistoryHit
-			text      string
-			toolsJSON string
-		)
-		if err := rows.Scan(
-			&hit.MessageID,
-			&hit.SessionID,
-			&hit.BotID,
-			&hit.Turn,
-			&hit.Role,
-			&hit.From,
-			&hit.To,
-			&text,
-			&toolsJSON,
-			&hit.CreatedAt,
-		); err != nil {
+		var hit HistoryHit
+		var text, toolsJSON string
+		if err := rows.Scan(&hit.MessageID, &hit.SessionID, &hit.BotID, &hit.Turn, &hit.Role, &hit.From, &hit.To, &text, &toolsJSON, &hit.CreatedAt); err != nil {
 			return nil, err
 		}
 		if len(hits) == limit {
@@ -176,12 +122,5 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	return &HistorySearchResult{
-		Query:    query,
-		Total:    total,
-		Returned: len(hits),
-		HasMore:  hasMore,
-		Hits:     hits,
-	}, nil
+	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, Hits: hits}, nil
 }

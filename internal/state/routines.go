@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -14,30 +15,9 @@ const routineRunSelectCols = `
 
 func scanRoutineRunRow(scanner interface{ Scan(...any) error }) (RoutineRun, error) {
 	var r RoutineRun
-	err := scanner.Scan(
-		&r.ID,
-		&r.BotID,
-		&r.RoutineID,
-		&r.RoutineName,
-		&r.Trigger,
-		&r.Status,
-		&r.Delivery,
-		&r.Harness,
-		&r.Model,
-		&r.Output,
-		&r.Error,
-		&r.DurationMs,
-		&r.CostUSD,
-		&r.InputTokens,
-		&r.OutputTokens,
-		&r.StartedAt,
-		&r.FinishedAt,
-		&r.InjectedAt,
-		&r.SlotKey,
-	)
+	err := scanner.Scan(&r.ID, &r.BotID, &r.RoutineID, &r.RoutineName, &r.Trigger, &r.Status, &r.Delivery, &r.Harness, &r.Model, &r.Output, &r.Error, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.StartedAt, &r.FinishedAt, &r.InjectedAt, &r.SlotKey)
 	return r, err
 }
-
 func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	if run.ID == "" {
 		run.ID = fmt.Sprintf("run_%d_%d_%s", time.Now().UTC().UnixMilli(), s.seq.Add(1), randomIDSuffix(4))
@@ -53,54 +33,41 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	} else {
 		run.FinishedAt = NormalizeTimestampUTC(run.FinishedAt)
 	}
-	if run.Trigger == "" {
-		run.Trigger = "schedule"
-	}
-	if run.Status == "" {
-		run.Status = "ok"
-	}
-	if run.Delivery == "" {
-		run.Delivery = "receipt"
-	}
+	run.Trigger = cmp.Or(run.Trigger, "schedule")
+	run.Status = cmp.Or(run.Status, "ok")
+	run.Delivery = cmp.Or(run.Delivery, "receipt")
 	run.CostUSD = roundCost(run.CostUSD)
-
-	if _, err := s.db.Exec(`
+	if _, err := s.db.Exec(
+		`
 		INSERT INTO routine_runs(`+routineRunSelectCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model,
-		run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens,
-		run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey); err != nil {
+	`,
+		run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model, run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey,
+	); err != nil {
 		return run, err
 	}
 	return run, nil
 }
-
 func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRun, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	where := []string{"bot_id = ?"}
-	args := []any{botID}
-	if strings.TrimSpace(routineID) != "" {
-		where = append(where, "routine_id = ?")
-		args = append(args, strings.TrimSpace(routineID))
-	}
+	zzIf(limit <= 0, func() { limit = 20 })
+	limit = min(limit, 200)
+	where, args := []string{"bot_id = ?"}, []any{botID}
+	zzIf(strings.TrimSpace(routineID) != "", func() { where, args = append(where, "routine_id = ?"), append(args, strings.TrimSpace(routineID)) })
 	args = append(args, limit)
-	rows, err := s.reader().Query(`
+	rows, err := s.reader().Query(
+		`
 		SELECT `+routineRunSelectCols+`
 		FROM routine_runs
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT ?
-	`, args...)
+	`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []RoutineRun{}
 	for rows.Next() {
 		r, err := scanRoutineRunRow(rows)
@@ -111,26 +78,23 @@ func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRu
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
-	row := s.reader().QueryRow(`
+	row := s.reader().QueryRow(
+		`
 		SELECT `+routineRunSelectCols+`
 		FROM routine_runs
 		WHERE bot_id = ? AND routine_id = ?
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 1
-	`, botID, routineID)
+	`,
+		botID, routineID,
+	)
 	r, err := scanRoutineRunRow(row)
 	if err != nil {
 		return RoutineRun{}, false
 	}
 	return r, true
 }
-
-// CountRoutineErrors counts how many of routineIDs for botID currently have
-// an error state (either their latest routine_runs status is "error", or for
-// watchRoutineIDs their routine_watch_state has last_exit_code != 0) using at
-// most two batched SQL queries instead of 2*N per-routine queries.
 func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []string) int {
 	if s == nil || s.reader() == nil || len(routineIDs) == 0 {
 		return 0
@@ -139,9 +103,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	if botID == "" {
 		return 0
 	}
-
-	uniqRoutines := make([]string, 0, len(routineIDs))
-	seen := make(map[string]struct{}, len(routineIDs))
+	uniqRoutines, seen := make([]string, 0, len(routineIDs)), make(map[string]struct{}, len(routineIDs))
 	for _, id := range routineIDs {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -150,23 +112,18 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		uniqRoutines = append(uniqRoutines, id)
+		seen[id], uniqRoutines = struct{}{}, append(uniqRoutines, id)
 	}
 	if len(uniqRoutines) == 0 {
 		return 0
 	}
-
-	failed := make(map[string]struct{}, len(uniqRoutines))
-	placeholders := make([]string, len(uniqRoutines))
-	args := make([]any, 0, len(uniqRoutines)+1)
+	failed, placeholders, args := make(map[string]struct{}, len(uniqRoutines)), make([]string, len(uniqRoutines)), make([]any, 0, len(uniqRoutines)+1)
 	args = append(args, botID)
 	for i, id := range uniqRoutines {
-		placeholders[i] = "?"
-		args = append(args, id)
+		placeholders[i], args = "?", append(args, id)
 	}
-
-	rows, err := s.reader().Query(`
+	rows, err := s.reader().Query(
+		`
 		SELECT routine_id, status
 		FROM (
 			SELECT routine_id, status,
@@ -175,7 +132,9 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			WHERE bot_id = ? AND routine_id IN (`+strings.Join(placeholders, ",")+`)
 		)
 		WHERE rn = 1 AND status = 'error'
-	`, args...)
+	`,
+		args...,
+	)
 	if err == nil {
 		for rows.Next() {
 			var rid, status string
@@ -185,10 +144,8 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		}
 		_ = rows.Close()
 	}
-
 	if len(watchRoutineIDs) > 0 {
-		pendingWatch := make([]string, 0, len(watchRoutineIDs))
-		watchSeen := make(map[string]struct{}, len(watchRoutineIDs))
+		pendingWatch, watchSeen := make([]string, 0, len(watchRoutineIDs)), make(map[string]struct{}, len(watchRoutineIDs))
 		for _, id := range watchRoutineIDs {
 			id = strings.TrimSpace(id)
 			if id == "" {
@@ -200,22 +157,22 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			if _, dup := watchSeen[id]; dup {
 				continue
 			}
-			watchSeen[id] = struct{}{}
-			pendingWatch = append(pendingWatch, id)
+			watchSeen[id], pendingWatch = struct{}{}, append(pendingWatch, id)
 		}
 		if len(pendingWatch) > 0 {
-			wPlaceholders := make([]string, len(pendingWatch))
-			wArgs := make([]any, 0, len(pendingWatch)+1)
+			wPlaceholders, wArgs := make([]string, len(pendingWatch)), make([]any, 0, len(pendingWatch)+1)
 			wArgs = append(wArgs, botID)
 			for i, id := range pendingWatch {
-				wPlaceholders[i] = "?"
-				wArgs = append(wArgs, id)
+				wPlaceholders[i], wArgs = "?", append(wArgs, id)
 			}
-			wRows, wErr := s.reader().Query(`
+			wRows, wErr := s.reader().Query(
+				`
 				SELECT routine_id
 				FROM routine_watch_state
 				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
-			`, wArgs...)
+			`,
+				wArgs...,
+			)
 			if wErr == nil {
 				for wRows.Next() {
 					var rid string
@@ -227,19 +184,15 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			}
 		}
 	}
-
 	return len(failed)
 }
-
 func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
 }
-
 func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
-	if loc == nil {
-		loc = time.Local
-	}
-	rows, err := s.reader().Query(`
+	zzIf(loc == nil, func() { loc = time.Local })
+	rows, err := s.reader().Query(
+		`
 		SELECT started_at
 		FROM routine_runs
 		WHERE bot_id = ? AND routine_id = ? AND trigger = 'schedule'
@@ -249,7 +202,9 @@ func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, 
 		  AND slot_key NOT LIKE '%:once:%'
 		ORDER BY started_at DESC, rowid DESC
 		LIMIT 20
-	`, botID, routineID)
+	`,
+		botID, routineID,
+	)
 	if err != nil {
 		return false
 	}
@@ -271,18 +226,20 @@ func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, 
 	}
 	return false
 }
-
 func (s *Store) HasCompletedRoutineSlotKey(slotKey string) bool {
 	if s == nil || s.reader() == nil || strings.TrimSpace(slotKey) == "" {
 		return false
 	}
 	var dummy int
-	err := s.reader().QueryRow(`
+	err := s.reader().QueryRow(
+		`
 		SELECT 1
 		FROM routine_runs
 		WHERE slot_key = ? AND status IN ('ok', 'silent')
 		LIMIT 1
-	`, strings.TrimSpace(slotKey)).Scan(&dummy)
+	`,
+		strings.TrimSpace(slotKey),
+	).Scan(&dummy)
 	return err == nil
 }
 
@@ -300,36 +257,32 @@ func (s *Store) GetRoutineWatchState(botID, routineID string) (RoutineWatchState
 		return RoutineWatchState{}, false
 	}
 	var st RoutineWatchState
-	err := s.reader().QueryRow(`
+	err := s.reader().QueryRow(
+		`
 		SELECT bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at
 		FROM routine_watch_state
 		WHERE bot_id = ? AND routine_id = ?
-	`, strings.TrimSpace(botID), strings.TrimSpace(routineID)).Scan(
-		&st.BotID,
-		&st.RoutineID,
-		&st.LastHash,
-		&st.LastExitCode,
-		&st.LastCheckedAt,
-		&st.LastTriggeredAt,
+	`,
+		strings.TrimSpace(botID), strings.TrimSpace(routineID),
+	).Scan(
+		&st.BotID, &st.RoutineID, &st.LastHash, &st.LastExitCode, &st.LastCheckedAt, &st.LastTriggeredAt,
 	)
 	if err != nil {
 		return RoutineWatchState{}, false
 	}
 	return st, true
 }
-
 func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	botID := strings.TrimSpace(st.BotID)
-	routineID := strings.TrimSpace(st.RoutineID)
+	botID, routineID := strings.TrimSpace(st.BotID), strings.TrimSpace(st.RoutineID)
 	if botID == "" || routineID == "" {
 		return fmt.Errorf("bot_id and routine_id are required")
 	}
-	checkedAt := NormalizeTimestampUTC(st.LastCheckedAt)
-	triggeredAt := NormalizeTimestampUTC(st.LastTriggeredAt)
-	_, err := s.db.Exec(`
+	checkedAt, triggeredAt := NormalizeTimestampUTC(st.LastCheckedAt), NormalizeTimestampUTC(st.LastTriggeredAt)
+	_, err := s.db.Exec(
+		`
 		INSERT INTO routine_watch_state(bot_id, routine_id, last_hash, last_exit_code, last_checked_at, last_triggered_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
@@ -337,10 +290,11 @@ func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 			last_exit_code = excluded.last_exit_code,
 			last_checked_at = excluded.last_checked_at,
 			last_triggered_at = excluded.last_triggered_at
-	`, botID, routineID, st.LastHash, st.LastExitCode, checkedAt, triggeredAt)
+	`,
+		botID, routineID, st.LastHash, st.LastExitCode, checkedAt, triggeredAt,
+	)
 	return err
 }
-
 func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -351,12 +305,10 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
 	return err
 }
-
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0, func() { limit = 5 })
+	rows, err := s.reader().Query(
+		`
 		SELECT `+routineRunSelectCols+`
 		FROM (
 			SELECT `+routineRunSelectCols+`, rowid AS _rid
@@ -366,12 +318,13 @@ func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, erro
 			LIMIT ?
 		) sub
 		ORDER BY _rid ASC
-	`, botID, limit)
+	`,
+		botID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []RoutineRun{}
 	for rows.Next() {
 		r, err := scanRoutineRunRow(rows)
@@ -382,18 +335,14 @@ func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, erro
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) MarkReceiptsInjected(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	placeholders := make([]string, len(ids))
-	args := make([]any, 0, len(ids)+1)
+	now, placeholders, args := time.Now().UTC().Format(time.RFC3339), make([]string, len(ids)), make([]any, 0, len(ids)+1)
 	args = append(args, now)
 	for i, id := range ids {
-		placeholders[i] = "?"
-		args = append(args, id)
+		placeholders[i], args = "?", append(args, id)
 	}
 	inClause := strings.Join(placeholders, ",")
 	tx, err := s.db.Begin()
@@ -407,28 +356,41 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 	if _, err := tx.Exec(`UPDATE bot_tasks SET injected_at = ? WHERE injected_at = '' AND id IN (`+inClause+`)`, args...); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpTaskVersion()
+	return nil
 }
-
 func (s *Store) DismissPendingReceipts(botID string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`
+	if _, err := tx.Exec(
+		`
 		UPDATE routine_runs
 		SET injected_at = 'dismissed'
 		WHERE bot_id = ? AND delivery = 'receipt' AND status = 'ok' AND injected_at = ''
-	`, botID); err != nil {
+	`,
+		botID,
+	); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`
+	if _, err := tx.Exec(
+		`
 		UPDATE bot_tasks
 		SET injected_at = 'dismissed'
 		WHERE bot_id = ? AND delivery = 'receipt' AND status = 'completed' AND injected_at = ''
-	`, botID); err != nil {
+	`,
+		botID,
+	); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpTaskVersion()
+	return nil
 }

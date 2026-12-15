@@ -9,48 +9,26 @@ import (
 
 func setupBenchRepo(b *testing.B) string {
 	b.Helper()
-	dir := b.TempDir()
-	ctx := context.Background()
+	dir, ctx := b.TempDir(), context.Background()
 	if _, err := runGit(ctx, dir, nil, nil, "init", "-b", "main"); err != nil {
-		if _, err2 := runGit(ctx, dir, nil, nil, "init"); err2 != nil {
-			b.Fatalf("git init: %v", err2)
-		}
+		tbMustf(b, tbDrop1(runGit(ctx, dir, nil, nil, "init")), "git init: %v")
 	}
-	if _, err := runGit(ctx, dir, nil, nil, "config", "user.name", "Bench"); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := runGit(ctx, dir, nil, nil, "config", "user.email", "bench@example.com"); err != nil {
-		b.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := runGit(ctx, dir, nil, nil, "add", "."); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := runGit(ctx, dir, nil, nil, "commit", "-m", "init"); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := runGit(ctx, dir, nil, nil, "branch", "feature/alpha"); err != nil {
-		b.Fatal(err)
-	}
-	if _, err := runGit(ctx, dir, nil, nil, "tag", "v0.1.0"); err != nil {
-		b.Fatal(err)
-	}
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "config", "user.name", "Bench")))
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "config", "user.email", "bench@example.com")))
+	tbMust(b, os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644))
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "add", ".")))
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "commit", "-m", "init")))
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "branch", "feature/alpha")))
+	tbMust(b, tbDrop1(runGit(ctx, dir, nil, nil, "tag", "v0.1.0")))
 	return dir
 }
-
 func BenchmarkComputeRefsDigest(b *testing.B) {
-	dir := setupBenchRepo(b)
-	ctx := context.Background()
+	dir, ctx := setupBenchRepo(b), context.Background()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := ComputeRefsDigest(ctx, dir); err != nil {
-			b.Fatal(err)
-		}
+		tbMust(b, tbDrop1(ComputeRefsDigest(ctx, dir)))
 	}
 }
-
 func BenchmarkIsRepoBusy(b *testing.B) {
 	dir := setupBenchRepo(b)
 	b.ResetTimer()
@@ -60,17 +38,11 @@ func BenchmarkIsRepoBusy(b *testing.B) {
 		}
 	}
 }
-
 func BenchmarkEnsureMirrorWarm(b *testing.B) {
-	mm := NewMirrorManager(b.TempDir())
-	ctx := context.Background()
-	if _, err := mm.EnsureMirror(ctx, "bench-proj"); err != nil {
-		b.Fatal(err)
-	}
+	mm, ctx := NewMirrorManager(b.TempDir()), context.Background()
+	tbMust(b, tbDrop1(mm.EnsureMirror(ctx, "bench-proj")))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := mm.EnsureMirror(ctx, "bench-proj"); err != nil {
-			b.Fatal(err)
-		}
+		tbMust(b, tbDrop1(mm.EnsureMirror(ctx, "bench-proj")))
 	}
 }

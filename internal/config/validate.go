@@ -3,8 +3,10 @@ package config
 import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
+	"cmp"
 	"errors"
 	"fmt"
+	"github.com/robfig/cron/v3"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -13,24 +15,11 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/robfig/cron/v3"
 )
 
-var cronParser = cron.NewParser(
-	cron.SecondOptional |
-		cron.Minute |
-		cron.Hour |
-		cron.Dom |
-		cron.Month |
-		cron.Dow |
-		cron.Descriptor,
-)
+var cronParser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
-func ParseCron(expr string) (cron.Schedule, error) {
-	return cronParser.Parse(strings.TrimSpace(expr))
-}
-
+func ParseCron(expr string) (cron.Schedule, error) { return cronParser.Parse(strings.TrimSpace(expr)) }
 func ResolveLocation(tz string) (*time.Location, error) {
 	tz = strings.TrimSpace(tz)
 	if tz == "" {
@@ -42,34 +31,25 @@ func ResolveLocation(tz string) (*time.Location, error) {
 	}
 	return loc, nil
 }
-
 func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return time.Time{}, errors.New("runAt is empty")
 	}
-	if loc == nil {
-		loc = time.Local
-	}
+	zzIf(loc == nil, func() { loc = time.Local })
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, nil
 	}
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
 		return t, nil
 	}
-	for _, layout := range []string{
-		"2006-01-02 15:04",
-		"2006-01-02T15:04",
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05",
-	} {
+	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
 		if t, err := time.ParseInLocation(layout, v, loc); err == nil {
 			return t, nil
 		}
 	}
 	return time.Time{}, fmt.Errorf("invalid runAt %q (expected RFC3339 or YYYY-MM-DD HH:MM)", raw)
 }
-
 func (s ScheduleConfig) Validate() error {
 	if strings.TrimSpace(s.Name) == "" {
 		return errors.New("routine name is required")
@@ -109,8 +89,7 @@ func (s ScheduleConfig) Validate() error {
 		}
 	}
 	if wurl := strings.TrimSpace(s.WebhookURL); wurl != "" && !ContainsEnvRef(wurl) {
-		u, err := url.ParseRequestURI(wurl)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if u, err := url.ParseRequestURI(wurl); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid webhookUrl %q (expected http:// or https:// URL)", s.WebhookURL)
 		}
 	}
@@ -137,7 +116,6 @@ func (s ScheduleConfig) Validate() error {
 	}
 	return nil
 }
-
 func isValidDailyAt(v string) bool {
 	if len(v) != 5 || v[2] != ':' {
 		return false
@@ -146,7 +124,6 @@ func isValidDailyAt(v string) bool {
 	mm, err2 := strconv.Atoi(v[3:])
 	return err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
 }
-
 func slugifyRoutineID(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	var b strings.Builder
@@ -162,31 +139,12 @@ func slugifyRoutineID(name string) string {
 		}
 	}
 	slug := strings.Trim(b.String(), "-")
-	if slug == "" {
-		return "routine"
-	}
-	return slug
+	return cmp.Or(slug, "routine")
 }
 
-var (
-	envRefRe   = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
-	botIDRe    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-	botColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	nodeIDRe   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
-	deskSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-)
-
+var envRefRe, botIDRe, botColorRe, nodeIDRe, deskSlotRe = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`), regexp.MustCompile(`^[a-zA-Z0-9_-]+$`), regexp.MustCompile(`^#[0-9a-fA-F]{6}$`), regexp.MustCompile(`^[a-zA-Z0-9._-]+$`), regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var ValidBotAvatars = []string{"blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7"}
-
-var legacyBotAvatarAliases = map[string]string{
-	"squircle": "pebble-1",
-	"cat":      "pebble-2",
-	"bear":     "pebble-3",
-	"cloud":    "pebble-4",
-	"ghost":    "pebble-5",
-	"star":     "pebble-6",
-	"sprout":   "pebble-7",
-}
+var legacyBotAvatarAliases = map[string]string{"squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"}
 
 func NormalizeBotAvatar(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
@@ -233,7 +191,6 @@ func NormalizeBotTag(v string) (string, error) {
 	}
 	return clean, nil
 }
-
 func NormalizeBotColor(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	if s == "" {
@@ -244,7 +201,6 @@ func NormalizeBotColor(v string) (string, error) {
 	}
 	return s, nil
 }
-
 func ValidateBotID(id string) error {
 	if !botIDRe.MatchString(id) {
 		return fmt.Errorf("invalid bot id %q (use letters, digits, - or _)", id)
@@ -254,7 +210,6 @@ func ValidateBotID(id string) error {
 	}
 	return nil
 }
-
 func ValidateModelID(model string) error {
 	if model == "" {
 		return nil
@@ -269,7 +224,6 @@ func ValidateModelID(model string) error {
 	}
 	return nil
 }
-
 func NormalizeDesktopTarget(v string) (string, error) {
 	s := strings.TrimSpace(v)
 	if s == "" {
@@ -294,8 +248,7 @@ func NormalizeDesktopTarget(v string) (string, error) {
 		return "virtual:" + slot, nil
 	}
 	if idx := strings.Index(lower, ":virtual:"); idx >= 0 {
-		nodeID := strings.TrimSpace(s[:idx])
-		slot := strings.TrimSpace(s[idx+len(":virtual:"):])
+		nodeID, slot := strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+len(":virtual:"):])
 		if nodeID == "" || strings.EqualFold(nodeID, "local") || !nodeIDRe.MatchString(nodeID) {
 			return "", fmt.Errorf("invalid desktop node id %q", nodeID)
 		}
@@ -309,9 +262,6 @@ func NormalizeDesktopTarget(v string) (string, error) {
 	}
 	return s, nil
 }
-
-// ParseProjectTarget splits a bot projectTarget ("<projectId>" or
-// "<projectId>@<nodeId>") into its project and optional node parts.
 func ParseProjectTarget(v string) (projectID, nodeID string) {
 	s := strings.TrimSpace(v)
 	if s == "" {
@@ -323,14 +273,9 @@ func ParseProjectTarget(v string) (projectID, nodeID string) {
 		return projectID, ""
 	}
 	nodeID = strings.TrimSpace(right)
-	if strings.EqualFold(nodeID, "local") {
-		nodeID = "local"
-	}
+	zzIf(strings.EqualFold(nodeID, "local"), func() { nodeID = "local" })
 	return projectID, nodeID
 }
-
-// NormalizeProjectTarget validates and canonicalizes a bot project focus target.
-// Accepted forms: "", "<projectId>", or "<projectId>@<nodeId>".
 func NormalizeProjectTarget(v string) (string, error) {
 	s := strings.TrimSpace(v)
 	if s == "" {
@@ -359,7 +304,6 @@ func NormalizeProjectTarget(v string) (string, error) {
 	}
 	return projID + "@" + nodeID, nil
 }
-
 func NormalizeBrowserMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -371,7 +315,6 @@ func NormalizeBrowserMode(v string) (string, error) {
 		return "", fmt.Errorf("invalid browserMode %q (expected auto, isolated, or attach)", v)
 	}
 }
-
 func NormalizePermissionMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -387,15 +330,8 @@ func NormalizePermissionMode(v string) (string, error) {
 		return "", fmt.Errorf("invalid permissionMode %q (expected auto, ask, or plan)", v)
 	}
 }
-
-func NormalizePriorityTier(v string) (string, error) {
-	return protocol.NormalizePriorityTier(v)
-}
-
-func ValidatePriorityWeight(weight int) error {
-	return protocol.ValidatePriorityWeight(weight)
-}
-
+func NormalizePriorityTier(v string) (string, error) { return protocol.NormalizePriorityTier(v) }
+func ValidatePriorityWeight(weight int) error        { return protocol.ValidatePriorityWeight(weight) }
 func NormalizeRoutinePermissionMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -405,7 +341,6 @@ func NormalizeRoutinePermissionMode(v string) (string, error) {
 		return "", fmt.Errorf("invalid routine permissionMode %q (expected empty, auto, or plan)", v)
 	}
 }
-
 func NormalizeMemoryCoexistence(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -417,7 +352,6 @@ func NormalizeMemoryCoexistence(v string) (string, error) {
 		return "", fmt.Errorf("invalid memory coexistence %q (expected auto or isolated)", v)
 	}
 }
-
 func ValidateMemoryConfig(m *MemoryConfig) error {
 	if m == nil {
 		return nil
@@ -456,14 +390,12 @@ func ValidateMemoryConfig(m *MemoryConfig) error {
 			return fmt.Errorf("memory embedding idleTimeoutSec must be between 0 and %d", MaxMemoryEmbedIdleSec)
 		}
 		if mirror := strings.TrimSpace(m.Embedding.MirrorURL); mirror != "" && !ContainsEnvRef(mirror) {
-			u, err := url.ParseRequestURI(mirror)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			if u, err := url.ParseRequestURI(mirror); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("invalid memory embedding mirrorUrl %q (expected http:// or https:// URL)", m.Embedding.MirrorURL)
 			}
 		}
 		if base := strings.TrimSpace(m.Embedding.BaseURL); base != "" && !ContainsEnvRef(base) {
-			u, err := url.ParseRequestURI(base)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("invalid memory embedding baseUrl %q (expected http:// or https:// URL)", m.Embedding.BaseURL)
 			}
 		}
@@ -475,18 +407,15 @@ func ValidateMemoryConfig(m *MemoryConfig) error {
 	}
 	return nil
 }
-
 func ValidateBackgroundModelConfig(b *BackgroundModelConfig) error {
 	if b == nil {
 		return nil
 	}
-	provider := strings.ToLower(strings.TrimSpace(b.Provider))
-	if provider != "" && provider != BackgroundModelProviderHarness && provider != BackgroundModelProviderOpenAI {
+	if provider := strings.ToLower(strings.TrimSpace(b.Provider)); provider != "" && provider != BackgroundModelProviderHarness && provider != BackgroundModelProviderOpenAI {
 		return fmt.Errorf("invalid backgroundModel provider %q (expected harness or openai)", b.Provider)
 	}
 	if base := strings.TrimSpace(b.BaseURL); base != "" && !ContainsEnvRef(base) {
-		u, err := url.ParseRequestURI(base)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if u, err := url.ParseRequestURI(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("invalid backgroundModel baseUrl %q (expected http:// or https:// URL)", b.BaseURL)
 		}
 	}
@@ -497,7 +426,6 @@ func ValidateBackgroundModelConfig(b *BackgroundModelConfig) error {
 	}
 	return nil
 }
-
 func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc == nil {
 		return nil
@@ -550,7 +478,6 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	}
 	return nil
 }
-
 func ValidateProjectConfig(p project.ProjectConfig) error {
 	if err := project.ValidateProjectID(p.ID); err != nil {
 		return err
@@ -561,12 +488,8 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 		}
 	}
 	if p.DefaultBranch != "" {
-		branch := strings.TrimSpace(p.DefaultBranch)
-		if strings.HasPrefix(branch, "-") || project.ValidateRefName("refs/heads/"+branch) != nil {
-			return &project.Error{
-				Code:    project.ErrCodeInvalidConfig,
-				Message: fmt.Sprintf("invalid defaultBranch %q", p.DefaultBranch),
-			}
+		if branch := strings.TrimSpace(p.DefaultBranch); strings.HasPrefix(branch, "-") || project.ValidateRefName("refs/heads/"+branch) != nil {
+			return &project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("invalid defaultBranch %q", p.DefaultBranch)}
 		}
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Relay.Mode))
@@ -575,10 +498,7 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 	case project.RelayModeExternal:
 		rawURL := strings.TrimSpace(p.Relay.URL)
 		if rawURL == "" {
-			return &project.Error{
-				Code:    project.ErrCodeInvalidConfig,
-				Message: "relay.url is required when relay.mode is external",
-			}
+			return &project.Error{Code: project.ErrCodeInvalidConfig, Message: "relay.url is required when relay.mode is external"}
 		}
 		if !ContainsEnvRef(rawURL) {
 			if err := project.ValidateRemoteURL(rawURL); err != nil {
@@ -586,10 +506,7 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 			}
 		}
 	default:
-		return &project.Error{
-			Code:    project.ErrCodeInvalidConfig,
-			Message: fmt.Sprintf("invalid relay.mode %q (expected hub_mirror or external)", p.Relay.Mode),
-		}
+		return &project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("invalid relay.mode %q (expected hub_mirror or external)", p.Relay.Mode)}
 	}
 	if rawURL := strings.TrimSpace(p.Relay.URL); rawURL != "" && mode != project.RelayModeExternal && !ContainsEnvRef(rawURL) {
 		if err := project.ValidateRemoteURL(rawURL); err != nil {
@@ -612,24 +529,14 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 			return err
 		}
 		if p.Upstream.IntervalSec < 0 {
-			return &project.Error{
-				Code:    project.ErrCodeInvalidConfig,
-				Message: "upstream.intervalSec must be >= 0",
-			}
+			return &project.Error{Code: project.ErrCodeInvalidConfig, Message: "upstream.intervalSec must be >= 0"}
 		}
 	}
 	if p.Sync.IntervalSec < 0 {
-		return &project.Error{
-			Code:    project.ErrCodeInvalidConfig,
-			Message: "sync.intervalSec must be >= 0",
-		}
+		return &project.Error{Code: project.ErrCodeInvalidConfig, Message: "sync.intervalSec must be >= 0"}
 	}
-	if err := project.ValidateAutoFastForward(p.Sync.AutoFastForward); err != nil {
-		return err
-	}
-	return nil
+	return project.ValidateAutoFastForward(p.Sync.AutoFastForward)
 }
-
 func ValidateProjects(projects []project.ProjectConfig) error {
 	seen := make(map[string]struct{}, len(projects))
 	for _, p := range projects {
@@ -637,16 +544,12 @@ func ValidateProjects(projects []project.ProjectConfig) error {
 			return err
 		}
 		if _, dup := seen[p.ID]; dup {
-			return &project.Error{
-				Code:    project.ErrCodeInvalidConfig,
-				Message: fmt.Sprintf("duplicate project id %q", p.ID),
-			}
+			return &project.Error{Code: project.ErrCodeInvalidConfig, Message: fmt.Sprintf("duplicate project id %q", p.ID)}
 		}
 		seen[p.ID] = struct{}{}
 	}
 	return nil
 }
-
 func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 	if pid := strings.TrimSpace(ws.ProjectID); pid != "" {
 		if err := project.ValidateProjectID(pid); err != nil {
@@ -668,19 +571,10 @@ func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 	}
 	return nil
 }
-
-func NormalizeBot(b *BotConfig, cfg *HubConfig) {
-	normalizeBot(b, cfg, false)
-}
-
-func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) {
-	normalizeBot(b, cfg, true)
-}
-
+func NormalizeBot(b *BotConfig, cfg *HubConfig)          { normalizeBot(b, cfg, false) }
+func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) { normalizeBot(b, cfg, true) }
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
-	if b.Name == "" {
-		b.Name = b.ID
-	}
+	b.Name = cmp.Or(b.Name, b.ID)
 	if tag, err := NormalizeBotTag(b.Tag); err == nil {
 		b.Tag = tag
 	}
@@ -709,27 +603,18 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	}
 	b.Harness = strings.TrimSpace(b.Harness)
 	b.HarnessInherited = b.Harness == ""
-	if b.HarnessInherited {
-		b.Harness = cfg.EffectiveDefaultHarness()
-	}
+	zzIf(b.HarnessInherited, func() { b.Harness = cfg.EffectiveDefaultHarness() })
 	if expand {
 		b.Model = strings.TrimSpace(expandEnv(b.Model))
 	} else {
 		b.Model = strings.TrimSpace(b.Model)
 	}
 	b.ModelInherited = b.Model == ""
-	if b.ModelInherited {
-		b.Model = cfg.DefaultModelFor(b.Harness)
-	}
+	zzIf(b.ModelInherited, func() { b.Model = cfg.DefaultModelFor(b.Harness) })
 	b.TimeoutInherited = b.TimeoutSec <= 0
-	if b.TimeoutInherited {
-		b.TimeoutSec = DefaultBotTimeoutSec
-	}
-	if b.Workspace == "" {
-		b.Workspace = filepath.Join("./workspaces", b.ID)
-	}
+	zzIf(b.TimeoutInherited, func() { b.TimeoutSec = DefaultBotTimeoutSec })
+	zzIf(b.Workspace == "", func() { b.Workspace = filepath.Join("./workspaces", b.ID) })
 	b.Workspace = absFrom(cfg.ProjectRoot, b.Workspace)
-
 	if expand {
 		for k, v := range b.Env {
 			b.Env[k] = expandEnv(v)
@@ -737,17 +622,12 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	}
 	b.Schedules = normalizeSchedules(b.Schedules, expand)
 }
-
-func NormalizeSchedules(in []ScheduleConfig) []ScheduleConfig {
-	return normalizeSchedules(in, false)
-}
-
+func NormalizeSchedules(in []ScheduleConfig) []ScheduleConfig { return normalizeSchedules(in, false) }
 func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]ScheduleConfig, len(in))
-	usedIDs := make(map[string]int, len(in))
+	out, usedIDs := make([]ScheduleConfig, len(in)), make(map[string]int, len(in))
 	for j, sc := range in {
 		sc.Name = strings.TrimSpace(sc.Name)
 		sc.DailyAt = strings.TrimSpace(sc.DailyAt)
@@ -779,8 +659,7 @@ func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 				baseID = fmt.Sprintf("%s-%d", sc.EffectiveID(), n)
 			}
 		}
-		usedIDs[baseID] = 1
-		sc.ID = baseID
+		usedIDs[baseID], sc.ID = 1, baseID
 		out[j] = sc
 	}
 	return out

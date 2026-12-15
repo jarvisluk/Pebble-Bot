@@ -7,30 +7,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/blake2b"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"golang.org/x/crypto/blake2b"
 )
 
-var (
-	// ErrBlobNotFound indicates the requested content-addressed blob does not exist.
-	ErrBlobNotFound = errors.New("blob not found")
+var ErrBlobNotFound, ErrBlobHashMismatch, ErrBlobTooLarge, ErrInvalidBlobHash = errors.New("blob not found"), errors.New("blob integrity hash mismatch"), errors.New("blob exceeds maximum allowed size"), errors.New("invalid blob hash")
 
-	// ErrBlobHashMismatch indicates streamed blob bytes did not match the requested BLAKE2b-256 hash.
-	ErrBlobHashMismatch = errors.New("blob integrity hash mismatch")
-
-	// ErrBlobTooLarge indicates a blob exceeds the configured maximum blob size.
-	ErrBlobTooLarge = errors.New("blob exceeds maximum allowed size")
-
-	// ErrInvalidBlobHash indicates a malformed hex-encoded 32-byte blob hash.
-	ErrInvalidBlobHash = errors.New("invalid blob hash")
-)
-
-// BlobRef describes a content-addressed blob stored in the event log CAS.
 type BlobRef struct {
 	Hash      [32]byte `cbor:"1,keyasint" json:"hash"`
 	Mime      string   `cbor:"2,keyasint,omitempty" json:"mime,omitempty"`
@@ -38,12 +24,7 @@ type BlobRef struct {
 	CreatedMs int64    `cbor:"4,keyasint,omitempty" json:"createdMs,omitempty"`
 }
 
-// Hex returns the lowercase 64-character hex string of the BLAKE2b-256 hash.
-func (b BlobRef) Hex() string {
-	return hex.EncodeToString(b.Hash[:])
-}
-
-// ParseBlobHash decodes a 64-character hex BLAKE2b-256 digest into [32]byte.
+func (b BlobRef) Hex() string { return hex.EncodeToString(b.Hash[:]) }
 func ParseBlobHash(s string) ([32]byte, error) {
 	raw, err := hex.DecodeString(strings.TrimSpace(s))
 	if err != nil || len(raw) != 32 {
@@ -53,9 +34,6 @@ func ParseBlobHash(s string) ([32]byte, error) {
 	copy(out[:], raw)
 	return out, nil
 }
-
-// BlobPath returns the sharded filesystem path <blobDir>/<hex[:2]>/<hex> for hash,
-// or an empty string when using the in-memory blob fallback.
 func (l *Log) BlobPath(hash [32]byte) string {
 	if l == nil || l.blobDir == "" {
 		return ""
@@ -63,9 +41,6 @@ func (l *Log) BlobPath(hash [32]byte) string {
 	h := hex.EncodeToString(hash[:])
 	return filepath.Join(l.blobDir, h[:2], h)
 }
-
-// PutBlob streams r through BLAKE2b-256, atomically writes the content to
-// <blobDir>/<hex[:2]>/<hex>, and records its metadata in the blobs table.
 func (l *Log) PutBlob(ctx context.Context, mime string, r io.Reader) (BlobRef, error) {
 	if err := l.ensureOpen(); err != nil {
 		return BlobRef{}, err
@@ -75,24 +50,19 @@ func (l *Log) PutBlob(ctx context.Context, mime string, r io.Reader) (BlobRef, e
 	}
 	return l.putBlobVerified(ctx, mime, r, nil, -1)
 }
-
 func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, expectedHash *[32]byte, expectedSize int64) (BlobRef, error) {
 	if err := ctx.Err(); err != nil {
 		return BlobRef{}, err
 	}
 	mime = strings.TrimSpace(mime)
-
 	hasher, err := blake2b.New256(nil)
 	if err != nil {
 		return BlobRef{}, fmt.Errorf("init blake2b hasher: %w", err)
 	}
-
-	var (
-		tmpFile *os.File
-		tmpPath string
-		memBuf  bytes.Buffer
-		dst     io.Writer
-	)
+	var tmpFile *os.File
+	var tmpPath string
+	var memBuf bytes.Buffer
+	var dst io.Writer
 	if l.blobDir != "" {
 		tmpDir := filepath.Join(l.blobDir, ".tmp")
 		if err := os.MkdirAll(tmpDir, 0o755); err != nil {
@@ -104,18 +74,13 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		}
 		tmpPath = tmpFile.Name()
 		defer func() {
-			if tmpFile != nil {
-				_ = tmpFile.Close()
-			}
-			if tmpPath != "" {
-				_ = os.Remove(tmpPath)
-			}
+			zzIf(tmpFile != nil, func() { _ = tmpFile.Close() })
+			zzIf(tmpPath != "", func() { _ = os.Remove(tmpPath) })
 		}()
 		dst = io.MultiWriter(tmpFile, hasher)
 	} else {
 		dst = io.MultiWriter(&memBuf, hasher)
 	}
-
 	buf := make([]byte, 32*1024)
 	var written int64
 	for {
@@ -139,17 +104,14 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 			return BlobRef{}, fmt.Errorf("read blob data: %w", rerr)
 		}
 	}
-
 	if expectedSize >= 0 && written != expectedSize {
 		return BlobRef{}, fmt.Errorf("%w: got %d bytes, expected %d", io.ErrUnexpectedEOF, written, expectedSize)
 	}
-
 	var hash [32]byte
 	copy(hash[:], hasher.Sum(nil))
 	if expectedHash != nil && hash != *expectedHash {
 		return BlobRef{}, fmt.Errorf("%w: got %x, expected %x", ErrBlobHashMismatch, hash[:4], expectedHash[:4])
 	}
-
 	if l.blobDir != "" {
 		if err := tmpFile.Sync(); err != nil {
 			return BlobRef{}, fmt.Errorf("sync blob temp file: %w", err)
@@ -159,13 +121,11 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 			return BlobRef{}, fmt.Errorf("close blob temp file: %w", err)
 		}
 		tmpFile = nil
-
 		targetPath := l.BlobPath(hash)
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 			return BlobRef{}, fmt.Errorf("create blob shard dir: %w", err)
 		}
 		if _, statErr := os.Stat(targetPath); statErr == nil {
-			// Identical content already stored on disk; remove temp file.
 			_ = os.Remove(tmpPath)
 			tmpPath = ""
 		} else {
@@ -181,17 +141,19 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		l.memBlobs[hash] = dataCopy
 		l.memBlobMu.Unlock()
 	}
-
 	nowMs := time.Now().UTC().UnixMilli()
-	if _, err := l.db.ExecContext(ctx, `
+	if _, err := l.db.ExecContext(
+		ctx,
+		`
 		INSERT INTO blobs(hash, mime, size, created_ms)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			mime = CASE WHEN blobs.mime = '' THEN excluded.mime ELSE blobs.mime END
-	`, hash[:], mime, written, nowMs); err != nil {
+	`,
+		hash[:], mime, written, nowMs,
+	); err != nil {
 		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
 	}
-
 	ref, ok, err := l.getBlobMeta(ctx, hash)
 	if err != nil {
 		return BlobRef{}, err
@@ -201,7 +163,6 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 	}
 	return ref, nil
 }
-
 func (l *Log) getBlobMeta(ctx context.Context, hash [32]byte) (BlobRef, bool, error) {
 	var ref BlobRef
 	var hashBytes []byte
@@ -222,8 +183,6 @@ func (l *Log) getBlobMeta(ctx context.Context, hash [32]byte) (BlobRef, bool, er
 	copy(ref.Hash[:], hashBytes)
 	return ref, true, nil
 }
-
-// HasBlob reports whether hash exists both in the blobs metadata table and in backing storage.
 func (l *Log) HasBlob(ctx context.Context, hash [32]byte) (bool, error) {
 	if err := l.ensureOpen(); err != nil {
 		return false, err
@@ -246,8 +205,6 @@ func (l *Log) HasBlob(ctx context.Context, hash [32]byte) (bool, error) {
 	l.memBlobMu.RUnlock()
 	return exists, nil
 }
-
-// GetBlob opens a stream reader for hash along with its BlobRef metadata.
 func (l *Log) GetBlob(ctx context.Context, hash [32]byte) (io.ReadCloser, BlobRef, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, BlobRef{}, err
@@ -283,7 +240,6 @@ func (l *Log) GetBlob(ctx context.Context, hash [32]byte) (io.ReadCloser, BlobRe
 type blobStreamRequest struct {
 	Hash [32]byte `cbor:"1,keyasint"`
 }
-
 type blobStreamResponse struct {
 	Found bool   `cbor:"1,keyasint"`
 	Mime  string `cbor:"2,keyasint,omitempty"`
@@ -291,7 +247,6 @@ type blobStreamResponse struct {
 	Error string `cbor:"4,keyasint,omitempty"`
 }
 
-// ServeBlobStream handles one on-demand CAS blob fetch over rw (such as mesh.StreamBlobCAS).
 func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error {
 	if err := l.ensureOpen(); err != nil {
 		return err
@@ -302,10 +257,8 @@ func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
 	stopWatch := watchContextDeadline(ctx, rw)
 	defer stopWatch()
-
 	var req blobStreamRequest
 	if err := readFramedCBOR(rw, &req); err != nil {
 		if ctx.Err() != nil {
@@ -313,34 +266,21 @@ func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error 
 		}
 		return fmt.Errorf("read blob request: %w", err)
 	}
-
 	rc, ref, err := l.GetBlob(ctx, req.Hash)
 	if err != nil {
 		if errors.Is(err, ErrBlobNotFound) {
-			return writeFramedCBOR(rw, blobStreamResponse{
-				Found: false,
-				Error: ErrBlobNotFound.Error(),
-			})
+			return writeFramedCBOR(rw, blobStreamResponse{Found: false, Error: ErrBlobNotFound.Error()})
 		}
-		_ = writeFramedCBOR(rw, blobStreamResponse{
-			Found: false,
-			Error: err.Error(),
-		})
+		_ = writeFramedCBOR(rw, blobStreamResponse{Found: false, Error: err.Error()})
 		return err
 	}
 	defer rc.Close()
-
-	if err := writeFramedCBOR(rw, blobStreamResponse{
-		Found: true,
-		Mime:  ref.Mime,
-		Size:  ref.Size,
-	}); err != nil {
+	if err := writeFramedCBOR(rw, blobStreamResponse{Found: true, Mime: ref.Mime, Size: ref.Size}); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("write blob response header: %w", err)
 	}
-
 	if ref.Size > 0 {
 		if _, err := io.CopyN(rw, rc, ref.Size); err != nil {
 			if ctx.Err() != nil {
@@ -351,9 +291,6 @@ func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error 
 	}
 	return nil
 }
-
-// FetchBlobStream requests hash over rw, verifies the streamed bytes against
-// BLAKE2b-256 before committing them to local CAS storage, and returns the BlobRef.
 func (l *Log) FetchBlobStream(ctx context.Context, rw io.ReadWriteCloser, hash [32]byte) (BlobRef, error) {
 	if err := l.ensureOpen(); err != nil {
 		return BlobRef{}, err
@@ -364,17 +301,14 @@ func (l *Log) FetchBlobStream(ctx context.Context, rw io.ReadWriteCloser, hash [
 	if err := ctx.Err(); err != nil {
 		return BlobRef{}, err
 	}
-
 	stopWatch := watchContextDeadline(ctx, rw)
 	defer stopWatch()
-
 	if err := writeFramedCBOR(rw, blobStreamRequest{Hash: hash}); err != nil {
 		if ctx.Err() != nil {
 			return BlobRef{}, ctx.Err()
 		}
 		return BlobRef{}, fmt.Errorf("write blob request: %w", err)
 	}
-
 	var resp blobStreamResponse
 	if err := readFramedCBOR(rw, &resp); err != nil {
 		if ctx.Err() != nil {
@@ -394,7 +328,6 @@ func (l *Log) FetchBlobStream(ctx context.Context, rw io.ReadWriteCloser, hash [
 	if l.maxBlobSize > 0 && resp.Size > l.maxBlobSize {
 		return BlobRef{}, fmt.Errorf("%w: remote size %d exceeds limit %d", ErrBlobTooLarge, resp.Size, l.maxBlobSize)
 	}
-
 	ref, err := l.putBlobVerified(ctx, resp.Mime, io.LimitReader(rw, resp.Size), &hash, resp.Size)
 	if err != nil {
 		if ctx.Err() != nil {

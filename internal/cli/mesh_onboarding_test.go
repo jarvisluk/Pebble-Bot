@@ -10,8 +10,7 @@ import (
 func TestCLIInitCreatesMeshIdentityAndConfig(t *testing.T) {
 	dir := t.TempDir()
 	var stdout, stderr bytes.Buffer
-	code := runInitMain(context.Background(), []string{"--dir", dir, "--name", "Test Box", "--tier", "primary", "--json"}, dir, &stdout, &stderr)
-	if code != 0 {
+	if code := runInitMain(context.Background(), []string{"--dir", dir, "--name", "Test Box", "--tier", "primary", "--json"}, dir, &stdout, &stderr); code != 0 {
 		t.Fatalf("pebble init failed (%d): %s", code, stderr.String())
 	}
 	var out struct {
@@ -24,7 +23,5 @@ func TestCLIInitCreatesMeshIdentityAndConfig(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
 		t.Fatalf("decode init json: %v (%s)", err, stdout.String())
 	}
-	if !out.OK || out.PeerID == "" || out.MeshID == "" || out.DeviceName != "Test Box" || out.PriorityTier != "primary" {
-		t.Fatalf("unexpected init output: %+v", out)
-	}
+	tbFailIf(t, !out.OK || out.PeerID == "" || out.MeshID == "" || out.DeviceName != "Test Box" || out.PriorityTier != "primary", "unexpected init output: %+v", out)
 }

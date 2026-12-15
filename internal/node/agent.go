@@ -9,10 +9,12 @@ import (
 	"bot-hub/internal/update"
 	"bot-hub/internal/worktree"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"io"
 	"log"
 	"net/http"
@@ -23,59 +25,41 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
-const (
-	maxExecOutputBytes = 512 * 1024
-	maxFileReadBytes   = 1024 * 1024
-	defaultFileReadCap = 256 * 1024
-	maxScreenshotBytes = 4 * 1024 * 1024
-)
+const maxExecOutputBytes, maxFileReadBytes, defaultFileReadCap, maxScreenshotBytes = 512 * 1024, 1024 * 1024, 256 * 1024, 4 * 1024 * 1024
 
 type AgentOptions struct {
-	NodeID                       string
-	Name                         string
-	PriorityTier                 string
-	PriorityWeight               int
-	OnBatteryFunc                func() bool
-	BaseURL                      string
-	Token                        string
-	Permissions                  []string
-	Enabled                      bool
-	HTTPClient                   *http.Client
-	OnState                      func()
-	OnWorkspacesChanged          func([]NodeWorkspace)
-	Workspaces                   []NodeWorkspace
-	StateDir                     string
-	MaxPermissionMode            string
-	HarnessRegistry              *harness.Registry
-	DisableWS                    bool
-	ProbeHarnesses               func(context.Context, *harness.Registry) []NodeHarnessInfo
-	ProjectSyncPollInterval      time.Duration
-	ProjectSyncDebounce          time.Duration
-	ProjectSyncReconcileInterval time.Duration
-	AutoUpdate                   bool
-	UpdateStateDir               string
-	UpdateTargetPath             string
-	UpdateIdleSeconds            int
-	UpdateIdleWait               time.Duration
-	UpdateNoRestart              bool
-	SkipCodesignVerify           bool
-	VersionOverride              string
-	MeshPeerID                   string
-	MeshListenAddrs              []string
-	EmbedProvider                EmbedProvider
-	OnUpdateRestart              func(update.RestartRequest)
+	NodeID, Name, PriorityTier                                                 string
+	PriorityWeight                                                             int
+	OnBatteryFunc                                                              func() bool
+	BaseURL, Token                                                             string
+	Permissions                                                                []string
+	Enabled                                                                    bool
+	HTTPClient                                                                 *http.Client
+	OnState                                                                    func()
+	OnWorkspacesChanged                                                        func([]NodeWorkspace)
+	Workspaces                                                                 []NodeWorkspace
+	StateDir, MaxPermissionMode                                                string
+	HarnessRegistry                                                            *harness.Registry
+	DisableWS                                                                  bool
+	ProbeHarnesses                                                             func(context.Context, *harness.Registry) []NodeHarnessInfo
+	ProjectSyncPollInterval, ProjectSyncDebounce, ProjectSyncReconcileInterval time.Duration
+	AutoUpdate                                                                 bool
+	UpdateStateDir, UpdateTargetPath                                           string
+	UpdateIdleSeconds                                                          int
+	UpdateIdleWait                                                             time.Duration
+	UpdateNoRestart, SkipCodesignVerify                                        bool
+	VersionOverride, MeshPeerID                                                string
+	MeshListenAddrs                                                            []string
+	EmbedProvider                                                              EmbedProvider
+	OnUpdateRestart                                                            func(update.RestartRequest)
 }
-
 type EmbedProvider interface {
 	InstalledModelIDs() []string
 	IsWarm(modelID string) bool
 	Embed(ctx context.Context, modelID string, inputs []string) ([][]float32, error)
 }
-
 type AgentStatus struct {
 	Enabled           bool              `json:"enabled"`
 	Connected         bool              `json:"connected"`
@@ -116,219 +100,114 @@ func DefaultIdentity() (id, name string) {
 		}
 	}
 	id = strings.Trim(b.String(), "-._")
-	if id == "" {
-		id = runtime.GOOS + "-node"
-	}
-	if name == "" {
-		name = id
-	}
+	zzIf(id == "", func() { id = runtime.GOOS + "-node" })
+	name = cmp.Or(name, id)
 	return id, name
 }
 
 type Agent struct {
-	nodeID              string
-	baseURL             string
-	hostname            string
-	homeDir             string
-	stateDir            string
-	wtLocker            *worktree.Locker
-	client              *http.Client
-	onState             func()
-	onWorkspacesChanged func([]NodeWorkspace)
-	disableWS           bool
-	probeHarnesses      func(context.Context, *harness.Registry) []NodeHarnessInfo
-
-	projPollInterval      time.Duration
-	projDebounce          time.Duration
-	projReconcileInterval time.Duration
-
-	autoUpdate         bool
-	updateStateDir     string
-	updateTargetPath   string
-	updateIdleSeconds  int
-	updateIdleWait     time.Duration
-	updateNoRestart    bool
-	skipCodesignVerify bool
-	versionOverride    string
-	onUpdateRestart    func(update.RestartRequest)
-	updMu              sync.Mutex
-	updater            *update.Manager
-
-	mu                sync.Mutex
-	enabled           bool
-	name              string
-	embedProvider     EmbedProvider
-	priorityTier      string
-	priorityWeight    int
-	onBatteryFunc     func() bool
-	helloDirty        bool
-	perms             []string
-	token             string
-	status            string
-	transport         string
-	errMsg            string
-	connected         bool
-	updateState       string
-	workspaces        []NodeWorkspace
-	maxPermissionMode string
-	harnesses         []NodeHarnessInfo
-	harnessRegistry   *harness.Registry
-	ownsRegistry      bool
-	meshPeerID        string
-	meshListenAddrs   []string
-	loopCancel        context.CancelFunc
-	loopDone          chan struct{}
-	taskBaseCtx       context.Context
-	taskBaseCancel    context.CancelFunc
-	wakeCh            chan struct{}
-	closed            bool
-
-	wsMu          sync.Mutex
-	wsActive      *wsConn
-	outboundQueue []WSFrame
-
-	tasksMu sync.Mutex
-	tasks   map[string]*remoteAgentTask
-
-	promptsMu        sync.Mutex
-	pendingApprovals map[string]chan AgentApprovalResponse
-	pendingQuestions map[string]chan AgentQuestionResponse
-
-	deskMu           sync.Mutex
-	desk             *desktop.EnginePool
-	deskHooks        *NodeDesktopTestHooks
-	deskInputWorkers map[string]*nodeFastInputWorker
-
-	secretsMu sync.Mutex
-	secrets   *secretstore.Store
-
-	projSyncMu   sync.Mutex
-	projRelays   map[string]nodeProjectRelayMeta
-	projStates   map[string]*nodeWorkspaceSyncState
-	projSyncWake chan struct{}
+	nodeID, baseURL, hostname, homeDir, stateDir          string
+	wtLocker                                              *worktree.Locker
+	client                                                *http.Client
+	onState                                               func()
+	onWorkspacesChanged                                   func([]NodeWorkspace)
+	disableWS                                             bool
+	probeHarnesses                                        func(context.Context, *harness.Registry) []NodeHarnessInfo
+	projPollInterval, projDebounce, projReconcileInterval time.Duration
+	autoUpdate                                            bool
+	updateStateDir, updateTargetPath                      string
+	updateIdleSeconds                                     int
+	updateIdleWait                                        time.Duration
+	updateNoRestart, skipCodesignVerify                   bool
+	versionOverride                                       string
+	onUpdateRestart                                       func(update.RestartRequest)
+	updMu                                                 sync.Mutex
+	updater                                               *update.Manager
+	mu                                                    sync.Mutex
+	enabled                                               bool
+	name                                                  string
+	embedProvider                                         EmbedProvider
+	priorityTier                                          string
+	priorityWeight                                        int
+	onBatteryFunc                                         func() bool
+	helloDirty                                            bool
+	perms                                                 []string
+	token, status, transport, errMsg                      string
+	connected                                             bool
+	updateState                                           string
+	workspaces                                            []NodeWorkspace
+	maxPermissionMode                                     string
+	harnesses                                             []NodeHarnessInfo
+	harnessRegistry                                       *harness.Registry
+	ownsRegistry                                          bool
+	meshPeerID                                            string
+	meshListenAddrs                                       []string
+	loopCancel                                            context.CancelFunc
+	loopDone                                              chan struct{}
+	taskBaseCtx                                           context.Context
+	taskBaseCancel                                        context.CancelFunc
+	wakeCh                                                chan struct{}
+	closed                                                bool
+	wsMu                                                  sync.Mutex
+	wsActive                                              *wsConn
+	outboundQueue                                         []WSFrame
+	tasksMu                                               sync.Mutex
+	tasks                                                 map[string]*remoteAgentTask
+	promptsMu                                             sync.Mutex
+	pendingApprovals                                      map[string]chan AgentApprovalResponse
+	pendingQuestions                                      map[string]chan AgentQuestionResponse
+	deskMu                                                sync.Mutex
+	desk                                                  *desktop.EnginePool
+	deskHooks                                             *NodeDesktopTestHooks
+	deskInputWorkers                                      map[string]*nodeFastInputWorker
+	secretsMu                                             sync.Mutex
+	secrets                                               *secretstore.Store
+	projSyncMu                                            sync.Mutex
+	projRelays                                            map[string]nodeProjectRelayMeta
+	projStates                                            map[string]*nodeWorkspaceSyncState
+	projSyncWake                                          chan struct{}
 }
 
 func NewAgent(opts AgentOptions) *Agent {
 	defID, defName := DefaultIdentity()
 	id := strings.TrimSpace(opts.NodeID)
-	if !IsValidNodeID(id) {
-		id = defID
-	}
-	name := strings.TrimSpace(opts.Name)
-	if name == "" {
-		name = defName
-	}
+	zzIf(!IsValidNodeID(id), func() { id = defID })
+	name := cmp.Or(strings.TrimSpace(opts.Name), defName)
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 40 * time.Second}
-	}
-	perms := ValidPerms(opts.Permissions)
-	prioTier := protocol.EffectivePriorityTier(opts.PriorityTier)
+	zzIf(client == nil, func() { client = &http.Client{Timeout: 40 * time.Second} })
+	perms, prioTier := ValidPerms(opts.Permissions), protocol.EffectivePriorityTier(opts.PriorityTier)
 	prioWeight := protocol.EffectivePriorityWeight(prioTier, opts.PriorityWeight)
 	taskCtx, taskCancel := context.WithCancel(context.Background())
-	a := &Agent{
-		nodeID:                id,
-		baseURL:               strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
-		hostname:              host,
-		homeDir:               home,
-		stateDir:              strings.TrimSpace(opts.StateDir),
-		wtLocker:              worktree.NewLocker(),
-		client:                client,
-		onState:               opts.OnState,
-		onWorkspacesChanged:   opts.OnWorkspacesChanged,
-		disableWS:             opts.DisableWS,
-		probeHarnesses:        opts.ProbeHarnesses,
-		projPollInterval:      opts.ProjectSyncPollInterval,
-		projDebounce:          opts.ProjectSyncDebounce,
-		projReconcileInterval: opts.ProjectSyncReconcileInterval,
-		autoUpdate:            opts.AutoUpdate,
-		updateStateDir:        strings.TrimSpace(opts.UpdateStateDir),
-		updateTargetPath:      strings.TrimSpace(opts.UpdateTargetPath),
-		updateIdleSeconds:     opts.UpdateIdleSeconds,
-		updateIdleWait:        opts.UpdateIdleWait,
-		updateNoRestart:       opts.UpdateNoRestart,
-		skipCodesignVerify:    opts.SkipCodesignVerify,
-		versionOverride:       strings.TrimSpace(opts.VersionOverride),
-		onUpdateRestart:       opts.OnUpdateRestart,
-		enabled:               opts.Enabled,
-		name:                  name,
-		embedProvider:         opts.EmbedProvider,
-		priorityTier:          prioTier,
-		priorityWeight:        prioWeight,
-		onBatteryFunc:         opts.OnBatteryFunc,
-		perms:                 perms,
-		token:                 strings.TrimSpace(opts.Token),
-		status:                "disabled",
-		workspaces:            NormalizeWorkspaces(opts.Workspaces, home),
-		maxPermissionMode:     normalizeCeilingMode(opts.MaxPermissionMode),
-		harnessRegistry:       opts.HarnessRegistry,
-		meshPeerID:            strings.TrimSpace(opts.MeshPeerID),
-		meshListenAddrs:       append([]string(nil), opts.MeshListenAddrs...),
-		taskBaseCtx:           taskCtx,
-		taskBaseCancel:        taskCancel,
-		wakeCh:                make(chan struct{}, 1),
-		tasks:                 make(map[string]*remoteAgentTask),
-		pendingApprovals:      make(map[string]chan AgentApprovalResponse),
-		pendingQuestions:      make(map[string]chan AgentQuestionResponse),
-		projRelays:            make(map[string]nodeProjectRelayMeta),
-		projStates:            make(map[string]*nodeWorkspaceSyncState),
-		projSyncWake:          make(chan struct{}, 1),
-	}
-	if opts.Enabled {
-		a.Configure(true, name, perms)
-	}
+	a := &Agent{nodeID: id, baseURL: strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"), hostname: host, homeDir: home, stateDir: strings.TrimSpace(opts.StateDir), wtLocker: worktree.NewLocker(), client: client, onState: opts.OnState, onWorkspacesChanged: opts.OnWorkspacesChanged, disableWS: opts.DisableWS, probeHarnesses: opts.ProbeHarnesses, projPollInterval: opts.ProjectSyncPollInterval, projDebounce: opts.ProjectSyncDebounce, projReconcileInterval: opts.ProjectSyncReconcileInterval, autoUpdate: opts.AutoUpdate, updateStateDir: strings.TrimSpace(opts.UpdateStateDir), updateTargetPath: strings.TrimSpace(opts.UpdateTargetPath), updateIdleSeconds: opts.UpdateIdleSeconds, updateIdleWait: opts.UpdateIdleWait, updateNoRestart: opts.UpdateNoRestart, skipCodesignVerify: opts.SkipCodesignVerify, versionOverride: strings.TrimSpace(opts.VersionOverride), onUpdateRestart: opts.OnUpdateRestart, enabled: opts.Enabled, name: name, embedProvider: opts.EmbedProvider, priorityTier: prioTier, priorityWeight: prioWeight, onBatteryFunc: opts.OnBatteryFunc, perms: perms, token: strings.TrimSpace(opts.Token), status: "disabled", workspaces: NormalizeWorkspaces(opts.Workspaces, home), maxPermissionMode: normalizeCeilingMode(opts.MaxPermissionMode), harnessRegistry: opts.HarnessRegistry, meshPeerID: strings.TrimSpace(opts.MeshPeerID), meshListenAddrs: append([]string(nil), opts.MeshListenAddrs...), taskBaseCtx: taskCtx, taskBaseCancel: taskCancel, wakeCh: make(chan struct{}, 1), tasks: make(map[string]*remoteAgentTask), pendingApprovals: make(map[string]chan AgentApprovalResponse), pendingQuestions: make(map[string]chan AgentQuestionResponse), projRelays: make(map[string]nodeProjectRelayMeta), projStates: make(map[string]*nodeWorkspaceSyncState), projSyncWake: make(chan struct{}, 1)}
+	zzIf(opts.Enabled, func() { a.Configure(true, name, perms) })
 	return a
 }
-
 func (a *Agent) notifyState() {
 	if a.onState != nil {
 		go a.onState()
 	}
 }
-
 func (a *Agent) Status() AgentStatus {
-	activeCnt := len(a.activeTaskIDs())
-	onBatt := a.isOnBattery()
+	activeCnt, onBatt := len(a.activeTaskIDs()), a.isOnBattery()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return AgentStatus{
-		Enabled:           a.enabled,
-		Connected:         a.connected,
-		Status:            a.status,
-		Transport:         a.transport,
-		Error:             a.errMsg,
-		NodeID:            a.nodeID,
-		Name:              a.name,
-		PriorityTier:      a.priorityTier,
-		PriorityWeight:    a.priorityWeight,
-		ActiveTaskCount:   activeCnt,
-		OnBattery:         onBatt,
-		Permissions:       append([]string(nil), a.perms...),
-		Harnesses:         append([]NodeHarnessInfo(nil), a.harnesses...),
-		Workspaces:        cloneNodeWorkspaces(a.workspaces),
-		MaxPermissionMode: a.maxPermissionMode,
-	}
+	return AgentStatus{Enabled: a.enabled, Connected: a.connected, Status: a.status, Transport: a.transport, Error: a.errMsg, NodeID: a.nodeID, Name: a.name, PriorityTier: a.priorityTier, PriorityWeight: a.priorityWeight, ActiveTaskCount: activeCnt, OnBattery: onBatt, Permissions: append([]string(nil), a.perms...), Harnesses: append([]NodeHarnessInfo(nil), a.harnesses...), Workspaces: cloneNodeWorkspaces(a.workspaces), MaxPermissionMode: a.maxPermissionMode}
 }
-
 func (a *Agent) SetPriority(tier string, weight int) {
 	effTier := protocol.EffectivePriorityTier(tier)
 	effWeight := protocol.EffectivePriorityWeight(effTier, weight)
 	a.mu.Lock()
-	a.priorityTier = effTier
-	a.priorityWeight = effWeight
-	a.helloDirty = true
+	a.priorityTier, a.priorityWeight, a.helloDirty = effTier, effWeight, true
 	a.mu.Unlock()
 	a.pushLiveHello()
 }
-
 func (a *Agent) SetOnBatteryFunc(fn func() bool) {
 	a.mu.Lock()
 	a.onBatteryFunc = fn
 	a.mu.Unlock()
 }
-
 func (a *Agent) isOnBattery() bool {
 	a.mu.Lock()
 	fn := a.onBatteryFunc
@@ -338,19 +217,16 @@ func (a *Agent) isOnBattery() bool {
 	}
 	return DetectOnBattery()
 }
-
 func (a *Agent) snapshotPriority() (string, int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	tier := protocol.EffectivePriorityTier(a.priorityTier)
 	return tier, protocol.EffectivePriorityWeight(tier, a.priorityWeight)
 }
-
 func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 	norm := NormalizeWorkspaces(ws, a.homeDir)
 	a.mu.Lock()
-	a.workspaces = norm
-	a.helloDirty = true
+	a.workspaces, a.helloDirty = norm, true
 	a.mu.Unlock()
 	a.wakeProjectSync()
 	a.pushLiveHello()
@@ -358,16 +234,13 @@ func (a *Agent) SetWorkspaces(ws []NodeWorkspace) {
 		go a.onWorkspacesChanged(cloneNodeWorkspaces(norm))
 	}
 }
-
 func (a *Agent) SetMaxPermissionMode(mode string) {
 	norm := normalizeCeilingMode(mode)
 	a.mu.Lock()
-	a.maxPermissionMode = norm
-	a.helloDirty = true
+	a.maxPermissionMode, a.helloDirty = norm, true
 	a.mu.Unlock()
 	a.pushLiveHello()
 }
-
 func (a *Agent) pushLiveHello() {
 	a.wsMu.Lock()
 	wsc := a.wsActive
@@ -381,7 +254,6 @@ func (a *Agent) pushLiveHello() {
 	hello := a.buildHelloPayload(context.Background())
 	_ = wsc.writeFrame(context.Background(), FrameHello, hello)
 }
-
 func (a *Agent) SetToken(token string) {
 	token = strings.TrimSpace(token)
 	a.mu.Lock()
@@ -396,48 +268,31 @@ func (a *Agent) SetToken(token string) {
 	}
 	a.mu.Unlock()
 }
-
 func (a *Agent) Configure(enabled bool, name string, perms []string) {
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return
 	}
-	prevCancel := a.loopCancel
-	prevDone := a.loopDone
-	a.loopCancel = nil
-	a.loopDone = nil
-
-	a.enabled = enabled
+	prevCancel, prevDone := a.loopCancel, a.loopDone
+	a.loopCancel, a.loopDone, a.enabled = nil, nil, enabled
 	if n := strings.TrimSpace(name); n != "" {
 		a.name = n
 	}
-	if perms != nil {
-		a.perms = ValidPerms(perms)
-	}
-	if prevCancel != nil {
-		prevCancel()
-	}
+	zzIf(perms != nil, func() { a.perms = ValidPerms(perms) })
+	zzIf(prevCancel != nil, func() { prevCancel() })
 	a.mu.Unlock()
-
-	if prevDone != nil {
-		<-prevDone
-	}
-
+	zzIf(prevDone != nil, func() { <-prevDone })
 	if !enabled {
 		a.cancelAllTasks("node agent disabled")
 		a.closeActiveWS("node disabled")
 		a.sendDisconnect()
 		a.mu.Lock()
-		a.status = "disabled"
-		a.transport = ""
-		a.connected = false
-		a.errMsg = ""
+		a.status, a.transport, a.connected, a.errMsg = "disabled", "", false, ""
 		a.mu.Unlock()
 		a.notifyState()
 		return
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	a.mu.Lock()
@@ -446,20 +301,12 @@ func (a *Agent) Configure(enabled bool, name string, perms []string) {
 		cancel()
 		return
 	}
-	if a.taskBaseCtx == nil || a.taskBaseCtx.Err() != nil {
-		a.taskBaseCtx, a.taskBaseCancel = context.WithCancel(context.Background())
-	}
-	a.status = "connecting"
-	a.connected = false
-	a.errMsg = ""
-	a.loopCancel = cancel
-	a.loopDone = done
+	zzIf(a.taskBaseCtx == nil || a.taskBaseCtx.Err() != nil, func() { a.taskBaseCtx, a.taskBaseCancel = context.WithCancel(context.Background()) })
+	a.status, a.connected, a.errMsg, a.loopCancel, a.loopDone = "connecting", false, "", cancel, done
 	a.mu.Unlock()
-
 	a.notifyState()
 	go a.loop(ctx, done)
 }
-
 func (a *Agent) Close() {
 	a.mu.Lock()
 	if a.closed {
@@ -469,105 +316,66 @@ func (a *Agent) Close() {
 	a.closed = true
 	wasEnabled := a.enabled || a.connected
 	a.enabled = false
-	cancel := a.loopCancel
-	done := a.loopDone
-	taskCancel := a.taskBaseCancel
-	a.loopCancel = nil
-	a.loopDone = nil
-	a.taskBaseCancel = nil
-	reg := a.harnessRegistry
-	ownsReg := a.ownsRegistry
-	a.harnessRegistry = nil
-	a.ownsRegistry = false
+	cancel, done, taskCancel := a.loopCancel, a.loopDone, a.taskBaseCancel
+	a.loopCancel, a.loopDone, a.taskBaseCancel = nil, nil, nil
+	reg, ownsReg := a.harnessRegistry, a.ownsRegistry
+	a.harnessRegistry, a.ownsRegistry = nil, false
 	a.mu.Unlock()
-
 	a.cancelAllTasks("node agent closed")
-	if taskCancel != nil {
-		taskCancel()
-	}
+	zzIf(taskCancel != nil, func() { taskCancel() })
 	a.closeActiveWS("node closing")
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-	if wasEnabled {
-		a.sendDisconnect()
-	}
-	if ownsReg && reg != nil {
-		reg.Close()
-	}
+	zzIf(cancel != nil, func() { cancel() })
+	zzIf(done != nil, func() { <-done })
+	zzIf(wasEnabled, func() { a.sendDisconnect() })
+	zzIf(ownsReg && reg != nil, func() { reg.Close() })
 	a.secretsMu.Lock()
 	sec := a.secrets
 	a.secrets = nil
 	a.secretsMu.Unlock()
-	if sec != nil {
-		sec.Close()
-	}
+	zzIf(sec != nil, func() { sec.Close() })
 	a.closeDesktopInputWorkers()
 	a.deskMu.Lock()
 	d := a.desk
 	a.desk = nil
 	a.deskMu.Unlock()
-	if d != nil {
-		d.Close()
-	}
+	zzIf(d != nil, func() { d.Close() })
 }
-
 func (a *Agent) desktopPool() *desktop.EnginePool {
 	a.deskMu.Lock()
 	defer a.deskMu.Unlock()
-	if a.desk == nil {
-		a.desk = desktop.NewEnginePool(desktop.VirtualConfig{})
-	}
+	zzIf(a.desk == nil, func() { a.desk = desktop.NewEnginePool(desktop.VirtualConfig{}) })
 	return a.desk
 }
-
-func (a *Agent) desktopEngine() *desktop.Engine {
-	return a.desktopPool().Default()
-}
-
+func (a *Agent) desktopEngine() *desktop.Engine { return a.desktopPool().Default() }
 func (a *Agent) setState(status string, connected bool, errMsg string) {
 	a.mu.Lock()
 	changed := a.status != status || a.connected != connected || a.errMsg != errMsg
-	a.status = status
-	a.connected = connected
-	a.errMsg = errMsg
+	a.status, a.connected, a.errMsg = status, connected, errMsg
 	a.mu.Unlock()
-	if changed {
-		a.notifyState()
-	}
+	zzIf(changed, func() { a.notifyState() })
 }
-
 func (a *Agent) snapshot() (name string, perms []string, token string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.name, append([]string(nil), a.perms...), a.token
 }
-
 func (a *Agent) hasPerm(perm string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Contains(a.perms, perm)
 }
-
 func (a *Agent) setTransport(tr string) {
 	a.mu.Lock()
 	a.transport = tr
 	a.mu.Unlock()
 }
-
 func (a *Agent) closeActiveWS(reason string) {
 	a.wsMu.Lock()
 	wsc := a.wsActive
 	a.wsActive = nil
 	a.wsMu.Unlock()
-	if wsc != nil {
-		wsc.closeNormal(reason)
-	}
+	zzIf(wsc != nil, func() { wsc.closeNormal(reason) })
 }
-
 func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	syncDone := make(chan struct{})
@@ -616,12 +424,9 @@ func (a *Agent) loop(ctx context.Context, done chan struct{}) {
 		case <-ctx.Done():
 			return
 		}
-		if err != nil && backoff < 8*time.Second {
-			backoff *= 2
-		}
+		zzIf(err != nil && backoff < 8*time.Second, func() { backoff *= 2 })
 	}
 }
-
 func (a *Agent) runPollLoop(ctx context.Context) {
 	a.setTransport("poll")
 	backoff := 2 * time.Second
@@ -653,9 +458,7 @@ func (a *Agent) runPollLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-			if backoff < 8*time.Second {
-				backoff *= 2
-			}
+			zzIf(backoff < 8*time.Second, func() { backoff *= 2 })
 			continue
 		}
 		backoff = 2 * time.Second
@@ -666,7 +469,6 @@ func (a *Agent) runPollLoop(ctx context.Context) {
 		}
 	}
 }
-
 func (a *Agent) wsEndpointURL() (string, error) {
 	u, err := url.Parse(a.baseURL)
 	if err != nil {
@@ -684,7 +486,6 @@ func (a *Agent) wsEndpointURL() (string, error) {
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/nodes/ws"
 	return u.String(), nil
 }
-
 func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode int, err error) {
 	wsURL, err := a.wsEndpointURL()
 	if err != nil {
@@ -692,22 +493,15 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	}
 	_, _, token := a.snapshot()
 	hdr := http.Header{}
-	if token != "" {
-		hdr.Set("Authorization", "Bearer "+token)
-	}
+	zzIf(token != "", func() { hdr.Set("Authorization", "Bearer "+token) })
 	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
-	rawConn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
-		HTTPClient: a.client,
-		HTTPHeader: hdr,
-	})
+	rawConn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{HTTPClient: a.client, HTTPHeader: hdr})
 	dialCancel()
 	if err != nil {
 		code := 0
 		if resp != nil {
 			code = resp.StatusCode
-			if resp.Body != nil {
-				_ = resp.Body.Close()
-			}
+			zzIf(resp.Body != nil, func() { _ = resp.Body.Close() })
 		}
 		if code == http.StatusNotFound || code == http.StatusMethodNotAllowed || code == http.StatusNotImplemented {
 			return true, code, err
@@ -715,7 +509,6 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		return false, code, err
 	}
 	defer rawConn.CloseNow()
-
 	wsc := newWSConn(rawConn)
 	a.mu.Lock()
 	a.helloDirty = false
@@ -724,7 +517,6 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	if err := wsc.writeFrame(ctx, FrameHello, hello); err != nil {
 		return false, 0, err
 	}
-
 	ackCtx, ackCancel := context.WithTimeout(ctx, wsHelloTimeout)
 	ackFrame, err := wsc.readFrame(ackCtx)
 	ackCancel()
@@ -739,31 +531,21 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		return false, 0, err
 	}
 	if !ack.OK {
-		if ack.Error == "" {
-			ack.Error = "node registration rejected"
-		}
+		ack.Error = cmp.Or(ack.Error, "node registration rejected")
 		return false, 0, errors.New(ack.Error)
 	}
-
 	if werr := a.flushOutboundAndActivate(ctx, wsc, wsc.writeRawFrame); werr != nil {
 		return false, 0, werr
 	}
-
 	a.mu.Lock()
 	dirty := a.helloDirty
 	a.mu.Unlock()
-	if dirty {
-		a.pushLiveHello()
-	}
-
+	zzIf(dirty, func() { a.pushLiveHello() })
 	defer func() {
 		a.wsMu.Lock()
-		if a.wsActive == wsc {
-			a.wsActive = nil
-		}
+		zzIf(a.wsActive == wsc, func() { a.wsActive = nil })
 		a.wsMu.Unlock()
 	}()
-
 	a.setTransport("ws")
 	a.setState("connected", true, "")
 	a.emitDiag("info", "node", "agent ws connected", map[string]string{"nodeId": a.nodeID})
@@ -771,10 +553,8 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	if ack.UpdateOffer != nil {
 		go a.handleHubUpdateOffer(ctx, *ack.UpdateOffer)
 	}
-
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
-
 	go func() {
 		ticker := time.NewTicker(wsKeepalivePeriod)
 		defer ticker.Stop()
@@ -787,7 +567,6 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		}
 	}()
-
 	for {
 		frame, rerr := wsc.readFrame(connCtx)
 		if rerr != nil {
@@ -816,24 +595,16 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		case FrameAgentCancel:
 			var req AgentCancelRequest
-			if json.Unmarshal(frame.Payload, &req) == nil {
-				a.handleAgentCancel(req)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &req) == nil, func() { a.handleAgentCancel(req) })
 		case FrameAgentApprovalResp:
 			var resp AgentApprovalResponse
-			if json.Unmarshal(frame.Payload, &resp) == nil {
-				a.deliverApprovalResponse(resp)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &resp) == nil, func() { a.deliverApprovalResponse(resp) })
 		case FrameAgentQuestionResp:
 			var resp AgentQuestionResponse
-			if json.Unmarshal(frame.Payload, &resp) == nil {
-				a.deliverQuestionResponse(resp)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &resp) == nil, func() { a.deliverQuestionResponse(resp) })
 		case FrameProjectSyncNotify:
 			var notify ProjectSyncNotifyPayload
-			if json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "" {
-				a.handleProjectSyncNotify(notify)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &notify) == nil && strings.TrimSpace(notify.ProjectID) != "", func() { a.handleProjectSyncNotify(notify) })
 		case FrameUpdateAvailable:
 			var offer NodeUpdateOffer
 			if json.Unmarshal(frame.Payload, &offer) == nil && strings.TrimSpace(offer.Version) != "" {
@@ -846,21 +617,16 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		case FrameDesktopInput:
 			var req DesktopFastInputFrame
-			if json.Unmarshal(frame.Payload, &req) == nil {
-				a.handleFastDesktopInput(connCtx, req)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &req) == nil, func() { a.handleFastDesktopInput(connCtx, req) })
 		}
 	}
 }
-
 func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) {
 	if a == nil || strings.TrimSpace(msg) == "" {
 		return
 	}
 	lvl := diaglog.NormalizeLevel(level)
-	if lvl == "warn" || lvl == "error" {
-		log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields)
-	}
+	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields) })
 	a.wsMu.Lock()
 	wsc := a.wsActive
 	a.wsMu.Unlock()
@@ -868,78 +634,45 @@ func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) 
 		return
 	}
 	name, _, _ := a.snapshot()
-	entry := diaglog.Entry{
-		TS:         time.Now().UTC().UnixMilli(),
-		Level:      lvl,
-		Source:     "node",
-		SourceID:   a.nodeID,
-		SourceName: name,
-		Category:   category,
-		Message:    msg,
-		Fields:     fields,
-	}
+	entry := diaglog.Entry{TS: time.Now().UTC().UnixMilli(), Level: lvl, Source: "node", SourceID: a.nodeID, SourceName: name, Category: category, Message: msg, Fields: fields}
 	go func() {
 		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = wsc.writeFrame(wctx, FrameDiagLog, DiagLogPayload{Entries: []diaglog.Entry{entry}})
 	}()
 }
-
 func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command) {
 	timeout := time.Duration(cmd.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	if timeout > 5*time.Minute {
-		timeout = 5 * time.Minute
-	}
+	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
+	zzIf(timeout > 5*time.Minute, func() { timeout = 5 * time.Minute })
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
-
 	res := a.execute(ctx, cmd)
-	res.CallID = cmd.CallID
-	res.NodeID = a.nodeID
+	res.CallID, res.NodeID = cmd.CallID, a.nodeID
 	_ = wsc.writeFrame(parentCtx, FrameRPCResult, res)
 }
-
 func (a *Agent) capabilities() []string {
-	caps := []string{
-		protocol.CapNodeExecEnv,
-		protocol.CapNodeExecPlane,
-		protocol.CapNodeBrowserProfile,
-		protocol.CapNodeDesktopPermissions,
-		protocol.CapNodeDesktopPower,
-	}
+	caps := []string{protocol.CapNodeExecEnv, protocol.CapNodeExecPlane, protocol.CapNodeBrowserProfile, protocol.CapNodeDesktopPermissions, protocol.CapNodeDesktopPower}
 	if !a.disableWS {
 		caps = append(caps, protocol.CapNodeWS)
-		if a.hasPerm(PermDesktop) {
-			caps = append(caps, protocol.CapNodeDesktopV2Video)
-		}
+		zzIf(a.hasPerm(PermDesktop), func() { caps = append(caps, protocol.CapNodeDesktopV2Video) })
 	}
 	if a.hasPerm(PermAgent) {
 		caps = append(caps, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeWorktrees)
 	}
-	if a.hasPerm(PermFiles) {
-		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
-	}
-	if runtime.GOOS == "linux" && a.desktopPool().VirtualSupported() {
-		caps = append(caps, protocol.CapNodeVirtualSlots)
-	}
-	if a.autoUpdate && a.nodeInstallTarget().Supported {
-		caps = append(caps, protocol.CapNodeSelfUpdate)
-	}
+	zzIf(a.hasPerm(PermFiles), func() { caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync) })
+	zzIf(runtime.GOOS == "linux" && a.desktopPool().VirtualSupported(), func() { caps = append(caps, protocol.CapNodeVirtualSlots) })
+	zzIf(a.autoUpdate && a.nodeInstallTarget().Supported, func() { caps = append(caps, protocol.CapNodeSelfUpdate) })
 	if models, _ := a.snapshotEmbedding(); len(models) > 0 {
 		caps = append(caps, protocol.CapNodeEmbedding)
 	}
 	return protocol.NormalizeCapabilities(caps)
 }
-
 func (a *Agent) SetEmbedProvider(p EmbedProvider) {
 	a.mu.Lock()
 	a.embedProvider = p
 	a.mu.Unlock()
 }
-
 func (a *Agent) snapshotEmbedding() ([]string, bool) {
 	a.mu.Lock()
 	p := a.embedProvider
@@ -953,7 +686,6 @@ func (a *Agent) snapshotEmbedding() ([]string, bool) {
 	}
 	return append([]string(nil), models...), p.IsWarm("")
 }
-
 func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	name, perms, token := a.snapshot()
 	prioTier, prioWeight := a.snapshotPriority()
@@ -964,59 +696,24 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		harnessesProbed = true
 	}
 	a.mu.Lock()
-	updSt := a.updateState
-	meshPeerID := a.meshPeerID
-	meshListenAddrs := append([]string(nil), a.meshListenAddrs...)
+	updSt, meshPeerID, meshListenAddrs := a.updateState, a.meshPeerID, append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
-	target := a.nodeInstallTarget()
-	ver := strings.TrimSpace(a.versionOverride)
-	if ver == "" {
-		ver = protocol.AppVersion
-	}
+	target, ver := a.nodeInstallTarget(), cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion)
 	embedModels, embedWarm := a.snapshotEmbedding()
-	payload, _ := json.Marshal(PollRequest{
-		ID:                  a.nodeID,
-		Name:                name,
-		OS:                  runtime.GOOS,
-		Arch:                runtime.GOARCH,
-		Hostname:            a.hostname,
-		HomeDir:             a.homeDir,
-		PriorityTier:        prioTier,
-		PriorityWeight:      prioWeight,
-		ActiveTaskCount:     len(a.activeTaskIDs()),
-		OnBattery:           a.isOnBattery(),
-		Permissions:         perms,
-		ProtocolVersion:     protocol.CurrentProtocol,
-		Capabilities:        a.capabilities(),
-		Version:             ver,
-		InstallKind:         target.Kind,
-		SelfUpdateSupported: target.Supported,
-		UpdateState:         updSt,
-		Harnesses:           harnesses,
-		HarnessesProbed:     harnessesProbed,
-		Workspaces:          a.snapshotWorkspaces(),
-		MeshPeerID:          meshPeerID,
-		MeshListenAddrs:     meshListenAddrs,
-		EmbeddingModels:     embedModels,
-		EmbeddingWarm:       embedWarm,
-	})
+	payload, _ := json.Marshal(PollRequest{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(a.activeTaskIDs()), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: a.snapshotWorkspaces(), MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.baseURL+"/api/nodes/poll", bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNoContent {
 		return nil, resp.StatusCode, nil
 	}
@@ -1039,7 +736,6 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	}
 	return &cmd, resp.StatusCode, nil
 }
-
 func (a *Agent) sendDisconnect() {
 	if a.baseURL == "" {
 		return
@@ -1053,29 +749,19 @@ func (a *Agent) sendDisconnect() {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
 	if resp, err := a.client.Do(req); err == nil {
 		resp.Body.Close()
 	}
 }
-
 func (a *Agent) runCommand(parentCtx context.Context, cmd Command) {
 	timeout := time.Duration(cmd.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	if timeout > 5*time.Minute {
-		timeout = 5 * time.Minute
-	}
+	zzIf(timeout <= 0, func() { timeout = 60 * time.Second })
+	zzIf(timeout > 5*time.Minute, func() { timeout = 5 * time.Minute })
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
-
 	res := a.execute(ctx, cmd)
-	res.CallID = cmd.CallID
-	res.NodeID = a.nodeID
-
+	res.CallID, res.NodeID = cmd.CallID, a.nodeID
 	_, _, token := a.snapshot()
 	postCtx, postCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer postCancel()
@@ -1085,14 +771,11 @@ func (a *Agent) runCommand(parentCtx context.Context, cmd Command) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
 	if resp, err := a.client.Do(req); err == nil {
 		resp.Body.Close()
 	}
 }
-
 func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 	reqPerm, err := RequiredPermForCall(cmd.Action, cmd.Args)
 	if err != nil {
@@ -1101,7 +784,6 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 	if reqPerm != "" && !a.hasPerm(reqPerm) {
 		return Result{OK: false, Error: fmt.Sprintf("%q permission is not enabled on this host", PermLabel(reqPerm))}
 	}
-
 	switch cmd.Action {
 	case "embed":
 		return a.execEmbed(ctx, cmd.Args)
@@ -1153,10 +835,7 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 		return a.runOSAScript(ctx, cmd.Args)
 	case "open":
 		return a.openTarget(ctx, cmd.Args)
-	case "desktop_status", "desktop_permissions", "desktop_permission_request",
-		"desktop_windows", "desktop_focus",
-		"desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input",
-		"desktop_setup", "desktop_power":
+	case "desktop_status", "desktop_permissions", "desktop_permission_request", "desktop_windows", "desktop_focus", "desktop_frame", "desktop_thumb", "desktop_input", "desktop_stream_set_input", "desktop_setup", "desktop_power":
 		return a.execDesktop(ctx, cmd.Action, cmd.Args)
 	default:
 		return Result{OK: false, Error: fmt.Sprintf("unsupported action %q", cmd.Action)}

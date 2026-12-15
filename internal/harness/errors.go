@@ -9,22 +9,12 @@ import (
 )
 
 var http429Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*429\b|"(?:status(?:_?code)?|code)"\s*:\s*429\b|\b429\s+(?:too many|rate|quota|resource_exhausted|overloaded)\b|[([]429[)\]])`)
-
 var http529Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*529\b|"(?:status(?:_?code)?|code)"\s*:\s*529\b|\b529\s+(?:overloaded|service|too many)\b|[([]529[)\]])`)
-
 var httpTransient5xxRegex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*(?:502|503|504)\b|"(?:status(?:_?code)?|code)"\s*:\s*(?:502|503|504)\b|\b(?:502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+time[- ]?out)\b|[([]50[234][)\]])`)
 
 type ErrorKind string
 
-const (
-	ErrorKindNone         ErrorKind = ""
-	ErrorKindUsageLimit   ErrorKind = "usage_limit"
-	ErrorKindTransient    ErrorKind = "transient"
-	ErrorKindAuthRequired ErrorKind = "auth_required"
-	ErrorKindTimeout      ErrorKind = "timeout"
-	ErrorKindCancelled    ErrorKind = "cancelled"
-	ErrorKindRuntime      ErrorKind = "runtime_error"
-)
+const ErrorKindNone, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindAuthRequired, ErrorKindTimeout, ErrorKindCancelled, ErrorKindRuntime ErrorKind = "", "usage_limit", "transient", "auth_required", "timeout", "cancelled", "runtime_error"
 
 type ClassifiedError struct {
 	Kind      ErrorKind `json:"kind"`
@@ -42,11 +32,7 @@ func (e ClassifiedError) Error() string {
 	}
 	return string(e.Kind)
 }
-
-func (e ClassifiedError) Unwrap() error {
-	return e.Err
-}
-
+func (e ClassifiedError) Unwrap() error { return e.Err }
 func (e ClassifiedError) IsTransientRetryable() bool {
 	return e.Retryable && (e.Kind == ErrorKindUsageLimit || e.Kind == ErrorKindTransient)
 }
@@ -55,10 +41,7 @@ type InterruptedAfterError struct {
 	Cause string
 }
 
-func (e *InterruptedAfterError) Error() string {
-	return e.Cause
-}
-
+func (e *InterruptedAfterError) Error() string { return e.Cause }
 func ClassifyError(err error, stderr string) ClassifiedError {
 	errMsg := ""
 	if err != nil {
@@ -68,155 +51,36 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if err == nil && stderrTrim == "" {
 		return ClassifiedError{Kind: ErrorKindNone}
 	}
-
 	msg := errMsg
 	if msg == "" {
 		msg = stderrTrim
 	} else if stderrTrim != "" && !strings.Contains(msg, stderrTrim) {
 		msg = msg + ": " + stderrTrim
 	}
-
 	if errors.Is(err, context.DeadlineExceeded) {
-		return ClassifiedError{
-			Kind:      ErrorKindTimeout,
-			Message:   msg,
-			Retryable: true,
-			Err:       err,
-		}
+		return ClassifiedError{Kind: ErrorKindTimeout, Message: msg, Retryable: true, Err: err}
 	}
 	if errors.Is(err, context.Canceled) {
-		return ClassifiedError{
-			Kind:      ErrorKindCancelled,
-			Message:   msg,
-			Retryable: false,
-			Err:       err,
-		}
+		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
-
 	combined := strings.ToLower(errMsg + "\n" + stderrTrim)
-
-	if containsAny(combined,
-		"rate limit",
-		"rate_limit",
-		"ratelimit",
-		"too many requests",
-		"http 429",
-		"status 429",
-		"status: 429",
-		"code 429",
-		"usage limit",
-		"usage_limit",
-		"hit your limit",
-		"quota exceeded",
-		"exceeded your current quota",
-		"insufficient_quota",
-		"credit balance is too low",
-		"resource_exhausted",
-		"overloaded_error",
-		"is overloaded",
-		"server overloaded",
-		"api overloaded",
-		"service overloaded",
-		"temporarily overloaded",
-		"http 529",
-		"status 529",
-		"status: 529",
-		"code 529",
-	) || http429Regex.MatchString(combined) || http529Regex.MatchString(combined) {
-		return ClassifiedError{
-			Kind:      ErrorKindUsageLimit,
-			Message:   msg,
-			Retryable: true,
-			Err:       err,
-		}
+	if containsAny(combined, "rate limit", "rate_limit", "ratelimit", "too many requests", "http 429", "status 429", "status: 429", "code 429", "usage limit", "usage_limit", "hit your limit", "quota exceeded", "exceeded your current quota", "insufficient_quota", "credit balance is too low", "resource_exhausted", "overloaded_error", "is overloaded", "server overloaded", "api overloaded", "service overloaded", "temporarily overloaded", "http 529", "status 529", "status: 529", "code 529") || http429Regex.MatchString(combined) || http529Regex.MatchString(combined) {
+		return ClassifiedError{Kind: ErrorKindUsageLimit, Message: msg, Retryable: true, Err: err}
 	}
-
-	if containsAny(combined,
-		"unauthorized",
-		"authentication failed",
-		"authentication required",
-		"authentication_error",
-		"invalid api key",
-		"invalid_api_key",
-		"missing api key",
-		"api key is required",
-		"not logged in",
-		"login required",
-		"please login",
-		"please run login",
-		"auth required",
-		"reauthenticate",
-		"http 401",
-		"status 401",
-		"status: 401",
-		"401 unauthorized",
-		"token expired",
-		"expired token",
-	) {
-		return ClassifiedError{
-			Kind:      ErrorKindAuthRequired,
-			Message:   msg,
-			Retryable: false,
-			Err:       err,
-		}
+	if containsAny(combined, "unauthorized", "authentication failed", "authentication required", "authentication_error", "invalid api key", "invalid_api_key", "missing api key", "api key is required", "not logged in", "login required", "please login", "please run login", "auth required", "reauthenticate", "http 401", "status 401", "status: 401", "401 unauthorized", "token expired", "expired token") {
+		return ClassifiedError{Kind: ErrorKindAuthRequired, Message: msg, Retryable: false, Err: err}
 	}
-
-	if errors.Is(err, io.ErrUnexpectedEOF) || containsAny(combined,
-		"bad gateway",
-		"service unavailable",
-		"gateway timeout",
-		"gateway time-out",
-		"connection reset",
-		"econnreset",
-		"connection refused",
-		"econnrefused",
-		"unexpected eof",
-		"broken pipe",
-		"epipe",
-	) || httpTransient5xxRegex.MatchString(combined) {
-		return ClassifiedError{
-			Kind:      ErrorKindTransient,
-			Message:   msg,
-			Retryable: true,
-			Err:       err,
-		}
+	if errors.Is(err, io.ErrUnexpectedEOF) || containsAny(combined, "bad gateway", "service unavailable", "gateway timeout", "gateway time-out", "connection reset", "econnreset", "connection refused", "econnrefused", "unexpected eof", "broken pipe", "epipe") || httpTransient5xxRegex.MatchString(combined) {
+		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
 	}
-
-	if containsAny(combined,
-		"timed out",
-		"timeout",
-		"deadline exceeded",
-	) {
-		return ClassifiedError{
-			Kind:      ErrorKindTimeout,
-			Message:   msg,
-			Retryable: true,
-			Err:       err,
-		}
+	if containsAny(combined, "timed out", "timeout", "deadline exceeded") {
+		return ClassifiedError{Kind: ErrorKindTimeout, Message: msg, Retryable: true, Err: err}
 	}
-
-	if containsAny(combined,
-		"interrupted",
-		"context canceled",
-		"cancelled",
-		"canceled",
-	) {
-		return ClassifiedError{
-			Kind:      ErrorKindCancelled,
-			Message:   msg,
-			Retryable: false,
-			Err:       err,
-		}
+	if containsAny(combined, "interrupted", "context canceled", "cancelled", "canceled") {
+		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
-
-	return ClassifiedError{
-		Kind:      ErrorKindRuntime,
-		Message:   msg,
-		Retryable: false,
-		Err:       err,
-	}
+	return ClassifiedError{Kind: ErrorKindRuntime, Message: msg, Retryable: false, Err: err}
 }
-
 func containsAny(haystack string, needles ...string) bool {
 	for _, needle := range needles {
 		if strings.Contains(haystack, needle) {
@@ -233,7 +97,6 @@ type HarnessCapabilities struct {
 	PermissionModes []string `json:"permissionModes,omitempty"`
 	UsageLimitAware bool     `json:"usageLimitAware"`
 }
-
 type HarnessCapabilityProvider interface {
 	HarnessCapabilities() HarnessCapabilities
 }
@@ -250,13 +113,7 @@ func HarnessCapabilitiesOf(h Harness) HarnessCapabilities {
 		return caps
 	}
 	permCaps := CapabilitiesOf(h)
-	caps := HarnessCapabilities{
-		Streaming:       true,
-		Interrupt:       true,
-		SessionResume:   true,
-		PermissionModes: permCaps.Modes,
-		UsageLimitAware: true,
-	}
+	caps := HarnessCapabilities{Streaming: true, Interrupt: true, SessionResume: true, PermissionModes: permCaps.Modes, UsageLimitAware: true}
 	switch h.(type) {
 	case *ClaudeHarness, *OpenCodeHarness, *CodexHarness, *ACPHarness, *AgyHarness, *DshHarness, *PiHarness:
 		return caps

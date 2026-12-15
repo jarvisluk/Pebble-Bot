@@ -1,6 +1,7 @@
 package project
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,28 +17,18 @@ import (
 
 type MirrorManager struct {
 	mirrorsDir string
-
 	mu         sync.Mutex
 	locks      map[string]*sync.Mutex
 	configured map[string]bool
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
-	return &MirrorManager{
-		mirrorsDir: filepath.Clean(strings.TrimSpace(mirrorsDir)),
-		locks:      make(map[string]*sync.Mutex),
-		configured: make(map[string]bool),
-	}
+	return &MirrorManager{mirrorsDir: filepath.Clean(strings.TrimSpace(mirrorsDir)), locks: make(map[string]*sync.Mutex), configured: make(map[string]bool)}
 }
-
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
 }
-
-func (m *MirrorManager) MirrorsDir() string {
-	return m.mirrorsDir
-}
-
+func (m *MirrorManager) MirrorsDir() string { return m.mirrorsDir }
 func (m *MirrorManager) lockProject(projectID string) func() {
 	m.mu.Lock()
 	pm, ok := m.locks[projectID]
@@ -49,7 +40,6 @@ func (m *MirrorManager) lockProject(projectID string) func() {
 	pm.Lock()
 	return pm.Unlock
 }
-
 func (m *MirrorManager) MirrorPath(projectID string) (string, error) {
 	if err := ValidateProjectID(projectID); err != nil {
 		return "", err
@@ -62,13 +52,11 @@ func (m *MirrorManager) MirrorPath(projectID string) (string, error) {
 		return "", err
 	}
 	target := filepath.Join(baseAbs, projectID+".git")
-	rel, err := filepath.Rel(baseAbs, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.Contains(rel, string(os.PathSeparator)) {
+	if rel, err := filepath.Rel(baseAbs, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.Contains(rel, string(os.PathSeparator)) {
 		return "", newError(ErrCodeInvalidProjectID, fmt.Sprintf("project id %q escapes mirrors directory", projectID), nil)
 	}
 	return target, nil
 }
-
 func (m *MirrorManager) MirrorExists(projectID string) bool {
 	p, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -77,7 +65,6 @@ func (m *MirrorManager) MirrorExists(projectID string) bool {
 	info, err := os.Stat(filepath.Join(p, "HEAD"))
 	return err == nil && !info.IsDir()
 }
-
 func (m *MirrorManager) EnsureMirror(ctx context.Context, projectID string) (string, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -95,7 +82,6 @@ func (m *MirrorManager) EnsureMirror(ctx context.Context, projectID string) (str
 	defer unlock()
 	return m.ensureMirrorLocked(ctx, mirrorPath)
 }
-
 func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(mirrorPath), 0o750); err != nil {
 		return "", fmt.Errorf("create mirrors directory: %w", err)
@@ -107,30 +93,18 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 			}
 		}
 	}
-
-	settings := [][2]string{
-		{"core.logAllRefUpdates", "true"},
-		{"core.hooksPath", os.DevNull},
-		{"receive.denyNonFastForwards", "false"},
-		{"receive.denyDeletes", "false"},
-		{"http.receivepack", "true"},
-		{"uploadpack.allowFilter", "true"},
-		{"uploadpack.allowAnySHA1InWant", "true"},
-	}
+	settings := [][2]string{{"core.logAllRefUpdates", "true"}, {"core.hooksPath", os.DevNull}, {"receive.denyNonFastForwards", "false"}, {"receive.denyDeletes", "false"}, {"http.receivepack", "true"}, {"uploadpack.allowFilter", "true"}, {"uploadpack.allowAnySHA1InWant", "true"}}
 	for _, kv := range settings {
 		if _, err := runGit(ctx, mirrorPath, nil, nil, "config", kv[0], kv[1]); err != nil {
 			return "", err
 		}
 	}
 	m.mu.Lock()
-	if m.configured == nil {
-		m.configured = make(map[string]bool)
-	}
+	zzIf(m.configured == nil, func() { m.configured = make(map[string]bool) })
 	m.configured[mirrorPath] = true
 	m.mu.Unlock()
 	return mirrorPath, nil
 }
-
 func (m *MirrorManager) DeleteMirror(projectID string) error {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -146,7 +120,6 @@ func (m *MirrorManager) DeleteMirror(projectID string) error {
 	}
 	return nil
 }
-
 func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string, bool) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -179,11 +152,9 @@ func (m *MirrorManager) CloneBareFromUpstream(ctx context.Context, projectID, up
 	}
 	return m.fetchUpstreamInternal(ctx, projectID, upstreamURL, credEnvVar, true)
 }
-
 func (m *MirrorManager) FetchUpstream(ctx context.Context, projectID, upstreamURL, credEnvVar string) (*UpstreamFetchResult, error) {
 	return m.fetchUpstreamInternal(ctx, projectID, upstreamURL, credEnvVar, false)
 }
-
 func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, upstreamURL, credEnvVar string, ensureIfMissing bool) (*UpstreamFetchResult, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -198,10 +169,8 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 	if err := ValidateCredEnvVar(credEnvVar); err != nil {
 		return nil, err
 	}
-
 	unlock := m.lockProject(projectID)
 	defer unlock()
-
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		if !ensureIfMissing && upstreamURL == "" {
 			return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
@@ -210,7 +179,6 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 			return nil, err
 		}
 	}
-
 	effectiveURL := upstreamURL
 	if effectiveURL == "" {
 		existing, err := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
@@ -223,50 +191,26 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 			return nil, err
 		}
 	}
-
 	beforeDigest := mirrorPrefixDigest(ctx, mirrorPath, UpstreamRefsPrefix)
-
 	authEnv, err := prepareGitAuth(gitAuthConfig{CredEnvVar: credEnvVar})
 	if err != nil {
 		return nil, err
 	}
 	defer authEnv.cleanup()
-
-	_, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets,
-		"fetch", "--prune", "--no-tags", UpstreamRemoteName,
-		"+refs/heads/*:refs/upstream/heads/*",
-		"+refs/tags/*:refs/upstream/tags/*",
-	)
+	_, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*")
 	if err != nil {
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
-
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)
 	if defaultBranch != "" {
 		if _, err := runGit(ctx, mirrorPath, nil, nil, "symbolic-ref", "refs/upstream/HEAD", "refs/upstream/heads/"+defaultBranch); err != nil {
 		}
 	}
-
-	afterDigest := mirrorPrefixDigest(ctx, mirrorPath, UpstreamRefsPrefix)
-	branches := listPrefixRefNames(ctx, mirrorPath, "refs/upstream/heads")
-	tags := listPrefixRefNames(ctx, mirrorPath, "refs/upstream/tags")
-	if defaultBranch == "" {
-		defaultBranch = guessDefaultBranch(branches)
-	}
+	afterDigest, branches, tags := mirrorPrefixDigest(ctx, mirrorPath, UpstreamRefsPrefix), listPrefixRefNames(ctx, mirrorPath, "refs/upstream/heads"), listPrefixRefNames(ctx, mirrorPath, "refs/upstream/tags")
+	zzIf(defaultBranch == "", func() { defaultBranch = guessDefaultBranch(branches) })
 	rootCommit := detectMirrorRootCommit(ctx, mirrorPath, defaultBranch)
-
-	return &UpstreamFetchResult{
-		ProjectID:     projectID,
-		UpstreamURL:   SanitizeURL(effectiveURL),
-		DefaultBranch: defaultBranch,
-		RootCommit:    rootCommit,
-		BranchCount:   len(branches),
-		TagCount:      len(tags),
-		Changed:       beforeDigest != afterDigest,
-		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	return &UpstreamFetchResult{ProjectID: projectID, UpstreamURL: SanitizeURL(effectiveURL), DefaultBranch: defaultBranch, RootCommit: rootCommit, BranchCount: len(branches), TagCount: len(tags), Changed: beforeDigest != afterDigest, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
 }
-
 func configureUpstreamRemoteLocked(ctx context.Context, mirrorPath, upstreamURL string) error {
 	if _, err := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url"); err != nil {
 		if _, err2 := runGit(ctx, mirrorPath, nil, nil, "remote", "add", UpstreamRemoteName, upstreamURL); err2 != nil {
@@ -292,7 +236,6 @@ func configureUpstreamRemoteLocked(ctx context.Context, mirrorPath, upstreamURL 
 	}
 	return nil
 }
-
 func detectUpstreamDefaultBranch(ctx context.Context, mirrorPath string, authEnv *gitExecEnv, _ string) string {
 	out, err := runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "ls-remote", "--symref", UpstreamRemoteName, "HEAD")
 	if err != nil {
@@ -311,7 +254,6 @@ func detectUpstreamDefaultBranch(ctx context.Context, mirrorPath string, authEnv
 	}
 	return ""
 }
-
 func mirrorPrefixDigest(ctx context.Context, mirrorPath, prefix string) string {
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
 	if err != nil || strings.TrimSpace(out) == "" {
@@ -320,7 +262,6 @@ func mirrorPrefixDigest(ctx context.Context, mirrorPath, prefix string) string {
 	sum := sha256.Sum256([]byte(out))
 	return hex.EncodeToString(sum[:])
 }
-
 func listPrefixRefNames(ctx context.Context, mirrorPath, prefix string) []string {
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || strings.TrimSpace(out) == "" {
@@ -330,13 +271,10 @@ func listPrefixRefNames(ctx context.Context, mirrorPath, prefix string) []string
 	var names []string
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, strip) {
-			names = append(names, strings.TrimPrefix(line, strip))
-		}
+		zzIf(strings.HasPrefix(line, strip), func() { names = append(names, strings.TrimPrefix(line, strip)) })
 	}
 	return names
 }
-
 func guessDefaultBranch(branches []string) string {
 	for _, want := range []string{"main", "master"} {
 		for _, b := range branches {
@@ -350,12 +288,9 @@ func guessDefaultBranch(branches []string) string {
 	}
 	return ""
 }
-
 func detectMirrorRootCommit(ctx context.Context, mirrorPath, defaultBranch string) string {
 	candidates := make([]string, 0, 4)
-	if defaultBranch != "" {
-		candidates = append(candidates, "refs/upstream/heads/"+defaultBranch)
-	}
+	zzIf(defaultBranch != "", func() { candidates = append(candidates, "refs/upstream/heads/"+defaultBranch) })
 	candidates = append(candidates, "refs/upstream/heads/main", "refs/upstream/heads/master")
 	for _, ref := range candidates {
 		if sha, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--first-parent", ref, "--"); err == nil {
@@ -370,7 +305,6 @@ func detectMirrorRootCommit(ctx context.Context, mirrorPath, defaultBranch strin
 	}
 	return lastNonEmptyLine(out)
 }
-
 func normalizeTimestampUTC(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -381,7 +315,6 @@ func normalizeTimestampUTC(raw string) string {
 	}
 	return s
 }
-
 func isAfterTimestamp(cand, best string) bool {
 	if cand == "" {
 		return false
@@ -390,31 +323,25 @@ func isAfterTimestamp(cand, best string) bool {
 		return true
 	}
 	tCand, err1 := time.Parse(time.RFC3339, cand)
-	tBest, err2 := time.Parse(time.RFC3339, best)
-	if err1 == nil && err2 == nil {
+	if tBest, err2 := time.Parse(time.RFC3339, best); err1 == nil && err2 == nil {
 		return tCand.After(tBest)
 	}
 	return cand > best
 }
-
 func equalTimestamp(a, b string) bool {
 	if a == b {
 		return true
 	}
 	tA, err1 := time.Parse(time.RFC3339, a)
-	tB, err2 := time.Parse(time.RFC3339, b)
-	if err1 == nil && err2 == nil {
+	if tB, err2 := time.Parse(time.RFC3339, b); err1 == nil && err2 == nil {
 		return tA.Equal(tB)
 	}
 	return false
 }
-
 func lastNonEmptyLine(s string) string {
 	var last string
 	for _, line := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			last = t
-		}
+		zzSet((strings.TrimSpace(line)) != "", &last, strings.TrimSpace(line))
 	}
 	return last
 }
@@ -428,7 +355,6 @@ type RefInfo struct {
 	Subject     string `json:"subject,omitempty"`
 	CommittedAt string `json:"committedAt,omitempty"`
 }
-
 type NodeMirrorState struct {
 	NodeID    string    `json:"nodeId"`
 	Branches  []RefInfo `json:"branches"`
@@ -436,7 +362,6 @@ type NodeMirrorState struct {
 	WIPRefs   []RefInfo `json:"wipRefs,omitempty"`
 	UpdatedAt string    `json:"updatedAt,omitempty"`
 }
-
 type UpstreamMirrorState struct {
 	URL           string    `json:"url,omitempty"`
 	DefaultBranch string    `json:"defaultBranch,omitempty"`
@@ -444,7 +369,6 @@ type UpstreamMirrorState struct {
 	Tags          []RefInfo `json:"tags,omitempty"`
 	UpdatedAt     string    `json:"updatedAt,omitempty"`
 }
-
 type BranchNodeComparison struct {
 	NodeID      string `json:"nodeId"`
 	FullRef     string `json:"fullRef"`
@@ -455,7 +379,6 @@ type BranchNodeComparison struct {
 	Status      string `json:"status"`
 	CommittedAt string `json:"committedAt,omitempty"`
 }
-
 type BranchComparison struct {
 	Branch       string                 `json:"branch"`
 	BaselineRef  string                 `json:"baselineRef"`
@@ -464,7 +387,6 @@ type BranchComparison struct {
 	Diverged     bool                   `json:"diverged"`
 	Nodes        []BranchNodeComparison `json:"nodes"`
 }
-
 type MirrorStatus struct {
 	ProjectID     string               `json:"projectId"`
 	Exists        bool                 `json:"exists"`
@@ -479,7 +401,6 @@ type MirrorStatus struct {
 func (m *MirrorManager) InspectMirror(ctx context.Context, projectID string) (*MirrorStatus, error) {
 	return m.InspectMirrorWithNamespace(ctx, projectID, DefaultRefNamespace)
 }
-
 func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectID, refNamespace string) (*MirrorStatus, error) {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -489,26 +410,18 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 	if err != nil {
 		return nil, err
 	}
-
-	status := &MirrorStatus{
-		ProjectID: projectID,
-		Nodes:     []NodeMirrorState{},
-	}
+	status := &MirrorStatus{ProjectID: projectID, Nodes: []NodeMirrorState{}}
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		return status, nil
 	}
 	status.Exists = true
-
-	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref",
-		"--format=%(refname)%1f%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%1f%(creatordate:iso-strict)%1f%(authorname)%1f%(subject)")
+	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname)%1f%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%1f%(creatordate:iso-strict)%1f%(authorname)%1f%(subject)")
 	if err != nil {
 		return nil, err
 	}
-
 	nodeMap := make(map[string]*NodeMirrorState)
 	var upBranches, upTags []RefInfo
 	var latestUpdated string
-
 	nsPrefix := ns + "/"
 	for _, line := range strings.Split(out, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -518,49 +431,18 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		if len(parts) < 2 {
 			continue
 		}
-		fullRef := strings.TrimSpace(parts[0])
-		sha := strings.TrimSpace(parts[1])
-		committedAt := ""
-		author := ""
-		subject := ""
-		if len(parts) > 2 {
-			committedAt = normalizeTimestampUTC(parts[2])
-		}
-		if len(parts) > 3 {
-			author = strings.TrimSpace(parts[3])
-		}
-		if len(parts) > 4 {
-			subject = strings.TrimSpace(parts[4])
-		}
-		if isAfterTimestamp(committedAt, latestUpdated) {
-			latestUpdated = committedAt
-		}
+		fullRef, sha, committedAt, author, subject := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), "", "", ""
+		zzIf(len(parts) > 2, func() { committedAt = normalizeTimestampUTC(parts[2]) })
+		zzIf(len(parts) > 3, func() { author = strings.TrimSpace(parts[3]) })
+		zzIf(len(parts) > 4, func() { subject = strings.TrimSpace(parts[4]) })
+		zzIf(isAfterTimestamp(committedAt, latestUpdated), func() { latestUpdated = committedAt })
 		shortSHA := sha
-		if len(shortSHA) > 7 {
-			shortSHA = shortSHA[:7]
-		}
-
+		zzIf(len(shortSHA) > 7, func() { shortSHA = shortSHA[:7] })
 		switch {
 		case strings.HasPrefix(fullRef, "refs/upstream/heads/"):
-			upBranches = append(upBranches, RefInfo{
-				Name:        strings.TrimPrefix(fullRef, "refs/upstream/heads/"),
-				FullRef:     fullRef,
-				SHA:         sha,
-				ShortSHA:    shortSHA,
-				Author:      author,
-				Subject:     subject,
-				CommittedAt: committedAt,
-			})
+			upBranches = append(upBranches, RefInfo{Name: strings.TrimPrefix(fullRef, "refs/upstream/heads/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 		case strings.HasPrefix(fullRef, "refs/upstream/tags/"):
-			upTags = append(upTags, RefInfo{
-				Name:        strings.TrimPrefix(fullRef, "refs/upstream/tags/"),
-				FullRef:     fullRef,
-				SHA:         sha,
-				ShortSHA:    shortSHA,
-				Author:      author,
-				Subject:     subject,
-				CommittedAt: committedAt,
-			})
+			upTags = append(upTags, RefInfo{Name: strings.TrimPrefix(fullRef, "refs/upstream/tags/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 		case strings.HasPrefix(fullRef, nsPrefix):
 			rest := strings.TrimPrefix(fullRef, nsPrefix)
 			nodeID, sub, ok := strings.Cut(rest, "/")
@@ -569,50 +451,20 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 			}
 			nm, exists := nodeMap[nodeID]
 			if !exists {
-				nm = &NodeMirrorState{
-					NodeID:   nodeID,
-					Branches: []RefInfo{},
-				}
+				nm = &NodeMirrorState{NodeID: nodeID, Branches: []RefInfo{}}
 				nodeMap[nodeID] = nm
 			}
-			if isAfterTimestamp(committedAt, nm.UpdatedAt) {
-				nm.UpdatedAt = committedAt
-			}
+			zzIf(isAfterTimestamp(committedAt, nm.UpdatedAt), func() { nm.UpdatedAt = committedAt })
 			switch {
 			case strings.HasPrefix(sub, "heads/"):
-				nm.Branches = append(nm.Branches, RefInfo{
-					Name:        strings.TrimPrefix(sub, "heads/"),
-					FullRef:     fullRef,
-					SHA:         sha,
-					ShortSHA:    shortSHA,
-					Author:      author,
-					Subject:     subject,
-					CommittedAt: committedAt,
-				})
+				nm.Branches = append(nm.Branches, RefInfo{Name: strings.TrimPrefix(sub, "heads/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 			case strings.HasPrefix(sub, "tags/"):
-				nm.Tags = append(nm.Tags, RefInfo{
-					Name:        strings.TrimPrefix(sub, "tags/"),
-					FullRef:     fullRef,
-					SHA:         sha,
-					ShortSHA:    shortSHA,
-					Author:      author,
-					Subject:     subject,
-					CommittedAt: committedAt,
-				})
+				nm.Tags = append(nm.Tags, RefInfo{Name: strings.TrimPrefix(sub, "tags/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 			case strings.HasPrefix(sub, "wip/"):
-				nm.WIPRefs = append(nm.WIPRefs, RefInfo{
-					Name:        strings.TrimPrefix(sub, "wip/"),
-					FullRef:     fullRef,
-					SHA:         sha,
-					ShortSHA:    shortSHA,
-					Author:      author,
-					Subject:     subject,
-					CommittedAt: committedAt,
-				})
+				nm.WIPRefs = append(nm.WIPRefs, RefInfo{Name: strings.TrimPrefix(sub, "wip/"), FullRef: fullRef, SHA: sha, ShortSHA: shortSHA, Author: author, Subject: subject, CommittedAt: committedAt})
 			}
 		}
 	}
-
 	upURL, _ := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
 	upURL = SanitizeURL(strings.TrimSpace(upURL))
 	if upURL != "" || len(upBranches) > 0 || len(upTags) > 0 {
@@ -629,30 +481,15 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 		upUpdated := ""
 		for _, r := range upBranches {
-			if isAfterTimestamp(r.CommittedAt, upUpdated) {
-				upUpdated = r.CommittedAt
-			}
+			zzIf(isAfterTimestamp(r.CommittedAt, upUpdated), func() { upUpdated = r.CommittedAt })
 		}
 		for _, r := range upTags {
-			if isAfterTimestamp(r.CommittedAt, upUpdated) {
-				upUpdated = r.CommittedAt
-			}
+			zzIf(isAfterTimestamp(r.CommittedAt, upUpdated), func() { upUpdated = r.CommittedAt })
 		}
-		if upBranches == nil {
-			upBranches = []RefInfo{}
-		}
-		status.Upstream = &UpstreamMirrorState{
-			URL:           upURL,
-			DefaultBranch: upDefault,
-			Branches:      upBranches,
-			Tags:          upTags,
-			UpdatedAt:     upUpdated,
-		}
-		if status.DefaultBranch == "" {
-			status.DefaultBranch = upDefault
-		}
+		zzIf(upBranches == nil, func() { upBranches = []RefInfo{} })
+		status.Upstream = &UpstreamMirrorState{URL: upURL, DefaultBranch: upDefault, Branches: upBranches, Tags: upTags, UpdatedAt: upUpdated}
+		status.DefaultBranch = cmp.Or(status.DefaultBranch, upDefault)
 	}
-
 	nodeIDs := make([]string, 0, len(nodeMap))
 	for id := range nodeMap {
 		nodeIDs = append(nodeIDs, id)
@@ -661,7 +498,6 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 	for _, id := range nodeIDs {
 		status.Nodes = append(status.Nodes, *nodeMap[id])
 	}
-
 	if status.DefaultBranch == "" {
 		var allBranches []string
 		for _, n := range status.Nodes {
@@ -671,13 +507,11 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		}
 		status.DefaultBranch = guessDefaultBranch(allBranches)
 	}
-
 	status.RootCommit = detectMirrorRootCommit(ctx, mirrorPath, status.DefaultBranch)
 	status.UpdatedAt = latestUpdated
 	status.Comparisons = computeBranchComparisons(ctx, mirrorPath, status.Upstream, status.Nodes)
 	return status, nil
 }
-
 func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *UpstreamMirrorState, nodes []NodeMirrorState) []BranchComparison {
 	type nodeTip struct {
 		nodeID string
@@ -698,23 +532,18 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			}
 		}
 	}
-
 	branchNames := make([]string, 0, len(byBranch))
 	for name := range byBranch {
 		branchNames = append(branchNames, name)
 	}
 	sort.Strings(branchNames)
-
 	out := make([]BranchComparison, 0, len(branchNames))
 	for _, bName := range branchNames {
 		tips := byBranch[bName]
 		upRef, hasUp := upByBranch[bName]
-
 		var baseRef, baseName, baseSHA string
 		if hasUp {
-			baseRef = upRef.FullRef
-			baseName = UpstreamRemoteName
-			baseSHA = upRef.SHA
+			baseRef, baseName, baseSHA = upRef.FullRef, UpstreamRemoteName, upRef.SHA
 		} else if len(tips) > 0 {
 			best := tips[0]
 			for _, cand := range tips[1:] {
@@ -725,53 +554,28 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 				if cand.ref.SHA != best.ref.SHA && isAncestor(ctx, mirrorPath, cand.ref.SHA, best.ref.SHA) {
 					continue
 				}
-				if isAfterTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) ||
-					(equalTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) && cand.nodeID < best.nodeID) {
-					best = cand
-				}
+				zzIf(isAfterTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) || (equalTimestamp(cand.ref.CommittedAt, best.ref.CommittedAt) && cand.nodeID < best.nodeID), func() { best = cand })
 			}
-			baseRef = best.ref.FullRef
-			baseName = best.nodeID
-			baseSHA = best.ref.SHA
+			baseRef, baseName, baseSHA = best.ref.FullRef, best.nodeID, best.ref.SHA
 		} else {
 			continue
 		}
-
-		comp := BranchComparison{
-			Branch:       bName,
-			BaselineRef:  baseRef,
-			BaselineName: baseName,
-			BaselineSHA:  baseSHA,
-			Nodes:        make([]BranchNodeComparison, 0, len(tips)),
-		}
-
+		comp := BranchComparison{Branch: bName, BaselineRef: baseRef, BaselineName: baseName, BaselineSHA: baseSHA, Nodes: make([]BranchNodeComparison, 0, len(tips))}
 		for _, t := range tips {
-			ahead, behind := 0, 0
-			st := "synced"
+			ahead, behind, st := 0, 0, "synced"
 			if t.ref.SHA != baseSHA {
 				behind, ahead = revListLeftRightCount(ctx, mirrorPath, baseSHA, t.ref.SHA)
 				switch {
 				case ahead > 0 && behind > 0:
-					st = "diverged"
-					comp.Diverged = true
+					st, comp.Diverged = "diverged", true
 				case ahead > 0:
 					st = "ahead"
 				case behind > 0:
 					st = "behind"
 				}
 			}
-			comp.Nodes = append(comp.Nodes, BranchNodeComparison{
-				NodeID:      t.nodeID,
-				FullRef:     t.ref.FullRef,
-				SHA:         t.ref.SHA,
-				ShortSHA:    t.ref.ShortSHA,
-				Ahead:       ahead,
-				Behind:      behind,
-				Status:      st,
-				CommittedAt: t.ref.CommittedAt,
-			})
+			comp.Nodes = append(comp.Nodes, BranchNodeComparison{NodeID: t.nodeID, FullRef: t.ref.FullRef, SHA: t.ref.SHA, ShortSHA: t.ref.ShortSHA, Ahead: ahead, Behind: behind, Status: st, CommittedAt: t.ref.CommittedAt})
 		}
-
 		if !comp.Diverged && len(tips) > 1 {
 		pairLoop:
 			for i := 0; i < len(tips); i++ {
@@ -779,20 +583,17 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 					if tips[i].ref.SHA == tips[j].ref.SHA {
 						continue
 					}
-					left, right := revListLeftRightCount(ctx, mirrorPath, tips[i].ref.SHA, tips[j].ref.SHA)
-					if left > 0 && right > 0 {
+					if left, right := revListLeftRightCount(ctx, mirrorPath, tips[i].ref.SHA, tips[j].ref.SHA); left > 0 && right > 0 {
 						comp.Diverged = true
 						break pairLoop
 					}
 				}
 			}
 		}
-
 		out = append(out, comp)
 	}
 	return out
 }
-
 func revListLeftRightCount(ctx context.Context, dir, leftRef, rightRef string) (leftOnly, rightOnly int) {
 	out, err := runGitReadOnly(ctx, dir, "rev-list", "--left-right", "--count", leftRef+"..."+rightRef, "--")
 	if err != nil {
@@ -828,19 +629,12 @@ func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
-	if limit <= 0 {
-		limit = DefaultLogLimit
-	}
-	if limit > MaxLogLimit {
-		limit = MaxLogLimit
-	}
-
+	zzIf(limit <= 0, func() { limit = DefaultLogLimit })
+	limit = min(limit, MaxLogLimit)
 	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", ref+"^{commit}"); err != nil {
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q not found in project %q", ref, projectID), err)
 	}
-
-	out, err := runGitReadOnly(ctx, mirrorPath, "log", "-n", strconv.Itoa(limit),
-		"--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s", ref, "--")
+	out, err := runGitReadOnly(ctx, mirrorPath, "log", "-n", strconv.Itoa(limit), "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s", ref, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -853,14 +647,7 @@ func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit
 		if len(parts) < 6 {
 			continue
 		}
-		commits = append(commits, CommitInfo{
-			SHA:      parts[0],
-			ShortSHA: parts[1],
-			Author:   parts[2],
-			Email:    parts[3],
-			Date:     parts[4],
-			Subject:  parts[5],
-		})
+		commits = append(commits, CommitInfo{SHA: parts[0], ShortSHA: parts[1], Author: parts[2], Email: parts[3], Date: parts[4], Subject: parts[5]})
 	}
 	return commits, nil
 }
@@ -871,7 +658,6 @@ type DiffFile struct {
 	Additions int    `json:"additions,omitempty"`
 	Deletions int    `json:"deletions,omitempty"`
 }
-
 type DiffResult struct {
 	ProjectID string     `json:"projectId"`
 	FromRef   string     `json:"fromRef"`
@@ -886,8 +672,7 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 	if err != nil {
 		return nil, err
 	}
-	fromRef = strings.TrimSpace(fromRef)
-	toRef = strings.TrimSpace(toRef)
+	fromRef, toRef = strings.TrimSpace(fromRef), strings.TrimSpace(toRef)
 	if err := ValidateRefName(fromRef); err != nil {
 		return nil, err
 	}
@@ -897,17 +682,13 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxDiffBytes
-	}
-
+	zzIf(maxBytes <= 0, func() { maxBytes = DefaultMaxDiffBytes })
 	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", fromRef+"^{tree}"); err != nil {
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("fromRef %q not found in project %q", fromRef, projectID), err)
 	}
 	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", toRef+"^{tree}"); err != nil {
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("toRef %q not found in project %q", toRef, projectID), err)
 	}
-
 	statusOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", fromRef, toRef, "--")
 	if err != nil {
 		return nil, err
@@ -916,12 +697,10 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 	if err != nil {
 		return nil, err
 	}
-	patchRaw, truncated, err := runGitRaw(ctx, mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes,
-		"diff", "--no-ext-diff", "--no-textconv", "--no-color", fromRef, toRef, "--")
+	patchRaw, truncated, err := runGitRaw(ctx, mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "diff", "--no-ext-diff", "--no-textconv", "--no-color", fromRef, toRef, "--")
 	if err != nil {
 		return nil, err
 	}
-
 	statusByPath := make(map[string]string)
 	for _, line := range strings.Split(statusOut, "\n") {
 		line = strings.TrimSpace(line)
@@ -929,11 +708,8 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 			continue
 		}
 		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) == 2 {
-			statusByPath[parts[1]] = parts[0]
-		}
+		zzIf(len(parts) == 2, func() { statusByPath[parts[1]] = parts[0] })
 	}
-
 	files := make([]DiffFile, 0)
 	for _, line := range strings.Split(numOut, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -946,24 +722,10 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		addN, _ := strconv.Atoi(parts[0])
 		delN, _ := strconv.Atoi(parts[1])
 		p := parts[2]
-		files = append(files, DiffFile{
-			Path:      p,
-			Status:    statusByPath[p],
-			Additions: addN,
-			Deletions: delN,
-		})
+		files = append(files, DiffFile{Path: p, Status: statusByPath[p], Additions: addN, Deletions: delN})
 	}
-
-	return &DiffResult{
-		ProjectID: projectID,
-		FromRef:   fromRef,
-		ToRef:     toRef,
-		Files:     files,
-		Patch:     string(patchRaw),
-		Truncated: truncated,
-	}, nil
+	return &DiffResult{ProjectID: projectID, FromRef: fromRef, ToRef: toRef, Files: files, Patch: string(patchRaw), Truncated: truncated}, nil
 }
-
 func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expectedRootCommit string) error {
 	mirrorPath, err := m.MirrorPath(projectID)
 	if err != nil {
@@ -979,7 +741,6 @@ func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expecte
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		return newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
-
 	out, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--all")
 	if err != nil {
 		return err
@@ -993,9 +754,5 @@ func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expecte
 			return nil
 		}
 	}
-	return newError(
-		ErrCodeRootCommitMismatch,
-		fmt.Sprintf("project %q mirror root commit does not match expected %s", projectID, expected),
-		ErrRootCommitMismatch,
-	)
+	return newError(ErrCodeRootCommitMismatch, fmt.Sprintf("project %q mirror root commit does not match expected %s", projectID, expected), ErrRootCommitMismatch)
 }

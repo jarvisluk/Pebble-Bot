@@ -25,7 +25,6 @@ type SetupTask struct {
 	AuthDetail string   `json:"authDetail,omitempty"`
 	UpdatedAt  int64    `json:"updatedAt,omitempty"`
 }
-
 type setupEntry struct {
 	task   SetupTask
 	cmd    *exec.Cmd
@@ -33,14 +32,8 @@ type setupEntry struct {
 	done   chan struct{}
 }
 
-var (
-	setupMu    sync.Mutex
-	setupTasks = make(map[string]*setupEntry)
-	urlRegex   = regexp.MustCompile(`https?://[^\s"'<>]+`)
-
-	openBrowserFunc    = defaultOpenBrowser
-	installCommandFunc = installCommandForTarget
-)
+var setupMu sync.Mutex
+var setupTasks, urlRegex, openBrowserFunc, installCommandFunc = make(map[string]*setupEntry), regexp.MustCompile(`https?://[^\s"'<>]+`), defaultOpenBrowser, installCommandForTarget
 
 const maxSetupLineBytes = 16 * 1024
 
@@ -62,19 +55,14 @@ func defaultOpenBrowser(u string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() {
-		_ = cmd.Wait()
-	}()
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
-
 func drainSetupPipe(r io.Reader, onLine func(string)) {
 	br := bufio.NewReaderSize(r, 16*1024)
-	var (
-		line      []byte
-		truncated bool
-		chunk     [8192]byte
-	)
+	var line []byte
+	var truncated bool
+	var chunk [8192]byte
 	flush := func() {
 		if len(line) > 0 {
 			onLine(string(line))
@@ -104,11 +92,7 @@ func drainSetupPipe(r io.Reader, onLine func(string)) {
 	}
 	flush()
 }
-
-func taskKey(target, kind string) string {
-	return kind + ":" + target
-}
-
+func taskKey(target, kind string) string { return kind + ":" + target }
 func installCommandForTarget(target string) ([]string, error) {
 	switch target {
 	case "opencode":
@@ -145,7 +129,6 @@ func installCommandForTarget(target string) ([]string, error) {
 		return nil, fmt.Errorf("auto-install is not supported for %q", target)
 	}
 }
-
 func loginCommandForTarget(kind string) ([]string, error) {
 	installed, binPath := DetectHarness(kind)
 	if !installed {
@@ -166,20 +149,16 @@ func loginCommandForTarget(kind string) ([]string, error) {
 		return nil, fmt.Errorf("%s does not require or support automatic login", kind)
 	}
 }
-
 func cloneTask(t SetupTask) SetupTask {
 	t.Logs = append([]string(nil), t.Logs...)
 	return t
 }
-
 func appendTaskLog(key, line string) {
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return
 	}
-	if strings.Contains(strings.ToLower(line), "sk-") || strings.Contains(strings.ToLower(line), "bearer ") {
-		line = "[redacted]"
-	}
+	zzSet(strings.Contains(strings.ToLower(line), "sk-") || strings.Contains(strings.ToLower(line), "bearer "), &line, "[redacted]")
 	setupMu.Lock()
 	defer setupMu.Unlock()
 	ent, ok := setupTasks[key]
@@ -192,31 +171,21 @@ func appendTaskLog(key, line string) {
 	}
 	ent.task.UpdatedAt = time.Now().UnixMilli()
 }
-
 func StartInstall(target string) (SetupTask, error) {
 	argv, err := installCommandFunc(target)
 	if err != nil {
 		return SetupTask{}, err
 	}
 	key := taskKey(target, "install")
-
 	setupMu.Lock()
 	if ent, ok := setupTasks[key]; ok && ent.task.State == "running" {
 		res := cloneTask(ent.task)
 		setupMu.Unlock()
 		return res, nil
 	}
-	ent := &setupEntry{
-		task: SetupTask{
-			Target:    target,
-			Kind:      "install",
-			State:     "running",
-			UpdatedAt: time.Now().UnixMilli(),
-		},
-	}
+	ent := &setupEntry{task: SetupTask{Target: target, Kind: "install", State: "running", UpdatedAt: time.Now().UnixMilli()}}
 	setupTasks[key] = ent
 	setupMu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = augmentedEnv(nil)
@@ -236,70 +205,55 @@ func StartInstall(target string) (SetupTask, error) {
 		cancel()
 		return setTaskError(key, ent, err), err
 	}
-
 	done := make(chan struct{})
 	setupMu.Lock()
-	ent.cmd = cmd
-	ent.cancel = cancel
-	ent.done = done
-	alreadyStopped := setupTasks[key] != ent || ent.task.State != "running"
-	initial := cloneTask(ent.task)
+	ent.cmd, ent.cancel, ent.done = cmd, cancel, done
+	alreadyStopped, initial := setupTasks[key] != ent || ent.task.State != "running", cloneTask(ent.task)
 	setupMu.Unlock()
 	if alreadyStopped {
 		cancel()
 	}
-
 	go func() {
 		defer close(done)
 		defer cancel()
 		var wg sync.WaitGroup
 		readPipe := func(r io.Reader) {
 			defer wg.Done()
-			drainSetupPipe(r, func(line string) {
-				appendTaskLog(key, line)
-			})
+			drainSetupPipe(r, func(line string) { appendTaskLog(key, line) })
 		}
 		wg.Add(2)
 		go readPipe(stdout)
 		go readPipe(stderr)
 		wg.Wait()
-
 		waitErr := cmd.Wait()
 		InvalidateAuthCache()
-
 		setupMu.Lock()
 		defer setupMu.Unlock()
 		cur, ok := setupTasks[key]
 		if !ok || cur != ent {
 			return
 		}
-		cur.cmd = nil
-		cur.cancel = nil
+		cur.cmd, cur.cancel = nil, nil
 		cur.task.UpdatedAt = time.Now().UnixMilli()
 		if cur.task.State == "done" {
 			return
 		}
 		if ctx.Err() == context.DeadlineExceeded {
-			cur.task.State = "error"
-			cur.task.Error = "installation timed out"
+			cur.task.State, cur.task.Error = "error", "installation timed out"
 			return
 		}
 		if waitErr != nil {
-			cur.task.State = "error"
-			cur.task.Error = waitErr.Error()
+			cur.task.State, cur.task.Error = "error", waitErr.Error()
 			return
 		}
 		if okInstalled, _ := DetectHarness(target); !okInstalled {
-			cur.task.State = "error"
-			cur.task.Error = fmt.Sprintf("installer finished but %s binary was not found in PATH", target)
+			cur.task.State, cur.task.Error = "error", fmt.Sprintf("installer finished but %s binary was not found in PATH", target)
 			return
 		}
 		cur.task.State = "done"
 	}()
-
 	return initial, nil
 }
-
 func GetInstallStatus(target string) SetupTask {
 	key := taskKey(target, "install")
 	setupMu.Lock()
@@ -314,35 +268,22 @@ type LoginOptions struct {
 	NoOpenBrowser bool
 }
 
-func StartLogin(kind string) (SetupTask, error) {
-	return StartLoginWithOptions(kind, LoginOptions{})
-}
-
+func StartLogin(kind string) (SetupTask, error) { return StartLoginWithOptions(kind, LoginOptions{}) }
 func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 	argv, err := loginCommandForTarget(kind)
 	if err != nil {
 		return SetupTask{}, err
 	}
 	key := taskKey(kind, "login")
-
 	setupMu.Lock()
 	if ent, ok := setupTasks[key]; ok && ent.task.State == "running" {
 		res := cloneTask(ent.task)
 		setupMu.Unlock()
 		return res, nil
 	}
-	ent := &setupEntry{
-		task: SetupTask{
-			Target:     kind,
-			Kind:       "login",
-			State:      "running",
-			AuthStatus: "needs_login",
-			UpdatedAt:  time.Now().UnixMilli(),
-		},
-	}
+	ent := &setupEntry{task: SetupTask{Target: kind, Kind: "login", State: "running", AuthStatus: "needs_login", UpdatedAt: time.Now().UnixMilli()}}
 	setupTasks[key] = ent
 	setupMu.Unlock()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = augmentedEnv(nil)
@@ -362,19 +303,14 @@ func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 		cancel()
 		return setTaskError(key, ent, err), err
 	}
-
 	done := make(chan struct{})
 	setupMu.Lock()
-	ent.cmd = cmd
-	ent.cancel = cancel
-	ent.done = done
-	alreadyStopped := setupTasks[key] != ent || ent.task.State != "running"
-	initial := cloneTask(ent.task)
+	ent.cmd, ent.cancel, ent.done = cmd, cancel, done
+	alreadyStopped, initial := setupTasks[key] != ent || ent.task.State != "running", cloneTask(ent.task)
 	setupMu.Unlock()
 	if alreadyStopped {
 		cancel()
 	}
-
 	go func() {
 		defer close(done)
 		defer cancel()
@@ -397,9 +333,7 @@ func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 					}
 					setupMu.Unlock()
 					if shouldOpen {
-						openedOnce.Do(func() {
-							_ = openBrowserFunc(u)
-						})
+						openedOnce.Do(func() { _ = openBrowserFunc(u) })
 					}
 				}
 			})
@@ -408,20 +342,15 @@ func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 		go readPipe(stdout)
 		go readPipe(stderr)
 		wg.Wait()
-
 		waitErr := cmd.Wait()
 		status, detail := DetectHarnessAuth(context.Background(), kind)
-
 		setupMu.Lock()
 		defer setupMu.Unlock()
 		cur, ok := setupTasks[key]
 		if !ok || cur != ent {
 			return
 		}
-		cur.cmd = nil
-		cur.cancel = nil
-		cur.task.AuthStatus = status
-		cur.task.AuthDetail = detail
+		cur.cmd, cur.cancel, cur.task.AuthStatus, cur.task.AuthDetail = nil, nil, status, detail
 		cur.task.UpdatedAt = time.Now().UnixMilli()
 		if cur.task.State == "done" {
 			return
@@ -431,44 +360,28 @@ func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 			return
 		}
 		if ctx.Err() == context.DeadlineExceeded {
-			cur.task.State = "error"
-			cur.task.Error = "login timed out"
+			cur.task.State, cur.task.Error = "error", "login timed out"
 			return
 		}
 		if waitErr != nil {
-			cur.task.State = "error"
-			cur.task.Error = waitErr.Error()
+			cur.task.State, cur.task.Error = "error", waitErr.Error()
 			return
 		}
-		cur.task.State = "error"
-		cur.task.Error = "login exited without valid credentials"
+		cur.task.State, cur.task.Error = "error", "login exited without valid credentials"
 	}()
-
 	return initial, nil
 }
-
 func GetLoginStatus(ctx context.Context, kind string) SetupTask {
 	key := taskKey(kind, "login")
 	authStatus, authDetail := DetectHarnessAuth(ctx, kind)
-
 	setupMu.Lock()
 	defer setupMu.Unlock()
 	ent, ok := setupTasks[key]
 	if !ok {
-		state := "idle"
-		if authStatus == "ready" {
-			state = "done"
-		}
-		return SetupTask{
-			Target:     kind,
-			Kind:       "login",
-			State:      state,
-			AuthStatus: authStatus,
-			AuthDetail: authDetail,
-		}
+		state := zzPick(authStatus == "ready", "done", "idle")
+		return SetupTask{Target: kind, Kind: "login", State: state, AuthStatus: authStatus, AuthDetail: authDetail}
 	}
-	ent.task.AuthStatus = authStatus
-	ent.task.AuthDetail = authDetail
+	ent.task.AuthStatus, ent.task.AuthDetail = authStatus, authDetail
 	if authStatus == "ready" && ent.task.State == "running" {
 		ent.task.State = "done"
 		ent.task.UpdatedAt = time.Now().UnixMilli()
@@ -481,13 +394,11 @@ func GetLoginStatus(ctx context.Context, kind string) SetupTask {
 	}
 	return cloneTask(ent.task)
 }
-
 func setTaskError(key string, ent *setupEntry, err error) SetupTask {
 	setupMu.Lock()
 	defer setupMu.Unlock()
 	if cur, ok := setupTasks[key]; ok && cur == ent && cur.task.State == "running" {
-		cur.task.State = "error"
-		cur.task.Error = err.Error()
+		cur.task.State, cur.task.Error = "error", err.Error()
 		cur.task.UpdatedAt = time.Now().UnixMilli()
 		return cloneTask(cur.task)
 	}

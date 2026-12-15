@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 type ClaudeHarness struct {
@@ -24,19 +24,12 @@ type ClaudeHarness struct {
 	cmdCache      map[string][]SlashCommand
 	probeSessions map[string]string
 }
-
 type claudeProc struct {
 	*lineProc
-	binary           string
-	workspace        string
-	model            string
-	agent            string
-	sessionID        string
-	permissionMode   string
-	hasPromptTool    bool
-	workspaceSandbox bool
-	envDigest        string
-	readOnlyPaths    map[string]struct{}
+	binary, workspace, model, agent, sessionID, permissionMode string
+	hasPromptTool, workspaceSandbox                            bool
+	envDigest                                                  string
+	readOnlyPaths                                              map[string]struct{}
 }
 
 func (h *ClaudeHarness) effectiveInterruptWait() time.Duration {
@@ -125,55 +118,27 @@ type claudeEvent struct {
 }
 
 func NewClaudeHarness() *ClaudeHarness {
-	return &ClaudeHarness{
-		binary:   envOr("CLAUDE_BIN", "claude"),
-		cmdCache: make(map[string][]SlashCommand),
-	}
+	return &ClaudeHarness{binary: envOr("CLAUDE_BIN", "claude"), cmdCache: make(map[string][]SlashCommand)}
 }
-
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return def
 }
-
 func (h *ClaudeHarness) Kind() string  { return "claude" }
 func (h *ClaudeHarness) Label() string { return "Claude Code" }
-
 func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
-	return PermissionCapabilities{
-		Modes: []string{
-			config.PermissionModeAuto,
-			config.PermissionModeAsk,
-			config.PermissionModePlan,
-		},
-		InteractiveApproval:   true,
-		SupportsAllowAlways:   true,
-		SupportsNativeSandbox: true,
-	}
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}
 }
-
 func (h *ClaudeHarness) SupportsCompact() bool { return true }
-
-func (h *ClaudeHarness) SupportsSteer() bool { return true }
-
+func (h *ClaudeHarness) SupportsSteer() bool   { return true }
 func (h *ClaudeHarness) MediaCapabilities() MediaCapabilities {
-	return MediaCapabilities{
-		ImageDelivery:          ImageDeliveryInlineBase64,
-		MaxInlineImageBytes:    4 << 20,
-		MaxImageDimension:      1568,
-		MaxImagesPerTurn:       20,
-		NativeDocumentMIMEs:    []string{"application/pdf"},
-		MaxNativeDocumentBytes: 10 << 20,
-	}
+	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 1568, MaxImagesPerTurn: 20, NativeDocumentMIMEs: []string{"application/pdf"}, MaxNativeDocumentBytes: 10 << 20}
 }
 
 const claudeWorkspaceSandboxSettingsJSON = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
 
-// applyClaudeWorkspaceSandboxArgs injects Claude Code's native OS sandbox
-// setting via --settings JSON when enabled is true, safely merging with any
-// pre-existing --settings JSON object or file argument.
 func applyClaudeWorkspaceSandboxArgs(args []string, enabled bool) []string {
 	if !enabled {
 		return args
@@ -196,7 +161,6 @@ func applyClaudeWorkspaceSandboxArgs(args []string, enabled bool) []string {
 	}
 	return append(out, "--settings", claudeWorkspaceSandboxSettingsJSON)
 }
-
 func mergeClaudeSandboxSettingsValue(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -218,8 +182,7 @@ func mergeClaudeSandboxSettingsValue(raw string) (string, bool) {
 	if sandbox == nil {
 		sandbox = make(map[string]any)
 	}
-	sandbox["enabled"] = true
-	sandbox["autoAllowBashIfSandboxed"] = true
+	sandbox["enabled"], sandbox["autoAllowBashIfSandboxed"] = true, true
 	doc["sandbox"] = sandbox
 	merged, err := json.Marshal(doc)
 	if err != nil {
@@ -227,7 +190,6 @@ func mergeClaudeSandboxSettingsValue(raw string) (string, bool) {
 	}
 	return string(merged), true
 }
-
 func claudeCLIPermMode(mode string) string {
 	switch mode {
 	case config.PermissionModeAsk:
@@ -238,48 +200,17 @@ func claudeCLIPermMode(mode string) string {
 		return "bypassPermissions"
 	}
 }
-
 func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
 	return []string{"sonnet", "opus", "haiku"}, nil
 }
-
 func (h *ClaudeHarness) ModelDisplayNames(context.Context) map[string]string {
-	return map[string]string{
-		"sonnet": "Claude Sonnet",
-		"opus":   "Claude Opus",
-		"haiku":  "Claude Haiku",
-	}
+	return map[string]string{"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku"}
 }
-
 func (h *ClaudeHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
-		{Name: "clear", Description: "Clear session history", Source: "harness"},
-		{Name: "cost", Description: "Show session cost breakdown", Source: "harness"},
-		{Name: "context", Description: "Inspect current context usage", Source: "harness"},
-		{Name: "memory", Description: "View or edit memory files", Source: "harness"},
-		{Name: "review", Description: "Review code changes", Source: "harness"},
-		{Name: "init", Description: "Initialize project CLAUDE.md", Source: "harness"},
-		{Name: "plan", Description: "Enter plan mode", Source: "harness"},
-		{Name: "mcp", Description: "Show MCP server status", Source: "harness"},
-		{Name: "doctor", Description: "Check runtime environment health", Source: "harness"},
-		{Name: "help", Description: "Show available commands", Source: "harness"},
-		{Name: "model", Description: "View or switch model", Source: "harness"},
-		{Name: "fast", Description: "Toggle fast output mode", Source: "harness"},
-		{Name: "export", Description: "Export current session", Source: "harness"},
-		{Name: "permissions", Description: "View permission settings", Source: "harness"},
-		{Name: "agents", Description: "View or manage subagents", Source: "harness"},
-		{Name: "skills", Description: "List installed skills", Source: "harness"},
-		{Name: "hooks", Description: "View hook configuration", Source: "harness"},
-		{Name: "usage", Description: "View subscription quota and usage", Source: "harness"},
-		{Name: "rewind", Description: "Rewind session to an earlier point", Source: "harness"},
-		{Name: "rename", Description: "Rename current session", Source: "harness"},
-	}
-
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "clear", Description: "Clear session history", Source: "harness"}, {Name: "cost", Description: "Show session cost breakdown", Source: "harness"}, {Name: "context", Description: "Inspect current context usage", Source: "harness"}, {Name: "memory", Description: "View or edit memory files", Source: "harness"}, {Name: "review", Description: "Review code changes", Source: "harness"}, {Name: "init", Description: "Initialize project CLAUDE.md", Source: "harness"}, {Name: "plan", Description: "Enter plan mode", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "doctor", Description: "Check runtime environment health", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "fast", Description: "Toggle fast output mode", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "permissions", Description: "View permission settings", Source: "harness"}, {Name: "agents", Description: "View or manage subagents", Source: "harness"}, {Name: "skills", Description: "List installed skills", Source: "harness"}, {Name: "hooks", Description: "View hook configuration", Source: "harness"}, {Name: "usage", Description: "View subscription quota and usage", Source: "harness"}, {Name: "rewind", Description: "Rewind session to an earlier point", Source: "harness"}, {Name: "rename", Description: "Rename current session", Source: "harness"}}
 	h.mu.Lock()
 	cached := append([]SlashCommand(nil), h.cmdCache[bot.ID]...)
 	h.mu.Unlock()
-
 	var localCmds, localSkills []SlashCommand
 	if bot.Workspace != "" {
 		localCmds = append(localCmds, scanMarkdownCommands(filepath.Join(bot.Workspace, ".claude", "commands"), "harness")...)
@@ -290,16 +221,10 @@ func (h *ClaudeHarness) ListCommands(_ context.Context, bot config.BotConfig) ([
 		localSkills = append(localSkills, scanSkillDirs(filepath.Join(home, ".claude", "skills"))...)
 	}
 	localSkills = append(localSkills, scanSharedSkills(bot.Workspace)...)
-
 	return mergeSlashCommands(cached, builtins, localCmds, localSkills), nil
 }
-
 func (h *ClaudeHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
-	builtins := []AgentInfo{
-		{Name: "Explore", Description: "Fast read-only codebase exploration"},
-		{Name: "Plan", Description: "Read-only research and architecture planning"},
-		{Name: "general-purpose", Description: "General multi-step research and execution agent"},
-	}
+	builtins := []AgentInfo{{Name: "Explore", Description: "Fast read-only codebase exploration"}, {Name: "Plan", Description: "Read-only research and architecture planning"}, {Name: "general-purpose", Description: "General multi-step research and execution agent"}}
 	var local []AgentInfo
 	if bot.Workspace != "" {
 		local = append(local, scanAgentsDir(filepath.Join(bot.Workspace, ".claude", "agents"))...)
@@ -309,19 +234,11 @@ func (h *ClaudeHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]A
 	}
 	return mergeAgents(local, builtins), nil
 }
-
-func (h *ClaudeHarness) Close() {
-	h.pool.close()
-}
-
-func (h *ClaudeHarness) Reload() {
-	h.pool.clear()
-}
-
+func (h *ClaudeHarness) Close()  { h.pool.close() }
+func (h *ClaudeHarness) Reload() { h.pool.clear() }
 func (h *ClaudeHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("CLAUDE_BIN", "claude", h.binary)
 }
-
 func (h *ClaudeHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
 		return bin
@@ -331,13 +248,11 @@ func (h *ClaudeHarness) effectiveBinary() string {
 	}
 	return envOr("CLAUDE_BIN", "claude")
 }
-
 func normalizedReadOnlyPaths(paths []string) []string {
 	if len(paths) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(paths))
-	out := make([]string, 0, len(paths))
+	seen, out := make(map[string]struct{}, len(paths)), make([]string, 0, len(paths))
 	for _, dir := range paths {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
@@ -346,13 +261,11 @@ func normalizedReadOnlyPaths(paths []string) []string {
 		if _, ok := seen[dir]; ok {
 			continue
 		}
-		seen[dir] = struct{}{}
-		out = append(out, dir)
+		seen[dir], out = struct{}{}, append(out, dir)
 	}
 	sort.Strings(out)
 	return out
 }
-
 func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 	for _, dir := range paths {
 		dir = strings.TrimSpace(dir)
@@ -365,43 +278,21 @@ func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 	}
 	return true
 }
-
 func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
-	bot := opts.Bot
-	bin := h.effectiveBinary()
-	mode := EffectivePermissionMode(opts)
-	agent := strings.TrimSpace(bot.Agent)
-	needPromptTool := mode != config.PermissionModeAuto && !opts.isTextOnly()
-	envDigest := poolEnvDigest(opts)
-	return h.pool.acquire(
-		bot.ID,
-		func(p *claudeProc) bool {
-			return p.binary == bin &&
-				p.workspace == bot.Workspace &&
-				p.model == bot.Model &&
-				p.agent == agent &&
-				opts.SessionID != "" &&
-				p.sessionID == opts.SessionID &&
-				p.permissionMode == mode &&
-				p.hasPromptTool == needPromptTool &&
-				p.workspaceSandbox == opts.WorkspaceSandbox &&
-				p.envDigest == envDigest &&
-				p.coversReadOnlyPaths(opts.ReadOnlyPaths)
-		},
-		func() (*claudeProc, error) {
-			return h.startProc(bin, opts, false)
-		},
+	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
+	agent, needPromptTool, envDigest := strings.TrimSpace(bot.Agent), mode != config.PermissionModeAuto && !opts.isTextOnly(), poolEnvDigest(opts)
+	return h.pool.acquire(bot.ID, func(p *claudeProc) bool {
+		return p.binary == bin && p.workspace == bot.Workspace && p.model == bot.Model && p.agent == agent && opts.SessionID != "" && p.sessionID == opts.SessionID && p.permissionMode == mode && p.hasPromptTool == needPromptTool && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+	},
+		func() (*claudeProc, error) { return h.startProc(bin, opts, false) },
 	)
 }
-
 func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
 	}
-	for _, p := range h.pool.popMatching(func(p *claudeProc) bool {
-		return p.sessionID == sessionID
-	}) {
+	for _, p := range h.pool.popMatching(func(p *claudeProc) bool { return p.sessionID == sessionID }) {
 		p.kill()
 	}
 	h.mu.Lock()
@@ -427,27 +318,17 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 	_ = os.Remove(projDir)
 	return nil
 }
-
 func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*claudeProc, error) {
-	bot := opts.Bot
-	mode := EffectivePermissionMode(opts)
-	textOnly := opts.isTextOnly()
-	isComputerUse := opts.isComputerUseRole()
-	skipWorkspaceWrites := shouldAvoidWorkspaceMutation(opts)
+	bot, mode, textOnly, isComputerUse, skipWorkspaceWrites := opts.Bot, EffectivePermissionMode(opts), opts.isTextOnly(), opts.isComputerUseRole(), shouldAvoidWorkspaceMutation(opts)
 	needPromptTool := mode != config.PermissionModeAuto && !textOnly
-
 	if !skipWorkspaceWrites {
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
-		const (
-			wantClaudeMD   = "@_shared/" + config.PlatformInstructionsFilename + "\n@AGENTS.md\n"
-			legacyClaudeMD = "@_shared/" + config.LegacyPlatformInstructionsFilename + "\n@AGENTS.md\n"
-		)
+		const wantClaudeMD, legacyClaudeMD = "@_shared/" + config.PlatformInstructionsFilename + "\n@AGENTS.md\n", "@_shared/" + config.LegacyPlatformInstructionsFilename + "\n@AGENTS.md\n"
 		if cur, err := os.ReadFile(claudeMD); os.IsNotExist(err) || (err == nil && (string(cur) == "@AGENTS.md\n" || string(cur) == legacyClaudeMD)) {
 			_ = os.WriteFile(claudeMD, []byte(wantClaudeMD), 0o644)
 		}
 		_ = config.EnsureClaudeWorkspaceSkill(bot.Workspace)
 	}
-
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
 	if !textOnly {
 		args = append(args, "--include-partial-messages")
@@ -484,16 +365,13 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if len(roDirs) > 0 {
 		readOnlySet = make(map[string]struct{}, len(roDirs))
 		for _, dir := range roDirs {
-			readOnlySet[dir] = struct{}{}
-			args = append(args, "--add-dir", dir)
+			readOnlySet[dir], args = struct{}{}, append(args, "--add-dir", dir)
 		}
 	}
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
-		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-			config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv},
-		}})
+		mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{config.MCPServerName: map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": opts.MCPEnv}}})
 		args = append(args, "--mcp-config", string(mcp))
 		if isComputerUse || opts.Ephemeral {
 			args = append(args, "--strict-mcp-config")
@@ -501,13 +379,10 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	} else if isComputerUse {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config")
 	}
-
 	cmd := exec.Command(bin, args...)
-	cmd.Dir = bot.Workspace
-	cmd.Env = nil
+	cmd.Dir, cmd.Env = bot.Workspace, nil
 	for _, kv := range augmentedEnv(nil) {
-		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDECODE=") &&
-			!strings.HasPrefix(kv, "CLAUDE_CODE_") && !strings.HasPrefix(kv, "CLAUDE_AGENT_SDK_") {
+		if !strings.HasPrefix(kv, "ANTHROPIC_") && !strings.HasPrefix(kv, "CLAUDECODE=") && !strings.HasPrefix(kv, "CLAUDE_CODE_") && !strings.HasPrefix(kv, "CLAUDE_AGENT_SDK_") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -516,42 +391,21 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &claudeProc{
-		lineProc:         lp,
-		binary:           bin,
-		workspace:        bot.Workspace,
-		model:            bot.Model,
-		agent:            agent,
-		sessionID:        opts.SessionID,
-		permissionMode:   mode,
-		hasPromptTool:    needPromptTool,
-		workspaceSandbox: opts.WorkspaceSandbox,
-		envDigest:        poolEnvDigest(opts),
-		readOnlyPaths:    readOnlySet,
-	}, nil
+	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet}, nil
 }
-
-func (h *ClaudeHarness) drop(botID string, p *claudeProc) {
-	h.pool.drop(botID, p)
-}
-
+func (h *ClaudeHarness) drop(botID string, p *claudeProc) { h.pool.drop(botID, p) }
 func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
-
-	var (
-		p        *claudeProc
-		release  func()
-		err      error
-		unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
-	)
+	var p *claudeProc
+	var release func()
+	var err error
+	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
 		bin := h.effectiveBinary()
-		p, release, err = h.pool.acquireUnpooled(func() (*claudeProc, error) {
-			return h.startProc(bin, opts, opts.Ephemeral)
-		})
+		p, release, err = h.pool.acquireUnpooled(func() (*claudeProc, error) { return h.startProc(bin, opts, opts.Ephemeral) })
 		if err != nil {
 			return nil, err
 		}
@@ -570,31 +424,21 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			h.drop(bot.ID, p)
 		}
 	}
-
 	caps := h.MediaCapabilities()
 	err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps))
 	if err != nil {
 		dropProc()
 		return nil, fmt.Errorf("claude process: %w", err)
 	}
-
-	partial := &TurnResult{
-		BotID:     bot.ID,
-		SessionID: opts.SessionID,
-		Provider:  claudeProviderFromEnv(opts.ExtraEnv, bot.Env),
-		Model:     strings.TrimSpace(bot.Model),
-	}
+	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnv(opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
 	var runtimeModel string
-	var texts []string
-	var stepOrder []string
-	stepUsages := make(map[string]StepUsage)
-	sawToolUse := false
+	var texts, stepOrder []string
+	stepUsages, sawToolUse := make(map[string]StepUsage), false
 	var curStreamMsgID string
 	streamedTextMsgIDs := make(map[string]bool)
 	var streamedTextPending bool
 	var streamedTextBuf strings.Builder
-	streamedToolIDs := make(map[string]bool)
-	streamedToolNames := make(map[string]int)
+	streamedToolIDs, streamedToolNames := make(map[string]bool), make(map[string]int)
 	partialText := func() string {
 		if tail := strings.TrimSpace(streamedTextBuf.String()); tail != "" {
 			return tail
@@ -613,13 +457,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		permMu.Unlock()
 	}
 	defer cancelAllPerms()
-
 	var planTracker claudePlanTracker
 	steerCh := opts.SteerCh
-	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
-		steerCh = nil
-	}
-
+	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	for {
 		select {
 		case <-ctx.Done():
@@ -627,13 +467,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			partial.Text = partialText()
 			graceful := false
 			if !unpooled && p.alive() {
-				intReq := map[string]any{
-					"type":       "control_request",
-					"request_id": "hub-int-" + randHex(6),
-					"request": map[string]any{
-						"subtype": "interrupt",
-					},
-				}
+				intReq := map[string]any{"type": "control_request", "request_id": "hub-int-" + randHex(6), "request": map[string]any{"subtype": "interrupt"}}
 				if p.send(intReq) == nil {
 					timer := time.NewTimer(h.effectiveInterruptWait())
 				waitInt:
@@ -646,8 +480,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							var ie claudeEvent
 							if json.Unmarshal(line, &ie) == nil && ie.Type == "result" {
 								if ie.SessionID != "" {
-									partial.SessionID = ie.SessionID
-									p.sessionID = ie.SessionID
+									partial.SessionID, p.sessionID = ie.SessionID, ie.SessionID
 								}
 								graceful = true
 								break waitInt
@@ -663,23 +496,19 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				dropProc()
 			}
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
-
 		case req, ok := <-steerCh:
 			if !ok {
 				steerCh = nil
 				continue
 			}
 			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments, caps))
-			if sendErr == nil && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
-				needTextBreak = true
-			}
+			zzSet(sendErr == nil && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 			if req.ResultCh != nil {
 				select {
 				case req.ResultCh <- sendErr:
 				default:
 				}
 			}
-
 		case line, ok := <-p.lines:
 			if !ok {
 				cancelAllPerms()
@@ -692,8 +521,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				continue
 			}
 			if evt.SessionID != "" {
-				partial.SessionID = evt.SessionID
-				p.sessionID = evt.SessionID
+				partial.SessionID, p.sessionID = evt.SessionID, evt.SessionID
 				if opts.ProbeMode && bot.Workspace != "" {
 					h.mu.Lock()
 					if h.probeSessions == nil {
@@ -709,23 +537,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					continue
 				}
 				if evt.Request.Subtype != "can_use_tool" {
-					_ = p.send(map[string]any{
-						"type": "control_response",
-						"response": map[string]any{
-							"subtype":    "error",
-							"request_id": evt.RequestID,
-							"error":      fmt.Sprintf("unsupported control_request subtype %q", evt.Request.Subtype),
-						},
-					})
+					_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": evt.RequestID, "error": fmt.Sprintf("unsupported control_request subtype %q", evt.Request.Subtype)}})
 					continue
 				}
-				reqID := evt.RequestID
-				toolName := strings.TrimSpace(evt.Request.ToolName)
-				if toolName == "" {
-					toolName = "tool"
-				}
-				origInput := evt.Request.Input
-				suggestions := evt.Request.PermissionSuggestions
+				reqID, toolName := evt.RequestID, strings.TrimSpace(evt.Request.ToolName)
+				toolName = cmp.Or(toolName, "tool")
+				origInput, suggestions := evt.Request.Input, evt.Request.PermissionSuggestions
 				if strings.EqualFold(toolName, "AskUserQuestion") && opts.OnQuestion != nil {
 					if qReq, ok := claudeAskUserQuestionRequest(reqID, origInput); ok {
 						qCtx, qCancel := context.WithCancel(ctx)
@@ -744,28 +561,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 								delete(activePerms, reqID)
 							}
 							permMu.Unlock()
-							if qCtx.Err() != nil && ctx.Err() == nil {
-								return
-							}
-							if !p.alive() {
+							if qCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
 								return
 							}
 							if qErr != nil || resp.Cancelled {
-								reason := strings.TrimSpace(resp.Message)
-								if reason == "" {
-									reason = "User cancelled question"
-								}
-								_ = p.send(map[string]any{
-									"type": "control_response",
-									"response": map[string]any{
-										"subtype":    "success",
-										"request_id": reqID,
-										"response": map[string]any{
-											"behavior": "deny",
-											"message":  reason,
-										},
-									},
-								})
+								reason := cmp.Or(strings.TrimSpace(resp.Message), "User cancelled question")
+								_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
 								return
 							}
 							updatedInput := make(map[string]any, len(origInput)+1)
@@ -773,17 +574,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 								updatedInput[k] = v
 							}
 							updatedInput["answers"] = claudeAskUserQuestionAnswers(origInput, resp.Answers)
-							_ = p.send(map[string]any{
-								"type": "control_response",
-								"response": map[string]any{
-									"subtype":    "success",
-									"request_id": reqID,
-									"response": map[string]any{
-										"behavior":     "allow",
-										"updatedInput": updatedInput,
-									},
-								},
-							})
+							_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "allow", "updatedInput": updatedInput}}})
 						}()
 						continue
 					}
@@ -795,15 +586,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if summary == "" {
 					summary = strings.TrimSpace(evt.Request.DecisionReason)
 				}
-				permReq := PermissionRequest{
-					ID:       reqID,
-					ToolName: toolName,
-					Kind:     ClassifyToolKind(toolName),
-					Title:    title,
-					Summary:  summary,
-					RawInput: origInput,
-					Options:  StandardPermissionOptions(true),
-				}
+				permReq := PermissionRequest{ID: reqID, ToolName: toolName, Kind: ClassifyToolKind(toolName), Title: title, Summary: summary, RawInput: origInput, Options: StandardPermissionOptions(true)}
 				pCtx, pCancel := context.WithCancel(ctx)
 				permEntry := &activePermEntry{cancel: pCancel}
 				permMu.Lock()
@@ -820,55 +603,26 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						delete(activePerms, reqID)
 					}
 					permMu.Unlock()
-					if pCtx.Err() != nil && ctx.Err() == nil {
-						return
-					}
-					if !p.alive() {
+					if pCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
 						return
 					}
 					if resp.Decision == "allow_once" || resp.Decision == "allow_always" {
 						updatedInput := origInput
-						if updatedInput == nil {
-							updatedInput = map[string]any{}
-						}
-						allowBody := map[string]any{
-							"behavior":     "allow",
-							"updatedInput": updatedInput,
-						}
+						zzSet(updatedInput == nil, &updatedInput, map[string]any{})
+						allowBody := map[string]any{"behavior": "allow", "updatedInput": updatedInput}
 						if resp.Decision == "allow_always" && len(suggestions) > 0 {
 							allowBody["updatedPermissions"] = suggestions
 						}
-						_ = p.send(map[string]any{
-							"type": "control_response",
-							"response": map[string]any{
-								"subtype":    "success",
-								"request_id": reqID,
-								"response":   allowBody,
-							},
-						})
+						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": allowBody}})
 						return
 					}
-					reason := strings.TrimSpace(resp.Reason)
-					if reason == "" {
-						reason = "User denied permission"
-					}
-					_ = p.send(map[string]any{
-						"type": "control_response",
-						"response": map[string]any{
-							"subtype":    "success",
-							"request_id": reqID,
-							"response": map[string]any{
-								"behavior": "deny",
-								"message":  reason,
-							},
-						},
-					})
+					reason := cmp.Or(strings.TrimSpace(resp.Reason), "User denied permission")
+					_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
 				}()
 			case "system":
 				if evt.Subtype == "init" {
 					if m := strings.TrimSpace(evt.Model); m != "" {
-						runtimeModel = m
-						partial.Model = m
+						runtimeModel, partial.Model = m, m
 					}
 					if len(evt.SlashCommands) > 0 || len(evt.Skills) > 0 {
 						var list []SlashCommand
@@ -898,13 +652,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				case "message_start":
 					if se.Message != nil {
 						nextID := strings.TrimSpace(se.Message.ID)
-						if nextID != "" && curStreamMsgID != "" && nextID != curStreamMsgID && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
-							needTextBreak = true
-						}
+						zzSet(nextID != "" && curStreamMsgID != "" && nextID != curStreamMsgID && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 						curStreamMsgID = nextID
 						if m := strings.TrimSpace(se.Message.Model); m != "" {
-							runtimeModel = m
-							partial.Model = m
+							runtimeModel, partial.Model = m, m
 						}
 					}
 				case "content_block_start":
@@ -985,34 +736,23 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					continue
 				}
 				if m := strings.TrimSpace(evt.Message.Model); m != "" {
-					runtimeModel = m
-					partial.Model = m
+					runtimeModel, partial.Model = m, m
 				}
 				if u := evt.Message.Usage; u != nil && (u.InputTokens > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
 					key := strings.TrimSpace(evt.Message.ID)
-					if key == "" {
-						key = fmt.Sprintf("__anon_%d", len(stepOrder))
-					}
+					zzSet(key == "", &key, fmt.Sprintf("__anon_%d", len(stepOrder)))
 					if _, exists := stepUsages[key]; !exists {
 						stepOrder = append(stepOrder, key)
 					}
-					stepUsages[key] = StepUsage{
-						InputTokens:        u.InputTokens,
-						OutputTokens:       u.OutputTokens,
-						CacheReadTokens:    u.CacheRead,
-						CacheWriteTokens:   u.CacheWrite,
-						CacheWrite1hTokens: u.cacheWrite1h(),
-					}
+					stepUsages[key] = StepUsage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CacheReadTokens: u.CacheRead, CacheWriteTokens: u.CacheWrite, CacheWrite1hTokens: u.cacheWrite1h()}
 				}
 				msgID := strings.TrimSpace(evt.Message.ID)
-				alreadyStreamedText := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID])
-				sawAssistantText := false
+				alreadyStreamedText, sawAssistantText := streamedTextPending || (msgID != "" && streamedTextMsgIDs[msgID]), false
 				for _, c := range evt.Message.Content {
 					switch c.Type {
 					case "text":
 						if t := strings.TrimSpace(c.Text); t != "" {
-							texts = append(texts, t)
-							sawAssistantText = true
+							texts, sawAssistantText = append(texts, t), true
 							if !alreadyStreamedText {
 								if needTextBreak {
 									needTextBreak = false
@@ -1067,9 +807,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					dropProc()
 					return partial, fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
 				}
-				if m := strings.TrimSpace(evt.Model); m != "" {
-					runtimeModel = m
-				}
+				zzSet((strings.TrimSpace(evt.Model)) != "", &runtimeModel, strings.TrimSpace(evt.Model))
 				if runtimeModel == "" && len(evt.ModelUsage) == 1 {
 					for k := range evt.ModelUsage {
 						if k = strings.TrimSpace(k); k != "" {
@@ -1090,10 +828,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					usage.RecordStepWithCacheTTL(su.InputTokens, su.OutputTokens, su.CacheReadTokens, su.CacheWriteTokens, su.CacheWrite1hTokens)
 				}
 				if evt.Usage != nil {
-					usage.InputTokens = evt.Usage.InputTokens
-					usage.OutputTokens = evt.Usage.OutputTokens
-					usage.CacheReadTokens = evt.Usage.CacheRead
-					usage.CacheWriteTokens = evt.Usage.CacheWrite
+					usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens = evt.Usage.InputTokens, evt.Usage.OutputTokens, evt.Usage.CacheRead, evt.Usage.CacheWrite
 					if w1h := evt.Usage.cacheWrite1h(); w1h > 0 {
 						usage.CacheWrite1hTokens = w1h
 					}
@@ -1109,66 +844,32 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 	}
 }
-
 func buildClaudeUserMessage(prompt string, attachments []Attachment, caps MediaCapabilities) map[string]any {
 	promptText := AppendAttachmentContextWithCaps(prompt, attachments, caps)
 	var userContent any = promptText
 	var blocks []map[string]any
 	for _, img := range readImageAttachmentsWithCaps(attachments, caps) {
-		blocks = append(blocks, map[string]any{
-			"type": "image",
-			"source": map[string]any{
-				"type":       "base64",
-				"media_type": img.MimeType,
-				"data":       img.DataB64,
-			},
-		})
+		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": img.MimeType, "data": img.DataB64}})
 	}
 	for _, doc := range readNativeDocumentAttachments(attachments, caps) {
-		blocks = append(blocks, map[string]any{
-			"type": "document",
-			"source": map[string]any{
-				"type":       "base64",
-				"media_type": doc.MimeType,
-				"data":       doc.DataB64,
-			},
-		})
+		blocks = append(blocks, map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": doc.MimeType, "data": doc.DataB64}})
 	}
 	if len(blocks) > 0 {
-		blocks = append(blocks, map[string]any{
-			"type": "text",
-			"text": promptText,
-		})
+		blocks = append(blocks, map[string]any{"type": "text", "text": promptText})
 		userContent = blocks
 	}
-	return map[string]any{
-		"type":    "user",
-		"message": map[string]any{"role": "user", "content": userContent},
-	}
+	return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": userContent}}
 }
-
 func ctxErr(ctx context.Context, botID string, timeoutSec int) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("bot %q timed out after %ds", botID, timeoutSec)
 	}
 	return fmt.Errorf("bot %q interrupted", botID)
 }
-
 func finish(partial *TurnResult, text string, usage Usage, started time.Time) *TurnResult {
 	dur := time.Since(started)
-	return &TurnResult{
-		BotID:      partial.BotID,
-		SessionID:  partial.SessionID,
-		Provider:   partial.Provider,
-		Model:      partial.Model,
-		Text:       text,
-		Tools:      partial.Tools,
-		DurationMs: dur.Milliseconds(),
-		Duration:   dur,
-		Usage:      usage,
-	}
+	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage}
 }
-
 func claudeModelUsageWindow(v any) (window int, totalInput int) {
 	mu, ok := v.(map[string]any)
 	if !ok {
@@ -1184,7 +885,6 @@ func claudeModelUsageWindow(v any) (window int, totalInput int) {
 	}
 	return window, totalInput
 }
-
 func normalizeClaudeModelKey(m string) string {
 	s := strings.ToLower(strings.TrimSpace(m))
 	if idx := strings.IndexByte(s, '['); idx > 0 {
@@ -1192,7 +892,6 @@ func normalizeClaudeModelKey(m string) string {
 	}
 	return s
 }
-
 func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botModel string) int {
 	if len(modelUsage) == 0 {
 		return 0
@@ -1213,16 +912,14 @@ func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botMode
 		if normCand == "" {
 			continue
 		}
-		bestKey := ""
-		bestWin := 0
+		bestKey, bestWin := "", 0
 		for k, v := range modelUsage {
 			if normalizeClaudeModelKey(k) != normCand {
 				continue
 			}
 			if w, _ := claudeModelUsageWindow(v); w > 0 {
 				if bestKey == "" || k < bestKey {
-					bestKey = k
-					bestWin = w
+					bestKey, bestWin = k, w
 				}
 			}
 		}
@@ -1230,30 +927,22 @@ func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botMode
 			return bestWin
 		}
 	}
-	bestKey := ""
-	bestInput := -1
-	bestWin := 0
+	bestKey, bestInput, bestWin := "", -1, 0
 	for k, v := range modelUsage {
 		w, inp := claudeModelUsageWindow(v)
 		if w <= 0 {
 			continue
 		}
 		if inp > bestInput || (inp == bestInput && (bestKey == "" || k < bestKey)) {
-			bestKey = k
-			bestInput = inp
-			bestWin = w
+			bestKey, bestInput, bestWin = k, inp, w
 		}
 	}
 	return bestWin
 }
 
 type claudePlanTask struct {
-	id         string
-	subject    string
-	activeForm string
-	status     string
+	id, subject, activeForm, status string
 }
-
 type claudePlanTracker struct {
 	tasks []claudePlanTask
 	index map[string]int
@@ -1269,11 +958,7 @@ func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onP
 		if !ok || len(rawTodos) == 0 {
 			return
 		}
-		done := 0
-		total := 0
-		current := ""
-		firstPending := ""
-		lastLabel := ""
+		done, total, current, firstPending, lastLabel := 0, 0, "", "", ""
 		for _, item := range rawTodos {
 			m, ok := item.(map[string]any)
 			if !ok {
@@ -1283,9 +968,7 @@ func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onP
 			activeForm, _ := m["activeForm"].(string)
 			status, _ := m["status"].(string)
 			label := strings.TrimSpace(activeForm)
-			if label == "" {
-				label = strings.TrimSpace(content)
-			}
+			zzSet(label == "", &label, strings.TrimSpace(content))
 			if label == "" {
 				continue
 			}
@@ -1295,34 +978,21 @@ func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onP
 			case "completed", "done":
 				done++
 			case "in_progress", "inprogress", "active":
-				if current == "" {
-					current = label
-				}
+				current = cmp.Or(current, label)
 			default:
-				if firstPending == "" {
-					firstPending = strings.TrimSpace(content)
-					if firstPending == "" {
-						firstPending = label
-					}
-				}
+				zzSet(firstPending == "", &firstPending, cmp.Or(strings.TrimSpace(content), label))
 			}
 		}
 		if total == 0 {
 			return
 		}
-		if current == "" {
-			current = firstPending
-		}
-		if current == "" {
-			current = lastLabel
-		}
+		current = cmp.Or(current, firstPending)
+		current = cmp.Or(current, lastLabel)
 		onPlan(PlanProgress{Done: done, Total: total, Current: current})
-
 	case strings.EqualFold(name, "TaskCreate"):
 		subject, _ := input["subject"].(string)
 		activeForm, _ := input["activeForm"].(string)
-		subject = strings.TrimSpace(subject)
-		activeForm = strings.TrimSpace(activeForm)
+		subject, activeForm = strings.TrimSpace(subject), strings.TrimSpace(activeForm)
 		if subject == "" {
 			return
 		}
@@ -1334,14 +1004,8 @@ func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onP
 			id = strings.TrimSpace(fmt.Sprint(rawID))
 		}
 		t.index[id] = len(t.tasks)
-		t.tasks = append(t.tasks, claudePlanTask{
-			id:         id,
-			subject:    subject,
-			activeForm: activeForm,
-			status:     "pending",
-		})
+		t.tasks = append(t.tasks, claudePlanTask{id: id, subject: subject, activeForm: activeForm, status: "pending"})
 		t.emit(onPlan)
-
 	case strings.EqualFold(name, "TaskUpdate"):
 		rawID, ok := input["taskId"]
 		if !ok {
@@ -1367,48 +1031,32 @@ func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onP
 		t.emit(onPlan)
 	}
 }
-
 func (t *claudePlanTracker) emit(onPlan func(PlanProgress)) {
-	done := 0
-	total := 0
-	current := ""
-	firstPending := ""
-	lastLabel := ""
+	done, total, current, firstPending, lastLabel := 0, 0, "", "", ""
 	for _, task := range t.tasks {
 		if task.status == "deleted" {
 			continue
 		}
 		total++
 		label := task.activeForm
-		if label == "" {
-			label = task.subject
-		}
+		label = cmp.Or(label, task.subject)
 		lastLabel = label
 		switch task.status {
 		case "completed", "done":
 			done++
 		case "in_progress", "inprogress", "active":
-			if current == "" {
-				current = label
-			}
+			current = cmp.Or(current, label)
 		default:
-			if firstPending == "" {
-				firstPending = task.subject
-			}
+			firstPending = cmp.Or(firstPending, task.subject)
 		}
 	}
 	if total == 0 {
 		return
 	}
-	if current == "" {
-		current = firstPending
-	}
-	if current == "" {
-		current = lastLabel
-	}
+	current = cmp.Or(current, firstPending)
+	current = cmp.Or(current, lastLabel)
 	onPlan(PlanProgress{Done: done, Total: total, Current: current})
 }
-
 func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionRequest, bool) {
 	if len(input) == 0 {
 		return QuestionRequest{}, false
@@ -1426,20 +1074,15 @@ func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionR
 		questionText, _ := qm["question"].(string)
 		header, _ := qm["header"].(string)
 		multiSelect, _ := qm["multiSelect"].(bool)
-		questionText = strings.TrimSpace(questionText)
-		header = strings.TrimSpace(header)
+		questionText, header = strings.TrimSpace(questionText), strings.TrimSpace(header)
 		if questionText == "" && header == "" {
 			continue
 		}
 		key := questionText
-		if key == "" {
-			key = fmt.Sprintf("q%d", i+1)
-		}
-		title := header
-		desc := questionText
+		zzSet(key == "", &key, fmt.Sprintf("q%d", i+1))
+		title, desc := header, questionText
 		if title == "" {
-			title = questionText
-			desc = ""
+			title, desc = questionText, ""
 		}
 		var qOpts []QuestionOption
 		if rawOpts, ok := qm["options"].([]any); ok {
@@ -1454,41 +1097,21 @@ func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionR
 				if lbl == "" {
 					continue
 				}
-				qOpts = append(qOpts, QuestionOption{
-					Value:       lbl,
-					Label:       lbl,
-					Description: strings.TrimSpace(optDesc),
-				})
+				qOpts = append(qOpts, QuestionOption{Value: lbl, Label: lbl, Description: strings.TrimSpace(optDesc)})
 			}
 		}
 		fType := "text"
 		if len(qOpts) > 0 {
-			if multiSelect {
-				fType = "multi"
-			} else {
-				fType = "single"
-			}
+			fType = zzPick(multiSelect, "multi", "single")
 		}
-		fields = append(fields, QuestionField{
-			Key:         key,
-			Title:       title,
-			Description: desc,
-			Type:        fType,
-			Required:    true,
-			Options:     qOpts,
-			Custom:      true,
-		})
+		fields = append(fields, QuestionField{Key: key, Title: title, Description: desc, Type: fType, Required: true, Options: qOpts, Custom: true})
 	}
 	if len(fields) == 0 {
 		return QuestionRequest{}, false
 	}
-	return QuestionRequest{
-		ID:     reqID,
-		Fields: fields,
-	}, true
+	return QuestionRequest{ID: reqID, Fields: fields}, true
 }
-
-func claudeAskUserQuestionAnswers(input map[string]any, answers map[string]any) map[string]string {
+func claudeAskUserQuestionAnswers(input, answers map[string]any) map[string]string {
 	out := make(map[string]string, len(answers))
 	for k, v := range answers {
 		vals := toStringList(v)
@@ -1519,4 +1142,3 @@ func claudeAskUserQuestionAnswers(input map[string]any, answers map[string]any) 
 	}
 	return out
 }
-

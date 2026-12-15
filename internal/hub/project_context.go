@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,64 +48,35 @@ func (h *Hub) callNodeProjectContext(ctx context.Context, nodeID string, args no
 	if err := json.Unmarshal([]byte(rpcRes.Output), &pctx); err != nil {
 		return nil, fmt.Errorf("decode remote project_context response: %w", err)
 	}
-	if pctx.Source == "" {
-		pctx.Source = project.ContextSourceNode
-	}
-	if pctx.NodeID == "" {
-		pctx.NodeID = nodeID
-	}
+	pctx.Source = cmp.Or(pctx.Source, project.ContextSourceNode)
+	pctx.NodeID = cmp.Or(pctx.NodeID, nodeID)
 	return &pctx, nil
 }
-
 func (h *Hub) collectLocalDirContext(ctx context.Context, dir, projectID, workspaceID string, maxChars int) (*project.ProjectContext, error) {
-	pctx, err := project.CollectProjectContext(ctx, dir, project.ContextOptions{
-		ProjectID:   projectID,
-		NodeID:      h.localProjectNodeID(),
-		WorkspaceID: workspaceID,
-		MaxChars:    maxChars,
-	})
+	pctx, err := project.CollectProjectContext(ctx, dir, project.ContextOptions{ProjectID: projectID, NodeID: h.localProjectNodeID(), WorkspaceID: workspaceID, MaxChars: maxChars})
 	if err != nil {
 		return nil, err
 	}
 	pctx.Source = project.ContextSourceLocal
 	return pctx, nil
 }
-
 func (h *Hub) collectMirrorProjectContext(ctx context.Context, proj project.ProjectConfig, preferredNodeID, ref string, maxChars int) (*project.ProjectContext, error) {
 	if h == nil || h.mirrors == nil {
 		return nil, fmt.Errorf("mirror unavailable for project %q", proj.ID)
 	}
-	pctx, err := h.mirrors.CollectProjectContextFromMirror(ctx, proj.ID, ref, project.ContextOptions{
-		ProjectID: proj.ID,
-		NodeID:    strings.TrimSpace(preferredNodeID),
-		MaxChars:  maxChars,
-	})
+	pctx, err := h.mirrors.CollectProjectContextFromMirror(ctx, proj.ID, ref, project.ContextOptions{ProjectID: proj.ID, NodeID: strings.TrimSpace(preferredNodeID), MaxChars: maxChars})
 	if err != nil {
 		return nil, err
 	}
 	pctx.Source = project.ContextSourceMirror
 	return pctx, nil
 }
-
-// GetProjectContext aggregates a project's instruction files, skills, rules,
-// agents, commands, and key doc index from:
-// 1. Live local filesystem mount (fastest, zero network),
-// 2. Live remote node RPC (`project_context`), or
-// 3. Hub bare Git mirror fallback (works offline or for explicit refs).
 func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) (*project.ProjectContext, error) {
 	if h == nil {
 		return nil, errors.New("hub unavailable")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	pid := strings.TrimSpace(req.ProjectID)
-	nodeID := strings.TrimSpace(req.NodeID)
-	wsID := strings.TrimSpace(req.WorkspaceID)
-	rawPath := strings.TrimSpace(req.Path)
-	ref := strings.TrimSpace(req.Ref)
-	maxChars := req.MaxChars
-
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	pid, nodeID, wsID, rawPath, ref, maxChars := strings.TrimSpace(req.ProjectID), strings.TrimSpace(req.NodeID), strings.TrimSpace(req.WorkspaceID), strings.TrimSpace(req.Path), strings.TrimSpace(req.Ref), req.MaxChars
 	if pid != "" {
 		proj, ok := h.findProjectConfig(pid)
 		if !ok {
@@ -116,8 +88,6 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			}
 			return h.collectMirrorProjectContext(ctx, proj, nodeID, ref, maxChars)
 		}
-
-		// Helper to find matching local mount for this project.
 		findLocalMount := func() *config.NodeWorkspaceConfig {
 			for _, ws := range h.snapshotLocalWorkspaces() {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
@@ -131,8 +101,6 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			}
 			return nil
 		}
-
-		// Explicit node requested.
 		if nodeID != "" {
 			if h.isLocalNodeTarget(nodeID) {
 				if ws := findLocalMount(); ws != nil {
@@ -145,20 +113,12 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 					}
 					return h.collectLocalDirContext(ctx, dir, proj.ID, wsID, maxChars)
 				}
-				// Fall back to mirror if available before failing.
 				if pctx, merr := h.collectMirrorProjectContext(ctx, proj, h.localProjectNodeID(), "", maxChars); merr == nil {
 					return pctx, nil
 				}
 				return nil, fmt.Errorf("project %q is not mounted on local host", proj.ID)
 			}
-
-			// Explicit remote node: try live RPC first, then offline mirror fallback.
-			pctx, rpcErr := h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{
-				ProjectID:   proj.ID,
-				WorkspaceID: wsID,
-				Path:        rawPath,
-				MaxChars:    maxChars,
-			})
+			pctx, rpcErr := h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
 			if rpcErr == nil {
 				return pctx, nil
 			}
@@ -169,18 +129,14 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			}
 			return nil, rpcErr
 		}
-
-		// No explicit node: prefer local mount -> online remote mount -> mirror fallback.
 		if ws := findLocalMount(); ws != nil {
 			if pctx, lerr := h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars); lerr == nil {
 				return pctx, nil
 			}
 		}
-
 		if h.nodes != nil {
 			type remoteCand struct {
-				nodeID string
-				wsID   string
+				nodeID, wsID string
 			}
 			var cands []remoteCand
 			for _, n := range h.nodes.List() {
@@ -200,36 +156,25 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			}
 			sort.Slice(cands, func(i, j int) bool { return cands[i].nodeID < cands[j].nodeID })
 			for _, c := range cands {
-				if pctx, err := h.callNodeProjectContext(ctx, c.nodeID, node.ProjectContextArgs{
-					ProjectID:   proj.ID,
-					WorkspaceID: c.wsID,
-					MaxChars:    maxChars,
-				}); err == nil {
+				if pctx, err := h.callNodeProjectContext(ctx, c.nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: c.wsID, MaxChars: maxChars}); err == nil {
 					return pctx, nil
 				}
 			}
 		}
-
 		if mpctx, merr := h.collectMirrorProjectContext(ctx, proj, "", "", maxChars); merr == nil {
 			return mpctx, nil
 		}
 		return nil, fmt.Errorf("project %q has no accessible local mount, online node mount, or mirror snapshot", proj.ID)
 	}
-
-	// Ad-hoc context lookup by workspaceId / path (no registered projectId).
 	if wsID == "" && rawPath == "" {
 		return nil, errors.New("projectId, workspaceId, or path is required")
 	}
 	if h.isLocalNodeTarget(nodeID) {
-		var resolvedDir string
-		var matchedWSID string
-		var matchedProjID string
+		var resolvedDir, matchedWSID, matchedProjID string
 		if wsID != "" {
 			for _, ws := range h.snapshotLocalWorkspaces() {
 				if ws.ID == wsID {
-					resolvedDir = ws.Path
-					matchedWSID = ws.ID
-					matchedProjID = strings.TrimSpace(ws.ProjectID)
+					resolvedDir, matchedWSID, matchedProjID = ws.Path, ws.ID, strings.TrimSpace(ws.ProjectID)
 					break
 				}
 			}
@@ -246,14 +191,8 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 		}
 		return h.collectLocalDirContext(ctx, resolvedDir, matchedProjID, matchedWSID, maxChars)
 	}
-
-	return h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{
-		WorkspaceID: wsID,
-		Path:        rawPath,
-		MaxChars:    maxChars,
-	})
+	return h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
 }
-
 func (h *Hub) resolveAdHocLocalContextPath(ctx context.Context, rawPath string) (string, error) {
 	if hasDotDotPathSegment(rawPath) {
 		return "", fmt.Errorf("path %q contains invalid path traversal segment", rawPath)
@@ -274,13 +213,9 @@ func (h *Hub) resolveAdHocLocalContextPath(ctx context.Context, rawPath string) 
 	}
 	return clean, nil
 }
-
-// resolveProjectAutoDevice picks an execution device for a project when the
-// caller did not explicitly specify one.
 func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (string, error) {
 	pid := strings.TrimSpace(projectID)
-	pref := strings.TrimSpace(preferredNodeID)
-	if pref != "" {
+	if pref := strings.TrimSpace(preferredNodeID); pref != "" {
 		if h.isLocalNodeTarget(pref) {
 			return "local", nil
 		}

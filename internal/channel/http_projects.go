@@ -19,92 +19,56 @@ import (
 )
 
 func (s *HTTPServer) requireProjectAdmin(w http.ResponseWriter, r *http.Request) bool {
-	p := authPrincipalFromRequest(r)
-	if p.Kind != principalAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "admin privileges required",
-			"code":  "forbidden",
-		})
+	if p := authPrincipalFromRequest(r); p.Kind != principalAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin privileges required", "code": "forbidden"})
 		return false
 	}
 	return true
 }
-
 func (s *HTTPServer) requireProjectRegisterAccess(w http.ResponseWriter, r *http.Request) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin {
+	if p.Kind == principalAdmin || p.Kind == principalScoped && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		return true
 	}
-	if p.Kind == principalScoped && p.TaskID == "" && !strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-		return true
-	}
-	writeJSON(w, http.StatusForbidden, map[string]any{
-		"error": "admin or coordinator bot privileges required",
-		"code":  "forbidden",
-	})
+	writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin or coordinator bot privileges required", "code": "forbidden"})
 	return false
 }
-
 func validateScopedProjectCreate(w http.ResponseWriter, req hub.ProjectCreateRequest) bool {
 	if mode := strings.ToLower(strings.TrimSpace(req.Relay.Mode)); mode != "" && mode != project.RelayModeHubMirror {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bots may only register projects using hub_mirror relay mode",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots may only register projects using hub_mirror relay mode", "code": "forbidden"})
 		return false
 	}
 	if strings.TrimSpace(req.Relay.URL) != "" || strings.TrimSpace(req.Relay.CredEnvVar) != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bots cannot configure custom relay URLs or credential env vars",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot configure custom relay URLs or credential env vars", "code": "forbidden"})
 		return false
 	}
 	if req.Upstream != nil {
 		if strings.TrimSpace(req.Upstream.CredEnvVar) != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "bots cannot configure upstream credential env vars",
-				"code":  "forbidden",
-			})
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot configure upstream credential env vars", "code": "forbidden"})
 			return false
 		}
 		if strings.TrimSpace(req.Upstream.URL) != "" && project.IsLocalOrFileRemoteURL(req.Upstream.URL) {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error": "bots cannot configure local or file:// upstream URLs",
-				"code":  "forbidden",
-			})
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot configure local or file:// upstream URLs", "code": "forbidden"})
 			return false
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(req.Sync.AutoFastForward), project.AutoFFCleanCurrent) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bots cannot enable clean_current auto fast-forward",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot enable clean_current auto fast-forward", "code": "forbidden"})
 		return false
 	}
 	if req.InitialMount != nil && strings.EqualFold(strings.TrimSpace(req.InitialMount.AutoFastForward), project.AutoFFCleanCurrent) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bots cannot enable clean_current auto fast-forward",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot enable clean_current auto fast-forward", "code": "forbidden"})
 		return false
 	}
 	return true
 }
-
 func (s *HTTPServer) requireProjectAccess(w http.ResponseWriter, r *http.Request, projectID string) bool {
-	p := authPrincipalFromRequest(r)
-	if !p.canAccessProject(projectID) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bot is not permitted to access this project",
-			"code":  "project_forbidden",
-		})
+	if p := authPrincipalFromRequest(r); !p.canAccessProject(projectID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot is not permitted to access this project", "code": "project_forbidden"})
 		return false
 	}
 	return true
 }
-
 func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -118,18 +82,13 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && len(p.AllowedProjects) > 0 {
 		filtered := make([]hub.ProjectView, 0, len(list))
 		for _, item := range list {
-			if p.canAccessProject(item.Config.ID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(p.canAccessProject(item.Config.ID), func() { filtered = append(filtered, item) })
 		}
 		list = filtered
 	}
-	if list == nil {
-		list = []hub.ProjectView{}
-	}
+	zzIf(list == nil, func() { list = []hub.ProjectView{} })
 	writeJSON(w, http.StatusOK, map[string]any{"projects": list})
 }
-
 func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -138,11 +97,8 @@ func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.R
 	if !s.requireProjectAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"digests": s.hub.ProjectMirrorDigests(),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"digests": s.hub.ProjectMirrorDigests()})
 }
-
 func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -161,9 +117,7 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		if !validateScopedProjectCreate(w, req) {
 			return
 		}
-		if strings.TrimSpace(req.Sync.AutoFastForward) == "" {
-			req.Sync.AutoFastForward = project.AutoFFNonCurrent
-		}
+		zzIf(strings.TrimSpace(req.Sync.AutoFastForward) == "", func() { req.Sync.AutoFastForward = project.AutoFFNonCurrent })
 		ctx = hub.WithProjectAccessFilter(ctx, p.canAccessProject)
 	}
 	view, err := s.hub.AddProject(ctx, req)
@@ -172,12 +126,9 @@ func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	status := http.StatusCreated
-	if view != nil && view.Deduplicated {
-		status = http.StatusOK
-	}
+	zzIf(view != nil && view.Deduplicated, func() { status = http.StatusOK })
 	writeJSON(w, status, view)
 }
-
 func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -194,7 +145,6 @@ func (s *HTTPServer) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, view)
 }
-
 func (s *HTTPServer) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -216,7 +166,6 @@ func (s *HTTPServer) handleUpdateProject(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, view)
 }
-
 func (s *HTTPServer) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -225,19 +174,13 @@ func (s *HTTPServer) handleDeleteProject(w http.ResponseWriter, r *http.Request)
 	if !s.requireProjectAdmin(w, r) {
 		return
 	}
-	id := strings.TrimSpace(r.PathValue("id"))
-	deleteMirror := queryBool(r, "deleteMirror")
+	id, deleteMirror := strings.TrimSpace(r.PathValue("id")), queryBool(r, "deleteMirror")
 	if err := s.hub.RemoveProject(r.Context(), id, deleteMirror); err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"id":            id,
-		"deletedMirror": deleteMirror,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "deletedMirror": deleteMirror})
 }
-
 func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -256,10 +199,7 @@ func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(req.AutoFastForward), project.AutoFFCleanCurrent) {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "bots cannot enable clean_current auto fast-forward",
-			"code":  "forbidden",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bots cannot enable clean_current auto fast-forward", "code": "forbidden"})
 		return
 	}
 	view, err := s.hub.AttachProject(r.Context(), id, req)
@@ -269,7 +209,6 @@ func (s *HTTPServer) handleAttachProject(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, view)
 }
-
 func (s *HTTPServer) handleCheckoutProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -291,7 +230,6 @@ func (s *HTTPServer) handleCheckoutProject(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleSyncProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -315,7 +253,6 @@ func (s *HTTPServer) handleSyncProject(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleProjectStatus(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -332,7 +269,6 @@ func (s *HTTPServer) handleProjectStatus(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-
 func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -342,8 +278,7 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectAccess(w, r, id) {
 		return
 	}
-	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
-	limit := project.DefaultLogLimit
+	ref, limit := strings.TrimSpace(r.URL.Query().Get("ref")), project.DefaultLogLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n <= 0 {
@@ -357,16 +292,9 @@ func (s *HTTPServer) handleProjectLog(w http.ResponseWriter, r *http.Request) {
 		writeHubErr(w, err)
 		return
 	}
-	if commits == nil {
-		commits = []project.CommitInfo{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"projectId": id,
-		"ref":       resolvedRef,
-		"commits":   commits,
-	})
+	zzIf(commits == nil, func() { commits = []project.CommitInfo{} })
+	writeJSON(w, http.StatusOK, map[string]any{"projectId": id, "ref": resolvedRef, "commits": commits})
 }
-
 func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -376,13 +304,9 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProjectAccess(w, r, id) {
 		return
 	}
-	fromRef := strings.TrimSpace(r.URL.Query().Get("from"))
-	toRef := strings.TrimSpace(r.URL.Query().Get("to"))
+	fromRef, toRef := strings.TrimSpace(r.URL.Query().Get("from")), strings.TrimSpace(r.URL.Query().Get("to"))
 	if fromRef == "" || toRef == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": "from and to query parameters are required",
-			"code":  project.ErrCodeInvalidRef,
-		})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "from and to query parameters are required", "code": project.ErrCodeInvalidRef})
 		return
 	}
 	maxBytes := project.DefaultMaxDiffBytes
@@ -401,17 +325,13 @@ func (s *HTTPServer) handleProjectDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, diff)
 }
-
 func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	q := r.URL.Query()
-	projectID := strings.TrimSpace(r.PathValue("id"))
-	if projectID == "" {
-		projectID = strings.TrimSpace(q.Get("projectId"))
-	}
+	q, projectID := r.URL.Query(), strings.TrimSpace(r.PathValue("id"))
+	zzIf(projectID == "", func() { projectID = strings.TrimSpace(q.Get("projectId")) })
 	if projectID != "" && !s.requireProjectAccess(w, r, projectID) {
 		return
 	}
@@ -424,14 +344,7 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 		}
 		maxChars = n
 	}
-	pctx, err := s.hub.GetProjectContext(scopedCallerContext(r), hub.ProjectContextRequest{
-		ProjectID:   projectID,
-		NodeID:      strings.TrimSpace(q.Get("node")),
-		WorkspaceID: strings.TrimSpace(q.Get("workspaceId")),
-		Path:        strings.TrimSpace(q.Get("path")),
-		Ref:         strings.TrimSpace(q.Get("ref")),
-		MaxChars:    maxChars,
-	})
+	pctx, err := s.hub.GetProjectContext(scopedCallerContext(r), hub.ProjectContextRequest{ProjectID: projectID, NodeID: strings.TrimSpace(q.Get("node")), WorkspaceID: strings.TrimSpace(q.Get("workspaceId")), Path: strings.TrimSpace(q.Get("path")), Ref: strings.TrimSpace(q.Get("ref")), MaxChars: maxChars})
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -447,7 +360,6 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, pctx)
 }
-
 func (s *HTTPServer) handleGetBotProjectFocus(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -465,7 +377,6 @@ func (s *HTTPServer) handleGetBotProjectFocus(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, focus)
 }
-
 func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -484,8 +395,7 @@ func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Req
 	rawTarget := strings.TrimSpace(req.Target)
 	if rawTarget != "" && !strings.EqualFold(rawTarget, "off") && !strings.EqualFold(rawTarget, "clear") && !strings.EqualFold(rawTarget, "none") {
 		if norm, nErr := config.NormalizeProjectTarget(rawTarget); nErr == nil {
-			projID, _ := config.ParseProjectTarget(norm)
-			if projID != "" && !s.requireProjectAccess(w, r, projID) {
+			if projID, _ := config.ParseProjectTarget(norm); projID != "" && !s.requireProjectAccess(w, r, projID) {
 				return
 			}
 		}
@@ -497,73 +407,40 @@ func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, focus)
 }
-
 func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 	s.gitHandlerOnce.Do(func() {
 		var mirrors *project.MirrorManager
-		if s.hub != nil {
-			mirrors = s.hub.Mirrors()
-		}
+		zzIf(s.hub != nil, func() { mirrors = s.hub.Mirrors() })
 		s.gitHandler = project.NewSmartHTTPHandler(project.SmartHTTPOptions{
-			Mirrors:    mirrors,
-			PathPrefix: "/api/git/",
-			AutoEnsure: false,
+			Mirrors: mirrors, PathPrefix: "/api/git/", AutoEnsure: false,
 			Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
-				p := authPrincipalFromRequest(r)
-				refNS := project.DefaultRefNamespace
-				if s.hub != nil {
-					refNS = s.hub.ProjectRefNamespace(projectID)
-				}
+				p, refNS := authPrincipalFromRequest(r), project.DefaultRefNamespace
+				zzIf(s.hub != nil, func() { refNS = s.hub.ProjectRefNamespace(projectID) })
 				switch p.Kind {
 				case principalAdmin:
-					return project.SmartHTTPAuth{
-						AuthorizedNodeID: "",
-						RefNamespace:     refNS,
-						AllowWrite:       true,
-					}, nil
+					return project.SmartHTTPAuth{AuthorizedNodeID: "", RefNamespace: refNS, AllowWrite: true}, nil
 				case principalDevice:
 					boundNodeID := strings.TrimSpace(p.NodeID)
 					regNodeID, hasReg := s.nodes().NodeIDForToken(p.TokenID)
 					if boundNodeID != "" && hasReg && regNodeID != boundNodeID {
-						return project.SmartHTTPAuth{}, &project.Error{
-							Code:    project.ErrCodeWriteForbidden,
-							Message: "device token node binding mismatch",
-							Err:     project.ErrWriteForbidden,
-						}
+						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token node binding mismatch", Err: project.ErrWriteForbidden}
 					}
-					if boundNodeID == "" && hasReg {
-						boundNodeID = regNodeID
-					}
+					zzIf(boundNodeID == "" && hasReg, func() { boundNodeID = regNodeID })
 					if boundNodeID == "" {
-						return project.SmartHTTPAuth{}, &project.Error{
-							Code:    project.ErrCodeWriteForbidden,
-							Message: "device token is not bound to a registered node",
-							Err:     project.ErrWriteForbidden,
-						}
+						return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "device token is not bound to a registered node", Err: project.ErrWriteForbidden}
 					}
-					return project.SmartHTTPAuth{
-						AuthorizedNodeID: boundNodeID,
-						RefNamespace:     refNS,
-						AllowWrite:       true,
-					}, nil
+					return project.SmartHTTPAuth{AuthorizedNodeID: boundNodeID, RefNamespace: refNS, AllowWrite: true}, nil
 				default:
-					return project.SmartHTTPAuth{}, &project.Error{
-						Code:    project.ErrCodeWriteForbidden,
-						Message: "git smart http access forbidden",
-						Err:     project.ErrWriteForbidden,
-					}
+					return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "git smart http access forbidden", Err: project.ErrWriteForbidden}
 				}
 			},
 			OnPush: func(projectID, nodeID string, updatedRefs []project.RefUpdate) {
-				if s.hub != nil {
-					s.hub.OnMirrorPush(projectID, nodeID, updatedRefs)
-				}
+				zzIf(s.hub != nil, func() { s.hub.OnMirrorPush(projectID, nodeID, updatedRefs) })
 			},
 		})
 	})
 	return s.gitHandler
 }
-
 func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil || s.hub.Mirrors() == nil {
 		http.Error(w, "project mirrors unavailable", http.StatusServiceUnavailable)
@@ -571,19 +448,16 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	s.gitSmartHTTPHandler().ServeHTTP(w, r)
 }
-
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
-	peers := s.configuredPeerHosts()
-	if len(peers) == 0 {
+	if peers := s.configuredPeerHosts(); len(peers) == 0 {
 		return
 	}
 	rt := s.fleetRuntime()
 	roleState, activeHostID, _, _ := rt.Snapshot()
-	selfHostID := s.selfHostID()
-	if roleState != cluster.RoleStandby || activeHostID == "" || activeHostID == selfHostID {
+	if selfHostID := s.selfHostID(); roleState != cluster.RoleStandby || activeHostID == "" || activeHostID == selfHostID {
 		return
 	}
 	peer, ok := s.findPeerHost(activeHostID)
@@ -592,7 +466,6 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	}
 	_, _ = s.syncPeerProjectMirrors(ctx, peer)
 }
-
 func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.SyncPeerConfig) (int, error) {
 	if s.hub == nil {
 		return 0, nil
@@ -602,7 +475,6 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 		return 0, err
 	}
 	defer cleanup()
-
 	gitBase := base
 	var closeProxy func()
 	if strings.HasPrefix(strings.TrimSpace(peer.URL), "tailcat://") || strings.EqualFold(base, "http://tailcat.local") {
@@ -615,12 +487,9 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 			return 0, lerr
 		}
 		rp := &httputil.ReverseProxy{
-			Transport:     cli.Transport,
-			FlushInterval: -1,
+			Transport: cli.Transport, FlushInterval: -1,
 			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL.Scheme = upstream.Scheme
-				pr.Out.URL.Host = upstream.Host
-				pr.Out.Host = upstream.Host
+				pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = upstream.Scheme, upstream.Host, upstream.Host
 			},
 		}
 		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
@@ -633,6 +502,5 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 		defer closeProxy()
 		gitBase = "http://" + ln.Addr().String()
 	}
-
 	return s.hub.SyncProjectMirrorsFromPeer(ctx, gitBase, tok)
 }

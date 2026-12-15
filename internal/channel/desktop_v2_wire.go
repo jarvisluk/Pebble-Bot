@@ -1,172 +1,35 @@
 package channel
 
 import (
+	"bot-hub/internal/desktop"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
-
-	"bot-hub/internal/desktop"
 )
 
-const (
-	V2WireVersion    uint8 = 0x02
-	V2FrameHeaderLen       = 36
+const V2WireVersion uint8 = 0x02
+const V2FrameHeaderLen = 36
+const V2MsgCodecConfig, V2MsgVideoFrame, V2MsgStillJPEG, V2CodecH264, V2CodecHEVC, V2CodecJPEG, V2FlagKey, V2FlagConfigChanged, V2FlagDiscontinuity, V2FlagRemoteFallback, V2FlagIdleHeartbeat uint8 = 0x01, 0x02, 0x03, 0x01, 0x02, 0x03, 0x01, 0x02, 0x04, 0x08, 0x10
+const ErrCodeScreenRecordingDenied, ErrCodeAccessibilityDenied, ErrCodeCaptureStalled, ErrCodeCaptureInterrupted, ErrCodeStreamTimeout, ErrCodeDecoderFailed, ErrCodeTargetOffline, ErrCodeInputDisabled, ErrCodeInputOverloaded, ErrCodeTooManyViewers, ErrCodeUnsupportedSlot, ErrCodePeerViewDisabled = "screen_recording_denied", "accessibility_denied", "capture_stalled", "capture_interrupted", "stream_timeout", "decoder_failed", "target_offline", "input_disabled", "input_overloaded", "too_many_viewers", "unsupported_slot", "peer_view_disabled"
+const ErrCodePeerControlDisabled, ErrCodeSelfControlBlocked = "peer_control_disabled", "self_control_blocked"
 
-	V2MsgCodecConfig uint8 = 0x01
-	V2MsgVideoFrame  uint8 = 0x02
-	V2MsgStillJPEG   uint8 = 0x03
-
-	V2CodecH264 uint8 = 0x01
-	V2CodecHEVC uint8 = 0x02
-	V2CodecJPEG uint8 = 0x03
-
-	V2FlagKey            uint8 = 0x01
-	V2FlagConfigChanged  uint8 = 0x02
-	V2FlagDiscontinuity  uint8 = 0x04
-	V2FlagRemoteFallback uint8 = 0x08
-	V2FlagIdleHeartbeat  uint8 = 0x10
-)
-
-const (
-	ErrCodeScreenRecordingDenied = "screen_recording_denied"
-	ErrCodeAccessibilityDenied   = "accessibility_denied"
-	ErrCodeCaptureStalled        = "capture_stalled"
-	ErrCodeCaptureInterrupted    = "capture_interrupted"
-	ErrCodeStreamTimeout         = "stream_timeout"
-	ErrCodeDecoderFailed         = "decoder_failed"
-	ErrCodeTargetOffline         = "target_offline"
-	ErrCodeInputDisabled         = "input_disabled"
-	ErrCodeInputOverloaded       = "input_overloaded"
-	ErrCodeTooManyViewers        = "too_many_viewers"
-	ErrCodeUnsupportedSlot       = "unsupported_slot"
-	ErrCodePeerViewDisabled      = "peer_view_disabled"
-	ErrCodePeerControlDisabled   = "peer_control_disabled"
-	ErrCodeSelfControlBlocked    = "self_control_blocked"
-)
-
-var (
-	ErrV2TruncatedHeader       = errors.New("desktop v2 frame truncated: shorter than 36-byte header")
-	ErrV2InvalidVersion        = errors.New("desktop v2 frame has unsupported wire version")
-	ErrV2UnknownMsgType        = errors.New("desktop v2 frame has unknown message type")
-	ErrV2UnknownCodec          = errors.New("desktop v2 frame has unknown codec")
-	ErrV2CodecMismatch         = errors.New("desktop v2 frame codec does not match message type")
-	ErrV2PayloadLengthMismatch = errors.New("desktop v2 frame payload length does not match message size")
-	ErrV2InvalidDimensions     = errors.New("desktop v2 frame width and height must be positive")
-	ErrV2InvalidCodecConfig    = errors.New("desktop v2 codec config payload is malformed")
-	ErrV2InvalidVideoPayload   = errors.New("desktop v2 video frame AVCC/HVCC payload is malformed")
-)
+var ErrV2TruncatedHeader, ErrV2InvalidVersion, ErrV2UnknownMsgType, ErrV2UnknownCodec, ErrV2CodecMismatch, ErrV2PayloadLengthMismatch, ErrV2InvalidDimensions, ErrV2InvalidCodecConfig, ErrV2InvalidVideoPayload = errors.New("desktop v2 frame truncated: shorter than 36-byte header"), errors.New("desktop v2 frame has unsupported wire version"), errors.New("desktop v2 frame has unknown message type"), errors.New("desktop v2 frame has unknown codec"), errors.New("desktop v2 frame codec does not match message type"), errors.New("desktop v2 frame payload length does not match message size"), errors.New("desktop v2 frame width and height must be positive"), errors.New("desktop v2 codec config payload is malformed"), errors.New("desktop v2 video frame AVCC/HVCC payload is malformed")
 
 type V2ErrorDescriptor struct {
-	Code           string
-	Producer       string
-	I18nKey        string
-	Retryable      bool
-	DefaultMessage string
+	Code, Producer, I18nKey string
+	Retryable               bool
+	DefaultMessage          string
 }
 
 var v2ErrorCatalog = []V2ErrorDescriptor{
-	{
-		Code:           ErrCodeScreenRecordingDenied,
-		Producer:       "server",
-		I18nKey:        "deskScreenRecordingDenied",
-		Retryable:      false,
-		DefaultMessage: "macOS Screen Recording permission is denied. Enable Pebble in System Settings → Privacy & Security → Screen & System Audio Recording, then retry.",
-	},
-	{
-		Code:           ErrCodeAccessibilityDenied,
-		Producer:       "server",
-		I18nKey:        "deskAccessibilityDenied",
-		Retryable:      false,
-		DefaultMessage: "Accessibility permission is required for mouse and keyboard control.",
-	},
-	{
-		Code:           ErrCodeCaptureStalled,
-		Producer:       "server",
-		I18nKey:        "deskCaptureStalled",
-		Retryable:      true,
-		DefaultMessage: "Host screen capture stopped responding.",
-	},
-	{
-		Code:           ErrCodeCaptureInterrupted,
-		Producer:       "server",
-		I18nKey:        "deskCaptureInterrupted",
-		Retryable:      true,
-		DefaultMessage: "Host screen capture was interrupted; reconnecting…",
-	},
-	{
-		Code:           ErrCodeStreamTimeout,
-		Producer:       "client",
-		I18nKey:        "deskStreamTimeout",
-		Retryable:      true,
-		DefaultMessage: "Timed out waiting for video stream.",
-	},
-	{
-		Code:           ErrCodeDecoderFailed,
-		Producer:       "client",
-		I18nKey:        "deskDecoderFailed",
-		Retryable:      true,
-		DefaultMessage: "Video decoder failed; switching to compatibility mode.",
-	},
-	{
-		Code:           ErrCodeTargetOffline,
-		Producer:       "server",
-		I18nKey:        "deskTargetOffline",
-		Retryable:      true,
-		DefaultMessage: "Target desktop is offline.",
-	},
-	{
-		Code:           ErrCodeInputDisabled,
-		Producer:       "server",
-		I18nKey:        "deskInputDisabled",
-		Retryable:      false,
-		DefaultMessage: "Remote input is temporarily disabled on this host.",
-	},
-	{
-		Code:           ErrCodeInputOverloaded,
-		Producer:       "server",
-		I18nKey:        "deskInputOverloaded",
-		Retryable:      true,
-		DefaultMessage: "Input queue is busy; retry your action.",
-	},
-	{
-		Code:           ErrCodeTooManyViewers,
-		Producer:       "server",
-		I18nKey:        "deskTooManyViewers",
-		Retryable:      true,
-		DefaultMessage: "Too many active viewers on this desktop.",
-	},
-	{
-		Code:           ErrCodeUnsupportedSlot,
-		Producer:       "server",
-		I18nKey:        "deskUnsupportedSlot",
-		Retryable:      false,
-		DefaultMessage: "Virtual screen slot is not supported on this host.",
-	},
-	{
-		Code:           ErrCodePeerViewDisabled,
-		Producer:       "server",
-		I18nKey:        "deskPeerViewDisabled",
-		Retryable:      false,
-		DefaultMessage: "Peer screen viewing is disabled on this host.",
-	},
-	{
-		Code:           ErrCodePeerControlDisabled,
-		Producer:       "server",
-		I18nKey:        "deskPeerControlDisabled",
-		Retryable:      false,
-		DefaultMessage: "Peer desktop control is disabled on this host.",
-	},
-	{
-		Code:           ErrCodeSelfControlBlocked,
-		Producer:       "server",
-		I18nKey:        "deskSelfControlBlocked",
-		Retryable:      false,
-		DefaultMessage: "This screen controls this device. Direct display is blocked to prevent a mouse lockup loop.",
-	},
+	{Code: ErrCodeScreenRecordingDenied, Producer: "server", I18nKey: "deskScreenRecordingDenied", Retryable: false, DefaultMessage: "macOS Screen Recording permission is denied. Enable Pebble in System Settings → Privacy & Security → Screen & System Audio Recording, then retry."}, {Code: ErrCodeAccessibilityDenied, Producer: "server", I18nKey: "deskAccessibilityDenied", Retryable: false, DefaultMessage: "Accessibility permission is required for mouse and keyboard control."}, {Code: ErrCodeCaptureStalled, Producer: "server", I18nKey: "deskCaptureStalled", Retryable: true, DefaultMessage: "Host screen capture stopped responding."},
+	{Code: ErrCodeCaptureInterrupted, Producer: "server", I18nKey: "deskCaptureInterrupted", Retryable: true, DefaultMessage: "Host screen capture was interrupted; reconnecting…"}, {Code: ErrCodeStreamTimeout, Producer: "client", I18nKey: "deskStreamTimeout", Retryable: true, DefaultMessage: "Timed out waiting for video stream."}, {Code: ErrCodeDecoderFailed, Producer: "client", I18nKey: "deskDecoderFailed", Retryable: true, DefaultMessage: "Video decoder failed; switching to compatibility mode."},
+	{Code: ErrCodeTargetOffline, Producer: "server", I18nKey: "deskTargetOffline", Retryable: true, DefaultMessage: "Target desktop is offline."}, {Code: ErrCodeInputDisabled, Producer: "server", I18nKey: "deskInputDisabled", Retryable: false, DefaultMessage: "Remote input is temporarily disabled on this host."}, {Code: ErrCodeInputOverloaded, Producer: "server", I18nKey: "deskInputOverloaded", Retryable: true, DefaultMessage: "Input queue is busy; retry your action."}, {Code: ErrCodeTooManyViewers, Producer: "server", I18nKey: "deskTooManyViewers", Retryable: true, DefaultMessage: "Too many active viewers on this desktop."},
+	{Code: ErrCodeUnsupportedSlot, Producer: "server", I18nKey: "deskUnsupportedSlot", Retryable: false, DefaultMessage: "Virtual screen slot is not supported on this host."}, {Code: ErrCodePeerViewDisabled, Producer: "server", I18nKey: "deskPeerViewDisabled", Retryable: false, DefaultMessage: "Peer screen viewing is disabled on this host."}, {Code: ErrCodePeerControlDisabled, Producer: "server", I18nKey: "deskPeerControlDisabled", Retryable: false, DefaultMessage: "Peer desktop control is disabled on this host."},
+	{Code: ErrCodeSelfControlBlocked, Producer: "server", I18nKey: "deskSelfControlBlocked", Retryable: false, DefaultMessage: "This screen controls this device. Direct display is blocked to prevent a mouse lockup loop."},
 }
-
 var v2ErrorByCode = func() map[string]V2ErrorDescriptor {
 	m := make(map[string]V2ErrorDescriptor, len(v2ErrorCatalog))
 	for _, d := range v2ErrorCatalog {
@@ -180,39 +43,27 @@ func V2ErrorDescriptors() []V2ErrorDescriptor {
 	copy(out, v2ErrorCatalog)
 	return out
 }
-
 func LookupV2Error(code string) (V2ErrorDescriptor, bool) {
 	d, ok := v2ErrorByCode[strings.TrimSpace(code)]
 	return d, ok
 }
-
 func V2ErrorMessage(code string) string {
 	if d, ok := LookupV2Error(code); ok {
 		return d.DefaultMessage
 	}
 	return "Desktop stream error."
 }
-
 func V2ErrorRetryable(code string) bool {
 	if d, ok := LookupV2Error(code); ok {
 		return d.Retryable
 	}
 	return true
 }
-
 func NewV2ErrorMsg(code, detail string) V2ErrorMsg {
 	msg := strings.TrimSpace(detail)
-	if msg == "" {
-		msg = V2ErrorMessage(code)
-	}
-	return V2ErrorMsg{
-		Type:      "error",
-		Code:      code,
-		Error:     msg,
-		Retryable: V2ErrorRetryable(code),
-	}
+	zzIf(msg == "", func() { msg = V2ErrorMessage(code) })
+	return V2ErrorMsg{Type: "error", Code: code, Error: msg, Retryable: V2ErrorRetryable(code)}
 }
-
 func V2CodecName(codec uint8) string {
 	switch codec {
 	case V2CodecH264:
@@ -225,7 +76,6 @@ func V2CodecName(codec uint8) string {
 		return ""
 	}
 }
-
 func V2CodecFromName(name string) (uint8, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "h264", "avc":
@@ -240,21 +90,12 @@ func V2CodecFromName(name string) (uint8, bool) {
 }
 
 type V2FrameHeader struct {
-	Version     uint8
-	MsgType     uint8
-	Codec       uint8
-	Flags       uint8
-	StreamEpoch uint16
-	Reserved    uint16
-	PTSUs       uint64
-	Seq         uint32
-	PayloadLen  uint32
-	Width       uint16
-	Height      uint16
-	LogicalW    uint16
-	LogicalH    uint16
-	LogicalX    int16
-	LogicalY    int16
+	Version, MsgType, Codec, Flags    uint8
+	StreamEpoch, Reserved             uint16
+	PTSUs                             uint64
+	Seq, PayloadLen                   uint32
+	Width, Height, LogicalW, LogicalH uint16
+	LogicalX, LogicalY                int16
 }
 
 func validateV2HeaderFields(h V2FrameHeader) error {
@@ -282,21 +123,15 @@ func validateV2HeaderFields(h V2FrameHeader) error {
 	}
 	return nil
 }
-
 func EncodeV2FrameHeader(dst []byte, h V2FrameHeader) error {
 	if len(dst) < V2FrameHeaderLen {
 		return fmt.Errorf("desktop v2 header buffer too small: %d < %d", len(dst), V2FrameHeaderLen)
 	}
-	if h.Version == 0 {
-		h.Version = V2WireVersion
-	}
+	zzIf(h.Version == 0, func() { h.Version = V2WireVersion })
 	if err := validateV2HeaderFields(h); err != nil {
 		return err
 	}
-	dst[0] = h.Version
-	dst[1] = h.MsgType
-	dst[2] = h.Codec
-	dst[3] = h.Flags
+	dst[0], dst[1], dst[2], dst[3] = h.Version, h.MsgType, h.Codec, h.Flags
 	binary.BigEndian.PutUint16(dst[4:6], h.StreamEpoch)
 	binary.BigEndian.PutUint16(dst[6:8], 0)
 	binary.BigEndian.PutUint64(dst[8:16], h.PTSUs)
@@ -310,41 +145,21 @@ func EncodeV2FrameHeader(dst []byte, h V2FrameHeader) error {
 	binary.BigEndian.PutUint16(dst[34:36], uint16(h.LogicalY))
 	return nil
 }
-
 func DecodeV2FrameHeader(raw []byte) (V2FrameHeader, error) {
 	if len(raw) < V2FrameHeaderLen {
 		return V2FrameHeader{}, fmt.Errorf("%w: len=%d", ErrV2TruncatedHeader, len(raw))
 	}
-	h := V2FrameHeader{
-		Version:     raw[0],
-		MsgType:     raw[1],
-		Codec:       raw[2],
-		Flags:       raw[3],
-		StreamEpoch: binary.BigEndian.Uint16(raw[4:6]),
-		Reserved:    binary.BigEndian.Uint16(raw[6:8]),
-		PTSUs:       binary.BigEndian.Uint64(raw[8:16]),
-		Seq:         binary.BigEndian.Uint32(raw[16:20]),
-		PayloadLen:  binary.BigEndian.Uint32(raw[20:24]),
-		Width:       binary.BigEndian.Uint16(raw[24:26]),
-		Height:      binary.BigEndian.Uint16(raw[26:28]),
-		LogicalW:    binary.BigEndian.Uint16(raw[28:30]),
-		LogicalH:    binary.BigEndian.Uint16(raw[30:32]),
-		LogicalX:    int16(binary.BigEndian.Uint16(raw[32:34])),
-		LogicalY:    int16(binary.BigEndian.Uint16(raw[34:36])),
-	}
+	h := V2FrameHeader{Version: raw[0], MsgType: raw[1], Codec: raw[2], Flags: raw[3], StreamEpoch: binary.BigEndian.Uint16(raw[4:6]), Reserved: binary.BigEndian.Uint16(raw[6:8]), PTSUs: binary.BigEndian.Uint64(raw[8:16]), Seq: binary.BigEndian.Uint32(raw[16:20]), PayloadLen: binary.BigEndian.Uint32(raw[20:24]), Width: binary.BigEndian.Uint16(raw[24:26]), Height: binary.BigEndian.Uint16(raw[26:28]), LogicalW: binary.BigEndian.Uint16(raw[28:30]), LogicalH: binary.BigEndian.Uint16(raw[30:32]), LogicalX: int16(binary.BigEndian.Uint16(raw[32:34])), LogicalY: int16(binary.BigEndian.Uint16(raw[34:36]))}
 	if err := validateV2HeaderFields(h); err != nil {
 		return V2FrameHeader{}, err
 	}
 	return h, nil
 }
-
 func EncodeV2Frame(h V2FrameHeader, payload []byte) ([]byte, error) {
 	if uint64(len(payload)) > math.MaxUint32 {
 		return nil, fmt.Errorf("%w: payload too large (%d bytes)", ErrV2PayloadLengthMismatch, len(payload))
 	}
-	if h.Version == 0 {
-		h.Version = V2WireVersion
-	}
+	zzIf(h.Version == 0, func() { h.Version = V2WireVersion })
 	h.PayloadLen = uint32(len(payload))
 	buf := make([]byte, V2FrameHeaderLen+len(payload))
 	if err := EncodeV2FrameHeader(buf[:V2FrameHeaderLen], h); err != nil {
@@ -353,14 +168,12 @@ func EncodeV2Frame(h V2FrameHeader, payload []byte) ([]byte, error) {
 	copy(buf[V2FrameHeaderLen:], payload)
 	return buf, nil
 }
-
 func DecodeV2Frame(msg []byte) (V2FrameHeader, []byte, error) {
 	h, err := DecodeV2FrameHeader(msg)
 	if err != nil {
 		return V2FrameHeader{}, nil, err
 	}
-	expectedLen := uint64(V2FrameHeaderLen) + uint64(h.PayloadLen)
-	if uint64(len(msg)) != expectedLen {
+	if expectedLen := uint64(V2FrameHeaderLen) + uint64(h.PayloadLen); uint64(len(msg)) != expectedLen {
 		return V2FrameHeader{}, nil, fmt.Errorf("%w: got %d bytes, header declares %d (36+%d)", ErrV2PayloadLengthMismatch, len(msg), expectedLen, h.PayloadLen)
 	}
 	return h, msg[V2FrameHeaderLen:], nil
@@ -370,7 +183,6 @@ type V2ParamSet struct {
 	NALType uint8
 	Data    []byte
 }
-
 type V2CodecConfig struct {
 	CodecStr    string
 	Description []byte
@@ -394,8 +206,7 @@ func EncodeV2CodecConfig(cfg V2CodecConfig) ([]byte, error) {
 		}
 		total += 1 + 2 + len(ps.Data)
 	}
-	out := make([]byte, total)
-	off := 0
+	out, off := make([]byte, total), 0
 	out[off] = uint8(len(cfg.CodecStr))
 	off++
 	off += copy(out[off:], cfg.CodecStr)
@@ -413,7 +224,6 @@ func EncodeV2CodecConfig(cfg V2CodecConfig) ([]byte, error) {
 	}
 	return out, nil
 }
-
 func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 	off := 0
 	if len(payload) < 1 {
@@ -426,7 +236,6 @@ func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 	}
 	codecStr := string(payload[off : off+codecStrLen])
 	off += codecStrLen
-
 	if off+2 > len(payload) {
 		return V2CodecConfig{}, fmt.Errorf("%w: missing descLen", ErrV2InvalidCodecConfig)
 	}
@@ -436,11 +245,8 @@ func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 		return V2CodecConfig{}, fmt.Errorf("%w: truncated description (need %d, have %d)", ErrV2InvalidCodecConfig, descLen, len(payload)-off)
 	}
 	var desc []byte
-	if descLen > 0 {
-		desc = append([]byte(nil), payload[off:off+descLen]...)
-	}
+	zzIf(descLen > 0, func() { desc = append([]byte(nil), payload[off:off+descLen]...) })
 	off += descLen
-
 	if off+1 > len(payload) {
 		return V2CodecConfig{}, fmt.Errorf("%w: missing psCount", ErrV2InvalidCodecConfig)
 	}
@@ -451,39 +257,28 @@ func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 		if off+3 > len(payload) {
 			return V2CodecConfig{}, fmt.Errorf("%w: truncated paramSet[%d] header", ErrV2InvalidCodecConfig, i)
 		}
-		nalType := payload[off]
-		nalLen := int(binary.BigEndian.Uint16(payload[off+1 : off+3]))
+		nalType, nalLen := payload[off], int(binary.BigEndian.Uint16(payload[off+1:off+3]))
 		off += 3
 		if nalLen == 0 || off+nalLen > len(payload) {
 			return V2CodecConfig{}, fmt.Errorf("%w: invalid paramSet[%d] length=%d", ErrV2InvalidCodecConfig, i, nalLen)
 		}
-		paramSets = append(paramSets, V2ParamSet{
-			NALType: nalType,
-			Data:    append([]byte(nil), payload[off:off+nalLen]...),
-		})
+		paramSets = append(paramSets, V2ParamSet{NALType: nalType, Data: append([]byte(nil), payload[off:off+nalLen]...)})
 		off += nalLen
 	}
 	if off != len(payload) {
 		return V2CodecConfig{}, fmt.Errorf("%w: trailing %d bytes", ErrV2InvalidCodecConfig, len(payload)-off)
 	}
-	return V2CodecConfig{
-		CodecStr:    codecStr,
-		Description: desc,
-		ParamSets:   paramSets,
-	}, nil
+	return V2CodecConfig{CodecStr: codecStr, Description: desc, ParamSets: paramSets}, nil
 }
-
 func BuildV2CodecConfigFrame(h V2FrameHeader, cfg V2CodecConfig) ([]byte, error) {
 	payload, err := EncodeV2CodecConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	h.Version = V2WireVersion
-	h.MsgType = V2MsgCodecConfig
+	h.Version, h.MsgType = V2WireVersion, V2MsgCodecConfig
 	h.Flags |= V2FlagConfigChanged
 	return EncodeV2Frame(h, payload)
 }
-
 func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 	if len(nalus) == 0 {
 		return nil, fmt.Errorf("%w: empty NALU list", ErrV2InvalidVideoPayload)
@@ -498,8 +293,7 @@ func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 		}
 		total += 4 + len(nalu)
 	}
-	out := make([]byte, total)
-	off := 0
+	out, off := make([]byte, total), 0
 	for _, nalu := range nalus {
 		binary.BigEndian.PutUint32(out[off:off+4], uint32(len(nalu)))
 		off += 4
@@ -507,7 +301,6 @@ func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 	}
 	return out, nil
 }
-
 func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	if len(payload) == 0 {
 		return nil, fmt.Errorf("%w: empty video payload", ErrV2InvalidVideoPayload)
@@ -531,7 +324,6 @@ func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	}
 	return nalus, nil
 }
-
 func ValidateV2AVCCPayload(payload []byte) error {
 	if len(payload) == 0 {
 		return fmt.Errorf("%w: empty video payload", ErrV2InvalidVideoPayload)
@@ -553,28 +345,22 @@ func ValidateV2AVCCPayload(payload []byte) error {
 	}
 	return nil
 }
-
 func BuildV2VideoFrame(h V2FrameHeader, avccPayload []byte) ([]byte, error) {
 	if err := ValidateV2AVCCPayload(avccPayload); err != nil {
 		return nil, err
 	}
-	h.Version = V2WireVersion
-	h.MsgType = V2MsgVideoFrame
+	h.Version, h.MsgType = V2WireVersion, V2MsgVideoFrame
 	return EncodeV2Frame(h, avccPayload)
 }
 
 type V2StillJPEGParams struct {
-	StreamEpoch uint16
-	Seq         uint32
-	PTSUs       uint64
-	Flags       uint8
-	Width       uint16
-	Height      uint16
-	LogicalW    uint16
-	LogicalH    uint16
-	LogicalX    int16
-	LogicalY    int16
-	JPEG        []byte
+	StreamEpoch                       uint16
+	Seq                               uint32
+	PTSUs                             uint64
+	Flags                             uint8
+	Width, Height, LogicalW, LogicalH uint16
+	LogicalX, LogicalY                int16
+	JPEG                              []byte
 }
 
 func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
@@ -582,28 +368,10 @@ func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
 		return nil, fmt.Errorf("%w: empty JPEG payload", ErrV2PayloadLengthMismatch)
 	}
 	logW := p.LogicalW
-	if logW == 0 {
-		logW = p.Width
-	}
+	zzIf(logW == 0, func() { logW = p.Width })
 	logH := p.LogicalH
-	if logH == 0 {
-		logH = p.Height
-	}
-	h := V2FrameHeader{
-		Version:     V2WireVersion,
-		MsgType:     V2MsgStillJPEG,
-		Codec:       V2CodecJPEG,
-		Flags:       p.Flags,
-		StreamEpoch: p.StreamEpoch,
-		PTSUs:       p.PTSUs,
-		Seq:         p.Seq,
-		Width:       p.Width,
-		Height:      p.Height,
-		LogicalW:    logW,
-		LogicalH:    logH,
-		LogicalX:    p.LogicalX,
-		LogicalY:    p.LogicalY,
-	}
+	zzIf(logH == 0, func() { logH = p.Height })
+	h := V2FrameHeader{Version: V2WireVersion, MsgType: V2MsgStillJPEG, Codec: V2CodecJPEG, Flags: p.Flags, StreamEpoch: p.StreamEpoch, PTSUs: p.PTSUs, Seq: p.Seq, Width: p.Width, Height: p.Height, LogicalW: logW, LogicalH: logH, LogicalX: p.LogicalX, LogicalY: p.LogicalY}
 	return EncodeV2Frame(h, p.JPEG)
 }
 
@@ -617,7 +385,6 @@ type V2VideoReadyMsg struct {
 	Backend        string `json:"backend,omitempty"`
 	TransportClass string `json:"transportClass,omitempty"`
 }
-
 type V2VideoQoSMsg struct {
 	Type        string `json:"type"`
 	StreamEpoch uint16 `json:"streamEpoch"`
@@ -625,7 +392,6 @@ type V2VideoQoSMsg struct {
 	FPS         int    `json:"fps"`
 	BitrateKbps int    `json:"bitrateKbps"`
 }
-
 type V2TargetStateMsg struct {
 	Type   string `json:"type"`
 	Target string `json:"target"`
@@ -633,31 +399,26 @@ type V2TargetStateMsg struct {
 	Code   string `json:"code"`
 	Error  string `json:"error"`
 }
-
 type V2ErrorMsg struct {
 	Type      string `json:"type"`
 	Code      string `json:"code"`
 	Error     string `json:"error"`
 	Retryable bool   `json:"retryable"`
 }
-
 type V2PingMsg struct {
 	Type string `json:"type"`
 	TS   int64  `json:"ts"`
 }
-
 type V2PongMsg struct {
 	Type string `json:"type"`
 	TS   int64  `json:"ts"`
 }
-
 type V2ProfileMsg struct {
 	Type      string `json:"type"`
 	Preset    string `json:"preset"`
 	MaxWidth  int    `json:"maxWidth,omitempty"`
 	MaxHeight int    `json:"maxHeight,omitempty"`
 }
-
 type V2QoSFeedbackMsg struct {
 	Type          string  `json:"type"`
 	RTTMs         float64 `json:"rttMs,omitempty"`
@@ -666,7 +427,6 @@ type V2QoSFeedbackMsg struct {
 	DroppedFrames int     `json:"droppedFrames,omitempty"`
 	QueueDepth    int     `json:"queueDepth,omitempty"`
 }
-
 type V2VideoClientMsg struct {
 	Type          string  `json:"type"`
 	Preset        string  `json:"preset,omitempty"`
@@ -679,7 +439,6 @@ type V2VideoClientMsg struct {
 	QueueDepth    int     `json:"queueDepth,omitempty"`
 	TS            int64   `json:"ts,omitempty"`
 }
-
 type V2DisplayMetrics struct {
 	LogicalX      float64 `json:"logicalX"`
 	LogicalY      float64 `json:"logicalY"`
@@ -688,17 +447,14 @@ type V2DisplayMetrics struct {
 	PixelWidth    int     `json:"pixelWidth"`
 	PixelHeight   int     `json:"pixelHeight"`
 }
-
 type V2PermissionsState struct {
 	ScreenRecording string `json:"screenRecording"`
 	Accessibility   string `json:"accessibility"`
 }
-
 type V2ScreenState struct {
 	Target string `json:"target"`
 	Owner  string `json:"owner"`
 }
-
 type V2ControlHelloMsg struct {
 	Type            string             `json:"type"`
 	Target          string             `json:"target"`
@@ -711,7 +467,6 @@ type V2ControlHelloMsg struct {
 	Permissions     V2PermissionsState `json:"permissions"`
 	Screen          V2ScreenState      `json:"screen"`
 }
-
 type V2DisplayMetricsMsg struct {
 	Type          string  `json:"type"`
 	LogicalX      float64 `json:"logicalX"`
@@ -721,7 +476,6 @@ type V2DisplayMetricsMsg struct {
 	PixelWidth    int     `json:"pixelWidth"`
 	PixelHeight   int     `json:"pixelHeight"`
 }
-
 type V2InputAckMsg struct {
 	Type     string `json:"type"`
 	ID       uint64 `json:"id"`
@@ -730,19 +484,16 @@ type V2InputAckMsg struct {
 	Error    string `json:"error,omitempty"`
 	Editable *bool  `json:"editable,omitempty"`
 }
-
 type V2PermissionsMsg struct {
 	Type            string `json:"type"`
 	ScreenRecording string `json:"screenRecording"`
 	Accessibility   string `json:"accessibility"`
 }
-
 type V2ScreenStateMsg struct {
 	Type   string `json:"type"`
 	Target string `json:"target"`
 	Owner  string `json:"owner"`
 }
-
 type V2ClipboardDataMsg struct {
 	Type  string `json:"type"`
 	ID    uint64 `json:"id"`
@@ -751,7 +502,6 @@ type V2ClipboardDataMsg struct {
 	Code  string `json:"code,omitempty"`
 	Error string `json:"error,omitempty"`
 }
-
 type V2InputEvent struct {
 	Kind       string   `json:"kind"`
 	NX         *float64 `json:"nx,omitempty"`
@@ -770,7 +520,6 @@ type V2InputEvent struct {
 	Meta       bool     `json:"meta,omitempty"`
 	Text       string   `json:"text,omitempty"`
 }
-
 type V2ControlClientMsg struct {
 	Type  string        `json:"type"`
 	ID    uint64        `json:"id,omitempty"`
@@ -783,20 +532,12 @@ func clampFloat64(v, minV, maxV float64) float64 {
 	if v < minV {
 		return minV
 	}
-	if v > maxV {
-		return maxV
-	}
-	return v
+	return zzPick(v > maxV, maxV, v)
 }
-
-func isFinite(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0)
-}
-
+func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float64, ok bool) {
 	if ev.NX != nil && ev.NY != nil && isFinite(*ev.NX) && isFinite(*ev.NY) && m.LogicalWidth > 0 && m.LogicalHeight > 0 {
-		nx := clampFloat64(*ev.NX, 0, 1)
-		ny := clampFloat64(*ev.NY, 0, 1)
+		nx, ny := clampFloat64(*ev.NX, 0, 1), clampFloat64(*ev.NY, 0, 1)
 		return m.LogicalX + nx*m.LogicalWidth, m.LogicalY + ny*m.LogicalHeight, true
 	}
 	if ev.X != nil && ev.Y != nil && isFinite(*ev.X) && isFinite(*ev.Y) {
@@ -809,29 +550,13 @@ func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float6
 	}
 	return 0, 0, false
 }
-
 func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
-	out := desktop.UnifiedInput{
-		Kind:       ev.Kind,
-		Button:     ev.Button,
-		ClickCount: ev.ClickCount,
-		DX:         ev.DX,
-		DY:         ev.DY,
-		Key:        ev.Key,
-		Code:       ev.Code,
-		Shift:      ev.Shift,
-		Ctrl:       ev.Ctrl,
-		Alt:        ev.Alt,
-		Meta:       ev.Meta,
-		Text:       ev.Text,
-	}
+	out := desktop.UnifiedInput{Kind: ev.Kind, Button: ev.Button, ClickCount: ev.ClickCount, DX: ev.DX, DY: ev.DY, Key: ev.Key, Code: ev.Code, Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta, Text: ev.Text}
 	if x, y, ok := ResolveV2InputCoordinates(ev, m); ok {
-		out.X = &x
-		out.Y = &y
+		out.X, out.Y = &x, &y
 	}
 	return out
 }
-
 func IsLocalDesktopTarget(target, selfHostID string, targetLocalFlag bool) bool {
 	if targetLocalFlag {
 		return true

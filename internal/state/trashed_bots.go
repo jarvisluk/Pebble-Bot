@@ -25,14 +25,11 @@ func (s *Store) PutTrashedBot(rec TrashedBotRecord) error {
 		return errors.New("trashed bot id is required")
 	}
 	deletedAt := NormalizeTimestampUTC(rec.DeletedAt)
-	if deletedAt == "" {
-		deletedAt = formatFixedUTC(time.Now())
-	}
+	zzIf(deletedAt == "", func() { deletedAt = formatFixedUTC(time.Now()) })
 	expiresAt := NormalizeTimestampUTC(rec.ExpiresAt)
-	if expiresAt == "" {
-		expiresAt = formatFixedUTC(time.Now().Add(7 * 24 * time.Hour))
-	}
-	_, err := s.db.Exec(`
+	zzIf(expiresAt == "", func() { expiresAt = formatFixedUTC(time.Now().Add(7 * 24 * time.Hour)) })
+	_, err := s.db.Exec(
+		`
 		INSERT INTO trashed_bots(id, bot_json, instructions, deleted_at, expires_at, deleted_by)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -41,10 +38,11 @@ func (s *Store) PutTrashedBot(rec TrashedBotRecord) error {
 			deleted_at = excluded.deleted_at,
 			expires_at = excluded.expires_at,
 			deleted_by = excluded.deleted_by
-	`, id, rec.BotJSON, rec.Instructions, deletedAt, expiresAt, strings.TrimSpace(rec.DeletedBy))
+	`,
+		id, rec.BotJSON, rec.Instructions, deletedAt, expiresAt, strings.TrimSpace(rec.DeletedBy),
+	)
 	return err
 }
-
 func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return TrashedBotRecord{}, false, nil
@@ -54,11 +52,14 @@ func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
 		return TrashedBotRecord{}, false, nil
 	}
 	var rec TrashedBotRecord
-	err := s.reader().QueryRow(`
+	err := s.reader().QueryRow(
+		`
 		SELECT id, bot_json, instructions, deleted_at, expires_at, deleted_by
 		FROM trashed_bots
 		WHERE id = ?
-	`, id).Scan(&rec.ID, &rec.BotJSON, &rec.Instructions, &rec.DeletedAt, &rec.ExpiresAt, &rec.DeletedBy)
+	`,
+		id,
+	).Scan(&rec.ID, &rec.BotJSON, &rec.Instructions, &rec.DeletedAt, &rec.ExpiresAt, &rec.DeletedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TrashedBotRecord{}, false, nil
 	}
@@ -67,7 +68,6 @@ func (s *Store) GetTrashedBot(id string) (TrashedBotRecord, bool, error) {
 	}
 	return rec, true, nil
 }
-
 func (s *Store) ListTrashedBots() ([]TrashedBotRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
@@ -91,7 +91,6 @@ func (s *Store) ListTrashedBots() ([]TrashedBotRecord, error) {
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) DeleteTrashedBot(id string) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, nil
@@ -107,21 +106,21 @@ func (s *Store) DeleteTrashedBot(id string) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n > 0, nil
 }
-
 func (s *Store) ListExpiredTrashedBots(now time.Time) ([]TrashedBotRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	if now.IsZero() {
-		now = time.Now()
-	}
+	zzIf(now.IsZero(), func() { now = time.Now() })
 	cutoff := formatFixedUTC(now)
-	rows, err := s.reader().Query(`
+	rows, err := s.reader().Query(
+		`
 		SELECT id, bot_json, instructions, deleted_at, expires_at, deleted_by
 		FROM trashed_bots
 		WHERE expires_at <= ?
 		ORDER BY expires_at ASC, id ASC
-	`, cutoff)
+	`,
+		cutoff,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +135,6 @@ func (s *Store) ListExpiredTrashedBots(now time.Time) ([]TrashedBotRecord, error
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) PurgeBotData(botID string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -150,26 +148,10 @@ func (s *Store) PurgeBotData(botID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	stmts := []struct {
 		query string
 		args  []any
-	}{
-		{`DELETE FROM harness_bindings WHERE owner_kind = 'session' AND owner_id IN (SELECT id FROM sessions WHERE bot_id = ?)`, []any{botID}},
-		{`DELETE FROM harness_bindings WHERE owner_kind = 'task' AND owner_id IN (SELECT id FROM bot_tasks WHERE bot_id = ?)`, []any{botID}},
-		{`DELETE FROM bot_task_events WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM bot_tasks WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM ripple_posts WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM ripples WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM bot_stage_latest WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM agent_deliveries WHERE target_kind = 'bot' AND target_id = ?`, []any{botID}},
-		{`DELETE FROM session_turn_embeddings WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM context_rotations WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM routine_runs WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM attachments WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM messages WHERE bot_id = ?`, []any{botID}},
-		{`DELETE FROM sessions WHERE bot_id = ?`, []any{botID}},
-	}
+	}{{`DELETE FROM harness_bindings WHERE owner_kind = 'session' AND owner_id IN (SELECT id FROM sessions WHERE bot_id = ?)`, []any{botID}}, {`DELETE FROM harness_bindings WHERE owner_kind = 'task' AND owner_id IN (SELECT id FROM bot_tasks WHERE bot_id = ?)`, []any{botID}}, {`DELETE FROM bot_task_events WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM bot_tasks WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM ripple_posts WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM ripples WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM bot_stage_latest WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM agent_deliveries WHERE target_kind = 'bot' AND target_id = ?`, []any{botID}}, {`DELETE FROM session_turn_embeddings WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM context_rotations WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM routine_runs WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM attachments WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM messages WHERE bot_id = ?`, []any{botID}}, {`DELETE FROM sessions WHERE bot_id = ?`, []any{botID}}}
 	for _, st := range stmts {
 		if _, err := tx.Exec(st.query, st.args...); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "no such table") {
@@ -183,5 +165,7 @@ func (s *Store) PurgeBotData(botID string) error {
 	}
 	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(botID)
+	s.bumpTaskVersion()
+	s.bumpDeliveryVersion()
 	return nil
 }

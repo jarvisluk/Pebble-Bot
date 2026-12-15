@@ -1,6 +1,8 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,14 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"rsc.io/qr"
 	"strings"
 	"sync"
 	"time"
-
-	"rsc.io/qr"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/tunnel"
 )
 
 const viaTailscaleKey ctxKey = 1
@@ -37,7 +35,6 @@ func (s *HTTPServer) tailscaleStateDir() string {
 	}
 	return filepath.Join("state", "tsnet")
 }
-
 func (s *HTTPServer) startTailscale(handler http.Handler) {
 	s.cfgMu.RLock()
 	enabled := s.cfg.TailscaleEnabled()
@@ -46,7 +43,6 @@ func (s *HTTPServer) startTailscale(handler http.Handler) {
 		tc = *s.cfg.Tailscale
 	}
 	s.cfgMu.RUnlock()
-
 	ts := &s.tailscale
 	ts.mu.Lock()
 	if !enabled {
@@ -61,34 +57,21 @@ func (s *HTTPServer) startTailscale(handler http.Handler) {
 	if hostname == "" {
 		hostname = tunnel.DefaultTailscaleHostname("pebble")
 	}
-	node := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{
-		StateDir:   s.tailscaleStateDir(),
-		Hostname:   hostname,
-		ControlURL: tc.ControlURL,
-		AuthKey:    tc.AuthKey,
-	})
+	node := tunnel.NewTailscaleNode(tunnel.TailscaleOptions{StateDir: s.tailscaleStateDir(), Hostname: hostname, ControlURL: tc.ControlURL, AuthKey: tc.AuthKey})
 	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		BaseContext: func(net.Listener) context.Context {
-			return s.serverBaseContext()
-		},
+		Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() },
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return context.WithValue(ctx, viaTailscaleKey, true)
 		},
 	}
-	ts.node = node
-	ts.srv = srv
-	ts.err = ""
+	ts.node, ts.srv, ts.err = node, srv, ""
 	ts.mu.Unlock()
-
 	go func() {
 		if err := node.Start(); err != nil {
 			ts.mu.Lock()
 			if ts.node == node {
-				ts.err = err.Error()
-				ts.node = nil
-				ts.srv = nil
+				ts.err, ts.node, ts.srv = err.Error(), nil, nil
 			}
 			ts.mu.Unlock()
 			log.Printf("[tailscale] start: %v", err)
@@ -99,9 +82,7 @@ func (s *HTTPServer) startTailscale(handler http.Handler) {
 			_ = node.Close()
 			ts.mu.Lock()
 			if ts.node == node {
-				ts.err = err.Error()
-				ts.node = nil
-				ts.srv = nil
+				ts.err, ts.node, ts.srv = err.Error(), nil, nil
 			}
 			ts.mu.Unlock()
 			log.Printf("[tailscale] listen: %v", err)
@@ -113,7 +94,6 @@ func (s *HTTPServer) startTailscale(handler http.Handler) {
 		}
 	}()
 }
-
 func (ts *tailscaleServe) shutdown(ctx context.Context) {
 	ts.mu.Lock()
 	node, srv := ts.node, ts.srv
@@ -128,7 +108,6 @@ func (ts *tailscaleServe) shutdown(ctx context.Context) {
 		_ = node.Close()
 	}
 }
-
 func (ts *tailscaleServe) logout(ctx context.Context) error {
 	ts.mu.Lock()
 	node, srv := ts.node, ts.srv
@@ -144,34 +123,24 @@ func (ts *tailscaleServe) logout(ctx context.Context) error {
 	}
 	return nil
 }
-
 func (s *HTTPServer) tailscaleStatus(ctx context.Context, reveal bool) map[string]any {
 	s.cfgMu.RLock()
 	enabled := s.cfg.TailscaleEnabled()
 	var hostname, controlURL string
 	if s.cfg.Tailscale != nil {
-		hostname = s.cfg.Tailscale.Hostname
-		controlURL = s.cfg.Tailscale.ControlURL
+		hostname, controlURL = s.cfg.Tailscale.Hostname, s.cfg.Tailscale.ControlURL
 	}
 	s.cfgMu.RUnlock()
-
 	ts := &s.tailscale
 	ts.mu.Lock()
-	node := ts.node
-	lastErr := ts.err
+	node, lastErr := ts.node, ts.err
 	ts.mu.Unlock()
-
-	st := tunnel.TailscaleState{
-		State:    "disabled",
-		Hostname: hostname,
-		Error:    lastErr,
-	}
+	st := tunnel.TailscaleState{State: "disabled", Hostname: hostname, Error: lastErr}
 	if node != nil {
 		st = node.Status(ctx, false)
 	} else if lastErr != "" {
 		st.State = "error"
 	}
-
 	tok := s.apiToken()
 	var tokenEnvRef, authKeyEnvRef string
 	if s.hub != nil {
@@ -179,33 +148,16 @@ func (s *HTTPServer) tailscaleStatus(ctx context.Context, reveal bool) map[strin
 		tokenEnvRef = config.RawAPITokenEnvRef(cfgPath)
 		authKeyEnvRef = config.RawTailscaleAuthKeyEnvRef(cfgPath)
 	}
-
-	out := map[string]any{
-		"enabled":       enabled,
-		"state":         st.State,
-		"authUrl":       st.AuthURL,
-		"hostname":      st.Hostname,
-		"dnsName":       st.DNSName,
-		"ip":            st.IP,
-		"tailnet":       st.Tailnet,
-		"link":          st.Link,
-		"controlUrl":    controlURL,
-		"error":         st.Error,
-		"hasToken":      tok != "",
-		"tokenEnvRef":   tokenEnvRef,
-		"authKeyEnvRef": authKeyEnvRef,
-	}
+	out := map[string]any{"enabled": enabled, "state": st.State, "authUrl": st.AuthURL, "hostname": st.Hostname, "dnsName": st.DNSName, "ip": st.IP, "tailnet": st.Tailnet, "link": st.Link, "controlUrl": controlURL, "error": st.Error, "hasToken": tok != "", "tokenEnvRef": tokenEnvRef, "authKeyEnvRef": authKeyEnvRef}
 	if reveal && tokenEnvRef == "" && tok != "" {
 		out["apiToken"] = tok
 	}
 	return out
 }
-
 func (s *HTTPServer) handleTailscale(w http.ResponseWriter, r *http.Request) {
 	reveal := r.URL.Query().Get("reveal") == "1"
 	writeJSON(w, http.StatusOK, s.tailscaleStatus(r.Context(), reveal))
 }
-
 func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled    *bool   `json:"enabled"`
@@ -233,7 +185,6 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "controlUrl cannot contain ${VAR} environment references via API; edit config/bots.json or .env directly"})
 		return
 	}
-
 	var cfgPath string
 	if s.hub != nil {
 		cfgPath = s.hub.Config().ConfigPath
@@ -250,23 +201,19 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-
 	s.cfgMu.RLock()
-	curEnabled := s.cfg.TailscaleEnabled()
-	prevToken := s.cfg.APIToken
+	curEnabled, prevToken := s.cfg.TailscaleEnabled(), s.cfg.APIToken
 	var prevTS config.TailscaleConfig
 	if s.cfg.Tailscale != nil {
 		prevTS = *s.cfg.Tailscale
 	}
 	s.cfgMu.RUnlock()
-
 	enable := curEnabled
 	if req.Logout {
 		enable = false
 	} else if req.Enabled != nil {
 		enable = *req.Enabled
 	}
-
 	nextTS := prevTS
 	nextTS.Enabled = enable
 	if req.Hostname != nil {
@@ -283,7 +230,6 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 			nextTS.AuthKey = ak
 		}
 	}
-
 	token := prevToken
 	if req.ResetToken {
 		var err error
@@ -302,7 +248,6 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-
 	if s.hub != nil {
 		err := config.UpdateRaw(s.hub.Config(), func(raw *config.HubConfig) error {
 			if raw.HTTP.Tailscale == nil {
@@ -336,31 +281,18 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-
 	s.cfgMu.Lock()
-	s.cfg.Tailscale = &nextTS
-	s.cfg.APIToken = token
+	s.cfg.Tailscale, s.cfg.APIToken = &nextTS, token
 	s.cfgMu.Unlock()
-
 	if token != prevToken {
 		if s.hub != nil {
 			s.hub.SetAPIToken(token)
 		}
 		s.notifyTokenChanged(token)
 	}
-
 	if token != "" && (token != prevToken || enable) {
-		http.SetCookie(w, &http.Cookie{
-			Name:     authCookie,
-			Value:    token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			Secure:   r.TLS != nil,
-			MaxAge:   30 * 24 * 3600,
-		})
+		http.SetCookie(w, &http.Cookie{Name: authCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 30 * 24 * 3600})
 	}
-
 	if req.Logout {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -385,10 +317,8 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 			wcancel()
 		}
 	}
-
 	writeJSON(w, http.StatusOK, s.tailscaleStatus(r.Context(), token != prevToken))
 }
-
 func (s *HTTPServer) handleTailscaleQR(w http.ResponseWriter, r *http.Request) {
 	s.tailscale.mu.Lock()
 	node := s.tailscale.node

@@ -21,7 +21,6 @@ func (h *Hub) SetUpdateConfigHook(fn func(update.ConfigPatch) error) {
 	h.updateConfigHook = fn
 	h.cardHooksMu.Unlock()
 }
-
 func (h *Hub) SetRemoteNodePriorityHook(fn func(nodeID string, tier *string, weight *int) error) {
 	if h == nil {
 		return
@@ -30,7 +29,6 @@ func (h *Hub) SetRemoteNodePriorityHook(fn func(nodeID string, tier *string, wei
 	h.remoteNodePriorityHook = fn
 	h.cardHooksMu.Unlock()
 }
-
 func (h *Hub) applyUpdateConfigPatch(patch update.ConfigPatch) error {
 	h.cardHooksMu.RLock()
 	fn := h.updateConfigHook
@@ -40,7 +38,6 @@ func (h *Hub) applyUpdateConfigPatch(patch update.ConfigPatch) error {
 	}
 	return fn(patch)
 }
-
 func (h *Hub) applyRemoteNodePriority(nodeID string, tier *string, weight *int) error {
 	h.cardHooksMu.RLock()
 	fn := h.remoteNodePriorityHook
@@ -50,7 +47,6 @@ func (h *Hub) applyRemoteNodePriority(nodeID string, tier *string, weight *int) 
 	}
 	return fn(nodeID, tier, weight)
 }
-
 func applySessionContextField(sc *config.SessionContextConfig, field string, val any) {
 	switch field {
 	case "autoRotate":
@@ -71,9 +67,7 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 	case "contextWindowTokens":
 		n := val.(int)
 		sc.ContextWindowTokens = n
-		if n == 0 {
-			sc.ClearContextWindow = true
-		}
+		zzIf(n == 0, func() { sc.ClearContextWindow = true })
 	case "autoCompact":
 		b := val.(bool)
 		sc.AutoCompact = &b
@@ -86,7 +80,6 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 		sc.AutoCompactHarnesses = cp
 	}
 }
-
 func formatSettingValueSummary(val any) string {
 	switch v := val.(type) {
 	case bool:
@@ -110,43 +103,32 @@ func formatSettingValueSummary(val any) string {
 		return fmt.Sprintf("%v", v)
 	}
 }
-
-func (h *Hub) applyCardSettings(
-	ctx context.Context,
-	defaultBotID string,
-	items []state.ChatCardSetting,
-	overrides map[string]any,
-) ([]state.ChatCardSetting, string, error) {
+func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items []state.ChatCardSetting, overrides map[string]any) ([]state.ChatCardSetting, string, error) {
 	if len(items) == 0 {
 		return nil, "", fmt.Errorf("card has no settings to apply")
 	}
-
 	resolved := make([]state.ChatCardSetting, len(items))
 	copy(resolved, items)
-
 	var (
-		hasDeskHarness bool
-		deskHarnessVal string
-		hasDeskModel   bool
-		deskModelVal   string
-
-		hasDefHarness bool
-		defHarnessVal string
-		hasDefModel   bool
-		defModelVal   string
+		hasDeskHarness    bool
+		deskHarnessVal    string
+		hasDeskModel      bool
+		deskModelVal      string
+		hasDefHarness     bool
+		defHarnessVal     string
+		hasDefModel       bool
+		defModelVal       string
 		hasDefPerm        bool
 		defPermVal        string
 		hasDefRunningMode bool
 		defRunningModeVal string
 		defPerHarness     map[string]string
-
-		botPatches = make(map[string]*BotUpdate)
-		botSC      = make(map[string]*config.SessionContextConfig)
-		botOrder   []string
-
-		globalSC       *config.SessionContextConfig
-		memPatch       *MemoryConfigPatch
-		nodePatches    = make(map[string]*struct {
+		botPatches        = make(map[string]*BotUpdate)
+		botSC             = make(map[string]*config.SessionContextConfig)
+		botOrder          []string
+		globalSC          *config.SessionContextConfig
+		memPatch          *MemoryConfigPatch
+		nodePatches       = make(map[string]*struct {
 			tier   *string
 			weight *int
 		})
@@ -155,7 +137,6 @@ func (h *Hub) applyCardSettings(
 		userMDVal   string
 		updatePatch *update.ConfigPatch
 	)
-
 	ensureNodePatch := func(nodeID string) *struct {
 		tier   *string
 		weight *int
@@ -167,18 +148,15 @@ func (h *Hub) applyCardSettings(
 			tier   *string
 			weight *int
 		}{}
-		nodePatches[nodeID] = p
-		nodeOrder = append(nodeOrder, nodeID)
+		nodePatches[nodeID], nodeOrder = p, append(nodeOrder, nodeID)
 		return p
 	}
-
 	ensureBotPatch := func(bid string) *BotUpdate {
 		if p, ok := botPatches[bid]; ok {
 			return p
 		}
 		p := &BotUpdate{}
-		botPatches[bid] = p
-		botOrder = append(botOrder, bid)
+		botPatches[bid], botOrder = p, append(botOrder, bid)
 		return p
 	}
 	ensureBotSC := func(bid string) *config.SessionContextConfig {
@@ -189,39 +167,29 @@ func (h *Hub) applyCardSettings(
 		if b, ok := h.GetBot(bid); ok && b.SessionContext != nil {
 			base = cloneSessionContextConfig(b.SessionContext)
 		}
-		if base == nil {
-			base = &config.SessionContextConfig{}
-		}
+		zzIf(base == nil, func() { base = &config.SessionContextConfig{} })
 		botSC[bid] = base
 		return base
 	}
 	ensureGlobalSC := func() *config.SessionContextConfig {
-		if globalSC == nil {
-			globalSC = &config.SessionContextConfig{}
-		}
+		zzIf(globalSC == nil, func() { globalSC = &config.SessionContextConfig{} })
 		return globalSC
 	}
 	ensureMemPatch := func() *MemoryConfigPatch {
-		if memPatch == nil {
-			memPatch = &MemoryConfigPatch{}
-		}
+		zzIf(memPatch == nil, func() { memPatch = &MemoryConfigPatch{} })
 		return memPatch
 	}
 	ensureUpdatePatch := func() *update.ConfigPatch {
-		if updatePatch == nil {
-			updatePatch = &update.ConfigPatch{}
-		}
+		zzIf(updatePatch == nil, func() { updatePatch = &update.ConfigPatch{} })
 		return updatePatch
 	}
-
 	for i := range resolved {
 		item := &resolved[i]
 		spec, err := h.resolveCardSettingSpec(item.Key)
 		if err != nil {
 			return nil, "", err
 		}
-		rawVal := item.Value
-		slot := cardSettingSlotKey(*item)
+		rawVal, slot := item.Value, cardSettingSlotKey(*item)
 		if overrides != nil {
 			if ov, ok := overrides[slot]; ok {
 				rawVal = ov
@@ -234,39 +202,26 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 		item.Applied = val
-
 		targetBot := strings.TrimSpace(item.Target)
-		if spec.isBotScoped && targetBot == "" {
-			targetBot = defaultBotID
-		}
-
+		zzIf(spec.isBotScoped && targetBot == "", func() { targetBot = defaultBotID })
 		switch {
 		case item.Key == "desktop.harness":
-			hasDeskHarness = true
-			deskHarnessVal = val.(string)
+			hasDeskHarness, deskHarnessVal = true, val.(string)
 		case item.Key == "desktop.model":
-			hasDeskModel = true
-			deskModelVal = val.(string)
+			hasDeskModel, deskModelVal = true, val.(string)
 		case item.Key == "defaults.harness":
-			hasDefHarness = true
-			defHarnessVal = val.(string)
+			hasDefHarness, defHarnessVal = true, val.(string)
 		case item.Key == "defaults.model":
-			hasDefModel = true
-			defModelVal = val.(string)
+			hasDefModel, defModelVal = true, val.(string)
 		case item.Key == "defaults.permissionMode":
-			hasDefPerm = true
-			defPermVal = val.(string)
+			hasDefPerm, defPermVal = true, val.(string)
 		case item.Key == "defaults.runningSendMode":
-			hasDefRunningMode = true
-			defRunningModeVal = val.(string)
+			hasDefRunningMode, defRunningModeVal = true, val.(string)
 		case strings.HasPrefix(item.Key, "defaults.models."):
-			if defPerHarness == nil {
-				defPerHarness = make(map[string]string)
-			}
+			zzIf(defPerHarness == nil, func() { defPerHarness = make(map[string]string) })
 			defPerHarness[strings.TrimPrefix(item.Key, "defaults.models.")] = val.(string)
 		case strings.HasPrefix(item.Key, "bot.sessionContext."):
-			field := strings.TrimPrefix(item.Key, "bot.sessionContext.")
-			sc := ensureBotSC(targetBot)
+			field, sc := strings.TrimPrefix(item.Key, "bot.sessionContext."), ensureBotSC(targetBot)
 			applySessionContextField(sc, field, val)
 			ensureBotPatch(targetBot).SessionContext = sc
 		case strings.HasPrefix(item.Key, "bot."):
@@ -330,34 +285,24 @@ func (h *Hub) applyCardSettings(
 			applyMemorySettingPatch(ensureMemPatch(), item.Key, val)
 		case item.Key == "node.priorityTier":
 			nodeTarget := strings.TrimSpace(item.Target)
-			if strings.EqualFold(nodeTarget, "local") {
-				nodeTarget = ""
-			}
+			zzIf(strings.EqualFold(nodeTarget, "local"), func() { nodeTarget = "" })
 			s := val.(string)
 			ensureNodePatch(nodeTarget).tier = &s
 		case item.Key == "node.priorityWeight":
 			nodeTarget := strings.TrimSpace(item.Target)
-			if strings.EqualFold(nodeTarget, "local") {
-				nodeTarget = ""
-			}
+			zzIf(strings.EqualFold(nodeTarget, "local"), func() { nodeTarget = "" })
 			n := val.(int)
 			ensureNodePatch(nodeTarget).weight = &n
 		case item.Key == "general.sharedUserMd":
-			hasUserMD = true
-			userMDVal = val.(string)
+			hasUserMD, userMDVal = true, val.(string)
 		case strings.HasPrefix(item.Key, "update."):
 			applyUpdateSettingField(ensureUpdatePatch(), item.Key, val)
 		}
 	}
-
 	curDeskHarness, curDeskModel := h.DesktopWorkerSnapshot()
 	nextDeskHarness, nextDeskModel := curDeskHarness, curDeskModel
-	if hasDeskHarness {
-		nextDeskHarness = deskHarnessVal
-	}
-	if hasDeskModel {
-		nextDeskModel = deskModelVal
-	}
+	zzIf(hasDeskHarness, func() { nextDeskHarness = deskHarnessVal })
+	zzIf(hasDeskModel, func() { nextDeskModel = deskModelVal })
 	if hasDeskHarness && nextDeskHarness != "" {
 		if err := h.ValidateHarnessReady(ctx, nextDeskHarness); err != nil {
 			return nil, "", err
@@ -368,7 +313,6 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 	}
-
 	curDefHarness := h.DefaultHarness()
 	nextDefHarness := curDefHarness
 	if hasDefHarness {
@@ -412,7 +356,6 @@ func (h *Hub) applyCardSettings(
 			nextPerHarness[k] = v
 		}
 	}
-
 	for _, bid := range botOrder {
 		upd := botPatches[bid]
 		curBot, ok := h.GetBot(bid)
@@ -423,19 +366,15 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 		effHarness := curBot.Harness
-		if upd.Harness != nil && *upd.Harness != "" {
-			effHarness = *upd.Harness
-		}
+		zzIf(upd.Harness != nil && *upd.Harness != "", func() { effHarness = *upd.Harness })
 		if upd.PermissionMode != nil && *upd.PermissionMode != "" {
 			if runner, err := h.registry.Get(effHarness); err == nil {
-				caps := harness.CapabilitiesOf(runner)
-				if !caps.SupportsMode(*upd.PermissionMode) {
+				if caps := harness.CapabilitiesOf(runner); !caps.SupportsMode(*upd.PermissionMode) {
 					return nil, "", fmt.Errorf("harness %q does not support permission mode %q", effHarness, *upd.PermissionMode)
 				}
 			}
 		}
 	}
-
 	if globalSC != nil {
 		if err := config.ValidateSessionContextConfig(globalSC); err != nil {
 			return nil, "", err
@@ -464,9 +403,7 @@ func (h *Hub) applyCardSettings(
 				return nil, "", err
 			}
 		}
-		if nid != "" {
-			hasRemoteNodePatch = true
-		}
+		zzIf(nid != "", func() { hasRemoteNodePatch = true })
 	}
 	if hasRemoteNodePatch {
 		h.cardHooksMu.RLock()
@@ -484,7 +421,6 @@ func (h *Hub) applyCardSettings(
 			return nil, "", fmt.Errorf("update settings unavailable")
 		}
 	}
-
 	if hasDeskHarness || hasDeskModel {
 		if err := h.SetDesktopWorker(nextDeskHarness, nextDeskModel); err != nil {
 			return nil, "", err
@@ -547,11 +483,9 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 	}
-
 	summary := buildAppliedSettingsSummary(resolved)
 	return resolved, summary, nil
 }
-
 func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 	switch key {
 	case "memory.enabled":
@@ -567,87 +501,61 @@ func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 		b := val.(bool)
 		mp.DisableClaudeAutoMemory = &b
 	case "memory.dream.enabled":
-		if mp.Dream == nil {
-			mp.Dream = &MemoryDreamConfigPatch{}
-		}
+		zzIf(mp.Dream == nil, func() { mp.Dream = &MemoryDreamConfigPatch{} })
 		b := val.(bool)
 		mp.Dream.Enabled = &b
 	case "memory.dream.dailyAt":
-		if mp.Dream == nil {
-			mp.Dream = &MemoryDreamConfigPatch{}
-		}
+		zzIf(mp.Dream == nil, func() { mp.Dream = &MemoryDreamConfigPatch{} })
 		s := val.(string)
 		mp.Dream.DailyAt = &s
 	case "memory.dream.model":
-		if mp.Dream == nil {
-			mp.Dream = &MemoryDreamConfigPatch{}
-		}
+		zzIf(mp.Dream == nil, func() { mp.Dream = &MemoryDreamConfigPatch{} })
 		s := val.(string)
 		mp.Dream.Model = &s
 	case "memory.dream.minNewMessages":
-		if mp.Dream == nil {
-			mp.Dream = &MemoryDreamConfigPatch{}
-		}
+		zzIf(mp.Dream == nil, func() { mp.Dream = &MemoryDreamConfigPatch{} })
 		n := val.(int)
 		mp.Dream.MinNewMessages = &n
 	case "memory.embedding.mode":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		mode := strings.ToLower(strings.TrimSpace(val.(string)))
 		if mode == "off" {
 			f := false
 			mp.Embedding.Enabled = &f
 		} else {
 			t := true
-			mp.Embedding.Enabled = &t
-			mp.Embedding.Provider = &mode
+			mp.Embedding.Enabled, mp.Embedding.Provider = &t, &mode
 		}
 	case "memory.embedding.enabled":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		b := val.(bool)
 		mp.Embedding.Enabled = &b
 	case "memory.embedding.provider":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.Provider = &s
 	case "memory.embedding.localModel":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.LocalModel = &s
 	case "memory.embedding.idleTimeoutSec":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		n := val.(int)
 		mp.Embedding.IdleTimeoutSec = &n
 	case "memory.embedding.mirrorUrl":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.MirrorURL = &s
 	case "memory.embedding.baseUrl":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.BaseURL = &s
 	case "memory.embedding.model":
-		if mp.Embedding == nil {
-			mp.Embedding = &MemoryEmbedConfigPatch{}
-		}
+		zzIf(mp.Embedding == nil, func() { mp.Embedding = &MemoryEmbedConfigPatch{} })
 		s := val.(string)
 		mp.Embedding.Model = &s
 	}
 }
-
 func applyUpdateSettingField(up *update.ConfigPatch, key string, val any) {
 	switch key {
 	case "update.autoCheck":
@@ -667,16 +575,13 @@ func applyUpdateSettingField(up *update.ConfigPatch, key string, val any) {
 		up.Proxy = &s
 	}
 }
-
 func buildAppliedSettingsSummary(items []state.ChatCardSetting) string {
 	if len(items) == 0 {
 		return ""
 	}
 	if len(items) == 2 {
 		k0, k1 := items[0].Key, items[1].Key
-		if (k0 == "desktop.harness" && k1 == "desktop.model") ||
-			(k0 == "defaults.harness" && k1 == "defaults.model") ||
-			(k0 == "bot.harness" && k1 == "bot.model") {
+		if (k0 == "desktop.harness" && k1 == "desktop.model") || (k0 == "defaults.harness" && k1 == "defaults.model") || (k0 == "bot.harness" && k1 == "bot.model") {
 			hStr, _ := items[0].Applied.(string)
 			mStr, _ := items[1].Applied.(string)
 			if hStr != "" && mStr != "" {

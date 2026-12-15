@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -21,13 +22,7 @@ func inferProviderForModelSwitch(harnessKind, model string) string {
 	switch {
 	case m == "sonnet" || m == "opus" || m == "haiku" || strings.HasPrefix(m, "claude"):
 		return "anthropic"
-	case strings.HasPrefix(m, "gpt-"),
-		strings.HasPrefix(m, "gpt4"),
-		strings.HasPrefix(m, "gpt5"),
-		strings.HasPrefix(m, "o1"),
-		strings.HasPrefix(m, "o3"),
-		strings.HasPrefix(m, "o4"),
-		strings.HasPrefix(m, "chatgpt"):
+	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "gpt4"), strings.HasPrefix(m, "gpt5"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "chatgpt"):
 		return "openai"
 	case strings.HasPrefix(m, "gemini"):
 		return "google"
@@ -59,7 +54,6 @@ func inferProviderForModelSwitch(harnessKind, model string) string {
 		return ""
 	}
 }
-
 func resolveDesiredModelTarget(harnessKind, configuredModel string) cachewindow.Target {
 	t := cachewindow.NormalizeTarget(harnessKind, "", "", configuredModel)
 	if (t.Provider == "" || t.Provider == "default") && t.Model != "" && t.Model != "default" {
@@ -69,19 +63,13 @@ func resolveDesiredModelTarget(harnessKind, configuredModel string) cachewindow.
 	}
 	return t
 }
-
 func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel string, binding state.HarnessBinding, hasBinding bool) (cachewindow.Target, bool) {
 	var lastProvider, lastModel string
 	if hasBinding && (strings.TrimSpace(binding.LastModel) != "" || strings.TrimSpace(binding.LastProvider) != "") {
-		lastProvider = strings.TrimSpace(binding.LastProvider)
-		lastModel = strings.TrimSpace(binding.LastModel)
-		if lastProvider == "" && strings.EqualFold(strings.TrimSpace(sessHarness), strings.TrimSpace(harnessKind)) &&
-			(lastModel == "" || strings.EqualFold(lastModel, strings.TrimSpace(sessModel))) {
-			lastProvider = strings.TrimSpace(sessProvider)
-		}
+		lastProvider, lastModel = strings.TrimSpace(binding.LastProvider), strings.TrimSpace(binding.LastModel)
+		zzSet(lastProvider == "" && strings.EqualFold(strings.TrimSpace(sessHarness), strings.TrimSpace(harnessKind)) && (lastModel == "" || strings.EqualFold(lastModel, strings.TrimSpace(sessModel))), &lastProvider, strings.TrimSpace(sessProvider))
 	} else if strings.EqualFold(strings.TrimSpace(sessHarness), strings.TrimSpace(harnessKind)) || strings.TrimSpace(sessHarness) == "" {
-		lastProvider = strings.TrimSpace(sessProvider)
-		lastModel = strings.TrimSpace(sessModel)
+		lastProvider, lastModel = strings.TrimSpace(sessProvider), strings.TrimSpace(sessModel)
 	}
 	if lastModel == "" && lastProvider == "" {
 		return cachewindow.Target{}, false
@@ -94,26 +82,20 @@ func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel
 	}
 	return t, true
 }
-
 func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string) bool {
-	cfgModel := strings.ToLower(strings.TrimSpace(configuredModel))
-	if cfgModel == "" || cfgModel == "default" {
+	if cfgModel := strings.ToLower(strings.TrimSpace(configuredModel)); cfgModel == "" || cfgModel == "default" {
 		return true
 	}
-	if prev.Provider != "" && prev.Provider != "default" &&
-		next.Provider != "" && next.Provider != "default" &&
-		prev.Provider != next.Provider {
+	if prev.Provider != "" && prev.Provider != "default" && next.Provider != "" && next.Provider != "default" && prev.Provider != next.Provider {
 		return false
 	}
-	pm := strings.ToLower(strings.TrimSpace(prev.Model))
-	nm := strings.ToLower(strings.TrimSpace(next.Model))
+	pm, nm := strings.ToLower(strings.TrimSpace(prev.Model)), strings.ToLower(strings.TrimSpace(next.Model))
 	if pm == "" || pm == "default" || nm == "" || nm == "default" {
 		return pm == nm
 	}
 	if pm == nm {
 		return true
 	}
-	// Configured short Claude aliases ("sonnet", "opus", "haiku") match resolved full IDs.
 	if strings.EqualFold(strings.TrimSpace(harnessKind), "claude") || next.Provider == "anthropic" {
 		switch nm {
 		case "sonnet", "opus", "haiku":
@@ -122,55 +104,26 @@ func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, config
 			}
 		}
 	}
-	// Undated configured model ("claude-sonnet-4-5") matches dated snapshot ("claude-sonnet-4-5-20250929").
-	if strings.HasPrefix(pm, nm+"-") {
-		return true
-	}
-	return false
+	return zzPick(strings.HasPrefix(pm, nm+"-"), true, false)
 }
 
 type modelSwitchDecision struct {
-	ModelChanged      bool
-	ProviderChanged   bool
-	ForceFreshRuntime bool
-	NextTarget        cachewindow.Target
+	ModelChanged, ProviderChanged, ForceFreshRuntime bool
+	NextTarget                                       cachewindow.Target
 }
 
-func evaluateModelSwitch(
-	harnessKind string,
-	prevTarget cachewindow.Target,
-	hasPrev bool,
-	configuredModel string,
-	prevContextTokens int,
-	sc *config.SessionContextConfig,
-) modelSwitchDecision {
+func evaluateModelSwitch(harnessKind string, prevTarget cachewindow.Target, hasPrev bool, configuredModel string, prevContextTokens int, sc *config.SessionContextConfig) modelSwitchDecision {
 	nextTarget := resolveDesiredModelTarget(harnessKind, configuredModel)
-	if !hasPrev {
+	if !hasPrev || sameModelIdentity(harnessKind, prevTarget, nextTarget, configuredModel) {
 		return modelSwitchDecision{NextTarget: nextTarget}
 	}
-	if sameModelIdentity(harnessKind, prevTarget, nextTarget, configuredModel) {
-		return modelSwitchDecision{NextTarget: nextTarget}
-	}
-	providerChanged := prevTarget.Provider != "" && prevTarget.Provider != "default" &&
-		nextTarget.Provider != "" && nextTarget.Provider != "default" &&
-		prevTarget.Provider != nextTarget.Provider
-
-	minRotate := config.DefaultSessionMinRotateTokens
+	providerChanged, minRotate := prevTarget.Provider != "" && prevTarget.Provider != "default" && nextTarget.Provider != "" && nextTarget.Provider != "default" && prevTarget.Provider != nextTarget.Provider, config.DefaultSessionMinRotateTokens
 	if sc != nil {
 		minRotate = sc.EffectiveMinRotateTokens()
 	}
-	forceFresh := providerChanged ||
-		(prevContextTokens > 0 && minRotate > 0 && prevContextTokens >= minRotate) ||
-		exceedsResumeContextSafety(sc, prevContextTokens, 0)
-
-	return modelSwitchDecision{
-		ModelChanged:      true,
-		ProviderChanged:   providerChanged,
-		ForceFreshRuntime: forceFresh,
-		NextTarget:        nextTarget,
-	}
+	forceFresh := providerChanged || (prevContextTokens > 0 && minRotate > 0 && prevContextTokens >= minRotate) || exceedsResumeContextSafety(sc, prevContextTokens, 0)
+	return modelSwitchDecision{ModelChanged: true, ProviderChanged: providerChanged, ForceFreshRuntime: forceFresh, NextTarget: nextTarget}
 }
-
 func exceedsResumeContextSafety(sc *config.SessionContextConfig, contextTokens, reportedWindow int) bool {
 	if contextTokens <= 0 {
 		return false
@@ -187,34 +140,20 @@ func exceedsResumeContextSafety(sc *config.SessionContextConfig, contextTokens, 
 }
 
 type handoffWindowOpts struct {
-	Header      string
-	SessionID   string
-	AnchorFirst *state.ChatMessage
-	Messages    []state.ChatMessage
-	TotalBefore int
-	MaxChars    int
+	Header, SessionID     string
+	AnchorFirst           *state.ChatMessage
+	Messages              []state.ChatMessage
+	TotalBefore, MaxChars int
 }
 
-const (
-	handoffMaxOmittedIDs       = 20
-	handoffMaxPointerReserve   = 1800
-	handoffMinPointerReserve   = 240
-	handoffPointerBudgetRatio  = 6
-	handoffCatalogMaxEntries   = 12
-	handoffCatalogEntryMaxRune = 110
-)
+const handoffMaxOmittedIDs, handoffMaxPointerReserve, handoffMinPointerReserve, handoffPointerBudgetRatio, handoffCatalogMaxEntries, handoffCatalogEntryMaxRune = 20, 1800, 240, 6, 12, 110
 
-func isHandoffUserRole(role string) bool {
-	return role == "user" || role == "bot_in"
-}
-
+func isHandoffUserRole(role string) bool { return role == "user" || role == "bot_in" }
 func isHandoffAssistantRole(role string) bool {
 	return role == "assistant" || role == "agent_reply" || role == "bot_out"
 }
-
 func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
-	candidates := make([]state.ChatMessage, 0, len(opts.Messages)+1)
-	seenIDs := make(map[string]struct{}, len(opts.Messages)+1)
+	candidates, seenIDs := make([]state.ChatMessage, 0, len(opts.Messages)+1), make(map[string]struct{}, len(opts.Messages)+1)
 	if opts.AnchorFirst != nil && strings.TrimSpace(opts.AnchorFirst.Text) != "" {
 		candidates = append(candidates, *opts.AnchorFirst)
 		if opts.AnchorFirst.ID != "" {
@@ -233,23 +172,15 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 	if len(candidates) == 0 {
 		return "", 0
 	}
-
 	maxChars := opts.MaxChars
-	if maxChars <= 0 {
-		maxChars = config.DefaultSessionSeedMaxChars
-	}
+	zzSet(maxChars <= 0, &maxChars, config.DefaultSessionSeedMaxChars)
 	header := opts.Header
-	if header == "" {
-		header = "[Recent conversation window]"
-	}
+	header = cmp.Or(header, "[Recent conversation window]")
 	budget := maxChars - utf8.RuneCountInString(header) - 1
 	if budget <= 0 {
 		return "", 0
 	}
-
-	lines := make([]string, len(candidates))
-	lens := make([]int, len(candidates))
-	totalChars := 0
+	lines, lens, totalChars := make([]string, len(candidates)), make([]int, len(candidates)), 0
 	for i, m := range candidates {
 		lines[i] = formatSeedMessageLine(m)
 		lens[i] = utf8.RuneCountInString(lines[i])
@@ -258,11 +189,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 			totalChars++
 		}
 	}
-
-	hasExtraOlder := opts.TotalBefore > len(candidates)
-	selected := make([]bool, len(candidates))
-	selectedCount := 0
-
+	hasExtraOlder, selected, selectedCount := opts.TotalBefore > len(candidates), make([]bool, len(candidates)), 0
 	if totalChars <= budget && !hasExtraOlder {
 		for i := range selected {
 			selected[i] = true
@@ -272,9 +199,7 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 		pointerReserve := 0
 		if totalChars > budget || hasExtraOlder {
 			pointerReserve = budget / handoffPointerBudgetRatio
-			if pointerReserve > handoffMaxPointerReserve {
-				pointerReserve = handoffMaxPointerReserve
-			}
+			pointerReserve = min(pointerReserve, handoffMaxPointerReserve)
 			if pointerReserve < handoffMinPointerReserve {
 				if budget >= handoffMinPointerReserve*3 {
 					pointerReserve = handoffMinPointerReserve
@@ -287,10 +212,8 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 		}
 		msgBudget := budget - pointerReserve
 		if msgBudget <= 0 {
-			msgBudget = budget
-			pointerReserve = 0
+			msgBudget, pointerReserve = budget, 0
 		}
-
 		used := 0
 		trySelect := func(idx int) bool {
 			if idx < 0 || idx >= len(candidates) || selected[idx] {
@@ -308,28 +231,17 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 			used += need
 			return true
 		}
-
-		latestAssistIdx := -1
-		latestUserIdx := -1
-		earliestUserIdx := -1
+		latestAssistIdx, latestUserIdx, earliestUserIdx := -1, -1, -1
 		for i, m := range candidates {
 			if isHandoffUserRole(m.Role) {
-				if earliestUserIdx == -1 {
-					earliestUserIdx = i
-				}
+				zzSet(earliestUserIdx == -1, &earliestUserIdx, i)
 				latestUserIdx = i
 			}
-			if isHandoffAssistantRole(m.Role) {
-				latestAssistIdx = i
-			}
+			zzSet(isHandoffAssistantRole(m.Role), &latestAssistIdx, i)
 		}
-
-		// Anchor priority: latest assistant reply, latest user prompt, earliest user goal.
 		trySelect(latestAssistIdx)
 		trySelect(latestUserIdx)
 		trySelect(earliestUserIdx)
-
-		// Fill remaining budget with newest intact messages.
 		for i := len(candidates) - 1; i >= 0; i-- {
 			if selected[i] {
 				continue
@@ -338,15 +250,12 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 				break
 			}
 		}
-
-		// Fallback if even a single intact message exceeded budget.
 		if selectedCount == 0 {
 			lastIdx := len(candidates) - 1
 			outLines := []string{header, truncateRunes(lines[lastIdx], budget)}
 			return strings.Join(outLines, "\n"), 1
 		}
 	}
-
 	outLines := make([]string, 0, selectedCount+2)
 	outLines = append(outLines, header)
 	var omittedIDs []string
@@ -363,7 +272,6 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 			omittedIDs = append(omittedIDs, m.ID)
 		}
 	}
-
 	totalOmitted := omittedInWindow
 	if opts.TotalBefore > len(candidates) {
 		totalOmitted += opts.TotalBefore - len(candidates)
@@ -379,10 +287,8 @@ func selectAndFormatHandoffWindow(opts handoffWindowOpts) (string, int) {
 			outLines = append(outLines, pointer)
 		}
 	}
-
 	return strings.Join(outLines, "\n"), selectedCount
 }
-
 func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs []state.ChatMessage, omittedIDs []string, maxRunes int) string {
 	base := formatOmittedHandoffPointer(sessionID, totalOmitted, omittedIDs)
 	if len(omittedMsgs) == 0 || maxRunes < 320 {
@@ -395,23 +301,14 @@ func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs
 		if txt == "" && len(m.Tools) == 0 {
 			continue
 		}
-		role := "Assistant"
-		if isHandoffUserRole(m.Role) {
-			role = "User"
-		}
-		ts := ""
+		role, ts := zzPick(isHandoffUserRole(m.Role), "User", "Assistant"), ""
 		if parsed, ok := parseTimestamp(m.CreatedAt); ok {
 			ts = "[" + parsed.In(time.Local).Format("01-02 15:04") + "] "
 		}
-		summary := firstLineSummary(txt, handoffCatalogEntryMaxRune)
-		toolPart := ""
-		if len(m.Tools) > 0 {
-			toolPart = " | tools: " + strings.Join(m.Tools, ", ")
-		}
+		summary, toolPart := firstLineSummary(txt, handoffCatalogEntryMaxRune), ""
+		zzSet(len(m.Tools) > 0, &toolPart, " | tools: "+strings.Join(m.Tools, ", "))
 		idPart := ""
-		if m.ID != "" {
-			idPart = " (id=" + m.ID + ")"
-		}
+		zzSet(m.ID != "", &idPart, " (id="+m.ID+")")
 		line := fmt.Sprintf("- %s%s: %s%s%s", ts, role, summary, toolPart, idPart)
 		entries = append(entries, line)
 	}
@@ -442,7 +339,6 @@ func formatOmittedHandoffCatalog(sessionID string, totalOmitted int, omittedMsgs
 	}
 	return strings.Join(out, "\n")
 }
-
 func formatOmittedHandoffPointer(sessionID string, totalOmitted int, omittedIDs []string) string {
 	var idPart string
 	if len(omittedIDs) > 0 {
@@ -455,8 +351,5 @@ func formatOmittedHandoffPointer(sessionID string, totalOmitted int, omittedIDs 
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		recallHint = fmt.Sprintf(`recall_session(sessionId=%q) or search_history`, sid)
 	}
-	return fmt.Sprintf(
-		"[Earlier context omitted: %d message(s) not shown inline%s. Use %s to inspect omitted turns; do not assume or replay omitted tool calls.]",
-		totalOmitted, idPart, recallHint,
-	)
+	return fmt.Sprintf("[Earlier context omitted: %d message(s) not shown inline%s. Use %s to inspect omitted turns; do not assume or replay omitted tool calls.]", totalOmitted, idPart, recallHint)
 }

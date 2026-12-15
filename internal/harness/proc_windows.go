@@ -14,39 +14,27 @@ import (
 	"time"
 )
 
-const (
-	winProcessQueryLimitedInfo = 0x1000
-	winStillActive             = 259
-	winTaskkillTimeout         = 3 * time.Second
-)
+const winProcessQueryLimitedInfo, winStillActive, winTaskkillTimeout = 0x1000, 259, 3 * time.Second
 
 func configureProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
-		HideWindow:    true,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP, HideWindow: true}
 }
-
 func runTaskkill(pid int, force bool) error {
 	if pid <= 0 {
 		return os.ErrProcessDone
 	}
 	args := []string{"/T"}
-	if force {
-		args = append(args, "/F")
-	}
+	zzIf(force, func() { args = append(args, "/F") })
 	args = append(args, "/PID", strconv.Itoa(pid))
-
 	ctx, cancel := context.WithTimeout(context.Background(), winTaskkillTimeout)
 	defer cancel()
 	tk := exec.CommandContext(ctx, "taskkill", args...)
 	tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return tk.Run()
 }
-
 func isProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -62,7 +50,6 @@ func isProcessAlive(pid int) bool {
 	}
 	return code == winStillActive
 }
-
 func killProcessGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
@@ -80,7 +67,6 @@ func killProcessGroup(cmd *exec.Cmd) error {
 	}
 	return err
 }
-
 func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
 	if cmd == nil || cmd.Process == nil {
 		return
@@ -119,14 +105,12 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		}
 	}
 }
-
 func binaryCandidateNames(bin string) []string {
 	if filepath.Ext(bin) != "" {
 		return []string{bin}
 	}
 	return []string{bin + ".exe", bin + ".cmd", bin + ".bat", bin}
 }
-
 func platformExtraBinDirs() []string {
 	var dirs []string
 	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {

@@ -14,15 +14,7 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	defaultHealthStuckSec  = 900
-	minHealthStuckSec      = 60
-	healthQueueWarnLimit   = 8
-	minWatchStaleThreshold = 5 * time.Minute
-
-	healthSeverityError = "error"
-	healthSeverityWarn  = "warn"
-)
+const defaultHealthStuckSec, minHealthStuckSec, healthQueueWarnLimit, minWatchStaleThreshold, healthSeverityError, healthSeverityWarn = 900, 60, 8, 5 * time.Minute, "error", "warn"
 
 type HealthIssue struct {
 	Severity string `json:"severity"`
@@ -33,7 +25,6 @@ type HealthIssue struct {
 	Message  string `json:"message"`
 	Detail   string `json:"detail,omitempty"`
 }
-
 type HealthSummary struct {
 	Bots             int `json:"bots"`
 	HarnessesChecked int `json:"harnessesChecked"`
@@ -44,7 +35,6 @@ type HealthSummary struct {
 	Errors           int `json:"errors"`
 	Warnings         int `json:"warnings"`
 }
-
 type HealthReport struct {
 	Healthy   bool          `json:"healthy"`
 	CheckedAt string        `json:"checkedAt"`
@@ -59,21 +49,18 @@ func (s *HTTPServer) healthNow() time.Time {
 	}
 	return time.Now().UTC()
 }
-
 func (s *HTTPServer) healthUptime(now time.Time) time.Duration {
 	if s == nil || s.startedAt.IsZero() || now.Before(s.startedAt) {
 		return 0
 	}
 	return now.Sub(s.startedAt)
 }
-
 func (s *HTTPServer) listHealthHarnesses(ctx context.Context) []hub.HarnessInfo {
 	if s != nil && s.healthHarnessesFn != nil {
 		return s.healthHarnessesFn(ctx)
 	}
 	return s.hub.Harnesses(ctx)
 }
-
 func parseHealthStuckSec(raw string) int {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -83,57 +70,32 @@ func parseHealthStuckSec(raw string) int {
 	if err != nil || n <= 0 {
 		return defaultHealthStuckSec
 	}
-	if n < minHealthStuckSec {
-		return minHealthStuckSec
-	}
-	return n
+	return zzPick(n < minHealthStuckSec, minHealthStuckSec, n)
 }
-
 func parseHealthCheckHarnesses(raw string) bool {
-	v := strings.TrimSpace(raw)
-	if v == "0" || strings.EqualFold(v, "false") {
+	if v := strings.TrimSpace(raw); v == "0" || strings.EqualFold(v, "false") {
 		return false
 	}
 	return true
 }
-
 func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-
 	q := r.URL.Query()
-	stuckSec := parseHealthStuckSec(q.Get("stuckSec"))
-	checkHarnesses := parseHealthCheckHarnesses(q.Get("checkHarnesses"))
-	stuckThreshold := time.Duration(stuckSec) * time.Second
-	now := s.healthNow()
-	principal := authPrincipalFromRequest(r)
-
+	stuckSec, checkHarnesses := parseHealthStuckSec(q.Get("stuckSec")), parseHealthCheckHarnesses(q.Get("checkHarnesses"))
+	stuckThreshold, now, principal := time.Duration(stuckSec)*time.Second, s.healthNow(), authPrincipalFromRequest(r)
 	statuses, err := s.hub.Status("")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-
-	report := HealthReport{
-		CheckedAt: now.Format(time.RFC3339),
-		StuckSec:  stuckSec,
-		Summary: HealthSummary{
-			Bots: len(statuses),
-		},
-		Issues: []HealthIssue{},
-	}
-
-	usedSet := make(map[string]struct{}, len(statuses))
+	report, usedSet := HealthReport{CheckedAt: now.Format(time.RFC3339), StuckSec: stuckSec, Summary: HealthSummary{Bots: len(statuses)}, Issues: []HealthIssue{}}, make(map[string]struct{}, len(statuses))
 	for _, st := range statuses {
 		hk := strings.TrimSpace(st.Harness)
-		if hk == "" {
-			hk = strings.TrimSpace(s.hub.DefaultHarness())
-		}
-		if hk != "" {
-			usedSet[hk] = struct{}{}
-		}
+		zzIf(hk == "", func() { hk = strings.TrimSpace(s.hub.DefaultHarness()) })
+		zzIf(hk != "", func() { usedSet[hk] = struct{}{} })
 	}
 	if checkHarnesses && len(usedSet) > 0 {
 		usedHarnesses := make([]string, 0, len(usedSet))
@@ -141,11 +103,9 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			usedHarnesses = append(usedHarnesses, hk)
 		}
 		sort.Strings(usedHarnesses)
-
 		hctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		harnesses := s.listHealthHarnesses(hctx)
 		cancel()
-
 		byID := make(map[string]hub.HarnessInfo, len(harnesses))
 		for _, hi := range harnesses {
 			byID[hi.ID] = hi
@@ -154,63 +114,30 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		for _, hk := range usedHarnesses {
 			hi, ok := byID[hk]
 			if !ok || !hi.Installed {
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "harness",
-					Code:     "harness_not_installed",
-					TargetID: hk,
-					Message:  fmt.Sprintf("harness %s is not installed", hk),
-				})
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "harness", Code: "harness_not_installed", TargetID: hk, Message: fmt.Sprintf("harness %s is not installed", hk)})
 				continue
 			}
 			if hi.AuthStatus == "needs_login" {
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "harness",
-					Code:     "harness_needs_login",
-					TargetID: hk,
-					Message:  fmt.Sprintf("harness %s requires login", hk),
-					Detail:   sanitizeHealthSingleLine(hi.AuthDetail, 160),
-				})
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "harness", Code: "harness_needs_login", TargetID: hk, Message: fmt.Sprintf("harness %s requires login", hk), Detail: sanitizeHealthSingleLine(hi.AuthDetail, 160)})
 			}
 		}
 	}
-
 	for _, st := range statuses {
 		isPrivate := s.isBotPrivateForPrincipal(st.ID, principal)
 		if st.Busy && st.LiveTurn != nil && st.LiveTurn.StartedAt > 0 {
 			started := time.UnixMilli(st.LiveTurn.StartedAt).UTC()
 			if now.Sub(started) > stuckThreshold {
 				detail := ""
-				if !isPrivate {
-					detail = "startedAt=" + started.Format(time.RFC3339)
-				}
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "bot",
-					Code:     "lane_stuck",
-					BotID:    st.ID,
-					Message:  fmt.Sprintf("main lane busy longer than %ds", stuckSec),
-					Detail:   detail,
-				})
+				zzIf(!isPrivate, func() { detail = "startedAt=" + started.Format(time.RFC3339) })
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "bot", Code: "lane_stuck", BotID: st.ID, Message: fmt.Sprintf("main lane busy longer than %ds", stuckSec), Detail: detail})
 			}
 		}
 		if st.Queued >= healthQueueWarnLimit {
 			detail := ""
-			if !isPrivate {
-				detail = fmt.Sprintf("%d queued", st.Queued)
-			}
-			report.Issues = append(report.Issues, HealthIssue{
-				Severity: healthSeverityWarn,
-				Kind:     "bot",
-				Code:     "queue_backlog",
-				BotID:    st.ID,
-				Message:  fmt.Sprintf("main lane queue backlog (>= %d)", healthQueueWarnLimit),
-				Detail:   detail,
-			})
+			zzIf(!isPrivate, func() { detail = fmt.Sprintf("%d queued", st.Queued) })
+			report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "bot", Code: "queue_backlog", BotID: st.ID, Message: fmt.Sprintf("main lane queue backlog (>= %d)", healthQueueWarnLimit), Detail: detail})
 		}
 	}
-
 	pendingApprovalSince := make(map[string]time.Time)
 	for _, ap := range s.hub.ListApprovals("") {
 		if ap.TaskID == "" {
@@ -233,7 +160,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	pendingSecretSince := make(map[string]time.Time)
 	for _, sItem := range s.hub.ListSecrets("") {
 		if sItem.TaskID == "" {
@@ -245,16 +171,7 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
-	seenTasks := make(map[string]struct{})
-	taskStatuses := []string{
-		state.TaskStatusPausedQuota,
-		state.TaskStatusRunning,
-		state.TaskStatusWaitingApproval,
-		state.TaskStatusWaitingQuestion,
-		state.TaskStatusWaitingSecret,
-		state.TaskStatusWaitingTakeover,
-	}
+	seenTasks, taskStatuses := make(map[string]struct{}), []string{state.TaskStatusPausedQuota, state.TaskStatusRunning, state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover}
 	for _, taskStatus := range taskStatuses {
 		tasks, err := s.hub.ListTasks("", state.TaskListFilter{Status: taskStatus, Limit: 200})
 		if err != nil {
@@ -267,86 +184,41 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			}
 			seenTasks[task.ID] = struct{}{}
 			report.Summary.ActiveTasks++
-
-			isPrivate := s.isBotPrivateForPrincipal(task.BotID, principal)
-			title := ""
-			if !isPrivate {
-				title = sanitizeHealthSingleLine(task.Title, 80)
-			}
-
+			isPrivate, title := s.isBotPrivateForPrincipal(task.BotID, principal), ""
+			zzIf(!isPrivate, func() { title = sanitizeHealthSingleLine(task.Title, 80) })
 			switch task.Status {
 			case state.TaskStatusPausedQuota:
 				msg := "task paused due to quota"
-				if title != "" {
-					msg = fmt.Sprintf("task %q paused due to quota", title)
-				}
+				zzIf(title != "", func() { msg = fmt.Sprintf("task %q paused due to quota", title) })
 				detail := ""
-				if !isPrivate {
-					detail = sanitizeHealthSingleLine(task.Error, 200)
-				}
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "task",
-					Code:     "task_paused_quota",
-					BotID:    task.BotID,
-					TargetID: task.ID,
-					Message:  msg,
-					Detail:   detail,
-				})
-
+				zzIf(!isPrivate, func() { detail = sanitizeHealthSingleLine(task.Error, 200) })
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_paused_quota", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 			case state.TaskStatusRunning:
 				started, rawTS, ok := healthTaskRunningSince(task)
 				if ok && now.Sub(started) > stuckThreshold {
 					msg := fmt.Sprintf("task running longer than %ds", stuckSec)
-					if title != "" {
-						msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec)
-					}
+					zzIf(title != "", func() { msg = fmt.Sprintf("task %q running longer than %ds", title, stuckSec) })
 					detail := ""
-					if !isPrivate && rawTS != "" {
-						detail = "startedAt=" + rawTS
-					}
-					report.Issues = append(report.Issues, HealthIssue{
-						Severity: healthSeverityError,
-						Kind:     "task",
-						Code:     "task_stalled",
-						BotID:    task.BotID,
-						TargetID: task.ID,
-						Message:  msg,
-						Detail:   detail,
-					})
+					zzIf(!isPrivate && rawTS != "", func() { detail = "startedAt=" + rawTS })
+					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "task", Code: "task_stalled", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 				}
-
 			case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
 				waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince)
 				if ok && now.Sub(waitingSince) > stuckThreshold {
 					msg := fmt.Sprintf("task %s longer than %ds", task.Status, stuckSec)
-					if title != "" {
-						msg = fmt.Sprintf("task %q %s longer than %ds", title, task.Status, stuckSec)
-					}
+					zzIf(title != "", func() { msg = fmt.Sprintf("task %q %s longer than %ds", title, task.Status, stuckSec) })
 					detail := ""
-					if !isPrivate && rawTS != "" {
-						detail = "waitingSince=" + rawTS
-					}
-					report.Issues = append(report.Issues, HealthIssue{
-						Severity: healthSeverityWarn,
-						Kind:     "task",
-						Code:     "task_waiting_stale",
-						BotID:    task.BotID,
-						TargetID: task.ID,
-						Message:  msg,
-						Detail:   detail,
-					})
+					zzIf(!isPrivate && rawTS != "", func() { detail = "waitingSince=" + rawTS })
+					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityWarn, Kind: "task", Code: "task_waiting_stale", BotID: task.BotID, TargetID: task.ID, Message: msg, Detail: detail})
 				}
 			}
 		}
 	}
-
 	for _, bot := range s.hub.Bots() {
 		if len(bot.Schedules) == 0 {
 			continue
 		}
-		isPrivate := s.isBotPrivateForPrincipal(bot.ID, principal)
-		rt := s.routineStatusMap(bot.ID)
+		isPrivate, rt := s.isBotPrivateForPrincipal(bot.ID, principal), s.routineStatusMap(bot.ID)
 		for _, sc := range bot.Schedules {
 			if !sc.IsEnabled() {
 				continue
@@ -354,7 +226,6 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			report.Summary.EnabledRoutines++
 			rid := sc.EffectiveID()
 			rtState, hasRT := rt[rid]
-
 			var lastRun *state.RoutineRun
 			if hasRT && rtState.LastRun != nil {
 				lastRun = rtState.LastRun
@@ -369,44 +240,25 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 						msg = "last routine run failed: " + errText
 					}
 				}
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "routine",
-					Code:     "routine_error",
-					BotID:    bot.ID,
-					TargetID: rid,
-					Message:  msg,
-				})
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "routine", Code: "routine_error", BotID: bot.ID, TargetID: rid, Message: msg})
 			}
-
 			if strings.TrimSpace(sc.WatchCommand) == "" {
 				continue
 			}
 			report.Summary.WatchRoutines++
 			ws, hasWS := s.hub.GetRoutineWatchState(bot.ID, rid)
 			if hasWS && ws.LastExitCode != 0 {
-				report.Issues = append(report.Issues, HealthIssue{
-					Severity: healthSeverityError,
-					Kind:     "watch",
-					Code:     "watch_probe_failed",
-					BotID:    bot.ID,
-					TargetID: rid,
-					Message:  fmt.Sprintf("watch probe exited with code %d", ws.LastExitCode),
-				})
+				report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "watch", Code: "watch_probe_failed", BotID: bot.ID, TargetID: rid, Message: fmt.Sprintf("watch probe exited with code %d", ws.LastExitCode)})
 			}
-
 			if hasRT && rtState.Running {
 				continue
 			}
-
 			refTime := now
 			var lastChecked time.Time
 			hasLastChecked := false
 			if hasWS && strings.TrimSpace(ws.LastCheckedAt) != "" {
 				if ts, ok := parseHealthTimestamp(ws.LastCheckedAt); ok {
-					lastChecked = ts
-					hasLastChecked = true
-					refTime = ts
+					lastChecked, hasLastChecked, refTime = ts, true, ts
 				}
 			}
 			effInterval := routineEffectiveInterval(sc, refTime)
@@ -414,24 +266,12 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			staleThreshold := 2 * effInterval
-			if staleThreshold < minWatchStaleThreshold {
-				staleThreshold = minWatchStaleThreshold
-			}
+			staleThreshold = max(staleThreshold, minWatchStaleThreshold)
 			if hasLastChecked {
 				if now.Sub(lastChecked) > staleThreshold {
 					detail := ""
-					if !isPrivate {
-						detail = "lastCheckedAt=" + strings.TrimSpace(ws.LastCheckedAt)
-					}
-					report.Issues = append(report.Issues, HealthIssue{
-						Severity: healthSeverityError,
-						Kind:     "watch",
-						Code:     "watch_probe_stale",
-						BotID:    bot.ID,
-						TargetID: rid,
-						Message:  "watch probe is stale (scheduler tick overdue)",
-						Detail:   detail,
-					})
+					zzIf(!isPrivate, func() { detail = "lastCheckedAt=" + strings.TrimSpace(ws.LastCheckedAt) })
+					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "watch", Code: "watch_probe_stale", BotID: bot.ID, TargetID: rid, Message: "watch probe is stale (scheduler tick overdue)", Detail: detail})
 				}
 			} else if s.healthUptime(now) >= staleThreshold {
 				armedForFuture := false
@@ -441,19 +281,11 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if !armedForFuture {
-					report.Issues = append(report.Issues, HealthIssue{
-						Severity: healthSeverityError,
-						Kind:     "watch",
-						Code:     "watch_probe_stale",
-						BotID:    bot.ID,
-						TargetID: rid,
-						Message:  "watch probe has never run (scheduler tick overdue)",
-					})
+					report.Issues = append(report.Issues, HealthIssue{Severity: healthSeverityError, Kind: "watch", Code: "watch_probe_stale", BotID: bot.ID, TargetID: rid, Message: "watch probe has never run (scheduler tick overdue)"})
 				}
 			}
 		}
 	}
-
 	sortHealthIssues(report.Issues)
 	for _, iss := range report.Issues {
 		report.Summary.Issues++
@@ -465,10 +297,8 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	report.Healthy = len(report.Issues) == 0
-
 	writeJSON(w, http.StatusOK, report)
 }
-
 func healthSeverityRank(sev string) int {
 	switch sev {
 	case healthSeverityError:
@@ -479,7 +309,6 @@ func healthSeverityRank(sev string) int {
 		return 2
 	}
 }
-
 func sortHealthIssues(issues []HealthIssue) {
 	sort.Slice(issues, func(i, j int) bool {
 		a, b := issues[i], issues[j]
@@ -501,7 +330,6 @@ func sortHealthIssues(issues []HealthIssue) {
 		return a.Message < b.Message
 	})
 }
-
 func parseHealthTimestamp(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -515,7 +343,6 @@ func parseHealthTimestamp(raw string) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-
 func healthTaskRunningSince(task state.BotTask) (time.Time, string, bool) {
 	if raw := strings.TrimSpace(task.StartedAt); raw != "" {
 		if ts, ok := parseHealthTimestamp(raw); ok {
@@ -529,7 +356,6 @@ func healthTaskRunningSince(task state.BotTask) (time.Time, string, bool) {
 	}
 	return time.Time{}, "", false
 }
-
 func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, questionSince, secretSince map[string]time.Time) (time.Time, string, bool) {
 	switch task.Status {
 	case state.TaskStatusWaitingApproval:
@@ -545,7 +371,6 @@ func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, q
 			return ts, ts.Format(time.RFC3339), true
 		}
 	}
-
 	wantEvent := ""
 	switch task.Status {
 	case state.TaskStatusWaitingApproval:
@@ -569,32 +394,22 @@ func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, q
 			}
 		}
 	}
-
 	return healthTaskRunningSince(task)
 }
-
 func routineEffectiveInterval(sc config.ScheduleConfig, ref time.Time) time.Duration {
 	var minInterval time.Duration
 	consider := func(d time.Duration) {
 		if d <= 0 {
 			return
 		}
-		if minInterval == 0 || d < minInterval {
-			minInterval = d
-		}
+		zzIf(minInterval == 0 || d < minInterval, func() { minInterval = d })
 	}
-	if sc.EveryMinutes > 0 {
-		consider(time.Duration(sc.EveryMinutes) * time.Minute)
-	}
-	if strings.TrimSpace(sc.DailyAt) != "" {
-		consider(24 * time.Hour)
-	}
+	zzIf(sc.EveryMinutes > 0, func() { consider(time.Duration(sc.EveryMinutes) * time.Minute) })
+	zzIf(strings.TrimSpace(sc.DailyAt) != "", func() { consider(24 * time.Hour) })
 	if expr := strings.TrimSpace(sc.Cron); expr != "" {
 		if cs, err := config.ParseCron(expr); err == nil {
 			loc, err := config.ResolveLocation(sc.Timezone)
-			if err != nil || loc == nil {
-				loc = time.Local
-			}
+			zzIf(err != nil || loc == nil, func() { loc = time.Local })
 			base := ref.In(loc)
 			next1 := cs.Next(base)
 			if !next1.IsZero() {
@@ -610,7 +425,6 @@ func routineEffectiveInterval(sc config.ScheduleConfig, ref time.Time) time.Dura
 	}
 	return minInterval
 }
-
 func sanitizeHealthSingleLine(raw string, maxBytes int) string {
 	s := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
 	if s == "" || maxBytes <= 0 || len(s) <= maxBytes {

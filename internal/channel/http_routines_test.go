@@ -21,39 +21,21 @@ import (
 
 type routineEchoHarness struct{}
 
-func (routineEchoHarness) Kind() string { return "opencode" }
-
-func (routineEchoHarness) Label() string { return "OpenCode" }
-
+func (routineEchoHarness) Kind() string                             { return "opencode" }
+func (routineEchoHarness) Label() string                            { return "OpenCode" }
 func (routineEchoHarness) Models(context.Context) ([]string, error) { return nil, nil }
-
-func (routineEchoHarness) Close() {}
-
+func (routineEchoHarness) Close()                                   {}
 func (routineEchoHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_ses", Text: "巡检报告：一切正常"}, nil
 }
-
 func TestRoutineHTTPRoutes(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := harness.NewRegistry()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
 	reg.Register(routineEchoHarness{})
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
-
 	sched := scheduler.New(h)
 	h.SetOnSchedulesChanged(sched.Sync)
 	sctx, scancel := context.WithCancel(context.Background())
@@ -62,82 +44,48 @@ func TestRoutineHTTPRoutes(t *testing.T) {
 		sched.Wait()
 	}()
 	sched.Start(sctx)
-
 	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	s.SetScheduler(sched)
 	defer s.Shutdown(t.Context())
-	mux := s.srv.Handler
-
-	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Disk Check","everyMinutes":15,"prompt":"check df","mainDelivery":"receipt"}`))
+	mux, createReq := s.srv.Handler, httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Disk Check","everyMinutes":15,"prompt":"check df","mainDelivery":"receipt"}`))
 	createReq.Host = "127.0.0.1:3789"
 	createRec := httptest.NewRecorder()
 	mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusCreated || !strings.Contains(createRec.Body.String(), `"id":"disk-check"`) {
-		t.Fatalf("POST routines failed: %d %s", createRec.Code, createRec.Body.String())
-	}
-
+	tbLazyF(t, createRec.Code != http.StatusCreated || !strings.Contains(createRec.Body.String(), `"id":"disk-check"`), "POST routines failed: %d %s", func() []any { return []any{createRec.Code, createRec.Body.String()} })
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/disk-check", bytes.NewBufferString(`{"everyMinutes":30,"mainDelivery":"receipt"}`))
 	patchReq.Host = "127.0.0.1:3789"
 	patchRec := httptest.NewRecorder()
 	mux.ServeHTTP(patchRec, patchReq)
-	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"everyMinutes":30`) {
-		t.Fatalf("PATCH routine failed: %d %s", patchRec.Code, patchRec.Body.String())
-	}
-
+	tbLazyF(t, patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"everyMinutes":30`), "PATCH routine failed: %d %s", func() []any { return []any{patchRec.Code, patchRec.Body.String()} })
 	runReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/disk-check/run", nil)
 	runReq.Host = "127.0.0.1:3789"
 	runRec := httptest.NewRecorder()
 	mux.ServeHTTP(runRec, runReq)
-	if runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), "巡检报告") {
-		t.Fatalf("POST run failed: %d %s", runRec.Code, runRec.Body.String())
-	}
-
+	tbLazyF(t, runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), "巡检报告"), "POST run failed: %d %s", func() []any { return []any{runRec.Code, runRec.Body.String()} })
 	listReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routines", nil)
 	listReq.Host = "127.0.0.1:3789"
 	listRec := httptest.NewRecorder()
 	mux.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"disk-check"`) || !strings.Contains(listRec.Body.String(), `"lastRun"`) {
-		t.Fatalf("GET routines failed: %d %s", listRec.Code, listRec.Body.String())
-	}
-
+	tbLazyF(t, listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"disk-check"`) || !strings.Contains(listRec.Body.String(), `"lastRun"`), "GET routines failed: %d %s", func() []any { return []any{listRec.Code, listRec.Body.String()} })
 	runsReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routine-runs?routineId=disk-check", nil)
 	runsReq.Host = "127.0.0.1:3789"
 	runsRec := httptest.NewRecorder()
 	mux.ServeHTTP(runsRec, runsReq)
-	if runsRec.Code != http.StatusOK || !strings.Contains(runsRec.Body.String(), `"runs":[`) {
-		t.Fatalf("GET routine-runs failed: %d %s", runsRec.Code, runsRec.Body.String())
-	}
-
+	tbLazyF(t, runsRec.Code != http.StatusOK || !strings.Contains(runsRec.Body.String(), `"runs":[`), "GET routine-runs failed: %d %s", func() []any { return []any{runsRec.Code, runsRec.Body.String()} })
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/bots/ops/routines/disk-check", nil)
 	delReq.Host = "127.0.0.1:3789"
 	delRec := httptest.NewRecorder()
 	mux.ServeHTTP(delRec, delReq)
-	if delRec.Code != http.StatusOK {
-		t.Fatalf("DELETE routine failed: %d %s", delRec.Code, delRec.Body.String())
-	}
+	tbLazyF(t, delRec.Code != http.StatusOK, "DELETE routine failed: %d %s", func() []any { return []any{delRec.Code, delRec.Body.String()} })
 }
-
 func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := harness.NewRegistry()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
 	reg.Register(&blockingDesktopHarness{})
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
-
 	sched := scheduler.New(h)
 	h.SetOnSchedulesChanged(sched.Sync)
 	sctx, scancel := context.WithCancel(context.Background())
@@ -146,173 +94,85 @@ func TestRoutineWebhookEndpointAndSecretRedaction(t *testing.T) {
 		sched.Wait()
 	}()
 	sched.Start(sctx)
-
 	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	s.SetScheduler(sched)
 	defer s.Shutdown(t.Context())
 	mux := s.srv.Handler
-
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:     "cron-only",
-		Name:   "Cron Only",
-		Cron:   "*/5 * * * *",
-		Prompt: "check",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "cron-only", Name: "Cron Only", Cron: "*/5 * * * *", Prompt: "check"})))
 	req403 := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/cron-only", bytes.NewBufferString(`{}`))
 	req403.Host = "127.0.0.1:3789"
 	rec403 := httptest.NewRecorder()
 	mux.ServeHTTP(rec403, req403)
-	if rec403.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for routine without webhookTrigger, got %d %s", rec403.Code, rec403.Body.String())
-	}
-
-	if _, err := h.CreateRoutine("ops", config.ScheduleConfig{
-		ID:             "deploy-hook",
-		Name:           "Deploy Hook",
-		WebhookTrigger: true,
-		WebhookSecret:  "super-secret-123",
-		Prompt:         "process deploy",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbLazyF(t, rec403.Code != http.StatusForbidden, "expected 403 for routine without webhookTrigger, got %d %s", func() []any { return []any{rec403.Code, rec403.Body.String()} })
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "deploy-hook", Name: "Deploy Hook", WebhookTrigger: true, WebhookSecret: "super-secret-123", Prompt: "process deploy"})))
 	listReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routines", nil)
 	listReq.Host = "127.0.0.1:3789"
 	listRec := httptest.NewRecorder()
 	mux.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || strings.Contains(listRec.Body.String(), "super-secret-123") || !strings.Contains(listRec.Body.String(), `"webhookSecretSet":true`) {
-		t.Fatalf("unexpected routine list response (secret leak or missing flag): %d %s", listRec.Code, listRec.Body.String())
-	}
-
+	tbLazyF(t, listRec.Code != http.StatusOK || strings.Contains(listRec.Body.String(), "super-secret-123") || !strings.Contains(listRec.Body.String(), `"webhookSecretSet":true`), "unexpected routine list response (secret leak or missing flag): %d %s", func() []any { return []any{listRec.Code, listRec.Body.String()} })
 	req401 := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/deploy-hook", bytes.NewBufferString(`{"ref":"main"}`))
 	req401.Host = "127.0.0.1:3789"
 	req401.Header.Set("X-Webhook-Secret", "wrong")
 	rec401 := httptest.NewRecorder()
 	mux.ServeHTTP(rec401, req401)
-	if rec401.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for wrong secret, got %d %s", rec401.Code, rec401.Body.String())
-	}
-
+	tbLazyF(t, rec401.Code != http.StatusUnauthorized, "expected 401 for wrong secret, got %d %s", func() []any { return []any{rec401.Code, rec401.Body.String()} })
 	req200 := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/deploy-hook", bytes.NewBufferString(`{"ref":"main"}`))
 	req200.Host = "127.0.0.1:3789"
 	req200.Header.Set("X-Webhook-Secret", "super-secret-123")
 	rec200 := httptest.NewRecorder()
 	mux.ServeHTTP(rec200, req200)
-	if rec200.Code != http.StatusOK || !strings.Contains(rec200.Body.String(), `"trigger":"webhook"`) {
-		t.Fatalf("expected 200 webhook run, got %d %s", rec200.Code, rec200.Body.String())
-	}
+	tbLazyF(t, rec200.Code != http.StatusOK || !strings.Contains(rec200.Body.String(), `"trigger":"webhook"`), "expected 200 webhook run, got %d %s", func() []any { return []any{rec200.Code, rec200.Body.String()} })
 }
-
 func TestRoutineWebhookDetachesFromRequestContext(t *testing.T) {
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bh := &blockingTestHarness{
-		kind:    "opencode",
-		started: make(chan struct{}, 2),
-		release: make(chan struct{}, 2),
-		done:    make(chan error, 2),
-	}
-	reg := harness.NewRegistry()
+	store, bh, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &blockingTestHarness{kind: "opencode", started: make(chan struct{}, 2), release: make(chan struct{}, 2), done: make(chan error, 2)}, harness.NewRegistry()
 	reg.Register(bh)
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{
-				ID:        "ops",
-				Name:      "Ops",
-				Workspace: filepath.Join(tmp, "workspaces", "ops"),
-				Harness:   "opencode",
-				Schedules: []config.ScheduleConfig{
-					{
-						ID:             "deploy-hook",
-						Name:           "Deploy Hook",
-						Prompt:         "handle deploy",
-						WebhookTrigger: true,
-						WebhookSecret:  "detach-secret",
-					},
-				},
-			},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode", Schedules: []config.ScheduleConfig{{ID: "deploy-hook", Name: "Deploy Hook", Prompt: "handle deploy", WebhookTrigger: true, WebhookSecret: "detach-secret"}}}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
-
 	sched := scheduler.New(h)
 	sctx, scancel := context.WithCancel(context.Background())
 	defer scancel()
 	sched.Start(sctx)
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
-
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodPost, "/hooks/ops/routines/deploy-hook", bytes.NewBufferString(`{"ref":"main"}`)).WithContext(reqCtx)
 	req.Host = "127.0.0.1:3789"
 	req.Header.Set("X-Webhook-Secret", "detach-secret")
-	rec := httptest.NewRecorder()
-	httpDone := make(chan struct{})
+	rec, httpDone := httptest.NewRecorder(), make(chan struct{})
 	go func() {
 		srv.srv.Handler.ServeHTTP(rec, req)
 		close(httpDone)
 	}()
-
 	select {
 	case <-bh.started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for routine webhook turn to start")
 	}
-
 	reqCancel()
 	select {
 	case <-httpDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("routine webhook handler did not exit after client disconnect")
 	}
-
 	bh.release <- struct{}{}
 	select {
 	case runErr := <-bh.done:
-		if runErr != nil {
-			t.Fatalf("expected detached routine webhook to finish cleanly after caller disconnect, got %v", runErr)
-		}
+		tbFailIf(t, runErr != nil, "expected detached routine webhook to finish cleanly after caller disconnect, got %v", runErr)
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for detached routine webhook to complete")
 	}
 }
-
 func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bh := &blockingTestHarness{
-		kind:    "opencode",
-		started: make(chan struct{}, 32),
-		release: make(chan struct{}, 32),
-		done:    make(chan error, 32),
-	}
-	reg := harness.NewRegistry()
+	store, bh, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &blockingTestHarness{kind: "opencode", started: make(chan struct{}, 32), release: make(chan struct{}, 32), done: make(chan error, 32)}, harness.NewRegistry()
 	reg.Register(bh)
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
-
 	sched := scheduler.New(h)
 	h.SetOnSchedulesChanged(sched.Sync)
 	sctx, scancel := context.WithCancel(context.Background())
@@ -321,52 +181,30 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 		sched.Wait()
 	}()
 	sched.Start(sctx)
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
-	mux := srv.srv.Handler
-
-	createBody := `{"id":"watch-hook","name":"Watch Hook","runAt":"2026-12-20 08:30","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`
+	mux, createBody := srv.srv.Handler, `{"id":"watch-hook","name":"Watch Hook","runAt":"2026-12-20 08:30","timezone":"Asia/Shanghai","watchCommand":"echo hi","watchTimeoutSec":45,"webhookTrigger":true,"webhookSecret":"sec-async","prompt":"check"}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(createBody))
 	createReq.Host = "127.0.0.1:3789"
 	createRec := httptest.NewRecorder()
 	mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusCreated {
-		t.Fatalf("POST routine failed: %d %s", createRec.Code, createRec.Body.String())
-	}
+	tbLazyF(t, createRec.Code != http.StatusCreated, "POST routine failed: %d %s", func() []any { return []any{createRec.Code, createRec.Body.String()} })
 	gotBody := createRec.Body.String()
 	for _, want := range []string{`"runAt":"2026-12-20 08:30"`, `"timezone":"Asia/Shanghai"`, `"watchCommand":"echo hi"`, `"watchTimeoutSec":45`} {
-		if !strings.Contains(gotBody, want) {
-			t.Fatalf("expected %s in create DTO, got: %s", want, gotBody)
-		}
+		tbFailIf(t, !strings.Contains(gotBody, want), "expected %s in create DTO, got: %s", want, gotBody)
 	}
-
-	if err := h.UpsertRoutineWatchState(state.RoutineWatchState{
-		BotID:         "ops",
-		RoutineID:     "watch-hook",
-		LastHash:      "abc",
-		LastExitCode:  0,
-		LastCheckedAt: "2026-12-12T12:00:00.000000000Z",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, h.UpsertRoutineWatchState(state.RoutineWatchState{BotID: "ops", RoutineID: "watch-hook", LastHash: "abc", LastExitCode: 0, LastCheckedAt: "2026-12-12T12:00:00.000000000Z"}))
 	listReq := httptest.NewRequest(http.MethodGet, "/api/bots/ops/routines", nil)
 	listReq.Host = "127.0.0.1:3789"
 	listRec := httptest.NewRecorder()
 	mux.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"lastCheckedAt":"2026-12-12T12:00:00.000000000Z"`) {
-		t.Fatalf("expected watchState.lastCheckedAt in list DTO, got %d %s", listRec.Code, listRec.Body.String())
-	}
-
+	tbLazyF(t, listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"lastCheckedAt":"2026-12-12T12:00:00.000000000Z"`), "expected watchState.lastCheckedAt in list DTO, got %d %s", func() []any { return []any{listRec.Code, listRec.Body.String()} })
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/watch-hook", bytes.NewBufferString(`{"timezone":"UTC","watchCommand":"","watchTimeoutSec":20}`))
 	patchReq.Host = "127.0.0.1:3789"
 	patchRec := httptest.NewRecorder()
 	mux.ServeHTTP(patchRec, patchReq)
-	if patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"timezone":"UTC"`) || !strings.Contains(patchRec.Body.String(), `"watchTimeoutSec":20`) {
-		t.Fatalf("PATCH routine failed: %d %s", patchRec.Code, patchRec.Body.String())
-	}
-
+	tbLazyF(t, patchRec.Code != http.StatusOK || !strings.Contains(patchRec.Body.String(), `"timezone":"UTC"`) || !strings.Contains(patchRec.Body.String(), `"watchTimeoutSec":20`), "PATCH routine failed: %d %s", func() []any { return []any{patchRec.Code, patchRec.Body.String()} })
 	const workers = 16
 	var run202, run409, runOther atomic.Int32
 	startGate := make(chan struct{})
@@ -392,9 +230,7 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	}
 	close(startGate)
 	wg.Wait()
-	if run202.Load() != 1 || run409.Load() != workers-1 || runOther.Load() != 0 {
-		t.Fatalf("async /run TOCTOU failure: 202=%d 409=%d other=%d", run202.Load(), run409.Load(), runOther.Load())
-	}
+	tbLazyF(t, run202.Load() != 1 || run409.Load() != workers-1 || runOther.Load() != 0, "async /run TOCTOU failure: 202=%d 409=%d other=%d", func() []any { return []any{run202.Load(), run409.Load(), runOther.Load()} })
 	select {
 	case <-bh.started:
 	case <-time.After(3 * time.Second):
@@ -410,7 +246,6 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	for sched.Status("ops")["watch-hook"].Running && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-
 	var hook202, hook409, hookOther atomic.Int32
 	hookGate := make(chan struct{})
 	for i := 0; i < workers; i++ {
@@ -435,9 +270,7 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 	}
 	close(hookGate)
 	wg.Wait()
-	if hook202.Load() != 1 || hook409.Load() != workers-1 || hookOther.Load() != 0 {
-		t.Fatalf("async webhook TOCTOU failure: 202=%d 409=%d other=%d", hook202.Load(), hook409.Load(), hookOther.Load())
-	}
+	tbLazyF(t, hook202.Load() != 1 || hook409.Load() != workers-1 || hookOther.Load() != 0, "async webhook TOCTOU failure: 202=%d 409=%d other=%d", func() []any { return []any{hook202.Load(), hook409.Load(), hookOther.Load()} })
 	select {
 	case <-bh.started:
 	case <-time.After(3 * time.Second):
@@ -450,133 +283,57 @@ func TestRoutineDTOFieldsAndAsyncConcurrent409(t *testing.T) {
 		t.Fatal("timed out waiting for async webhook execution to finish")
 	}
 }
-
 func TestHTTPListAllRoutinesAndPrivacy(t *testing.T) {
 	dir := t.TempDir()
-	wsA := filepath.Join(dir, "ws-a")
-	wsB := filepath.Join(dir, "ws-b")
-	enabledTrue := true
-	enabledFalse := false
-	cfg := &config.HubConfig{
-		ProjectRoot: dir,
-		HTTP:        config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-tok"},
-		Bots: []config.BotConfig{
-			{
-				ID:        "ops",
-				Name:      "Ops Bot",
-				Harness:   "opencode",
-				Workspace: wsA,
-				Schedules: []config.ScheduleConfig{
-					{ID: "health-check", Name: "Health Check", EveryMinutes: 15, Prompt: "check", Enabled: &enabledTrue},
-					{ID: "paused-job", Name: "Paused Job", DailyAt: "09:00", Prompt: "pause", Enabled: &enabledFalse},
-				},
-			},
-			{
-				ID:              "secret",
-				Name:            "Private Bot",
-				Harness:         "opencode",
-				Workspace:       wsB,
-				PrivateSessions: true,
-				Schedules: []config.ScheduleConfig{
-					{ID: "priv-job", Name: "Private Job", EveryMinutes: 60, Prompt: "secret", Enabled: &enabledTrue},
-				},
-			},
-		},
-	}
-	reg := harness.NewRegistry()
+	wsA, wsB, enabledTrue, enabledFalse := filepath.Join(dir, "ws-a"), filepath.Join(dir, "ws-b"), true, false
+	cfg, reg := &config.HubConfig{ProjectRoot: dir, HTTP: config.HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-tok"}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops Bot", Harness: "opencode", Workspace: wsA, Schedules: []config.ScheduleConfig{{ID: "health-check", Name: "Health Check", EveryMinutes: 15, Prompt: "check", Enabled: &enabledTrue}, {ID: "paused-job", Name: "Paused Job", DailyAt: "09:00", Prompt: "pause", Enabled: &enabledFalse}}}, {ID: "secret", Name: "Private Bot", Harness: "opencode", Workspace: wsB, PrivateSessions: true, Schedules: []config.ScheduleConfig{{ID: "priv-job", Name: "Private Job", EveryMinutes: 60, Prompt: "secret", Enabled: &enabledTrue}}}}}, harness.NewRegistry()
 	reg.Register(routineEchoHarness{})
-	st, err := state.NewStore(filepath.Join(dir, "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := tbVal(state.NewStore(filepath.Join(dir, "hub.db")))(t)
 	defer st.Close()
 	h := hub.New(cfg, st, nil, reg)
 	defer h.Close()
-
-	_, _ = h.RecordRoutineRun(state.RoutineRun{
-		BotID:       "ops",
-		RoutineID:   "health-check",
-		RoutineName: "Health Check",
-		Trigger:     "schedule",
-		Status:      "error",
-		Error:       "agy acp session/new timed out after 1m0s: context deadline exceeded",
-		StartedAt:   time.Now().UTC().Format(state.FixedWidthUTCFormat),
-		FinishedAt:  time.Now().UTC().Format(state.FixedWidthUTCFormat),
-	})
-
-	sched := scheduler.New(h)
-	srv := NewHTTPServer(h, cfg.HTTP)
+	_, _ = h.RecordRoutineRun(state.RoutineRun{BotID: "ops", RoutineID: "health-check", RoutineName: "Health Check", Trigger: "schedule", Status: "error", Error: "agy acp session/new timed out after 1m0s: context deadline exceeded", StartedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat), FinishedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat)})
+	sched, srv := scheduler.New(h), NewHTTPServer(h, cfg.HTTP)
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
 	mux := srv.srv.Handler
-
 	doGet := func(path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Host = "127.0.0.1:3789"
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
+		tbIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
 	}
-
 	recAll := doGet("/api/routines", "master-tok")
-	if recAll.Code != http.StatusOK {
-		t.Fatalf("GET /api/routines = %d %s", recAll.Code, recAll.Body.String())
-	}
+	tbLazyF(t, recAll.Code != http.StatusOK, "GET /api/routines = %d %s", func() []any { return []any{recAll.Code, recAll.Body.String()} })
 	var allResp struct {
 		Routines []routineDTO `json:"routines"`
 	}
-	if err := json.Unmarshal(recAll.Body.Bytes(), &allResp); err != nil {
-		t.Fatal(err)
-	}
-	if len(allResp.Routines) != 3 {
-		t.Fatalf("expected 3 routines for master token, got %d (%+v)", len(allResp.Routines), allResp.Routines)
-	}
-	if allResp.Routines[0].BotID != "ops" || allResp.Routines[0].BotName != "Ops Bot" {
-		t.Fatalf("expected botId/botName populated, got %+v", allResp.Routines[0])
-	}
-
+	tbMust(t, json.Unmarshal(recAll.Body.Bytes(), &allResp))
+	tbLazyF(t, len(allResp.Routines) != 3, "expected 3 routines for master token, got %d (%+v)", func() []any { return []any{len(allResp.Routines), allResp.Routines} })
+	tbFailIf(t, allResp.Routines[0].BotID != "ops" || allResp.Routines[0].BotName != "Ops Bot", "expected botId/botName populated, got %+v", allResp.Routines[0])
 	recErr := doGet("/api/routines?status=error", "master-tok")
-	if recErr.Code != http.StatusOK {
-		t.Fatalf("GET /api/routines?status=error = %d %s", recErr.Code, recErr.Body.String())
-	}
+	tbLazyF(t, recErr.Code != http.StatusOK, "GET /api/routines?status=error = %d %s", func() []any { return []any{recErr.Code, recErr.Body.String()} })
 	var errResp struct {
 		Routines []routineDTO `json:"routines"`
 	}
-	if err := json.Unmarshal(recErr.Body.Bytes(), &errResp); err != nil {
-		t.Fatal(err)
-	}
-	if len(errResp.Routines) != 1 || errResp.Routines[0].ID != "health-check" {
-		t.Fatalf("expected 1 failing routine, got %+v", errResp.Routines)
-	}
-
+	tbMust(t, json.Unmarshal(recErr.Body.Bytes(), &errResp))
+	tbLazyF(t, len(errResp.Routines) != 1 || errResp.Routines[0].ID != "health-check", "expected 1 failing routine, got %+v", func() []any { return []any{errResp.Routines} })
 	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "bot"})
 	defer h.RevokeScopedToken(scopedTok)
 	recScoped := doGet("/api/routines", scopedTok)
-	if recScoped.Code != http.StatusOK {
-		t.Fatalf("GET /api/routines (scoped) = %d %s", recScoped.Code, recScoped.Body.String())
-	}
+	tbLazyF(t, recScoped.Code != http.StatusOK, "GET /api/routines (scoped) = %d %s", func() []any { return []any{recScoped.Code, recScoped.Body.String()} })
 	var scopedResp struct {
 		Routines []routineDTO `json:"routines"`
 	}
-	if err := json.Unmarshal(recScoped.Body.Bytes(), &scopedResp); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, json.Unmarshal(recScoped.Body.Bytes(), &scopedResp))
 	for _, rt := range scopedResp.Routines {
-		if rt.BotID == "secret" {
-			t.Fatalf("scoped token for ops leaked private bot routine: %+v", rt)
-		}
+		tbFailIf(t, rt.BotID == "secret", "scoped token for ops leaked private bot routine: %+v", rt)
 	}
-	if len(scopedResp.Routines) != 2 {
-		t.Fatalf("expected 2 routines for scoped ops token, got %d", len(scopedResp.Routines))
-	}
-
+	tbLazyF(t, len(scopedResp.Routines) != 2, "expected 2 routines for scoped ops token, got %d", func() []any { return []any{len(scopedResp.Routines)} })
 	recPriv := doGet("/api/routines?botId=secret", scopedTok)
-	if recPriv.Code != http.StatusForbidden {
-		t.Fatalf("GET /api/routines?botId=secret (scoped ops) = %d, want 403", recPriv.Code)
-	}
+	tbFailIf(t, recPriv.Code != http.StatusForbidden, "GET /api/routines?botId=secret (scoped ops) = %d, want 403", recPriv.Code)
 }
 
 type routineAltEchoHarness struct{}
@@ -588,29 +345,15 @@ func (routineAltEchoHarness) Close()                                   {}
 func (routineAltEchoHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "codex_ses", Text: "ok from codex"}, nil
 }
-
 func TestRoutineHTTPHarnessAndModel(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := harness.NewRegistry()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
 	reg.Register(routineEchoHarness{})
 	reg.Register(routineAltEchoHarness{})
-
-	cfg := &config.HubConfig{
-		ProjectRoot: tmp,
-		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
-		StateFile:   filepath.Join(tmp, "sessions.json"),
-		Bots: []config.BotConfig{
-			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode", Model: "anthropic/claude-sonnet-4"},
-		},
-	}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode", Model: "anthropic/claude-sonnet-4"}}}
 	h := hub.New(cfg, store, nil, reg)
 	defer h.Close()
-
 	sched := scheduler.New(h)
 	sctx, scancel := context.WithCancel(context.Background())
 	defer func() {
@@ -618,109 +361,50 @@ func TestRoutineHTTPHarnessAndModel(t *testing.T) {
 		sched.Wait()
 	}()
 	sched.Start(sctx)
-
 	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
-	mux := srv.srv.Handler
-
-	badReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Bad","everyMinutes":10,"harness":"unknown","prompt":"hi"}`))
+	mux, badReq := srv.srv.Handler, httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"name":"Bad","everyMinutes":10,"harness":"unknown","prompt":"hi"}`))
 	badReq.Host = "127.0.0.1:3789"
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, badReq)
-	if badRec.Code < 400 || badRec.Code >= 500 {
-		t.Fatalf("expected 4xx for unknown routine harness, got %d %s", badRec.Code, badRec.Body.String())
-	}
-
+	tbLazyF(t, badRec.Code < 400 || badRec.Code >= 500, "expected 4xx for unknown routine harness, got %d %s", func() []any { return []any{badRec.Code, badRec.Body.String()} })
 	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"id":"alt-check","name":"Alt Check","everyMinutes":15,"harness":"codex","model":"o3","prompt":"check"}`))
 	createReq.Host = "127.0.0.1:3789"
 	createRec := httptest.NewRecorder()
 	mux.ServeHTTP(createRec, createReq)
-	if createRec.Code != http.StatusCreated {
-		t.Fatalf("POST routines failed: %d %s", createRec.Code, createRec.Body.String())
-	}
-	if !strings.Contains(createRec.Body.String(), `"harness":"codex"`) || !strings.Contains(createRec.Body.String(), `"model":"o3"`) {
-		t.Fatalf("expected harness/model in create DTO, got %s", createRec.Body.String())
-	}
-
+	tbLazyF(t, createRec.Code != http.StatusCreated, "POST routines failed: %d %s", func() []any { return []any{createRec.Code, createRec.Body.String()} })
+	tbLazyF(t, !strings.Contains(createRec.Body.String(), `"harness":"codex"`) || !strings.Contains(createRec.Body.String(), `"model":"o3"`), "expected harness/model in create DTO, got %s", func() []any { return []any{createRec.Body.String()} })
 	runReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/alt-check/run", nil)
 	runReq.Host = "127.0.0.1:3789"
 	runRec := httptest.NewRecorder()
 	mux.ServeHTTP(runRec, runReq)
-	if runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), `"harness":"codex"`) || !strings.Contains(runRec.Body.String(), `"model":"o3"`) {
-		t.Fatalf("POST run missing harness/model: %d %s", runRec.Code, runRec.Body.String())
-	}
-
+	tbLazyF(t, runRec.Code != http.StatusOK || !strings.Contains(runRec.Body.String(), `"harness":"codex"`) || !strings.Contains(runRec.Body.String(), `"model":"o3"`), "POST run missing harness/model: %d %s", func() []any { return []any{runRec.Code, runRec.Body.String()} })
 	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/alt-check", bytes.NewBufferString(`{"harness":"","model":""}`))
 	patchReq.Host = "127.0.0.1:3789"
 	patchRec := httptest.NewRecorder()
 	mux.ServeHTTP(patchRec, patchReq)
-	if patchRec.Code != http.StatusOK {
-		t.Fatalf("PATCH routine clear harness/model failed: %d %s", patchRec.Code, patchRec.Body.String())
-	}
+	tbLazyF(t, patchRec.Code != http.StatusOK, "PATCH routine clear harness/model failed: %d %s", func() []any { return []any{patchRec.Code, patchRec.Body.String()} })
 	var cleared routineDTO
-	if err := json.Unmarshal(patchRec.Body.Bytes(), &cleared); err != nil {
-		t.Fatal(err)
-	}
-	if cleared.Harness != "" || cleared.Model != "" {
-		t.Fatalf("expected top-level harness/model cleared in PATCH response, got %+v", cleared)
-	}
-	if cleared.LastRun == nil || cleared.LastRun.Harness != "codex" || cleared.LastRun.Model != "o3" {
-		t.Fatalf("expected historical lastRun to preserve harness/model, got %+v", cleared.LastRun)
-	}
+	tbMust(t, json.Unmarshal(patchRec.Body.Bytes(), &cleared))
+	tbFailIf(t, cleared.Harness != "" || cleared.Model != "", "expected top-level harness/model cleared in PATCH response, got %+v", cleared)
+	tbFailIf(t, cleared.LastRun == nil || cleared.LastRun.Harness != "codex" || cleared.LastRun.Model != "o3", "expected historical lastRun to preserve harness/model, got %+v", cleared.LastRun)
 }
-
 func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	wsAlpha := filepath.Join(dir, "ws-alpha")
-	wsBeta := filepath.Join(dir, "ws-beta")
-	wsSecret := filepath.Join(dir, "ws-secret")
-	enabledTrue := true
-	cfg := &config.HubConfig{
-		ProjectRoot: dir,
-		SharedDir:   filepath.Join(dir, "shared"),
-		StateFile:   filepath.Join(dir, "hub.db"),
-		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"},
-		Bots: []config.BotConfig{
-			{ID: "alpha", Name: "Alpha", Harness: "opencode", Workspace: wsAlpha},
-			{
-				ID:        "beta",
-				Name:      "Beta",
-				Harness:   "opencode",
-				Workspace: wsBeta,
-				Schedules: []config.ScheduleConfig{
-					{ID: "beta-watch", Name: "Beta Watch", EveryMinutes: 30, Prompt: "check beta", Enabled: &enabledTrue},
-				},
-			},
-			{
-				ID:              "secret",
-				Name:            "Secret",
-				Harness:         "opencode",
-				Workspace:       wsSecret,
-				PrivateSessions: true,
-				Schedules: []config.ScheduleConfig{
-					{ID: "secret-watch", Name: "Secret Watch", EveryMinutes: 30, Prompt: "check secret", Enabled: &enabledTrue},
-				},
-			},
-		},
-	}
-	reg := harness.NewRegistry()
+	wsAlpha, wsBeta, wsSecret, enabledTrue := filepath.Join(dir, "ws-alpha"), filepath.Join(dir, "ws-beta"), filepath.Join(dir, "ws-secret"), true
+	cfg, reg := &config.HubConfig{ProjectRoot: dir, SharedDir: filepath.Join(dir, "shared"), StateFile: filepath.Join(dir, "hub.db"), HTTP: config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"}, Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "opencode", Workspace: wsAlpha}, {ID: "beta", Name: "Beta", Harness: "opencode", Workspace: wsBeta, Schedules: []config.ScheduleConfig{{ID: "beta-watch", Name: "Beta Watch", EveryMinutes: 30, Prompt: "check beta", Enabled: &enabledTrue}}}, {ID: "secret", Name: "Secret", Harness: "opencode", Workspace: wsSecret, PrivateSessions: true, Schedules: []config.ScheduleConfig{{ID: "secret-watch", Name: "Secret Watch", EveryMinutes: 30, Prompt: "check secret", Enabled: &enabledTrue}}}}}, harness.NewRegistry()
 	reg.Register(routineEchoHarness{})
 	st, err := state.NewStore(filepath.Join(dir, "hub.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	defer st.Close()
 	h := hub.New(cfg, st, nil, reg)
 	defer h.Close()
-
-	sched := scheduler.New(h)
-	srv := NewHTTPServer(h, cfg.HTTP)
+	sched, srv := scheduler.New(h), NewHTTPServer(h, cfg.HTTP)
 	srv.SetScheduler(sched)
 	defer srv.Shutdown(t.Context())
 	mux := srv.srv.Handler
-
 	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
 		var bodyReader *bytes.Reader
 		if body != "" {
@@ -730,24 +414,18 @@ func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 		}
 		req := httptest.NewRequest(method, path, bodyReader)
 		req.Host = "127.0.0.1:3789"
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		if body != "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
+		tbIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		return rec
 	}
-
 	coordTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
 	defer h.RevokeScopedToken(coordTok)
 	taskTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_sub_1"})
 	defer h.RevokeScopedToken(taskTok)
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu_1", Role: "computer_use", DeviceID: "local"})
 	defer h.RevokeScopedToken(cuTok)
-
 	if rec := doReq(http.MethodPost, "/api/bots/beta/routines", coordTok, `{"id":"beta-created","name":"Beta Created","everyMinutes":15,"prompt":"run beta"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("coordinator POST /api/bots/beta/routines = %d %s, want 201", rec.Code, rec.Body.String())
 	}
@@ -765,39 +443,20 @@ func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/bots/beta/routines/beta-created", coordTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("coordinator DELETE /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-
-	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, "/api/bots/secret/routines", `{"name":"Blocked","everyMinutes":15,"prompt":"no"}`},
-		{http.MethodPatch, "/api/bots/secret/routines/secret-watch", `{"name":"Renamed"}`},
-		{http.MethodPost, "/api/bots/secret/routines/secret-watch/run?async=1", `{}`},
-		{http.MethodDelete, "/api/bots/secret/routines/secret-watch", ""},
-	} {
+	for _, tc := range []struct{ method, path, body string }{{http.MethodPost, "/api/bots/secret/routines", `{"name":"Blocked","everyMinutes":15,"prompt":"no"}`}, {http.MethodPatch, "/api/bots/secret/routines/secret-watch", `{"name":"Renamed"}`}, {http.MethodPost, "/api/bots/secret/routines/secret-watch/run?async=1", `{}`}, {http.MethodDelete, "/api/bots/secret/routines/secret-watch", ""}} {
 		if rec := doReq(tc.method, tc.path, coordTok, tc.body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "private") {
 			t.Fatalf("coordinator %s %s on private bot = %d %s, want 403 private", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-
-	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, "/api/bots/beta/routines", `{"name":"Sub Blocked","everyMinutes":15,"prompt":"no"}`},
-		{http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"Sub Renamed"}`},
-		{http.MethodPost, "/api/bots/beta/routines/beta-watch/run?async=1", `{}`},
-		{http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""},
-	} {
+	for _, tc := range []struct{ method, path, body string }{{http.MethodPost, "/api/bots/beta/routines", `{"name":"Sub Blocked","everyMinutes":15,"prompt":"no"}`}, {http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"Sub Renamed"}`}, {http.MethodPost, "/api/bots/beta/routines/beta-watch/run?async=1", `{}`}, {http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""}} {
 		if rec := doReq(tc.method, tc.path, taskTok, tc.body); rec.Code != http.StatusForbidden {
 			t.Fatalf("sub-task %s %s on teammate bot = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
-
 	if rec := doReq(http.MethodPost, "/api/bots/alpha/routines", taskTok, `{"id":"alpha-sub","name":"Alpha Self","everyMinutes":20,"prompt":"self"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("sub-task POST own /api/bots/alpha/routines = %d %s, want 201", rec.Code, rec.Body.String())
 	}
-
-	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, "/api/bots/alpha/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`},
-		{http.MethodPost, "/api/bots/beta/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`},
-		{http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"CU"}`},
-		{http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""},
-	} {
+	for _, tc := range []struct{ method, path, body string }{{http.MethodPost, "/api/bots/alpha/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`}, {http.MethodPost, "/api/bots/beta/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`}, {http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"CU"}`}, {http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""}} {
 		if rec := doReq(tc.method, tc.path, cuTok, tc.body); rec.Code != http.StatusForbidden {
 			t.Fatalf("computer_use %s %s = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}

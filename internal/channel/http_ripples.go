@@ -15,22 +15,14 @@ import (
 func scopedCallerContext(r *http.Request) context.Context {
 	ctx := r.Context()
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-		if p.BotID != "" {
-			ctx = hub.WithCallerBotID(ctx, p.BotID)
-		}
-		if p.TaskID != "" {
-			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
-		}
+		zzIf(p.BotID != "", func() { ctx = hub.WithCallerBotID(ctx, p.BotID) })
+		zzIf(p.TaskID != "", func() { ctx = hub.WithCallerTaskID(ctx, p.TaskID) })
 	}
 	return ctx
 }
-
 func (s *HTTPServer) ensureRippleAccessible(w http.ResponseWriter, r *http.Request, rippleID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin {
-		return true
-	}
-	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
+	if p.Kind == principalAdmin || p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	ripple, err := s.hub.GetRipple(rippleID)
@@ -43,13 +35,9 @@ func (s *HTTPServer) ensureRippleAccessible(w http.ResponseWriter, r *http.Reque
 	}
 	return true
 }
-
 func (s *HTTPServer) ensureRippleOwned(w http.ResponseWriter, r *http.Request, rippleID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin {
-		return true
-	}
-	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
+	if p.Kind == principalAdmin || p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	ripple, err := s.hub.GetRipple(rippleID)
@@ -66,14 +54,12 @@ func (s *HTTPServer) ensureRippleOwned(w http.ResponseWriter, r *http.Request, r
 	}
 	return true
 }
-
 func (s *HTTPServer) handleListRipples(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	p := authPrincipalFromRequest(r)
-	q := r.URL.Query()
+	p, q := authPrincipalFromRequest(r), r.URL.Query()
 	botID := strings.TrimSpace(q.Get("botId"))
 	if botID != "" && s.isBotPrivateForPrincipal(botID, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot ripples are private"})
@@ -85,10 +71,7 @@ func (s *HTTPServer) handleListRipples(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{
-		Status: q.Get("status"),
-		Limit:  limit,
-	})
+	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: q.Get("status"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
@@ -102,7 +85,6 @@ func (s *HTTPServer) handleListRipples(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ripples": filtered})
 }
-
 func (s *HTTPServer) handleListBotRipples(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -113,27 +95,20 @@ func (s *HTTPServer) handleListBotRipples(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot ripples are private"})
 		return
 	}
-	q := r.URL.Query()
-	limit := 30
+	q, limit := r.URL.Query(), 30
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{
-		Status: q.Get("status"),
-		Limit:  limit,
-	})
+	ripples, err := s.hub.ListRipples(botID, state.RippleListFilter{Status: q.Get("status"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	if ripples == nil {
-		ripples = []state.Ripple{}
-	}
+	zzIf(ripples == nil, func() { ripples = []state.Ripple{} })
 	writeJSON(w, http.StatusOK, map[string]any{"ripples": ripples})
 }
-
 func (s *HTTPServer) handleCreateRipple(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -142,8 +117,7 @@ func (s *HTTPServer) handleCreateRipple(w http.ResponseWriter, r *http.Request) 
 	if !ensureCoordinatorScoped(w, r, "creating ripples") {
 		return
 	}
-	botID := r.PathValue("id")
-	p := authPrincipalFromRequest(r)
+	botID, p := r.PathValue("id"), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped {
 		if p.BotID == "" || p.BotID != botID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot create ripples on another bot"})
@@ -167,7 +141,6 @@ func (s *HTTPServer) handleCreateRipple(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusCreated, created)
 }
-
 func (s *HTTPServer) handleGetRipple(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -184,7 +157,6 @@ func (s *HTTPServer) handleGetRipple(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, ripple)
 }
-
 func (s *HTTPServer) handleUpdateRipple(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -209,7 +181,6 @@ func (s *HTTPServer) handleUpdateRipple(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, updated)
 }
-
 func (s *HTTPServer) handleAddRippleMembers(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -234,7 +205,6 @@ func (s *HTTPServer) handleAddRippleMembers(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"members": members})
 }
-
 func (s *HTTPServer) handleRippleMemberDiff(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -252,7 +222,6 @@ func (s *HTTPServer) handleRippleMemberDiff(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, diff)
 }
-
 func (s *HTTPServer) handleSwitchRippleMemberModel(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -278,7 +247,6 @@ func (s *HTTPServer) handleSwitchRippleMemberModel(w http.ResponseWriter, r *htt
 	}
 	writeJSON(w, http.StatusOK, member)
 }
-
 func (s *HTTPServer) handleLandRippleMember(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -301,9 +269,7 @@ func (s *HTTPServer) handleLandRippleMember(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	if !body.RemoveWorktree && queryBool(r, "removeWorktree") {
-		body.RemoveWorktree = true
-	}
+	zzIf(!body.RemoveWorktree && queryBool(r, "removeWorktree"), func() { body.RemoveWorktree = true })
 	res, err := s.hub.LandRippleMember(scopedCallerContext(r), rippleID, alias, body.RemoveWorktree)
 	if err != nil {
 		if errors.Is(err, hub.ErrLandConflict) && res != nil {
@@ -315,7 +281,6 @@ func (s *HTTPServer) handleLandRippleMember(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleRetireRippleMember(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -338,27 +303,16 @@ func (s *HTTPServer) handleRetireRippleMember(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if !body.Force && queryBool(r, "force") {
-		body.Force = true
-	}
+	zzIf(!body.Force && queryBool(r, "force"), func() { body.Force = true })
 	member, err := s.hub.RetireRippleMember(scopedCallerContext(r), rippleID, alias, body.Force)
 	if err != nil {
 		var uerr *hub.UnlandedWorktreeChangesError
 		if errors.As(err, &uerr) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"code":   "worktree_unlanded_changes",
-				"error":  uerr.Error(),
-				"alias":  uerr.Alias,
-				"branch": uerr.Branch,
-				"files":  uerr.Files,
-			})
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "worktree_unlanded_changes", "error": uerr.Error(), "alias": uerr.Alias, "branch": uerr.Branch, "files": uerr.Files})
 			return
 		}
 		if errors.Is(err, hub.ErrUnlandedWorktreeChanges) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"code":  "worktree_unlanded_changes",
-				"error": err.Error(),
-			})
+			writeJSON(w, http.StatusConflict, map[string]any{"code": "worktree_unlanded_changes", "error": err.Error()})
 			return
 		}
 		writeHubErr(w, err)
@@ -366,7 +320,6 @@ func (s *HTTPServer) handleRetireRippleMember(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, member)
 }
-
 func (s *HTTPServer) handleListRipplePosts(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -392,21 +345,14 @@ func (s *HTTPServer) handleListRipplePosts(w http.ResponseWriter, r *http.Reques
 			limit = n
 		}
 	}
-	posts, err := s.hub.ListRipplePosts(rippleID, state.RipplePostFilter{
-		AfterSeq: afterSeq,
-		Limit:    limit,
-		Member:   q.Get("member"),
-	})
+	posts, err := s.hub.ListRipplePosts(rippleID, state.RipplePostFilter{AfterSeq: afterSeq, Limit: limit, Member: q.Get("member")})
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	if posts == nil {
-		posts = []state.RipplePost{}
-	}
+	zzIf(posts == nil, func() { posts = []state.RipplePost{} })
 	writeJSON(w, http.StatusOK, map[string]any{"posts": posts})
 }
-
 func (s *HTTPServer) handlePostRippleBoard(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -427,9 +373,7 @@ func (s *HTTPServer) handlePostRippleBoard(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped task token is not a member of this ripple"})
 			return
 		}
-		req.AuthorKind = state.RippleAuthorWorker
-		req.AuthorID = t.ID
-		req.AuthorAlias = t.Alias
+		req.AuthorKind, req.AuthorID, req.AuthorAlias = state.RippleAuthorWorker, t.ID, t.Alias
 	}
 	post, err := s.hub.PostRippleBoard(scopedCallerContext(r), rippleID, req)
 	if err != nil {

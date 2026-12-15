@@ -1,64 +1,33 @@
 package node
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"slices"
-	"strings"
-	"sync"
-	"time"
-
-	"github.com/coder/websocket"
-
 	"bot-hub/internal/config"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/coder/websocket"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 )
 
-const (
-	wsReadLimitBytes              = 16 << 20
-	wsHelloTimeout                = 10 * time.Second
-	wsWriteTimeout                = 5 * time.Second
-	wsKeepalivePeriod             = 20 * time.Second
-	maxPendingPromptFramesPerNode = 64
-	pendingPromptGraceBuffer      = 15 * time.Second
-)
+const wsReadLimitBytes, wsHelloTimeout, wsWriteTimeout, wsKeepalivePeriod, maxPendingPromptFramesPerNode, pendingPromptGraceBuffer = 16 << 20, 10 * time.Second, 5 * time.Second, 20 * time.Second, 64, 15 * time.Second
 
 var wsMaxConcurrentPrompts = 16
 
-const (
-	FrameHello             = "hello"
-	FramePing              = "ping"
-	FramePong              = "pong"
-	FrameRPCResult         = "rpc_result"
-	FrameAgentEvent        = "agent_event"
-	FrameAgentApprovalReq  = "agent_approval_req"
-	FrameAgentQuestionReq  = "agent_question_req"
-	FrameProjectSyncPushed = "project_sync_pushed"
-	FrameUpdateStatus      = "update_status"
-	FrameDiagLog           = "diag_log"
-
-	FrameHelloAck          = "hello_ack"
-	FrameRPCCall           = "rpc_call"
-	FrameAgentStart        = "agent_start"
-	FrameAgentSend         = "agent_send"
-	FrameAgentCancel       = "agent_cancel"
-	FrameAgentApprovalResp = "agent_approval_resp"
-	FrameAgentQuestionResp = "agent_question_resp"
-	FrameProjectSyncNotify = "project_sync_notify"
-	FrameUpdateAvailable   = "update_available"
-	FrameDesktopVideoOpen  = "desktop_video_open"
-	FrameDesktopInput      = "desktop_input"
-)
+const FrameHello, FramePing, FramePong, FrameRPCResult, FrameAgentEvent, FrameAgentApprovalReq, FrameAgentQuestionReq, FrameProjectSyncPushed, FrameUpdateStatus, FrameDiagLog, FrameHelloAck, FrameRPCCall = "hello", "ping", "pong", "rpc_result", "agent_event", "agent_approval_req", "agent_question_req", "project_sync_pushed", "update_status", "diag_log", "hello_ack", "rpc_call"
+const FrameAgentStart, FrameAgentSend, FrameAgentCancel, FrameAgentApprovalResp, FrameAgentQuestionResp, FrameProjectSyncNotify, FrameUpdateAvailable, FrameDesktopVideoOpen, FrameDesktopInput = "agent_start", "agent_send", "agent_cancel", "agent_approval_resp", "agent_question_resp", "project_sync_notify", "update_available", "desktop_video_open", "desktop_input"
 
 type WSFrame struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
-
 type NodeUpdateOffer struct {
 	Version             string `json:"version"`
 	Commit              string `json:"commit,omitempty"`
@@ -68,7 +37,6 @@ type NodeUpdateOffer struct {
 	MinNodeVersion      string `json:"minNodeVersion,omitempty"`
 	SelfBundleAvailable bool   `json:"selfBundleAvailable,omitempty"`
 }
-
 type NodeUpdateStatusPayload struct {
 	State         string `json:"state"`
 	TargetVersion string `json:"targetVersion,omitempty"`
@@ -76,7 +44,6 @@ type NodeUpdateStatusPayload struct {
 	Error         string `json:"error,omitempty"`
 	ErrorCode     string `json:"errorCode,omitempty"`
 }
-
 type DiagLogPayload struct {
 	Entries []diaglog.Entry `json:"entries"`
 }
@@ -86,7 +53,6 @@ func (r *Registry) SetDiagLogHandler(fn func(nodeID, nodeName string, entries []
 	r.diagLogFn = fn
 	r.mu.Unlock()
 }
-
 func (r *Registry) emitNodeDiagLog(nodeID, nodeName string, entries []diaglog.Entry) {
 	if len(entries) == 0 {
 		return
@@ -94,9 +60,7 @@ func (r *Registry) emitNodeDiagLog(nodeID, nodeName string, entries []diaglog.En
 	r.mu.Lock()
 	fn := r.diagLogFn
 	r.mu.Unlock()
-	if fn != nil {
-		fn(nodeID, nodeName, entries)
-	}
+	zzIf(fn != nil, func() { fn(nodeID, nodeName, entries) })
 }
 
 type WSHelloPayload struct {
@@ -127,7 +91,6 @@ type WSHelloPayload struct {
 	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
 	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 }
-
 type WSHelloAckPayload struct {
 	OK              bool             `json:"ok"`
 	NodeID          string           `json:"nodeId,omitempty"`
@@ -141,7 +104,6 @@ type WSHelloAckPayload struct {
 	GracePeriodSec  int              `json:"gracePeriodSec,omitempty"`
 	Error           string           `json:"error,omitempty"`
 }
-
 type WSPingPayload struct {
 	Timestamp       int64             `json:"ts,omitempty"`
 	PriorityTier    string            `json:"priorityTier,omitempty"`
@@ -153,7 +115,6 @@ type WSPingPayload struct {
 	EmbeddingModels []string          `json:"embeddingModels,omitempty"`
 	EmbeddingWarm   *bool             `json:"embeddingWarm,omitempty"`
 }
-
 type ProjectSyncNotifyPayload struct {
 	ProjectID       string   `json:"projectId"`
 	SourceNodeID    string   `json:"sourceNodeId,omitempty"`
@@ -171,7 +132,6 @@ type ProjectSyncNotifyPayload struct {
 	UpdatedRefs     []string `json:"updatedRefs,omitempty"`
 	Timestamp       int64    `json:"ts,omitempty"`
 }
-
 type ProjectSyncPushedPayload struct {
 	ProjectID   string   `json:"projectId"`
 	NodeID      string   `json:"nodeId,omitempty"`
@@ -182,12 +142,10 @@ type ProjectSyncPushedPayload struct {
 	RootCommit  string   `json:"rootCommit,omitempty"`
 	Timestamp   int64    `json:"ts,omitempty"`
 }
-
 type AgentContextFile struct {
 	Path    string `json:"path"`
 	Content string `json:"content,omitempty"`
 }
-
 type AgentStartRequest struct {
 	TaskID             string             `json:"taskId"`
 	DispatchSeq        int64              `json:"dispatchSeq,omitempty"`
@@ -214,7 +172,6 @@ type AgentStartRequest struct {
 	TimeoutSec         int                `json:"timeoutSec,omitempty"`
 	ExtraEnv           map[string]string  `json:"extraEnv,omitempty"`
 }
-
 type AgentSendRequest struct {
 	TaskID         string            `json:"taskId"`
 	DispatchSeq    int64             `json:"dispatchSeq,omitempty"`
@@ -223,65 +180,53 @@ type AgentSendRequest struct {
 	TimeoutSec     int               `json:"timeoutSec,omitempty"`
 	ExtraEnv       map[string]string `json:"extraEnv,omitempty"`
 }
-
 type AgentCancelRequest struct {
 	TaskID      string `json:"taskId"`
 	DispatchSeq int64  `json:"dispatchSeq,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 }
 
-const (
-	AgentEventChunk   = "chunk"
-	AgentEventToolUse = "tool_use"
-	AgentEventStatus  = "status"
-	AgentEventDone    = "done"
-	AgentEventError   = "error"
-)
+const AgentEventChunk, AgentEventToolUse, AgentEventStatus, AgentEventDone, AgentEventError = "chunk", "tool_use", "status", "done", "error"
 
 type AgentEvent struct {
-	TaskID      string         `json:"taskId"`
-	DispatchSeq int64          `json:"dispatchSeq,omitempty"`
-	Type        string         `json:"type"`
-	Chunk       string         `json:"chunk,omitempty"`
-	ToolName    string         `json:"toolName,omitempty"`
-	Status      string         `json:"status,omitempty"`
-	Text        string         `json:"text,omitempty"`
-	SessionID   string         `json:"sessionId,omitempty"`
-	Tools       []string       `json:"tools,omitempty"`
+	TaskID        string         `json:"taskId"`
+	DispatchSeq   int64          `json:"dispatchSeq,omitempty"`
+	Type          string         `json:"type"`
+	Chunk         string         `json:"chunk,omitempty"`
+	ToolName      string         `json:"toolName,omitempty"`
+	Status        string         `json:"status,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	SessionID     string         `json:"sessionId,omitempty"`
+	Tools         []string       `json:"tools,omitempty"`
 	DurationMs    int64          `json:"durationMs,omitempty"`
 	Usage         *harness.Usage `json:"usage,omitempty"`
 	CheckpointRef string         `json:"checkpointRef,omitempty"`
 	Error         string         `json:"error,omitempty"`
 }
-
 type AgentApprovalRequest struct {
 	RequestID string                    `json:"requestId"`
 	TaskID    string                    `json:"taskId"`
 	BotID     string                    `json:"botId,omitempty"`
 	Request   harness.PermissionRequest `json:"request"`
 }
-
 type AgentApprovalResponse struct {
 	RequestID string                     `json:"requestId"`
 	TaskID    string                     `json:"taskId"`
 	Response  harness.PermissionResponse `json:"response"`
 	Error     string                     `json:"error,omitempty"`
 }
-
 type AgentQuestionRequest struct {
 	RequestID string                  `json:"requestId"`
 	TaskID    string                  `json:"taskId"`
 	BotID     string                  `json:"botId,omitempty"`
 	Request   harness.QuestionRequest `json:"request"`
 }
-
 type AgentQuestionResponse struct {
 	RequestID string                   `json:"requestId"`
 	TaskID    string                   `json:"taskId"`
 	Response  harness.QuestionResponse `json:"response"`
 	Error     string                   `json:"error,omitempty"`
 }
-
 type wsConn struct {
 	conn      *websocket.Conn
 	writeMu   sync.Mutex
@@ -293,18 +238,13 @@ func newWSConn(c *websocket.Conn) *wsConn {
 	c.SetReadLimit(wsReadLimitBytes)
 	return &wsConn{conn: c}
 }
-
 func newServerWSConn(c *websocket.Conn) *wsConn {
 	c.SetReadLimit(wsReadLimitBytes)
 	return &wsConn{conn: c, readyCh: make(chan struct{})}
 }
-
 func (w *wsConn) markReady() {
-	if w.readyCh != nil {
-		w.readyOnce.Do(func() { close(w.readyCh) })
-	}
+	zzIf(w.readyCh != nil, func() { w.readyOnce.Do(func() { close(w.readyCh) }) })
 }
-
 func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
 	var raw json.RawMessage
 	if payload != nil {
@@ -316,7 +256,6 @@ func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
 	}
 	return WSFrame{Type: frameType, Payload: raw}, nil
 }
-
 func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
 	b, err := json.Marshal(frame)
 	if err != nil {
@@ -328,7 +267,6 @@ func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) erro
 	defer cancel()
 	return w.conn.Write(wctx, websocket.MessageText, b)
 }
-
 func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
 	frame, err := encodeWSFrame(frameType, payload)
 	if err != nil {
@@ -336,7 +274,6 @@ func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payl
 	}
 	return w.writeRawFrameImmediate(ctx, frame)
 }
-
 func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	if w.readyCh != nil {
 		select {
@@ -347,7 +284,6 @@ func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	}
 	return w.writeRawFrameImmediate(ctx, frame)
 }
-
 func (w *wsConn) writeFrame(ctx context.Context, frameType string, payload any) error {
 	frame, err := encodeWSFrame(frameType, payload)
 	if err != nil {
@@ -355,7 +291,6 @@ func (w *wsConn) writeFrame(ctx context.Context, frameType string, payload any) 
 	}
 	return w.writeRawFrame(ctx, frame)
 }
-
 func (w *wsConn) readFrame(ctx context.Context) (WSFrame, error) {
 	_, data, err := w.conn.Read(ctx)
 	if err != nil {
@@ -367,11 +302,7 @@ func (w *wsConn) readFrame(ctx context.Context) (WSFrame, error) {
 	}
 	return frame, nil
 }
-
-func (w *wsConn) closeNormal(reason string) {
-	_ = w.conn.Close(websocket.StatusNormalClosure, reason)
-}
-
+func (w *wsConn) closeNormal(reason string) { _ = w.conn.Close(websocket.StatusNormalClosure, reason) }
 func (r *Registry) ServeWS(ctx context.Context, rawConn *websocket.Conn) {
 	r.ServeWSWithAuth(ctx, rawConn, NodeAuth{})
 }
@@ -385,18 +316,13 @@ type pendingPromptFrame struct {
 var registryPendingPromptStore = struct {
 	mu    sync.Mutex
 	byReg map[*Registry]map[string][]pendingPromptFrame
-}{
-	byReg: make(map[*Registry]map[string][]pendingPromptFrame),
-}
+}{byReg: make(map[*Registry]map[string][]pendingPromptFrame)}
 
 func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame WSFrame, grace time.Duration) {
 	ttl := grace + pendingPromptGraceBuffer
-	if grace <= 0 {
-		ttl = defaultDisconnectGracePeriod + pendingPromptGraceBuffer
-	}
+	zzIf(grace <= 0, func() { ttl = defaultDisconnectGracePeriod + pendingPromptGraceBuffer })
 	now := time.Now()
 	exp := now.Add(ttl)
-
 	registryPendingPromptStore.mu.Lock()
 	byNode := registryPendingPromptStore.byReg[r]
 	if byNode == nil {
@@ -406,26 +332,14 @@ func (r *Registry) retainPendingPromptFrameLocked(nodeID, taskID string, frame W
 	existing := byNode[nodeID]
 	kept := existing[:0]
 	for _, pf := range existing {
-		if now.Before(pf.expiresAt) {
-			kept = append(kept, pf)
-		}
+		zzIf(now.Before(pf.expiresAt), func() { kept = append(kept, pf) })
 	}
-	kept = append(kept, pendingPromptFrame{
-		taskID:    taskID,
-		frame:     frame,
-		expiresAt: exp,
-	})
-	if len(kept) > maxPendingPromptFramesPerNode {
-		kept = append([]pendingPromptFrame(nil), kept[len(kept)-maxPendingPromptFramesPerNode:]...)
-	}
+	kept = append(kept, pendingPromptFrame{taskID: taskID, frame: frame, expiresAt: exp})
+	zzIf(len(kept) > maxPendingPromptFramesPerNode, func() { kept = append([]pendingPromptFrame(nil), kept[len(kept)-maxPendingPromptFramesPerNode:]...) })
 	byNode[nodeID] = kept
 	registryPendingPromptStore.mu.Unlock()
-
-	time.AfterFunc(ttl+50*time.Millisecond, func() {
-		r.pruneExpiredPendingPrompts(nodeID)
-	})
+	time.AfterFunc(ttl+50*time.Millisecond, func() { r.pruneExpiredPendingPrompts(nodeID) })
 }
-
 func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPromptFrame) {
 	if len(frames) == 0 {
 		return
@@ -433,14 +347,12 @@ func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPro
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
 	var valid []pendingPromptFrame
 	for _, pf := range frames {
 		if !now.Before(pf.expiresAt) {
 			continue
 		}
-		task := r.agentTasks[pf.taskID]
-		if task == nil || task.nodeID != nodeID || !task.running {
+		if task := r.agentTasks[pf.taskID]; task == nil || task.nodeID != nodeID || !task.running {
 			continue
 		}
 		valid = append(valid, pf)
@@ -448,7 +360,6 @@ func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPro
 	if len(valid) == 0 {
 		return
 	}
-
 	registryPendingPromptStore.mu.Lock()
 	byNode := registryPendingPromptStore.byReg[r]
 	if byNode == nil {
@@ -458,9 +369,7 @@ func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPro
 	combined := make([]pendingPromptFrame, 0, len(valid)+len(byNode[nodeID]))
 	combined = append(combined, valid...)
 	for _, pf := range byNode[nodeID] {
-		if now.Before(pf.expiresAt) {
-			combined = append(combined, pf)
-		}
+		zzIf(now.Before(pf.expiresAt), func() { combined = append(combined, pf) })
 	}
 	if len(combined) > maxPendingPromptFramesPerNode {
 		combined = append([]pendingPromptFrame(nil), combined[len(combined)-maxPendingPromptFramesPerNode:]...)
@@ -468,7 +377,6 @@ func (r *Registry) requeuePendingPromptFrames(nodeID string, frames []pendingPro
 	byNode[nodeID] = combined
 	registryPendingPromptStore.mu.Unlock()
 }
-
 func (r *Registry) takePendingPromptFramesLocked(nodeID string) []pendingPromptFrame {
 	now := time.Now()
 	registryPendingPromptStore.mu.Lock()
@@ -477,9 +385,7 @@ func (r *Registry) takePendingPromptFramesLocked(nodeID string) []pendingPromptF
 	if byNode != nil {
 		raw = byNode[nodeID]
 		delete(byNode, nodeID)
-		if len(byNode) == 0 {
-			delete(registryPendingPromptStore.byReg, r)
-		}
+		zzIf(len(byNode) == 0, func() { delete(registryPendingPromptStore.byReg, r) })
 	}
 	registryPendingPromptStore.mu.Unlock()
 	if len(raw) == 0 {
@@ -490,15 +396,13 @@ func (r *Registry) takePendingPromptFramesLocked(nodeID string) []pendingPromptF
 		if !now.Before(pf.expiresAt) {
 			continue
 		}
-		task := r.agentTasks[pf.taskID]
-		if task == nil || task.nodeID != nodeID || !task.running {
+		if task := r.agentTasks[pf.taskID]; task == nil || task.nodeID != nodeID || !task.running {
 			continue
 		}
 		out = append(out, pf)
 	}
 	return out
 }
-
 func (r *Registry) clearPendingPromptFramesLocked(nodeID, taskID string) {
 	registryPendingPromptStore.mu.Lock()
 	defer registryPendingPromptStore.mu.Unlock()
@@ -511,9 +415,7 @@ func (r *Registry) clearPendingPromptFramesLocked(nodeID, taskID string) {
 	} else if cur := byNode[nodeID]; len(cur) > 0 {
 		kept := cur[:0]
 		for _, pf := range cur {
-			if pf.taskID != taskID {
-				kept = append(kept, pf)
-			}
+			zzIf(pf.taskID != taskID, func() { kept = append(kept, pf) })
 		}
 		if len(kept) == 0 {
 			delete(byNode, nodeID)
@@ -521,11 +423,8 @@ func (r *Registry) clearPendingPromptFramesLocked(nodeID, taskID string) {
 			byNode[nodeID] = kept
 		}
 	}
-	if len(byNode) == 0 {
-		delete(registryPendingPromptStore.byReg, r)
-	}
+	zzIf(len(byNode) == 0, func() { delete(registryPendingPromptStore.byReg, r) })
 }
-
 func (r *Registry) pruneExpiredPendingPrompts(nodeID string) {
 	now := time.Now()
 	registryPendingPromptStore.mu.Lock()
@@ -537,32 +436,24 @@ func (r *Registry) pruneExpiredPendingPrompts(nodeID string) {
 	cur := byNode[nodeID]
 	if len(cur) == 0 {
 		delete(byNode, nodeID)
-		if len(byNode) == 0 {
-			delete(registryPendingPromptStore.byReg, r)
-		}
+		zzIf(len(byNode) == 0, func() { delete(registryPendingPromptStore.byReg, r) })
 		return
 	}
 	kept := cur[:0]
 	for _, pf := range cur {
-		if now.Before(pf.expiresAt) {
-			kept = append(kept, pf)
-		}
+		zzIf(now.Before(pf.expiresAt), func() { kept = append(kept, pf) })
 	}
 	if len(kept) == 0 {
 		delete(byNode, nodeID)
 	} else {
 		byNode[nodeID] = kept
 	}
-	if len(byNode) == 0 {
-		delete(registryPendingPromptStore.byReg, r)
-	}
+	zzIf(len(byNode) == 0, func() { delete(registryPendingPromptStore.byReg, r) })
 }
-
 func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn, auth NodeAuth) {
 	wsc := newServerWSConn(rawConn)
 	defer wsc.markReady()
 	defer rawConn.CloseNow()
-
 	helloCtx, helloCancel := context.WithTimeout(ctx, wsHelloTimeout)
 	firstFrame, err := wsc.readFrame(helloCtx)
 	helloCancel()
@@ -570,63 +461,35 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		return
 	}
 	if firstFrame.Type != FrameHello {
-		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
-			OK:              false,
-			ProtocolVersion: protocol.CurrentProtocol,
-			Error:           "expected hello frame",
-		})
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: false, ProtocolVersion: protocol.CurrentProtocol, Error: "expected hello frame"})
 		_ = rawConn.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
-
 	var hello WSHelloPayload
 	if err := json.Unmarshal(firstFrame.Payload, &hello); err != nil {
-		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
-			OK:              false,
-			ProtocolVersion: protocol.CurrentProtocol,
-			Error:           "invalid hello payload",
-		})
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: false, ProtocolVersion: protocol.CurrentProtocol, Error: "invalid hello payload"})
 		_ = rawConn.Close(websocket.StatusPolicyViolation, "invalid hello")
 		return
 	}
-
 	nodeID, prevWS, info, orphanedTasks, pendingPrompts, hooks, changed, err := r.registerWSNode(hello, wsc, auth)
 	if err != nil {
-		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
-			OK:              false,
-			ProtocolVersion: protocol.CurrentProtocol,
-			Error:           err.Error(),
-		})
+		_ = wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: false, ProtocolVersion: protocol.CurrentProtocol, Error: err.Error()})
 		_ = rawConn.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
 	if prevWS != nil && prevWS != wsc {
 		go prevWS.closeNormal("replaced by new connection")
 	}
-
 	r.mu.Lock()
 	graceSec := int(r.disconnectGracePeriod.Seconds())
 	r.mu.Unlock()
-
 	offer := r.currentUpdateOffer()
-	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{
-		OK:              true,
-		NodeID:          nodeID,
-		ProtocolVersion: protocol.CurrentProtocol,
-		Version:         offer.Version,
-		MinNodeVersion:  offer.MinNodeVersion,
-		CompatStatus:    info.CompatStatus,
-		RequiredVersion: info.RequiredVersion,
-		UpdateOffer:     &offer,
-		Capabilities:    protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate}),
-		GracePeriodSec:  graceSec,
-	}); err != nil {
+	if err := wsc.writeFrameImmediate(ctx, FrameHelloAck, WSHelloAckPayload{OK: true, NodeID: nodeID, ProtocolVersion: protocol.CurrentProtocol, Version: offer.Version, MinNodeVersion: offer.MinNodeVersion, CompatStatus: info.CompatStatus, RequiredVersion: info.RequiredVersion, UpdateOffer: &offer, Capabilities: protocol.NormalizeCapabilities([]string{protocol.CapNodeWS, protocol.CapNodeAgentExec, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync, protocol.CapNodeWorktrees, protocol.CapNodeSelfUpdate}), GracePeriodSec: graceSec}); err != nil {
 		r.requeuePendingPromptFrames(nodeID, pendingPrompts)
 		r.handleWSDisconnect(nodeID, wsc)
 		return
 	}
 	wsc.markReady()
-
 	for i, pf := range pendingPrompts {
 		if werr := wsc.writeRawFrame(ctx, pf.frame); werr != nil {
 			r.requeuePendingPromptFrames(nodeID, pendingPrompts[i:])
@@ -634,38 +497,19 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			return
 		}
 	}
-
-	if changed {
-		r.notify()
-	}
+	zzIf(changed, func() { r.notify() })
 	for _, task := range orphanedTasks {
 		if task.cb.OnEvent != nil {
-			task.cb.OnEvent(AgentEvent{
-				TaskID:      task.taskID,
-				DispatchSeq: task.dispatchSeq,
-				Type:        AgentEventError,
-				Error:       "remote task lost after node reconnect",
-			})
+			task.cb.OnEvent(AgentEvent{TaskID: task.taskID, DispatchSeq: task.dispatchSeq, Type: AgentEventError, Error: "remote task lost after node reconnect"})
 		}
 	}
 	if hooks.OnNodeReconnected != nil {
 		go hooks.OnNodeReconnected(nodeID, info, append([]string(nil), hello.ActiveTaskIDs...))
 	}
-	r.emitNodeDiagLog(nodeID, info.Name, []diaglog.Entry{{
-		Level:    "info",
-		Category: "node",
-		Message:  "node ws connected",
-		Fields: map[string]string{
-			"os":      info.OS,
-			"version": info.Version,
-		},
-	}})
-
+	r.emitNodeDiagLog(nodeID, info.Name, []diaglog.Entry{{Level: "info", Category: "node", Message: "node ws connected", Fields: map[string]string{"os": info.OS, "version": info.Version}}})
 	defer r.handleWSDisconnect(nodeID, wsc)
-
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
-
 	go func() {
 		ticker := time.NewTicker(wsKeepalivePeriod)
 		defer ticker.Stop()
@@ -678,13 +522,9 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			}
 		}
 	}()
-
 	limit := wsMaxConcurrentPrompts
-	if limit <= 0 {
-		limit = 16
-	}
+	zzIf(limit <= 0, func() { limit = 16 })
 	promptSem := make(chan struct{}, limit)
-
 	for {
 		frame, err := wsc.readFrame(connCtx)
 		if err != nil {
@@ -703,25 +543,19 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 							return
 						}
 					}
-					if chg {
-						r.notify()
-					}
+					zzIf(chg, func() { r.notify() })
 				}
 			}
 		case FramePing:
 			var p WSPingPayload
 			if json.Unmarshal(frame.Payload, &p) == nil {
-				if r.applyWSHeartbeat(nodeID, wsc, p, false) {
-					r.notify()
-				}
+				zzIf(r.applyWSHeartbeat(nodeID, wsc, p, false), func() { r.notify() })
 			}
 			_ = wsc.writeFrame(connCtx, FramePong, WSPingPayload{Timestamp: p.Timestamp})
 		case FramePong:
 			var p WSPingPayload
 			if json.Unmarshal(frame.Payload, &p) == nil {
-				if r.applyWSHeartbeat(nodeID, wsc, p, true) {
-					r.notify()
-				}
+				zzIf(r.applyWSHeartbeat(nodeID, wsc, p, true), func() { r.notify() })
 			}
 		case FrameRPCResult:
 			var res Result
@@ -731,9 +565,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			}
 		case FrameAgentEvent:
 			var evt AgentEvent
-			if json.Unmarshal(frame.Payload, &evt) == nil {
-				r.handleAgentEvent(nodeID, evt)
-			}
+			zzIf(json.Unmarshal(frame.Payload, &evt) == nil, func() { r.handleAgentEvent(nodeID, evt) })
 		case FrameAgentApprovalReq:
 			var req AgentApprovalRequest
 			if json.Unmarshal(frame.Payload, &req) == nil {
@@ -744,12 +576,7 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 						r.handleAgentApprovalReq(nodeID, req)
 					}(req)
 				default:
-					_ = wsc.writeFrame(connCtx, FrameAgentApprovalResp, AgentApprovalResponse{
-						RequestID: req.RequestID,
-						TaskID:    req.TaskID,
-						Error:     "too many concurrent approval prompts",
-						Response:  harness.PermissionResponse{Decision: "reject", Reason: "too many concurrent approval prompts"},
-					})
+					_ = wsc.writeFrame(connCtx, FrameAgentApprovalResp, AgentApprovalResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: "too many concurrent approval prompts", Response: harness.PermissionResponse{Decision: "reject", Reason: "too many concurrent approval prompts"}})
 				}
 			}
 		case FrameAgentQuestionReq:
@@ -762,19 +589,13 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 						r.handleAgentQuestionReq(nodeID, req)
 					}(req)
 				default:
-					_ = wsc.writeFrame(connCtx, FrameAgentQuestionResp, AgentQuestionResponse{
-						RequestID: req.RequestID,
-						TaskID:    req.TaskID,
-						Error:     "too many concurrent question prompts",
-						Response:  harness.QuestionResponse{Cancelled: true, Message: "too many concurrent question prompts"},
-					})
+					_ = wsc.writeFrame(connCtx, FrameAgentQuestionResp, AgentQuestionResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: "too many concurrent question prompts", Response: harness.QuestionResponse{Cancelled: true, Message: "too many concurrent question prompts"}})
 				}
 			}
 		case FrameProjectSyncPushed:
 			var pushed ProjectSyncPushedPayload
 			if json.Unmarshal(frame.Payload, &pushed) == nil && strings.TrimSpace(pushed.ProjectID) != "" {
-				pushed.ProjectID = strings.TrimSpace(pushed.ProjectID)
-				pushed.NodeID = nodeID
+				pushed.ProjectID, pushed.NodeID = strings.TrimSpace(pushed.ProjectID), nodeID
 				r.mu.Lock()
 				hook := r.hooks.OnProjectSyncPushed
 				r.mu.Unlock()
@@ -790,14 +611,11 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 				if e, ok := r.nodes[nodeID]; ok {
 					nextSt := strings.TrimSpace(upd.State)
 					if e.info.UpdateState != nextSt {
-						e.info.UpdateState = nextSt
-						changed = true
+						e.info.UpdateState, changed = nextSt, true
 					}
 				}
 				r.mu.Unlock()
-				if changed {
-					r.notify()
-				}
+				zzIf(changed, func() { r.notify() })
 			}
 		case FrameDiagLog:
 			var payload DiagLogPayload
@@ -813,25 +631,14 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 		}
 	}
 }
-
 func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAuth) (string, *wsConn, NodeInfo, []*agentTaskEntry, []pendingPromptFrame, NodeLifecycleHooks, bool, error) {
 	id := strings.TrimSpace(hello.ID)
 	if !IsValidNodeID(id) {
 		return "", nil, NodeInfo{}, nil, nil, NodeLifecycleHooks{}, false, fmt.Errorf("invalid node id %q", hello.ID)
 	}
-	name := strings.TrimSpace(hello.Name)
-	if name == "" {
-		name = id
-	}
-	perms := ValidPerms(hello.Permissions)
-	proto := protocol.NormalizeProtocol(hello.ProtocolVersion)
-	caps := protocol.NormalizeCapabilities(append(append([]string(nil), hello.Capabilities...), protocol.CapNodeWS))
-	ver := strings.TrimSpace(hello.Version)
-	now := time.Now()
-
+	name, perms, proto, caps, ver, now := cmp.Or(strings.TrimSpace(hello.Name), id), ValidPerms(hello.Permissions), protocol.NormalizeProtocol(hello.ProtocolVersion), protocol.NormalizeCapabilities(append(append([]string(nil), hello.Capabilities...), protocol.CapNodeWS)), strings.TrimSpace(hello.Version), time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
 	e, ok := r.nodes[id]
 	if err := r.authorizeNodeBindingLocked(id, e, ok, now, auth); err != nil {
 		return "", nil, NodeInfo{}, nil, nil, NodeLifecycleHooks{}, false, err
@@ -841,13 +648,8 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		r.nodes[id] = e
 	}
 	r.bindNodeOwnershipLocked(id, e, auth)
-	if e.activeTasks == nil {
-		e.activeTasks = make(map[string]struct{})
-	}
-	wasConnected := isConnectedLocked(e, now)
-	wasInGrace := e.inGrace
-	prevWS := e.ws
-
+	zzIf(e.activeTasks == nil, func() { e.activeTasks = make(map[string]struct{}) })
+	wasConnected, wasInGrace, prevWS := isConnectedLocked(e, now), e.inGrace, e.ws
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
 		e.offlineTimer = nil
@@ -856,10 +658,7 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		e.graceTimer.Stop()
 		e.graceTimer = nil
 	}
-	e.inGrace = false
-	e.ws = wsc
-	e.transport = "ws"
-
+	e.inGrace, e.ws, e.transport = false, wsc, "ws"
 	maxPerm := strings.TrimSpace(hello.MaxPermissionMode)
 	if norm, err := config.NormalizePermissionMode(maxPerm); err == nil {
 		maxPerm = norm
@@ -870,38 +669,13 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
 		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
 	} else {
-		e.reportedPriorityTier = prioTier
-		e.reportedPriorityWeight = prioWeight
-		e.priorityOverride = false
+		e.reportedPriorityTier, e.reportedPriorityWeight, e.priorityOverride = prioTier, prioWeight, false
 	}
 	reportedActive := hello.ActiveTaskCount
-	if reportedActive < len(hello.ActiveTaskIDs) {
-		reportedActive = len(hello.ActiveTaskIDs)
-	}
-	if reportedActive < 0 {
-		reportedActive = 0
-	}
-
-	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
-	installKind := strings.TrimSpace(hello.InstallKind)
-	updateState := strings.TrimSpace(hello.UpdateState)
-	changed := !ok || !wasConnected || wasInGrace ||
-		e.info.Name != name ||
-		e.info.OS != hello.OS ||
-		e.info.Arch != hello.Arch ||
-		e.info.Hostname != hello.Hostname ||
-		e.info.HomeDir != hello.HomeDir ||
-		e.info.PriorityTier != prioTier ||
-		e.info.PriorityWeight != prioWeight ||
-		e.info.OnBattery != hello.OnBattery ||
-		e.info.ProtocolVersion != proto ||
-		e.info.Version != ver ||
-		e.info.InstallKind != installKind ||
-		e.info.SelfUpdateSupported != hello.SelfUpdateSupported ||
-		e.info.UpdateState != updateState ||
-		e.info.CompatStatus != compat.Status ||
-		e.info.CompatReason != compat.Reason ||
-		e.info.RequiredVersion != compat.RequiredVersion ||
+	zzIf(reportedActive < len(hello.ActiveTaskIDs), func() { reportedActive = len(hello.ActiveTaskIDs) })
+	reportedActive = max(reportedActive, 0)
+	compat, installKind, updateState := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion), strings.TrimSpace(hello.InstallKind), strings.TrimSpace(hello.UpdateState)
+	changed := !ok || !wasConnected || wasInGrace || e.info.Name != name || e.info.OS != hello.OS || e.info.Arch != hello.Arch || e.info.Hostname != hello.Hostname || e.info.HomeDir != hello.HomeDir || e.info.PriorityTier != prioTier || e.info.PriorityWeight != prioWeight || e.info.OnBattery != hello.OnBattery || e.info.ProtocolVersion != proto || e.info.Version != ver || e.info.InstallKind != installKind || e.info.SelfUpdateSupported != hello.SelfUpdateSupported || e.info.UpdateState != updateState || e.info.CompatStatus != compat.Status || e.info.CompatReason != compat.Reason || e.info.RequiredVersion != compat.RequiredVersion ||
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
@@ -911,48 +685,13 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs) ||
 		!slices.Equal(e.info.EmbeddingModels, hello.EmbeddingModels) ||
 		e.info.EmbeddingWarm != hello.EmbeddingWarm
-
 	e.reportedActiveTasks = reportedActive
-	e.info = NodeInfo{
-		ID:                  id,
-		Name:                name,
-		OS:                  hello.OS,
-		Arch:                hello.Arch,
-		Hostname:            hello.Hostname,
-		HomeDir:             hello.HomeDir,
-		PriorityTier:        prioTier,
-		PriorityWeight:      prioWeight,
-		ActiveTaskCount:     reportedActive,
-		OnBattery:           hello.OnBattery,
-		Permissions:         perms,
-		ProtocolVersion:     proto,
-		Capabilities:        caps,
-		Version:             ver,
-		InstallKind:         installKind,
-		SelfUpdateSupported: hello.SelfUpdateSupported,
-		UpdateState:         updateState,
-		CompatStatus:        compat.Status,
-		CompatReason:        compat.Reason,
-		RequiredVersion:     compat.RequiredVersion,
-		Harnesses:           append([]NodeHarnessInfo(nil), hello.Harnesses...),
-		HarnessesProbed:     hello.HarnessesProbed,
-		Workspaces:          cloneNodeWorkspaces(hello.Workspaces),
-		MaxPermissionMode:   maxPerm,
-		ActiveTaskIDs:       append([]string(nil), hello.ActiveTaskIDs...),
-		MeshPeerID:          strings.TrimSpace(hello.MeshPeerID),
-		MeshListenAddrs:     append([]string(nil), hello.MeshListenAddrs...),
-		EmbeddingModels:     append([]string(nil), hello.EmbeddingModels...),
-		EmbeddingWarm:       hello.EmbeddingWarm,
-	}
-	e.connected = true
-	e.lastSeen = now
-
+	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm}
+	e.connected, e.lastSeen = true, now
 	var orphaned []*agentTaskEntry
 	reported := make(map[string]bool, len(hello.ActiveTaskIDs))
 	for _, tid := range hello.ActiveTaskIDs {
-		if tid != "" {
-			reported[tid] = true
-		}
+		zzIf(tid != "", func() { reported[tid] = true })
 	}
 	for tid, task := range r.agentTasks {
 		if task.nodeID != id || reported[tid] {
@@ -962,23 +701,16 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		delete(r.agentTasks, tid)
 		if task.running {
 			task.running = false
-			if task.cancel != nil {
-				task.cancel()
-			}
+			zzIf(task.cancel != nil, func() { task.cancel() })
 			orphaned = append(orphaned, task)
 		}
 	}
 	for tid := range e.activeTasks {
-		if !reported[tid] {
-			delete(e.activeTasks, tid)
-		}
+		zzIf(!reported[tid], func() { delete(e.activeTasks, tid) })
 	}
-
 	pendingPrompts := r.takePendingPromptFramesLocked(id)
-
 	return id, prevWS, snapshotInfoLocked(e, now), orphaned, pendingPrompts, r.hooks, changed, nil
 }
-
 func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
 	r.mu.Lock()
 	if e, ok := r.nodes[nodeID]; ok && e.ws == wsc {
@@ -986,7 +718,6 @@ func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
 	}
 	r.mu.Unlock()
 }
-
 func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload, measureRTT bool) bool {
 	now := time.Now()
 	r.mu.Lock()
@@ -998,9 +729,7 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 	changed := false
 	if measureRTT && p.Timestamp > 0 {
 		rtt := int(now.UnixMilli() - p.Timestamp)
-		if rtt >= 0 && rtt < 60000 {
-			e.rttMs = rtt
-		}
+		zzIf(rtt >= 0 && rtt < 60000, func() { e.rttMs = rtt })
 	}
 	if strings.TrimSpace(p.PriorityTier) != "" || p.PriorityWeight > 0 {
 		tier := e.reportedPriorityTier
@@ -1011,56 +740,41 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 		}
 		weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight)
 		if !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
-			e.reportedPriorityTier = tier
-			e.reportedPriorityWeight = weight
-			e.priorityOverride = false
+			e.reportedPriorityTier, e.reportedPriorityWeight, e.priorityOverride = tier, weight, false
 			if e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
-				e.info.PriorityTier = tier
-				e.info.PriorityWeight = weight
-				changed = true
+				e.info.PriorityTier, e.info.PriorityWeight, changed = tier, weight, true
 			}
 		}
 	}
 	if p.ActiveTaskCount != nil {
 		cnt := *p.ActiveTaskCount
-		if cnt < 0 {
-			cnt = 0
-		}
+		cnt = max(cnt, 0)
 		if e.reportedActiveTasks != cnt {
-			e.reportedActiveTasks = cnt
-			e.info.ActiveTaskCount = cnt
+			e.reportedActiveTasks, e.info.ActiveTaskCount = cnt, cnt
 		}
 	}
 	if p.OnBattery != nil && e.info.OnBattery != *p.OnBattery {
-		e.info.OnBattery = *p.OnBattery
-		changed = true
+		e.info.OnBattery, changed = *p.OnBattery, true
 	}
 	if p.HarnessesProbed != nil && *p.HarnessesProbed {
 		if !e.info.HarnessesProbed || !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
-			e.info.HarnessesProbed = true
-			e.info.Harnesses = append([]NodeHarnessInfo(nil), p.Harnesses...)
-			changed = true
+			e.info.HarnessesProbed, e.info.Harnesses, changed = true, append([]NodeHarnessInfo(nil), p.Harnesses...), true
 		}
 	} else if len(p.Harnesses) > 0 && !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
-		e.info.Harnesses = append([]NodeHarnessInfo(nil), p.Harnesses...)
-		changed = true
+		e.info.Harnesses, changed = append([]NodeHarnessInfo(nil), p.Harnesses...), true
 	}
 	if p.EmbeddingWarm != nil {
 		if e.info.EmbeddingWarm != *p.EmbeddingWarm {
-			e.info.EmbeddingWarm = *p.EmbeddingWarm
-			changed = true
+			e.info.EmbeddingWarm, changed = *p.EmbeddingWarm, true
 		}
 		if !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
-			e.info.EmbeddingModels = append([]string(nil), p.EmbeddingModels...)
-			changed = true
+			e.info.EmbeddingModels, changed = append([]string(nil), p.EmbeddingModels...), true
 		}
 	} else if len(p.EmbeddingModels) > 0 && !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
-		e.info.EmbeddingModels = append([]string(nil), p.EmbeddingModels...)
-		changed = true
+		e.info.EmbeddingModels, changed = append([]string(nil), p.EmbeddingModels...), true
 	}
 	return changed
 }
-
 func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 	r.mu.Lock()
 	e, ok := r.nodes[nodeID]
@@ -1069,7 +783,6 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		return
 	}
 	e.ws = nil
-
 	type pendingFail struct {
 		callID string
 		ch     chan Result
@@ -1085,35 +798,22 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		}
 		delete(r.pendingNode, callID)
 	}
-
-	grace := r.disconnectGracePeriod
-	hasActiveTasks := len(e.activeTasks) > 0
+	grace, hasActiveTasks := r.disconnectGracePeriod, len(e.activeTasks) > 0
 	var lostTasks []*agentTaskEntry
 	var offlineHook func(string, []string)
 	var notifyChange bool
-
 	if hasActiveTasks && grace > 0 {
-		e.inGrace = true
-		e.connected = true
-		if e.graceTimer != nil {
-			e.graceTimer.Stop()
-		}
-		e.graceTimer = time.AfterFunc(grace, func() {
-			r.expireGrace(nodeID, e)
-		})
+		e.inGrace, e.connected = true, true
+		zzIf(e.graceTimer != nil, func() { e.graceTimer.Stop() })
+		e.graceTimer = time.AfterFunc(grace, func() { r.expireGrace(nodeID, e) })
 		notifyChange = true
 	} else {
-		e.inGrace = false
-		e.reportedActiveTasks = 0
-		if e.activePolls == 0 {
-			notifyChange = e.connected
-			e.connected = false
-		}
+		e.inGrace, e.reportedActiveTasks = false, 0
+		zzIf(e.activePolls == 0, func() { notifyChange, e.connected = e.connected, false })
 		lostTasks, offlineHook = r.failNodeTasksLocked(e)
 		r.clearPendingPromptFramesLocked(nodeID, "")
 	}
 	r.mu.Unlock()
-
 	for _, w := range waiters {
 		select {
 		case w.ch <- Result{CallID: w.callID, NodeID: nodeID, OK: false, Error: "remote device node disconnected"}:
@@ -1121,20 +821,9 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		}
 	}
 	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node disconnected")
-	r.emitNodeDiagLog(nodeID, e.info.Name, []diaglog.Entry{{
-		Level:    "warn",
-		Category: "node",
-		Message:  "node ws disconnected",
-		Fields: map[string]string{
-			"inGrace":     fmt.Sprintf("%t", hasActiveTasks && grace > 0),
-			"activeTasks": fmt.Sprintf("%d", len(e.activeTasks)),
-		},
-	}})
-	if notifyChange {
-		r.notify()
-	}
+	r.emitNodeDiagLog(nodeID, e.info.Name, []diaglog.Entry{{Level: "warn", Category: "node", Message: "node ws disconnected", Fields: map[string]string{"inGrace": fmt.Sprintf("%t", hasActiveTasks && grace > 0), "activeTasks": fmt.Sprintf("%d", len(e.activeTasks))}}})
+	zzIf(notifyChange, func() { r.notify() })
 }
-
 func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {
 	r.mu.Lock()
 	e, ok := r.nodes[nodeID]
@@ -1142,54 +831,37 @@ func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {
 		r.mu.Unlock()
 		return
 	}
-	e.inGrace = false
-	e.graceTimer = nil
-	e.connected = false
+	e.inGrace, e.graceTimer, e.connected = false, nil, false
 	lostTasks, offlineHook := r.failNodeTasksLocked(e)
 	r.clearPendingPromptFramesLocked(nodeID, "")
 	r.mu.Unlock()
-
 	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node offline (disconnect grace period expired)")
 	r.notify()
 }
-
 func (r *Registry) sendWSFrameToNode(ctx context.Context, nodeID, frameType string, payload any) error {
 	r.mu.Lock()
 	e, ok := r.nodes[nodeID]
 	var wsc *wsConn
-	if ok {
-		wsc = e.ws
-	}
+	zzIf(ok, func() { wsc = e.ws })
 	r.mu.Unlock()
 	if wsc == nil {
 		return fmt.Errorf("node %q is not connected via WebSocket", nodeID)
 	}
 	return wsc.writeFrame(ctx, frameType, payload)
 }
-
 func (r *Registry) SendProjectSyncNotify(ctx context.Context, nodeID string, payload ProjectSyncNotifyPayload) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if payload.Timestamp == 0 {
-		payload.Timestamp = time.Now().Unix()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	zzIf(payload.Timestamp == 0, func() { payload.Timestamp = time.Now().Unix() })
 	return r.sendWSFrameToNode(ctx, strings.TrimSpace(nodeID), FrameProjectSyncNotify, payload)
 }
-
 func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload ProjectSyncNotifyPayload, excludeNodeID string) int {
 	projectID := strings.TrimSpace(payload.ProjectID)
 	if projectID == "" {
 		return 0
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if payload.Timestamp == 0 {
-		payload.Timestamp = time.Now().Unix()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	zzIf(payload.Timestamp == 0, func() { payload.Timestamp = time.Now().Unix() })
 	exclude := strings.TrimSpace(excludeNodeID)
-
 	type target struct {
 		nodeID string
 		wsc    *wsConn
@@ -1207,12 +879,9 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 				break
 			}
 		}
-		if matched {
-			targets = append(targets, target{nodeID: id, wsc: e.ws})
-		}
+		zzIf(matched, func() { targets = append(targets, target{nodeID: id, wsc: e.ws}) })
 	}
 	r.mu.Unlock()
-
 	sent := 0
 	for _, t := range targets {
 		if err := t.wsc.writeFrame(ctx, FrameProjectSyncNotify, payload); err == nil {
@@ -1221,32 +890,21 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 	}
 	return sent
 }
-
 func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
 		return errors.New("taskId is required")
 	}
 	req.TaskID = taskID
-
 	targetID, e, err := r.resolveConnectedNodeLocked(nodeID, PermAgent)
 	if err != nil {
 		return err
 	}
 	if e.info.IsIncompatible() {
-		ver := e.info.Version
-		minVer := e.info.RequiredVersion
-		if minVer == "" {
-			minVer = protocol.MinNodeVersion
-		}
+		ver, minVer := e.info.Version, e.info.RequiredVersion
+		minVer = cmp.Or(minVer, protocol.MinNodeVersion)
 		r.mu.Unlock()
-		return &protocol.UpgradeError{
-			Code:           protocol.ErrCodeNodeVersionTooOld,
-			Message:        fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer),
-			MinVersion:     minVer,
-			CurrentVersion: ver,
-			ServerVersion:  protocol.AppVersion,
-		}
+		return &protocol.UpgradeError{Code: protocol.ErrCodeNodeVersionTooOld, Message: fmt.Sprintf("node %q version %s is too old; minimum required node version is %s", targetID, ver, minVer), MinVersion: minVer, CurrentVersion: ver, ServerVersion: protocol.AppVersion}
 	}
 	if e.ws == nil {
 		r.mu.Unlock()
@@ -1255,27 +913,15 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 		}
 		return fmt.Errorf("node %q does not have an active WebSocket connection", targetID)
 	}
-	if e.activeTasks == nil {
-		e.activeTasks = make(map[string]struct{})
-	}
+	zzIf(e.activeTasks == nil, func() { e.activeTasks = make(map[string]struct{}) })
 	if prev := r.agentTasks[taskID]; prev != nil && prev.cancel != nil {
 		prev.cancel()
 	}
 	taskCtx, taskCancel := context.WithCancel(context.Background())
-	entry := &agentTaskEntry{
-		nodeID:      targetID,
-		taskID:      taskID,
-		dispatchSeq: req.DispatchSeq,
-		cb:          cb,
-		running:     true,
-		ctx:         taskCtx,
-		cancel:      taskCancel,
-	}
-	r.agentTasks[taskID] = entry
-	e.activeTasks[taskID] = struct{}{}
+	entry := &agentTaskEntry{nodeID: targetID, taskID: taskID, dispatchSeq: req.DispatchSeq, cb: cb, running: true, ctx: taskCtx, cancel: taskCancel}
+	r.agentTasks[taskID], e.activeTasks[taskID] = entry, struct{}{}
 	wsc := e.ws
 	r.mu.Unlock()
-
 	if err := wsc.writeFrame(ctx, FrameAgentStart, req); err != nil {
 		r.mu.Lock()
 		if cur, ok := r.agentTasks[taskID]; ok && cur == entry {
@@ -1289,22 +935,16 @@ func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentS
 	}
 	return nil
 }
-
 func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSendRequest) error {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
 		return errors.New("taskId is required")
 	}
 	req.TaskID = taskID
-
 	r.mu.Lock()
-	task := r.agentTasks[taskID]
-	targetID := strings.TrimSpace(nodeID)
-	if targetID == "" && task != nil {
-		targetID = task.nodeID
-	}
+	task, targetID := r.agentTasks[taskID], strings.TrimSpace(nodeID)
+	zzIf(targetID == "" && task != nil, func() { targetID = task.nodeID })
 	r.mu.Unlock()
-
 	resolvedID, e, err := r.resolveConnectedNodeLocked(targetID, PermAgent)
 	if err != nil {
 		return err
@@ -1318,22 +958,12 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 		r.mu.Unlock()
 		return fmt.Errorf("unknown remote agent task %q", taskID)
 	}
-	if e.activeTasks == nil {
-		e.activeTasks = make(map[string]struct{})
-	}
-	if task.cancel != nil {
-		task.cancel()
-	}
+	zzIf(e.activeTasks == nil, func() { e.activeTasks = make(map[string]struct{}) })
+	zzIf(task.cancel != nil, func() { task.cancel() })
 	taskCtx, taskCancel := context.WithCancel(context.Background())
-	task.ctx = taskCtx
-	task.cancel = taskCancel
-	task.dispatchSeq = req.DispatchSeq
-	task.running = true
-	task.doneAt = time.Time{}
-	e.activeTasks[taskID] = struct{}{}
+	task.ctx, task.cancel, task.dispatchSeq, task.running, task.doneAt, e.activeTasks[taskID] = taskCtx, taskCancel, req.DispatchSeq, true, time.Time{}, struct{}{}
 	wsc := e.ws
 	r.mu.Unlock()
-
 	if err := wsc.writeFrame(ctx, FrameAgentSend, req); err != nil {
 		r.mu.Lock()
 		if cur, ok := r.agentTasks[taskID]; ok && cur == task && cur.dispatchSeq == req.DispatchSeq {
@@ -1346,28 +976,20 @@ func (r *Registry) SendAgentTask(ctx context.Context, nodeID string, req AgentSe
 	}
 	return nil
 }
-
 func (r *Registry) CancelAgentTask(ctx context.Context, nodeID, taskID, reason string) error {
 	return r.CancelAgentTaskWithDispatch(ctx, nodeID, taskID, 0, reason)
 }
-
 func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, taskID string, dispatchSeq int64, reason string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return errors.New("taskId is required")
 	}
-
 	r.mu.Lock()
-	task := r.agentTasks[taskID]
-	targetID := strings.TrimSpace(nodeID)
-	if targetID == "" && task != nil {
-		targetID = task.nodeID
-	}
+	task, targetID := r.agentTasks[taskID], strings.TrimSpace(nodeID)
+	zzIf(targetID == "" && task != nil, func() { targetID = task.nodeID })
 	e := r.nodes[targetID]
 	var wsc *wsConn
-	if e != nil {
-		wsc = e.ws
-	}
+	zzIf(e != nil, func() { wsc = e.ws })
 	if wsc == nil {
 		if task != nil && dispatchSeq > 0 && task.dispatchSeq > 0 && task.dispatchSeq != dispatchSeq {
 			r.mu.Unlock()
@@ -1375,54 +997,37 @@ func (r *Registry) CancelAgentTaskWithDispatch(ctx context.Context, nodeID, task
 		}
 		var notifyErr bool
 		var taskSeq int64
-		if e != nil {
-			delete(e.activeTasks, taskID)
-		}
+		zzIf(e != nil, func() { delete(e.activeTasks, taskID) })
 		if task != nil {
 			taskSeq = task.dispatchSeq
 			delete(r.agentTasks, taskID)
 			r.clearPendingPromptFramesLocked(targetID, taskID)
 			if task.running {
 				task.running = false
-				if task.cancel != nil {
-					task.cancel()
-				}
+				zzIf(task.cancel != nil, func() { task.cancel() })
 				notifyErr = true
 			}
 		}
 		r.mu.Unlock()
 		if notifyErr && task.cb.OnEvent != nil {
-			msg := strings.TrimSpace(reason)
-			if msg == "" {
-				msg = "task cancelled"
-			}
+			msg := cmp.Or(strings.TrimSpace(reason), "task cancelled")
 			task.cb.OnEvent(AgentEvent{TaskID: taskID, DispatchSeq: taskSeq, Type: AgentEventError, Error: msg})
 		}
 		return nil
 	}
 	r.mu.Unlock()
-
-	return wsc.writeFrame(ctx, FrameAgentCancel, AgentCancelRequest{
-		TaskID:      taskID,
-		DispatchSeq: dispatchSeq,
-		Reason:      reason,
-	})
+	return wsc.writeFrame(ctx, FrameAgentCancel, AgentCancelRequest{TaskID: taskID, DispatchSeq: dispatchSeq, Reason: reason})
 }
-
 func (r *Registry) pruneIdleAgentTasksLocked() {
 	limit := r.maxIdleAgentTasks
-	if limit <= 0 {
-		limit = defaultMaxIdleAgentTasks
-	}
+	zzIf(limit <= 0, func() { limit = defaultMaxIdleAgentTasks })
 	type idleTask struct {
 		id     string
 		doneAt time.Time
 	}
 	var idle []idleTask
 	for tid, t := range r.agentTasks {
-		if !t.running {
-			idle = append(idle, idleTask{id: tid, doneAt: t.doneAt})
-		}
+		zzIf(!t.running, func() { idle = append(idle, idleTask{id: tid, doneAt: t.doneAt}) })
 	}
 	if len(idle) <= limit {
 		return
@@ -1441,7 +1046,6 @@ func (r *Registry) pruneIdleAgentTasksLocked() {
 		delete(r.agentTasks, idle[i].id)
 	}
 }
-
 func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 	r.mu.Lock()
 	task := r.agentTasks[evt.TaskID]
@@ -1460,9 +1064,7 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 		}
 		r.clearPendingPromptFramesLocked(nodeID, evt.TaskID)
 		task.running = false
-		if task.cancel != nil {
-			task.cancel()
-		}
+		zzIf(task.cancel != nil, func() { task.cancel() })
 		if evt.Type == AgentEventError {
 			delete(r.agentTasks, evt.TaskID)
 		} else {
@@ -1472,12 +1074,8 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 	}
 	onEvent := task.cb.OnEvent
 	r.mu.Unlock()
-
-	if onEvent != nil {
-		onEvent(evt)
-	}
+	zzIf(onEvent != nil, func() { onEvent(evt) })
 }
-
 func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, payload any) {
 	frame, err := encodeWSFrame(frameType, payload)
 	if err != nil {
@@ -1487,32 +1085,23 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 		r.mu.Lock()
 		e, ok := r.nodes[nodeID]
 		task := r.agentTasks[taskID]
-		taskActive := task != nil && task.nodeID == nodeID && task.running
-		if !ok || !taskActive {
+		if taskActive := task != nil && task.nodeID == nodeID && task.running; !ok || !taskActive {
 			var wsc *wsConn
-			if ok {
-				wsc = e.ws
-			}
+			zzIf(ok, func() { wsc = e.ws })
 			r.mu.Unlock()
-			if wsc != nil {
-				_ = wsc.writeRawFrame(context.Background(), frame)
-			}
+			zzIf(wsc != nil, func() { _ = wsc.writeRawFrame(context.Background(), frame) })
 			return
 		}
 		wsc := e.ws
 		if wsc == nil {
-			if e.inGrace {
-				r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod)
-			}
+			zzIf(e.inGrace, func() { r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod) })
 			r.mu.Unlock()
 			return
 		}
 		r.mu.Unlock()
-
 		if werr := wsc.writeRawFrame(context.Background(), frame); werr == nil {
 			return
 		}
-
 		r.mu.Lock()
 		e2, ok2 := r.nodes[nodeID]
 		task2 := r.agentTasks[taskID]
@@ -1521,91 +1110,55 @@ func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, p
 			r.mu.Unlock()
 			continue
 		}
-		if ok2 && stillActive && (e2.inGrace || (e2.ws == wsc && r.disconnectGracePeriod > 0)) {
-			r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod)
-		}
+		zzIf(ok2 && stillActive && (e2.inGrace || (e2.ws == wsc && r.disconnectGracePeriod > 0)), func() { r.retainPendingPromptFrameLocked(nodeID, taskID, frame, r.disconnectGracePeriod) })
 		r.mu.Unlock()
 		return
 	}
 }
-
 func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalRequest) {
 	r.mu.Lock()
 	task := r.agentTasks[req.TaskID]
 	if task == nil || task.nodeID != nodeID || !task.running {
-		reason := "task does not belong to this node"
-		if task != nil && task.nodeID == nodeID && !task.running {
-			reason = "task is not running"
-		}
+		reason := zzPick(task != nil && task.nodeID == nodeID && !task.running, "task is not running", "task does not belong to this node")
 		r.mu.Unlock()
-		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentApprovalResp, AgentApprovalResponse{
-			RequestID: req.RequestID,
-			TaskID:    req.TaskID,
-			Error:     reason,
-			Response:  harness.PermissionResponse{Decision: "reject", Reason: reason},
-		})
+		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentApprovalResp, AgentApprovalResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: reason, Response: harness.PermissionResponse{Decision: "reject", Reason: reason}})
 		return
 	}
-	handler := task.cb.OnApproval
-	taskCtx := task.ctx
+	handler, taskCtx := task.cb.OnApproval, task.ctx
 	r.mu.Unlock()
-
-	respMsg := AgentApprovalResponse{
-		RequestID: req.RequestID,
-		TaskID:    req.TaskID,
-	}
+	respMsg := AgentApprovalResponse{RequestID: req.RequestID, TaskID: req.TaskID}
 	if handler == nil {
 		respMsg.Response = harness.PermissionResponse{Decision: "reject", Reason: "approval handler unavailable"}
 	} else {
-		if taskCtx == nil {
-			taskCtx = context.Background()
-		}
+		zzIf(taskCtx == nil, func() { taskCtx = context.Background() })
 		resp, err := handler(taskCtx, req)
 		if err != nil {
-			respMsg.Error = err.Error()
-			respMsg.Response = harness.PermissionResponse{Decision: "cancelled", Reason: err.Error()}
+			respMsg.Error, respMsg.Response = err.Error(), harness.PermissionResponse{Decision: "cancelled", Reason: err.Error()}
 		} else {
 			respMsg.Response = resp
 		}
 	}
 	r.sendOrQueuePromptResponse(nodeID, req.TaskID, FrameAgentApprovalResp, respMsg)
 }
-
 func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionRequest) {
 	r.mu.Lock()
 	task := r.agentTasks[req.TaskID]
 	if task == nil || task.nodeID != nodeID || !task.running {
-		reason := "task does not belong to this node"
-		if task != nil && task.nodeID == nodeID && !task.running {
-			reason = "task is not running"
-		}
+		reason := zzPick(task != nil && task.nodeID == nodeID && !task.running, "task is not running", "task does not belong to this node")
 		r.mu.Unlock()
-		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentQuestionResp, AgentQuestionResponse{
-			RequestID: req.RequestID,
-			TaskID:    req.TaskID,
-			Error:     reason,
-			Response:  harness.QuestionResponse{Cancelled: true, Message: reason},
-		})
+		_ = r.sendWSFrameToNode(context.Background(), nodeID, FrameAgentQuestionResp, AgentQuestionResponse{RequestID: req.RequestID, TaskID: req.TaskID, Error: reason, Response: harness.QuestionResponse{Cancelled: true, Message: reason}})
 		return
 	}
-	handler := task.cb.OnQuestion
-	taskCtx := task.ctx
+	handler, taskCtx := task.cb.OnQuestion, task.ctx
 	r.mu.Unlock()
-
-	respMsg := AgentQuestionResponse{
-		RequestID: req.RequestID,
-		TaskID:    req.TaskID,
-	}
+	respMsg := AgentQuestionResponse{RequestID: req.RequestID, TaskID: req.TaskID}
 	if handler == nil {
 		respMsg.Response = harness.QuestionResponse{Cancelled: true, Message: "question handler unavailable"}
 	} else {
-		if taskCtx == nil {
-			taskCtx = context.Background()
-		}
+		zzIf(taskCtx == nil, func() { taskCtx = context.Background() })
 		resp, err := handler(taskCtx, req)
 		if err != nil {
-			respMsg.Error = err.Error()
-			respMsg.Response = harness.QuestionResponse{Cancelled: true, Message: err.Error()}
+			respMsg.Error, respMsg.Response = err.Error(), harness.QuestionResponse{Cancelled: true, Message: err.Error()}
 		} else {
 			respMsg.Response = resp
 		}

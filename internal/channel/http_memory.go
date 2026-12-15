@@ -19,12 +19,7 @@ import (
 func writeMemoryErr(w http.ResponseWriter, err error) {
 	var secErr *memory.SecretError
 	if errors.As(err, &secErr) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error": secErr.Error(),
-			"code":  secErr.Code,
-			"kind":  secErr.Kind,
-			"field": secErr.Field,
-		})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": secErr.Error(), "code": secErr.Code, "kind": secErr.Kind, "field": secErr.Field})
 		return
 	}
 	status := http.StatusBadRequest
@@ -35,20 +30,11 @@ func writeMemoryErr(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, memory.ErrLocalEmbedBusy):
 		status = http.StatusConflict
-	case errors.Is(err, memory.ErrSecretDetected),
-		errors.Is(err, memory.ErrInvalidScope),
-		errors.Is(err, memory.ErrInvalidRequest),
-		errors.Is(err, memory.ErrPathOutsideJail),
-		errors.Is(err, memory.ErrProtectedFile),
-		errors.Is(err, memory.ErrIndexTooLarge),
-		errors.Is(err, memory.ErrLocalEmbedUnknown),
-		errors.Is(err, memory.ErrLocalEmbedUnsupported),
-		errors.Is(err, memory.ErrLocalEmbedNotReady):
+	case errors.Is(err, memory.ErrSecretDetected), errors.Is(err, memory.ErrInvalidScope), errors.Is(err, memory.ErrInvalidRequest), errors.Is(err, memory.ErrPathOutsideJail), errors.Is(err, memory.ErrProtectedFile), errors.Is(err, memory.ErrIndexTooLarge), errors.Is(err, memory.ErrLocalEmbedUnknown), errors.Is(err, memory.ErrLocalEmbedUnsupported), errors.Is(err, memory.ErrLocalEmbedNotReady):
 		status = http.StatusBadRequest
 	}
 	writeJSON(w, status, map[string]any{"error": err.Error()})
 }
-
 func parseTagsQuery(raw []string) []string {
 	var out []string
 	for _, entry := range raw {
@@ -60,67 +46,39 @@ func parseTagsQuery(raw []string) []string {
 	}
 	return out
 }
-
 func (s *HTTPServer) handleMemorySearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	q := r.URL.Query()
-	limit := 30
+	q, limit := r.URL.Query(), 30
 	if raw := q.Get("limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
 	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-	res, err := s.hub.MemorySearch(ctx, callerBotID, memory.SearchOpts{
-		Scope:           q.Get("scope"),
-		BotID:           q.Get("botId"),
-		ProjectID:       q.Get("projectId"),
-		Query:           q.Get("query"),
-		Kind:            q.Get("kind"),
-		Tags:            parseTagsQuery(q["tags"]),
-		Status:          q.Get("status"),
-		IncludeSessions: queryBool(r, "includeSessions"),
-		IncludeDaily:    queryBool(r, "includeDaily"),
-		Compact:         queryBool(r, "compact"),
-		Limit:           limit,
-	})
+	res, err := s.hub.MemorySearch(ctx, callerBotID, memory.SearchOpts{Scope: q.Get("scope"), BotID: q.Get("botId"), ProjectID: q.Get("projectId"), Query: q.Get("query"), Kind: q.Get("kind"), Tags: parseTagsQuery(q["tags"]), Status: q.Get("status"), IncludeSessions: queryBool(r, "includeSessions"), IncludeDaily: queryBool(r, "includeDaily"), Compact: queryBool(r, "compact"), Limit: limit})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleMemoryGet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	q := r.URL.Query()
-	id := strings.TrimSpace(r.PathValue("id"))
+	q, id := r.URL.Query(), strings.TrimSpace(r.PathValue("id"))
 	rawPath := strings.TrimSpace(q.Get("path"))
-	if rawPath != "" && (id == "_" || id == "_file" || id == "by-path") {
-		id = ""
-	}
+	zzIf(rawPath != "" && (id == "_" || id == "_file" || id == "by-path"), func() { id = "" })
 	startLine, _ := strconv.Atoi(q.Get("startLine"))
 	endLine, _ := strconv.Atoi(q.Get("endLine"))
 	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
-
-	res, err := s.hub.MemoryGet(ctx, callerBotID, memory.GetOpts{
-		ID:        id,
-		Path:      rawPath,
-		Scope:     q.Get("scope"),
-		BotID:     q.Get("botId"),
-		ProjectID: q.Get("projectId"),
-		StartLine: startLine,
-		EndLine:   endLine,
-	})
+	res, err := s.hub.MemoryGet(ctx, callerBotID, memory.GetOpts{ID: id, Path: rawPath, Scope: q.Get("scope"), BotID: q.Get("botId"), ProjectID: q.Get("projectId"), StartLine: startLine, EndLine: endLine})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID            string   `json:"id,omitempty"`
@@ -149,57 +107,21 @@ func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerBotID := strings.TrimSpace(body.CallerBotID)
-	if callerBotID == "" {
-		callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId"))
-	}
+	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
-	res, err := s.hub.MemorySave(ctx, callerBotID, hub.MemorySaveRequest{
-		SaveReq: memory.SaveReq{
-			ID:            body.ID,
-			Scope:         body.Scope,
-			BotID:         body.BotID,
-			ProjectID:     body.ProjectID,
-			Kind:          body.Kind,
-			Title:         body.Title,
-			Text:          body.Text,
-			Why:           body.Why,
-			Tags:          body.Tags,
-			Pin:           body.Pin,
-			Status:        body.Status,
-			Confidence:    body.Confidence,
-			ValidFrom:     body.ValidFrom,
-			ValidUntil:    body.ValidUntil,
-			Daily:         body.Daily,
-			Date:          body.Date,
-			SourceSession: body.SourceSession,
-			SourceAuthor:  body.SourceAuthor,
-		},
-		Supersedes: body.Supersedes,
-	})
+	res, err := s.hub.MemorySave(ctx, callerBotID, hub.MemorySaveRequest{SaveReq: memory.SaveReq{ID: body.ID, Scope: body.Scope, BotID: body.BotID, ProjectID: body.ProjectID, Kind: body.Kind, Title: body.Title, Text: body.Text, Why: body.Why, Tags: body.Tags, Pin: body.Pin, Status: body.Status, Confidence: body.Confidence, ValidFrom: body.ValidFrom, ValidUntil: body.ValidUntil, Daily: body.Daily, Date: body.Date, SourceSession: body.SourceSession, SourceAuthor: body.SourceAuthor}, Supersedes: body.Supersedes})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
 	}
 	msg := fmt.Sprintf("Saved memory %s", res.Item.ID)
-	if !res.Created {
-		msg = fmt.Sprintf("Updated memory %s", res.Item.ID)
-	}
-	payload := map[string]any{
-		"ok":      true,
-		"id":      res.Item.ID,
-		"path":    res.Path,
-		"message": msg,
-		"item":    res.Item,
-	}
-	if len(res.SimilarExisting) > 0 {
-		payload["similarExisting"] = res.SimilarExisting
-	}
+	zzIf(!res.Created, func() { msg = fmt.Sprintf("Updated memory %s", res.Item.ID) })
+	payload := map[string]any{"ok": true, "id": res.Item.ID, "path": res.Path, "message": msg, "item": res.Item}
+	zzIf(len(res.SimilarExisting) > 0, func() { payload["similarExisting"] = res.SimilarExisting })
 	writeJSON(w, http.StatusOK, payload)
 }
-
 func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var body struct {
@@ -211,49 +133,29 @@ func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerBotID := strings.TrimSpace(body.CallerBotID)
-	if callerBotID == "" {
-		callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId"))
-	}
+	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
 	item, err := s.hub.MemoryPatch(ctx, callerBotID, id, body.PatchReq)
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":   true,
-		"item": item,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
 }
-
 func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("id"))
-	q := r.URL.Query()
+	id, q := strings.TrimSpace(r.PathValue("id")), r.URL.Query()
 	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-
-	res, err := s.hub.MemoryForget(ctx, callerBotID, id, memory.ForgetOpts{
-		HardDelete: queryBool(r, "hard"),
-		Dismiss:    queryBool(r, "dismiss"),
-		Reason:     q.Get("reason"),
-	})
+	res, err := s.hub.MemoryForget(ctx, callerBotID, id, memory.ForgetOpts{HardDelete: queryBool(r, "hard"), Dismiss: queryBool(r, "dismiss"), Reason: q.Get("reason")})
 	if err != nil {
 		writeMemoryErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"id":        res.ID,
-		"action":    res.Action,
-		"dismissed": res.Dismissed,
-		"message":   fmt.Sprintf("Memory %s %s", res.ID, res.Action),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": res.ID, "action": res.Action, "dismissed": res.Dismissed, "message": fmt.Sprintf("Memory %s %s", res.ID, res.Action)})
 }
-
 func (s *HTTPServer) handleMemoryIndexGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -265,7 +167,6 @@ func (s *HTTPServer) handleMemoryIndexGet(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, doc)
 }
-
 func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Scope       string `json:"scope,omitempty"`
@@ -279,9 +180,7 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 		return
 	}
 	callerBotID := strings.TrimSpace(body.CallerBotID)
-	if callerBotID == "" {
-		callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId"))
-	}
+	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -290,15 +189,8 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 		writeMemoryErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"path":     doc.Path,
-		"content":  doc.Content,
-		"lines":    doc.Lines,
-		"maxLines": doc.MaxLines,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": doc.Path, "content": doc.Content, "lines": doc.Lines, "maxLines": doc.MaxLines})
 }
-
 func (s *HTTPServer) handleMemoryStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -310,7 +202,6 @@ func (s *HTTPServer) handleMemoryStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-
 func (s *HTTPServer) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		BotID string `json:"botId,omitempty"`
@@ -318,9 +209,7 @@ func (s *HTTPServer) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
 	force := true
-	if body.Force != nil {
-		force = *body.Force
-	}
+	zzIf(body.Force != nil, func() { force = *body.Force })
 	results, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 5*time.Minute, func(ctx context.Context) ([]hub.DreamRunResult, error) {
 		return s.hub.RunMemoryDream(ctx, body.BotID, force)
 	})
@@ -331,25 +220,15 @@ func (s *HTTPServer) handleMemoryDream(w http.ResponseWriter, r *http.Request) {
 		writeMemoryErr(w, err)
 		return
 	}
-	resp := map[string]any{
-		"ok":      true,
-		"results": results,
-	}
+	resp := map[string]any{"ok": true, "results": results}
 	if len(results) == 1 {
-		resp["botId"] = results[0].BotID
-		resp["path"] = results[0].DiaryPath
-		resp["summary"] = results[0].Summary
-		if results[0].Error != "" {
-			resp["error"] = results[0].Error
-		}
+		resp["botId"], resp["path"], resp["summary"] = results[0].BotID, results[0].DiaryPath, results[0].Summary
+		zzIf(results[0].Error != "", func() { resp["error"] = results[0].Error })
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
-
 func (s *HTTPServer) handleMemoryReindex(w http.ResponseWriter, r *http.Request) {
-	stats, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 2*time.Minute, func(ctx context.Context) (memory.SyncStats, error) {
-		return s.hub.MemoryReindex(ctx)
-	})
+	stats, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 2*time.Minute, func(ctx context.Context) (memory.SyncStats, error) { return s.hub.MemoryReindex(ctx) })
 	if disconnected {
 		return
 	}
@@ -357,15 +236,8 @@ func (s *HTTPServer) handleMemoryReindex(w http.ResponseWriter, r *http.Request)
 		writeMemoryErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"docsIndexed":   stats.Indexed,
-		"chunksIndexed": stats.Chunks,
-		"scanned":       stats.Scanned,
-		"deleted":       stats.Deleted,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "docsIndexed": stats.Indexed, "chunksIndexed": stats.Chunks, "scanned": stats.Scanned, "deleted": stats.Deleted})
 }
-
 func (s *HTTPServer) handleMemoryImportMagpie(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mode   string `json:"mode,omitempty"`
@@ -374,11 +246,7 @@ func (s *HTTPServer) handleMemoryImportMagpie(w http.ResponseWriter, r *http.Req
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
 	res, err, disconnected := runDetachedWithTimeout(s.hub, r.Context(), s.hub.TurnContext(), 1*time.Minute, func(ctx context.Context) (*memory.ImportResult, error) {
-		return s.hub.MemoryImportMagpie(ctx, memory.ImportOpts{
-			Mode:   body.Mode,
-			BotID:  body.BotID,
-			DryRun: body.DryRun,
-		})
+		return s.hub.MemoryImportMagpie(ctx, memory.ImportOpts{Mode: body.Mode, BotID: body.BotID, DryRun: body.DryRun})
 	})
 	if disconnected {
 		return
@@ -387,26 +255,14 @@ func (s *HTTPServer) handleMemoryImportMagpie(w http.ResponseWriter, r *http.Req
 		writeMemoryErr(w, err)
 		return
 	}
-	resp := map[string]any{
-		"ok":          true,
-		"imported":    res.Imported,
-		"skipped":     res.Skipped,
-		"failed":      res.Failed,
-		"globalCount": res.GlobalCount,
-	}
-	if len(res.BotCounts) > 0 {
-		resp["botCounts"] = res.BotCounts
-	}
-	if len(res.Errors) > 0 {
-		resp["errors"] = res.Errors
-	}
+	resp := map[string]any{"ok": true, "imported": res.Imported, "skipped": res.Skipped, "failed": res.Failed, "globalCount": res.GlobalCount}
+	zzIf(len(res.BotCounts) > 0, func() { resp["botCounts"] = res.BotCounts })
+	zzIf(len(res.Errors) > 0, func() { resp["errors"] = res.Errors })
 	writeJSON(w, http.StatusOK, resp)
 }
-
 func (s *HTTPServer) handleMemoryLocalEmbedStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.hub.LocalEmbedStatus())
 }
-
 func validateLocalEmbedMirrorURL(raw string) error {
 	mirror := strings.TrimSpace(raw)
 	if mirror == "" {
@@ -415,9 +271,7 @@ func validateLocalEmbedMirrorURL(raw string) error {
 	if config.ContainsEnvRef(mirror) {
 		return errors.New("mirrorUrl must be a literal https:// URL")
 	}
-	if err := config.ValidateMemoryConfig(&config.MemoryConfig{
-		Embedding: &config.MemoryEmbedConfig{MirrorURL: mirror},
-	}); err != nil {
+	if err := config.ValidateMemoryConfig(&config.MemoryConfig{Embedding: &config.MemoryEmbedConfig{MirrorURL: mirror}}); err != nil {
 		return err
 	}
 	u, err := url.Parse(mirror)
@@ -428,15 +282,11 @@ func validateLocalEmbedMirrorURL(raw string) error {
 		return errors.New("mirrorUrl must not include user credentials")
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-	if host == "" || strings.Contains(host, "%") || host == "localhost" ||
-		strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") ||
-		strings.HasSuffix(host, ".internal") {
+	if host == "" || strings.Contains(host, "%") || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return errors.New("mirrorUrl host must not target local or internal addresses")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-			ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 			return errors.New("mirrorUrl must not target private or loopback IP addresses")
 		}
 		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
@@ -445,7 +295,6 @@ func validateLocalEmbedMirrorURL(raw string) error {
 	}
 	return nil
 }
-
 func (s *HTTPServer) handleMemoryLocalEmbedInstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ModelID   string `json:"modelId,omitempty"`
@@ -463,9 +312,7 @@ func (s *HTTPServer) handleMemoryLocalEmbedInstall(w http.ResponseWriter, r *htt
 		return
 	}
 	activate := true
-	if body.Activate != nil {
-		activate = *body.Activate
-	}
+	zzIf(body.Activate != nil, func() { activate = *body.Activate })
 	st, err := s.hub.StartLocalEmbedInstall(body.ModelID, strings.TrimSpace(body.MirrorURL), activate)
 	if err != nil {
 		writeMemoryErr(w, err)
@@ -473,16 +320,10 @@ func (s *HTTPServer) handleMemoryLocalEmbedInstall(w http.ResponseWriter, r *htt
 	}
 	writeJSON(w, http.StatusAccepted, st)
 }
-
 func (s *HTTPServer) handleMemoryLocalEmbedCancel(w http.ResponseWriter, r *http.Request) {
 	cancelled := s.hub.CancelLocalEmbedInstall()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"cancelled": cancelled,
-		"status":    s.hub.LocalEmbedStatus(),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": cancelled, "status": s.hub.LocalEmbedStatus()})
 }
-
 func (s *HTTPServer) handleMemoryLocalEmbedUninstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ModelID       string `json:"modelId,omitempty"`
@@ -501,12 +342,7 @@ func (s *HTTPServer) handleMemoryLocalEmbedUninstall(w http.ResponseWriter, r *h
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-
 func (s *HTTPServer) handleMemoryLocalEmbedStop(w http.ResponseWriter, r *http.Request) {
 	stopped := s.hub.StopLocalEmbedServer()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"stopped": stopped,
-		"status":  s.hub.LocalEmbedStatus(),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "stopped": stopped, "status": s.hub.LocalEmbedStatus()})
 }

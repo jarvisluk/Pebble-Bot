@@ -10,19 +10,13 @@ import (
 )
 
 const ScopedTokenPrefix = "pbl_s_"
-
 const defaultScopedTokenTTL = 24 * time.Hour
 
 type ScopedTokenClaims struct {
-	BotID           string
-	TaskID          string
-	DeviceID        string
-	Role            string
-	CanApprove      bool
-	CanManageBots   bool
-	DynamicApprove  bool
-	AllowedProjects []string
-	ExpiresAt       time.Time
+	BotID, TaskID, DeviceID, Role             string
+	CanApprove, CanManageBots, DynamicApprove bool
+	AllowedProjects                           []string
+	ExpiresAt                                 time.Time
 }
 
 func (h *Hub) botAllowedProjects(botID string) []string {
@@ -50,11 +44,14 @@ func (h *Hub) botAllowedProjects(botID string) []string {
 	}
 	return raw
 }
-
 func hashScopedToken(token string) [32]byte {
+	var buf [128]byte
+	if len(token) <= len(buf) {
+		n := copy(buf[:], token)
+		return sha256.Sum256(buf[:n])
+	}
 	return sha256.Sum256([]byte(token))
 }
-
 func HashScopedTokenHex(token string) string {
 	tok := strings.TrimSpace(token)
 	if tok == "" {
@@ -63,76 +60,13 @@ func HashScopedTokenHex(token string) string {
 	sum := hashScopedToken(tok)
 	return hex.EncodeToString(sum[:])
 }
-
-func (h *Hub) RestoreScopedTokenHash(hashHex string, claims ScopedTokenClaims) func() {
-	if h == nil {
-		return func() {}
-	}
-	raw, err := hex.DecodeString(strings.TrimSpace(hashHex))
-	if err != nil || len(raw) != sha256.Size {
-		return func() {}
-	}
-	var key [32]byte
-	copy(key[:], raw)
-
+func (h *Hub) normalizeScopedClaims(claims ScopedTokenClaims, now time.Time) ScopedTokenClaims {
 	claims.BotID = strings.TrimSpace(claims.BotID)
 	claims.TaskID = strings.TrimSpace(claims.TaskID)
 	claims.DeviceID = strings.TrimSpace(claims.DeviceID)
 	claims.Role = strings.TrimSpace(claims.Role)
 	if strings.EqualFold(claims.Role, "computer_use") {
-		claims.CanApprove = false
-		claims.CanManageBots = false
-		claims.DynamicApprove = false
-	}
-	if claims.TaskID != "" {
-		claims.CanManageBots = false
-	}
-	if len(claims.AllowedProjects) > 0 {
-		if norm, nErr := config.NormalizeAllowedProjects(claims.AllowedProjects); nErr == nil {
-			claims.AllowedProjects = norm
-		} else {
-			claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
-		}
-	}
-	if len(claims.AllowedProjects) == 0 && claims.BotID != "" {
-		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
-	}
-	if claims.ExpiresAt.IsZero() {
-		claims.ExpiresAt = time.Now().Add(defaultScopedTokenTTL)
-	}
-
-	h.scopedTokensMu.Lock()
-	if h.scopedTokens == nil {
-		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
-	}
-	h.scopedTokens[key] = claims
-	h.scopedTokensMu.Unlock()
-
-	return func() {
-		h.scopedTokensMu.Lock()
-		delete(h.scopedTokens, key)
-		h.scopedTokensMu.Unlock()
-	}
-}
-
-func generateScopedToken() string {
-	var raw [32]byte
-	_, _ = rand.Read(raw[:])
-	return ScopedTokenPrefix + hex.EncodeToString(raw[:])
-}
-
-func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
-	if h == nil {
-		return ""
-	}
-	claims.BotID = strings.TrimSpace(claims.BotID)
-	claims.TaskID = strings.TrimSpace(claims.TaskID)
-	claims.DeviceID = strings.TrimSpace(claims.DeviceID)
-	claims.Role = strings.TrimSpace(claims.Role)
-	if strings.EqualFold(claims.Role, "computer_use") {
-		claims.CanApprove = false
-		claims.CanManageBots = false
-		claims.DynamicApprove = false
+		claims.CanApprove, claims.CanManageBots, claims.DynamicApprove = false, false, false
 	}
 	if claims.TaskID != "" {
 		claims.CanManageBots = false
@@ -147,33 +81,79 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	if len(claims.AllowedProjects) == 0 && claims.BotID != "" {
 		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
 	}
-	now := time.Now()
 	if claims.ExpiresAt.IsZero() {
 		claims.ExpiresAt = now.Add(defaultScopedTokenTTL)
 	}
-
-	tok := generateScopedToken()
-	key := hashScopedToken(tok)
-
+	return claims
+}
+func (h *Hub) RestoreScopedTokenHash(hashHex string, claims ScopedTokenClaims) func() {
+	if h == nil {
+		return func() {}
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(hashHex))
+	if err != nil || len(raw) != sha256.Size {
+		return func() {}
+	}
+	var key [32]byte
+	copy(key[:], raw)
+	claims = h.normalizeScopedClaims(claims, time.Now())
 	h.scopedTokensMu.Lock()
 	if h.scopedTokens == nil {
 		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
 	}
-	for k, c := range h.scopedTokens {
-		if !c.ExpiresAt.IsZero() && now.After(c.ExpiresAt) {
-			delete(h.scopedTokens, k)
+	h.scopedTokens[key] = claims
+	h.scopedTokensMu.Unlock()
+	return func() {
+		h.scopedTokensMu.Lock()
+		delete(h.scopedTokens, key)
+		h.scopedTokensMu.Unlock()
+	}
+}
+func generateScopedToken() string {
+	var raw [32]byte
+	_, _ = rand.Read(raw[:])
+	var dst [len(ScopedTokenPrefix) + 64]byte
+	copy(dst[:], ScopedTokenPrefix)
+	hex.Encode(dst[len(ScopedTokenPrefix):], raw[:])
+	return string(dst[:])
+}
+func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
+	if h == nil {
+		return ""
+	}
+	now := time.Now()
+	claims = h.normalizeScopedClaims(claims, now)
+	tok := generateScopedToken()
+	key := hashScopedToken(tok)
+	h.scopedTokensMu.Lock()
+	if h.scopedTokens == nil {
+		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
+	}
+	h.scopedTokenSweep++
+	if h.scopedTokenSweep&63 == 0 {
+		for k, c := range h.scopedTokens {
+			if !c.ExpiresAt.IsZero() && now.After(c.ExpiresAt) {
+				delete(h.scopedTokens, k)
+			}
 		}
 	}
 	h.scopedTokens[key] = claims
 	h.scopedTokensMu.Unlock()
 	return tok
 }
-
 func (h *Hub) GetOrIssueBotToken(botID string) string {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
 		return ""
 	}
+	h.scopedTokensMu.RLock()
+	if existing := h.botScopedTokens[botID]; existing != "" {
+		if claims, ok := h.scopedTokens[hashScopedToken(existing)]; ok && (claims.ExpiresAt.IsZero() || time.Now().Before(claims.ExpiresAt)) {
+			h.scopedTokensMu.RUnlock()
+			return existing
+		}
+	}
+	h.scopedTokensMu.RUnlock()
 	h.scopedTokensMu.Lock()
 	if h.botScopedTokens == nil {
 		h.botScopedTokens = make(map[string]string)
@@ -189,15 +169,10 @@ func (h *Hub) GetOrIssueBotToken(botID string) string {
 	if h.scopedTokens == nil {
 		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
 	}
-	h.scopedTokens[key] = ScopedTokenClaims{
-		BotID:          botID,
-		DynamicApprove: true,
-	}
-	h.botScopedTokens[botID] = tok
+	h.scopedTokens[key], h.botScopedTokens[botID] = ScopedTokenClaims{BotID: botID, DynamicApprove: true}, tok
 	h.scopedTokensMu.Unlock()
 	return tok
 }
-
 func (h *Hub) RotateBotToken(botID string) string {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
@@ -205,7 +180,6 @@ func (h *Hub) RotateBotToken(botID string) string {
 	}
 	tok := generateScopedToken()
 	key := hashScopedToken(tok)
-
 	h.scopedTokensMu.Lock()
 	if h.botScopedTokens == nil {
 		h.botScopedTokens = make(map[string]string)
@@ -216,25 +190,20 @@ func (h *Hub) RotateBotToken(botID string) string {
 	if prev := h.botScopedTokens[botID]; prev != "" {
 		delete(h.scopedTokens, hashScopedToken(prev))
 	}
-	h.scopedTokens[key] = ScopedTokenClaims{
-		BotID:          botID,
-		DynamicApprove: true,
-	}
-	h.botScopedTokens[botID] = tok
+	h.scopedTokens[key], h.botScopedTokens[botID] = ScopedTokenClaims{BotID: botID, DynamicApprove: true}, tok
 	h.scopedTokensMu.Unlock()
 	return tok
 }
-
 func (h *Hub) RevokeScopedToken(token string) {
-	if h == nil || strings.TrimSpace(token) == "" {
+	tok := strings.TrimSpace(token)
+	if h == nil || tok == "" {
 		return
 	}
-	key := hashScopedToken(strings.TrimSpace(token))
+	key := hashScopedToken(tok)
 	h.scopedTokensMu.Lock()
 	delete(h.scopedTokens, key)
 	h.scopedTokensMu.Unlock()
 }
-
 func (h *Hub) RevokeBotToken(botID string) {
 	botID = strings.TrimSpace(botID)
 	if h == nil || botID == "" {
@@ -247,7 +216,6 @@ func (h *Hub) RevokeBotToken(botID string) {
 	}
 	h.scopedTokensMu.Unlock()
 }
-
 func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	if h == nil {
 		return ScopedTokenClaims{}, false
@@ -256,25 +224,26 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	if !strings.HasPrefix(tok, ScopedTokenPrefix) {
 		return ScopedTokenClaims{}, false
 	}
-	key := hashScopedToken(tok)
-	now := time.Now()
-
-	h.scopedTokensMu.Lock()
+	key, now := hashScopedToken(tok), time.Now()
+	h.scopedTokensMu.RLock()
 	claims, ok := h.scopedTokens[key]
-	if ok && !claims.ExpiresAt.IsZero() && now.After(claims.ExpiresAt) {
-		delete(h.scopedTokens, key)
-		ok = false
-	}
-	if ok {
-		claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
-	}
-	h.scopedTokensMu.Unlock()
+	h.scopedTokensMu.RUnlock()
 	if !ok {
 		return ScopedTokenClaims{}, false
 	}
+	if !claims.ExpiresAt.IsZero() && now.After(claims.ExpiresAt) {
+		h.scopedTokensMu.Lock()
+		if cur, still := h.scopedTokens[key]; still && !cur.ExpiresAt.IsZero() && now.After(cur.ExpiresAt) {
+			delete(h.scopedTokens, key)
+		}
+		h.scopedTokensMu.Unlock()
+		return ScopedTokenClaims{}, false
+	}
+	if len(claims.AllowedProjects) > 0 {
+		claims.AllowedProjects = config.CloneAllowedProjects(claims.AllowedProjects)
+	}
 	if strings.EqualFold(claims.Role, "computer_use") {
-		claims.CanApprove = false
-		claims.CanManageBots = false
+		claims.CanApprove, claims.CanManageBots = false, false
 	} else if claims.TaskID != "" {
 		claims.CanManageBots = false
 	} else if claims.DynamicApprove && claims.BotID != "" {

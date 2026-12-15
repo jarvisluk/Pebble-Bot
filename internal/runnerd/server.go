@@ -20,68 +20,46 @@ import (
 	"time"
 )
 
-const (
-	maxBufferedEventsPerRun  = 16384
-	completedRunRetentionTTL = 2 * time.Hour
-	upgradeDrainGraceTTL     = 5 * time.Minute
-	runnerTextBatchDelay     = 16 * time.Millisecond
-	runnerTextBatchBytes     = 512
-	runnerSteerDeliverTimeout = 7 * time.Second
-)
+const maxBufferedEventsPerRun, completedRunRetentionTTL, upgradeDrainGraceTTL, runnerTextBatchDelay, runnerTextBatchBytes, runnerSteerDeliverTimeout = 16384, 2 * time.Hour, 5 * time.Minute, 16 * time.Millisecond, 512, 7 * time.Second
 
 type ServerOptions struct {
-	StateDir   string
-	Version    string
-	Commit     string
-	BinaryPath string
-	Registry   *harness.Registry
+	StateDir, Version, Commit, BinaryPath string
+	Registry                              *harness.Registry
 }
-
 type pendingQuestion struct {
 	reqID  string
 	req    harness.QuestionRequest
 	respCh chan questionReply
 }
-
 type questionReply struct {
 	resp harness.QuestionResponse
 	err  error
 }
-
 type pendingPermission struct {
 	reqID  string
 	req    harness.PermissionRequest
 	respCh chan permissionReply
 }
-
 type permissionReply struct {
 	resp harness.PermissionResponse
 	err  error
 }
-
 type managedRun struct {
-	runID       string
-	ownerKind   string
-	ownerID     string
-	harnessKind string
-	startedAt   string
-
-	mu           sync.Mutex
-	status       string
-	finished     bool
-	finishedAt   string
-	baseSeq      int64
-	lastSeq      int64
-	events       []Frame
-	notify       chan struct{}
-	subEpoch     uint64
-	subReplaced  chan struct{}
-	cancel       context.CancelCauseFunc
-	cancelReason string
-	steerCh      chan harness.SteerRequest
-
-	pendingQ *pendingQuestion
-	pendingP *pendingPermission
+	runID, ownerKind, ownerID, harnessKind, startedAt string
+	mu                                                sync.Mutex
+	status                                            string
+	finished                                          bool
+	finishedAt                                        string
+	baseSeq, lastSeq                                  int64
+	events                                            []Frame
+	notify                                            chan struct{}
+	subEpoch                                          uint64
+	subReplaced                                       chan struct{}
+	cancel                                            context.CancelCauseFunc
+	cancelReason                                      string
+	steerCh                                           chan harness.SteerRequest
+	pendingQ                                          *pendingQuestion
+	pendingP                                          *pendingPermission
 }
 
 func (r *managedRun) signal() {
@@ -90,18 +68,14 @@ func (r *managedRun) signal() {
 	default:
 	}
 }
-
 func (r *managedRun) appendEventLocked(f Frame) int64 {
 	r.lastSeq++
-	f.Seq = r.lastSeq
-	f.RunID = r.runID
+	f.Seq, f.RunID = r.lastSeq, r.runID
 	if len(r.events) == 0 {
 		r.baseSeq = f.Seq
 	} else if len(r.events) >= maxBufferedEventsPerRun {
 		trim := maxBufferedEventsPerRun / 4
-		if trim < 1 {
-			trim = 1
-		}
+		trim = max(trim, 1)
 		if trim > len(r.events) {
 			trim = len(r.events)
 		}
@@ -111,7 +85,6 @@ func (r *managedRun) appendEventLocked(f Frame) int64 {
 	r.events = append(r.events, f)
 	return f.Seq
 }
-
 func (r *managedRun) sliceEventsAfterLocked(cursor int64) []Frame {
 	n := len(r.events)
 	if n == 0 || cursor >= r.lastSeq {
@@ -136,10 +109,7 @@ type runChunkBatcher struct {
 	timer *time.Timer
 }
 
-func newRunChunkBatcher(run *managedRun) *runChunkBatcher {
-	return &runChunkBatcher{run: run}
-}
-
+func newRunChunkBatcher(run *managedRun) *runChunkBatcher { return &runChunkBatcher{run: run} }
 func (b *runChunkBatcher) append(kind, chunk string) {
 	if chunk == "" {
 		return
@@ -157,13 +127,11 @@ func (b *runChunkBatcher) append(kind, chunk string) {
 	}
 	b.mu.Unlock()
 }
-
 func (b *runChunkBatcher) Flush() {
 	b.mu.Lock()
 	b.flushLocked()
 	b.mu.Unlock()
 }
-
 func (b *runChunkBatcher) flushLocked() {
 	if b.timer != nil {
 		b.timer.Stop()
@@ -172,8 +140,7 @@ func (b *runChunkBatcher) flushLocked() {
 	if b.buf.Len() == 0 {
 		return
 	}
-	kind := b.kind
-	text := b.buf.String()
+	kind, text := b.kind, b.buf.String()
 	b.buf.Reset()
 	b.kind = ""
 	b.run.mu.Lock()
@@ -181,45 +148,24 @@ func (b *runChunkBatcher) flushLocked() {
 	b.run.mu.Unlock()
 	b.run.signal()
 }
-
 func (r *managedRun) summary() RunSummary {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return RunSummary{
-		RunID:            r.runID,
-		OwnerKind:        r.ownerKind,
-		OwnerID:          r.ownerID,
-		HarnessKind:      r.harnessKind,
-		Status:           r.status,
-		LastSeq:          r.lastSeq,
-		HasPendingPrompt: r.pendingQ != nil || r.pendingP != nil,
-		StartedAt:        r.startedAt,
-		FinishedAt:       r.finishedAt,
-	}
+	return RunSummary{RunID: r.runID, OwnerKind: r.ownerKind, OwnerID: r.ownerID, HarnessKind: r.harnessKind, Status: r.status, LastSeq: r.lastSeq, HasPendingPrompt: r.pendingQ != nil || r.pendingP != nil, StartedAt: r.startedAt, FinishedAt: r.finishedAt}
 }
 
 type Server struct {
-	stateDir   string
-	version    string
-	commit     string
-	binaryPath string
-	registry   *harness.Registry
-
-	network string
-	address string
-	token   string
-	meta    Meta
-
-	ln net.Listener
-
-	mu                 sync.Mutex
-	closed             bool
-	drainingForUpgrade bool
-	runs               map[string]*managedRun
-
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
+	stateDir, version, commit, binaryPath string
+	registry                              *harness.Registry
+	network, address, token               string
+	meta                                  Meta
+	ln                                    net.Listener
+	mu                                    sync.Mutex
+	closed, drainingForUpgrade            bool
+	runs                                  map[string]*managedRun
+	stopCh                                chan struct{}
+	stopOnce                              sync.Once
+	wg                                    sync.WaitGroup
 }
 
 func generateToken() (string, error) {
@@ -229,11 +175,7 @@ func generateToken() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
-
-func MetaPath(stateDir string) string {
-	return filepath.Join(stateDir, "runner.meta.json")
-}
-
+func MetaPath(stateDir string) string { return filepath.Join(stateDir, "runner.meta.json") }
 func ReadMeta(stateDir string) (Meta, error) {
 	raw, err := os.ReadFile(MetaPath(stateDir))
 	if err != nil {
@@ -245,7 +187,6 @@ func ReadMeta(stateDir string) (Meta, error) {
 	}
 	return m, nil
 }
-
 func writeMetaAtomic(stateDir string, m Meta) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
@@ -259,8 +200,7 @@ func writeMetaAtomic(stateDir string, m Meta) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	ok := false
+	tmpPath, ok := tmp.Name(), false
 	defer func() {
 		if !ok {
 			_ = tmp.Close()
@@ -285,7 +225,6 @@ func writeMetaAtomic(stateDir string, m Meta) error {
 	ok = true
 	return nil
 }
-
 func NewServer(opts ServerOptions) (*Server, error) {
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
@@ -318,17 +257,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if binPath == "" {
 		binPath, _ = os.Executable()
 	}
-	meta := Meta{
-		PID:             os.Getpid(),
-		Version:         strings.TrimSpace(opts.Version),
-		Commit:          strings.TrimSpace(opts.Commit),
-		BinaryPath:      binPath,
-		Network:         netKind,
-		Address:         actualAddr,
-		Token:           tok,
-		ProtocolVersion: ProtocolVersion,
-		StartedAt:       time.Now().UTC().Format(time.RFC3339Nano),
-	}
+	meta := Meta{PID: os.Getpid(), Version: strings.TrimSpace(opts.Version), Commit: strings.TrimSpace(opts.Commit), BinaryPath: binPath, Network: netKind, Address: actualAddr, Token: tok, ProtocolVersion: ProtocolVersion, StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	if err := writeMetaAtomic(stateDir, meta); err != nil {
 		_ = ln.Close()
 		if netKind == "unix" {
@@ -336,30 +265,12 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		}
 		return nil, err
 	}
-	s := &Server{
-		stateDir:   stateDir,
-		version:    meta.Version,
-		commit:     meta.Commit,
-		binaryPath: meta.BinaryPath,
-		registry:   opts.Registry,
-		network:    netKind,
-		address:    actualAddr,
-		token:      tok,
-		meta:       meta,
-		ln:         ln,
-		runs:       make(map[string]*managedRun),
-		stopCh:     make(chan struct{}),
-	}
+	s := &Server{stateDir: stateDir, version: meta.Version, commit: meta.Commit, binaryPath: meta.BinaryPath, registry: opts.Registry, network: netKind, address: actualAddr, token: tok, meta: meta, ln: ln, runs: make(map[string]*managedRun), stopCh: make(chan struct{})}
 	return s, nil
 }
-
-func (s *Server) Meta() Meta {
-	return s.meta
-}
-
+func (s *Server) Meta() Meta { return s.meta }
 func (s *Server) Serve(ctx context.Context) error {
 	defer s.cleanupOwnedFiles()
-
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -367,10 +278,8 @@ func (s *Server) Serve(ctx context.Context) error {
 		case <-s.stopCh:
 		}
 	}()
-
 	s.wg.Add(1)
 	go s.reapLoop()
-
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -393,7 +302,6 @@ func (s *Server) Serve(ctx context.Context) error {
 		}(conn)
 	}
 }
-
 func (s *Server) Close() {
 	s.stopOnce.Do(func() {
 		s.mu.Lock()
@@ -414,7 +322,6 @@ func (s *Server) Close() {
 		}
 	})
 }
-
 func (s *Server) cleanupOwnedFiles() {
 	cur, err := ReadMeta(s.stateDir)
 	if err == nil && cur.PID == s.meta.PID && cur.Token == s.meta.Token {
@@ -424,7 +331,6 @@ func (s *Server) cleanupOwnedFiles() {
 		}
 	}
 }
-
 func (s *Server) reapLoop() {
 	defer s.wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
@@ -439,19 +345,14 @@ func (s *Server) reapLoop() {
 		}
 	}
 }
-
 func (s *Server) pruneExpiredRuns() {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ttl := completedRunRetentionTTL
-	if s.drainingForUpgrade {
-		ttl = upgradeDrainGraceTTL
-	}
+	ttl := zzPick(s.drainingForUpgrade, upgradeDrainGraceTTL, completedRunRetentionTTL)
 	for id, r := range s.runs {
 		r.mu.Lock()
-		fin := r.finished
-		finAt := r.finishedAt
+		fin, finAt := r.finished, r.finishedAt
 		r.mu.Unlock()
 		if !fin || finAt == "" {
 			continue
@@ -461,7 +362,6 @@ func (s *Server) pruneExpiredRuns() {
 		}
 	}
 }
-
 func (s *Server) countsLocked() (active int, buffered int) {
 	for _, r := range s.runs {
 		r.mu.Lock()
@@ -474,7 +374,6 @@ func (s *Server) countsLocked() (active int, buffered int) {
 	}
 	return active, buffered
 }
-
 func (s *Server) maybeTriggerUpgradeExit() {
 	s.mu.Lock()
 	if !s.drainingForUpgrade || s.closed {
@@ -500,12 +399,9 @@ func (s *Server) maybeTriggerUpgradeExit() {
 		}()
 	}
 }
-
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
-	br := newFrameReader(conn)
-	fw := newFrameWriter(conn)
-
+	br, fw := newFrameReader(conn), newFrameWriter(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	hello, err := readFrame(br)
 	if err != nil {
@@ -516,31 +412,17 @@ func (s *Server) handleConn(conn net.Conn) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
-
 	req, err := readFrame(br)
 	if err != nil {
 		return
 	}
-
 	switch req.Kind {
 	case FramePing:
 		s.mu.Lock()
 		active, buffered := s.countsLocked()
 		draining := s.drainingForUpgrade
 		s.mu.Unlock()
-		_ = fw.Write(Frame{
-			Kind: FramePong,
-			Ping: &PingResult{
-				PID:                os.Getpid(),
-				Version:            s.version,
-				Commit:             s.commit,
-				BinaryPath:         s.binaryPath,
-				ProtocolVersion:    ProtocolVersion,
-				ActiveRuns:         active,
-				BufferedRuns:       buffered,
-				DrainingForUpgrade: draining,
-			},
-		})
+		_ = fw.Write(Frame{Kind: FramePong, Ping: &PingResult{PID: os.Getpid(), Version: s.version, Commit: s.commit, BinaryPath: s.binaryPath, ProtocolVersion: ProtocolVersion, ActiveRuns: active, BufferedRuns: buffered, DrainingForUpgrade: draining}})
 	case FrameListRuns:
 		s.mu.Lock()
 		out := make([]RunSummary, 0, len(s.runs))
@@ -607,25 +489,12 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.drainingForUpgrade = true
 		active, buffered := s.countsLocked()
 		s.mu.Unlock()
-		_ = fw.Write(Frame{
-			Kind: FramePong,
-			Ping: &PingResult{
-				PID:                os.Getpid(),
-				Version:            s.version,
-				Commit:             s.commit,
-				BinaryPath:         s.binaryPath,
-				ProtocolVersion:    ProtocolVersion,
-				ActiveRuns:         active,
-				BufferedRuns:       buffered,
-				DrainingForUpgrade: true,
-			},
-		})
+		_ = fw.Write(Frame{Kind: FramePong, Ping: &PingResult{PID: os.Getpid(), Version: s.version, Commit: s.commit, BinaryPath: s.binaryPath, ProtocolVersion: ProtocolVersion, ActiveRuns: active, BufferedRuns: buffered, DrainingForUpgrade: true}})
 		s.maybeTriggerUpgradeExit()
 	default:
 		_ = fw.Write(Frame{Kind: FrameErr, Error: fmt.Sprintf("unknown runnerd command: %s", req.Kind)})
 	}
 }
-
 func (s *Server) getOrStartRun(req StartRunRequest) (*managedRun, error) {
 	runID := strings.TrimSpace(req.RunID)
 	s.mu.Lock()
@@ -642,50 +511,35 @@ func (s *Server) getOrStartRun(req StartRunRequest) (*managedRun, error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	run := &managedRun{
-		runID:       runID,
-		ownerKind:   req.OwnerKind,
-		ownerID:     req.OwnerID,
-		harnessKind: harnessKind,
-		startedAt:   time.Now().UTC().Format(time.RFC3339Nano),
-		status:      RunStatusRunning,
-		notify:      make(chan struct{}, 1),
-	}
+	run := &managedRun{runID: runID, ownerKind: req.OwnerKind, ownerID: req.OwnerID, harnessKind: harnessKind, startedAt: time.Now().UTC().Format(time.RFC3339Nano), status: RunStatusRunning, notify: make(chan struct{}, 1)}
 	if req.Options.AllowSteer {
 		run.steerCh = make(chan harness.SteerRequest, 8)
 	}
 	s.runs[runID] = run
 	s.mu.Unlock()
-
 	s.wg.Add(1)
 	go s.executeManagedRun(run, runner, req.Options)
 	return run, nil
 }
-
 func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts SerializableRunOptions) {
 	defer s.wg.Done()
-
 	baseCtx, cancelCause := context.WithCancelCause(context.Background())
 	turnCtx, _ := harness.WithTurnTimeoutPauseGroup(baseCtx)
 	var timeoutCancel context.CancelFunc
 	if opts.TimeoutSec > 0 {
 		turnCtx, timeoutCancel = harness.NewPausableTimeout(turnCtx, time.Duration(opts.TimeoutSec)*time.Second)
 	}
-
 	run.mu.Lock()
 	run.cancel = cancelCause
 	run.mu.Unlock()
-
 	defer func() {
 		if timeoutCancel != nil {
 			timeoutCancel()
 		}
 		cancelCause(nil)
 	}()
-
 	chunkBatcher := newRunChunkBatcher(run)
 	defer chunkBatcher.Flush()
-
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	if opts.HasQuestion {
 		onQuestion = func(qCtx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
@@ -696,11 +550,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 				reqID = fmt.Sprintf("q-%d", time.Now().UnixNano())
 				req.ID = reqID
 			}
-			pq := &pendingQuestion{
-				reqID:  reqID,
-				req:    req,
-				respCh: make(chan questionReply, 1),
-			}
+			pq := &pendingQuestion{reqID: reqID, req: req, respCh: make(chan questionReply, 1)}
 			run.mu.Lock()
 			run.pendingQ = pq
 			run.mu.Unlock()
@@ -720,7 +570,6 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			}
 		}
 	}
-
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	if opts.HasPermission {
 		onPermission = func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
@@ -731,11 +580,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 				reqID = fmt.Sprintf("p-%d", time.Now().UnixNano())
 				req.ID = reqID
 			}
-			pp := &pendingPermission{
-				reqID:  reqID,
-				req:    req,
-				respCh: make(chan permissionReply, 1),
-			}
+			pp := &pendingPermission{reqID: reqID, req: req, respCh: make(chan permissionReply, 1)}
 			run.mu.Lock()
 			run.pendingP = pp
 			run.mu.Unlock()
@@ -755,35 +600,13 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			}
 		}
 	}
-
 	var steerCh <-chan harness.SteerRequest
 	if run.steerCh != nil {
 		steerCh = run.steerCh
 	}
-
 	hOpts := harness.RunOptions{
-		Bot:                      opts.Bot,
-		Prompt:                   opts.Prompt,
-		Attachments:              opts.Attachments,
-		SessionID:                opts.SessionID,
-		Ephemeral:                opts.Ephemeral,
-		NoPool:                   opts.NoPool,
-		ProbeMode:                opts.ProbeMode,
-		TextOnly:                 opts.TextOnly,
-		SkipWorkspaceWrites:      opts.SkipWorkspaceWrites,
-		WorkspaceSandbox:         opts.WorkspaceSandbox,
-		ReadOnlyPaths:            opts.ReadOnlyPaths,
-		PermissionMode:           opts.PermissionMode,
-		PlatformInstructionsPath: opts.PlatformInstructionsPath,
-		ConfigWorkspace:          opts.ConfigWorkspace,
-		SystemPromptAppend:       opts.SystemPromptAppend,
-		MCPCommand:               opts.MCPCommand,
-		MCPEnv:                   opts.MCPEnv,
-		ExtraEnv:                 opts.ExtraEnv,
-		SteerCh:                  steerCh,
-		OnText: func(chunk string) {
-			chunkBatcher.append(FrameText, chunk)
-		},
+		Bot: opts.Bot, Prompt: opts.Prompt, Attachments: opts.Attachments, SessionID: opts.SessionID, Ephemeral: opts.Ephemeral, NoPool: opts.NoPool, ProbeMode: opts.ProbeMode, TextOnly: opts.TextOnly, SkipWorkspaceWrites: opts.SkipWorkspaceWrites, WorkspaceSandbox: opts.WorkspaceSandbox, ReadOnlyPaths: opts.ReadOnlyPaths, PermissionMode: opts.PermissionMode, PlatformInstructionsPath: opts.PlatformInstructionsPath, ConfigWorkspace: opts.ConfigWorkspace, SystemPromptAppend: opts.SystemPromptAppend, MCPCommand: opts.MCPCommand, MCPEnv: opts.MCPEnv, ExtraEnv: opts.ExtraEnv, SteerCh: steerCh,
+		OnText: func(chunk string) { chunkBatcher.append(FrameText, chunk) },
 		OnTextBreak: func() {
 			chunkBatcher.Flush()
 			run.mu.Lock()
@@ -791,9 +614,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			run.mu.Unlock()
 			run.signal()
 		},
-		OnThought: func(chunk string) {
-			chunkBatcher.append(FrameThought, chunk)
-		},
+		OnThought: func(chunk string) { chunkBatcher.append(FrameThought, chunk) },
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
@@ -812,44 +633,30 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			run.mu.Unlock()
 			run.signal()
 		},
-		OnQuestion:   onQuestion,
-		OnPermission: onPermission,
+		OnQuestion: onQuestion, OnPermission: onPermission,
 	}
-
 	res, err := runner.RunTurn(turnCtx, hOpts)
 	chunkBatcher.Flush()
-
 	run.mu.Lock()
 	run.finished = true
 	run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err != nil {
 		run.status = RunStatusError
-		canceled := errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
-		reason := run.cancelReason
+		canceled, reason := errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled), run.cancelReason
 		if reason == "" {
 			if c := context.Cause(baseCtx); c != nil && !errors.Is(c, context.Canceled) {
 				reason = c.Error()
 			}
 		}
-		run.appendEventLocked(Frame{
-			Kind:         FrameRunError,
-			Error:        err.Error(),
-			Result:       res,
-			Canceled:     canceled,
-			CancelReason: reason,
-		})
+		run.appendEventLocked(Frame{Kind: FrameRunError, Error: err.Error(), Result: res, Canceled: canceled, CancelReason: reason})
 	} else {
 		run.status = RunStatusDone
-		run.appendEventLocked(Frame{
-			Kind:   FrameDone,
-			Result: res,
-		})
+		run.appendEventLocked(Frame{Kind: FrameDone, Result: res})
 	}
 	run.mu.Unlock()
 	run.signal()
 	s.maybeTriggerUpgradeExit()
 }
-
 func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, afterSeq int64) {
 	run.mu.Lock()
 	if run.subReplaced != nil {
@@ -860,7 +667,6 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 	myEpoch := run.subEpoch
 	run.subReplaced = replaced
 	run.mu.Unlock()
-
 	defer func() {
 		run.mu.Lock()
 		if run.subEpoch == myEpoch && run.subReplaced == replaced {
@@ -868,7 +674,9 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		}
 		run.mu.Unlock()
 	}()
-
+	var steerMu sync.Mutex
+	var steerClosed bool
+	var steerWG sync.WaitGroup
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
@@ -913,10 +721,19 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 					}
 				}
 			case FrameSteerRun:
-				reqID := f.ReqID
-				prompt := f.Prompt
-				attachments := f.Attachments
+				reqID, prompt, attachments := f.ReqID, f.Prompt, f.Attachments
+				steerMu.Lock()
+				if steerClosed {
+					steerMu.Unlock()
+					if reqID != "" {
+						_ = fw.Write(Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID, Error: harness.ErrSteerTurnInactive.Error()})
+					}
+					continue
+				}
+				steerWG.Add(1)
+				steerMu.Unlock()
 				go func() {
+					defer steerWG.Done()
 					err := s.steerRun(run.runID, prompt, attachments)
 					if reqID != "" {
 						resp := Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID}
@@ -931,50 +748,38 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 			}
 		}
 	}()
-
-	cursor := afterSeq
-	sentQID := ""
-	sentPID := ""
-
+	cursor, sentQID, sentPID := afterSeq, "", ""
 	for {
 		run.mu.Lock()
 		batch := run.sliceEventsAfterLocked(cursor)
 		var qFrame *Frame
 		if run.pendingQ != nil && run.pendingQ.reqID != sentQID {
 			reqCopy := run.pendingQ.req
-			qFrame = &Frame{
-				Kind:        FrameQuestionReq,
-				RunID:       run.runID,
-				ReqID:       run.pendingQ.reqID,
-				QuestionReq: &reqCopy,
-			}
-			sentQID = run.pendingQ.reqID
+			qFrame, sentQID = &Frame{Kind: FrameQuestionReq, RunID: run.runID, ReqID: run.pendingQ.reqID, QuestionReq: &reqCopy}, run.pendingQ.reqID
 		} else if run.pendingQ == nil {
 			sentQID = ""
 		}
 		var pFrame *Frame
 		if run.pendingP != nil && run.pendingP.reqID != sentPID {
 			reqCopy := run.pendingP.req
-			pFrame = &Frame{
-				Kind:          FramePermissionReq,
-				RunID:         run.runID,
-				ReqID:         run.pendingP.reqID,
-				PermissionReq: &reqCopy,
-			}
-			sentPID = run.pendingP.reqID
+			pFrame, sentPID = &Frame{Kind: FramePermissionReq, RunID: run.runID, ReqID: run.pendingP.reqID, PermissionReq: &reqCopy}, run.pendingP.reqID
 		} else if run.pendingP == nil {
 			sentPID = ""
 		}
-		finished := run.finished
-		lastSeq := run.lastSeq
+		finished, lastSeq := run.finished, run.lastSeq
 		run.mu.Unlock()
-
 		out := batch
 		if qFrame != nil {
 			out = append(out, *qFrame)
 		}
 		if pFrame != nil {
 			out = append(out, *pFrame)
+		}
+		if finished && (len(batch) > 0 && batch[len(batch)-1].Seq >= lastSeq || cursor >= lastSeq) {
+			steerMu.Lock()
+			steerClosed = true
+			steerMu.Unlock()
+			steerWG.Wait()
 		}
 		if len(out) > 0 {
 			if err := fw.WriteBatch(out); err != nil {
@@ -987,7 +792,6 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		if finished && cursor >= lastSeq {
 			return
 		}
-
 		select {
 		case <-run.notify:
 		case <-replaced:
@@ -999,7 +803,6 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		}
 	}
 }
-
 func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment) error {
 	s.mu.Lock()
 	run, ok := s.runs[runID]
@@ -1008,8 +811,7 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 		return ErrRunNotFound
 	}
 	run.mu.Lock()
-	finished := run.finished
-	ch := run.steerCh
+	finished, ch := run.finished, run.steerCh
 	run.mu.Unlock()
 	if finished {
 		return harness.ErrSteerTurnInactive
@@ -1018,11 +820,7 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 		return harness.ErrSteerNotSupported
 	}
 	resCh := make(chan error, 1)
-	req := harness.SteerRequest{
-		Prompt:      prompt,
-		Attachments: attachments,
-		ResultCh:    resCh,
-	}
+	req := harness.SteerRequest{Prompt: prompt, Attachments: attachments, ResultCh: resCh}
 	select {
 	case ch <- req:
 	case <-time.After(2 * time.Second):
@@ -1035,7 +833,6 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 		return errors.New("timed out waiting for steer delivery")
 	}
 }
-
 func (s *Server) cancelRun(runID, reason string) {
 	s.mu.Lock()
 	run, ok := s.runs[runID]
@@ -1057,7 +854,6 @@ func (s *Server) cancelRun(runID, reason string) {
 		}
 	}
 }
-
 func (s *Server) ackRun(runID string) {
 	s.mu.Lock()
 	if run, ok := s.runs[runID]; ok {

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
+	"bot-hub/internal/project"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,19 +11,14 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
-	"bot-hub/internal/project"
 )
 
 func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context|focus> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "list":
 		fs := newSubFlagSet("project list", stderr, &co)
@@ -34,7 +31,6 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "get":
 		fs := newSubFlagSet("project get", stderr, &co)
 		id := fs.String("id", "", "project ID")
@@ -45,9 +41,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectRead, "project get"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -57,29 +51,11 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "create", "add", "init":
 		fs := newSubFlagSet("project "+action, stderr, &co)
-		id := fs.String("id", "", "unique project ID slug")
-		name := fs.String("name", "", "display name")
-		desc := fs.String("description", "", "project description")
-		defaultBranch := fs.String("default-branch", "", "default branch name")
-		upstreamURL := fs.String("upstream-url", "", "optional read-only upstream Git URL (no embedded credentials)")
-		upstreamCredEnv := fs.String("upstream-cred-env", "", "optional env var name for upstream auth (e.g. GITHUB_TOKEN)")
-		upstreamInterval := fs.Int("upstream-interval", 0, "optional upstream mirror fetch interval in seconds")
-		mirrorFetch := fs.Bool("mirror-fetch", true, "enable periodic read-only upstream mirror fetch")
-		relayMode := fs.String("relay-mode", "", "relay mode (hub_mirror|external)")
-		relayURL := fs.String("relay-url", "", "external relay Git URL (required when relay-mode=external)")
-		refNamespace := fs.String("ref-namespace", "", "custom ref namespace prefix (default refs/nodes)")
-		relayCredEnv := fs.String("relay-cred-env", "", "optional env var name for external relay auth")
-		autoPush := fs.Bool("auto-push", true, "enable automatic push on local ref changes")
-		autoFetch := fs.Bool("auto-fetch", true, "enable automatic fetch on peer sync notifications")
-		interval := fs.Int("interval", 0, "periodic sync interval in seconds")
-		autoFF := fs.String("auto-ff", "", "auto fast-forward policy (off|non_current|clean_current)")
-		shadowWIP := fs.Bool("shadow-wip", false, "enable opt-in tracked dirty WIP snapshot pushing")
-		attachPath := fs.String("attach-path", "", "optional local or node repository path to attach initially")
-		attachNode := fs.String("attach-node", "", "optional target node ID for initial mount (default local)")
-		attachWorkspaceID := fs.String("attach-workspace-id", "", "optional workspace ID for initial mount")
+		id, name, desc, defaultBranch, upstreamURL, upstreamCredEnv, upstreamInterval, mirrorFetch := fs.String("id", "", "unique project ID slug"), fs.String("name", "", "display name"), fs.String("description", "", "project description"), fs.String("default-branch", "", "default branch name"), fs.String("upstream-url", "", "optional read-only upstream Git URL (no embedded credentials)"), fs.String("upstream-cred-env", "", "optional env var name for upstream auth (e.g. GITHUB_TOKEN)"), fs.Int("upstream-interval", 0, "optional upstream mirror fetch interval in seconds"), fs.Bool("mirror-fetch", true, "enable periodic read-only upstream mirror fetch")
+		relayMode, relayURL, refNamespace, relayCredEnv, autoPush, autoFetch, interval, autoFF := fs.String("relay-mode", "", "relay mode (hub_mirror|external)"), fs.String("relay-url", "", "external relay Git URL (required when relay-mode=external)"), fs.String("ref-namespace", "", "custom ref namespace prefix (default refs/nodes)"), fs.String("relay-cred-env", "", "optional env var name for external relay auth"), fs.Bool("auto-push", true, "enable automatic push on local ref changes"), fs.Bool("auto-fetch", true, "enable automatic fetch on peer sync notifications"), fs.Int("interval", 0, "periodic sync interval in seconds"), fs.String("auto-ff", "", "auto fast-forward policy (off|non_current|clean_current)")
+		shadowWIP, attachPath, attachNode, attachWorkspaceID := fs.Bool("shadow-wip", false, "enable opt-in tracked dirty WIP snapshot pushing"), fs.String("attach-path", "", "optional local or node repository path to attach initially"), fs.String("attach-node", "", "optional target node ID for initial mount (default local)"), fs.String("attach-workspace-id", "", "optional workspace ID for initial mount")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -89,12 +65,8 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		visited := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		pid := strings.TrimSpace(*id)
-		hasMount := strings.TrimSpace(*attachPath) != "" || strings.TrimSpace(*attachWorkspaceID) != ""
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
+		pid, hasMount := strings.TrimSpace(*id), strings.TrimSpace(*attachPath) != "" || strings.TrimSpace(*attachWorkspaceID) != ""
 		if pid == "" && strings.TrimSpace(*name) == "" && !hasMount {
 			return errors.New("--id, --name, or --attach-path is required")
 		}
@@ -104,29 +76,13 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if visited["upstream-interval"] && *upstreamInterval < 0 {
 			return errors.New("--upstream-interval must be >= 0")
 		}
-
-		req := pebbleapi.ProjectAddRequest{
-			ID:            pid,
-			Name:          *name,
-			Description:   *desc,
-			DefaultBranch: *defaultBranch,
-		}
+		req := pebbleapi.ProjectAddRequest{ID: pid, Name: *name, Description: *desc, DefaultBranch: *defaultBranch}
 		if visited["relay-mode"] || visited["relay-url"] || visited["ref-namespace"] || visited["relay-cred-env"] {
-			req.Relay = &project.RelayConfig{
-				Mode:         *relayMode,
-				URL:          *relayURL,
-				RefNamespace: *refNamespace,
-				CredEnvVar:   *relayCredEnv,
-			}
+			req.Relay = &project.RelayConfig{Mode: *relayMode, URL: *relayURL, RefNamespace: *refNamespace, CredEnvVar: *relayCredEnv}
 		}
 		if visited["upstream-url"] || visited["upstream-cred-env"] || visited["upstream-interval"] || visited["mirror-fetch"] {
-			u := &project.UpstreamConfig{
-				URL:        *upstreamURL,
-				CredEnvVar: *upstreamCredEnv,
-			}
-			if visited["upstream-interval"] {
-				u.IntervalSec = *upstreamInterval
-			}
+			u := &project.UpstreamConfig{URL: *upstreamURL, CredEnvVar: *upstreamCredEnv}
+			zzIf(visited["upstream-interval"], func() { u.IntervalSec = *upstreamInterval })
 			if visited["mirror-fetch"] {
 				v := *mirrorFetch
 				u.MirrorFetch = &v
@@ -134,9 +90,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			req.Upstream = u
 		}
 		if visited["auto-push"] || visited["auto-fetch"] || visited["interval"] || visited["auto-ff"] || visited["shadow-wip"] {
-			s := &project.SyncPolicy{
-				AutoFastForward: *autoFF,
-			}
+			s := &project.SyncPolicy{AutoFastForward: *autoFF}
 			if visited["auto-push"] {
 				v := *autoPush
 				s.AutoPush = &v
@@ -145,48 +99,24 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 				v := *autoFetch
 				s.AutoFetch = &v
 			}
-			if visited["interval"] {
-				s.IntervalSec = *interval
-			}
-			if visited["shadow-wip"] {
-				s.ShadowWIP = *shadowWIP
-			}
+			zzIf(visited["interval"], func() { s.IntervalSec = *interval })
+			zzIf(visited["shadow-wip"], func() { s.ShadowWIP = *shadowWIP })
 			req.Sync = s
 		}
 		if visited["attach-path"] || visited["attach-node"] || visited["attach-workspace-id"] {
 			nodeID := strings.TrimSpace(*attachNode)
 			p := resolveLocalProjectPath(*attachPath, nodeID, cwd)
-			req.InitialMount = &pebbleapi.ProjectInitialMount{
-				NodeID:      nodeID,
-				WorkspaceID: strings.TrimSpace(*attachWorkspaceID),
-				Path:        p,
-			}
+			req.InitialMount = &pebbleapi.ProjectInitialMount{NodeID: nodeID, WorkspaceID: strings.TrimSpace(*attachWorkspaceID), Path: p}
 		}
-
 		body, err := c.AddProject(ctx, req)
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "update":
 		fs := newSubFlagSet("project update", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		name := fs.String("name", "", "new display name")
-		desc := fs.String("description", "", "new description")
-		defaultBranch := fs.String("default-branch", "", "new default branch name")
-		relayMode := fs.String("relay-mode", "", "relay mode (hub_mirror|external)")
-		relayURL := fs.String("relay-url", "", "external relay Git URL")
-		refNamespace := fs.String("ref-namespace", "", "custom ref namespace prefix")
-		relayCredEnv := fs.String("relay-cred-env", "", "env var name for external relay auth")
-		upstreamURL := fs.String("upstream-url", "", "read-only upstream Git URL")
-		upstreamCredEnv := fs.String("upstream-cred-env", "", "env var name for upstream auth")
-		upstreamInterval := fs.Int("upstream-interval", 0, "upstream mirror fetch interval in seconds")
-		mirrorFetch := fs.Bool("mirror-fetch", true, "enable periodic read-only upstream mirror fetch")
-		autoPush := fs.Bool("auto-push", true, "enable automatic push on local ref changes")
-		autoFetch := fs.Bool("auto-fetch", true, "enable automatic fetch on peer sync notifications")
-		interval := fs.Int("interval", 0, "periodic sync interval in seconds")
-		autoFF := fs.String("auto-ff", "", "auto fast-forward policy (off|non_current|clean_current)")
+		id, name, desc, defaultBranch, relayMode, relayURL, refNamespace, relayCredEnv := fs.String("id", "", "project ID"), fs.String("name", "", "new display name"), fs.String("description", "", "new description"), fs.String("default-branch", "", "new default branch name"), fs.String("relay-mode", "", "relay mode (hub_mirror|external)"), fs.String("relay-url", "", "external relay Git URL"), fs.String("ref-namespace", "", "custom ref namespace prefix"), fs.String("relay-cred-env", "", "env var name for external relay auth")
+		upstreamURL, upstreamCredEnv, upstreamInterval, mirrorFetch, autoPush, autoFetch, interval, autoFF := fs.String("upstream-url", "", "read-only upstream Git URL"), fs.String("upstream-cred-env", "", "env var name for upstream auth"), fs.Int("upstream-interval", 0, "upstream mirror fetch interval in seconds"), fs.Bool("mirror-fetch", true, "enable periodic read-only upstream mirror fetch"), fs.Bool("auto-push", true, "enable automatic push on local ref changes"), fs.Bool("auto-fetch", true, "enable automatic fetch on peer sync notifications"), fs.Int("interval", 0, "periodic sync interval in seconds"), fs.String("auto-ff", "", "auto fast-forward policy (off|non_current|clean_current)")
 		shadowWIP := fs.Bool("shadow-wip", false, "enable tracked dirty WIP snapshot pushing")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -197,10 +127,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		visited := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -211,7 +138,6 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if visited["upstream-interval"] && *upstreamInterval < 0 {
 			return errors.New("--upstream-interval must be >= 0")
 		}
-
 		var req pebbleapi.ProjectUpdateRequest
 		if visited["name"] {
 			v := strings.TrimSpace(*name)
@@ -297,11 +223,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "delete", "remove":
 		fs := newSubFlagSet("project "+action, stderr, &co)
-		id := fs.String("id", "", "project ID to remove")
-		deleteMirror := fs.Bool("delete-mirror", false, "also delete the Hub bare mirror on disk")
+		id, deleteMirror := fs.String("id", "", "project ID to remove"), fs.Bool("delete-mirror", false, "also delete the Hub bare mirror on disk")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -309,9 +233,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectAdmin, "project "+action); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -321,16 +243,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "attach":
 		fs := newSubFlagSet("project attach", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		nodeID := fs.String("node", "", "target node ID (default local)")
-		workspaceID := fs.String("workspace-id", "", "existing node workspace ID")
-		path := fs.String("path", "", "repository directory path on the target node")
-		syncEnabled := fs.Bool("sync-enabled", true, "enable automatic sync on this mount")
-		autoFF := fs.String("auto-ff", "", "optional per-mount auto fast-forward override (off|non_current|clean_current)")
-		shadowWIP := fs.Bool("shadow-wip", false, "optional per-mount shadow WIP override")
+		id, nodeID, workspaceID, path, syncEnabled, autoFF, shadowWIP := fs.String("id", "", "project ID"), fs.String("node", "", "target node ID (default local)"), fs.String("workspace-id", "", "existing node workspace ID"), fs.String("path", "", "repository directory path on the target node"), fs.Bool("sync-enabled", true, "enable automatic sync on this mount"), fs.String("auto-ff", "", "optional per-mount auto fast-forward override (off|non_current|clean_current)"), fs.Bool("shadow-wip", false, "optional per-mount shadow WIP override")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -340,10 +255,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		visited := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
-
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -353,12 +265,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if strings.TrimSpace(*workspaceID) == "" && p == "" {
 			return errors.New("--workspace-id or --path is required")
 		}
-		req := pebbleapi.ProjectAttachRequest{
-			NodeID:          nID,
-			WorkspaceID:     strings.TrimSpace(*workspaceID),
-			Path:            p,
-			AutoFastForward: strings.TrimSpace(*autoFF),
-		}
+		req := pebbleapi.ProjectAttachRequest{NodeID: nID, WorkspaceID: strings.TrimSpace(*workspaceID), Path: p, AutoFastForward: strings.TrimSpace(*autoFF)}
 		if visited["sync-enabled"] {
 			v := *syncEnabled
 			req.SyncEnabled = &v
@@ -372,17 +279,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "checkout":
 		fs := newSubFlagSet("project checkout", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		dir := fs.String("dir", "", "target directory on Hub or remote node")
-		nodeID := fs.String("node", "", "target node ID (default local)")
-		workspaceName := fs.String("workspace-name", "", "optional registered workspace display name")
-		fromRef := fs.String("from-ref", "", "optional ref to check out (e.g. refs/nodes/<node>/heads/<branch>)")
-		branch := fs.String("branch", "", "optional local branch name to create/check out")
-		noUpstream := fs.Bool("no-upstream", false, "skip cloning from upstream and clone directly from relay")
-		noRegister := fs.Bool("no-register", false, "do not register the checked-out directory as a node workspace")
+		id, dir, nodeID, workspaceName, fromRef, branch, noUpstream, noRegister := fs.String("id", "", "project ID"), fs.String("dir", "", "target directory on Hub or remote node"), fs.String("node", "", "target node ID (default local)"), fs.String("workspace-name", "", "optional registered workspace display name"), fs.String("from-ref", "", "optional ref to check out (e.g. refs/nodes/<node>/heads/<branch>)"), fs.String("branch", "", "optional local branch name to create/check out"), fs.Bool("no-upstream", false, "skip cloning from upstream and clone directly from relay"), fs.Bool("no-register", false, "do not register the checked-out directory as a node workspace")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -390,9 +289,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectAdmin, "project checkout"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -402,30 +299,18 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if targetDir == "" {
 			return errors.New("--dir is required")
 		}
-		allowUpstream := !*noUpstream
-		registerWorkspace := !*noRegister
-		body, err := c.CheckoutProject(ctx, pid, pebbleapi.ProjectCheckoutRequest{
-			NodeID:            nID,
-			TargetDir:         targetDir,
-			WorkspaceName:     strings.TrimSpace(*workspaceName),
-			FromRef:           strings.TrimSpace(*fromRef),
-			Branch:            strings.TrimSpace(*branch),
-			AllowUpstream:     &allowUpstream,
-			RegisterWorkspace: &registerWorkspace,
-		})
+		allowUpstream, registerWorkspace := !*noUpstream, !*noRegister
+		body, err := c.CheckoutProject(ctx, pid, pebbleapi.ProjectCheckoutRequest{NodeID: nID, TargetDir: targetDir, WorkspaceName: strings.TrimSpace(*workspaceName), FromRef: strings.TrimSpace(*fromRef), Branch: strings.TrimSpace(*branch), AllowUpstream: &allowUpstream, RegisterWorkspace: &registerWorkspace})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "sync":
 		fs := newSubFlagSet("project sync", stderr, &co)
 		id := fs.String("id", "", "project ID")
 		var nodes multiStringFlag
 		fs.Var(&nodes, "node", "target node ID to sync (repeatable or comma-separated; defaults to all online mounted nodes)")
-		direction := fs.String("direction", "", "sync direction (both|push|fetch)")
-		noUpstream := fs.Bool("no-upstream", false, "skip read-only upstream mirror fetch")
-		autoFF := fs.String("auto-ff", "", "optional auto fast-forward override for this sync (off|non_current|clean_current)")
+		direction, noUpstream, autoFF := fs.String("direction", "", "sync direction (both|push|fetch)"), fs.Bool("no-upstream", false, "skip read-only upstream mirror fetch"), fs.String("auto-ff", "", "optional auto fast-forward override for this sync (off|non_current|clean_current)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -433,9 +318,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectSync, "project sync"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -449,17 +332,11 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			}
 		}
 		fetchUpstream := !*noUpstream
-		body, err := c.SyncProject(ctx, pid, pebbleapi.ProjectSyncRequest{
-			NodeIDs:         nodeIDs,
-			Direction:       strings.TrimSpace(*direction),
-			FetchUpstream:   &fetchUpstream,
-			AutoFastForward: strings.TrimSpace(*autoFF),
-		})
+		body, err := c.SyncProject(ctx, pid, pebbleapi.ProjectSyncRequest{NodeIDs: nodeIDs, Direction: strings.TrimSpace(*direction), FetchUpstream: &fetchUpstream, AutoFastForward: strings.TrimSpace(*autoFF)})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "status":
 		fs := newSubFlagSet("project status", stderr, &co)
 		id := fs.String("id", "", "project ID")
@@ -470,9 +347,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectRead, "project status"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -482,12 +357,9 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "log":
 		fs := newSubFlagSet("project log", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		ref := fs.String("ref", "", "full mirror ref (e.g. refs/nodes/<node>/heads/<branch> or refs/upstream/heads/main)")
-		limit := fs.Int("limit", 0, "max commits to return (default 20)")
+		id, ref, limit := fs.String("id", "", "project ID"), fs.String("ref", "", "full mirror ref (e.g. refs/nodes/<node>/heads/<branch> or refs/upstream/heads/main)"), fs.Int("limit", 0, "max commits to return (default 20)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -495,9 +367,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectRead, "project log"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -508,21 +378,14 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if *limit < 0 {
 			return errors.New("--limit must be >= 0")
 		}
-		body, err := c.GetProjectLog(ctx, pid, pebbleapi.ProjectLogRequest{
-			Ref:   *ref,
-			Limit: *limit,
-		})
+		body, err := c.GetProjectLog(ctx, pid, pebbleapi.ProjectLogRequest{Ref: *ref, Limit: *limit})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "diff":
 		fs := newSubFlagSet("project diff", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		from := fs.String("from", "", "base mirror ref")
-		to := fs.String("to", "", "target mirror ref")
-		maxBytes := fs.Int("max-bytes", 0, "maximum diff byte size (default 2097152)")
+		id, from, to, maxBytes := fs.String("id", "", "project ID"), fs.String("from", "", "base mirror ref"), fs.String("to", "", "target mirror ref"), fs.Int("max-bytes", 0, "maximum diff byte size (default 2097152)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -530,9 +393,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectRead, "project diff"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		pid := strings.TrimSpace(*id)
 		if pid == "" {
 			return errors.New("--id is required")
@@ -543,25 +404,14 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if *maxBytes < 0 {
 			return errors.New("--max-bytes must be >= 0")
 		}
-		body, err := c.GetProjectDiff(ctx, pid, pebbleapi.ProjectDiffRequest{
-			From:     *from,
-			To:       *to,
-			MaxBytes: *maxBytes,
-		})
+		body, err := c.GetProjectDiff(ctx, pid, pebbleapi.ProjectDiffRequest{From: *from, To: *to, MaxBytes: *maxBytes})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "context":
 		fs := newSubFlagSet("project context", stderr, &co)
-		id := fs.String("id", "", "project ID")
-		nodeID := fs.String("node", "", "optional target node ID (default auto: local -> online node -> Hub mirror)")
-		workspaceID := fs.String("workspace-id", "", "optional workspace ID on the target node")
-		path := fs.String("path", "", "optional directory path on local host or target node")
-		ref := fs.String("ref", "", "optional Git ref to read from Hub mirror (e.g. refs/nodes/<node>/heads/<branch>)")
-		maxChars := fs.Int("max-chars", 0, "optional max instruction characters budget")
-		format := fs.String("format", "markdown", "output format (markdown|json)")
+		id, nodeID, workspaceID, path, ref, maxChars, format := fs.String("id", "", "project ID"), fs.String("node", "", "optional target node ID (default auto: local -> online node -> Hub mirror)"), fs.String("workspace-id", "", "optional workspace ID on the target node"), fs.String("path", "", "optional directory path on local host or target node"), fs.String("ref", "", "optional Git ref to read from Hub mirror (e.g. refs/nodes/<node>/heads/<branch>)"), fs.Int("max-chars", 0, "optional max instruction characters budget"), fs.String("format", "markdown", "output format (markdown|json)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -569,12 +419,8 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if err := c.Check(pebbleapi.CapProjectRead, "project context"); err != nil {
 			return err
 		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
-		pid := strings.TrimSpace(*id)
-		nID := strings.TrimSpace(*nodeID)
-		wsID := strings.TrimSpace(*workspaceID)
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
+		pid, nID, wsID := strings.TrimSpace(*id), strings.TrimSpace(*nodeID), strings.TrimSpace(*workspaceID)
 		p := resolveLocalProjectPath(*path, nID, cwd)
 		if pid == "" && wsID == "" && p == "" {
 			return errors.New("--id, --workspace-id, or --path is required")
@@ -586,14 +432,7 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		if fmtMode != "" && fmtMode != "markdown" && fmtMode != "md" && fmtMode != "json" {
 			return fmt.Errorf("invalid --format %q (expected markdown or json)", *format)
 		}
-		body, err := c.GetProjectContext(ctx, pebbleapi.ProjectContextRequest{
-			ProjectID:   pid,
-			NodeID:      nID,
-			WorkspaceID: wsID,
-			Path:        p,
-			Ref:         strings.TrimSpace(*ref),
-			MaxChars:    *maxChars,
-		})
+		body, err := c.GetProjectContext(ctx, pebbleapi.ProjectContextRequest{ProjectID: pid, NodeID: nID, WorkspaceID: wsID, Path: p, Ref: strings.TrimSpace(*ref), MaxChars: *maxChars})
 		if err != nil {
 			return err
 		}
@@ -611,28 +450,15 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		_, err = fmt.Fprintln(stdout, md)
 		return err
-
 	case "focus":
 		fs := newSubFlagSet("project focus", stderr, &co)
-		botID := fs.String("bot", "", "target bot ID (defaults to current bot context)")
-		id := fs.String("id", "", "project ID or <projectId>@<nodeId> target")
-		nodeID := fs.String("node", "", "optional target node ID")
-		persist := fs.Bool("persist", false, "persist focus across sessions (sets bot.projectTarget; default is current session only)")
-		scope := fs.String("scope", "", "focus scope (session|persistent|all)")
-		off := fs.Bool("off", false, "clear focused project")
-		noContext := fs.Bool("no-context", false, "skip returning project context markdown")
-		maxChars := fs.Int("max-chars", 0, "optional max instruction characters budget")
+		botID, id, nodeID, persist, scope, off, noContext, maxChars := fs.String("bot", "", "target bot ID (defaults to current bot context)"), fs.String("id", "", "project ID or <projectId>@<nodeId> target"), fs.String("node", "", "optional target node ID"), fs.Bool("persist", false, "persist focus across sessions (sets bot.projectTarget; default is current session only)"), fs.String("scope", "", "focus scope (session|persistent|all)"), fs.Bool("off", false, "clear focused project"), fs.Bool("no-context", false, "skip returning project context markdown"), fs.Int("max-chars", 0, "optional max instruction characters budget")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		c := resolveClient(co, cwd)
-		targetBot := strings.TrimSpace(*botID)
-		if targetBot == "" {
-			targetBot = strings.TrimSpace(c.SelfBotID())
-		}
-		if *id == "" && fs.NArg() > 0 {
-			*id = fs.Arg(0)
-		}
+		c, targetBot := resolveClient(co, cwd), strings.TrimSpace(*botID)
+		zzIf(targetBot == "", func() { targetBot = strings.TrimSpace(c.SelfBotID()) })
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
 		rawTarget := strings.TrimSpace(*id)
 		if strings.EqualFold(rawTarget, "off") || strings.EqualFold(rawTarget, "clear") || strings.EqualFold(rawTarget, "none") {
 			*off = true
@@ -656,39 +482,26 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		effScope := strings.ToLower(strings.TrimSpace(*scope))
 		if effScope == "" {
-			if *persist {
-				effScope = "persistent"
-			} else {
-				effScope = "session"
-			}
+			effScope = zzPick(*persist, "persistent", "session")
 		} else if *persist && effScope == "session" {
 			return errors.New("--persist conflicts with --scope session")
 		}
 		if !*off {
 			nID := strings.TrimSpace(*nodeID)
-			if nID != "" && !strings.Contains(rawTarget, "@") {
-				rawTarget = rawTarget + "@" + nID
-			}
+			zzIf(nID != "" && !strings.Contains(rawTarget, "@"), func() { rawTarget = rawTarget + "@" + nID })
 		} else {
 			rawTarget = ""
 		}
 		includeCtx := !*noContext && !*off
-		body, err := c.SetBotProjectFocus(ctx, targetBot, pebbleapi.SetBotProjectFocusRequest{
-			Target:         rawTarget,
-			Scope:          effScope,
-			IncludeContext: &includeCtx,
-			MaxChars:       *maxChars,
-		})
+		body, err := c.SetBotProjectFocus(ctx, targetBot, pebbleapi.SetBotProjectFocusRequest{Target: rawTarget, Scope: effScope, IncludeContext: &includeCtx, MaxChars: *maxChars})
 		if err != nil {
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown project action %q (expected list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context|focus)", action)
 	}
 }
-
 func resolveLocalProjectPath(rawPath, nodeID, cwd string) string {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {

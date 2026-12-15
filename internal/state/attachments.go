@@ -9,11 +9,7 @@ import (
 	"time"
 )
 
-const (
-	AttachmentStatusStaged    = "staged"
-	AttachmentStatusCommitted = "committed"
-	AttachmentStatusDeleted   = "deleted"
-)
+const AttachmentStatusStaged, AttachmentStatusCommitted, AttachmentStatusDeleted = "staged", "committed", "deleted"
 
 type AttachmentMetadata struct {
 	Width          int      `json:"width,omitempty"`
@@ -27,7 +23,6 @@ type AttachmentMetadata struct {
 	Summary        string   `json:"summary,omitempty"`
 	MediaFileID    string   `json:"mediaFileId,omitempty"`
 }
-
 type AttachmentRecord struct {
 	ID         string             `json:"id"`
 	BotID      string             `json:"botId"`
@@ -54,23 +49,10 @@ func (r AttachmentRecord) StorageMediaID() string {
 	}
 	return strings.TrimSpace(r.ID)
 }
-
 func (r AttachmentRecord) ToMessageMedia() MessageMedia {
 	storageID := r.StorageMediaID()
-	return MessageMedia{
-		ID:       r.ID,
-		Kind:     r.Kind,
-		URL:      "/api/media/" + storageID,
-		MimeType: r.MimeType,
-		Name:     r.Filename,
-		Size:     r.Size,
-		BlobHash: r.BlobHash,
-		SHA256:   r.SHA256,
-		Width:    r.Meta.Width,
-		Height:   r.Meta.Height,
-	}
+	return MessageMedia{ID: r.ID, Kind: r.Kind, URL: "/api/media/" + storageID, MimeType: r.MimeType, Name: r.Filename, Size: r.Size, BlobHash: r.BlobHash, SHA256: r.SHA256, Width: r.Meta.Width, Height: r.Meta.Height}
 }
-
 func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -90,23 +72,16 @@ func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
 	} else {
 		rec.UpdatedAt = NormalizeTimestampUTC(rec.UpdatedAt)
 	}
-	if strings.TrimSpace(rec.ExpiresAt) != "" {
-		rec.ExpiresAt = NormalizeTimestampUTC(rec.ExpiresAt)
-	}
-	if strings.TrimSpace(rec.Status) == "" {
-		rec.Status = AttachmentStatusStaged
-	}
-	if strings.TrimSpace(rec.Kind) == "" {
-		rec.Kind = "file"
-	}
-	if strings.TrimSpace(rec.MimeType) == "" {
-		rec.MimeType = "application/octet-stream"
-	}
+	zzIf(strings.TrimSpace(rec.ExpiresAt) != "", func() { rec.ExpiresAt = NormalizeTimestampUTC(rec.ExpiresAt) })
+	zzIf(strings.TrimSpace(rec.Status) == "", func() { rec.Status = AttachmentStatusStaged })
+	zzIf(strings.TrimSpace(rec.Kind) == "", func() { rec.Kind = "file" })
+	zzIf(strings.TrimSpace(rec.MimeType) == "", func() { rec.MimeType = "application/octet-stream" })
 	metaJSON := "{}"
 	if b, err := json.Marshal(rec.Meta); err == nil && len(b) > 0 {
 		metaJSON = string(b)
 	}
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(
+		`
 		INSERT INTO attachments (
 			id, bot_id, session_id, message_uid, blob_hash, sha256,
 			filename, kind, mime_type, size, status, origin_host, origin_peer,
@@ -127,27 +102,18 @@ func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
 			metadata_json = excluded.metadata_json,
 			updated_at = excluded.updated_at,
 			expires_at = excluded.expires_at
-	`, id, strings.TrimSpace(rec.BotID), strings.TrimSpace(rec.SessionID), strings.TrimSpace(rec.MessageUID),
-		strings.TrimSpace(rec.BlobHash), strings.ToLower(strings.TrimSpace(rec.SHA256)),
-		strings.TrimSpace(rec.Filename), strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.MimeType),
-		rec.Size, strings.TrimSpace(rec.Status), strings.TrimSpace(rec.OriginHost), strings.TrimSpace(rec.OriginPeer),
-		metaJSON, rec.CreatedAt, rec.UpdatedAt, rec.ExpiresAt)
+	`,
+		id, strings.TrimSpace(rec.BotID), strings.TrimSpace(rec.SessionID), strings.TrimSpace(rec.MessageUID), strings.TrimSpace(rec.BlobHash), strings.ToLower(strings.TrimSpace(rec.SHA256)), strings.TrimSpace(rec.Filename), strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.MimeType), rec.Size, strings.TrimSpace(rec.Status), strings.TrimSpace(rec.OriginHost), strings.TrimSpace(rec.OriginPeer), metaJSON, rec.CreatedAt, rec.UpdatedAt, rec.ExpiresAt,
+	)
 	return err
 }
-
 func scanAttachmentRow(scan func(dest ...any) error) (AttachmentRecord, error) {
 	var rec AttachmentRecord
 	var metaJSON string
-	if err := scan(
-		&rec.ID, &rec.BotID, &rec.SessionID, &rec.MessageUID, &rec.BlobHash, &rec.SHA256,
-		&rec.Filename, &rec.Kind, &rec.MimeType, &rec.Size, &rec.Status, &rec.OriginHost, &rec.OriginPeer,
-		&metaJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.ExpiresAt,
-	); err != nil {
+	if err := scan(&rec.ID, &rec.BotID, &rec.SessionID, &rec.MessageUID, &rec.BlobHash, &rec.SHA256, &rec.Filename, &rec.Kind, &rec.MimeType, &rec.Size, &rec.Status, &rec.OriginHost, &rec.OriginPeer, &metaJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.ExpiresAt); err != nil {
 		return AttachmentRecord{}, err
 	}
-	if strings.TrimSpace(metaJSON) != "" {
-		_ = json.Unmarshal([]byte(metaJSON), &rec.Meta)
-	}
+	zzIf(strings.TrimSpace(metaJSON) != "", func() { _ = json.Unmarshal([]byte(metaJSON), &rec.Meta) })
 	return rec, nil
 }
 
@@ -175,7 +141,6 @@ func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
 	}
 	return rec, true, nil
 }
-
 func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return AttachmentRecord{}, false, nil
@@ -184,13 +149,16 @@ func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool,
 	if h == "" {
 		return AttachmentRecord{}, false, nil
 	}
-	row := s.db.QueryRow(`
+	row := s.db.QueryRow(
+		`
 		SELECT `+attachmentSelectCols+`
 		FROM attachments
 		WHERE sha256 = ? AND status != ?
 		ORDER BY created_at DESC
 		LIMIT 1
-	`, h, AttachmentStatusDeleted)
+	`,
+		h, AttachmentStatusDeleted,
+	)
 	rec, err := scanAttachmentRow(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AttachmentRecord{}, false, nil
@@ -200,39 +168,37 @@ func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool,
 	}
 	return rec, true, nil
 }
-
 func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]AttachmentRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	botID = strings.TrimSpace(botID)
-	sessionID = strings.TrimSpace(sessionID)
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 500 {
-		limit = 500
-	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	botID, sessionID = strings.TrimSpace(botID), strings.TrimSpace(sessionID)
+	zzIf(limit <= 0, func() { limit = 50 })
+	limit = min(limit, 500)
+	var rows *sql.Rows
+	var err error
 	if sessionID != "" {
-		rows, err = s.db.Query(`
+		rows, err = s.db.Query(
+			`
 			SELECT `+attachmentSelectCols+`
 			FROM attachments
 			WHERE bot_id = ? AND session_id = ? AND status = ?
 			ORDER BY created_at DESC
 			LIMIT ?
-		`, botID, sessionID, AttachmentStatusCommitted, limit)
+		`,
+			botID, sessionID, AttachmentStatusCommitted, limit,
+		)
 	} else {
-		rows, err = s.db.Query(`
+		rows, err = s.db.Query(
+			`
 			SELECT `+attachmentSelectCols+`
 			FROM attachments
 			WHERE bot_id = ? AND status = ?
 			ORDER BY created_at DESC
 			LIMIT ?
-		`, botID, AttachmentStatusCommitted, limit)
+		`,
+			botID, AttachmentStatusCommitted, limit,
+		)
 	}
 	if err != nil {
 		return nil, err
@@ -248,7 +214,6 @@ func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]Attach
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) CommitAttachments(ids []string, sessionID, messageUID string) error {
 	if s == nil || s.db == nil || len(ids) == 0 {
 		return nil
@@ -272,8 +237,7 @@ func (s *Store) CommitAttachments(ids []string, sessionID, messageUID string) er
 		return err
 	}
 	defer stmt.Close()
-	sid := strings.TrimSpace(sessionID)
-	muid := strings.TrimSpace(messageUID)
+	sid, muid := strings.TrimSpace(sessionID), strings.TrimSpace(messageUID)
 	for _, rawID := range ids {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -285,27 +249,27 @@ func (s *Store) CommitAttachments(ids []string, sessionID, messageUID string) er
 	}
 	return tx.Commit()
 }
-
 func (s *Store) UpdateAttachmentBlobHash(id, blobHash, originPeer string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	id = strings.TrimSpace(id)
-	blobHash = strings.TrimSpace(blobHash)
+	id, blobHash = strings.TrimSpace(id), strings.TrimSpace(blobHash)
 	if id == "" || blobHash == "" {
 		return nil
 	}
 	now := formatFixedUTC(time.Now().UTC())
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(
+		`
 		UPDATE attachments
 		SET blob_hash = ?,
 			origin_peer = CASE WHEN ? != '' THEN ? ELSE origin_peer END,
 			updated_at = ?
 		WHERE id = ?
-	`, blobHash, strings.TrimSpace(originPeer), strings.TrimSpace(originPeer), now, id)
+	`,
+		blobHash, strings.TrimSpace(originPeer), strings.TrimSpace(originPeer), now, id,
+	)
 	return err
 }
-
 func (s *Store) DeleteAttachment(id string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -317,22 +281,22 @@ func (s *Store) DeleteAttachment(id string) error {
 	_, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, id)
 	return err
 }
-
 func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]AttachmentRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	if limit <= 0 {
-		limit = 200
-	}
+	zzIf(limit <= 0, func() { limit = 200 })
 	cutoff := formatFixedUTC(now.UTC())
-	rows, err := s.db.Query(`
+	rows, err := s.db.Query(
+		`
 		SELECT `+attachmentSelectCols+`
 		FROM attachments
 		WHERE status = ? AND expires_at != '' AND expires_at <= ?
 		ORDER BY expires_at ASC
 		LIMIT ?
-	`, AttachmentStatusStaged, cutoff, limit)
+	`,
+		AttachmentStatusStaged, cutoff, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +311,6 @@ func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]Attach
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -358,14 +321,16 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	}
 	pattern := fmt.Sprintf(`%%"mediaFileId":"%s"%%`, storageID)
 	var count int
-	err := s.db.QueryRow(`
+	err := s.db.QueryRow(
+		`
 		SELECT COUNT(*)
 		FROM attachments
 		WHERE status != ? AND (id = ? OR metadata_json LIKE ?)
-	`, AttachmentStatusDeleted, storageID, pattern).Scan(&count)
+	`,
+		AttachmentStatusDeleted, storageID, pattern,
+	).Scan(&count)
 	return count, err
 }
-
 func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -375,10 +340,13 @@ func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
 		return 0, nil
 	}
 	var count int
-	err := s.db.QueryRow(`
+	err := s.db.QueryRow(
+		`
 		SELECT COUNT(*)
 		FROM attachments
 		WHERE status != ? AND blob_hash = ?
-	`, AttachmentStatusDeleted, h).Scan(&count)
+	`,
+		AttachmentStatusDeleted, h,
+	).Scan(&count)
 	return count, err
 }

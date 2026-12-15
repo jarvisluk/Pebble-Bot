@@ -2,6 +2,7 @@ package update
 
 import (
 	"bot-hub/internal/fetchutil"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,20 +16,7 @@ import (
 	"time"
 )
 
-const (
-	DefaultRepo    = "jarvisluk/pebble"
-	DefaultAPIBase = "https://api.github.com"
-
-	ChannelStable     = "stable"
-	ChannelPrerelease = "prerelease"
-
-	ErrCodeRateLimited     = "rate_limited"
-	ErrCodeNetwork         = "network_error"
-	ErrCodeInvalidResponse = "invalid_response"
-	ErrCodeInvalidProxy    = "invalid_proxy"
-
-	maxNotesRunes = 8000
-)
+const DefaultRepo, DefaultAPIBase, ChannelStable, ChannelPrerelease, ErrCodeRateLimited, ErrCodeNetwork, ErrCodeInvalidResponse, ErrCodeInvalidProxy, maxNotesRunes = "jarvisluk/pebble", "https://api.github.com", "stable", "prerelease", "rate_limited", "network_error", "invalid_response", "invalid_proxy", 8000
 
 type ReleaseInfo struct {
 	Version     string `json:"version"`
@@ -39,11 +27,9 @@ type ReleaseInfo struct {
 	PublishedAt string `json:"publishedAt,omitempty"`
 	Prerelease  bool   `json:"prerelease,omitempty"`
 }
-
 type CheckError struct {
-	Code    string
-	Message string
-	Err     error
+	Code, Message string
+	Err           error
 }
 
 func (e *CheckError) Error() string {
@@ -58,7 +44,6 @@ func (e *CheckError) Error() string {
 	}
 	return e.Code
 }
-
 func (e *CheckError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -67,18 +52,11 @@ func (e *CheckError) Unwrap() error {
 }
 
 type Checker struct {
-	Repo              string
-	ManifestURL       string
-	WebBase           string
-	APIBase           string
-	CurrentVersion    string
-	Token             string
-	HTTPClient        *http.Client
-	DisableGHAuth     bool
-	AllowPrivateHosts bool
-	ghTokenFn         func(context.Context) string
-
-	verMu sync.RWMutex
+	Repo, ManifestURL, WebBase, APIBase, CurrentVersion, Token string
+	HTTPClient                                                 *http.Client
+	DisableGHAuth, AllowPrivateHosts                           bool
+	ghTokenFn                                                  func(context.Context) string
+	verMu                                                      sync.RWMutex
 }
 
 func (c *Checker) currentVersion() string {
@@ -86,7 +64,6 @@ func (c *Checker) currentVersion() string {
 	defer c.verMu.RUnlock()
 	return strings.TrimSpace(c.CurrentVersion)
 }
-
 func (c *Checker) SetCurrentVersion(v string) {
 	c.verMu.Lock()
 	c.CurrentVersion = strings.TrimSpace(v)
@@ -112,14 +89,12 @@ func (c *Checker) effectiveRepo() string {
 	}
 	return DefaultRepo
 }
-
 func (c *Checker) explicitManifestURL() string {
 	if v := strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_MANIFEST_URL")); v != "" {
 		return v
 	}
 	return strings.TrimSpace(c.ManifestURL)
 }
-
 func (c *Checker) explicitWebBase() string {
 	if v := strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_WEB_URL")); v != "" {
 		return strings.TrimRight(v, "/")
@@ -129,7 +104,6 @@ func (c *Checker) explicitWebBase() string {
 	}
 	return ""
 }
-
 func (c *Checker) explicitAPIBase() string {
 	if v := strings.TrimSpace(os.Getenv("PEBBLE_UPDATE_API_URL")); v != "" {
 		return strings.TrimRight(v, "/")
@@ -139,11 +113,9 @@ func (c *Checker) explicitAPIBase() string {
 	}
 	return ""
 }
-
 func (c *Checker) effectiveToken(ctx context.Context, apiBase string) string {
 	trustedGH := isTrustedGitHubAuthURL(apiBase)
 	allowHTTPSAuth := trustedGH || isHTTPSURL(apiBase) || c.AllowPrivateHosts
-
 	if v := strings.TrimSpace(c.Token); v != "" && allowHTTPSAuth {
 		return v
 	}
@@ -164,7 +136,6 @@ func (c *Checker) effectiveToken(ctx context.Context, apiBase string) string {
 	}
 	return ""
 }
-
 func ValidateProxyURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -182,15 +153,7 @@ func ValidateProxyURL(raw string) (string, error) {
 	}
 }
 
-var defaultUpdateHTTPClient = &http.Client{
-	Timeout: 15 * time.Second,
-	Transport: &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     30 * time.Second,
-	},
-}
+var defaultUpdateHTTPClient = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 16, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}}
 
 func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 	cleanProxy, err := ValidateProxyURL(proxyURL)
@@ -199,49 +162,28 @@ func (c *Checker) httpClient(proxyURL string) (*http.Client, func(), error) {
 	}
 	if cleanProxy == "" {
 		base := defaultUpdateHTTPClient
-		if c.HTTPClient != nil {
-			base = c.HTTPClient
-		}
+		zzIf(c.HTTPClient != nil, func() { base = c.HTTPClient })
 		cp := *base
 		cp.Jar = nil
 		cp.CheckRedirect = fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, base.CheckRedirect)
 		return &cp, func() {}, nil
 	}
 	u, _ := url.Parse(cleanProxy)
-	tr := &http.Transport{
-		Proxy:               http.ProxyURL(u),
-		MaxIdleConns:        4,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     15 * time.Second,
-	}
-	return &http.Client{
-		Timeout:       15 * time.Second,
-		Transport:     tr,
-		Jar:           nil,
-		CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil),
-	}, tr.CloseIdleConnections, nil
+	tr := &http.Transport{Proxy: http.ProxyURL(u), MaxIdleConns: 4, MaxIdleConnsPerHost: 4, IdleConnTimeout: 15 * time.Second}
+	return &http.Client{Timeout: 15 * time.Second, Transport: tr, Jar: nil, CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil)}, tr.CloseIdleConnections, nil
 }
-
 func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag string, cached *ReleaseInfo) (*ReleaseInfo, string, error) {
 	ch := strings.ToLower(strings.TrimSpace(channel))
-	if ch == "" {
-		ch = ChannelStable
-	}
+	ch = cmp.Or(ch, ChannelStable)
 	if ch != ChannelStable && ch != ChannelPrerelease {
 		return nil, "", fmt.Errorf("invalid update channel %q (expected stable or prerelease)", channel)
 	}
-
 	client, cleanupClient, err := c.httpClient(proxyURL)
 	if err != nil {
 		return nil, "", err
 	}
 	defer cleanupClient()
-
-	repo := c.effectiveRepo()
-	expManifest := c.explicitManifestURL()
-	expWeb := c.explicitWebBase()
-	expAPI := c.explicitAPIBase()
-
+	repo, expManifest, expWeb, expAPI := c.effectiveRepo(), c.explicitManifestURL(), c.explicitWebBase(), c.explicitAPIBase()
 	switch {
 	case expManifest != "" && expWeb == "" && expAPI == "":
 		info, etag, err := c.checkManifest(ctx, client, repo, ch, expManifest, DefaultWebBase, cachedETag, cached, false)
@@ -249,10 +191,8 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 			return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "update manifest returned HTTP 404"}
 		}
 		return info, etag, err
-
 	case expAPI != "" && expManifest == "" && expWeb == "":
 		return c.checkGitHubAPI(ctx, client, repo, ch, expAPI, cachedETag, cached, false)
-
 	case expWeb != "" && expManifest == "" && expAPI == "":
 		info, etag, err := c.checkGitHubWeb(ctx, client, repo, ch, expWeb, cachedETag, cached, false)
 		if errors.Is(err, errSourceNotFound) {
@@ -260,28 +200,14 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 		}
 		return info, etag, err
 	}
-
-	useDefaults := expManifest == "" && expWeb == "" && expAPI == ""
-	manifestURL := expManifest
-	if useDefaults {
-		manifestURL = defaultManifestURL(repo)
-	}
-	webBase := expWeb
-	if useDefaults {
-		webBase = DefaultWebBase
-	}
-	apiBase := expAPI
-	if useDefaults {
-		apiBase = DefaultAPIBase
-	}
-
+	useDefaults, manifestURL := expManifest == "" && expWeb == "" && expAPI == "", expManifest
+	zzIf(useDefaults, func() { manifestURL = defaultManifestURL(repo) })
+	webBase, apiBase := zzPick(useDefaults, DefaultWebBase, expWeb), zzPick(useDefaults, DefaultAPIBase, expAPI)
 	var lastErr error
 	if manifestURL != "" {
 		mctx, cancel := stageContext(ctx, manifestStageTimeout)
 		wb := webBase
-		if wb == "" {
-			wb = DefaultWebBase
-		}
+		wb = cmp.Or(wb, DefaultWebBase)
 		info, etag, err := c.checkManifest(mctx, client, repo, ch, manifestURL, wb, cachedETag, cached, true)
 		cancel()
 		if err == nil {
@@ -292,7 +218,6 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 		}
 		lastErr = err
 	}
-
 	if webBase != "" {
 		wctx, cancel := stageContext(ctx, webStageTimeout)
 		info, etag, err := c.checkGitHubWeb(wctx, client, repo, ch, webBase, cachedETag, cached, true)
@@ -305,29 +230,17 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 		}
 		lastErr = err
 	}
-
 	if apiBase != "" {
 		return c.checkGitHubAPI(ctx, client, repo, ch, apiBase, cachedETag, cached, true)
 	}
-
 	if errors.Is(lastErr, errSourceNotFound) {
 		return nil, "", nil
 	}
 	return nil, "", lastErr
 }
-
-func (c *Checker) checkGitHubAPI(
-	ctx context.Context,
-	client *http.Client,
-	repo, ch, base, cachedETag string,
-	cached *ReleaseInfo,
-	taggedETag bool,
-) (*ReleaseInfo, string, error) {
+func (c *Checker) checkGitHubAPI(ctx context.Context, client *http.Client, repo, ch, base, cachedETag string, cached *ReleaseInfo, taggedETag bool) (*ReleaseInfo, string, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
-	if ch == ChannelPrerelease {
-		endpoint = fmt.Sprintf("%s/repos/%s/releases?per_page=10", base, repo)
-	}
-
+	zzIf(ch == ChannelPrerelease, func() { endpoint = fmt.Sprintf("%s/repos/%s/releases?per_page=10", base, repo) })
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
@@ -340,51 +253,32 @@ func (c *Checker) checkGitHubAPI(
 	if et := matchETag(cachedETag, etagPrefixAPI, taggedETag); et != "" && cached != nil {
 		req.Header.Set("If-None-Match", et)
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", &CheckError{
-			Code:    ErrCodeNetwork,
-			Message: fmt.Sprintf("unable to reach GitHub: %v", err),
-			Err:     err,
-		}
+		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("unable to reach GitHub: %v", err), Err: err}
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusNotModified && cached != nil {
 		etag := strings.TrimSpace(resp.Header.Get("ETag"))
-		if etag == "" {
-			etag = matchETag(cachedETag, etagPrefixAPI, taggedETag)
-		}
+		zzIf(etag == "", func() { etag = matchETag(cachedETag, etagPrefixAPI, taggedETag) })
 		cp := *cached
 		return &cp, tagETag(etag, etagPrefixAPI, taggedETag), nil
 	}
-
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, "", nil
 	}
-
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, "", &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
 	}
-
-	if resp.StatusCode == http.StatusTooManyRequests ||
-		(resp.StatusCode == http.StatusForbidden && isRateLimitResponse(resp, body)) {
-		return nil, "", &CheckError{
-			Code:    ErrCodeRateLimited,
-			Message: "GitHub API rate limit reached; try again later",
-		}
+	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode == http.StatusForbidden && isRateLimitResponse(resp, body)) {
+		return nil, "", &CheckError{Code: ErrCodeRateLimited, Message: "GitHub API rate limit reached; try again later"}
 	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := extractGitHubError(body)
-		if msg == "" {
-			msg = fmt.Sprintf("GitHub API returned HTTP %d", resp.StatusCode)
-		}
+		zzIf(msg == "", func() { msg = fmt.Sprintf("GitHub API returned HTTP %d", resp.StatusCode) })
 		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: msg}
 	}
-
 	etag := tagETag(resp.Header.Get("ETag"), etagPrefixAPI, taggedETag)
 	if ch == ChannelStable {
 		var rel githubRelease
@@ -403,7 +297,6 @@ func (c *Checker) checkGitHubAPI(
 		}
 		return info, etag, nil
 	}
-
 	var list []githubRelease
 	if err := json.Unmarshal(body, &list); err != nil {
 		return nil, "", &CheckError{Code: ErrCodeInvalidResponse, Message: "invalid releases JSON from GitHub", Err: err}
@@ -419,14 +312,10 @@ func (c *Checker) checkGitHubAPI(
 			continue
 		}
 		v, _ := ParseVersion(info.Version)
-		if best == nil || Compare(v, bestVer) > 0 {
-			best = info
-			bestVer = v
-		}
+		zzIf(best == nil || Compare(v, bestVer) > 0, func() { best, bestVer = info, v })
 	}
 	return best, etag, nil
 }
-
 func toReleaseInfo(rel githubRelease, repo string) (*ReleaseInfo, bool) {
 	tag := strings.TrimSpace(rel.TagName)
 	v, ok := ParseVersion(tag)
@@ -443,21 +332,9 @@ func toReleaseInfo(rel githubRelease, repo string) (*ReleaseInfo, bool) {
 	if r := []rune(notes); len(r) > maxNotesRunes {
 		notes = string(r[:maxNotesRunes-1]) + "…"
 	}
-	name := strings.TrimSpace(rel.Name)
-	if name == "" {
-		name = tag
-	}
-	return &ReleaseInfo{
-		Version:     v.Normalized,
-		Tag:         tag,
-		Name:        name,
-		URL:         urlStr,
-		Notes:       notes,
-		PublishedAt: strings.TrimSpace(rel.PublishedAt),
-		Prerelease:  rel.Prerelease || len(v.Prerelease) > 0,
-	}, true
+	name := cmp.Or(strings.TrimSpace(rel.Name), tag)
+	return &ReleaseInfo{Version: v.Normalized, Tag: tag, Name: name, URL: urlStr, Notes: notes, PublishedAt: strings.TrimSpace(rel.PublishedAt), Prerelease: rel.Prerelease || len(v.Prerelease) > 0}, true
 }
-
 func isRateLimitResponse(resp *http.Response, body []byte) bool {
 	if resp.Header.Get("X-RateLimit-Remaining") == "0" {
 		return true
@@ -465,7 +342,6 @@ func isRateLimitResponse(resp *http.Response, body []byte) bool {
 	lower := strings.ToLower(string(body))
 	return strings.Contains(lower, "rate limit")
 }
-
 func extractGitHubError(body []byte) string {
 	var doc struct {
 		Message string `json:"message"`
@@ -475,7 +351,6 @@ func extractGitHubError(body []byte) string {
 	}
 	return ""
 }
-
 func ErrorCodeOf(err error) string {
 	var ce *CheckError
 	if errors.As(err, &ce) && ce != nil {

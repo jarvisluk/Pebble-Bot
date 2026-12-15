@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -20,37 +21,15 @@ var ErrVirtualScreenAsleep = errors.New("virtual screen is asleep")
 
 type PacketKind uint8
 
-const (
-	PacketCodecConfig PacketKind = 0x01
-	PacketVideoFrame  PacketKind = 0x02
-	PacketStillJPEG   PacketKind = 0x03
-)
-
-const (
-	CodecWireH264 uint8 = 0x01
-	CodecWireHEVC uint8 = 0x02
-	CodecWireJPEG uint8 = 0x03
-)
-
-const (
-	FlagIDR            uint8 = 0x01
-	FlagConfigIncluded uint8 = 0x02
-	FlagDiscontinuity  uint8 = 0x04
-	FlagRemoteJPEG     uint8 = 0x08
-	FlagIdleHeartbeat  uint8 = 0x10
-)
+const PacketCodecConfig, PacketVideoFrame, PacketStillJPEG PacketKind = 0x01, 0x02, 0x03
+const CodecWireH264, CodecWireHEVC, CodecWireJPEG uint8 = 0x01, 0x02, 0x03
+const FlagIDR, FlagConfigIncluded, FlagDiscontinuity, FlagRemoteJPEG, FlagIdleHeartbeat uint8 = 0x01, 0x02, 0x04, 0x08, 0x10
 
 type CodecConfigV2 struct {
-	Codec       string
-	CodecString string
-	Description []byte
-	ParamSets   [][]byte
-	Width       int
-	Height      int
-	LogicalW    int
-	LogicalH    int
-	LogicalX    int
-	LogicalY    int
+	Codec, CodecString                                    string
+	Description                                           []byte
+	ParamSets                                             [][]byte
+	Width, Height, LogicalW, LogicalH, LogicalX, LogicalY int
 }
 
 func (c CodecConfigV2) EncodePayload() []byte {
@@ -63,7 +42,6 @@ func (c CodecConfigV2) EncodePayload() []byte {
 		desc = desc[:0xFFFF]
 	}
 	isHEVC := NormalizeVideoCodec(c.Codec) == "hevc"
-
 	type psItem struct {
 		nalType uint8
 		data    []byte
@@ -88,7 +66,6 @@ func (c CodecConfigV2) EncodePayload() []byte {
 			break
 		}
 	}
-
 	size := 1 + len(codecStr) + 2 + len(desc) + 1
 	for _, it := range items {
 		size += 3 + len(it.data)
@@ -107,21 +84,15 @@ func (c CodecConfigV2) EncodePayload() []byte {
 }
 
 type VideoPacketV2 struct {
-	Kind     PacketKind
-	MsgType  uint8
-	Codec    uint8
-	Flags    uint8
-	Epoch    uint16
-	Seq      uint32
-	PTSUs    uint64
-	Width    uint16
-	Height   uint16
-	LogicalW uint16
-	LogicalH uint16
-	LogicalX int16
-	LogicalY int16
-	Config   *CodecConfigV2
-	Payload  []byte
+	Kind                              PacketKind
+	MsgType, Codec, Flags             uint8
+	Epoch                             uint16
+	Seq                               uint32
+	PTSUs                             uint64
+	Width, Height, LogicalW, LogicalH uint16
+	LogicalX, LogicalY                int16
+	Config                            *CodecConfigV2
+	Payload                           []byte
 }
 
 func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameResult, string, PowerState, error) {
@@ -129,8 +100,7 @@ func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameR
 		return nil, "", PowerStopped, errors.New("desktop engine unavailable")
 	}
 	if e.vm != nil {
-		vst := e.vm.Status()
-		if vst.Virtual && vst.PowerState != PowerRunning {
+		if vst := e.vm.Status(); vst.Virtual && vst.PowerState != PowerRunning {
 			return nil, "", vst.PowerState, ErrVirtualScreenAsleep
 		}
 	}
@@ -140,7 +110,6 @@ func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameR
 	}
 	return fr, FrameHash(fr.JPEGBase64), PowerRunning, nil
 }
-
 func FrameHash(b64 string) string {
 	if b64 == "" {
 		return ""
@@ -149,7 +118,6 @@ func FrameHash(b64 string) string {
 	_, _ = h.Write([]byte(b64))
 	return strconv.FormatUint(h.Sum64(), 16)
 }
-
 func FrameBytesHash(data []byte) string {
 	if len(data) == 0 {
 		return ""
@@ -158,7 +126,6 @@ func FrameBytesHash(data []byte) string {
 	_, _ = h.Write(data)
 	return strconv.FormatUint(h.Sum64(), 16)
 }
-
 func DecodeFrameBytes(fr *FrameResult) ([]byte, error) {
 	if fr == nil || fr.JPEGBase64 == "" {
 		return nil, errors.New("empty frame")
@@ -167,46 +134,35 @@ func DecodeFrameBytes(fr *FrameResult) ([]byte, error) {
 }
 
 type streamHubKey struct {
-	codec  string
-	preset string
+	codec, preset string
 }
 
 const subQueueDeltaCap = 4
 
 type subQueue struct {
-	mu                sync.Mutex
-	pendingConfig     *VideoPacketV2
-	pendingKey        *VideoPacketV2
-	deltas            []VideoPacketV2
-	needIDR           bool
-	markDiscontinuity bool
-	closed            bool
-	notifyCh          chan struct{}
+	mu                                 sync.Mutex
+	pendingConfig, pendingKey          *VideoPacketV2
+	deltas                             []VideoPacketV2
+	needIDR, markDiscontinuity, closed bool
+	notifyCh                           chan struct{}
 }
 
 func newSubQueue() *subQueue {
-	return &subQueue{
-		deltas:   make([]VideoPacketV2, 0, subQueueDeltaCap),
-		needIDR:  true,
-		notifyCh: make(chan struct{}, 1),
-	}
+	return &subQueue{deltas: make([]VideoPacketV2, 0, subQueueDeltaCap), needIDR: true, notifyCh: make(chan struct{}, 1)}
 }
-
 func (q *subQueue) signalLocked() {
 	select {
 	case q.notifyCh <- struct{}{}:
 	default:
 	}
 }
-
-func (q *subQueue) SeedReplay(cfg VideoPacketV2, idr VideoPacketV2, liveAhead bool) {
+func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	c := cfg
-	k := idr
+	c, k := cfg, idr
 	q.pendingConfig = &c
 	q.pendingKey = &k
 	q.deltas = q.deltas[:0]
@@ -214,7 +170,6 @@ func (q *subQueue) SeedReplay(cfg VideoPacketV2, idr VideoPacketV2, liveAhead bo
 	q.markDiscontinuity = liveAhead
 	q.signalLocked()
 }
-
 func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -222,18 +177,15 @@ func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 		return
 	}
 	if q.pendingKey != nil && q.pendingKey.Epoch != cfg.Epoch {
-		q.pendingKey = nil
-		q.needIDR = true
+		q.pendingKey, q.needIDR = nil, true
 	}
 	if len(q.deltas) > 0 && q.deltas[0].Epoch != cfg.Epoch {
-		q.deltas = q.deltas[:0]
-		q.needIDR = true
+		q.deltas, q.needIDR = q.deltas[:0], true
 	}
 	c := cfg
 	q.pendingConfig = &c
 	q.signalLocked()
 }
-
 func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -247,12 +199,10 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 			q.markDiscontinuity = false
 		}
 		p := pkt
-		q.pendingKey = &p
-		q.needIDR = false
+		q.pendingKey, q.needIDR = &p, false
 		q.signalLocked()
 		return false
 	}
-
 	if q.needIDR {
 		return false
 	}
@@ -261,13 +211,9 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		q.signalLocked()
 		return false
 	}
-
-	q.deltas = q.deltas[:0]
-	q.needIDR = true
-	q.markDiscontinuity = true
+	q.deltas, q.needIDR, q.markDiscontinuity = q.deltas[:0], true, true
 	return true
 }
-
 func (q *subQueue) Pop() (VideoPacketV2, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -289,7 +235,6 @@ func (q *subQueue) Pop() (VideoPacketV2, bool) {
 	}
 	return VideoPacketV2{}, false
 }
-
 func (q *subQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
@@ -301,29 +246,22 @@ func (q *subQueue) Close() {
 }
 
 type v1SubQueue struct {
-	mu         sync.Mutex
-	pendingKey *H264Chunk
-	deltas     []H264Chunk
-	needIDR    bool
-	closed     bool
-	notifyCh   chan struct{}
+	mu              sync.Mutex
+	pendingKey      *H264Chunk
+	deltas          []H264Chunk
+	needIDR, closed bool
+	notifyCh        chan struct{}
 }
 
 func newV1SubQueue() *v1SubQueue {
-	return &v1SubQueue{
-		deltas:   make([]H264Chunk, 0, subQueueDeltaCap),
-		needIDR:  true,
-		notifyCh: make(chan struct{}, 1),
-	}
+	return &v1SubQueue{deltas: make([]H264Chunk, 0, subQueueDeltaCap), needIDR: true, notifyCh: make(chan struct{}, 1)}
 }
-
 func (q *v1SubQueue) signalLocked() {
 	select {
 	case q.notifyCh <- struct{}{}:
 	default:
 	}
 }
-
 func (q *v1SubQueue) SeedReplay(idr H264Chunk, liveAhead bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -336,7 +274,6 @@ func (q *v1SubQueue) SeedReplay(idr H264Chunk, liveAhead bool) {
 	q.needIDR = liveAhead
 	q.signalLocked()
 }
-
 func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -346,8 +283,7 @@ func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 	if chunk.Key {
 		q.deltas = q.deltas[:0]
 		k := chunk
-		q.pendingKey = &k
-		q.needIDR = false
+		q.pendingKey, q.needIDR = &k, false
 		q.signalLocked()
 		return false
 	}
@@ -359,11 +295,9 @@ func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 		q.signalLocked()
 		return false
 	}
-	q.deltas = q.deltas[:0]
-	q.needIDR = true
+	q.deltas, q.needIDR = q.deltas[:0], true
 	return true
 }
-
 func (q *v1SubQueue) Pop() (H264Chunk, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -380,7 +314,6 @@ func (q *v1SubQueue) Pop() (H264Chunk, bool) {
 	}
 	return H264Chunk{}, false
 }
-
 func (q *v1SubQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
@@ -397,7 +330,6 @@ type streamSubscriber struct {
 	readyCh    chan struct{}
 	lastMetaOK bool
 }
-
 type streamSubscriberV2 struct {
 	id         uint64
 	queue      *subQueue
@@ -406,7 +338,6 @@ type streamSubscriberV2 struct {
 	ctrl       StreamControl
 	lastMetaOK bool
 }
-
 type subscriberStreamControl struct {
 	st    *sharedVideoStream
 	subID uint64
@@ -418,7 +349,6 @@ func (c *subscriberStreamControl) SetBitrate(kbps int) {
 	}
 	c.st.setSubscriberBitrate(c.subID, kbps)
 }
-
 func (c *subscriberStreamControl) ForceKeyframe() {
 	if c == nil || c.st == nil {
 		return
@@ -427,47 +357,38 @@ func (c *subscriberStreamControl) ForceKeyframe() {
 }
 
 type sharedVideoStream struct {
-	key            streamHubKey
-	mu             sync.Mutex
-	subs           map[uint64]*streamSubscriber
-	subsV2         map[uint64]*streamSubscriberV2
-	subBitrates    map[uint64]int
-	appliedBitrate int
-	meta           *H264Meta
-	ctrl           StreamControl
-	cancel         context.CancelFunc
-	done           chan struct{}
-	err            error
-	lastKeyReqAt   time.Time
-	graceTimer     *time.Timer
-	streamEpoch    uint16
-	lastSeq        uint32
-	lastConfigKey  string
-	lastConfig     *VideoPacketV2
-	lastIDR        *VideoPacketV2
-	lastIDRSeq     uint32
-	lastV1IDR      *H264Chunk
-	lastV1IDRSeq   uint32
+	key                 streamHubKey
+	mu                  sync.Mutex
+	subs                map[uint64]*streamSubscriber
+	subsV2              map[uint64]*streamSubscriberV2
+	subBitrates         map[uint64]int
+	appliedBitrate      int
+	meta                *H264Meta
+	ctrl                StreamControl
+	cancel              context.CancelFunc
+	done                chan struct{}
+	err                 error
+	lastKeyReqAt        time.Time
+	graceTimer          *time.Timer
+	streamEpoch         uint16
+	lastSeq             uint32
+	lastConfigKey       string
+	lastConfig, lastIDR *VideoPacketV2
+	lastIDRSeq          uint32
+	lastV1IDR           *H264Chunk
+	lastV1IDRSeq        uint32
 }
-
 type StreamHub struct {
-	mu                sync.Mutex
-	nextID            uint64
-	streams           map[streamHubKey]*sharedVideoStream
-	startFn           func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error
-	grace             time.Duration
-	firstFrameTimeout time.Duration
+	mu                       sync.Mutex
+	nextID                   uint64
+	streams                  map[streamHubKey]*sharedVideoStream
+	startFn                  func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error
+	grace, firstFrameTimeout time.Duration
 }
 
 func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error) *StreamHub {
-	return &StreamHub{
-		streams:           make(map[streamHubKey]*sharedVideoStream),
-		startFn:           startFn,
-		grace:             0,
-		firstFrameTimeout: DefaultFirstFrameWatchdog,
-	}
+	return &StreamHub{streams: make(map[streamHubKey]*sharedVideoStream), startFn: startFn, grace: 0, firstFrameTimeout: DefaultFirstFrameWatchdog}
 }
-
 func (h *StreamHub) SetFirstFrameTimeout(d time.Duration) {
 	if h == nil {
 		return
@@ -476,7 +397,6 @@ func (h *StreamHub) SetFirstFrameTimeout(d time.Duration) {
 	h.firstFrameTimeout = d
 	h.mu.Unlock()
 }
-
 func (h *StreamHub) SetGracePeriod(d time.Duration) {
 	if h == nil {
 		return
@@ -485,7 +405,6 @@ func (h *StreamHub) SetGracePeriod(d time.Duration) {
 	h.grace = d
 	h.mu.Unlock()
 }
-
 func (h *StreamHub) ActiveStreamCount() int {
 	if h == nil {
 		return 0
@@ -494,7 +413,6 @@ func (h *StreamHub) ActiveStreamCount() int {
 	defer h.mu.Unlock()
 	return len(h.streams)
 }
-
 func (h *StreamHub) Close() {
 	if h == nil {
 		return
@@ -519,46 +437,23 @@ func (h *StreamHub) Close() {
 		}
 	}
 }
-
 func (h *StreamHub) getOrCreateStreamLocked(key streamHubKey) (*sharedVideoStream, context.Context, bool) {
 	st := h.streams[key]
 	if st != nil {
 		return st, nil, false
 	}
 	sctx, scancel := context.WithCancel(context.Background())
-	st = &sharedVideoStream{
-		key:         key,
-		subs:        make(map[uint64]*streamSubscriber),
-		subsV2:      make(map[uint64]*streamSubscriberV2),
-		subBitrates: make(map[uint64]int),
-		cancel:      scancel,
-		done:        make(chan struct{}),
-	}
+	st = &sharedVideoStream{key: key, subs: make(map[uint64]*streamSubscriber), subsV2: make(map[uint64]*streamSubscriberV2), subBitrates: make(map[uint64]int), cancel: scancel, done: make(chan struct{})}
 	h.streams[key] = st
 	return st, sctx, true
 }
-
-func (h *StreamHub) Subscribe(
-	ctx context.Context,
-	preset string,
-	codec string,
-	onMeta func(H264Meta) error,
-	onReady func(StreamControl),
-	onChunk func(H264Chunk) error,
-) error {
+func (h *StreamHub) Subscribe(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
 	if h == nil || h.startFn == nil {
 		return errors.New("stream hub unavailable")
 	}
 	presetName, _ := ResolveVideoPreset(preset)
 	codecName := NormalizeVideoCodec(codec)
-	key := streamHubKey{codec: codecName, preset: presetName}
-
-	sub := &streamSubscriber{
-		queue:   newV1SubQueue(),
-		metaCh:  make(chan H264Meta, 1),
-		readyCh: make(chan struct{}, 1),
-	}
-
+	key, sub := streamHubKey{codec: codecName, preset: presetName}, &streamSubscriber{queue: newV1SubQueue(), metaCh: make(chan H264Meta, 1), readyCh: make(chan struct{}, 1)}
 	h.mu.Lock()
 	h.nextID++
 	sub.id = h.nextID
@@ -569,9 +464,7 @@ func (h *StreamHub) Subscribe(
 		st.graceTimer = nil
 	}
 	st.subs[sub.id] = sub
-	cachedMeta := st.meta
-	cachedCtrl := st.ctrl
-	needLiveIDR := false
+	cachedMeta, cachedCtrl, needLiveIDR := st.meta, st.ctrl, false
 	if st.lastV1IDR != nil {
 		replayChunk := *st.lastV1IDR
 		if len(replayChunk.Data) == 0 && len(replayChunk.AVCCData) > 0 {
@@ -588,12 +481,10 @@ func (h *StreamHub) Subscribe(
 		go h.runShared(sctx, st)
 	}
 	h.mu.Unlock()
-
 	defer func() {
 		sub.queue.Close()
 		h.unsubscribe(key, st, sub.id)
 	}()
-
 	readySent := false
 	if cachedMeta != nil && onMeta != nil {
 		if err := onMeta(*cachedMeta); err != nil {
@@ -608,7 +499,6 @@ func (h *StreamHub) Subscribe(
 	if needLiveIDR {
 		st.requestKeyframeRateLimited(150 * time.Millisecond)
 	}
-
 	deliverPending := func() error {
 		for {
 			chunk, ok := sub.queue.Pop()
@@ -617,8 +507,7 @@ func (h *StreamHub) Subscribe(
 			}
 			if !sub.lastMetaOK || (!readySent && onReady != nil) {
 				st.mu.Lock()
-				m := st.meta
-				ctrl := st.ctrl
+				m, ctrl := st.meta, st.ctrl
 				st.mu.Unlock()
 				if !sub.lastMetaOK && m != nil && onMeta != nil {
 					if err := onMeta(*m); err != nil {
@@ -638,11 +527,9 @@ func (h *StreamHub) Subscribe(
 			}
 		}
 	}
-
 	if err := deliverPending(); err != nil {
 		return err
 	}
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -683,43 +570,25 @@ func (h *StreamHub) Subscribe(
 		}
 	}
 }
-
-func (h *StreamHub) SubscribeV2(
-	ctx context.Context,
-	preset string,
-	codec string,
-	onMeta func(H264Meta) error,
-	onReady func(StreamControl),
-	onPacket func(VideoPacketV2) error,
-) error {
+func (h *StreamHub) SubscribeV2(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onPacket func(VideoPacketV2) error) error {
 	if h == nil || h.startFn == nil {
 		return errors.New("stream hub unavailable")
 	}
 	presetName, _ := ResolveVideoPreset(preset)
 	codecName := NormalizeVideoCodec(codec)
-	key := streamHubKey{codec: codecName, preset: presetName}
-
-	sub := &streamSubscriberV2{
-		queue:   newSubQueue(),
-		metaCh:  make(chan H264Meta, 1),
-		readyCh: make(chan struct{}, 1),
-	}
-
+	key, sub := streamHubKey{codec: codecName, preset: presetName}, &streamSubscriberV2{queue: newSubQueue(), metaCh: make(chan H264Meta, 1), readyCh: make(chan struct{}, 1)}
 	h.mu.Lock()
 	h.nextID++
 	sub.id = h.nextID
 	st, sctx, created := h.getOrCreateStreamLocked(key)
 	sub.ctrl = &subscriberStreamControl{st: st, subID: sub.id}
-
 	st.mu.Lock()
 	if st.graceTimer != nil {
 		st.graceTimer.Stop()
 		st.graceTimer = nil
 	}
 	st.subsV2[sub.id] = sub
-	cachedMeta := st.meta
-	hasBackendCtrl := st.ctrl != nil
-	needLiveIDR := false
+	cachedMeta, hasBackendCtrl, needLiveIDR := st.meta, st.ctrl != nil, false
 	if st.lastConfig != nil && st.lastIDR != nil {
 		replayIDR := *st.lastIDR
 		replayIDR.Flags |= FlagIdleHeartbeat
@@ -734,12 +603,10 @@ func (h *StreamHub) SubscribeV2(
 		go h.runShared(sctx, st)
 	}
 	h.mu.Unlock()
-
 	defer func() {
 		sub.queue.Close()
 		h.unsubscribe(key, st, sub.id)
 	}()
-
 	readySent := false
 	if cachedMeta != nil && onMeta != nil {
 		if err := onMeta(*cachedMeta); err != nil {
@@ -754,7 +621,6 @@ func (h *StreamHub) SubscribeV2(
 	if needLiveIDR {
 		st.requestKeyframeRateLimited(150 * time.Millisecond)
 	}
-
 	deliverPending := func() error {
 		for {
 			pkt, ok := sub.queue.Pop()
@@ -763,8 +629,7 @@ func (h *StreamHub) SubscribeV2(
 			}
 			if !sub.lastMetaOK || (!readySent && onReady != nil) {
 				st.mu.Lock()
-				m := st.meta
-				hasCtrl := st.ctrl != nil
+				m, hasCtrl := st.meta, st.ctrl != nil
 				st.mu.Unlock()
 				if !sub.lastMetaOK && m != nil && onMeta != nil {
 					if err := onMeta(*m); err != nil {
@@ -784,11 +649,9 @@ func (h *StreamHub) SubscribeV2(
 			}
 		}
 	}
-
 	if err := deliverPending(); err != nil {
 		return err
 	}
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -829,19 +692,13 @@ func (h *StreamHub) SubscribeV2(
 		}
 	}
 }
-
 func (st *sharedVideoStream) setSubscriberBitrate(subID uint64, kbps int) {
 	floorKbps, _, ceilKbps := PresetBitrateBounds(st.key.preset)
 	if st.key.preset == "low" && floorKbps > 300 {
 		floorKbps = 300
 	}
-	if kbps < floorKbps {
-		kbps = floorKbps
-	}
-	if kbps > ceilKbps {
-		kbps = ceilKbps
-	}
-
+	kbps = max(kbps, floorKbps)
+	kbps = min(kbps, ceilKbps)
 	st.mu.Lock()
 	if _, ok := st.subsV2[subID]; !ok {
 		st.mu.Unlock()
@@ -850,12 +707,10 @@ func (st *sharedVideoStream) setSubscriberBitrate(subID uint64, kbps int) {
 	st.subBitrates[subID] = kbps
 	ctrl, target, apply := st.computeTargetBitrateLocked()
 	st.mu.Unlock()
-
 	if apply && ctrl != nil {
 		ctrl.SetBitrate(target)
 	}
 }
-
 func (st *sharedVideoStream) computeTargetBitrateLocked() (StreamControl, int, bool) {
 	if st.ctrl == nil || len(st.subBitrates) == 0 {
 		return nil, 0, false
@@ -872,11 +727,9 @@ func (st *sharedVideoStream) computeTargetBitrateLocked() (StreamControl, int, b
 	st.appliedBitrate = target
 	return st.ctrl, target, true
 }
-
 func (st *sharedVideoStream) requestKeyframeRateLimited(minGap time.Duration) {
 	st.mu.Lock()
-	ctrl := st.ctrl
-	now := time.Now()
+	ctrl, now := st.ctrl, time.Now()
 	if ctrl == nil || (!st.lastKeyReqAt.IsZero() && now.Sub(st.lastKeyReqAt) < minGap) {
 		st.mu.Unlock()
 		return
@@ -885,7 +738,6 @@ func (st *sharedVideoStream) requestKeyframeRateLimited(minGap time.Duration) {
 	st.mu.Unlock()
 	ctrl.ForceKeyframe()
 }
-
 func clampUint16(v int) uint16 {
 	if v <= 0 {
 		return 0
@@ -895,7 +747,6 @@ func clampUint16(v int) uint16 {
 	}
 	return uint16(v)
 }
-
 func clampInt16(v int) int16 {
 	if v < math.MinInt16 {
 		return math.MinInt16
@@ -905,7 +756,6 @@ func clampInt16(v int) int16 {
 	}
 	return int16(v)
 }
-
 func codecWireID(codec string) uint8 {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "hevc", "h265", "h.265":
@@ -916,19 +766,11 @@ func codecWireID(codec string) uint8 {
 		return CodecWireH264
 	}
 }
-
 func buildConfigV2(codecName string, meta *H264Meta, paramSets [][]byte, codecDesc []byte) CodecConfigV2 {
-	isHEVC := NormalizeVideoCodec(codecName) == "hevc"
-	cfg := CodecConfigV2{
-		Codec: codecName,
-	}
+	isHEVC, cfg := NormalizeVideoCodec(codecName) == "hevc", CodecConfigV2{Codec: codecName}
 	if meta != nil {
-		cfg.Width = meta.Width
-		cfg.Height = meta.Height
-		cfg.LogicalW = int(math.Round(meta.LogicalWidth))
-		cfg.LogicalH = int(math.Round(meta.LogicalHeight))
-		cfg.LogicalX = int(math.Round(meta.LogicalX))
-		cfg.LogicalY = int(math.Round(meta.LogicalY))
+		cfg.Width, cfg.Height, cfg.LogicalW = meta.Width, meta.Height, int(math.Round(meta.LogicalWidth))
+		cfg.LogicalH, cfg.LogicalX, cfg.LogicalY = int(math.Round(meta.LogicalHeight)), int(math.Round(meta.LogicalX)), int(math.Round(meta.LogicalY))
 	}
 	if len(paramSets) > 0 {
 		cfg.ParamSets = make([][]byte, 0, len(paramSets))
@@ -938,7 +780,6 @@ func buildConfigV2(codecName string, meta *H264Meta, paramSets [][]byte, codecDe
 			}
 		}
 	}
-
 	if isHEVC {
 		var vps, sps, pps []byte
 		for _, ps := range cfg.ParamSets {
@@ -966,17 +807,12 @@ func buildConfigV2(codecName string, meta *H264Meta, paramSets [][]byte, codecDe
 				if len(cfg.Description) == 0 {
 					cfg.Description = built
 				}
-				if cfg.CodecString == "" {
-					cfg.CodecString = cs
-				}
+				cfg.CodecString = cmp.Or(cfg.CodecString, cs)
 			}
 		}
-		if cfg.CodecString == "" {
-			cfg.CodecString = "hvc1.1.6.L120.90"
-		}
+		cfg.CodecString = cmp.Or(cfg.CodecString, "hvc1.1.6.L120.90")
 		return cfg
 	}
-
 	var sps, pps []byte
 	for _, ps := range cfg.ParamSets {
 		clean := stripLeadingStartCode(ps)
@@ -1001,27 +837,18 @@ func buildConfigV2(codecName string, meta *H264Meta, paramSets [][]byte, codecDe
 			if len(cfg.Description) == 0 {
 				cfg.Description = built
 			}
-			if cfg.CodecString == "" {
-				cfg.CodecString = cs
-			}
+			cfg.CodecString = cmp.Or(cfg.CodecString, cs)
 		}
 	}
-	if cfg.CodecString == "" {
-		cfg.CodecString = "avc1.640028"
-	}
+	cfg.CodecString = cmp.Or(cfg.CodecString, "avc1.640028")
 	return cfg
 }
-
 func configFingerprint(codecName string, meta *H264Meta, paramSets [][]byte, codecDesc []byte) string {
 	var b bytes.Buffer
 	b.WriteString(codecName)
 	b.WriteByte('|')
 	if meta != nil {
-		fmt.Fprintf(&b, "%dx%d@%d,%d,%d,%d|",
-			meta.Width, meta.Height,
-			int(math.Round(meta.LogicalX)), int(math.Round(meta.LogicalY)),
-			int(math.Round(meta.LogicalWidth)), int(math.Round(meta.LogicalHeight)),
-		)
+		fmt.Fprintf(&b, "%dx%d@%d,%d,%d,%d|", meta.Width, meta.Height, int(math.Round(meta.LogicalX)), int(math.Round(meta.LogicalY)), int(math.Round(meta.LogicalWidth)), int(math.Round(meta.LogicalHeight)))
 	}
 	var lbuf [4]byte
 	binary.BigEndian.PutUint32(lbuf[:], uint32(len(codecDesc)))
@@ -1040,7 +867,6 @@ type lazyAnnexBCtxKey struct{}
 func withLazyAnnexB(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lazyAnnexBCtxKey{}, true)
 }
-
 func lazyAnnexBFromContext(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -1048,7 +874,6 @@ func lazyAnnexBFromContext(ctx context.Context) bool {
 	v, _ := ctx.Value(lazyAnnexBCtxKey{}).(bool)
 	return v
 }
-
 func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	defer func() {
 		h.mu.Lock()
@@ -1058,18 +883,14 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 		h.mu.Unlock()
 		close(st.done)
 	}()
-
 	h.mu.Lock()
 	ffTimeout := h.firstFrameTimeout
 	h.mu.Unlock()
-
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
-
 	firstFrameCh := make(chan struct{})
 	var firstFrameOnce sync.Once
 	var stalled atomic.Bool
-
 	if ffTimeout > 0 {
 		go func() {
 			timer := time.NewTimer(ffTimeout)
@@ -1085,30 +906,25 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 			}
 		}()
 	}
-
-	err := h.startFn(
-		withLazyAnnexB(runCtx),
-		st.key.preset,
-		st.key.codec,
-		func(meta H264Meta) error {
-			m := meta
-			st.mu.Lock()
-			st.meta = &m
-			for _, sub := range st.subs {
-				select {
-				case sub.metaCh <- m:
-				default:
-				}
+	err := h.startFn(withLazyAnnexB(runCtx), st.key.preset, st.key.codec, func(meta H264Meta) error {
+		m := meta
+		st.mu.Lock()
+		st.meta = &m
+		for _, sub := range st.subs {
+			select {
+			case sub.metaCh <- m:
+			default:
 			}
-			for _, sub := range st.subsV2 {
-				select {
-				case sub.metaCh <- m:
-				default:
-				}
+		}
+		for _, sub := range st.subsV2 {
+			select {
+			case sub.metaCh <- m:
+			default:
 			}
-			st.mu.Unlock()
-			return nil
-		},
+		}
+		st.mu.Unlock()
+		return nil
+	},
 		func(ctrl StreamControl) {
 			st.mu.Lock()
 			st.ctrl = ctrl
@@ -1135,19 +951,12 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 				return runCtx.Err()
 			}
 			firstFrameOnce.Do(func() { close(firstFrameCh) })
-
 			st.mu.Lock()
-			metaCopy := st.meta
-			codecName := st.key.codec
+			metaCopy, codecName := st.meta, st.key.codec
 			if metaCopy != nil && metaCopy.Codec != "" {
 				codecName = NormalizeVideoCodec(metaCopy.Codec)
 			}
-			isHEVC := codecName == "hevc"
-
-			avcc := chunk.AVCCData
-			paramSets := chunk.ParamSets
-			codecDesc := chunk.CodecDesc
-			isKey := chunk.Key
+			isHEVC, avcc, paramSets, codecDesc, isKey := codecName == "hevc", chunk.AVCCData, chunk.ParamSets, chunk.CodecDesc, chunk.Key
 			if len(avcc) == 0 && len(chunk.Data) > 0 {
 				var extractedPS [][]byte
 				var hasIDR bool
@@ -1164,12 +973,10 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 					copy(avcc[4:], chunk.Data)
 				}
 			}
-
 			ptsUs := chunk.PTSUs
 			if ptsUs == 0 {
 				ptsUs = uint64(time.Now().UnixMicro())
 			}
-
 			var w, hgt, lw, lh uint16
 			var lx, ly int16
 			if metaCopy != nil {
@@ -1180,9 +987,7 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 				lx = clampInt16(int(math.Round(metaCopy.LogicalX)))
 				ly = clampInt16(int(math.Round(metaCopy.LogicalY)))
 			}
-			wireCodec := codecWireID(codecName)
-
-			needNewEpoch := false
+			wireCodec, needNewEpoch := codecWireID(codecName), false
 			if isKey {
 				fp := configFingerprint(codecName, metaCopy, paramSets, codecDesc)
 				if st.streamEpoch == 0 || st.lastConfig == nil {
@@ -1199,35 +1004,14 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 					}
 					st.lastSeq = 1
 					cfgV2 := buildConfigV2(codecName, metaCopy, paramSets, codecDesc)
-					cfgPayload := cfgV2.EncodePayload()
-					cfgCopy := cfgV2
-					cfgPkt := VideoPacketV2{
-						Kind:     PacketCodecConfig,
-						MsgType:  uint8(PacketCodecConfig),
-						Codec:    wireCodec,
-						Flags:    FlagConfigIncluded,
-						Epoch:    st.streamEpoch,
-						Seq:      1,
-						PTSUs:    ptsUs,
-						Width:    w,
-						Height:   hgt,
-						LogicalW: lw,
-						LogicalH: lh,
-						LogicalX: lx,
-						LogicalY: ly,
-						Config:   &cfgCopy,
-						Payload:  cfgPayload,
-					}
-					st.lastConfig = &cfgPkt
-					st.lastConfigKey = fp
-					st.lastIDR = nil
-					st.lastIDRSeq = 0
+					cfgPayload, cfgCopy := cfgV2.EncodePayload(), cfgV2
+					cfgPkt := VideoPacketV2{Kind: PacketCodecConfig, MsgType: uint8(PacketCodecConfig), Codec: wireCodec, Flags: FlagConfigIncluded, Epoch: st.streamEpoch, Seq: 1, PTSUs: ptsUs, Width: w, Height: hgt, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly, Config: &cfgCopy, Payload: cfgPayload}
+					st.lastConfig, st.lastConfigKey, st.lastIDR, st.lastIDRSeq = &cfgPkt, fp, nil, 0
 					for _, sub := range st.subsV2 {
 						sub.queue.PushConfig(cfgPkt)
 					}
 				}
 			}
-
 			needKeyframe := false
 			if st.streamEpoch == 0 {
 				needKeyframe = true
@@ -1240,29 +1024,12 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 				if chunk.IdleHeartbeat {
 					flags |= FlagIdleHeartbeat
 				}
-				framePkt := VideoPacketV2{
-					Kind:     PacketVideoFrame,
-					MsgType:  uint8(PacketVideoFrame),
-					Codec:    wireCodec,
-					Flags:    flags,
-					Epoch:    st.streamEpoch,
-					Seq:      st.lastSeq,
-					PTSUs:    ptsUs,
-					Width:    w,
-					Height:   hgt,
-					LogicalW: lw,
-					LogicalH: lh,
-					LogicalX: lx,
-					LogicalY: ly,
-					Payload:  avcc,
-				}
+				framePkt := VideoPacketV2{Kind: PacketVideoFrame, MsgType: uint8(PacketVideoFrame), Codec: wireCodec, Flags: flags, Epoch: st.streamEpoch, Seq: st.lastSeq, PTSUs: ptsUs, Width: w, Height: hgt, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly, Payload: avcc}
 				if isKey {
 					idrCopy := framePkt
-					st.lastIDR = &idrCopy
-					st.lastIDRSeq = framePkt.Seq
+					st.lastIDR, st.lastIDRSeq = &idrCopy, framePkt.Seq
 					v1Copy := chunk
-					st.lastV1IDR = &v1Copy
-					st.lastV1IDRSeq = framePkt.Seq
+					st.lastV1IDR, st.lastV1IDRSeq = &v1Copy, framePkt.Seq
 				}
 				for _, sub := range st.subsV2 {
 					if sub.queue.PushFrame(framePkt) {
@@ -1270,7 +1037,6 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 					}
 				}
 			}
-
 			if len(st.subs) > 0 {
 				v1Chunk := chunk
 				if len(v1Chunk.Data) == 0 && len(avcc) > 0 {
@@ -1283,23 +1049,19 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 				}
 			}
 			st.mu.Unlock()
-
 			if needKeyframe {
 				st.requestKeyframeRateLimited(1 * time.Second)
 			}
 			return nil
 		},
 	)
-
 	if stalled.Load() && ctx.Err() == nil {
 		err = ErrCaptureStalled
 	}
-
 	st.mu.Lock()
 	st.err = err
 	st.mu.Unlock()
 }
-
 func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID uint64) {
 	h.mu.Lock()
 	st.mu.Lock()
@@ -1307,12 +1069,10 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 	delete(st.subsV2, subID)
 	delete(st.subBitrates, subID)
 	empty := len(st.subs) == 0 && len(st.subsV2) == 0
-	var (
-		cancel      context.CancelFunc
-		recompCtrl  StreamControl
-		recompKbps  int
-		applyRecomp bool
-	)
+	var cancel context.CancelFunc
+	var recompCtrl StreamControl
+	var recompKbps int
+	var applyRecomp bool
 	if !empty {
 		recompCtrl, recompKbps, applyRecomp = st.computeTargetBitrateLocked()
 	} else {
@@ -1351,35 +1111,18 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 		cancel()
 	}
 }
-
-func (e *Engine) SubscribeVideoStream(
-	ctx context.Context,
-	preset string,
-	codec string,
-	onMeta func(H264Meta) error,
-	onReady func(StreamControl),
-	onChunk func(H264Chunk) error,
-) error {
+func (e *Engine) SubscribeVideoStream(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
 	if e == nil {
 		return errors.New("desktop engine unavailable")
 	}
 	return e.ensureStreamHub().Subscribe(ctx, preset, codec, onMeta, onReady, onChunk)
 }
-
-func (e *Engine) SubscribeVideoStreamV2(
-	ctx context.Context,
-	preset string,
-	codec string,
-	onMeta func(H264Meta) error,
-	onReady func(StreamControl),
-	onPacket func(VideoPacketV2) error,
-) error {
+func (e *Engine) SubscribeVideoStreamV2(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onPacket func(VideoPacketV2) error) error {
 	if e == nil {
 		return errors.New("desktop engine unavailable")
 	}
 	return e.ensureStreamHub().SubscribeV2(ctx, preset, codec, onMeta, onReady, onPacket)
 }
-
 func (e *Engine) ensureStreamHub() *StreamHub {
 	e.hubMu.Lock()
 	defer e.hubMu.Unlock()
@@ -1390,18 +1133,13 @@ func (e *Engine) ensureStreamHub() *StreamHub {
 }
 
 type InputSession struct {
-	mu          sync.Mutex
-	heldMods    map[string]bool
-	heldButtons map[string]bool
+	mu                    sync.Mutex
+	heldMods, heldButtons map[string]bool
 }
 
 func NewInputSession() *InputSession {
-	return &InputSession{
-		heldMods:    make(map[string]bool),
-		heldButtons: make(map[string]bool),
-	}
+	return &InputSession{heldMods: make(map[string]bool), heldButtons: make(map[string]bool)}
 }
-
 func (s *InputSession) Track(ev UnifiedInput) {
 	if s == nil {
 		return
@@ -1412,15 +1150,11 @@ func (s *InputSession) Track(ev UnifiedInput) {
 	switch kind {
 	case "down":
 		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		if btn == "" {
-			btn = "left"
-		}
+		btn = cmp.Or(btn, "left")
 		s.heldButtons[btn] = true
 	case "up":
 		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		if btn == "" {
-			btn = "left"
-		}
+		btn = cmp.Or(btn, "left")
 		delete(s.heldButtons, btn)
 	case "keydown":
 		if mod := canonicalModifierKey(ev.Key, ev.Code); mod != "" {
@@ -1432,7 +1166,6 @@ func (s *InputSession) Track(ev UnifiedInput) {
 		}
 	}
 }
-
 func (s *InputSession) ReleaseEvents() []UnifiedInput {
 	if s == nil {
 		return nil
@@ -1453,7 +1186,6 @@ func (s *InputSession) ReleaseEvents() []UnifiedInput {
 	}
 	return out
 }
-
 func canonicalModifierKey(key, code string) string {
 	for _, raw := range []string{key, code} {
 		switch strings.ToLower(strings.TrimSpace(raw)) {

@@ -10,33 +10,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"io"
 	"time"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
-const (
-	PQSignatureAlgorithm   = "ml-dsa-65"
-	pqcKeySeedDomain       = "pebble-mesh-mldsa65-seed-v1:"
-	pqcEKMLabel            = "EXPORTER-pebble-mesh-pqc-auth-v1"
-	pqcAttestDomain        = "pebble-mesh-pqc-attest-v1:"
-	pqcHybridSigDomain     = "pebble-mesh-hybrid-sig-v1:"
-	pqcAuthMaxMessageBytes = 16 * 1024
-	pqcAuthTimeout         = 5 * time.Second
-)
+const PQSignatureAlgorithm, pqcKeySeedDomain, pqcEKMLabel, pqcAttestDomain, pqcHybridSigDomain, pqcAuthMaxMessageBytes, pqcAuthTimeout = "ml-dsa-65", "pebble-mesh-mldsa65-seed-v1:", "EXPORTER-pebble-mesh-pqc-auth-v1", "pebble-mesh-pqc-attest-v1:", "pebble-mesh-hybrid-sig-v1:", 16 * 1024, 5 * time.Second
 
-var (
-	ErrPostQuantumKEXRequired = errors.New("post-quantum TLS key exchange required")
-	ErrPQCAuthFailed          = errors.New("post-quantum peer attestation failed")
-	ErrPQCKeyMismatch         = errors.New("post-quantum peer public key mismatch")
-
-	PostQuantumCurvePreferences = []tls.CurveID{
-		tls.X25519MLKEM768,
-		tls.SecP384r1MLKEM1024,
-		tls.SecP256r1MLKEM768,
-	}
-)
+var ErrPostQuantumKEXRequired, ErrPQCAuthFailed, ErrPQCKeyMismatch, PostQuantumCurvePreferences = errors.New("post-quantum TLS key exchange required"), errors.New("post-quantum peer attestation failed"), errors.New("post-quantum peer public key mismatch"), []tls.CurveID{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024, tls.SecP256r1MLKEM768}
 
 func IsPostQuantumCurveID(id tls.CurveID) bool {
 	switch id {
@@ -46,7 +27,6 @@ func IsPostQuantumCurveID(id tls.CurveID) bool {
 		return false
 	}
 }
-
 func CurveIDName(id tls.CurveID) string {
 	switch id {
 	case tls.X25519MLKEM768:
@@ -61,14 +41,12 @@ func CurveIDName(id tls.CurveID) string {
 		return id.String()
 	}
 }
-
 func VerifyPostQuantumTLSState(state tls.ConnectionState) error {
 	if state.Version != tls.VersionTLS13 || !IsPostQuantumCurveID(state.CurveID) {
 		return fmt.Errorf("%w: got tls=0x%04x group=%s", ErrPostQuantumKEXRequired, state.Version, CurveIDName(state.CurveID))
 	}
 	return nil
 }
-
 func derivePQKeyFromEdSeed(edSeed []byte) (*mldsa.PrivateKey, error) {
 	if len(edSeed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("invalid ed25519 seed length: %d", len(edSeed))
@@ -83,7 +61,6 @@ func derivePQKeyFromEdSeed(edSeed []byte) (*mldsa.PrivateKey, error) {
 	}
 	return sk, nil
 }
-
 func pqPublicKeyFingerprint(pub *mldsa.PublicKey) string {
 	if pub == nil {
 		return ""
@@ -109,14 +86,12 @@ func hybridSigTranscript(domain string, msg []byte) []byte {
 	_, _ = h.Write(msg)
 	return h.Sum(nil)
 }
-
 func (id *Identity) PQPublicKeyFingerprint() string {
 	if id == nil {
 		return ""
 	}
 	return pqPublicKeyFingerprint(id.PQPublicKey)
 }
-
 func (id *Identity) SignHybrid(domain string, msg []byte) (HybridSignature, error) {
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize || id.PQPrivateKey == nil {
 		return HybridSignature{}, errors.New("incomplete hybrid mesh identity")
@@ -127,12 +102,8 @@ func (id *Identity) SignHybrid(domain string, msg []byte) (HybridSignature, erro
 	if err != nil {
 		return HybridSignature{}, fmt.Errorf("sign ML-DSA-65 hybrid payload: %w", err)
 	}
-	return HybridSignature{
-		Ed25519: edSig,
-		MLDSA65: pqSig,
-	}, nil
+	return HybridSignature{Ed25519: edSig, MLDSA65: pqSig}, nil
 }
-
 func VerifyHybrid(peer PeerID, pqPub *mldsa.PublicKey, domain string, msg []byte, sig HybridSignature) error {
 	if peer.IsZero() {
 		return ErrInvalidPeerID
@@ -159,7 +130,6 @@ type ConnSecurityInfo struct {
 	PQAlgorithm       string      `json:"pqAlgorithm"`
 	PeerPQFingerprint string      `json:"peerPQFingerprint,omitempty"`
 }
-
 type pqcAttestMessage struct {
 	Alg       string `cbor:"1,keyasint"`
 	PQPubKey  []byte `cbor:"2,keyasint"`
@@ -167,8 +137,7 @@ type pqcAttestMessage struct {
 }
 
 func pqcAttestTranscript(role string, ekm []byte, signerPeer, remotePeer PeerID, pqPubBytes []byte) []byte {
-	pubHash := sha256.Sum256(pqPubBytes)
-	h := sha256.New()
+	pubHash, h := sha256.Sum256(pqPubBytes), sha256.New()
 	_, _ = h.Write([]byte(pqcAttestDomain))
 	_, _ = h.Write([]byte(role))
 	_, _ = h.Write([]byte{':'})
@@ -178,7 +147,6 @@ func pqcAttestTranscript(role string, ekm []byte, signerPeer, remotePeer PeerID,
 	_, _ = h.Write(pubHash[:])
 	return h.Sum(nil)
 }
-
 func buildPQCAttestMessage(id *Identity, role string, ekm []byte, remotePeer PeerID) (pqcAttestMessage, error) {
 	if id == nil || id.PQPrivateKey == nil || id.PQPublicKey == nil {
 		return pqcAttestMessage{}, fmt.Errorf("%w: missing local ML-DSA-65 identity", ErrPQCAuthFailed)
@@ -192,13 +160,8 @@ func buildPQCAttestMessage(id *Identity, role string, ekm []byte, remotePeer Pee
 	if err != nil {
 		return pqcAttestMessage{}, fmt.Errorf("%w: sign attestation: %v", ErrPQCAuthFailed, err)
 	}
-	return pqcAttestMessage{
-		Alg:       PQSignatureAlgorithm,
-		PQPubKey:  pubBytes,
-		Signature: sig,
-	}, nil
+	return pqcAttestMessage{Alg: PQSignatureAlgorithm, PQPubKey: pubBytes, Signature: sig}, nil
 }
-
 func verifyPQCAttestMessage(msg pqcAttestMessage, role string, ekm []byte, signerPeer, localPeer PeerID) (*mldsa.PublicKey, error) {
 	if msg.Alg != PQSignatureAlgorithm {
 		return nil, fmt.Errorf("%w: unsupported algorithm %q", ErrPQCAuthFailed, msg.Alg)
@@ -216,7 +179,6 @@ func verifyPQCAttestMessage(msg pqcAttestMessage, role string, ekm []byte, signe
 	}
 	return pub, nil
 }
-
 func writePQCAttestMessage(w io.Writer, msg pqcAttestMessage) error {
 	raw, err := cbor.Marshal(msg)
 	if err != nil {
@@ -233,7 +195,6 @@ func writePQCAttestMessage(w io.Writer, msg pqcAttestMessage) error {
 	_, err = w.Write(pkt)
 	return err
 }
-
 func readPQCAttestMessage(r io.Reader) (pqcAttestMessage, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {

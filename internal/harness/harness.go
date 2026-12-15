@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +14,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 type StepUsage struct {
@@ -35,14 +35,14 @@ func (s StepUsage) totalInputTokens(includesCache bool) int {
 }
 
 type Usage struct {
-	CostUSD             float64    `json:"costUsd,omitempty"`
-	InputTokens         int        `json:"inputTokens,omitempty"`
-	OutputTokens        int        `json:"outputTokens,omitempty"`
-	CacheReadTokens     int        `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens    int        `json:"cacheWriteTokens,omitempty"`
-	CacheWrite1hTokens  int        `json:"cacheWrite1hTokens,omitempty"`
-	InputIncludesCache  bool       `json:"inputIncludesCache,omitempty"`
-	Steps               int        `json:"steps,omitempty"`
+	CostUSD                float64    `json:"costUsd,omitempty"`
+	InputTokens            int        `json:"inputTokens,omitempty"`
+	OutputTokens           int        `json:"outputTokens,omitempty"`
+	CacheReadTokens        int        `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens       int        `json:"cacheWriteTokens,omitempty"`
+	CacheWrite1hTokens     int        `json:"cacheWrite1hTokens,omitempty"`
+	InputIncludesCache     bool       `json:"inputIncludesCache,omitempty"`
+	Steps                  int        `json:"steps,omitempty"`
 	FirstStep              *StepUsage `json:"firstStep,omitempty"`
 	LastStep               *StepUsage `json:"lastStep,omitempty"`
 	AggregatedOnly         bool       `json:"aggregatedOnly,omitempty"`
@@ -54,16 +54,9 @@ type Usage struct {
 func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
 	u.RecordStepWithCacheTTL(in, out, cacheRead, cacheWrite, 0)
 }
-
 func (u *Usage) RecordStepWithCacheTTL(in, out, cacheRead, cacheWrite, cacheWrite1h int) {
 	u.Steps++
-	step := StepUsage{
-		InputTokens:        in,
-		OutputTokens:       out,
-		CacheReadTokens:    cacheRead,
-		CacheWriteTokens:   cacheWrite,
-		CacheWrite1hTokens: cacheWrite1h,
-	}
+	step := StepUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, CacheWrite1hTokens: cacheWrite1h}
 	if u.FirstStep == nil {
 		first := step
 		u.FirstStep = &first
@@ -76,14 +69,12 @@ func (u *Usage) RecordStepWithCacheTTL(in, out, cacheRead, cacheWrite, cacheWrit
 	u.CacheWriteTokens += cacheWrite
 	u.CacheWrite1hTokens += cacheWrite1h
 }
-
 func (u Usage) EffectiveCacheWrite1hTokens() int {
 	if u.LastStep != nil && u.LastStep.CacheWrite1hTokens > 0 {
 		return u.LastStep.CacheWrite1hTokens
 	}
 	return u.CacheWrite1hTokens
 }
-
 func (u Usage) TotalInputTokens() int {
 	if u.InputIncludesCache {
 		if u.CacheReadTokens > u.InputTokens {
@@ -93,7 +84,6 @@ func (u Usage) TotalInputTokens() int {
 	}
 	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
 }
-
 func (u Usage) ContextTokens() int {
 	if u.ContextUsedTokens > 0 {
 		return u.ContextUsedTokens
@@ -106,7 +96,6 @@ func (u Usage) ContextTokens() int {
 	}
 	return u.TotalInputTokens()
 }
-
 func (u Usage) FirstStepTelemetry() (totalInput, cacheRead, cacheWrite int, exact bool) {
 	if u.FirstStep != nil {
 		return u.FirstStep.totalInputTokens(u.InputIncludesCache), u.FirstStep.CacheReadTokens, u.FirstStep.CacheWriteTokens, true
@@ -116,7 +105,6 @@ func (u Usage) FirstStepTelemetry() (totalInput, cacheRead, cacheWrite int, exac
 	}
 	return u.TotalInputTokens(), u.CacheReadTokens, u.CacheWriteTokens, true
 }
-
 func (u Usage) FirstStepContextTokens() int {
 	if u.FirstStep != nil {
 		return u.FirstStep.totalInputTokens(u.InputIncludesCache)
@@ -141,13 +129,11 @@ type TurnResult struct {
 	Duration   time.Duration `json:"-"`
 	Usage      Usage         `json:"usage,omitempty"`
 }
-
 type QuestionOption struct {
 	Value       string `json:"value"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
-
 type QuestionField struct {
 	Key         string           `json:"key"`
 	Title       string           `json:"title,omitempty"`
@@ -159,31 +145,26 @@ type QuestionField struct {
 	Options     []QuestionOption `json:"options,omitempty"`
 	Custom      bool             `json:"custom,omitempty"`
 }
-
 type QuestionRequest struct {
 	ID     string          `json:"id"`
 	Title  string          `json:"title,omitempty"`
 	Fields []QuestionField `json:"fields"`
 }
-
 type QuestionResponse struct {
 	Answers   map[string]any `json:"answers,omitempty"`
 	Cancelled bool           `json:"cancelled,omitempty"`
 	Message   string         `json:"message,omitempty"`
 }
-
 type SlashCommand struct {
 	Name         string `json:"name"`
 	Description  string `json:"description,omitempty"`
 	ArgumentHint string `json:"argumentHint,omitempty"`
 	Source       string `json:"source"`
 }
-
 type AgentInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 }
-
 type Attachment struct {
 	ID            string `json:"id"`
 	Kind          string `json:"kind"`
@@ -199,78 +180,46 @@ type Attachment struct {
 	Summary       string `json:"summary,omitempty"`
 }
 
-var (
-	ErrSteerNotSupported = errors.New("harness does not support mid-turn steering")
-	ErrSteerTurnInactive = errors.New("active turn cannot accept steering")
-)
+var ErrSteerNotSupported, ErrSteerTurnInactive = errors.New("harness does not support mid-turn steering"), errors.New("active turn cannot accept steering")
 
 type SteerRequest struct {
 	Prompt      string
 	Attachments []Attachment
 	ResultCh    chan error
 }
-
 type PlanProgress struct {
 	Done    int    `json:"done"`
 	Total   int    `json:"total"`
 	Current string `json:"current,omitempty"`
 }
-
 type RunOptions struct {
-	Bot                 config.BotConfig
-	Prompt              string
-	Attachments         []Attachment
-	SessionID           string
-	Ephemeral           bool
-	NoPool              bool
-	ProbeMode           bool
-	TextOnly            bool
-	SkipWorkspaceWrites bool
-	// WorkspaceSandbox opts into the harness CLI's native OS workspace sandbox
-	// (e.g. Codex workspace-write Seatbelt/Landlock, Claude Code native sandbox)
-	// instead of unrestricted filesystem access in auto mode.
-	WorkspaceSandbox         bool
-	ReadOnlyPaths            []string
-	PermissionMode           string
-	PlatformInstructionsPath string
-	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
-	// points to an external project repo or isolated worktree. When non-empty and
-	// different from Bot.Workspace, harnesses read base config from ConfigWorkspace
-	// without mutating Bot.Workspace.
-	ConfigWorkspace string
-	// SystemPromptAppend provides inline platform instructions appended via
-	// non-file harness flags (e.g. --append-system-prompt) instead of writing
-	// files into Bot.Workspace.
-	SystemPromptAppend string
-	// MCPCommand/MCPEnv describe the bot-hub MCP server for harnesses that
-	// take MCP config per process rather than from the workspace.
-	MCPCommand   []string
-	MCPEnv       map[string]string
-	ExtraEnv     map[string]string
-	OnText       func(chunk string)
-	OnTextBreak  func()
-	OnThought    func(chunk string)
-	OnToolUse    func(toolName string)
-	OnPlan       func(plan PlanProgress)
-	OnQuestion   func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
-	OnPermission func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
-	SteerCh      <-chan SteerRequest
+	Bot                                                                           config.BotConfig
+	Prompt                                                                        string
+	Attachments                                                                   []Attachment
+	SessionID                                                                     string
+	Ephemeral, NoPool, ProbeMode, TextOnly, SkipWorkspaceWrites, WorkspaceSandbox bool
+	ReadOnlyPaths                                                                 []string
+	PermissionMode, PlatformInstructionsPath, ConfigWorkspace, SystemPromptAppend string
+	MCPCommand                                                                    []string
+	MCPEnv, ExtraEnv                                                              map[string]string
+	OnText                                                                        func(chunk string)
+	OnTextBreak                                                                   func()
+	OnThought                                                                     func(chunk string)
+	OnToolUse                                                                     func(toolName string)
+	OnPlan                                                                        func(plan PlanProgress)
+	OnQuestion                                                                    func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
+	OnPermission                                                                  func(ctx context.Context, req PermissionRequest) (PermissionResponse, error)
+	SteerCh                                                                       <-chan SteerRequest
 }
 
-func (o RunOptions) isTextOnly() bool {
-	return o.ProbeMode || o.TextOnly
-}
-
+func (o RunOptions) isTextOnly() bool { return o.ProbeMode || o.TextOnly }
 func (o RunOptions) mcpRole() string {
 	if r := strings.TrimSpace(o.MCPEnv["PEBBLE_MCP_ROLE"]); r != "" {
 		return r
 	}
 	return strings.TrimSpace(o.ExtraEnv["PEBBLE_MCP_ROLE"])
 }
-
-func (o RunOptions) isComputerUseRole() bool {
-	return strings.EqualFold(o.mcpRole(), "computer_use")
-}
+func (o RunOptions) isComputerUseRole() bool { return strings.EqualFold(o.mcpRole(), "computer_use") }
 
 type PermissionCapabilities struct {
 	Modes                 []string `json:"modes"`
@@ -278,7 +227,6 @@ type PermissionCapabilities struct {
 	SupportsAllowAlways   bool     `json:"supportsAllowAlways"`
 	SupportsNativeSandbox bool     `json:"supportsNativeSandbox,omitempty"`
 }
-
 type CompactCapable interface {
 	SupportsCompact() bool
 }
@@ -308,9 +256,7 @@ type PermissionCapable interface {
 func CapabilitiesOf(h Harness) PermissionCapabilities {
 	if pc, ok := h.(PermissionCapable); ok {
 		caps := pc.PermissionCapabilities()
-		if len(caps.Modes) == 0 {
-			caps.Modes = []string{config.PermissionModeAuto}
-		}
+		zzSet(len(caps.Modes) == 0, &caps.Modes, []string{config.PermissionModeAuto})
 		return caps
 	}
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto}}
@@ -321,7 +267,6 @@ type PermissionOption struct {
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
 }
-
 type PermissionRequest struct {
 	ID       string             `json:"id"`
 	ToolName string             `json:"toolName"`
@@ -331,13 +276,11 @@ type PermissionRequest struct {
 	RawInput map[string]any     `json:"rawInput,omitempty"`
 	Options  []PermissionOption `json:"options,omitempty"`
 }
-
 type PermissionResponse struct {
 	Decision string `json:"decision"`
 	OptionID string `json:"optionId,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 }
-
 type Harness interface {
 	Kind() string
 	Label() string
@@ -345,27 +288,21 @@ type Harness interface {
 	Models(ctx context.Context) ([]string, error)
 	Close()
 }
-
 type CommandLister interface {
 	ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error)
 }
-
 type AgentLister interface {
 	ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error)
 }
-
 type ModelNameLister interface {
 	ModelDisplayNames(ctx context.Context) map[string]string
 }
-
 type Reloader interface {
 	Reload()
 }
-
 type SessionCleaner interface {
 	CleanupSession(ctx context.Context, sessionID string) error
 }
-
 type RuntimeSessionChecker interface {
 	HasRuntimeSession(bot config.BotConfig, sessionID string) bool
 }
@@ -379,7 +316,6 @@ func HasRuntimeSession(h Harness, bot config.BotConfig, sessionID string) bool {
 	}
 	return true
 }
-
 func isExternalWorkspace(opts RunOptions) bool {
 	cfgWS := strings.TrimSpace(opts.ConfigWorkspace)
 	if cfgWS == "" {
@@ -391,11 +327,9 @@ func isExternalWorkspace(opts RunOptions) bool {
 	}
 	return filepath.Clean(cfgWS) != filepath.Clean(botWS)
 }
-
 func shouldAvoidWorkspaceMutation(opts RunOptions) bool {
 	return opts.isTextOnly() || opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || opts.isComputerUseRole() || isExternalWorkspace(opts)
 }
-
 func readPlatformInstructions(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -407,15 +341,8 @@ func readPlatformInstructions(path string) string {
 	}
 	return strings.TrimSpace(string(raw))
 }
-
-// prependFirstTurnSystemPrompt injects opts.SystemPromptAppend into opts.Prompt
-// on the first turn of a session for harnesses without a dedicated system-prompt
-// append flag or instruction-file channel.
 func prependFirstTurnSystemPrompt(opts RunOptions) RunOptions {
-	if opts.isTextOnly() {
-		return opts
-	}
-	if !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
+	if opts.isTextOnly() || !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {
 		return opts
 	}
 	if _, _, isSlash := ParseSlashCommand(opts.Prompt); isSlash {
@@ -437,7 +364,6 @@ func prependFirstTurnSystemPrompt(opts RunOptions) RunOptions {
 	}
 	return opts
 }
-
 func splitProviderModel(raw string) (provider, model string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -448,11 +374,9 @@ func splitProviderModel(raw string) (provider, model string) {
 	}
 	return "", s
 }
-
 func providerFromBaseURL(envKey, defaultProvider, defaultDomain string, envMaps ...map[string]string) string {
 	return providerFromURLValue(lookupEnvMaps(envKey, envMaps...), defaultProvider, defaultDomain)
 }
-
 func providerFromURLValue(raw, defaultProvider, defaultDomain string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -463,12 +387,8 @@ func providerFromURLValue(raw, defaultProvider, defaultDomain string) string {
 		return defaultProvider
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Host))
-	if defaultDomain != "" && (host == defaultDomain || strings.HasSuffix(host, "."+defaultDomain)) {
-		return defaultProvider
-	}
-	return host
+	return zzPick(defaultDomain != "" && (host == defaultDomain || strings.HasSuffix(host, "."+defaultDomain)), defaultProvider, host)
 }
-
 func lookupEnvMaps(key string, envMaps ...map[string]string) string {
 	for _, m := range envMaps {
 		if m == nil {
@@ -480,7 +400,6 @@ func lookupEnvMaps(key string, envMaps ...map[string]string) string {
 	}
 	return ""
 }
-
 func isTruthyEnv(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "yes", "on":
@@ -489,7 +408,6 @@ func isTruthyEnv(v string) bool {
 		return false
 	}
 }
-
 func ProviderFromEnv(harnessKind string, envMaps ...map[string]string) string {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
 	case "claude":
@@ -500,7 +418,6 @@ func ProviderFromEnv(harnessKind string, envMaps ...map[string]string) string {
 		return ""
 	}
 }
-
 func claudeConfigDir(envMaps ...map[string]string) string {
 	if dir := lookupEnvMaps("CLAUDE_CONFIG_DIR", envMaps...); dir != "" {
 		return dir
@@ -513,7 +430,6 @@ func claudeConfigDir(envMaps ...map[string]string) string {
 	}
 	return ""
 }
-
 func claudeProviderFromEnv(envMaps ...map[string]string) string {
 	if isTruthyEnv(lookupEnvMaps("CLAUDE_CODE_USE_BEDROCK", envMaps...)) {
 		return "bedrock"
@@ -544,7 +460,6 @@ func claudeProviderFromEnv(envMaps ...map[string]string) string {
 	}
 	return "anthropic"
 }
-
 func codexConfigDir(envMaps ...map[string]string) string {
 	if dir := lookupEnvMaps("CODEX_HOME", envMaps...); dir != "" {
 		return dir
@@ -557,7 +472,6 @@ func codexConfigDir(envMaps ...map[string]string) string {
 	}
 	return ""
 }
-
 func codexProviderFromEnv(envMaps ...map[string]string) string {
 	if raw := lookupEnvMaps("OPENAI_BASE_URL", envMaps...); raw != "" {
 		return providerFromURLValue(raw, "openai", "openai.com")
@@ -571,13 +485,9 @@ func codexProviderFromEnv(envMaps ...map[string]string) string {
 	}
 	return "openai"
 }
-
 func parseCodexConfigProvider(content string) string {
-	var (
-		section       string
-		modelProvider string
-		baseURLs      = make(map[string]string)
-	)
+	var section, modelProvider string
+	var baseURLs = make(map[string]string)
 	for _, rawLine := range strings.Split(strings.TrimPrefix(content, "\ufeff"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -591,8 +501,7 @@ func parseCodexConfigProvider(content string) string {
 		if !ok {
 			continue
 		}
-		key := strings.TrimSpace(k)
-		val := strings.TrimSpace(v)
+		key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 		if idx := strings.Index(val, "#"); idx >= 0 && !strings.HasPrefix(val, `"`) && !strings.HasPrefix(val, `'`) {
 			val = strings.TrimSpace(val[:idx])
 		}
@@ -613,22 +522,18 @@ func parseCodexConfigProvider(content string) string {
 	}
 	return strings.ToLower(modelProvider)
 }
-
 func absInt(v int) int {
 	if v < 0 {
 		return -v
 	}
 	return v
 }
-
 func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens int) bool {
 	if totalTokens <= 0 || (cachedRead <= 0 && cachedWrite <= 0) {
 		return false
 	}
-	inclBase := inputTokens + outputTokens
-	exclBase := inputTokens + cachedRead + cachedWrite + outputTokens
-	diffIncl := absInt(totalTokens - inclBase)
-	diffExcl := absInt(totalTokens - exclBase)
+	inclBase, exclBase := inputTokens+outputTokens, inputTokens+cachedRead+cachedWrite+outputTokens
+	diffIncl, diffExcl := absInt(totalTokens-inclBase), absInt(totalTokens-exclBase)
 	if thoughtTokens > 0 {
 		if d := absInt(totalTokens - (inclBase + thoughtTokens)); d < diffIncl {
 			diffIncl = d
@@ -639,7 +544,6 @@ func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, c
 	}
 	return diffIncl < diffExcl
 }
-
 func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 	trimmed := strings.TrimSpace(prompt)
 	if !strings.HasPrefix(trimmed, "/") || len(trimmed) < 2 {
@@ -655,16 +559,13 @@ func ParseSlashCommand(prompt string) (name, args string, ok bool) {
 	}
 	return rest[:idx], strings.TrimSpace(rest[idx+1:]), true
 }
-
 func IsCompactCommand(prompt string) bool {
 	name, _, ok := ParseSlashCommand(prompt)
 	return ok && strings.EqualFold(name, "compact")
 }
-
 func AppendAttachmentContext(prompt string, atts []Attachment) string {
 	return AppendAttachmentContextWithCaps(prompt, atts, MediaCapabilities{})
 }
-
 func parseFrontmatter(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	if !strings.HasPrefix(s, "---") {
@@ -686,8 +587,7 @@ func parseFrontmatter(content string) (name, desc string) {
 	for _, line := range strings.Split(block, "\n") {
 		line = strings.TrimSpace(line)
 		if k, v, ok := strings.Cut(line, ":"); ok {
-			key := strings.TrimSpace(k)
-			val := strings.TrimSpace(v)
+			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 			val = strings.Trim(val, `"'`)
 			switch key {
 			case "name":
@@ -714,7 +614,6 @@ func readFrontmatterHead(path string, maxBytes int) (string, error) {
 	}
 	return string(buf), nil
 }
-
 func scanMarkdownCommands(dir, source string) []SlashCommand {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -732,20 +631,13 @@ func scanMarkdownCommands(dir, source string) []SlashCommand {
 		var desc string
 		if raw, err := readFrontmatterHead(filepath.Join(dir, ent.Name()), frontmatterHeadBytes); err == nil {
 			n, d := parseFrontmatter(raw)
-			if n != "" {
-				base = n
-			}
+			zzSet(n != "", &base, n)
 			desc = d
 		}
-		out = append(out, SlashCommand{
-			Name:        base,
-			Description: desc,
-			Source:      source,
-		})
+		out = append(out, SlashCommand{Name: base, Description: desc, Source: source})
 	}
 	return out
 }
-
 func scanSkillDirs(dir string) []SlashCommand {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -774,15 +666,10 @@ func scanSkillDirs(dir string) []SlashCommand {
 		if name == "" {
 			name = ent.Name()
 		}
-		out = append(out, SlashCommand{
-			Name:        name,
-			Description: desc,
-			Source:      "skill",
-		})
+		out = append(out, SlashCommand{Name: name, Description: desc, Source: "skill"})
 	}
 	return out
 }
-
 func scanSharedSkills(workspace string) []SlashCommand {
 	var out []SlashCommand
 	if workspace != "" {
@@ -793,7 +680,6 @@ func scanSharedSkills(workspace string) []SlashCommand {
 	}
 	return out
 }
-
 func parseTOMLTopFields(content string) (name, desc string) {
 	s := strings.TrimPrefix(content, "\ufeff")
 	for _, line := range strings.Split(s, "\n") {
@@ -805,8 +691,7 @@ func parseTOMLTopFields(content string) (name, desc string) {
 			break
 		}
 		if k, v, ok := strings.Cut(line, "="); ok {
-			key := strings.TrimSpace(k)
-			val := strings.TrimSpace(v)
+			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 			if i := strings.Index(val, "#"); i >= 0 && !strings.HasPrefix(val, `"`) && !strings.HasPrefix(val, `'`) {
 				val = strings.TrimSpace(val[:i])
 			}
@@ -821,7 +706,6 @@ func parseTOMLTopFields(content string) (name, desc string) {
 	}
 	return name, desc
 }
-
 func scanAgentsDir(dir string) []AgentInfo {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -857,18 +741,12 @@ func scanAgentsDir(dir string) []AgentInfo {
 			} else {
 				parsedName, desc = parseTOMLTopFields(raw)
 			}
-			if parsedName != "" {
-				base = parsedName
-			}
+			zzSet(parsedName != "", &base, parsedName)
 		}
-		out = append(out, AgentInfo{
-			Name:        base,
-			Description: desc,
-		})
+		out = append(out, AgentInfo{Name: base, Description: desc})
 	}
 	return out
 }
-
 func mergeAgents(groups ...[]AgentInfo) []AgentInfo {
 	seen := make(map[string]AgentInfo)
 	var order []string
@@ -880,8 +758,7 @@ func mergeAgents(groups ...[]AgentInfo) []AgentInfo {
 			}
 			a.Name = name
 			if prev, exists := seen[name]; !exists {
-				seen[name] = a
-				order = append(order, name)
+				seen[name], order = a, append(order, name)
 			} else if prev.Description == "" && a.Description != "" {
 				seen[name] = a
 			}
@@ -893,7 +770,6 @@ func mergeAgents(groups ...[]AgentInfo) []AgentInfo {
 	}
 	return out
 }
-
 func mergeSlashCommands(groups ...[]SlashCommand) []SlashCommand {
 	seen := make(map[string]SlashCommand)
 	var order []string
@@ -905,8 +781,7 @@ func mergeSlashCommands(groups ...[]SlashCommand) []SlashCommand {
 			}
 			c.Name = name
 			if prev, exists := seen[name]; !exists {
-				seen[name] = c
-				order = append(order, name)
+				seen[name], order = c, append(order, name)
 			} else if prev.Description == "" && c.Description != "" {
 				seen[name] = c
 			}
@@ -942,19 +817,10 @@ func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
 	r.Register(NewAgyHarnessWithStateDir(filepath.Join(stateRoot, "agy")))
 	return r
 }
-
-func NewRegistry() *Registry {
-	return &Registry{items: make(map[string]Harness)}
-}
-
-func (r *Registry) Register(h Harness) {
-	r.items[h.Kind()] = h
-}
-
+func NewRegistry() *Registry           { return &Registry{items: make(map[string]Harness)} }
+func (r *Registry) Register(h Harness) { r.items[h.Kind()] = h }
 func (r *Registry) Get(kind string) (Harness, error) {
-	if kind == "" {
-		kind = "opencode"
-	}
+	kind = cmp.Or(kind, "opencode")
 	h, ok := r.items[kind]
 	if !ok {
 		return nil, fmt.Errorf("unsupported harness %q", kind)
@@ -962,18 +828,7 @@ func (r *Registry) Get(kind string) (Harness, error) {
 	return h, nil
 }
 
-var harnessOrder = map[string]int{
-	"opencode":  1,
-	"codebuddy": 2,
-	"qoder":     3,
-	"codex":     4,
-	"claude":    5,
-	"grok":      6,
-	"trae":      7,
-	"pi":        8,
-	"dsh":       9,
-	"agy":       10,
-}
+var harnessOrder = map[string]int{"opencode": 1, "codebuddy": 2, "qoder": 3, "codex": 4, "claude": 5, "grok": 6, "trae": 7, "pi": 8, "dsh": 9, "agy": 10}
 
 func (r *Registry) All() []Harness {
 	out := make([]Harness, 0, len(r.items))
@@ -987,15 +842,13 @@ func (r *Registry) All() []Harness {
 		return len(harnessOrder) + 1
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ri, rj := rank(out[i].Kind()), rank(out[j].Kind())
-		if ri != rj {
+		if ri, rj := rank(out[i].Kind()), rank(out[j].Kind()); ri != rj {
 			return ri < rj
 		}
 		return out[i].Kind() < out[j].Kind()
 	})
 	return out
 }
-
 func (r *Registry) Close() {
 	for _, h := range r.items {
 		h.Close()

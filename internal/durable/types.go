@@ -9,59 +9,22 @@ import (
 	"time"
 )
 
-const (
-	// DefaultLeaseTTL is the default duration of a task execution lease.
-	DefaultLeaseTTL = 30 * time.Second
-	// FixedWidthUTCFormat preserves nanosecond precision with lexicographic UTC ordering.
-	FixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
-)
+const DefaultLeaseTTL, FixedWidthUTCFormat = 30 * time.Second, "2006-01-02T15:04:05.000000000Z"
 
-var (
-	// ErrStaleLease indicates a write, renewal, or release was rejected because
-	// the caller's lease epoch is no longer active or has been superseded.
-	ErrStaleLease = errors.New("stale lease epoch")
-	// ErrLeaseHeld indicates another active worker currently holds an unexpired lease.
-	ErrLeaseHeld = errors.New("task lease is currently held")
-	// ErrNoActiveLease indicates a fenced operation was attempted without an active lease.
-	ErrNoActiveLease = errors.New("no active lease for task")
-	// ErrTaskNotFound indicates no durable events exist for the requested task ID.
-	ErrTaskNotFound = errors.New("durable task not found")
-	// ErrTaskExists indicates a durable task with the given ID has already been created.
-	ErrTaskExists = errors.New("durable task already exists")
-	// ErrTaskTerminal indicates the task is already in a terminal state.
-	ErrTaskTerminal = errors.New("durable task is already in a terminal state")
-	// ErrInvalidTransition indicates a disallowed task state machine transition.
-	ErrInvalidTransition = errors.New("invalid durable task state transition")
-	// ErrApprovalHandlerMissing indicates a pending approval cannot be prompted because no handler was provided.
-	ErrApprovalHandlerMissing = errors.New("approval handler is required to resolve pending approval")
-)
+var ErrStaleLease, ErrLeaseHeld, ErrNoActiveLease, ErrTaskNotFound, ErrTaskExists, ErrTaskTerminal, ErrInvalidTransition, ErrApprovalHandlerMissing = errors.New("stale lease epoch"), errors.New("task lease is currently held"), errors.New("no active lease for task"), errors.New("durable task not found"), errors.New("durable task already exists"), errors.New("durable task is already in a terminal state"), errors.New("invalid durable task state transition"), errors.New("approval handler is required to resolve pending approval")
 
-// TaskState represents the durable lifecycle state of a task/turn actor.
 type TaskState string
 
-const (
-	StateQueued           TaskState = "queued"
-	StatePlaced           TaskState = "placed"
-	StateRunning          TaskState = "running"
-	StateAwaitingApproval TaskState = "awaiting_approval"
-	StateResuming         TaskState = "resuming"
-	StateCompleted        TaskState = "completed"
-	StateFailed           TaskState = "failed"
-	StateCancelled        TaskState = "cancelled"
-)
+const StateQueued, StatePlaced, StateRunning, StateAwaitingApproval, StateResuming, StateCompleted, StateFailed, StateCancelled TaskState = "queued", "placed", "running", "awaiting_approval", "resuming", "completed", "failed", "cancelled"
 
-// Valid reports whether s is a recognized durable task state.
 func (s TaskState) Valid() bool {
 	switch s {
-	case StateQueued, StatePlaced, StateRunning, StateAwaitingApproval,
-		StateResuming, StateCompleted, StateFailed, StateCancelled:
+	case StateQueued, StatePlaced, StateRunning, StateAwaitingApproval, StateResuming, StateCompleted, StateFailed, StateCancelled:
 		return true
 	default:
 		return false
 	}
 }
-
-// IsTerminal reports whether s is a final state from which no further transitions occur.
 func (s TaskState) IsTerminal() bool {
 	switch s {
 	case StateCompleted, StateFailed, StateCancelled:
@@ -70,9 +33,6 @@ func (s TaskState) IsTerminal() bool {
 		return false
 	}
 }
-
-// CanTransition enforces the durable Task/Turn state machine:
-// Queued -> Placed -> Running -> AwaitingApproval -> Resuming -> Completed / Failed / Cancelled.
 func CanTransition(from, to TaskState) bool {
 	if !to.Valid() {
 		return false
@@ -99,29 +59,14 @@ func CanTransition(from, to TaskState) bool {
 	}
 }
 
-// EventKind identifies the type of append-only record persisted in a StepLog.
 type EventKind string
 
-const (
-	EventTaskCreated       EventKind = "task.created"
-	EventTaskPlaced        EventKind = "task.placed"
-	EventTaskStateChanged  EventKind = "task.state_changed"
-	EventStepStarted       EventKind = "step.started"
-	EventStepCompleted     EventKind = "step.completed"
-	EventApprovalRequested EventKind = "approval.requested"
-	EventApprovalResolved  EventKind = "approval.resolved"
-)
+const EventTaskCreated, EventTaskPlaced, EventTaskStateChanged, EventStepStarted, EventStepCompleted, EventApprovalRequested, EventApprovalResolved EventKind = "task.created", "task.placed", "task.state_changed", "step.started", "step.completed", "approval.requested", "approval.resolved"
 
-// StepStatus identifies the persisted status of an idempotent durable step.
 type StepStatus string
 
-const (
-	StepStatusStarted StepStatus = "started"
-	StepStatusDone    StepStatus = "done"
-	StepStatusFailed  StepStatus = "failed"
-)
+const StepStatusStarted, StepStatusDone, StepStatusFailed StepStatus = "started", "done", "failed"
 
-// Lease represents an epoch-fenced exclusive execution lease for a task.
 type Lease struct {
 	TaskID     string    `json:"taskId"`
 	OwnerPeer  string    `json:"ownerPeer"`
@@ -130,8 +75,6 @@ type Lease struct {
 	ExpiresAt  time.Time `json:"expiresAt"`
 	Active     bool      `json:"active"`
 }
-
-// StepRecord is a single persisted event in a durable task's append-only log.
 type StepRecord struct {
 	LogSeq         uint64          `json:"logSeq,omitempty"`
 	TaskID         string          `json:"taskId"`
@@ -147,9 +90,6 @@ type StepRecord struct {
 	Error          string          `json:"error,omitempty"`
 	CreatedAt      time.Time       `json:"createdAt"`
 }
-
-// StepLog is the core storage abstraction for event-sourced durable execution
-// and monotonic epoch-fenced leasing.
 type StepLog interface {
 	AppendStep(ctx context.Context, record StepRecord) error
 	LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error)
@@ -157,16 +97,10 @@ type StepLog interface {
 	RenewLease(ctx context.Context, lease Lease, ttl time.Duration) (Lease, error)
 	ReleaseLease(ctx context.Context, lease Lease) error
 }
-
-// LeaseFencer is an optional interface implemented by StepLog backends that
-// support read-only lease inspection and administrative epoch takeover (e.g.
-// fencing out an active worker on cancellation or confirmed crash takeover).
 type LeaseFencer interface {
 	CurrentLease(ctx context.Context, taskID string) (Lease, bool, error)
 	ForceAcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error)
 }
-
-// StepResult holds the persisted or replayed outcome of an idempotent step.
 type StepResult struct {
 	TaskID     string          `json:"taskId"`
 	StepSeq    uint64          `json:"stepSeq"`
@@ -178,7 +112,6 @@ type StepResult struct {
 	LeaseEpoch uint64          `json:"leaseEpoch"`
 }
 
-// Decode unmarshals the JSON step output into dst.
 func (r StepResult) Decode(dst any) error {
 	if len(r.Output) == 0 {
 		return nil
@@ -186,7 +119,6 @@ func (r StepResult) Decode(dst any) error {
 	return json.Unmarshal(r.Output, dst)
 }
 
-// PlacementMeta captures where a task's Brain and Hands were placed.
 type PlacementMeta struct {
 	Mode        string `json:"mode,omitempty"`
 	BrainPeerID string `json:"brainPeerId,omitempty"`
@@ -194,16 +126,12 @@ type PlacementMeta struct {
 	Harness     string `json:"harness,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 }
-
-// ApprovalRequest describes an interactive tool/action approval pause point.
 type ApprovalRequest struct {
 	ID        string         `json:"id"`
 	ToolName  string         `json:"toolName"`
 	Summary   string         `json:"summary,omitempty"`
 	Arguments map[string]any `json:"arguments,omitempty"`
 }
-
-// ApprovalDecision records the persisted human or policy resolution for an ApprovalRequest.
 type ApprovalDecision struct {
 	RequestID string    `json:"requestId"`
 	Approved  bool      `json:"approved"`
@@ -212,15 +140,11 @@ type ApprovalDecision struct {
 	DecidedBy string    `json:"decidedBy,omitempty"`
 	DecidedAt time.Time `json:"decidedAt"`
 }
-
-// PendingApproval captures an unresolved approval waiting on user input.
 type PendingApproval struct {
 	StepSeq     uint64          `json:"stepSeq"`
 	Request     ApprovalRequest `json:"request"`
 	RequestedAt time.Time       `json:"requestedAt"`
 }
-
-// TaskSnapshot is the deterministic materialized state reconstructed by replaying a task's StepLog.
 type TaskSnapshot struct {
 	TaskID          string                      `json:"taskId"`
 	State           TaskState                   `json:"state"`
@@ -238,7 +162,6 @@ type TaskSnapshot struct {
 	UpdatedAt       time.Time                   `json:"updatedAt"`
 }
 
-// Replay reconstructs the exact TaskSnapshot for taskID from its ordered step records.
 func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -247,34 +170,16 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 	if len(steps) == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 	}
-
-	snap := &TaskSnapshot{
-		TaskID:         taskID,
-		CompletedSteps: make(map[uint64]StepResult),
-		StartedSteps:   make(map[uint64]StepRecord),
-		Approvals:      make(map[uint64]ApprovalDecision),
-	}
-
+	snap := &TaskSnapshot{TaskID: taskID, CompletedSteps: make(map[uint64]StepResult), StartedSteps: make(map[uint64]StepRecord), Approvals: make(map[uint64]ApprovalDecision)}
 	for _, rec := range steps {
-		if snap.CreatedAt.IsZero() && !rec.CreatedAt.IsZero() {
-			snap.CreatedAt = rec.CreatedAt
-		}
-		if !rec.CreatedAt.IsZero() {
-			snap.UpdatedAt = rec.CreatedAt
-		}
-		if rec.LeaseEpoch > snap.LeaseEpoch {
-			snap.LeaseEpoch = rec.LeaseEpoch
-		}
-		if rec.OwnerPeer != "" {
-			snap.OwnerPeer = rec.OwnerPeer
-		}
-
+		zzIf(snap.CreatedAt.IsZero() && !rec.CreatedAt.IsZero(), func() { snap.CreatedAt = rec.CreatedAt })
+		zzIf(!rec.CreatedAt.IsZero(), func() { snap.UpdatedAt = rec.CreatedAt })
+		zzIf(rec.LeaseEpoch > snap.LeaseEpoch, func() { snap.LeaseEpoch = rec.LeaseEpoch })
+		zzIf(rec.OwnerPeer != "", func() { snap.OwnerPeer = rec.OwnerPeer })
 		switch rec.EventKind {
 		case EventTaskCreated:
 			snap.State = StateQueued
-			if rec.State != "" {
-				snap.State = rec.State
-			}
+			zzIf(rec.State != "", func() { snap.State = rec.State })
 		case EventTaskPlaced:
 			snap.State = StatePlaced
 			if len(rec.Payload) > 0 {
@@ -284,84 +189,43 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 				}
 			}
 		case EventTaskStateChanged:
-			if rec.State != "" {
-				snap.State = rec.State
-			}
+			zzIf(rec.State != "", func() { snap.State = rec.State })
 			switch rec.State {
 			case StateCompleted:
-				if len(rec.Payload) > 0 {
-					snap.Output = cloneRawJSON(rec.Payload)
-				}
-				snap.Error = ""
-				snap.PendingApproval = nil
+				zzIf(len(rec.Payload) > 0, func() { snap.Output = cloneRawJSON(rec.Payload) })
+				snap.Error, snap.PendingApproval = "", nil
 			case StateFailed, StateCancelled:
-				snap.Error = rec.Error
-				snap.PendingApproval = nil
+				snap.Error, snap.PendingApproval = rec.Error, nil
 			}
 		case EventStepStarted:
-			if rec.StepSeq > snap.LastStepSeq {
-				snap.LastStepSeq = rec.StepSeq
-			}
+			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
 			if _, done := snap.CompletedSteps[rec.StepSeq]; !done {
 				snap.StartedSteps[rec.StepSeq] = rec
 			}
 		case EventStepCompleted:
-			if rec.StepSeq > snap.LastStepSeq {
-				snap.LastStepSeq = rec.StepSeq
-			}
+			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
 			delete(snap.StartedSteps, rec.StepSeq)
 			status := rec.Status
-			if status == "" {
-				if rec.Error != "" {
-					status = StepStatusFailed
-				} else {
-					status = StepStatusDone
-				}
-			}
-			snap.CompletedSteps[rec.StepSeq] = StepResult{
-				TaskID:     taskID,
-				StepSeq:    rec.StepSeq,
-				Kind:       rec.StepKind,
-				Status:     status,
-				Output:     cloneRawJSON(rec.Payload),
-				Error:      rec.Error,
-				Replayed:   true,
-				LeaseEpoch: rec.LeaseEpoch,
-			}
+			zzIf(status == "", func() { status = zzPick(rec.Error != "", StepStatusFailed, StepStatusDone) })
+			snap.CompletedSteps[rec.StepSeq] = StepResult{TaskID: taskID, StepSeq: rec.StepSeq, Kind: rec.StepKind, Status: status, Output: cloneRawJSON(rec.Payload), Error: rec.Error, Replayed: true, LeaseEpoch: rec.LeaseEpoch}
 		case EventApprovalRequested:
-			if rec.StepSeq > snap.LastStepSeq {
-				snap.LastStepSeq = rec.StepSeq
-			}
+			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
 			snap.State = StateAwaitingApproval
 			var req ApprovalRequest
-			if len(rec.Payload) > 0 {
-				_ = json.Unmarshal(rec.Payload, &req)
-			}
+			zzIf(len(rec.Payload) > 0, func() { _ = json.Unmarshal(rec.Payload, &req) })
 			if _, alreadyResolved := snap.Approvals[rec.StepSeq]; !alreadyResolved {
-				snap.PendingApproval = &PendingApproval{
-					StepSeq:     rec.StepSeq,
-					Request:     req,
-					RequestedAt: rec.CreatedAt,
-				}
+				snap.PendingApproval = &PendingApproval{StepSeq: rec.StepSeq, Request: req, RequestedAt: rec.CreatedAt}
 			}
 		case EventApprovalResolved:
-			if rec.StepSeq > snap.LastStepSeq {
-				snap.LastStepSeq = rec.StepSeq
-			}
+			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
 			var dec ApprovalDecision
-			if len(rec.Payload) > 0 {
-				_ = json.Unmarshal(rec.Payload, &dec)
-			}
+			zzIf(len(rec.Payload) > 0, func() { _ = json.Unmarshal(rec.Payload, &dec) })
 			snap.Approvals[rec.StepSeq] = dec
-			if snap.PendingApproval != nil && snap.PendingApproval.StepSeq == rec.StepSeq {
-				snap.PendingApproval = nil
-			}
+			zzIf(snap.PendingApproval != nil && snap.PendingApproval.StepSeq == rec.StepSeq, func() { snap.PendingApproval = nil })
 		}
 	}
-
 	return snap, nil
 }
-
 func cloneRawJSON(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
@@ -370,14 +234,10 @@ func cloneRawJSON(raw json.RawMessage) json.RawMessage {
 	copy(cp, raw)
 	return cp
 }
-
 func formatTimeUTC(t time.Time) string {
-	if t.IsZero() {
-		t = time.Now().UTC()
-	}
+	zzIf(t.IsZero(), func() { t = time.Now().UTC() })
 	return t.UTC().Format(FixedWidthUTCFormat)
 }
-
 func parseTimeUTC(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -391,7 +251,6 @@ func parseTimeUTC(raw string) time.Time {
 	}
 	return time.Time{}
 }
-
 func marshalStepPayload(v any) (json.RawMessage, error) {
 	if v == nil {
 		return nil, nil

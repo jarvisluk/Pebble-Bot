@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -43,7 +44,6 @@ func (s *Store) GetOrCreateHostID(fallback string) string {
 	}
 	return id
 }
-
 func sanitizeSyncHost(v string) string {
 	v = strings.TrimSpace(strings.ToLower(v))
 	if v == "" {
@@ -58,12 +58,8 @@ func sanitizeSyncHost(v string) string {
 		}
 	}
 	res := strings.Trim(b.String(), "-")
-	if res == "" {
-		return "host"
-	}
-	return res
+	return cmp.Or(res, "host")
 }
-
 func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
@@ -77,7 +73,6 @@ func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 		return nil, err
 	}
 	defer rows.Close()
-
 	var out []SyncFileRecord
 	for rows.Next() {
 		var r SyncFileRecord
@@ -90,7 +85,6 @@ func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	if s == nil || s.reader() == nil {
 		return SyncFileRecord{}, false, nil
@@ -110,20 +104,13 @@ func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	r.Deleted = del != 0
 	return r, true, nil
 }
-
 func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	del := 0
-	if r.Deleted {
-		del = 1
-	}
-	vc := strings.TrimSpace(r.VCJSON)
-	if vc == "" {
-		vc = "{}"
-	}
-	_, err := s.db.Exec(`
+	del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
+	_, err := s.db.Exec(
+		`
 		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET
@@ -134,10 +121,11 @@ func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 			vc_json    = excluded.vc_json,
 			updated_by = excluded.updated_by,
 			updated_at = excluded.updated_at
-	`, r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt)
+	`,
+		r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt,
+	)
 	return err
 }
-
 func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 	if s == nil || s.db == nil || len(records) == 0 {
 		return nil
@@ -150,7 +138,6 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	stmt, err := tx.Prepare(`
 		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -167,23 +154,14 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 		return err
 	}
 	defer stmt.Close()
-
 	for _, r := range records {
-		del := 0
-		if r.Deleted {
-			del = 1
-		}
-		vc := strings.TrimSpace(r.VCJSON)
-		if vc == "" {
-			vc = "{}"
-		}
+		del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
 		if _, err := stmt.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
-
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

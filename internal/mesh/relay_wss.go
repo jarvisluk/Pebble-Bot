@@ -1,11 +1,13 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/coder/websocket"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,25 +15,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
-const (
-	defaultWSSSendQueueSize = 256
-	defaultWSSPingInterval  = 30 * time.Second
-	defaultWSSDialTimeout   = 10 * time.Second
-)
+const defaultWSSSendQueueSize, defaultWSSPingInterval, defaultWSSDialTimeout = 256, 30 * time.Second, 10 * time.Second
 
 type WSSRelayConfig struct {
-	AuthToken        string
-	MaxPeers         int
-	MaxPacketBytes   int
-	SendQueueSize    int
-	PingInterval     time.Duration
-	ExtraHealthStats func() map[string]any
+	AuthToken                               string
+	MaxPeers, MaxPacketBytes, SendQueueSize int
+	PingInterval                            time.Duration
+	ExtraHealthStats                        func() map[string]any
 }
-
 type wssPeerConn struct {
 	peer      PeerID
 	ws        *websocket.Conn
@@ -43,96 +36,51 @@ type wssPeerConn struct {
 func (p *wssPeerConn) close(code websocket.StatusCode, reason string) {
 	p.closeOnce.Do(func() {
 		close(p.done)
-		if p.ws != nil {
-			_ = p.ws.Close(code, reason)
-		}
+		zzIf(p.ws != nil, func() { _ = p.ws.Close(code, reason) })
 	})
 }
 
 type WSSRelayServer struct {
-	authToken        string
-	maxPeers         int
-	maxPacketBytes   int
-	sendQueueSize    int
-	pingInterval     time.Duration
-	extraHealthStats func() map[string]any
-
-	mux       *http.ServeMux
-	ctx       context.Context
-	canc      context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-
-	mu     sync.RWMutex
-	closed bool
-	peers  map[PeerID]*wssPeerConn
-
-	packetsForwarded atomic.Uint64
-	bytesForwarded   atomic.Uint64
-	packetsDropped   atomic.Uint64
-	authFailures     atomic.Uint64
+	authToken                                                      string
+	maxPeers, maxPacketBytes, sendQueueSize                        int
+	pingInterval                                                   time.Duration
+	extraHealthStats                                               func() map[string]any
+	mux                                                            *http.ServeMux
+	ctx                                                            context.Context
+	canc                                                           context.CancelFunc
+	wg                                                             sync.WaitGroup
+	closeOnce                                                      sync.Once
+	mu                                                             sync.RWMutex
+	closed                                                         bool
+	peers                                                          map[PeerID]*wssPeerConn
+	packetsForwarded, bytesForwarded, packetsDropped, authFailures atomic.Uint64
 }
 
 func NewWSSRelayServer(cfg WSSRelayConfig) *WSSRelayServer {
 	maxPeers := cfg.MaxPeers
-	if maxPeers <= 0 {
-		maxPeers = defaultRelayMaxPeers
-	}
+	zzIf(maxPeers <= 0, func() { maxPeers = defaultRelayMaxPeers })
 	maxPacketBytes := cfg.MaxPacketBytes
-	if maxPacketBytes <= 0 {
-		maxPacketBytes = defaultRelayMaxPacketBytes
-	}
+	zzIf(maxPacketBytes <= 0, func() { maxPacketBytes = defaultRelayMaxPacketBytes })
 	sendQueueSize := cfg.SendQueueSize
-	if sendQueueSize <= 0 {
-		sendQueueSize = defaultWSSSendQueueSize
-	}
+	zzIf(sendQueueSize <= 0, func() { sendQueueSize = defaultWSSSendQueueSize })
 	pingInterval := cfg.PingInterval
-	if pingInterval <= 0 {
-		pingInterval = defaultWSSPingInterval
-	}
-
+	zzIf(pingInterval <= 0, func() { pingInterval = defaultWSSPingInterval })
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &WSSRelayServer{
-		authToken:        strings.TrimSpace(cfg.AuthToken),
-		maxPeers:         maxPeers,
-		maxPacketBytes:   maxPacketBytes,
-		sendQueueSize:    sendQueueSize,
-		pingInterval:     pingInterval,
-		extraHealthStats: cfg.ExtraHealthStats,
-		ctx:              ctx,
-		canc:             cancel,
-		peers:            make(map[PeerID]*wssPeerConn),
-	}
-
-	mux := http.NewServeMux()
+	s, mux := &WSSRelayServer{authToken: strings.TrimSpace(cfg.AuthToken), maxPeers: maxPeers, maxPacketBytes: maxPacketBytes, sendQueueSize: sendQueueSize, pingInterval: pingInterval, extraHealthStats: cfg.ExtraHealthStats, ctx: ctx, canc: cancel, peers: make(map[PeerID]*wssPeerConn)}, http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /relay", s.handleRelay)
 	mux.HandleFunc("GET /", s.handleRoot)
 	s.mux = mux
 	return s
 }
-
-func (s *WSSRelayServer) Handler() http.Handler {
-	return s.mux
-}
-
-func (s *WSSRelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
-}
-
+func (s *WSSRelayServer) Handler() http.Handler                            { return s.mux }
+func (s *WSSRelayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 func (s *WSSRelayServer) Stats() RelayStats {
 	s.mu.RLock()
 	active := len(s.peers)
 	s.mu.RUnlock()
-	return RelayStats{
-		ActivePeers:      active,
-		PacketsForwarded: s.packetsForwarded.Load(),
-		BytesForwarded:   s.bytesForwarded.Load(),
-		PacketsDropped:   s.packetsDropped.Load(),
-		AuthFailures:     s.authFailures.Load(),
-	}
+	return RelayStats{ActivePeers: active, PacketsForwarded: s.packetsForwarded.Load(), BytesForwarded: s.bytesForwarded.Load(), PacketsDropped: s.packetsDropped.Load(), AuthFailures: s.authFailures.Load()}
 }
-
 func (s *WSSRelayServer) Close() error {
 	s.closeOnce.Do(func() {
 		s.canc()
@@ -151,7 +99,6 @@ func (s *WSSRelayServer) Close() error {
 	})
 	return nil
 }
-
 func (s *WSSRelayServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		s.handleRelay(w, r)
@@ -163,12 +110,8 @@ func (s *WSSRelayServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	s.handleHealthz(w, r)
 }
-
 func (s *WSSRelayServer) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	payload := map[string]any{
-		"ok":  true,
-		"wss": s.Stats(),
-	}
+	payload := map[string]any{"ok": true, "wss": s.Stats()}
 	if s.extraHealthStats != nil {
 		for k, v := range s.extraHealthStats() {
 			if k == "token" || k == "authToken" || k == "relayToken" {
@@ -180,14 +123,12 @@ func (s *WSSRelayServer) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(payload)
 }
-
 func extractRelayHTTPAuthToken(r *http.Request) string {
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 		return strings.TrimSpace(auth[len("bearer "):])
 	}
 	return strings.TrimSpace(r.Header.Get("X-Pebble-Relay-Token"))
 }
-
 func (s *WSSRelayServer) authorizedRequest(r *http.Request) bool {
 	if s.authToken == "" {
 		return true
@@ -198,7 +139,6 @@ func (s *WSSRelayServer) authorizedRequest(r *http.Request) bool {
 	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(s.authToken)) == 1
 }
-
 func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizedRequest(r) {
 		s.authFailures.Add(1)
@@ -207,15 +147,11 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 		return
 	}
-
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(int64(s.maxPacketBytes + relayHeaderForwardSize + 64))
-
 	regCtx, regCancel := context.WithTimeout(s.ctx, 10*time.Second)
 	msgType, firstFrame, rerr := ws.Read(regCtx)
 	regCancel()
@@ -223,29 +159,23 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 		_ = ws.Close(websocket.StatusPolicyViolation, "expected initial relay registration frame")
 		return
 	}
-
 	var connPeer PeerID
 	copy(connPeer[:], firstFrame[1:33])
 	if connPeer.IsZero() {
 		_ = ws.Close(websocket.StatusPolicyViolation, "invalid peer id")
 		return
 	}
-
 	pc, prev, ok := s.registerPeer(connPeer, ws)
 	if !ok {
 		s.packetsDropped.Add(1)
 		_ = ws.Close(websocket.StatusPolicyViolation, "relay full or closing")
 		return
 	}
-	if prev != nil {
-		prev.close(websocket.StatusNormalClosure, "superseded by reconnect")
-	}
-
+	zzIf(prev != nil, func() { prev.close(websocket.StatusNormalClosure, "superseded by reconnect") })
 	defer func() {
 		s.unregisterPeer(pc)
 		pc.close(websocket.StatusNormalClosure, "")
 	}()
-
 	var ack [relayHeaderRegisterSize]byte
 	ack[0] = relayTypeRegisterAck
 	copy(ack[1:33], connPeer[:])
@@ -255,7 +185,6 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 	if aerr != nil {
 		return
 	}
-
 	writeDone := make(chan struct{})
 	s.wg.Add(1)
 	go func() {
@@ -267,7 +196,6 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 		pc.close(websocket.StatusNormalClosure, "")
 		<-writeDone
 	}()
-
 	for {
 		mt, frame, err := ws.Read(s.ctx)
 		if err != nil {
@@ -277,7 +205,6 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 			s.packetsDropped.Add(1)
 			continue
 		}
-
 		switch frame[0] {
 		case relayTypeRegister:
 			var src PeerID
@@ -296,7 +223,6 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 				return
 			default:
 			}
-
 		case relayTypeForward:
 			if len(frame) <= relayHeaderForwardSize {
 				s.packetsDropped.Add(1)
@@ -335,13 +261,11 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 			default:
 				s.packetsDropped.Add(1)
 			}
-
 		default:
 			s.packetsDropped.Add(1)
 		}
 	}
 }
-
 func (s *WSSRelayServer) registerPeer(peer PeerID, ws *websocket.Conn) (*wssPeerConn, *wssPeerConn, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,16 +276,10 @@ func (s *WSSRelayServer) registerPeer(peer PeerID, ws *websocket.Conn) (*wssPeer
 	if prev == nil && len(s.peers) >= s.maxPeers {
 		return nil, nil, false
 	}
-	pc := &wssPeerConn{
-		peer:   peer,
-		ws:     ws,
-		sendCh: make(chan []byte, s.sendQueueSize),
-		done:   make(chan struct{}),
-	}
+	pc := &wssPeerConn{peer: peer, ws: ws, sendCh: make(chan []byte, s.sendQueueSize), done: make(chan struct{})}
 	s.peers[peer] = pc
 	return pc, prev, true
 }
-
 func (s *WSSRelayServer) unregisterPeer(pc *wssPeerConn) {
 	if pc == nil {
 		return
@@ -372,7 +290,6 @@ func (s *WSSRelayServer) unregisterPeer(pc *wssPeerConn) {
 	}
 	s.mu.Unlock()
 }
-
 func (s *WSSRelayServer) peerWriteLoop(pc *wssPeerConn) {
 	pingTicker := time.NewTicker(s.pingInterval)
 	defer pingTicker.Stop()
@@ -407,24 +324,18 @@ type WSSRelayClientOptions struct {
 	DialTimeout time.Duration
 	HTTPClient  *http.Client
 }
-
 type WSSRelayClient struct {
-	localPeer   PeerID
-	relayURL    string
-	authToken   string
-	dialTimeout time.Duration
-	httpClient  *http.Client
-
-	ctx       context.Context
-	canc      context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-
-	connMu  sync.Mutex
-	writeMu sync.Mutex
-	conn    *websocket.Conn
-
-	recvCh chan udpRelayInbound
+	localPeer           PeerID
+	relayURL, authToken string
+	dialTimeout         time.Duration
+	httpClient          *http.Client
+	ctx                 context.Context
+	canc                context.CancelFunc
+	wg                  sync.WaitGroup
+	closeOnce           sync.Once
+	connMu, writeMu     sync.Mutex
+	conn                *websocket.Conn
+	recvCh              chan udpRelayInbound
 }
 
 var _ RelayTransport = (*WSSRelayClient)(nil)
@@ -452,22 +363,13 @@ func NormalizeWSSRelayURL(raw string) (string, error) {
 		return "", fmt.Errorf("missing host in relay url %q", raw)
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
-	if u.Path == "" {
-		u.Path = "/relay"
-	}
-	u.Fragment = ""
-	u.RawFragment = ""
+	u.Path, u.Fragment, u.RawFragment = cmp.Or(u.Path, "/relay"), "", ""
 	return u.String(), nil
 }
-
 func isWSSRelayURL(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
-	return strings.HasPrefix(lower, "ws://") ||
-		strings.HasPrefix(lower, "wss://") ||
-		strings.HasPrefix(lower, "http://") ||
-		strings.HasPrefix(lower, "https://")
+	return strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
-
 func NewWSSRelayClient(ctx context.Context, localPeer PeerID, rawURL string, opts WSSRelayClientOptions) (*WSSRelayClient, error) {
 	if localPeer.IsZero() {
 		return nil, ErrInvalidPeerID
@@ -477,25 +379,10 @@ func NewWSSRelayClient(ctx context.Context, localPeer PeerID, rawURL string, opt
 		return nil, err
 	}
 	dialTimeout := opts.DialTimeout
-	if dialTimeout <= 0 {
-		dialTimeout = defaultWSSDialTimeout
-	}
+	zzIf(dialTimeout <= 0, func() { dialTimeout = defaultWSSDialTimeout })
 	clientCtx, cancel := context.WithCancel(context.Background())
-	c := &WSSRelayClient{
-		localPeer:   localPeer,
-		relayURL:    normURL,
-		authToken:   strings.TrimSpace(opts.AuthToken),
-		dialTimeout: dialTimeout,
-		httpClient:  opts.HTTPClient,
-		ctx:         clientCtx,
-		canc:        cancel,
-		recvCh:      make(chan udpRelayInbound, defaultRecvQueueSize),
-	}
-
-	parent := ctx
-	if parent == nil {
-		parent = context.Background()
-	}
+	c, parent := &WSSRelayClient{localPeer: localPeer, relayURL: normURL, authToken: strings.TrimSpace(opts.AuthToken), dialTimeout: dialTimeout, httpClient: opts.HTTPClient, ctx: clientCtx, canc: cancel, recvCh: make(chan udpRelayInbound, defaultRecvQueueSize)}, ctx
+	zzIf(parent == nil, func() { parent = context.Background() })
 	dctx, dcancel := context.WithTimeout(parent, dialTimeout)
 	ws, derr := c.dialAndRegister(dctx)
 	dcancel()
@@ -503,37 +390,28 @@ func NewWSSRelayClient(ctx context.Context, localPeer PeerID, rawURL string, opt
 		cancel()
 		return nil, derr
 	}
-
 	c.connMu.Lock()
 	c.conn = ws
 	c.connMu.Unlock()
-
 	c.wg.Add(1)
 	go c.runLoop(ws)
 	return c, nil
 }
-
 func (c *WSSRelayClient) dialAndRegister(ctx context.Context) (*websocket.Conn, error) {
 	var hdr http.Header
 	if c.authToken != "" {
 		hdr = make(http.Header, 1)
 		hdr.Set("Authorization", "Bearer "+c.authToken)
 	}
-	ws, resp, err := websocket.Dial(ctx, c.relayURL, &websocket.DialOptions{
-		HTTPClient: c.httpClient,
-		HTTPHeader: hdr,
-	})
+	ws, resp, err := websocket.Dial(ctx, c.relayURL, &websocket.DialOptions{HTTPClient: c.httpClient, HTTPHeader: hdr})
 	if err != nil {
 		if resp != nil {
-			if resp.Body != nil {
-				_ = resp.Body.Close()
-			}
+			zzIf(resp.Body != nil, func() { _ = resp.Body.Close() })
 			return nil, fmt.Errorf("dial wss relay %s (http %d): %w", c.relayURL, resp.StatusCode, err)
 		}
 		return nil, fmt.Errorf("dial wss relay %s: %w", c.relayURL, err)
 	}
 	ws.SetReadLimit(int64(maxUDPPacketSize))
-
 	var reg [relayHeaderRegisterSize]byte
 	reg[0] = relayTypeRegister
 	copy(reg[1:33], c.localPeer[:])
@@ -541,7 +419,6 @@ func (c *WSSRelayClient) dialAndRegister(ctx context.Context) (*websocket.Conn, 
 		_ = ws.CloseNow()
 		return nil, fmt.Errorf("register with wss relay: %w", werr)
 	}
-
 	for {
 		mt, frame, rerr := ws.Read(ctx)
 		if rerr != nil {
@@ -558,12 +435,9 @@ func (c *WSSRelayClient) dialAndRegister(ctx context.Context) (*websocket.Conn, 
 				return ws, nil
 			}
 		}
-		if frame[0] == relayTypeForward && len(frame) > relayHeaderDeliverSize {
-			c.enqueueInbound(frame)
-		}
+		zzIf(frame[0] == relayTypeForward && len(frame) > relayHeaderDeliverSize, func() { c.enqueueInbound(frame) })
 	}
 }
-
 func (c *WSSRelayClient) enqueueInbound(frame []byte) {
 	if len(frame) <= relayHeaderDeliverSize || frame[0] != relayTypeForward {
 		return
@@ -581,35 +455,27 @@ func (c *WSSRelayClient) enqueueInbound(frame []byte) {
 	default:
 	}
 }
-
 func (c *WSSRelayClient) runLoop(ws *websocket.Conn) {
 	defer c.wg.Done()
 	backoff := 250 * time.Millisecond
 	const maxBackoff = 5 * time.Second
-
 	for {
 		for ws != nil {
 			mt, frame, err := ws.Read(c.ctx)
 			if err != nil {
 				c.connMu.Lock()
-				if c.conn == ws {
-					c.conn = nil
-				}
+				zzIf(c.conn == ws, func() { c.conn = nil })
 				c.connMu.Unlock()
 				_ = ws.CloseNow()
 				ws = nil
 				break
 			}
 			backoff = 250 * time.Millisecond
-			if mt == websocket.MessageBinary {
-				c.enqueueInbound(frame)
-			}
+			zzIf(mt == websocket.MessageBinary, func() { c.enqueueInbound(frame) })
 		}
-
 		if c.ctx.Err() != nil {
 			return
 		}
-
 		timer := time.NewTimer(backoff)
 		select {
 		case <-c.ctx.Done():
@@ -618,17 +484,13 @@ func (c *WSSRelayClient) runLoop(ws *websocket.Conn) {
 		case <-timer.C:
 		}
 		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
-
+		backoff = min(backoff, maxBackoff)
 		rctx, rcancel := context.WithTimeout(c.ctx, c.dialTimeout)
 		nextWS, err := c.dialAndRegister(rctx)
 		rcancel()
 		if err != nil {
 			continue
 		}
-
 		c.connMu.Lock()
 		if c.ctx.Err() != nil {
 			c.connMu.Unlock()
@@ -637,15 +499,10 @@ func (c *WSSRelayClient) runLoop(ws *websocket.Conn) {
 		}
 		c.conn = nextWS
 		c.connMu.Unlock()
-		ws = nextWS
-		backoff = 250 * time.Millisecond
+		ws, backoff = nextWS, 250*time.Millisecond
 	}
 }
-
-func (c *WSSRelayClient) URL() string {
-	return c.relayURL
-}
-
+func (c *WSSRelayClient) URL() string { return c.relayURL }
 func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) error {
 	if c.ctx.Err() != nil {
 		return net.ErrClosed
@@ -656,14 +513,12 @@ func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	if dst.IsZero() {
 		return ErrInvalidPeerID
 	}
-
 	c.connMu.Lock()
 	ws := c.conn
 	c.connMu.Unlock()
 	if ws == nil {
 		return errors.New("wss relay reconnecting")
 	}
-
 	totalLen := relayHeaderForwardSize + len(payload)
 	var out []byte
 	if totalLen <= maxUDPPacketSize {
@@ -677,7 +532,6 @@ func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	copy(out[1:33], c.localPeer[:])
 	copy(out[33:65], dst[:])
 	copy(out[65:], payload)
-
 	wctx := c.ctx
 	var cancel context.CancelFunc
 	if ctx != nil {
@@ -690,17 +544,13 @@ func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 		wctx, cancel = context.WithTimeout(c.ctx, 5*time.Second)
 	}
 	defer cancel()
-
 	c.writeMu.Lock()
 	err := ws.Write(wctx, websocket.MessageBinary, out)
 	c.writeMu.Unlock()
 	return err
 }
-
 func (c *WSSRelayClient) Receive(ctx context.Context) (PeerID, []byte, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	select {
 	case pkt := <-c.recvCh:
 		return pkt.src, pkt.payload, nil
@@ -710,7 +560,6 @@ func (c *WSSRelayClient) Receive(ctx context.Context) (PeerID, []byte, error) {
 		return ZeroPeerID, nil, ctx.Err()
 	}
 }
-
 func (c *WSSRelayClient) Close() error {
 	c.closeOnce.Do(func() {
 		c.canc()
@@ -718,9 +567,7 @@ func (c *WSSRelayClient) Close() error {
 		ws := c.conn
 		c.conn = nil
 		c.connMu.Unlock()
-		if ws != nil {
-			_ = ws.Close(websocket.StatusNormalClosure, "closed")
-		}
+		zzIf(ws != nil, func() { _ = ws.Close(websocket.StatusNormalClosure, "closed") })
 		c.wg.Wait()
 	})
 	return nil

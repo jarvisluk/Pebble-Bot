@@ -24,7 +24,6 @@ type CacheWindowProfile struct {
 	LastObservedAt  string  `json:"lastObservedAt,omitempty"`
 	UpdatedAt       string  `json:"updatedAt,omitempty"`
 }
-
 type CacheWindowObservation struct {
 	ID               int64  `json:"id"`
 	ProfileKey       string `json:"profileKey"`
@@ -50,35 +49,23 @@ const cacheWindowProfileSelectCols = `
 
 func scanCacheWindowProfile(scanner interface{ Scan(...any) error }) (CacheWindowProfile, error) {
 	var p CacheWindowProfile
-	err := scanner.Scan(
-		&p.ProfileKey,
-		&p.Harness,
-		&p.Provider,
-		&p.Model,
-		&p.Status,
-		&p.LowerBoundSec,
-		&p.UpperBoundSec,
-		&p.EstimatedTTLSec,
-		&p.Confidence,
-		&p.SampleCount,
-		&p.LastProbedAt,
-		&p.LastObservedAt,
-		&p.UpdatedAt,
-	)
+	err := scanner.Scan(&p.ProfileKey, &p.Harness, &p.Provider, &p.Model, &p.Status, &p.LowerBoundSec, &p.UpperBoundSec, &p.EstimatedTTLSec, &p.Confidence, &p.SampleCount, &p.LastProbedAt, &p.LastObservedAt, &p.UpdatedAt)
 	return p, err
 }
-
 func (s *Store) GetCacheWindowProfile(profileKey string) (CacheWindowProfile, bool, error) {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
 		return CacheWindowProfile{}, false, nil
 	}
-	row := s.reader().QueryRow(`
+	row := s.reader().QueryRow(
+		`
 		SELECT `+cacheWindowProfileSelectCols+`
 		FROM cache_window_profiles
 		WHERE profile_key = ?
 		LIMIT 1
-	`, profileKey)
+	`,
+		profileKey,
+	)
 	p, err := scanCacheWindowProfile(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -88,7 +75,6 @@ func (s *Store) GetCacheWindowProfile(profileKey string) (CacheWindowProfile, bo
 	}
 	return p, true, nil
 }
-
 func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	rows, err := s.reader().Query(`
 		SELECT ` + cacheWindowProfileSelectCols + `
@@ -99,7 +85,6 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []CacheWindowProfile{}
 	for rows.Next() {
 		p, err := scanCacheWindowProfile(rows)
@@ -110,19 +95,15 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	}
 	return out, rows.Err()
 }
-
 func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	p.ProfileKey = strings.TrimSpace(p.ProfileKey)
 	if p.ProfileKey == "" {
 		return errors.New("profileKey is required")
 	}
-	if strings.TrimSpace(p.Status) == "" {
-		p.Status = "unknown"
-	}
-	if strings.TrimSpace(p.UpdatedAt) == "" {
-		p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	_, err := s.db.Exec(`
+	zzIf(strings.TrimSpace(p.Status) == "", func() { p.Status = "unknown" })
+	zzIf(strings.TrimSpace(p.UpdatedAt) == "", func() { p.UpdatedAt = time.Now().UTC().Format(time.RFC3339) })
+	_, err := s.db.Exec(
+		`
 		INSERT INTO cache_window_profiles(
 			profile_key, harness, provider, model, status,
 			lower_bound_sec, upper_bound_sec, estimated_ttl_sec,
@@ -141,12 +122,11 @@ func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 			last_probed_at = excluded.last_probed_at,
 			last_observed_at = excluded.last_observed_at,
 			updated_at = excluded.updated_at
-	`, p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status,
-		p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec,
-		p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt)
+	`,
+		p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
+	)
 	return err
 }
-
 func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
@@ -157,7 +137,6 @@ func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	if _, err := tx.Exec(`DELETE FROM cache_window_observations WHERE profile_key = ?`, profileKey); err != nil {
 		return err
 	}
@@ -166,44 +145,36 @@ func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 	}
 	return tx.Commit()
 }
-
 func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheWindowObservation, error) {
 	obs.ProfileKey = strings.TrimSpace(obs.ProfileKey)
 	if obs.ProfileKey == "" {
 		return obs, errors.New("profileKey is required")
 	}
-	if strings.TrimSpace(obs.Source) == "" {
-		obs.Source = "passive"
-	}
-	if strings.TrimSpace(obs.CreatedAt) == "" {
-		obs.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	hitInt := 0
-	if obs.Hit {
-		hitInt = 1
-	}
-
+	zzIf(strings.TrimSpace(obs.Source) == "", func() { obs.Source = "passive" })
+	zzIf(strings.TrimSpace(obs.CreatedAt) == "", func() { obs.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano) })
+	hitInt := zzPick(obs.Hit, 1, 0)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return obs, err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.Exec(`
+	res, err := tx.Exec(
+		`
 		INSERT INTO cache_window_observations(
 			profile_key, bot_id, session_id, harness, provider, model, source,
 			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, obs.ProfileKey, strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID), obs.Harness, obs.Provider, obs.Model, obs.Source,
-		obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+	`,
+		obs.ProfileKey, strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID), obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
+	)
 	if err != nil {
 		return obs, err
 	}
 	if id, err := res.LastInsertId(); err == nil {
 		obs.ID = id
 	}
-
-	if _, err := tx.Exec(`
+	if _, err := tx.Exec(
+		`
 		DELETE FROM cache_window_observations
 		WHERE profile_key = ?
 		  AND id NOT IN (
@@ -212,57 +183,42 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		  )
-	`, obs.ProfileKey, obs.ProfileKey, MaxCacheWindowObservationsPerProfile); err != nil {
+	`,
+		obs.ProfileKey, obs.ProfileKey, MaxCacheWindowObservationsPerProfile,
+	); err != nil {
 		return obs, err
 	}
-
 	if err := tx.Commit(); err != nil {
 		return obs, err
 	}
 	return obs, nil
 }
-
 func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]CacheWindowObservation, error) {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
 		return []CacheWindowObservation{}, nil
 	}
-	if limit <= 0 || limit > MaxCacheWindowObservationsPerProfile {
-		limit = MaxCacheWindowObservationsPerProfile
-	}
-	rows, err := s.reader().Query(`
+	zzIf(limit <= 0 || limit > MaxCacheWindowObservationsPerProfile, func() { limit = MaxCacheWindowObservationsPerProfile })
+	rows, err := s.reader().Query(
+		`
 		SELECT id, profile_key, bot_id, session_id, harness, provider, model, source,
 		       idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
 		FROM cache_window_observations
 		WHERE profile_key = ?
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
-	`, profileKey, limit)
+	`,
+		profileKey, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
 	out := []CacheWindowObservation{}
 	for rows.Next() {
 		var obs CacheWindowObservation
 		var hitInt int
-		if err := rows.Scan(
-			&obs.ID,
-			&obs.ProfileKey,
-			&obs.BotID,
-			&obs.SessionID,
-			&obs.Harness,
-			&obs.Provider,
-			&obs.Model,
-			&obs.Source,
-			&obs.IdleSec,
-			&hitInt,
-			&obs.ContextTokens,
-			&obs.CacheReadTokens,
-			&obs.CacheWriteTokens,
-			&obs.CreatedAt,
-		); err != nil {
+		if err := rows.Scan(&obs.ID, &obs.ProfileKey, &obs.BotID, &obs.SessionID, &obs.Harness, &obs.Provider, &obs.Model, &obs.Source, &obs.IdleSec, &hitInt, &obs.ContextTokens, &obs.CacheReadTokens, &obs.CacheWriteTokens, &obs.CreatedAt); err != nil {
 			return nil, err
 		}
 		obs.Hit = hitInt != 0

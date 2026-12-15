@@ -5,46 +5,32 @@ import (
 	"errors"
 )
 
-var (
-	ErrInvalidToken        = errors.New("push token invalid or unregistered")
-	ErrNotConfigured       = errors.New("push sender not configured")
-	ErrUnsupportedPlatform = errors.New("push platform unsupported by sender")
-)
+var ErrInvalidToken, ErrNotConfigured, ErrUnsupportedPlatform = errors.New("push token invalid or unregistered"), errors.New("push sender not configured"), errors.New("push platform unsupported by sender")
 
 type PushType string
 
-const (
-	PushTypeAlert        PushType = "alert"
-	PushTypeLiveActivity PushType = "liveactivity"
-)
+const PushTypeAlert, PushTypeLiveActivity PushType = "alert", "liveactivity"
 
 type SendRequest struct {
-	Platform   string
-	Env        string
-	BundleID   string
-	PushType   PushType
-	Topic      string
-	Token      string
-	Priority   int
-	CollapseID string
-	Payload    any
+	Platform, Env, BundleID string
+	PushType                PushType
+	Topic, Token            string
+	Priority                int
+	CollapseID              string
+	Payload                 any
 }
-
 type Sender interface {
 	Send(ctx context.Context, req SendRequest) error
 	Mode() string
 }
-
 type PlatformFilter interface {
 	SupportsPlatform(platform string) bool
 }
-
 type Status struct {
 	Configured  bool   `json:"configured"`
 	Mode        string `json:"mode"`
 	DeviceCount int    `json:"deviceCount"`
 }
-
 type LiveActivityBotItem struct {
 	BotID       string   `json:"botId"`
 	BotName     string   `json:"botName"`
@@ -56,7 +42,6 @@ type LiveActivityBotItem struct {
 	Summary     string   `json:"summary,omitempty"`
 	RecentTools []string `json:"recentTools,omitempty"`
 }
-
 type LiveActivityContentState struct {
 	Phase           string                `json:"phase"`
 	StatusText      string                `json:"statusText"`
@@ -74,7 +59,6 @@ type LiveActivityContentState struct {
 	Bots            []LiveActivityBotItem `json:"bots,omitempty"`
 	TotalActiveBots int                   `json:"totalActiveBots,omitempty"`
 }
-
 type LiveActivityAttributes struct {
 	Kind      string `json:"kind"`
 	BotID     string `json:"botId,omitempty"`
@@ -83,23 +67,16 @@ type LiveActivityAttributes struct {
 	BotColor  string `json:"botColor,omitempty"`
 	Target    string `json:"target,omitempty"`
 }
-
 type BotProfile struct {
-	ID     string
-	Name   string
-	Avatar string
-	Color  string
-	Index  int
+	ID, Name, Avatar, Color string
+	Index                   int
 }
-
 type BotLookupFunc func(botID string) (BotProfile, bool)
-
 type APSAlert struct {
 	Title    string `json:"title,omitempty"`
 	Subtitle string `json:"subtitle,omitempty"`
 	Body     string `json:"body,omitempty"`
 }
-
 type APSBody struct {
 	Alert             *APSAlert                 `json:"alert,omitempty"`
 	Badge             *int                      `json:"badge,omitempty"`
@@ -114,7 +91,6 @@ type APSBody struct {
 	Timestamp         int64                     `json:"timestamp,omitempty"`
 	DismissalDate     int64                     `json:"dismissal-date,omitempty"`
 }
-
 type APNSPayload struct {
 	APS       APSBody `json:"aps"`
 	DeepLink  string  `json:"deepLink,omitempty"`

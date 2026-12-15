@@ -8,12 +8,8 @@ import (
 	"runtime"
 )
 
-func invalidateAccessibilityCache() {}
-
-func focusedElementEditableNative(_ context.Context) (bool, bool) {
-	return false, false
-}
-
+func invalidateAccessibilityCache()                               {}
+func focusedElementEditableNative(_ context.Context) (bool, bool) { return false, false }
 func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	if runtime.GOOS == "darwin" {
 		return injectMacOSInput(ctx, ev)

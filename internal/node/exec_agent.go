@@ -1,6 +1,12 @@
 package node
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
+	"bot-hub/internal/worktree"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,53 +21,24 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/harness"
-	"bot-hub/internal/project"
-	"bot-hub/internal/protocol"
-	"bot-hub/internal/worktree"
 )
 
-const (
-	defaultRemoteAgentTimeoutSec   = 300
-	minInteractiveRemoteTimeoutSec = 900
-	maxOutboundQueueSize           = 128
-	remoteTaskIdleTTL              = 2 * time.Hour
-	maxRetainedRemoteTasks         = 64
-)
+const defaultRemoteAgentTimeoutSec, minInteractiveRemoteTimeoutSec, maxOutboundQueueSize, remoteTaskIdleTTL, maxRetainedRemoteTasks = 300, 900, 128, 2 * time.Hour, 64
 
 type remoteAgentTask struct {
-	taskID             string
-	bot                config.BotConfig
-	harnessKind        string
-	workdir            string
-	baseWorkdir        string
-	isolation          string
-	worktreePath       string
-	baseRef            string
-	scratchDir         string
-	mcpHubURL          string
-	extraEnv           map[string]string
-	permissionMode     string
-	systemPromptAppend string
-
-	turnMu sync.Mutex
-
-	mu                sync.Mutex
-	running           bool
-	inTurn            bool
-	cancelled         bool
-	lastActiveAt      time.Time
-	sessionID         string
-	activeCancel      context.CancelFunc
-	activeTurnID      uint64
-	nextTurnID        uint64
-	activeDispatchSeq int64
-	latestDispatchSeq int64
-	cancelledSeq      int64
-
-	scratchOnce sync.Once
+	taskID                                                                                     string
+	bot                                                                                        config.BotConfig
+	harnessKind, workdir, baseWorkdir, isolation, worktreePath, baseRef, scratchDir, mcpHubURL string
+	extraEnv                                                                                   map[string]string
+	permissionMode, systemPromptAppend                                                         string
+	turnMu, mu                                                                                 sync.Mutex
+	running, inTurn, cancelled                                                                 bool
+	lastActiveAt                                                                               time.Time
+	sessionID                                                                                  string
+	activeCancel                                                                               context.CancelFunc
+	activeTurnID, nextTurnID                                                                   uint64
+	activeDispatchSeq, latestDispatchSeq, cancelledSeq                                         int64
+	scratchOnce                                                                                sync.Once
 }
 
 func (t *remoteAgentTask) cleanupScratch() {
@@ -71,7 +48,6 @@ func (t *remoteAgentTask) cleanupScratch() {
 		}
 	})
 }
-
 func normalizeCeilingMode(mode string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(mode))
 	if trimmed == "" {
@@ -83,7 +59,6 @@ func normalizeCeilingMode(mode string) string {
 	}
 	return norm
 }
-
 func slugifyWorkspaceID(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	var b strings.Builder
@@ -99,12 +74,8 @@ func slugifyWorkspaceID(raw string) string {
 		}
 	}
 	s := strings.Trim(b.String(), "-")
-	if s == "" {
-		return "workspace"
-	}
-	return s
+	return cmp.Or(s, "workspace")
 }
-
 func canonicalNodePath(p string) string {
 	clean := filepath.Clean(strings.TrimSpace(p))
 	if clean == "" || clean == "." {
@@ -115,14 +86,11 @@ func canonicalNodePath(p string) string {
 	}
 	return clean
 }
-
 func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]NodeWorkspace, 0, len(in))
-	usedIDs := make(map[string]int, len(in))
-	seenCanon := make(map[string]int, len(in))
+	out, usedIDs, seenCanon := make([]NodeWorkspace, 0, len(in)), make(map[string]int, len(in)), make(map[string]int, len(in))
 	for _, ws := range in {
 		p := expandHome(ws.Path, homeDir)
 		if p == "" {
@@ -159,15 +127,11 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 			if dst.UpstreamURL == "" && strings.TrimSpace(ws.UpstreamURL) != "" {
 				dst.UpstreamURL = strings.TrimSpace(ws.UpstreamURL)
 			}
-			if !dst.IsGit && ws.IsGit {
-				dst.IsGit = true
-			}
+			zzSet(!dst.IsGit && ws.IsGit, &dst.IsGit, true)
 			continue
 		}
 		name := strings.TrimSpace(ws.Name)
-		if name == "" {
-			name = filepath.Base(p)
-		}
+		zzSet(name == "", &name, filepath.Base(p))
 		baseID := strings.TrimSpace(ws.ID)
 		if baseID == "" {
 			baseID = slugifyWorkspaceID(name)
@@ -176,10 +140,8 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 		if n, exists := usedIDs[id]; exists {
 			for {
 				n++
-				cand := fmt.Sprintf("%s-%d", baseID, n)
-				if usedIDs[cand] == 0 {
-					id = cand
-					usedIDs[baseID] = n
+				if cand := fmt.Sprintf("%s-%d", baseID, n); usedIDs[cand] == 0 {
+					id, usedIDs[baseID] = cand, n
 					break
 				}
 			}
@@ -192,36 +154,20 @@ func NormalizeWorkspaces(in []NodeWorkspace, homeDir string) []NodeWorkspace {
 			}
 		}
 		seenCanon[canon] = len(out)
-		out = append(out, NodeWorkspace{
-			ID:              id,
-			Name:            name,
-			Path:            p,
-			IsGit:           isGit,
-			DefaultBranch:   strings.TrimSpace(ws.DefaultBranch),
-			ProjectID:       strings.TrimSpace(ws.ProjectID),
-			SyncEnabled:     cloneBoolPtr(ws.SyncEnabled),
-			AutoFastForward: strings.ToLower(strings.TrimSpace(ws.AutoFastForward)),
-			ShadowWIP:       cloneBoolPtr(ws.ShadowWIP),
-			RootCommit:      strings.TrimSpace(ws.RootCommit),
-			CanonicalOrigin: strings.TrimSpace(ws.CanonicalOrigin),
-			UpstreamURL:     strings.TrimSpace(ws.UpstreamURL),
-		})
+		out = append(out, NodeWorkspace{ID: id, Name: name, Path: p, IsGit: isGit, DefaultBranch: strings.TrimSpace(ws.DefaultBranch), ProjectID: strings.TrimSpace(ws.ProjectID), SyncEnabled: cloneBoolPtr(ws.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(ws.AutoFastForward)), ShadowWIP: cloneBoolPtr(ws.ShadowWIP), RootCommit: strings.TrimSpace(ws.RootCommit), CanonicalOrigin: strings.TrimSpace(ws.CanonicalOrigin), UpstreamURL: strings.TrimSpace(ws.UpstreamURL)})
 	}
 	return out
 }
-
 func (a *Agent) snapshotMaxPermissionMode() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.maxPermissionMode
 }
-
 func (a *Agent) snapshotWorkspaces() []NodeWorkspace {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return cloneNodeWorkspaces(a.workspaces)
 }
-
 func (a *Agent) ensureHarnessRegistry() (*harness.Registry, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -231,7 +177,6 @@ func (a *Agent) ensureHarnessRegistry() (*harness.Registry, bool) {
 	}
 	return a.harnessRegistry, a.ownsRegistry
 }
-
 func (a *Agent) probeLocalHarnesses(ctx context.Context) []NodeHarnessInfo {
 	if !a.hasPerm(PermAgent) {
 		return nil
@@ -245,28 +190,14 @@ func (a *Agent) probeLocalHarnesses(ctx context.Context) []NodeHarnessInfo {
 		list = make([]NodeHarnessInfo, 0, len(all))
 		for _, h := range all {
 			if !owns {
-				list = append(list, NodeHarnessInfo{
-					Kind:                   h.Kind(),
-					Label:                  h.Label(),
-					Installed:              true,
-					AuthStatus:             "ready",
-					PermissionCapabilities: harness.CapabilitiesOf(h),
-				})
+				list = append(list, NodeHarnessInfo{Kind: h.Kind(), Label: h.Label(), Installed: true, AuthStatus: "ready", PermissionCapabilities: harness.CapabilitiesOf(h)})
 				continue
 			}
-			installed, _ := harness.DetectHarnessCached(h.Kind())
-			if !installed {
+			if installed, _ := harness.DetectHarnessCached(h.Kind()); !installed {
 				continue
 			}
 			authStatus, authDetail := harness.DetectHarnessAuthCached(ctx, h.Kind())
-			list = append(list, NodeHarnessInfo{
-				Kind:                   h.Kind(),
-				Label:                  h.Label(),
-				Installed:              true,
-				AuthStatus:             authStatus,
-				AuthDetail:             authDetail,
-				PermissionCapabilities: harness.CapabilitiesOf(h),
-			})
+			list = append(list, NodeHarnessInfo{Kind: h.Kind(), Label: h.Label(), Installed: true, AuthStatus: authStatus, AuthDetail: authDetail, PermissionCapabilities: harness.CapabilitiesOf(h)})
 		}
 	}
 	a.mu.Lock()
@@ -274,7 +205,6 @@ func (a *Agent) probeLocalHarnesses(ctx context.Context) []NodeHarnessInfo {
 	a.mu.Unlock()
 	return list
 }
-
 func (a *Agent) activeTaskIDs() []string {
 	a.tasksMu.Lock()
 	defer a.tasksMu.Unlock()
@@ -290,7 +220,6 @@ func (a *Agent) activeTaskIDs() []string {
 	sort.Strings(ids)
 	return ids
 }
-
 func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	name, perms, _ := a.snapshot()
 	prioTier, prioWeight := a.snapshotPriority()
@@ -300,63 +229,19 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		harnesses = a.probeLocalHarnesses(ctx)
 		harnessesProbed = true
 	}
-	workspaces := a.snapshotWorkspaces()
-	activeIDs := a.activeTaskIDs()
+	workspaces, activeIDs := a.snapshotWorkspaces(), a.activeTaskIDs()
 	a.mu.Lock()
-	updSt := a.updateState
-	meshPeerID := a.meshPeerID
-	meshListenAddrs := append([]string(nil), a.meshListenAddrs...)
+	updSt, meshPeerID, meshListenAddrs := a.updateState, a.meshPeerID, append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
-	target := a.nodeInstallTarget()
-	ver := strings.TrimSpace(a.versionOverride)
-	if ver == "" {
-		ver = protocol.AppVersion
-	}
+	target, ver := a.nodeInstallTarget(), cmp.Or(strings.TrimSpace(a.versionOverride), protocol.AppVersion)
 	embedModels, embedWarm := a.snapshotEmbedding()
-	return WSHelloPayload{
-		ID:                  a.nodeID,
-		Name:                name,
-		OS:                  runtime.GOOS,
-		Arch:                runtime.GOARCH,
-		Hostname:            a.hostname,
-		HomeDir:             a.homeDir,
-		PriorityTier:        prioTier,
-		PriorityWeight:      prioWeight,
-		ActiveTaskCount:     len(activeIDs),
-		OnBattery:           a.isOnBattery(),
-		Permissions:         perms,
-		ProtocolVersion:     protocol.CurrentProtocol,
-		Capabilities:        a.capabilities(),
-		Version:             ver,
-		InstallKind:         target.Kind,
-		SelfUpdateSupported: target.Supported,
-		UpdateState:         updSt,
-		Harnesses:           harnesses,
-		HarnessesProbed:     harnessesProbed,
-		Workspaces:          workspaces,
-		MaxPermissionMode:   a.snapshotMaxPermissionMode(),
-		ActiveTaskIDs:       activeIDs,
-		MeshPeerID:          meshPeerID,
-		MeshListenAddrs:     meshListenAddrs,
-		EmbeddingModels:     embedModels,
-		EmbeddingWarm:       embedWarm,
-	}
+	return WSHelloPayload{ID: a.nodeID, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: a.hostname, HomeDir: a.homeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: len(activeIDs), OnBattery: a.isOnBattery(), Permissions: perms, ProtocolVersion: protocol.CurrentProtocol, Capabilities: a.capabilities(), Version: ver, InstallKind: target.Kind, SelfUpdateSupported: target.Supported, UpdateState: updSt, Harnesses: harnesses, HarnessesProbed: harnessesProbed, Workspaces: workspaces, MaxPermissionMode: a.snapshotMaxPermissionMode(), ActiveTaskIDs: activeIDs, MeshPeerID: meshPeerID, MeshListenAddrs: meshListenAddrs, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm}
 }
-
 func (a *Agent) buildHeartbeatPayload(ctx context.Context, ts int64) WSPingPayload {
 	prioTier, prioWeight := a.snapshotPriority()
-	activeCnt := len(a.activeTaskIDs())
-	onBatt := a.isOnBattery()
+	activeCnt, onBatt := len(a.activeTaskIDs()), a.isOnBattery()
 	embedModels, embedWarm := a.snapshotEmbedding()
-	p := WSPingPayload{
-		Timestamp:       ts,
-		PriorityTier:    prioTier,
-		PriorityWeight:  prioWeight,
-		ActiveTaskCount: &activeCnt,
-		OnBattery:       &onBatt,
-		EmbeddingModels: embedModels,
-		EmbeddingWarm:   &embedWarm,
-	}
+	p := WSPingPayload{Timestamp: ts, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: &activeCnt, OnBattery: &onBatt, EmbeddingModels: embedModels, EmbeddingWarm: &embedWarm}
 	if a.hasPerm(PermAgent) {
 		probed := true
 		p.Harnesses = a.probeLocalHarnesses(ctx)
@@ -364,7 +249,6 @@ func (a *Agent) buildHeartbeatPayload(ctx context.Context, ts int64) WSPingPaylo
 	}
 	return p
 }
-
 func (a *Agent) taskBaseContext() context.Context {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -373,7 +257,6 @@ func (a *Agent) taskBaseContext() context.Context {
 	}
 	return a.taskBaseCtx
 }
-
 func isCriticalOutboundFrame(f WSFrame) bool {
 	switch f.Type {
 	case FrameAgentApprovalReq, FrameAgentQuestionReq:
@@ -390,7 +273,6 @@ func isCriticalOutboundFrame(f WSFrame) bool {
 		return false
 	}
 }
-
 func (a *Agent) enqueueOutbound(f WSFrame) {
 	a.wsMu.Lock()
 	defer a.wsMu.Unlock()
@@ -411,7 +293,6 @@ func (a *Agent) enqueueOutbound(f WSFrame) {
 	copy(a.outboundQueue, a.outboundQueue[1:])
 	a.outboundQueue[len(a.outboundQueue)-1] = f
 }
-
 func (a *Agent) requeueOutboundFront(frames []WSFrame) {
 	if len(frames) == 0 {
 		return
@@ -429,14 +310,11 @@ func (a *Agent) requeueOutboundFront(frames []WSFrame) {
 				break
 			}
 		}
-		if evictIdx < 0 {
-			evictIdx = 0
-		}
+		evictIdx = max(evictIdx, 0)
 		combined = append(combined[:evictIdx], combined[evictIdx+1:]...)
 	}
 	a.outboundQueue = combined
 }
-
 func (a *Agent) flushOutboundAndActivate(ctx context.Context, wsc *wsConn, writeFn func(context.Context, WSFrame) error) error {
 	for {
 		a.wsMu.Lock()
@@ -448,7 +326,6 @@ func (a *Agent) flushOutboundAndActivate(ctx context.Context, wsc *wsConn, write
 		queued := append([]WSFrame(nil), a.outboundQueue...)
 		a.outboundQueue = nil
 		a.wsMu.Unlock()
-
 		for i, f := range queued {
 			if werr := writeFn(ctx, f); werr != nil {
 				a.requeueOutboundFront(queued[i:])
@@ -457,7 +334,6 @@ func (a *Agent) flushOutboundAndActivate(ctx context.Context, wsc *wsConn, write
 		}
 	}
 }
-
 func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline bool) {
 	frame, err := encodeWSFrame(frameType, payload)
 	if err != nil {
@@ -476,16 +352,9 @@ func (a *Agent) sendAgentWSFrame(frameType string, payload any, queueIfOffline b
 		a.enqueueOutbound(frame)
 	}
 }
-
 func (a *Agent) sendAgentError(taskID string, dispatchSeq int64, msg string) {
-	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-		TaskID:      taskID,
-		DispatchSeq: dispatchSeq,
-		Type:        AgentEventError,
-		Error:       msg,
-	}, true)
+	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, Error: msg}, true)
 }
-
 func sanitizeTaskSegment(id string) string {
 	var b strings.Builder
 	for _, r := range id {
@@ -496,12 +365,8 @@ func sanitizeTaskSegment(id string) string {
 		}
 	}
 	s := strings.Trim(b.String(), ".")
-	if s == "" {
-		return "task"
-	}
-	return s
+	return cmp.Or(s, "task")
 }
-
 func evalExistingSymlinks(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -510,8 +375,7 @@ func evalExistingSymlinks(p string) (string, error) {
 	cur := abs
 	var suffix []string
 	for {
-		resolved, rerr := filepath.EvalSymlinks(cur)
-		if rerr == nil {
+		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
 			for i := len(suffix) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, suffix[i])
 			}
@@ -521,11 +385,9 @@ func evalExistingSymlinks(p string) (string, error) {
 		if parent == cur {
 			return filepath.Clean(abs), nil
 		}
-		suffix = append(suffix, filepath.Base(cur))
-		cur = parent
+		suffix, cur = append(suffix, filepath.Base(cur)), parent
 	}
 }
-
 func isWithinRoot(root, candidate string) bool {
 	realRoot, err1 := evalExistingSymlinks(root)
 	realCand, err2 := evalExistingSymlinks(candidate)
@@ -538,7 +400,6 @@ func isWithinRoot(root, candidate string) bool {
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
-
 func hasDotDotSegment(p string) bool {
 	for _, seg := range strings.FieldsFunc(filepath.ToSlash(p), func(r rune) bool { return r == '/' }) {
 		if seg == ".." {
@@ -547,23 +408,13 @@ func hasDotDotSegment(p string) bool {
 	}
 	return false
 }
-
 func isAllowedAgentExtraEnvKey(k string) bool {
 	switch k {
-	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND",
-		"PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET",
-		"PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE", "PEBBLE_PROJECT_ID",
-		"PEBBLE_PLACEMENT_MODE", "PEBBLE_BRAIN_PEER_ID", "PEBBLE_HANDS_PEER_ID",
-		"PEBBLE_TARGET_DEVICE_ID", "PEBBLE_TARGET_WORKSPACE_ID", "PEBBLE_TARGET_WORKDIR",
-		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":
+	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND", "PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET", "PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE", "PEBBLE_PROJECT_ID", "PEBBLE_PLACEMENT_MODE", "PEBBLE_BRAIN_PEER_ID", "PEBBLE_HANDS_PEER_ID", "PEBBLE_TARGET_DEVICE_ID", "PEBBLE_TARGET_WORKSPACE_ID", "PEBBLE_TARGET_WORKDIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY":
 		return true
 	}
-	if strings.HasPrefix(k, "AGENT_BROWSER_") && k != "AGENT_BROWSER_EXECUTABLE_PATH" && k != "AGENT_BROWSER_PROFILE" {
-		return true
-	}
-	return false
+	return zzPick(strings.HasPrefix(k, "AGENT_BROWSER_") && k != "AGENT_BROWSER_EXECUTABLE_PATH" && k != "AGENT_BROWSER_PROFILE", true, false)
 }
-
 func isLoopbackURL(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -582,25 +433,16 @@ func isLoopbackURL(raw string) bool {
 	}
 	return false
 }
-
 func resolveMCPHubURL(reqMCPHubURL, reqTunnelProxy, agentBaseURL string) string {
-	mcpURL := strings.TrimRight(strings.TrimSpace(reqMCPHubURL), "/")
-	tunnelURL := strings.TrimRight(strings.TrimSpace(reqTunnelProxy), "/")
-	baseURL := strings.TrimRight(strings.TrimSpace(agentBaseURL), "/")
-
-	remoteNode := baseURL != "" && !isLoopbackURL(baseURL)
-	if mcpURL != "" && !(remoteNode && isLoopbackURL(mcpURL)) {
+	mcpURL, tunnelURL, baseURL := strings.TrimRight(strings.TrimSpace(reqMCPHubURL), "/"), strings.TrimRight(strings.TrimSpace(reqTunnelProxy), "/"), strings.TrimRight(strings.TrimSpace(agentBaseURL), "/")
+	if remoteNode := baseURL != "" && !isLoopbackURL(baseURL); mcpURL != "" && !(remoteNode && isLoopbackURL(mcpURL)) {
 		return mcpURL
 	}
 	if tunnelURL != "" {
 		return tunnelURL
 	}
-	if baseURL != "" {
-		return baseURL
-	}
-	return mcpURL
+	return zzPick(baseURL != "", baseURL, mcpURL)
 }
-
 func filterAgentExtraEnv(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil
@@ -616,7 +458,6 @@ func filterAgentExtraEnv(in map[string]string) map[string]string {
 	}
 	return out
 }
-
 func nodeScratchParentDir(sub string) (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(base) == "" {
@@ -644,12 +485,8 @@ func nodeScratchParentDir(sub string) (string, error) {
 	_ = os.Chmod(dir, 0o700)
 	return dir, nil
 }
-
 func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir string, scratchDir string, err error) {
-	workspaces := a.snapshotWorkspaces()
-	wsID := strings.TrimSpace(workspaceID)
-	rawDir := strings.TrimSpace(workdir)
-
+	workspaces, wsID, rawDir := a.snapshotWorkspaces(), strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
 	if wsID != "" {
 		var matched *NodeWorkspace
 		for i := range workspaces {
@@ -674,7 +511,6 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 		}
 		return cand, "", nil
 	}
-
 	if rawDir != "" {
 		if hasDotDotSegment(rawDir) {
 			return "", "", fmt.Errorf("workdir %q contains invalid path traversal segment", workdir)
@@ -694,7 +530,6 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 		}
 		return cand, "", nil
 	}
-
 	parent, err := nodeScratchParentDir("tasks")
 	if err != nil {
 		return "", "", err
@@ -706,7 +541,6 @@ func (a *Agent) resolveTaskWorkdir(workspaceID, workdir, taskID string) (dir str
 	_ = os.Chmod(scratch, 0o700)
 	return scratch, scratch, nil
 }
-
 func materializeContextFiles(taskID string, files []AgentContextFile) (string, []string, error) {
 	if len(files) == 0 {
 		return "", nil, nil
@@ -747,7 +581,6 @@ func materializeContextFiles(taskID string, files []AgentContextFile) (string, [
 	}
 	return baseDir, written, nil
 }
-
 func buildRemotePrompt(prompt, contextSummary string, contextPaths []string) string {
 	var parts []string
 	if sum := strings.TrimSpace(contextSummary); sum != "" {
@@ -761,7 +594,6 @@ func buildRemotePrompt(prompt, contextSummary string, contextPaths []string) str
 	}
 	return strings.Join(parts, "\n\n")
 }
-
 func resolveNodePebbleBinary() string {
 	if exe, err := os.Executable(); err == nil && exe != "" && !strings.Contains(exe, "go-build") && !strings.HasSuffix(exe, ".test") {
 		return exe
@@ -771,7 +603,6 @@ func resolveNodePebbleBinary() string {
 	}
 	return "pebble"
 }
-
 func (a *Agent) pruneIdleTasks(now time.Time) {
 	type idleEntry struct {
 		id         string
@@ -780,12 +611,10 @@ func (a *Agent) pruneIdleTasks(now time.Time) {
 	}
 	var toClean []*remoteAgentTask
 	var remainingIdle []idleEntry
-
 	a.tasksMu.Lock()
 	for tid, t := range a.tasks {
 		t.mu.Lock()
-		busy := t.running || t.inTurn
-		lastActive := t.lastActiveAt
+		busy, lastActive := t.running || t.inTurn, t.lastActiveAt
 		t.mu.Unlock()
 		if busy {
 			continue
@@ -812,12 +641,10 @@ func (a *Agent) pruneIdleTasks(now time.Time) {
 		}
 	}
 	a.tasksMu.Unlock()
-
 	for _, t := range toClean {
 		t.cleanupScratch()
 	}
 }
-
 func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -827,13 +654,9 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		a.sendAgentError(taskID, req.DispatchSeq, fmt.Sprintf("%q permission is not enabled on this host", PermLabel(PermAgent)))
 		return
 	}
-	var (
-		baseWorkdir string
-		scratchDir  string
-		err         error
-	)
-	isolation := strings.ToLower(strings.TrimSpace(req.Isolation))
-	wtPath := strings.TrimSpace(req.WorktreePath)
+	var baseWorkdir, scratchDir string
+	var err error
+	isolation, wtPath := strings.ToLower(strings.TrimSpace(req.Isolation)), strings.TrimSpace(req.WorktreePath)
 	if wtPath != "" && strings.TrimSpace(req.WorkspaceID) == "" && strings.TrimSpace(req.Workdir) == "" {
 		baseWorkdir = ""
 	} else {
@@ -885,30 +708,12 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	if contextDir != "" {
 		defer func() { _ = os.RemoveAll(contextDir) }()
 	}
-	effectiveMode := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode())
-	mcpHubURL := resolveMCPHubURL(req.MCPHubURL, req.TunnelProxy, a.baseURL)
-
-	bot := config.BotConfig{
-		ID:             strings.TrimSpace(req.BotID),
-		Name:           strings.TrimSpace(req.BotName),
-		Workspace:      workdir,
-		Harness:        runner.Kind(),
-		Model:          strings.TrimSpace(req.Model),
-		Agent:            strings.TrimSpace(req.Agent),
-		PermissionMode:   effectiveMode,
-		WorkspaceSandbox: req.WorkspaceSandbox,
-		TimeoutSec:       req.TimeoutSec,
-	}
-	if bot.ID == "" {
-		bot.ID = "remote-task"
-	}
-	if bot.Name == "" {
-		bot.Name = bot.ID
-	}
-
+	effectiveMode, mcpHubURL := IntersectPermissionMode(req.PermissionMode, a.snapshotMaxPermissionMode()), resolveMCPHubURL(req.MCPHubURL, req.TunnelProxy, a.baseURL)
+	bot := config.BotConfig{ID: strings.TrimSpace(req.BotID), Name: strings.TrimSpace(req.BotName), Workspace: workdir, Harness: runner.Kind(), Model: strings.TrimSpace(req.Model), Agent: strings.TrimSpace(req.Agent), PermissionMode: effectiveMode, WorkspaceSandbox: req.WorkspaceSandbox, TimeoutSec: req.TimeoutSec}
+	bot.ID = cmp.Or(bot.ID, "remote-task")
+	bot.Name = cmp.Or(bot.Name, bot.ID)
 	filteredExtraEnv := filterAgentExtraEnv(req.ExtraEnv)
-	isComputerUse := strings.EqualFold(strings.TrimSpace(filteredExtraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
-	sysPromptAppend := strings.TrimSpace(req.SystemPromptAppend)
+	isComputerUse, sysPromptAppend := strings.EqualFold(strings.TrimSpace(filteredExtraEnv["PEBBLE_MCP_ROLE"]), "computer_use"), strings.TrimSpace(req.SystemPromptAppend)
 	if !isComputerUse && scratchDir == "" && isolation != worktree.IsolationTempDir && strings.TrimSpace(workdir) != "" {
 		pctxCtx, pctxCancel := context.WithTimeout(a.taskBaseContext(), 3*time.Second)
 		pctx, pErr := project.CollectProjectContext(pctxCtx, workdir, project.ContextOptions{})
@@ -923,26 +728,7 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 			}
 		}
 	}
-
-	task := &remoteAgentTask{
-		taskID:             taskID,
-		bot:                bot,
-		harnessKind:        runner.Kind(),
-		workdir:            workdir,
-		baseWorkdir:        baseWorkdir,
-		isolation:          isolation,
-		worktreePath:       wtPath,
-		baseRef:            strings.TrimSpace(req.BaseRef),
-		scratchDir:         scratchDir,
-		mcpHubURL:          mcpHubURL,
-		extraEnv:           filteredExtraEnv,
-		permissionMode:     effectiveMode,
-		systemPromptAppend: sysPromptAppend,
-		lastActiveAt:       time.Now(),
-		sessionID:          strings.TrimSpace(req.SessionID),
-		latestDispatchSeq:  req.DispatchSeq,
-	}
-
+	task := &remoteAgentTask{taskID: taskID, bot: bot, harnessKind: runner.Kind(), workdir: workdir, baseWorkdir: baseWorkdir, isolation: isolation, worktreePath: wtPath, baseRef: strings.TrimSpace(req.BaseRef), scratchDir: scratchDir, mcpHubURL: mcpHubURL, extraEnv: filteredExtraEnv, permissionMode: effectiveMode, systemPromptAppend: sysPromptAppend, lastActiveAt: time.Now(), sessionID: strings.TrimSpace(req.SessionID), latestDispatchSeq: req.DispatchSeq}
 	a.pruneIdleTasks(time.Now())
 	var replaced *remoteAgentTask
 	var prevCancel context.CancelFunc
@@ -956,12 +742,8 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 			return
 		}
 		prevCancel = prev.activeCancel
-		if req.DispatchSeq > prev.latestDispatchSeq {
-			prev.latestDispatchSeq = req.DispatchSeq
-		}
-		if !prev.running && !prev.inTurn {
-			replaced = prev
-		}
+		zzSet(req.DispatchSeq > prev.latestDispatchSeq, &prev.latestDispatchSeq, req.DispatchSeq)
+		zzSet(!prev.running && !prev.inTurn, &replaced, prev)
 		prev.mu.Unlock()
 	}
 	a.tasks[taskID] = task
@@ -972,11 +754,9 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 	if replaced != nil {
 		replaced.cleanupScratch()
 	}
-
 	prompt := buildRemotePrompt(req.Prompt, req.ContextSummary, contextPaths)
 	a.executeAgentTurn(task, runner, prompt, effectiveMode, req.TimeoutSec, nil, req.DispatchSeq)
 }
-
 func (a *Agent) handleAgentSend(req AgentSendRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -1008,23 +788,17 @@ func (a *Agent) handleAgentSend(req AgentSendRequest) {
 		var prevCancel context.CancelFunc
 		if req.DispatchSeq > task.latestDispatchSeq {
 			task.latestDispatchSeq = req.DispatchSeq
-			if task.running && task.activeDispatchSeq < req.DispatchSeq {
-				prevCancel = task.activeCancel
-			}
+			zzSet(task.running && task.activeDispatchSeq < req.DispatchSeq, &prevCancel, task.activeCancel)
 		}
 		task.mu.Unlock()
 		if prevCancel != nil {
 			prevCancel()
 		}
 	}
-	reqMode := strings.TrimSpace(req.PermissionMode)
-	if reqMode == "" {
-		reqMode = task.permissionMode
-	}
+	reqMode := cmp.Or(strings.TrimSpace(req.PermissionMode), task.permissionMode)
 	effectiveMode := IntersectPermissionMode(reqMode, a.snapshotMaxPermissionMode())
 	a.executeAgentTurn(task, runner, req.Prompt, effectiveMode, req.TimeoutSec, req.ExtraEnv, req.DispatchSeq)
 }
-
 func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 	taskID := strings.TrimSpace(req.TaskID)
 	if taskID == "" {
@@ -1037,16 +811,13 @@ func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 		return
 	}
 	var cancel context.CancelFunc
-	var removeTask bool
-	var inTurn bool
+	var removeTask, inTurn bool
 	task.mu.Lock()
 	if req.DispatchSeq > 0 {
 		if req.DispatchSeq == task.activeDispatchSeq && task.activeCancel != nil {
 			cancel = task.activeCancel
 		} else if req.DispatchSeq == task.latestDispatchSeq && req.DispatchSeq > task.activeDispatchSeq {
-			if req.DispatchSeq > task.cancelledSeq {
-				task.cancelledSeq = req.DispatchSeq
-			}
+			zzSet(req.DispatchSeq > task.cancelledSeq, &task.cancelledSeq, req.DispatchSeq)
 		} else {
 			task.mu.Unlock()
 			return
@@ -1071,7 +842,6 @@ func (a *Agent) handleAgentCancel(req AgentCancelRequest) {
 		cancel()
 	}
 }
-
 func (a *Agent) cancelAllTasks(_ string) {
 	a.tasksMu.Lock()
 	tasks := make([]*remoteAgentTask, 0, len(a.tasks))
@@ -1079,12 +849,10 @@ func (a *Agent) cancelAllTasks(_ string) {
 		tasks = append(tasks, t)
 	}
 	a.tasksMu.Unlock()
-
 	for _, t := range tasks {
 		t.mu.Lock()
 		t.cancelled = true
-		cancel := t.activeCancel
-		inTurn := t.inTurn
+		cancel, inTurn := t.activeCancel, t.inTurn
 		t.mu.Unlock()
 		if !inTurn {
 			a.tasksMu.Lock()
@@ -1099,26 +867,17 @@ func (a *Agent) cancelAllTasks(_ string) {
 		}
 	}
 }
-
 func effectiveRemoteTurnTimeoutSec(requestedSec, botTimeoutSec int, permMode string) int {
 	timeoutSec := requestedSec
-	if timeoutSec <= 0 {
-		timeoutSec = botTimeoutSec
-	}
-	if timeoutSec <= 0 {
-		timeoutSec = defaultRemoteAgentTimeoutSec
-	}
+	zzSet(timeoutSec <= 0, &timeoutSec, botTimeoutSec)
+	zzSet(timeoutSec <= 0, &timeoutSec, defaultRemoteAgentTimeoutSec)
 	mode := strings.ToLower(strings.TrimSpace(permMode))
-	if mode != "" && mode != config.PermissionModeAuto && timeoutSec < minInteractiveRemoteTimeoutSec {
-		timeoutSec = minInteractiveRemoteTimeoutSec
-	}
+	zzSet(mode != "" && mode != config.PermissionModeAuto && timeoutSec < minInteractiveRemoteTimeoutSec, &timeoutSec, minInteractiveRemoteTimeoutSec)
 	return timeoutSec
 }
-
 func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, prompt, effectiveMode string, timeoutSec int, turnExtraEnv map[string]string, dispatchSeq int64) {
 	task.turnMu.Lock()
 	defer task.turnMu.Unlock()
-
 	a.tasksMu.Lock()
 	curRegistered := a.tasks[task.taskID]
 	a.tasksMu.Unlock()
@@ -1134,17 +893,14 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	}
 	task.inTurn = true
 	task.mu.Unlock()
-
 	if len(turnExtraEnv) > 0 {
 		task.extraEnv = filterAgentExtraEnv(turnExtraEnv)
 	}
-
 	timeoutSec = effectiveRemoteTurnTimeoutSec(timeoutSec, task.bot.TimeoutSec, effectiveMode)
 	baseCtx := a.taskBaseContext()
 	if baseCtx.Err() != nil {
 		task.mu.Lock()
-		task.inTurn = false
-		task.lastActiveAt = time.Now()
+		task.inTurn, task.lastActiveAt = false, time.Now()
 		cancelled := task.cancelled
 		task.mu.Unlock()
 		if cancelled {
@@ -1156,42 +912,31 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	turnBase, _ := harness.WithTurnTimeoutPauseGroup(baseCtx)
 	turnCtx, cancel := harness.NewPausableTimeout(turnBase, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
-
 	task.mu.Lock()
 	if dispatchSeq > 0 && task.latestDispatchSeq > dispatchSeq {
-		task.inTurn = false
-		task.lastActiveAt = time.Now()
+		task.inTurn, task.lastActiveAt = false, time.Now()
 		task.mu.Unlock()
 		return
 	}
 	if dispatchSeq > 0 && task.cancelledSeq >= dispatchSeq {
-		task.inTurn = false
-		task.lastActiveAt = time.Now()
+		task.inTurn, task.lastActiveAt = false, time.Now()
 		task.mu.Unlock()
 		a.sendAgentError(task.taskID, dispatchSeq, "task cancelled")
 		return
 	}
 	task.nextTurnID++
 	turnID := task.nextTurnID
-	task.running = true
-	task.activeTurnID = turnID
-	task.activeDispatchSeq = dispatchSeq
-	if dispatchSeq > task.latestDispatchSeq {
-		task.latestDispatchSeq = dispatchSeq
-	}
+	task.running, task.activeTurnID, task.activeDispatchSeq = true, turnID, dispatchSeq
+	zzSet(dispatchSeq > task.latestDispatchSeq, &task.latestDispatchSeq, dispatchSeq)
 	task.activeCancel = cancel
 	sessionID := task.sessionID
 	task.mu.Unlock()
-
 	defer func() {
 		task.mu.Lock()
 		if task.activeTurnID == turnID {
-			task.running = false
-			task.activeCancel = nil
-			task.activeDispatchSeq = 0
+			task.running, task.activeCancel, task.activeDispatchSeq = false, nil, 0
 		}
-		task.inTurn = false
-		task.lastActiveAt = time.Now()
+		task.inTurn, task.lastActiveAt = false, time.Now()
 		cancelled := task.cancelled
 		task.mu.Unlock()
 		if cancelled {
@@ -1203,7 +948,6 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			task.cleanupScratch()
 		}
 	}()
-
 	isCurrentTurn := func() bool {
 		a.tasksMu.Lock()
 		curTask := a.tasks[task.taskID]
@@ -1216,7 +960,6 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		task.mu.Unlock()
 		return ok
 	}
-
 	pebbleBin := resolveNodePebbleBinary()
 	var mcpCmd []string
 	if task.mcpHubURL != "" {
@@ -1229,57 +972,31 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 	if task.mcpHubURL != "" {
 		extraEnv["PEBBLE_URL"] = task.mcpHubURL
 	}
-	extraEnv["PEBBLE_BOT_ID"] = task.bot.ID
-	extraEnv["PEBBLE_TASK_ID"] = task.taskID
-	apiToken := strings.TrimSpace(extraEnv["PEBBLE_API_TOKEN"])
-
-	mcpEnv := map[string]string{
-		"PEBBLE_BOT_ID":  task.bot.ID,
-		"PEBBLE_TASK_ID": task.taskID,
-	}
+	extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_TASK_ID"] = task.bot.ID, task.taskID
+	apiToken, mcpEnv := strings.TrimSpace(extraEnv["PEBBLE_API_TOKEN"]), map[string]string{"PEBBLE_BOT_ID": task.bot.ID, "PEBBLE_TASK_ID": task.taskID}
 	if task.mcpHubURL != "" {
 		mcpEnv["PEBBLE_URL"] = task.mcpHubURL
 	}
 	if apiToken != "" {
 		mcpEnv["PEBBLE_API_TOKEN"] = apiToken
 	}
-	for _, k := range []string{
-		"PEBBLE_MCP_ROLE",
-		"PEBBLE_MCP_TOOLSET",
-		"PEBBLE_TASK_KIND",
-		"PEBBLE_DEVICE_ID",
-		"PEBBLE_RIPPLE_ID",
-		"PEBBLE_RIPPLE_ALIAS",
-		"PEBBLE_RIPPLE_ROLE",
-	} {
+	for _, k := range []string{"PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET", "PEBBLE_TASK_KIND", "PEBBLE_DEVICE_ID", "PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE"} {
 		if v := strings.TrimSpace(extraEnv[k]); v != "" {
 			mcpEnv[k] = v
 		}
 	}
-
 	botCopy := task.bot
-	botCopy.PermissionMode = effectiveMode
-	botCopy.TimeoutSec = timeoutSec
-
-	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-		TaskID:      task.taskID,
-		DispatchSeq: dispatchSeq,
-		Type:        AgentEventStatus,
-		Status:      "running",
-	}, false)
-
+	botCopy.PermissionMode, botCopy.TimeoutSec = effectiveMode, timeoutSec
+	a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventStatus, Status: "running"}, false)
 	effectivePrompt := prompt
 	if runner.Kind() == "dsh" && task.systemPromptAppend != "" && sessionID == "" {
 		effectivePrompt = task.systemPromptAppend + "\n\n" + effectivePrompt
 	}
-
 	const agentChunkBatchDelay = 30 * time.Millisecond
 	const agentChunkBatchBytes = 512
-	var (
-		chunkMu    sync.Mutex
-		chunkBuf   strings.Builder
-		chunkTimer *time.Timer
-	)
+	var chunkMu sync.Mutex
+	var chunkBuf strings.Builder
+	var chunkTimer *time.Timer
 	var flushChunks func()
 	flushChunks = func() {
 		chunkMu.Lock()
@@ -1297,27 +1014,11 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		if !isCurrentTurn() {
 			return
 		}
-		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-			TaskID:      task.taskID,
-			DispatchSeq: dispatchSeq,
-			Type:        AgentEventChunk,
-			Chunk:       text,
-		}, false)
+		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventChunk, Chunk: text}, false)
 	}
 	defer flushChunks()
-
 	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
-		Bot:                 botCopy,
-		Prompt:              effectivePrompt,
-		SessionID:           sessionID,
-		PermissionMode:      effectiveMode,
-		NoPool:              true,
-		SkipWorkspaceWrites: true,
-		WorkspaceSandbox:    botCopy.WorkspaceSandbox,
-		SystemPromptAppend:  task.systemPromptAppend,
-		MCPCommand:          mcpCmd,
-		MCPEnv:              mcpEnv,
-		ExtraEnv:            extraEnv,
+		Bot: botCopy, Prompt: effectivePrompt, SessionID: sessionID, PermissionMode: effectiveMode, NoPool: true, SkipWorkspaceWrites: true, WorkspaceSandbox: botCopy.WorkspaceSandbox, SystemPromptAppend: task.systemPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv,
 		OnText: func(chunk string) {
 			if chunk == "" || !isCurrentTurn() {
 				return
@@ -1337,12 +1038,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			}
 			chunkMu.Unlock()
 			if immediate != "" && isCurrentTurn() {
-				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-					TaskID:      task.taskID,
-					DispatchSeq: dispatchSeq,
-					Type:        AgentEventChunk,
-					Chunk:       immediate,
-				}, false)
+				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventChunk, Chunk: immediate}, false)
 			}
 		},
 		OnToolUse: func(toolName string) {
@@ -1350,12 +1046,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 				return
 			}
 			flushChunks()
-			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-				TaskID:      task.taskID,
-				DispatchSeq: dispatchSeq,
-				Type:        AgentEventToolUse,
-				ToolName:    toolName,
-			}, false)
+			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventToolUse, ToolName: toolName}, false)
 		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
 			flushChunks()
@@ -1376,28 +1067,16 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			return
 		}
 		msg := err.Error()
-		if errors.Is(err, context.Canceled) {
-			msg = "task cancelled"
-		}
+		zzSet(errors.Is(err, context.Canceled), &msg, "task cancelled")
 		ckptRef := a.captureRemoteTaskCheckpoint(task)
-		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-			TaskID:        task.taskID,
-			DispatchSeq:   dispatchSeq,
-			Type:          AgentEventError,
-			CheckpointRef: ckptRef,
-			Error:         msg,
-		}, true)
+		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{TaskID: task.taskID, DispatchSeq: dispatchSeq, Type: AgentEventError, CheckpointRef: ckptRef, Error: msg}, true)
 		return
 	}
-
 	if !isCurrentTurn() {
 		return
 	}
-
 	var doneEvt AgentEvent
-	doneEvt.TaskID = task.taskID
-	doneEvt.DispatchSeq = dispatchSeq
-	doneEvt.Type = AgentEventDone
+	doneEvt.TaskID, doneEvt.DispatchSeq, doneEvt.Type = task.taskID, dispatchSeq, AgentEventDone
 	doneEvt.CheckpointRef = a.captureRemoteTaskCheckpoint(task)
 	if res != nil {
 		if res.SessionID != "" {
@@ -1407,36 +1086,23 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			}
 			task.mu.Unlock()
 		}
-		doneEvt.Text = res.Text
-		doneEvt.SessionID = res.SessionID
-		doneEvt.Tools = append([]string(nil), res.Tools...)
-		doneEvt.DurationMs = res.DurationMs
+		doneEvt.Text, doneEvt.SessionID, doneEvt.Tools, doneEvt.DurationMs = res.Text, res.SessionID, append([]string(nil), res.Tools...), res.DurationMs
 		u := res.Usage
 		doneEvt.Usage = &u
 	}
 	a.sendAgentWSFrame(FrameAgentEvent, doneEvt, true)
 }
-
 func (a *Agent) bridgeApproval(ctx context.Context, taskID, botID string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
-	reqID := newCallID()
-	ch := make(chan AgentApprovalResponse, 1)
+	reqID, ch := newCallID(), make(chan AgentApprovalResponse, 1)
 	a.promptsMu.Lock()
 	a.pendingApprovals[reqID] = ch
 	a.promptsMu.Unlock()
-
 	defer func() {
 		a.promptsMu.Lock()
 		delete(a.pendingApprovals, reqID)
 		a.promptsMu.Unlock()
 	}()
-
-	a.sendAgentWSFrame(FrameAgentApprovalReq, AgentApprovalRequest{
-		RequestID: reqID,
-		TaskID:    taskID,
-		BotID:     botID,
-		Request:   req,
-	}, true)
-
+	a.sendAgentWSFrame(FrameAgentApprovalReq, AgentApprovalRequest{RequestID: reqID, TaskID: taskID, BotID: botID, Request: req}, true)
 	select {
 	case resp := <-ch:
 		if resp.Error != "" && resp.Response.Decision == "" {
@@ -1447,7 +1113,6 @@ func (a *Agent) bridgeApproval(ctx context.Context, taskID, botID string, req ha
 		return harness.PermissionResponse{Decision: "cancelled", Reason: "cancelled"}, ctx.Err()
 	}
 }
-
 func (a *Agent) deliverApprovalResponse(resp AgentApprovalResponse) {
 	a.promptsMu.Lock()
 	ch, ok := a.pendingApprovals[resp.RequestID]
@@ -1463,27 +1128,17 @@ func (a *Agent) deliverApprovalResponse(resp AgentApprovalResponse) {
 	default:
 	}
 }
-
 func (a *Agent) bridgeQuestion(ctx context.Context, taskID, botID string, req harness.QuestionRequest) (harness.QuestionResponse, error) {
-	reqID := newCallID()
-	ch := make(chan AgentQuestionResponse, 1)
+	reqID, ch := newCallID(), make(chan AgentQuestionResponse, 1)
 	a.promptsMu.Lock()
 	a.pendingQuestions[reqID] = ch
 	a.promptsMu.Unlock()
-
 	defer func() {
 		a.promptsMu.Lock()
 		delete(a.pendingQuestions, reqID)
 		a.promptsMu.Unlock()
 	}()
-
-	a.sendAgentWSFrame(FrameAgentQuestionReq, AgentQuestionRequest{
-		RequestID: reqID,
-		TaskID:    taskID,
-		BotID:     botID,
-		Request:   req,
-	}, true)
-
+	a.sendAgentWSFrame(FrameAgentQuestionReq, AgentQuestionRequest{RequestID: reqID, TaskID: taskID, BotID: botID, Request: req}, true)
 	select {
 	case resp := <-ch:
 		if resp.Error != "" && !resp.Response.Cancelled && len(resp.Response.Answers) == 0 {
@@ -1494,7 +1149,6 @@ func (a *Agent) bridgeQuestion(ctx context.Context, taskID, botID string, req ha
 		return harness.QuestionResponse{Cancelled: true, Message: "cancelled"}, ctx.Err()
 	}
 }
-
 func (a *Agent) deliverQuestionResponse(resp AgentQuestionResponse) {
 	a.promptsMu.Lock()
 	ch, ok := a.pendingQuestions[resp.RequestID]

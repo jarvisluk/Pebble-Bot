@@ -23,21 +23,17 @@ func resolveGitDirsFast(dir string) (gitDir, commonDir string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
+	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
 		return "", "", false
 	}
-
 	if isBareGitDir(abs) {
 		c := resolveCommonDirFast(abs)
 		return abs, c, true
 	}
-
 	cur := abs
 	for {
 		dotGit := filepath.Join(cur, ".git")
-		fi, serr := os.Stat(dotGit)
-		if serr == nil {
+		if fi, serr := os.Stat(dotGit); serr == nil {
 			if fi.IsDir() {
 				if !hasGitHeadAndRefs(dotGit) {
 					return "", "", false
@@ -56,9 +52,7 @@ func resolveGitDirsFast(dir string) (gitDir, commonDir string, ok bool) {
 			if target == "" {
 				return "", "", false
 			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(cur, target)
-			}
+			zzIf(!filepath.IsAbs(target), func() { target = filepath.Join(cur, target) })
 			target = filepath.Clean(target)
 			if !hasGitHeadAndRefs(target) {
 				return "", "", false
@@ -72,14 +66,12 @@ func resolveGitDirsFast(dir string) (gitDir, commonDir string, ok bool) {
 		cur = parent
 	}
 }
-
 func hasGitHeadAndRefs(dir string) bool {
 	if fi, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil || fi.IsDir() {
 		return false
 	}
 	return true
 }
-
 func isBareGitDir(dir string) bool {
 	if !hasGitHeadAndRefs(dir) {
 		return false
@@ -92,7 +84,6 @@ func isBareGitDir(dir string) bool {
 	}
 	return true
 }
-
 func resolveCommonDirFast(gitDir string) string {
 	raw, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
 	if err != nil {
@@ -107,7 +98,6 @@ func resolveCommonDirFast(gitDir string) string {
 	}
 	return filepath.Clean(filepath.Join(gitDir, rel))
 }
-
 func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok bool) {
 	_, commonDir, found := resolveGitDirsFast(dir)
 	if !found {
@@ -116,18 +106,14 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 	if _, err := os.Stat(filepath.Join(commonDir, "reftable")); err == nil {
 		return "", false
 	}
-
 	normPrefixes := make([]string, 0, len(prefixes))
 	for _, p := range prefixes {
 		p = strings.Trim(strings.TrimSpace(p), "/")
-		if p != "" {
-			normPrefixes = append(normPrefixes, p)
-		}
+		zzIf(p != "", func() { normPrefixes = append(normPrefixes, p) })
 	}
 	if len(normPrefixes) == 0 {
 		return "", true
 	}
-
 	matchesPrefix := func(refName string) bool {
 		for _, p := range normPrefixes {
 			if refName == p || strings.HasPrefix(refName, p+"/") {
@@ -136,11 +122,9 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 		}
 		return false
 	}
-
 	allRefs := make(map[string]string, 32)
 	if f, err := os.Open(filepath.Join(commonDir, "packed-refs")); err == nil {
-		sc := bufio.NewScanner(f)
-		buf := make([]byte, 0, 16*1024)
+		sc, buf := bufio.NewScanner(f), make([]byte, 0, 16*1024)
 		sc.Buffer(buf, 1024*1024)
 		for sc.Scan() {
 			line := sc.Text()
@@ -151,16 +135,13 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			if !hasSpace || oid == "" || refName == "" {
 				continue
 			}
-			if matchesPrefix(refName) {
-				allRefs[refName] = oid
-			}
+			zzIf(matchesPrefix(refName), func() { allRefs[refName] = oid })
 		}
 		_ = f.Close()
 		if sc.Err() != nil {
 			return "", false
 		}
 	}
-
 	symRefs := make(map[string]string)
 	for _, prefix := range normPrefixes {
 		root := filepath.Join(commonDir, filepath.FromSlash(prefix))
@@ -180,8 +161,7 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			if d.IsDir() {
 				return nil
 			}
-			name := d.Name()
-			if strings.HasSuffix(name, ".lock") {
+			if name := d.Name(); strings.HasSuffix(name, ".lock") {
 				return nil
 			}
 			rel, rerr := filepath.Rel(commonDir, path)
@@ -202,9 +182,7 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			}
 			if strings.HasPrefix(val, "ref:") {
 				target := strings.TrimSpace(strings.TrimPrefix(val, "ref:"))
-				if target != "" {
-					symRefs[refName] = target
-				}
+				zzIf(target != "", func() { symRefs[refName] = target })
 				return nil
 			}
 			allRefs[refName] = val
@@ -214,7 +192,6 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			return "", false
 		}
 	}
-
 	if len(symRefs) > 0 {
 		for refName, target := range symRefs {
 			oid, resolved := resolveLooseOrPackedRef(commonDir, allRefs, target, 5)
@@ -224,23 +201,18 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 			allRefs[refName] = oid
 		}
 	}
-
 	if len(allRefs) == 0 {
 		return "", true
 	}
-
 	names := make([]string, 0, len(allRefs))
 	for k := range allRefs {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-
 	var sb strings.Builder
 	sb.Grow(len(names) * 64)
 	for i, name := range names {
-		if i > 0 {
-			sb.WriteByte('\n')
-		}
+		zzIf(i > 0, func() { sb.WriteByte('\n') })
 		sb.WriteString(name)
 		sb.WriteByte(' ')
 		sb.WriteString(allRefs[name])
@@ -248,7 +220,6 @@ func computeRefsDigestFast(dir string, prefixes []string) (digest string, ok boo
 	sum := sha256.Sum256([]byte(sb.String()))
 	return hex.EncodeToString(sum[:]), true
 }
-
 func resolveLooseOrPackedRef(commonDir string, known map[string]string, refName string, depth int) (string, bool) {
 	if depth <= 0 || refName == "" {
 		return "", false
@@ -268,7 +239,6 @@ func resolveLooseOrPackedRef(commonDir string, known map[string]string, refName 
 	}
 	return "", false
 }
-
 func readRemoteURLFast(dir, remoteName string) (string, bool) {
 	_, commonDir, ok := resolveGitDirsFast(dir)
 	if !ok {
@@ -279,10 +249,7 @@ func readRemoteURLFast(dir, remoteName string) (string, bool) {
 		return "", false
 	}
 	defer func() { _ = f.Close() }()
-
-	targetHeader := `[remote "` + remoteName + `"]`
-	inSection := false
-	sc := bufio.NewScanner(f)
+	targetHeader, inSection, sc := `[remote "`+remoteName+`"]`, false, bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || line[0] == '#' || line[0] == ';' {
@@ -306,23 +273,17 @@ func readRemoteURLFast(dir, remoteName string) (string, bool) {
 	return "", false
 }
 
-const (
-	fastDirtyCacheTTL     = 5 * time.Second
-	fastDirtyCacheMaxSize = 256
-)
+const fastDirtyCacheTTL, fastDirtyCacheMaxSize = 5 * time.Second, 256
 
 type fastDirtyCacheEntry struct {
-	dirty      bool
-	checkedAt  time.Time
-	headRaw    string
-	indexMTime int64
-	indexSize  int64
+	dirty                 bool
+	checkedAt             time.Time
+	headRaw               string
+	indexMTime, indexSize int64
 }
 
-var (
-	fastDirtyCacheMu sync.Mutex
-	fastDirtyCache   = make(map[string]fastDirtyCacheEntry)
-)
+var fastDirtyCacheMu sync.Mutex
+var fastDirtyCache = make(map[string]fastDirtyCacheEntry)
 
 func readHeadBranchFast(gitDir string) (branch string, headRaw string) {
 	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
@@ -339,7 +300,6 @@ func readHeadBranchFast(gitDir string) (branch string, headRaw string) {
 	}
 	return "", headRaw
 }
-
 func FastProbeBranchAndDirty(ctx context.Context, dir string) (branch string, dirty bool, isGit bool) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
@@ -350,40 +310,24 @@ func FastProbeBranchAndDirty(ctx context.Context, dir string) (branch string, di
 		return "", false, false
 	}
 	branch, headRaw := readHeadBranchFast(gitDir)
-
 	var indexMTime, indexSize int64
 	if fi, err := os.Stat(filepath.Join(gitDir, "index")); err == nil {
 		indexMTime = fi.ModTime().UnixNano()
 		indexSize = fi.Size()
 	}
-
-	cacheKey := filepath.Clean(cleanDir)
-	now := time.Now()
+	cacheKey, now := filepath.Clean(cleanDir), time.Now()
 	fastDirtyCacheMu.Lock()
-	if ent, hit := fastDirtyCache[cacheKey]; hit &&
-		now.Sub(ent.checkedAt) < fastDirtyCacheTTL &&
-		ent.headRaw == headRaw &&
-		ent.indexMTime == indexMTime &&
-		ent.indexSize == indexSize {
+	if ent, hit := fastDirtyCache[cacheKey]; hit && now.Sub(ent.checkedAt) < fastDirtyCacheTTL && ent.headRaw == headRaw && ent.indexMTime == indexMTime && ent.indexSize == indexSize {
 		dirty = ent.dirty
 		fastDirtyCacheMu.Unlock()
 		return branch, dirty, true
 	}
 	fastDirtyCacheMu.Unlock()
-
 	if st, err := runGitReadOnly(ctx, cleanDir, "status", "--porcelain", "--untracked-files=normal"); err == nil {
 		dirty = strings.TrimSpace(st) != ""
 		fastDirtyCacheMu.Lock()
-		if len(fastDirtyCache) >= fastDirtyCacheMaxSize {
-			clear(fastDirtyCache)
-		}
-		fastDirtyCache[cacheKey] = fastDirtyCacheEntry{
-			dirty:      dirty,
-			checkedAt:  time.Now(),
-			headRaw:    headRaw,
-			indexMTime: indexMTime,
-			indexSize:  indexSize,
-		}
+		zzIf(len(fastDirtyCache) >= fastDirtyCacheMaxSize, func() { clear(fastDirtyCache) })
+		fastDirtyCache[cacheKey] = fastDirtyCacheEntry{dirty: dirty, checkedAt: time.Now(), headRaw: headRaw, indexMTime: indexMTime, indexSize: indexSize}
 		fastDirtyCacheMu.Unlock()
 	}
 	return branch, dirty, true

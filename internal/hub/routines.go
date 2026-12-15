@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -13,17 +14,12 @@ import (
 )
 
 type IsolatedOptions struct {
-	Source         string
-	Harness        string
-	Model          string
-	PermissionMode string
-	MCPRole        string
-	TimeoutSec     int
-	TextOnly       bool
-	ExtraEnv       map[string]string
-	OnToolUse      func(toolName string)
+	Source, Harness, Model, PermissionMode, MCPRole string
+	TimeoutSec                                      int
+	TextOnly                                        bool
+	ExtraEnv                                        map[string]string
+	OnToolUse                                       func(toolName string)
 }
-
 type RoutinePatch struct {
 	Name               *string `json:"name,omitempty"`
 	EveryMinutes       *int    `json:"everyMinutes,omitempty"`
@@ -52,8 +48,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	var bot config.BotConfig
-	var hubURL string
-	var cfgPath string
+	var hubURL, cfgPath string
 	var mcpCmd []string
 	if ok {
 		bot = lane.bot
@@ -65,7 +60,6 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	if !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-
 	if hk := strings.TrimSpace(opts.Harness); hk != "" && hk != bot.Harness {
 		bot.Harness = hk
 		if strings.TrimSpace(opts.Model) == "" {
@@ -76,24 +70,19 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		}
 	}
 	if m := strings.TrimSpace(opts.Model); m != "" {
-		bot.Model = m
-		bot.ModelInherited = false
+		bot.Model, bot.ModelInherited = m, false
 	}
 	if opts.TimeoutSec > 0 {
 		bot.TimeoutSec = opts.TimeoutSec
 	}
 	permMode := bot.EffectivePermissionMode()
 	if norm, err := config.NormalizePermissionMode(opts.PermissionMode); err == nil && norm != "" {
-		permMode = norm
-		bot.PermissionMode = norm
-		bot.AutoApprove = nil
+		permMode, bot.PermissionMode, bot.AutoApprove = norm, norm, nil
 	}
-
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
 	}
-
 	h.activeEphemeralMu.Lock()
 	h.activeEphemeral[bot.Harness]++
 	h.activeEphemeralMu.Unlock()
@@ -105,11 +94,8 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		h.activeEphemeralMu.Unlock()
 		h.flushPendingReload(bot.Harness)
 	}()
-
 	role := strings.TrimSpace(opts.MCPRole)
-	isComputerUse := strings.EqualFold(role, "computer_use")
-	isTextOnly := opts.TextOnly || opts.Source == "memory_dream" || opts.Source == "memory_flush"
-
+	isComputerUse, isTextOnly := strings.EqualFold(role, "computer_use"), opts.TextOnly || opts.Source == "memory_dream" || opts.Source == "memory_flush"
 	if isTextOnly {
 		tmpDir, mkErr := os.MkdirTemp("", "pebble-textonly-*")
 		if mkErr != nil {
@@ -118,7 +104,6 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		defer os.RemoveAll(tmpDir)
 		bot.Workspace = tmpDir
 	}
-
 	var platPath string
 	if !isTextOnly && !isComputerUse {
 		platPath = h.platformInstructionsPath()
@@ -134,7 +119,6 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			effectivePrompt = strings.TrimSpace(string(raw)) + "\n\n" + effectivePrompt
 		}
 	}
-
 	var scopedTok string
 	var mcpEnv map[string]string
 	extraEnv := make(map[string]string, len(opts.ExtraEnv)+8)
@@ -151,14 +135,8 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			}
 		}
 	} else {
-		scopedTok = h.IssueScopedToken(ScopedTokenClaims{
-			BotID:      bot.ID,
-			DeviceID:   strings.TrimSpace(opts.ExtraEnv["PEBBLE_DEVICE_ID"]),
-			Role:       role,
-			CanApprove: false,
-		})
+		scopedTok = h.IssueScopedToken(ScopedTokenClaims{BotID: bot.ID, DeviceID: strings.TrimSpace(opts.ExtraEnv["PEBBLE_DEVICE_ID"]), Role: role, CanApprove: false})
 		defer h.RevokeScopedToken(scopedTok)
-
 		for k, v := range h.botBrowserEnv(bot) {
 			if k != "" && v != "" {
 				extraEnv[k] = v
@@ -169,9 +147,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 				extraEnv[k] = v
 			}
 		}
-		extraEnv["PEBBLE_URL"] = hubURL
-		extraEnv["PEBBLE_BOT_ID"] = bot.ID
-		extraEnv["PEBBLE_HOP"] = "0"
+		extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"] = hubURL, bot.ID, "0"
 		if cfgPath != "" && !isComputerUse {
 			extraEnv["PEBBLE_CONFIG"] = cfgPath
 		} else {
@@ -183,8 +159,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			}
 		}
 		if scopedTok != "" {
-			extraEnv["PEBBLE_API_TOKEN"] = scopedTok
-			mcpEnv = map[string]string{"PEBBLE_API_TOKEN": scopedTok}
+			extraEnv["PEBBLE_API_TOKEN"], mcpEnv = scopedTok, map[string]string{"PEBBLE_API_TOKEN": scopedTok}
 		}
 		if role != "" {
 			extraEnv["PEBBLE_MCP_ROLE"] = role
@@ -194,32 +169,17 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 			mcpEnv["PEBBLE_MCP_ROLE"] = role
 		}
 	}
-
 	runCtx, cancel := context.WithCancel(ctx)
 	cancelID := h.registerIsolatedCancel(bot.ID, cancel)
 	defer func() {
 		cancel()
 		h.unregisterIsolatedCancel(bot.ID, cancelID)
 	}()
-
 	var toolMu sync.Mutex
 	var toolOrder []string
 	toolCounts := make(map[string]int)
-
 	res, err := runner.RunTurn(runCtx, harness.RunOptions{
-		Bot:                      bot,
-		Prompt:                   effectivePrompt,
-		SessionID:                "",
-		Ephemeral:                true,
-		NoPool:                   true,
-		TextOnly:                 isTextOnly,
-		SkipWorkspaceWrites:      isTextOnly || isComputerUse,
-		WorkspaceSandbox:         bot.WorkspaceSandbox,
-		PermissionMode:           permMode,
-		PlatformInstructionsPath: platPath,
-		MCPCommand:               mcpCmd,
-		MCPEnv:                   mcpEnv,
-		ExtraEnv:                 extraEnv,
+		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv,
 		OnToolUse: func(toolName string) {
 			if toolName != "" {
 				toolMu.Lock()
@@ -242,63 +202,35 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	toolMu.Unlock()
 	return res, nil
 }
-
 func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int) state.ChatMessage {
 	return h.AppendRoutineReceiptWithStage(botID, routineName, text, durMs, costUSD, inTok, outTok, nil)
 }
-
 func (h *Hub) AppendRoutineReceiptWithStage(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int, stage *state.StageRef) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
 		if rec, ok := h.store.Get(botID); ok {
-			sessID = rec.ID
-			turn = rec.TurnCount
+			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	return h.appendMessage(state.ChatMessage{
-		BotID:        botID,
-		SessionID:    sessID,
-		Turn:         turn,
-		Role:         "assistant",
-		From:         "routine:" + routineName,
-		Text:         text,
-		Stage:        stage,
-		DurationMs:   durMs,
-		CostUSD:      costUSD,
-		InputTokens:  inTok,
-		OutputTokens: outTok,
-	})
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "routine:" + routineName, Text: text, Stage: stage, DurationMs: durMs, CostUSD: costUSD, InputTokens: inTok, OutputTokens: outTok})
 }
-
 func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
 		if rec, ok := h.store.Get(botID); ok {
-			sessID = rec.ID
-			turn = rec.TurnCount
+			sessID, turn = rec.ID, rec.TurnCount
 		}
 	}
-	name := strings.TrimSpace(routineName)
-	detail := strings.TrimSpace(errText)
-	if detail == "" {
-		detail = "execution failed"
-	}
+	name, detail := strings.TrimSpace(routineName), strings.TrimSpace(errText)
+	detail = cmp.Or(detail, "execution failed")
 	text := detail
 	if name != "" {
 		text = fmt.Sprintf("Routine %q failed: %s", name, detail)
 	}
-	return h.appendMessage(state.ChatMessage{
-		BotID:     botID,
-		SessionID: sessID,
-		Turn:      turn,
-		Role:      "system",
-		From:      "error",
-		Text:      text,
-	})
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text})
 }
-
 func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -310,21 +242,17 @@ func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	copy(out, lane.bot.Schedules)
 	return out, nil
 }
-
 func (h *Hub) CreateRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
 	return h.saveRoutine(botID, raw, "", true)
 }
-
 func (h *Hub) UpsertRoutine(botID string, raw config.ScheduleConfig) (config.ScheduleConfig, error) {
 	return h.saveRoutine(botID, raw, strings.TrimSpace(raw.ID), false)
 }
-
 func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config.ScheduleConfig, error) {
 	routineID = strings.TrimSpace(routineID)
 	if routineID == "" {
 		return config.ScheduleConfig{}, fmt.Errorf("routine id is required: %w", ErrRoutineNotFound)
 	}
-
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	if !ok {
@@ -335,8 +263,7 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	found := false
 	for _, sc := range lane.bot.Schedules {
 		if sc.EffectiveID() == routineID {
-			base = sc
-			found = true
+			base, found = sc, true
 			break
 		}
 	}
@@ -344,7 +271,6 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if !found {
 		return config.ScheduleConfig{}, fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
-
 	if patch.Name != nil {
 		base.Name = strings.TrimSpace(*patch.Name)
 	}
@@ -401,7 +327,6 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	}
 	return h.saveRoutine(botID, base, routineID, false)
 }
-
 func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID string, createOnly bool) (config.ScheduleConfig, error) {
 	clean := cleanScheduleInput(raw)
 	if err := clean.Validate(); err != nil {
@@ -412,17 +337,14 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 			return config.ScheduleConfig{}, err
 		}
 	}
-
 	h.lanesMu.Lock()
 	lane, ok := h.lanes[botID]
 	if !ok {
 		h.lanesMu.Unlock()
 		return config.ScheduleConfig{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-
 	curExpanded := make([]config.ScheduleConfig, len(lane.bot.Schedules))
 	copy(curExpanded, lane.bot.Schedules)
-
 	idx := -1
 	if createOnly {
 		if clean.ID != "" {
@@ -434,10 +356,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 			}
 		}
 	} else {
-		matchID := strings.TrimSpace(targetID)
-		if matchID == "" {
-			matchID = clean.ID
-		}
+		matchID := cmp.Or(strings.TrimSpace(targetID), clean.ID)
 		if matchID != "" {
 			for i, sc := range curExpanded {
 				if sc.EffectiveID() == matchID {
@@ -461,12 +380,10 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 			clean.ID = curExpanded[idx].EffectiveID()
 		}
 	}
-
 	var prevExpanded config.ScheduleConfig
 	if idx >= 0 {
 		prevExpanded = curExpanded[idx]
 	}
-
 	nextRawList := make([]config.ScheduleConfig, len(curExpanded))
 	copy(nextRawList, curExpanded)
 	if idx >= 0 {
@@ -475,7 +392,6 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 		nextRawList = append(nextRawList, clean)
 		idx = len(nextRawList) - 1
 	}
-
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
@@ -483,8 +399,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 				if rb.ID != botID {
 					continue
 				}
-				normExisting := config.NormalizeSchedules(rb.Schedules)
-				diskIdx := -1
+				normExisting, diskIdx := config.NormalizeSchedules(rb.Schedules), -1
 				if idx < len(normExisting) && normExisting[idx].EffectiveID() == prevExpanded.EffectiveID() && prevExpanded.EffectiveID() != "" {
 					diskIdx = idx
 				} else if prevExpanded.EffectiveID() != "" {
@@ -516,49 +431,33 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 			return config.ScheduleConfig{}, fmt.Errorf("save config: %w", err)
 		}
 	}
-
 	normalized := config.NormalizeSchedules(nextRawList)
 	h.setBotSchedulesLocked(lane, normalized)
 	saved := normalized[idx]
 	watchChanged := prevExpanded.EffectiveID() != "" && prevExpanded.WatchCommand != saved.WatchCommand
 	h.lanesMu.Unlock()
-
 	if watchChanged && h.store != nil {
 		_ = h.store.DeleteRoutineWatchState(botID, saved.EffectiveID())
 	}
-
 	h.InvalidateBotStatusCache(botID)
-
-	redacted := saved
-	webhookSecretSet := strings.TrimSpace(saved.WebhookSecret) != ""
+	redacted, webhookSecretSet := saved, strings.TrimSpace(saved.WebhookSecret) != ""
 	redacted.WebhookSecret = ""
-	h.broadcast(Event{
-		Type:  "routine_updated",
-		BotID: botID,
-		Payload: map[string]any{
-			"botId":            botID,
-			"routine":          redacted,
-			"webhookSecretSet": webhookSecretSet,
-		},
-	})
+	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routine": redacted, "webhookSecretSet": webhookSecretSet}})
 	h.notifySchedulesChanged()
 	return saved, nil
 }
-
 func (h *Hub) DeleteRoutine(botID, routineID string) error {
 	routineID = strings.TrimSpace(routineID)
 	if routineID == "" {
 		return fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
-
 	h.lanesMu.Lock()
 	lane, ok := h.lanes[botID]
 	if !ok {
 		h.lanesMu.Unlock()
 		return fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
-	next := make([]config.ScheduleConfig, 0, len(lane.bot.Schedules))
-	found := false
+	next, found := make([]config.ScheduleConfig, 0, len(lane.bot.Schedules)), false
 	for _, sc := range lane.bot.Schedules {
 		if sc.EffectiveID() == routineID {
 			found = true
@@ -570,7 +469,6 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 		h.lanesMu.Unlock()
 		return fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
-
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
@@ -578,8 +476,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 				if rb.ID != botID {
 					continue
 				}
-				normExisting := config.NormalizeSchedules(rb.Schedules)
-				filtered := make([]config.ScheduleConfig, 0, len(rb.Schedules))
+				normExisting, filtered := config.NormalizeSchedules(rb.Schedules), make([]config.ScheduleConfig, 0, len(rb.Schedules))
 				for j, sc := range rb.Schedules {
 					if j < len(normExisting) && normExisting[j].EffectiveID() == routineID {
 						continue
@@ -596,25 +493,16 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-
 	h.setBotSchedulesLocked(lane, config.NormalizeSchedules(next))
 	h.lanesMu.Unlock()
-
 	if h.store != nil {
 		_ = h.store.DeleteRoutineWatchState(botID, routineID)
 	}
-
 	h.InvalidateBotStatusCache(botID)
-
-	h.broadcast(Event{
-		Type:    "routine_updated",
-		BotID:   botID,
-		Payload: map[string]any{"botId": botID, "deletedId": routineID},
-	})
+	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "deletedId": routineID}})
 	h.notifySchedulesChanged()
 	return nil
 }
-
 func (h *Hub) setBotSchedulesLocked(lane *botLane, schedules []config.ScheduleConfig) {
 	lane.bot.Schedules = schedules
 	for i := range h.cfg.Bots {
@@ -623,7 +511,6 @@ func (h *Hub) setBotSchedulesLocked(lane *botLane, schedules []config.ScheduleCo
 		}
 	}
 }
-
 func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.ID = strings.TrimSpace(raw.ID)
 	raw.Name = strings.TrimSpace(raw.Name)
@@ -647,7 +534,6 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	}
 	return raw
 }
-
 func preserveRoutineEnvRefs(next, curDisk, curExpanded config.ScheduleConfig) config.ScheduleConfig {
 	if next.Model == curExpanded.Model && config.ContainsEnvRef(curDisk.Model) {
 		next.Model = curDisk.Model
@@ -660,7 +546,6 @@ func preserveRoutineEnvRefs(next, curDisk, curExpanded config.ScheduleConfig) co
 	}
 	return next
 }
-
 func (h *Hub) DefaultModelForHarness(harnessKey string) string {
 	if h == nil {
 		return ""
@@ -672,7 +557,6 @@ func (h *Hub) DefaultModelForHarness(harnessKey string) string {
 	}
 	return h.cfg.DefaultModelFor(strings.TrimSpace(harnessKey))
 }
-
 func (h *Hub) RecordRoutineRun(run state.RoutineRun) (state.RoutineRun, error) {
 	if h.store == nil {
 		return run, nil
@@ -686,7 +570,6 @@ func (h *Hub) RecordRoutineRun(run state.RoutineRun) (state.RoutineRun, error) {
 	}
 	return saved, err
 }
-
 func (h *Hub) ListRoutineRuns(botID, routineID string, limit int) ([]state.RoutineRun, error) {
 	if _, ok := h.GetBot(botID); !ok {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
@@ -696,42 +579,36 @@ func (h *Hub) ListRoutineRuns(botID, routineID string, limit int) ([]state.Routi
 	}
 	return h.store.ListRoutineRuns(botID, routineID, limit)
 }
-
 func (h *Hub) LatestRoutineRun(botID, routineID string) (state.RoutineRun, bool) {
 	if h.store == nil {
 		return state.RoutineRun{}, false
 	}
 	return h.store.LatestRoutineRun(botID, routineID)
 }
-
 func (h *Hub) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	if h.store == nil {
 		return false
 	}
 	return h.store.HasDailyRunOnDate(botID, routineID, localDate)
 }
-
 func (h *Hub) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
 	if h.store == nil {
 		return false
 	}
 	return h.store.HasDailyRunOnDateInLocation(botID, routineID, localDate, loc)
 }
-
 func (h *Hub) HasCompletedRoutineSlotKey(slotKey string) bool {
 	if h.store == nil {
 		return false
 	}
 	return h.store.HasCompletedRoutineSlotKey(slotKey)
 }
-
 func (h *Hub) GetRoutineWatchState(botID, routineID string) (state.RoutineWatchState, bool) {
 	if h.store == nil {
 		return state.RoutineWatchState{}, false
 	}
 	return h.store.GetRoutineWatchState(botID, routineID)
 }
-
 func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if h.store == nil {
 		return nil
@@ -742,33 +619,18 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	if st.BotID != "" {
 		h.InvalidateBotStatusCache(st.BotID)
 	}
-	h.broadcast(Event{
-		Type:  "routine_updated",
-		BotID: st.BotID,
-		Payload: map[string]any{
-			"botId":      st.BotID,
-			"routineId":  st.RoutineID,
-			"watchState": st,
-		},
-	})
+	h.broadcast(Event{Type: "routine_updated", BotID: st.BotID, Payload: map[string]any{"botId": st.BotID, "routineId": st.RoutineID, "watchState": st}})
 	return nil
 }
-
 func (h *Hub) MarkReceiptsInjected(ids []string) error {
 	if h.store == nil {
 		return nil
 	}
 	return h.store.MarkReceiptsInjected(ids)
 }
-
 func (h *Hub) BroadcastRoutineRun(run state.RoutineRun) {
-	h.broadcast(Event{
-		Type:    "routine_run",
-		BotID:   run.BotID,
-		Payload: run,
-	})
+	h.broadcast(Event{Type: "routine_run", BotID: run.BotID, Payload: run})
 }
-
 func (h *Hub) registerIsolatedCancel(botID string, cancel context.CancelFunc) uint64 {
 	id := h.isolatedSeq.Add(1)
 	h.isolatedCancelsMu.Lock()
@@ -781,7 +643,6 @@ func (h *Hub) registerIsolatedCancel(botID string, cancel context.CancelFunc) ui
 	h.isolatedCancelsMu.Unlock()
 	return id
 }
-
 func (h *Hub) unregisterIsolatedCancel(botID string, id uint64) {
 	h.isolatedCancelsMu.Lock()
 	if m := h.isolatedCancels[botID]; m != nil {
@@ -793,7 +654,6 @@ func (h *Hub) unregisterIsolatedCancel(botID string, id uint64) {
 	h.isolatedCancelsMu.Unlock()
 	h.notifyDrainState()
 }
-
 func (h *Hub) cancelIsolatedByBot(botID string) int {
 	h.isolatedCancelsMu.Lock()
 	m := h.isolatedCancels[botID]

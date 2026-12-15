@@ -1,31 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-LOCAL_APP="${1:-bin/Pebble.app}"
-SSH_HOST="${2:-mac-mini}"
-REMOTE_APP="${3:-/Applications/Pebble.app}"
-
+LOCAL_APP="${1:-bin/Pebble.app}"; SSH_HOST="${2:-mac-mini}"; REMOTE_APP="${3:-/Applications/Pebble.app}"
 if [ ! -d "$LOCAL_APP" ]; then
   echo "ERROR: local macOS app not found: $LOCAL_APP" >&2
   exit 1
 fi
-
 codesign --verify --deep --strict "$LOCAL_APP"
-
 EXPECTED_JSON="$("${LOCAL_APP%/}/Contents/Resources/bin/pebble" version --json)"
 read -r EXPECTED_VERSION EXPECTED_COMMIT < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("version",""), d.get("commit",""))' "$EXPECTED_JSON")
 if [ -z "$EXPECTED_VERSION" ] || [ -z "$EXPECTED_COMMIT" ]; then
   echo "ERROR: failed to read local version info from $LOCAL_APP" >&2
   exit 1
 fi
-
 PARENT_DIR="$(dirname "$REMOTE_APP")"
 APP_NAME="$(basename "$REMOTE_APP")"
-STAGING="${PARENT_DIR}/.${APP_NAME}.staging"
-BACKUP="${PARENT_DIR}/.${APP_NAME}.prev"
-
+STAGING="${PARENT_DIR}/.${APP_NAME}.staging"; BACKUP="${PARENT_DIR}/.${APP_NAME}.prev"
 rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=10" "${LOCAL_APP%/}/" "${SSH_HOST}:${STAGING}/"
-
 REMOTE_OUTPUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$STAGING" "$BACKUP" <<'EOF'
 set -euo pipefail
 APP_PATH="$1"
@@ -106,9 +96,7 @@ fi
 "$SIDECAR_EXE" version --json
 EOF
 )"
-
 echo "$REMOTE_OUTPUT"
-
 REMOTE_JSON="$(printf '%s\n' "$REMOTE_OUTPUT" | awk '/^\{/{line=$0} END{print line}')"
 python3 -c '
 import json, sys

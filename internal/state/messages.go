@@ -24,7 +24,6 @@ type MessageMedia struct {
 	Width    int    `json:"width,omitempty"`
 	Height   int    `json:"height,omitempty"`
 }
-
 type StageRef struct {
 	ID          string         `json:"id,omitempty"`
 	Kind        string         `json:"kind"`
@@ -42,19 +41,13 @@ type StageRef struct {
 	CreatedAt   string         `json:"createdAt,omitempty"`
 }
 
-const (
-	ChatCardStatusPending   = "pending"
-	ChatCardStatusConfirmed = "confirmed"
-	ChatCardStatusDismissed = "dismissed"
-	ChatCardStatusFailed    = "failed"
-)
+const ChatCardStatusPending, ChatCardStatusConfirmed, ChatCardStatusDismissed, ChatCardStatusFailed = "pending", "confirmed", "dismissed", "failed"
 
 type ChatCardField struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
 	Mono  bool   `json:"mono,omitempty"`
 }
-
 type ChatCardOption struct {
 	ID          string         `json:"id"`
 	Label       string         `json:"label"`
@@ -62,13 +55,11 @@ type ChatCardOption struct {
 	Badge       string         `json:"badge,omitempty"`
 	Payload     map[string]any `json:"payload,omitempty"`
 }
-
 type ChatCardChoice struct {
 	Value    string `json:"value"`
 	LabelKey string `json:"labelKey,omitempty"`
 	Label    string `json:"label,omitempty"`
 }
-
 type ChatCardSetting struct {
 	Key        string           `json:"key"`
 	Target     string           `json:"target,omitempty"`
@@ -85,7 +76,6 @@ type ChatCardSetting struct {
 	Value      any              `json:"value,omitempty"`
 	Applied    any              `json:"applied,omitempty"`
 }
-
 type ChatCardAction struct {
 	ID      string         `json:"id"`
 	Label   string         `json:"label"`
@@ -93,7 +83,6 @@ type ChatCardAction struct {
 	Kind    string         `json:"kind,omitempty"`
 	Payload map[string]any `json:"payload,omitempty"`
 }
-
 type ChatCard struct {
 	ID               string            `json:"id"`
 	Kind             string            `json:"kind,omitempty"`
@@ -114,37 +103,35 @@ type ChatCard struct {
 	WakeOnResolve    bool              `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt   string            `json:"continuePrompt,omitempty"`
 }
-
 type ChatMessage struct {
-	ID               string                 `json:"id"`
-	BotID            string                 `json:"botId"`
-	Role             string                 `json:"role"`
-	From             string                 `json:"from,omitempty"`
-	To               string                 `json:"to,omitempty"`
-	Text             string                 `json:"text"`
-	Media            []MessageMedia         `json:"media,omitempty"`
-	Stage            *StageRef              `json:"stage,omitempty"`
-	Card             *ChatCard              `json:"card,omitempty"`
-	SessionID        string                 `json:"sessionId,omitempty"`
-	Turn             int                    `json:"turn,omitempty"`
-	Tools            []string               `json:"tools,omitempty"`
-	DurationMs       int64                  `json:"durationMs,omitempty"`
-	CostUSD          float64                `json:"costUsd,omitempty"`
-	InputTokens      int                    `json:"inputTokens,omitempty"`
-	OutputTokens     int                    `json:"outputTokens,omitempty"`
+	ID                     string                 `json:"id"`
+	BotID                  string                 `json:"botId"`
+	Role                   string                 `json:"role"`
+	From                   string                 `json:"from,omitempty"`
+	To                     string                 `json:"to,omitempty"`
+	Text                   string                 `json:"text"`
+	Media                  []MessageMedia         `json:"media,omitempty"`
+	Stage                  *StageRef              `json:"stage,omitempty"`
+	Card                   *ChatCard              `json:"card,omitempty"`
+	SessionID              string                 `json:"sessionId,omitempty"`
+	Turn                   int                    `json:"turn,omitempty"`
+	Tools                  []string               `json:"tools,omitempty"`
+	DurationMs             int64                  `json:"durationMs,omitempty"`
+	CostUSD                float64                `json:"costUsd,omitempty"`
+	InputTokens            int                    `json:"inputTokens,omitempty"`
+	OutputTokens           int                    `json:"outputTokens,omitempty"`
 	CacheReadTokens        int                    `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens       int                    `json:"cacheWriteTokens,omitempty"`
 	ContextTokens          int                    `json:"contextTokens,omitempty"`
 	FirstStepContextTokens int                    `json:"firstStepContextTokens,omitempty"`
 	CacheHitRate           *float64               `json:"cacheHitRate,omitempty"`
-	Rotation         *ContextRotationRecord `json:"rotation,omitempty"`
-	ClientMsgID      string                 `json:"clientMsgId,omitempty"`
-	OriginHost       string                 `json:"originHost,omitempty"`
-	Steered          bool                   `json:"steered,omitempty"`
-	BotReadAt        string                 `json:"botReadAt,omitempty"`
-	CreatedAt        string                 `json:"createdAt"`
+	Rotation               *ContextRotationRecord `json:"rotation,omitempty"`
+	ClientMsgID            string                 `json:"clientMsgId,omitempty"`
+	OriginHost             string                 `json:"originHost,omitempty"`
+	Steered                bool                   `json:"steered,omitempty"`
+	BotReadAt              string                 `json:"botReadAt,omitempty"`
+	CreatedAt              string                 `json:"createdAt"`
 }
-
 type MessageStore struct {
 	mu  sync.Mutex
 	dir string
@@ -157,45 +144,33 @@ func NewMessageStore(dir string) (*MessageStore, error) {
 	}
 	return &MessageStore{dir: dir}, nil
 }
-
-func (s *MessageStore) fileFor(botID string) string {
-	return filepath.Join(s.dir, botID+".jsonl")
-}
-
+func (s *MessageStore) fileFor(botID string) string { return filepath.Join(s.dir, botID+".jsonl") }
 func (s *MessageStore) Append(msg ChatMessage) (ChatMessage, error) {
 	if msg.ID == "" {
 		n := s.seq.Add(1)
 		msg.ID = fmt.Sprintf("msg_%d_%d_%s", time.Now().UTC().UnixMilli(), n, randomIDSuffix(4))
 	}
-	if msg.CreatedAt == "" {
-		msg.CreatedAt = formatFixedUTC(time.Now())
-	}
-
+	zzIf(msg.CreatedAt == "", func() { msg.CreatedAt = formatFixedUTC(time.Now()) })
 	line, err := json.Marshal(msg)
 	if err != nil {
 		return msg, err
 	}
 	line = append(line, '\n')
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	f, err := os.OpenFile(s.fileFor(msg.BotID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return msg, err
 	}
 	defer f.Close()
-
 	if _, err := f.Write(line); err != nil {
 		return msg, err
 	}
 	return msg, nil
 }
-
 func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	f, err := os.Open(s.fileFor(botID))
 	if os.IsNotExist(err) {
 		return []ChatMessage{}, nil
@@ -204,7 +179,6 @@ func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 		return nil, err
 	}
 	defer f.Close()
-
 	var all []ChatMessage
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -222,16 +196,12 @@ func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 		}
 		all = append(all, m)
 	}
-	if limit > 0 && len(all) > limit {
-		all = all[len(all)-limit:]
-	}
+	zzIf(limit > 0 && len(all) > limit, func() { all = all[len(all)-limit:] })
 	return all, nil
 }
-
 func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	f, err := os.Open(s.fileFor(botID))
 	if os.IsNotExist(err) {
 		return []ChatMessage{}, nil
@@ -240,10 +210,7 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		return nil, err
 	}
 	defer f.Close()
-
-	peerTag := "bot:" + peerID
-	out := []ChatMessage{}
-	sc := bufio.NewScanner(f)
+	peerTag, out, sc := "bot:"+peerID, []ChatMessage{}, bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		raw := sc.Bytes()
@@ -254,12 +221,8 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
-		if (m.Role == "bot_out" || m.Role == "bot_in") && (m.From == peerTag || m.To == peerTag) {
-			out = append(out, m)
-		}
+		zzIf((m.Role == "bot_out" || m.Role == "bot_in") && (m.From == peerTag || m.To == peerTag), func() { out = append(out, m) })
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
-	}
+	zzIf(limit > 0 && len(out) > limit, func() { out = out[len(out)-limit:] })
 	return out, nil
 }

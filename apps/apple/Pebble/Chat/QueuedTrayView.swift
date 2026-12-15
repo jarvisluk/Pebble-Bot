@@ -1,482 +1,131 @@
-import Observation
-import SwiftUI
-
-@MainActor
-@Observable
+import Observation; import SwiftUI; @MainActor @Observable
 final class QueuedRevealController {
-    private(set) var revealedIds: Set<Int64> = []
-    private(set) var summaryRevealed = false
-    @ObservationIgnored private var itemTasks: [Int64: Task<Void, Never>] = [:]
-    @ObservationIgnored private var summaryTask: Task<Void, Never>? = nil
-    @ObservationIgnored private let delayNs: UInt64
-
-    init(delayNs: UInt64 = 180_000_000) {
-        self.delayNs = delayNs
-    }
-
-    func sync(itemIds: [Int64], queuedCount: Int, queueHeld: Bool) {
-        let activeIds = Set(itemIds)
-        for (id, task) in itemTasks where !activeIds.contains(id) || queueHeld {
-            task.cancel()
-            itemTasks.removeValue(forKey: id)
-        }
-
-        var nextRevealed = revealedIds.intersection(activeIds)
-        if queueHeld {
-            nextRevealed.formUnion(activeIds)
-        }
-        if nextRevealed != revealedIds {
-            revealedIds = nextRevealed
-        }
-
-        if !queueHeld {
-            for id in itemIds where !revealedIds.contains(id) && itemTasks[id] == nil {
-                let delay = delayNs
-                itemTasks[id] = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: delay)
-                    guard !Task.isCancelled, let self else { return }
-                    self.itemTasks.removeValue(forKey: id)
-                    self.revealedIds.insert(id)
-                }
-            }
-        }
-
-        if queueHeld || !itemIds.isEmpty || queuedCount <= 0 {
-            summaryTask?.cancel()
-            summaryTask = nil
-            if summaryRevealed {
-                summaryRevealed = false
-            }
-        } else if !summaryRevealed && summaryTask == nil {
-            let delay = delayNs
-            summaryTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: delay)
-                guard !Task.isCancelled, let self else { return }
-                self.summaryTask = nil
-                self.summaryRevealed = true
-            }
-        }
-    }
-
-    func reset() {
-        for task in itemTasks.values {
-            task.cancel()
-        }
-        itemTasks.removeAll()
-        summaryTask?.cancel()
-        summaryTask = nil
-        if !revealedIds.isEmpty {
-            revealedIds.removeAll()
-        }
-        if summaryRevealed {
-            summaryRevealed = false
-        }
-    }
+    private(set) var revealedIds: Set<Int64> = []; private(set) var summaryRevealed = false; @ObservationIgnored private var itemTasks: [Int64: Task<Void, Never>] = [:]; @ObservationIgnored private var summaryTask: Task<Void, Never>? = nil; @ObservationIgnored private let delayNs: UInt64; init(delayNs: UInt64 = 180_000_000) { self.delayNs = delayNs }
+    func sync(itemIds: [Int64], queuedCount: Int, queueHeld: Bool) { let activeIds = Set(itemIds); for (id, task) in itemTasks where !activeIds.contains(id) || queueHeld { task.cancel(); itemTasks.removeValue(forKey: id) }; var nextRevealed = revealedIds.intersection(activeIds); if queueHeld { nextRevealed.formUnion(activeIds) }; if nextRevealed != revealedIds { revealedIds = nextRevealed }; if !queueHeld { for id in itemIds where !revealedIds.contains(id) && itemTasks[id] == nil { let delay = delayNs; itemTasks[id] = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.itemTasks.removeValue(forKey: id); self.revealedIds.insert(id) } } }; if queueHeld || !itemIds.isEmpty || queuedCount <= 0 { summaryTask?.cancel(); summaryTask = nil; if summaryRevealed { summaryRevealed = false } } else if !summaryRevealed && summaryTask == nil { let delay = delayNs; summaryTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delay); guard !Task.isCancelled, let self else { return }; self.summaryTask = nil; self.summaryRevealed = true } } }; func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
-
 struct QueuedTrayView: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(\.palette) private var p
-
-    var items: [QueuedItem]
-    var queuedCount: Int
-    var queueHeld: Bool
-    var running: Bool
-    var supportsSteer: Bool
-    var accent: Color
-    var accentText: Color
-    var soft: Color? = nil
-    var inSidebar: Bool = false
-    var subBotStyle: Bool = false
-    var onResume: (() async throws -> Void)?
-    var onSteerItem: ((Int64) async throws -> Void)?
-    var onEditItem: ((Int64, String) async throws -> Void)?
-    var onDeleteItem: ((Int64) async throws -> Void)?
-    @Binding var errText: String
-
-    @State private var expanded = false
-    @State private var editingId: Int64? = nil
-    @State private var editDraft = ""
-    @State private var busyId: Int64? = nil
-    @State private var resuming = false
-    @State private var reveal = QueuedRevealController()
-
-    private let maxCollapsed = 3
-
-    private func sourceLabel(for item: QueuedItem) -> String {
-        switch item.resolvedKind {
-        case "task":
-            return hub.t("queueKindTask")
-        case "bot":
-            let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let botRef: String
-            if !rawFrom.isEmpty {
-                botRef = rawFrom
-            } else if src.hasPrefix("bot:") {
-                botRef = String(src.dropFirst(4))
-            } else if src.hasPrefix("bot_reply:") {
-                botRef = String(src.dropFirst(10))
-            } else {
-                botRef = ""
-            }
-            return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef])
-        case "routine":
-            return hub.t("queueKindRoutine")
-        case "ripple":
-            return hub.t("queueKindRipple")
-        case "system":
-            return hub.t("queueKindSystem")
-        default:
-            return hub.t("subBotYou")
-        }
-    }
-
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color
+    var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var onResume: (() async throws -> Void)?
+    var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?
+    @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3; private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
     var body: some View {
         let rawCount = items.isEmpty ? queuedCount : items.count
         if rawCount > 0 || queueHeld {
-            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }
-            let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed))
-            let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly
-            let itemIds = items.map(\.id)
-
+            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly; let itemIds = items.map(\.id)
             Group {
                 if hasVisible {
                     let count = shownItems.isEmpty ? queuedCount : shownItems.count
                     VStack(alignment: .leading, spacing: 6) {
-                        if shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed {
-                            heldOrSummaryBar(shownItems: shownItems, count: count)
-                        }
-
+                        if shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed { heldOrSummaryBar(shownItems: shownItems, count: count) }
                         if !shownItems.isEmpty {
                             let visible = expanded ? shownItems : Array(shownItems.prefix(maxCollapsed))
                             ForEach(visible) { item in
-                                if subBotStyle {
-                                    subBotRowView(item)
-                                } else {
-                                    chatBubbleRowView(item)
-                                }
+                                if subBotStyle { subBotRowView(item) } else { chatBubbleRowView(item) }
                             }
                         }
-                    }
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("chat.composer.queueTray")
+                    }.padding(.top, 4).accessibilityIdentifier("chat.composer.queueTray")
                 } else {
                     Color.clear
-                        .frame(width: 0, height: 0)
-                        .accessibilityHidden(true)
+                        .frame(width: 0, height: 0).accessibilityHidden(true)
                 }
             }
-            .onAppear {
-                reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: queueHeld)
-            }
-            .onChange(of: itemIds) { _, nextIds in
-                reveal.sync(itemIds: nextIds, queuedCount: queuedCount, queueHeld: queueHeld)
-            }
-            .onChange(of: queuedCount) { _, nextCount in
-                reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld)
-            }
-            .onChange(of: queueHeld) { _, nextHeld in
-                reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: nextHeld)
-            }
-            .onDisappear {
-                reveal.reset()
-            }
+            .onAppear { reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: queueHeld) }.onChange(of: itemIds) { _, nextIds in reveal.sync(itemIds: nextIds, queuedCount: queuedCount, queueHeld: queueHeld) }.onChange(of: queuedCount) { _, nextCount in reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld) }.onChange(of: queueHeld) { _, nextHeld in reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: nextHeld) }
+            .onDisappear { reveal.reset() }
         }
     }
-
-    @ViewBuilder
-    private func heldOrSummaryBar(shownItems: [QueuedItem], count: Int) -> some View {
+    @ViewBuilder private func heldOrSummaryBar(shownItems: [QueuedItem], count: Int) -> some View {
         let hiddenCount = max(0, shownItems.count - (expanded ? shownItems.count : min(shownItems.count, maxCollapsed)))
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(p.busy)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(queueHeld ? hub.t("queuePaused") : hub.t("queueCount", ["n": count]))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(p.text2)
-                if queueHeld && count > 0 {
-                    Text("· \(hub.t("queueCount", ["n": count]))")
-                        .font(AppFont.font(.caption))
-                        .monospacedDigit()
-                        .foregroundStyle(p.mute)
-                }
+                Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                Text(queueHeld ? hub.t("queuePaused") : hub.t("queueCount", ["n": count])).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().foregroundStyle(p.text2)
+                if queueHeld && count > 0 { Text("· \(hub.t("queueCount", ["n": count]))").font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute) }
             }
-
             Spacer(minLength: 4)
-
-            if shownItems.count > maxCollapsed {
-                Button(expanded ? hub.t("queueCollapse") : hub.t("queueShowMore", ["n": hiddenCount])) {
-                    expanded.toggle()
-                }
-                .buttonStyle(.borderless)
-                .font(AppFont.font(.caption, weight: .medium))
-                .foregroundStyle(p.text2)
-            }
-
+            if shownItems.count > maxCollapsed { Button(expanded ? hub.t("queueCollapse") : hub.t("queueShowMore", ["n": hiddenCount])) { expanded.toggle() }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2) }
             if queueHeld, let onResume {
                 Button(hub.t("sendResume")) {
-                    guard !resuming else { return }
-                    resuming = true
-                    Task {
-                        do {
-                            try await onResume()
-                        } catch {
-                            errText = error.localizedDescription
-                        }
-                        resuming = false
-                    }
+                    guard !resuming else { return }; resuming = true
+                    Task { do { try await onResume() } catch { errText = error.localizedDescription }; resuming = false }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(platformControlSize)
-                .tint(accent)
-                .hubProminentForeground(disabled: resuming)
-                .disabled(resuming)
+                .buttonStyle(.borderedProminent).controlSize(platformControlSize).tint(accent).hubProminentForeground(disabled: resuming).disabled(resuming)
             }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(
-                    queueHeld ? p.busy.opacity(0.55) : p.s3,
-                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                )
-        )
+        }.padding(.horizontal, 12).padding(.vertical, 6).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(queueHeld ? p.busy.opacity(0.55) : p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
     }
-
-    @ViewBuilder
-    private func chatBubbleRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem
-        let editable = item.isEditable
-        let isEditing = editable && editingId == item.id
-        let isBusy = busyId == item.id
-        let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow")
-        let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued")
-        let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text
-        let radius: CGFloat = inSidebar ? 16 : 20
-        let hPad: CGFloat = inSidebar ? 12 : 16
-        let vPad: CGFloat = inSidebar ? 9 : 10
-        let fill: Color = isUser
+    @ViewBuilder private func chatBubbleRowView(_ item: QueuedItem) -> some View {
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text
+        let radius: CGFloat = inSidebar ? 16 : 20; let hPad: CGFloat = inSidebar ? 12 : 16; let vPad: CGFloat = inSidebar ? 9 : 10; let fill: Color = isUser
             ? (soft ?? accent.opacity(0.14)).opacity(0.55)
             : (inSidebar ? p.s1 : p.card).opacity(0.65)
         let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
-
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-            ChatBubbleRowLayout(
-                alignment: isUser ? .trailing : .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
-                maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
-            ) {
+            ChatBubbleRowLayout(alignment: isUser ? .trailing : .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                 VStack(alignment: .leading, spacing: 6) {
                     if !isUser {
                         HStack(spacing: 6) {
-                            Circle()
-                                .fill(p.busy)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                            Text(sourceLabel(for: item))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.text2)
+                            Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                            Text(sourceLabel(for: item)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
                         }
                     }
-
-                    if isEditing {
-                        inlineEditControls(itemId: item.id, isBusy: isBusy)
-                    } else {
-                        Text(displayText)
-                            .font(AppFont.font(.body))
-                            .foregroundStyle(p.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, hPad)
-                .padding(.vertical, vPad)
-                .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                )
+                    if isEditing { inlineEditControls(itemId: item.id, isBusy: isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
+                }.padding(.horizontal, hPad).padding(.vertical, vPad).background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous)).overlay(RoundedRectangle(cornerRadius: radius, style: .continuous) .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
             }
-
             if !isEditing {
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
-                        if isUser {
-                            Circle()
-                                .fill(p.busy)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                        }
-                        Text(statusLabel)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
+                        if isUser { Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true) }
+                        Text(statusLabel).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
                     actionButtons(item: item, editable: editable, isBusy: isBusy, steerLabel: steerLabel)
-                }
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+                }.padding(.horizontal, 4).frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
             }
         }
     }
-
-    @ViewBuilder
-    private func subBotRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem
-        let editable = item.isEditable
-        let isEditing = editable && editingId == item.id
-        let isBusy = busyId == item.id
-        let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow")
-        let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued")
-        let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text
-        let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.4) : p.s1.opacity(0.55)
-        let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
-
+    @ViewBuilder private func subBotRowView(_ item: QueuedItem) -> some View {
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let fill: Color = isUser ? (soft ?? accent.opacity(0.14)).opacity(0.4) : p.s1.opacity(0.55); let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(p.busy)
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                    Text(sourceLabel(for: item))
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.text2)
-                    Text("· \(statusLabel)")
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
+                    Circle().fill(p.busy).frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(sourceLabel(for: item)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2)
+                    Text("· \(statusLabel)").font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 }
                 Spacer(minLength: 4)
-                if !isEditing {
-                    actionButtons(item: item, editable: editable, isBusy: isBusy, steerLabel: steerLabel)
-                }
+                if !isEditing { actionButtons(item: item, editable: editable, isBusy: isBusy, steerLabel: steerLabel) }
             }
-
-            if isEditing {
-                inlineEditControls(itemId: item.id, isBusy: isBusy)
-            } else {
-                Text(displayText)
-                    .font(AppFont.font(.body))
-                    .foregroundStyle(p.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-        )
+            if isEditing { inlineEditControls(itemId: item.id, isBusy: isBusy) } else { Text(displayText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true) }
+        }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(stroke, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
     }
-
-    @ViewBuilder
-    private func inlineEditControls(itemId: Int64, isBusy: Bool) -> some View {
+    @ViewBuilder private func inlineEditControls(itemId: Int64, isBusy: Bool) -> some View {
         HStack(spacing: 6) {
-            TextField(hub.t("queueEditing"), text: $editDraft)
-                .textFieldStyle(.roundedBorder)
-                .font(AppFont.font(.secondary))
+            TextField(hub.t("queueEditing"), text: $editDraft).textFieldStyle(.roundedBorder).font(AppFont.font(.secondary))
                 .onSubmit { commitEdit(itemId) }
             let saveDisabled = isBusy || editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             Button(hub.t("queueSaveEdit")) { commitEdit(itemId) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(platformControlSize)
-                .tint(accent)
-                .hubProminentForeground(disabled: saveDisabled)
-                .disabled(saveDisabled)
-            Button(hub.t("queueCancelEdit")) {
-                editingId = nil
-                editDraft = ""
-            }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
-            .disabled(isBusy)
+                .buttonStyle(.borderedProminent).controlSize(platformControlSize).tint(accent).hubProminentForeground(disabled: saveDisabled).disabled(saveDisabled)
+            Button(hub.t("queueCancelEdit")) { editingId = nil; editDraft = "" }
+            .buttonStyle(.bordered).controlSize(platformControlSize).disabled(isBusy)
         }
     }
-
-    @ViewBuilder
-    private func actionButtons(item: QueuedItem, editable: Bool, isBusy: Bool, steerLabel: String) -> some View {
+    @ViewBuilder private func actionButtons(item: QueuedItem, editable: Bool, isBusy: Bool, steerLabel: String) -> some View {
         HStack(spacing: 0) {
             if let onSteerItem {
                 Button {
                     runAction(item.id) { try await onSteerItem(item.id) }
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(p.text2)
-                .disabled(isBusy)
-                .help(steerLabel)
-                .accessibilityLabel(steerLabel)
+                } label: { Image(systemName: "arrow.up").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(steerLabel).accessibilityLabel(steerLabel)
             }
             if editable && onEditItem != nil {
                 Button {
                     editingId = item.id
                     editDraft = item.text
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(p.text2)
-                .disabled(isBusy)
-                .help(hub.t("queueEdit"))
-                .accessibilityLabel(hub.t("queueEdit"))
+                } label: { Image(systemName: "pencil").font(AppFont.font(.caption, weight: .medium)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(hub.t("queueEdit")).accessibilityLabel(hub.t("queueEdit"))
             }
             if let onDeleteItem {
                 Button {
                     runAction(item.id) { try await onDeleteItem(item.id) }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .foregroundStyle(p.text2)
-                .disabled(isBusy)
-                .help(hub.t("queueDelete"))
-                .accessibilityLabel(hub.t("queueDelete"))
+                } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).foregroundStyle(p.text2).disabled(isBusy).help(hub.t("queueDelete")).accessibilityLabel(hub.t("queueDelete"))
             }
         }
     }
-
-    private func commitEdit(_ itemId: Int64) {
-        let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let onEditItem, busyId != itemId else { return }
-        busyId = itemId
-        Task {
-            do {
-                try await onEditItem(itemId, trimmed)
-                editingId = nil
-                editDraft = ""
-            } catch {
-                errText = error.localizedDescription
-            }
-            busyId = nil
-        }
-    }
-
-    private func runAction(_ itemId: Int64, _ action: @escaping () async throws -> Void) {
-        guard busyId != itemId else { return }
-        busyId = itemId
-        Task {
-            do {
-                try await action()
-            } catch {
-                errText = error.localizedDescription
-            }
-            busyId = nil
-        }
-    }
+    private func commitEdit(_ itemId: Int64) { let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, let onEditItem, busyId != itemId else { return }; busyId = itemId; Task { do { try await onEditItem(itemId, trimmed); editingId = nil; editDraft = "" } catch { errText = error.localizedDescription }; busyId = nil } }; private func runAction(_ itemId: Int64, _ action: @escaping () async throws -> Void) { guard busyId != itemId else { return }; busyId = itemId; Task { do { try await action() } catch { errText = error.localizedDescription }; busyId = nil } }
 }

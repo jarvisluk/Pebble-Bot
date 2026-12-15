@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-WEB_ONLY=0
-WARM_XCODE=0
-
+WEB_ONLY=0; WARM_XCODE=0
 usage() {
   cat <<'EOF'
 Usage: scripts/worktree-bootstrap.sh [--web-only] [--warm-xcode]
@@ -15,7 +12,6 @@ Bootstrap a git worktree from the main worktree without mutating it:
   - With --warm-xcode, clone build/apple-mac (stripping stale pebble binary) and build/apple-ios-sim
 EOF
 }
-
 while [ $# -gt 0 ]; do
   case "$1" in
     --web-only)
@@ -37,25 +33,18 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
-
 MAIN_RAW="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found { sub(/^worktree /, ""); print; found=1 }')"
 if [ -z "$MAIN_RAW" ] || [ ! -d "$MAIN_RAW" ]; then
   echo "worktree-bootstrap: unable to detect main worktree; skipping."
   exit 0
 fi
-
 MAIN_ROOT="$(cd "$MAIN_RAW" && pwd -P)"
 if [ "$ROOT" = "$MAIN_ROOT" ]; then
   echo "worktree-bootstrap: already in main worktree; nothing to do."
   exit 0
 fi
-
-LOCK_DIR="$ROOT/.worktree-bootstrap.lock"
-LOCK_HELD=0
-ACTIVE_TMP=""
-
+LOCK_DIR="$ROOT/.worktree-bootstrap.lock"; LOCK_HELD=0; ACTIVE_TMP=""
 cleanup() {
   if [ -n "$ACTIVE_TMP" ] && [ -e "$ACTIVE_TMP" ]; then
     rm -rf "$ACTIVE_TMP"
@@ -69,10 +58,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
-
 acquire_lock() {
-  local waited=0
-  local max_wait=300
+  local waited=0; local max_wait=300
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
     if [ -f "$LOCK_DIR/pid" ]; then
       local holder_pid=""
@@ -92,12 +79,9 @@ acquire_lock() {
   LOCK_HELD=1
   printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
 }
-
 acquire_lock
-
 OS_NAME="$(uname -s)"
 CLONE_METHOD=""
-
 hash_file_sha256() {
   local path="$1"
   if command -v shasum >/dev/null 2>&1; then
@@ -106,7 +90,6 @@ hash_file_sha256() {
     sha256sum "$path" | awk '{print $1}'
   fi
 }
-
 npm_lock_matches_installed() {
   local lockfile="$1" installed_lock="$2"
   if [ ! -f "$lockfile" ] || [ ! -f "$installed_lock" ]; then
@@ -185,7 +168,6 @@ JS
   fi
   [ ! "$MAIN_ROOT/web/package-lock.json" -nt "$installed_lock" ]
 }
-
 clone_tree() {
   local src="$1" dst="$2" post_clean="${3:-}"
   local parent tmp src_dev dst_dev
@@ -194,10 +176,8 @@ clone_tree() {
   if [ -e "$dst" ] || [ -L "$dst" ]; then
     return 1
   fi
-  tmp="$parent/.bootstrap-tmp.$$.$RANDOM"
-  ACTIVE_TMP="$tmp"
+  tmp="$parent/.bootstrap-tmp.$$.$RANDOM"; ACTIVE_TMP="$tmp"
   rm -rf "$tmp"
-
   if [ "$OS_NAME" = "Darwin" ]; then
     src_dev="$(stat -f %d "$src" 2>/dev/null || true)"
     dst_dev="$(stat -f %d "$parent" 2>/dev/null || true)"
@@ -228,11 +208,9 @@ clone_tree() {
       CLONE_METHOD="copy"
     fi
   fi
-
   if [ -n "$post_clean" ]; then
     "$post_clean" "$tmp"
   fi
-
   if [ -e "$dst" ] || [ -L "$dst" ]; then
     rm -rf "$tmp"
     ACTIVE_TMP=""
@@ -242,7 +220,6 @@ clone_tree() {
   ACTIVE_TMP=""
   return 0
 }
-
 clean_web_node_modules() {
   local dir="$1"
   rm -rf "$dir/.tmp" "$dir/.vite" "$dir/.cache" "$dir/.pebble-lock.sha256"
@@ -252,12 +229,10 @@ clean_web_node_modules() {
     printf '%s\n' "$lock_hash" > "$dir/.pebble-lock.sha256"
   fi
 }
-
 clean_apple_mac_build() {
   local dir="$1"
   rm -f "$dir/pebble"
 }
-
 if [ -d "$ROOT/web/node_modules" ] || [ -L "$ROOT/web/node_modules" ]; then
   echo "worktree-bootstrap: web/node_modules already present, skipped."
 elif [ ! -d "$MAIN_ROOT/web/node_modules" ]; then
@@ -276,11 +251,9 @@ else
     echo "worktree-bootstrap: web/node_modules already present, skipped."
   fi
 fi
-
 if [ "$WEB_ONLY" = "1" ]; then
   exit 0
 fi
-
 for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.properties"; do
   if [ -f "$ROOT/$LOCAL_REL" ] || [ -L "$ROOT/$LOCAL_REL" ]; then
     echo "worktree-bootstrap: $LOCAL_REL already present, skipped."
@@ -292,7 +265,6 @@ for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.
     echo "worktree-bootstrap: $LOCAL_REL not found in main worktree, skipped."
   fi
 done
-
 if [ "$WARM_XCODE" = "1" ]; then
   for rel in build/apple-mac build/apple-ios-sim; do
     if [ -d "$ROOT/$rel" ] || [ -L "$ROOT/$rel" ]; then
@@ -312,7 +284,6 @@ if [ "$WARM_XCODE" = "1" ]; then
     fi
   done
 fi
-
 if [ "${PEBBLE_DISABLE_AUTO_GC:-0}" != "1" ] && [ -f "$ROOT/scripts/build-gc.py" ] && command -v python3 >/dev/null 2>&1; then
   (nohup nice -n 15 python3 "$ROOT/scripts/build-gc.py" --root "$MAIN_ROOT" --auto-throttle-hours 24 >/dev/null 2>&1 </dev/null &)
 fi

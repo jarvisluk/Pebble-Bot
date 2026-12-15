@@ -15,7 +15,6 @@ type EmbedRPCRequest struct {
 	Model  string   `json:"model"`
 	Inputs []string `json:"inputs"`
 }
-
 type EmbedRPCResponse struct {
 	Model   string      `json:"model"`
 	Dims    int         `json:"dims"`
@@ -46,20 +45,13 @@ func (a *Agent) execEmbed(ctx context.Context, rawArgs json.RawMessage) Result {
 		return Result{OK: false, Error: err.Error()}
 	}
 	dims := 0
-	if len(vecs) > 0 {
-		dims = len(vecs[0])
-	}
-	out, err := json.Marshal(EmbedRPCResponse{
-		Model:   req.Model,
-		Dims:    dims,
-		Vectors: vecs,
-	})
+	zzIf(len(vecs) > 0, func() { dims = len(vecs[0]) })
+	out, err := json.Marshal(EmbedRPCResponse{Model: req.Model, Dims: dims, Vectors: vecs})
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
 	return Result{OK: true, Output: string(out)}
 }
-
 func (r *Registry) CallEmbed(ctx context.Context, nodeID, model string, inputs []string, timeout time.Duration) ([][]float32, error) {
 	if r == nil {
 		return nil, errors.New("node registry unavailable")
@@ -67,13 +59,8 @@ func (r *Registry) CallEmbed(ctx context.Context, nodeID, model string, inputs [
 	if len(inputs) == 0 {
 		return nil, nil
 	}
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	raw, err := json.Marshal(EmbedRPCRequest{
-		Model:  strings.TrimSpace(model),
-		Inputs: inputs,
-	})
+	zzIf(timeout <= 0, func() { timeout = 30 * time.Second })
+	raw, err := json.Marshal(EmbedRPCRequest{Model: strings.TrimSpace(model), Inputs: inputs})
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +70,7 @@ func (r *Registry) CallEmbed(ctx context.Context, nodeID, model string, inputs [
 	}
 	if res == nil || !res.OK {
 		msg := "remote node embedding failed"
-		if res != nil && strings.TrimSpace(res.Error) != "" {
-			msg = strings.TrimSpace(res.Error)
-		}
+		zzIf(res != nil && strings.TrimSpace(res.Error) != "", func() { msg = strings.TrimSpace(res.Error) })
 		return nil, errors.New(msg)
 	}
 	var out EmbedRPCResponse

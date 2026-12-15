@@ -1,873 +1,368 @@
 import SwiftUI
-
 private struct HubAppCommands: Commands {
     var hub: HubStore
-
     var body: some Commands {
         SidebarCommands()
         CommandGroup(replacing: .appSettings) {
-            Button(hub.t("settings")) {
-                NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
-            }
-            .keyboardShortcut(",", modifiers: .command)
+            Button(hub.t("settings")) { NotificationCenter.default.post(name: .hubOpenSettings, object: nil) }.keyboardShortcut(",", modifiers: .command)
         }
         CommandGroup(replacing: .newItem) {
-            Button(hub.t("newBot")) {
-                NotificationCenter.default.post(name: .hubNewBot, object: nil)
-            }
-            .keyboardShortcut("n", modifiers: .command)
-            .disabled(!hub.isConnected)
-
-            Button(hub.t("searchBot")) {
-                NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
-            }
-            .keyboardShortcut("k", modifiers: .command)
-
-            Button(hub.t("remoteDesktop")) {
-                NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
-            .disabled(!hub.isConnected)
+            Button(hub.t("newBot")) { NotificationCenter.default.post(name: .hubNewBot, object: nil) }.keyboardShortcut("n", modifiers: .command).disabled(!hub.isConnected); Button(hub.t("searchBot")) { NotificationCenter.default.post(name: .hubFocusSearch, object: nil) }.keyboardShortcut("k", modifiers: .command); Button(hub.t("remoteDesktop")) { NotificationCenter.default.post(name: .hubOpenDesktop, object: nil) }.keyboardShortcut("d", modifiers: [.command, .shift]).disabled(!hub.isConnected)
         }
         CommandGroup(after: .textEditing) {
-            Button(hub.t("chatSearch")) {
-                NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
-            }
-            .keyboardShortcut("f", modifiers: .command)
+            Button(hub.t("chatSearch")) { NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil) }.keyboardShortcut("f", modifiers: .command)
         }
     }
 }
-
 @main
 struct PebbleApp: App {
     #if os(iOS)
-    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var hub = HubStore()
-    @State private var router = Router()
-
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate; @State private var hub = HubStore(); @State private var router = Router()
     var body: some Scene {
-        WindowGroup {
-            RootView()
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-                .hubTrackWindowVisibility()
-                .hubApplyTheme(hub.themePref)
-                .environment(hub)
-                .environment(router)
-        }
-        .commands {
-            HubAppCommands(hub: hub)
-        }
+        WindowGroup { RootView().dynamicTypeSize(...DynamicTypeSize.accessibility3).hubTrackWindowVisibility().hubApplyTheme(hub.themePref).environment(hub).environment(router) }
+        .commands { HubAppCommands(hub: hub) }
     }
     #elseif os(macOS)
     private let regressionConfig: RegressionLaunchConfig?
-    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
-    @State private var hub: HubStore
-    @State private var host = DesktopHostManager.shared
-    @State private var router: Router
-
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate; @State private var hub: HubStore; @State private var host = DesktopHostManager.shared; @State private var router: Router
     init() {
-        let reg = RegressionLaunchConfig.fromProcessEnvironment()
-        self.regressionConfig = reg
-        let initialTheme = reg?.initialRoute?.theme ?? reg?.theme
-        let initialLang = reg?.initialRoute?.lang ?? reg?.lang
-        _hub = State(initialValue: HubStore(
-            autoConnect: false,
-            managedMode: true,
-            ephemeralPrefs: reg != nil,
-            initialThemePref: initialTheme,
-            initialLangPref: initialLang
-        ))
-        let r = Router()
-        if let initialRoute = reg?.initialRoute {
-            r.pendingDeepLink = initialRoute
-        }
-        _router = State(initialValue: r)
+        let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg; let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang; _hub = State(initialValue: HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)); let r = Router(); if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }; _router = State(initialValue: r)
     }
-
     var body: some Scene {
-        WindowGroup("Pebble", id: "main") {
-            MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig)
-                .frame(minWidth: 760, minHeight: 540)
-                .environment(hub)
-                .environment(host)
-                .environment(router)
-                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-        }
-        .defaultSize(width: 1220, height: 780)
-        .commands {
-            HubAppCommands(hub: hub)
-        }
+        WindowGroup("Pebble", id: "main") { MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig).frame(minWidth: 760, minHeight: 540).environment(hub).environment(host).environment(router).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) }.defaultSize(width: 1220, height: 780)
+        .commands { HubAppCommands(hub: hub) }
     }
     #endif
 }
-
 #if os(macOS)
 private struct MacWindowRootView: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(DesktopHostManager.self) private var host
-    @Environment(Router.self) private var router
-    @Environment(\.openWindow) private var openWindow
-
-    var appDelegate: MacAppDelegate
-    var regressionConfig: RegressionLaunchConfig? = nil
-    @State private var showMacUnbox = false
-    @State private var showMacPermsUnbox = false
-    @State private var pendingJoinInvite: (link: String, token: String)? = nil
-
-    private var skipMacPermsUnbox: Bool {
-        ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1"
-    }
-
-    private var isRegressionMode: Bool {
-        regressionConfig != nil
-    }
-
-    private var showSetup: Bool {
-        shouldShowMacSetup(
-            isRegressionMode: isRegressionMode,
-            ephemeralPrefs: hub.ephemeralPrefs,
-            hasReceivedStatus: host.hasReceivedStatus,
-            snapshotMode: host.snapshot.mode,
-            lastConfiguredMode: host.lastConfiguredMode
-        )
-    }
-
+    @Environment(HubStore.self) private var hub; @Environment(DesktopHostManager.self) private var host; @Environment(Router.self) private var router; @Environment(\.openWindow) private var openWindow; var appDelegate: MacAppDelegate; var regressionConfig: RegressionLaunchConfig? = nil; @State private var showMacUnbox = false; @State private var showMacPermsUnbox = false; @State private var pendingJoinInvite: (link: String, token: String)? = nil; private var skipMacPermsUnbox: Bool { ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1" }; private var isRegressionMode: Bool { regressionConfig != nil }; private var showSetup: Bool { shouldShowMacSetup(isRegressionMode: isRegressionMode, ephemeralPrefs: hub.ephemeralPrefs, hasReceivedStatus: host.hasReceivedStatus, snapshotMode: host.snapshot.mode, lastConfiguredMode: host.lastConfiguredMode) }
     private func syncManagedHostState() {
-        if isRegressionMode || hub.ephemeralPrefs { return }
-        let snap = host.snapshot
+        if isRegressionMode || hub.ephemeralPrefs { return }; let snap = host.snapshot
         if host.hasReceivedStatus && snap.mode.isEmpty {
-            hub.disconnectManagedEndpoint()
-            router.closeBot()
-            router.desktop = nil
+            hub.disconnectManagedEndpoint(); router.closeBot(); router.desktop = nil
             router.sheet = nil
             return
         }
-        guard snap.activeUrl.isEmpty else {
-            hub.managedStatusText = ""
-            return
-        }
+        guard snap.activeUrl.isEmpty else { hub.managedStatusText = ""; return }
         if !host.daemonError.isEmpty {
-            hub.managedStatusText = ""
-            hub.connState = .error
+            hub.managedStatusText = ""; hub.connState = .error
             hub.connError = host.daemonError
         } else if snap.statusState == "error" {
-            hub.managedStatusText = ""
-            hub.connState = .error
+            hub.managedStatusText = ""; hub.connState = .error
             hub.connError = snap.statusError.isEmpty ? hub.t("connFailed") : snap.statusError
         } else if !snap.mode.isEmpty || !host.lastConfiguredMode.isEmpty {
-            hub.managedStatusText = snap.status.isEmpty ? hub.t("macModeStarting") : snap.status
-            if hub.connState != .connected {
-                hub.connState = .connecting
-                hub.connError = ""
-            }
+            hub.managedStatusText = snap.status.isEmpty ? hub.t("macModeStarting") : snap.status; if hub.connState != .connected { hub.connState = .connecting; hub.connError = "" }
         }
     }
-
     private var endpointTaskId: String {
-        if let reg = regressionConfig {
-            return "regression|\(reg.url)|\(reg.token)"
-        }
-        return "\(host.snapshot.mode)|\(host.snapshot.activeUrl)|\(host.snapshot.activeToken)"
+        if let reg = regressionConfig { return "regression|\(reg.url)|\(reg.token)" }; return "\(host.snapshot.mode)|\(host.snapshot.activeUrl)|\(host.snapshot.activeToken)"
     }
-
-    private func handleMacDeepLink(_ url: URL) {
-        _ = handleAppDeepLink(
-            url,
-            hub: hub,
-            router: router,
-            compact: false,
-            canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox,
-            regressionConfig: regressionConfig
-        )
-    }
-
+    private func handleMacDeepLink(_ url: URL) { _ = handleAppDeepLink(url, hub: hub, router: router, compact: false, canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox, regressionConfig: regressionConfig) }
     private func handleMacRegressionCommand(_ cmd: RegressionCommandPayload) async -> Bool {
-        guard let route = DeepLinkRoute.parse(cmd.url) else {
-            return false
-        }
+        guard let route = DeepLinkRoute.parse(cmd.url) else { return false }
         switch route.action {
-        case .connect, .appearance:
-            break
+        case .connect, .appearance: break
         default:
             var waitedMs = 0
             while !hub.isConnected && hub.connState != .error && hub.connState != .unauthorized && waitedMs < 2500 {
-                if Task.isCancelled { return false }
-                try? await Task.sleep(for: .milliseconds(50))
-                waitedMs += 50
+                if Task.isCancelled { return false }; try? await Task.sleep(for: .milliseconds(50)); waitedMs += 50
             }
         }
-        return handleAppDeepLink(
-            route,
-            hub: hub,
-            router: router,
-            compact: false,
-            canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox,
-            regressionConfig: regressionConfig
-        )
+        return handleAppDeepLink(route, hub: hub, router: router, compact: false, canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox, regressionConfig: regressionConfig)
     }
-
     var body: some View {
-        let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
-        let effectivePalette = Palette.resolved(dark: effectiveDark)
+        let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let effectivePalette = Palette.resolved(dark: effectiveDark)
         Group {
-            if showSetup {
-                MacSetupView()
-            } else if showMacUnbox {
+            if showSetup { MacSetupView() } else if showMacUnbox {
                 MacUnboxFlowView(onDone: { showMacUnbox = false })
             } else if showMacPermsUnbox {
                 UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
-            } else {
-                RootView()
-            }
-        }
-        .environment(\.palette, effectivePalette)
-        .tint(effectivePalette.accent)
-        .font(AppFont.font(.body))
-        .environment(\.colorScheme, effectiveDark ? .dark : .light)
-        .hubApplyTheme(hub.themePref)
-        .hubTrackWindowVisibility()
-        .macSeamlessWindowToolbar()
-        .deepLinkConfirmationAlerts(active: router.sheet == nil)
+            } else { RootView() }
+        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light)
+        .hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().deepLinkConfirmationAlerts(active: router.sheet == nil)
         .onAppear {
-            appDelegate.onReopenWindow = {
-                openWindow(id: "main")
-            }
-            hub.onManagedSwitchMode = {
-                await host.resetMode()
-            }
-            hub.onManagedRetry = {
-                await host.retryCurrentMode()
-            }
+            appDelegate.onReopenWindow = { openWindow(id: "main") }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.joinMesh(link: link, token: token) }
-                } else {
-                    pendingJoinInvite = (link: link, token: token)
-                }
+                } else { pendingJoinInvite = (link: link, token: token) }
             }
             if let envBot = ProcessInfo.processInfo.environment["PEBBLE_E2E_BOT_ID"]?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
-               !envBot.isEmpty {
-                router.queueOpenBot(envBot)
-            }
-            PushManager.shared.onDeepLink = { url in
-                handleMacDeepLink(url)
-            }
+               !envBot.isEmpty { router.queueOpenBot(envBot) }
+            PushManager.shared.onDeepLink = { url in handleMacDeepLink(url) }
             if !isRegressionMode {
-                MacStatusBarController.shared.configure(
-                    hub: hub,
-                    host: host,
-                    router: router,
-                    openMainWindow: { openWindow(id: "main") }
-                )
+                MacStatusBarController.shared.configure(hub: hub, host: host, router: router, openMainWindow: { openWindow(id: "main") })
                 host.startDaemonIfNeeded()
                 syncManagedHostState()
             }
         }
-        .onOpenURL { url in
-            handleMacDeepLink(url)
-        }
-        .onChange(of: host.ready) { _, ready in
+        .onOpenURL { url in handleMacDeepLink(url) }.onChange(of: host.ready) { _, ready in
             syncManagedHostState()
             if ready && !isRegressionMode {
                 Task { await PermissionsManager.shared.refresh() }
                 if let pending = pendingJoinInvite {
-                    pendingJoinInvite = nil
-                    Task { await host.joinMesh(link: pending.link, token: pending.token) }
+                    pendingJoinInvite = nil; Task { await host.joinMesh(link: pending.link, token: pending.token) }
                 }
             }
-        }
-        .onChange(of: host.hasReceivedStatus) { _, _ in
-            syncManagedHostState()
-        }
-        .onChange(of: host.daemonError) { _, _ in
-            syncManagedHostState()
-        }
-        .onChange(of: host.snapshot) { _, _ in
-            syncManagedHostState()
-        }
-        .onChange(of: showSetup) { _, isSetup in
-            if isSetup {
-                showMacUnbox = false
-                showMacPermsUnbox = false
-            }
-        }
-        .onChange(of: hub.settings?.onboarding?.needsSetup) { _, needs in
-            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox {
-                showMacUnbox = true
-            }
-        }
-        .onChange(of: hub.settings?.onboarding?.needsLocalSetup) { _, needs in
-            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox {
-                showMacUnbox = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubOpenUnboxPermissions)) { _ in
-            if !showSetup {
-                showMacPermsUnbox = true
-            }
+        }.onChange(of: host.hasReceivedStatus) { _, _ in syncManagedHostState() }.onChange(of: host.daemonError) { _, _ in syncManagedHostState() }.onChange(of: host.snapshot) { _, _ in syncManagedHostState() }.onChange(of: showSetup) { _, isSetup in
+            if isSetup { showMacUnbox = false; showMacPermsUnbox = false }
+        }.onChange(of: hub.settings?.onboarding?.needsSetup) { _, needs in
+            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox { showMacUnbox = true }
+        }.onChange(of: hub.settings?.onboarding?.needsLocalSetup) { _, needs in
+            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox { showMacUnbox = true }
+        }.onReceive(NotificationCenter.default.publisher(for: .hubOpenUnboxPermissions)) { _ in
+            if !showSetup { showMacPermsUnbox = true }
         }
         .task(id: endpointTaskId) {
-            if let reg = regressionConfig {
-                await hub.connectManagedEndpoint(
-                    url: reg.url,
-                    token: reg.token,
-                    isRemote: false
-                )
-                return
-            }
+            if let reg = regressionConfig { await hub.connectManagedEndpoint(url: reg.url, token: reg.token, isRemote: false); return }
             if hub.ephemeralPrefs { return }
             let snap = host.snapshot
-            if !snap.mode.isEmpty && !snap.activeUrl.isEmpty {
-                await hub.connectManagedEndpoint(
-                    url: snap.activeUrl,
-                    token: snap.activeToken,
-                    isRemote: false
-                )
-            } else {
-                syncManagedHostState()
-            }
+            if !snap.mode.isEmpty && !snap.activeUrl.isEmpty { await hub.connectManagedEndpoint(url: snap.activeUrl, token: snap.activeToken, isRemote: false) } else { syncManagedHostState() }
         }
         .task(id: regressionConfig?.cmdFile ?? "") {
             guard let reg = regressionConfig, let cmdFile = reg.cmdFile else { return }
             while !Task.isCancelled {
-                let cmd = await Task.detached(priority: .utility) {
-                    RegressionCommandChannel.readCommand(from: cmdFile)
-                }.value
+                let cmd = await Task.detached(priority: .utility) { RegressionCommandChannel.readCommand(from: cmdFile) }.value
                 if let cmd, cmd.seq > router.lastRegressionCmdSeq {
-                    router.lastRegressionCmdSeq = cmd.seq
-                    let ok = await handleMacRegressionCommand(cmd)
+                    router.lastRegressionCmdSeq = cmd.seq; let ok = await handleMacRegressionCommand(cmd)
                     if let ackFile = reg.ackFile {
-                        let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url)
-                        await Task.detached(priority: .utility) {
-                            _ = RegressionCommandChannel.writeAck(ack, to: ackFile)
-                        }.value
+                        let ack = RegressionAckPayload(seq: cmd.seq, ok: ok, url: cmd.url); await Task.detached(priority: .utility) { _ = RegressionCommandChannel.writeAck(ack, to: ackFile) }.value
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(150))
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
-            if !showSetup && !showMacUnbox && !showMacPermsUnbox {
-                router.openSettings(compact: false)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected {
-                router.sheet = .createBot
-            }
+        }.onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
+            if !showSetup && !showMacUnbox && !showMacPermsUnbox { router.openSettings(compact: false) }
+        }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
+            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected { router.sheet = .createBot }
         }
     }
 }
 #endif
-
 enum SheetRoute: Identifiable, Equatable {
     case connect(scan: Bool)
-    case createBot
-    case botInfo(String)
-
+    case createBot; case botInfo(String)
     var id: String {
         switch self {
-        case let .connect(scan): return "connect-\(scan)"
-        case .createBot: return "create"
-        case let .botInfo(botId): return "botInfo-\(botId)"
+        case let .connect(scan): return "connect-\(scan)"; case .createBot: return "create"; case let .botInfo(botId): return "botInfo-\(botId)"
         }
     }
 }
-
 enum SettingsGroup: String, CaseIterable, Identifiable {
-    case app
-    case agent
-    case workspace
-
-    var id: String { rawValue }
-
+    case app; case agent; case workspace; var id: String { rawValue }
     var titleKey: String {
         switch self {
-        case .app: return "settingsGroupApp"
-        case .agent: return "settingsGroupAgent"
-        case .workspace: return "settingsGroupWorkspace"
+        case .app: return "settingsGroupApp"; case .agent: return "settingsGroupAgent"; case .workspace: return "settingsGroupWorkspace"
         }
     }
-
     var tabs: [SettingsTab] {
         switch self {
-        case .app: return [.general]
-        case .agent: return [.models, .context, .memory]
-        case .workspace: return [.projects, .routines, .desktop, .remote]
+        case .app: return [.general]; case .agent: return [.models, .context, .memory]; case .workspace: return [.projects, .routines, .desktop, .remote]
         }
     }
 }
-
 enum ContextSubTab: String, CaseIterable, Identifiable, Hashable {
-    case policy
-    case diagnostics
-
-    var id: String { rawValue }
+    case policy; case diagnostics; var id: String { rawValue }
 }
-
 enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
-    case content
-    case engine
-
-    var id: String { rawValue }
+    case content; case engine; var id: String { rawValue }
 }
-
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
-    case general
-    case models
-    case context
-    case memory
-    case routines
-    case desktop
-    case remote
-    case projects
-
-    var id: String { rawValue }
-
+    case general; case models; case context; case memory; case routines; case desktop; case remote; case projects; var id: String { rawValue }
     var group: SettingsGroup {
         switch self {
-        case .general: return .app
-        case .models, .context, .memory: return .agent
-        case .projects, .routines, .desktop, .remote: return .workspace
+        case .general: return .app; case .models, .context, .memory: return .agent; case .projects, .routines, .desktop, .remote: return .workspace
         }
     }
-
     var titleKey: String {
         switch self {
-        case .general: return "tabGeneral"
-        case .models: return "tabModels"
-        case .context: return "tabContext"
-        case .memory: return "tabMemory"
-        case .routines: return "tabRoutines"
-        case .desktop: return "tabDesktop"
-        case .remote: return "tabRemote"
-        case .projects: return "tabProjects"
+        case .general: return "tabGeneral"; case .models: return "tabModels"; case .context: return "tabContext"; case .memory: return "tabMemory"; case .routines: return "tabRoutines"; case .desktop: return "tabDesktop"; case .remote: return "tabRemote"; case .projects: return "tabProjects"
         }
     }
-
     var icon: String {
         switch self {
-        case .general: return "gearshape"
-        case .models: return "cpu"
-        case .context: return "square.stack.3d.up"
-        case .memory: return "brain"
-        case .routines: return "clock.arrow.2.circlepath"
-        case .desktop: return "display"
-        case .remote: return "network"
-        case .projects: return "arrow.triangle.branch"
+        case .general: return "gearshape"; case .models: return "cpu"; case .context: return "square.stack.3d.up"; case .memory: return "brain"; case .routines: return "clock.arrow.2.circlepath"; case .desktop: return "display"; case .remote: return "network"; case .projects: return "arrow.triangle.branch"
         }
     }
 }
-
-struct DesktopPresentation: Identifiable, Equatable {
-    let id = UUID()
-    var target: String
-    var botId: String? = nil
-    var standalone: Bool = false
-    var gridMode: Bool = false
-}
-
-struct ChatScrollRequest: Equatable {
-    let seq: Int
-    let botId: String
-    let position: String
-}
-
-@MainActor
-@Observable
+struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false }
+struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
+@MainActor @Observable
 final class Router {
-    var selected: String?
-    var pendingBotId: String? = nil
-    var preferredColumn: NavigationSplitViewColumn = .sidebar
-    var sheet: SheetRoute?
-    var detailOpen = false
-    var desktop: DesktopPresentation?
-    var botStages: [String: BotStageState] = [:]
-    var inSettings = false
-    var settingsTab: SettingsTab? = nil
-    var contextSubTab: ContextSubTab = .policy
-    var memorySubTab: MemorySubTab = .content
-    var settingsDirty = false
-    var settingsSaving = false
-    var requestLeaveSettings = false
-    var pendingSettingsTab: SettingsTab? = nil
-    @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
-    var pendingDeepLink: DeepLinkRoute? = nil
-    var pendingChatScroll: ChatScrollRequest? = nil
-    @ObservationIgnored private var chatScrollSeq = 0
-    @ObservationIgnored var lastRegressionCmdSeq = 0
-    var pendingConnectConfirm: PendingDeepLinkConnect? = nil
-    var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil
-    @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil
-    @ObservationIgnored var deepLinkRouteSeq = 0
-    @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil
-    @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil
-    @ObservationIgnored private var columnBeforeSettings: NavigationSplitViewColumn = .sidebar
-    @ObservationIgnored private var compactPopCleanupTask: Task<Void, Never>? = nil
-
+    var selected: String?; var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar; var sheet: SheetRoute?
+    var detailOpen = false; var desktop: DesktopPresentation?; var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil; var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil; @ObservationIgnored private var chatScrollSeq = 0; @ObservationIgnored var lastRegressionCmdSeq = 0; var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil; @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil; @ObservationIgnored var deepLinkRouteSeq = 0; @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil; @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil; @ObservationIgnored private var columnBeforeSettings: NavigationSplitViewColumn = .sidebar; @ObservationIgnored private var compactPopCleanupTask: Task<Void, Never>? = nil
     func setDesktopPresentation(_ next: DesktopPresentation?) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            desktop = next
-        }
+        var transaction = Transaction(); transaction.disablesAnimations = true; withTransaction(transaction) { desktop = next }
     }
-
     func cancelCompactPopCleanup() {
-        compactPopCleanupTask?.cancel()
-        compactPopCleanupTask = nil
+        compactPopCleanupTask?.cancel(); compactPopCleanupTask = nil
     }
-
     func scheduleCompactPopCleanup() {
         cancelCompactPopCleanup()
         compactPopCleanupTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(240))
-            guard let self, !Task.isCancelled else { return }
-            guard self.preferredColumn == .sidebar,
-                  !self.inSettings,
-                  self.desktop == nil,
-                  self.sheet == nil,
+            try? await Task.sleep(for: .milliseconds(240)); guard let self, !Task.isCancelled else { return }
+            guard self.preferredColumn == .sidebar, !self.inSettings,
+                  self.desktop == nil, self.sheet == nil,
                   self.selected != nil else { return }
-            self.detailOpen = false
-            self.selected = nil
+            self.detailOpen = false; self.selected = nil
         }
     }
-
     func requestChatScroll(botId: String, position: String) {
-        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, position == "top" || position == "bottom" else { return }
-        chatScrollSeq += 1
-        pendingChatScroll = ChatScrollRequest(seq: chatScrollSeq, botId: trimmed, position: position)
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, position == "top" || position == "bottom" else { return }; chatScrollSeq += 1; pendingChatScroll = ChatScrollRequest(seq: chatScrollSeq, botId: trimmed, position: position)
     }
-
     func syncStageMetadata(botId: String, tasks: [BotTask], ripples: [Ripple]) {
-        guard var st = botStages[botId], !st.tabs.isEmpty else { return }
-        var changed = false
+        guard var st = botStages[botId], !st.tabs.isEmpty else { return }; var changed = false
         for idx in st.tabs.indices {
             let tab = st.tabs[idx]
-            if tab.kind == .task, let tid = tab.taskId,
-               let matched = tasks.first(where: { $0.id == tid }) {
+            if tab.kind == .task, let tid = tab.taskId, let matched = tasks.first(where: { $0.id == tid }) {
                 let updated = StageStateOps.taskTab(task: matched)
                 if st.tabs[idx].title != updated.title || st.tabs[idx].subtitle != updated.subtitle {
-                    st.tabs[idx].title = updated.title
-                    st.tabs[idx].subtitle = updated.subtitle
-                    changed = true
+                    st.tabs[idx].title = updated.title; st.tabs[idx].subtitle = updated.subtitle; changed = true
                 }
             } else if tab.kind == .ripple, let rid = tab.rippleId,
                       let matched = ripples.first(where: { $0.id == rid }) {
                 let updated = StageStateOps.rippleTab(ripple: matched)
                 if st.tabs[idx].title != updated.title || st.tabs[idx].subtitle != updated.subtitle {
-                    st.tabs[idx].title = updated.title
-                    st.tabs[idx].subtitle = updated.subtitle
-                    changed = true
+                    st.tabs[idx].title = updated.title; st.tabs[idx].subtitle = updated.subtitle; changed = true
                 }
             }
         }
-        if changed {
-            botStages[botId] = st
-        }
+        if changed { botStages[botId] = st }
     }
-
     func queueOpenBot(_ id: String) {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        pendingBotId = trimmed
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return }; pendingBotId = trimmed
     }
-
     func consumePendingBotIfAvailable(bots: [BotStatus]) {
-        guard let target = pendingBotId, !target.isEmpty else { return }
-        guard bots.contains(where: { $0.id == target }) else { return }
-        pendingBotId = nil
-        openBot(target)
+        guard let target = pendingBotId, !target.isEmpty else { return }; guard bots.contains(where: { $0.id == target }) else { return }; pendingBotId = nil; openBot(target)
     }
-
     func openBot(_ id: String) {
-        cancelCompactPopCleanup()
-        if pendingBotId == id { pendingBotId = nil }
-        if case .botInfo = sheet { sheet = nil }
-        if inSettings { leaveSettings() }
-        if selected != id { selected = id }
-        if preferredColumn != .detail { preferredColumn = .detail }
+        cancelCompactPopCleanup(); if pendingBotId == id { pendingBotId = nil }; if case .botInfo = sheet { sheet = nil }; if inSettings { leaveSettings() }; if selected != id { selected = id }; if preferredColumn != .detail { preferredColumn = .detail }
         if desktop != nil {
-            if desktop?.botId != id {
-                desktop?.botId = id
-            }
-            clearUnreadLatestStage(botId: id)
+            if desktop?.botId != id { desktop?.botId = id }; clearUnreadLatestStage(botId: id)
         }
     }
-
     func closeBot() {
-        cancelCompactPopCleanup()
-        detailOpen = false
-        selected = nil
-        preferredColumn = .sidebar
+        cancelCompactPopCleanup(); detailOpen = false; selected = nil; preferredColumn = .sidebar
     }
-
     func openSettings(compact: Bool) {
-        cancelCompactPopCleanup()
-        if !inSettings {
-            columnBeforeSettings = preferredColumn
-        }
-        setDesktopPresentation(nil)
+        cancelCompactPopCleanup(); if !inSettings { columnBeforeSettings = preferredColumn }; setDesktopPresentation(nil)
         if compact {
-            detailOpen = false
-            inSettings = true
-            settingsTab = nil
+            detailOpen = false; inSettings = true; settingsTab = nil
             preferredColumn = .sidebar
         } else {
-            detailOpen = false
-            inSettings = true
-            if settingsTab == nil {
-                settingsTab = .general
-            }
-            preferredColumn = .sidebar
+            detailOpen = false; inSettings = true; if settingsTab == nil { settingsTab = .general }; preferredColumn = .sidebar
         }
     }
-
     func openSettingsTab(_ tab: SettingsTab, compact: Bool) {
-        let wasInSettings = inSettings
-        openSettings(compact: compact)
+        let wasInSettings = inSettings; openSettings(compact: compact)
         if compact && !wasInSettings {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard let self, self.inSettings else { return }
-                self.settingsTab = tab
+                try? await Task.sleep(for: .milliseconds(350)); guard let self, self.inSettings else { return }; self.settingsTab = tab
             }
-        } else {
-            settingsTab = tab
-        }
+        } else { settingsTab = tab }
     }
-
     func selectSettingsTab(_ tab: SettingsTab) {
-        if settingsTab == tab || settingsSaving { return }
-        if settingsDirty {
-            pendingSettingsTab = tab
-        } else {
-            settingsTab = tab
-        }
+        if settingsTab == tab || settingsSaving { return }; if settingsDirty { pendingSettingsTab = tab } else { settingsTab = tab }
     }
-
-    func registerSettingsHandlers(
-        for tab: SettingsTab,
-        dirty: Bool,
-        save: @escaping () async -> Bool,
-        discard: @escaping () -> Void
-    ) {
-        settingsHandlerOwner = tab
-        settingsDirty = dirty
-        settingsSaveAction = save
-        settingsDiscardAction = discard
-    }
-
+    func registerSettingsHandlers(for tab: SettingsTab, dirty: Bool, save: @escaping () async -> Bool, discard: @escaping () -> Void) { settingsHandlerOwner = tab; settingsDirty = dirty; settingsSaveAction = save; settingsDiscardAction = discard }
     func updateSettingsDirty(for tab: SettingsTab, dirty: Bool) {
-        guard settingsHandlerOwner == nil || settingsHandlerOwner == tab else { return }
-        settingsHandlerOwner = tab
-        settingsDirty = dirty
+        guard settingsHandlerOwner == nil || settingsHandlerOwner == tab else { return }; settingsHandlerOwner = tab; settingsDirty = dirty
     }
-
     func clearSettingsHandlers(for tab: SettingsTab) {
-        guard settingsHandlerOwner == tab else { return }
-        clearSettingsDirty()
+        guard settingsHandlerOwner == tab else { return }; clearSettingsDirty()
     }
-
-    func clearSettingsDirty() {
-        settingsDirty = false
-        settingsSaving = false
-        requestLeaveSettings = false
-        pendingSettingsTab = nil
-        settingsHandlerOwner = nil
-        settingsSaveAction = nil
-        settingsDiscardAction = nil
-    }
-
+    func clearSettingsDirty() { settingsDirty = false; settingsSaving = false; requestLeaveSettings = false; pendingSettingsTab = nil; settingsHandlerOwner = nil; settingsSaveAction = nil; settingsDiscardAction = nil }
     func requestSettingsBack(fallback: (() -> Void)? = nil) {
-        if settingsSaving { return }
-        if settingsDirty {
-            requestLeaveSettings = true
-        } else if let fallback {
-            fallback()
-        } else {
-            leaveSettings()
-        }
+        if settingsSaving { return }; if settingsDirty { requestLeaveSettings = true } else if let fallback { fallback() } else { leaveSettings() }
     }
-
-    func requestExitSettings() {
-        requestSettingsBack()
-    }
-
+    func requestExitSettings() { requestSettingsBack() }
     func leaveSettings() {
         guard inSettings else {
-            clearSettingsDirty()
-            return
+            clearSettingsDirty(); return
         }
-        inSettings = false
-        clearSettingsDirty()
-        preferredColumn = (columnBeforeSettings == .detail && selected != nil) ? .detail : .sidebar
+        inSettings = false; clearSettingsDirty(); preferredColumn = (columnBeforeSettings == .detail && selected != nil) ? .detail : .sidebar
     }
-
     func hasUnreadLatestStage(_ botId: String) -> Bool {
-        guard let id = botStages[botId]?.unreadLatestStageId else { return false }
-        return !id.isEmpty
+        guard let id = botStages[botId]?.unreadLatestStageId else { return false }; return !id.isEmpty
     }
-
     func clearUnreadLatestStage(botId: String) {
-        guard var st = botStages[botId], st.unreadLatestStageId != nil else { return }
-        st.unreadLatestStageId = nil
-        botStages[botId] = st
+        guard var st = botStages[botId], st.unreadLatestStageId != nil else { return }; st.unreadLatestStageId = nil; botStages[botId] = st
     }
-
     func selectStageTab(botId: String, tabId: String, newTabTitle: String) {
-        var st = StageStateOps.ensureNonEmpty(botStages[botId] ?? BotStageState(), newTabTitle: newTabTitle)
-        st.activeTabId = tabId
-        st.unreadLatestStageId = nil
-        botStages[botId] = st
+        var st = StageStateOps.ensureNonEmpty(botStages[botId] ?? BotStageState(), newTabTitle: newTabTitle); st.activeTabId = tabId; st.unreadLatestStageId = nil; botStages[botId] = st
     }
-
     func closeStageTab(botId: String, tabId: String, newTabTitle: String) {
-        let cur = botStages[botId] ?? BotStageState()
-        botStages[botId] = StageStateOps.close(cur, tabId: tabId, newTabTitle: newTabTitle)
+        let cur = botStages[botId] ?? BotStageState(); botStages[botId] = StageStateOps.close(cur, tabId: tabId, newTabTitle: newTabTitle)
     }
-
     func stripFileTabs(newTabTitle: String) {
         for (bid, st) in botStages {
             let filtered = st.tabs.filter { $0.kind != .files && $0.kind != .file }
             if filtered.count != st.tabs.count {
-                var next = st
-                next.tabs = filtered
-                botStages[bid] = StageStateOps.ensureNonEmpty(next, newTabTitle: newTabTitle)
+                var next = st; next.tabs = filtered; botStages[bid] = StageStateOps.ensureNonEmpty(next, newTabTitle: newTabTitle)
             }
         }
     }
-
     func ensureStageTab(botId: String, newTabTitle: String) {
-        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !bid.isEmpty else { return }
-        if botStages[bid]?.tabs.isEmpty ?? true {
-            botStages[bid] = StageStateOps.ensureNonEmpty(botStages[bid] ?? BotStageState(), newTabTitle: newTabTitle)
-        }
+        let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !bid.isEmpty else { return }; if botStages[bid]?.tabs.isEmpty ?? true { botStages[bid] = StageStateOps.ensureNonEmpty(botStages[bid] ?? BotStageState(), newTabTitle: newTabTitle) }
     }
-
     func openStage(botId: String?, tab: StageTab, replaceNew: Bool = false) {
         let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         #if os(iOS)
         let hadSheet = sheet != nil
         #endif
-        sheet = nil
-        if inSettings { leaveSettings() }
-        detailOpen = false
-        var cur = botStages[bid] ?? BotStageState()
-        cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true)
-        cur.unreadLatestStageId = nil
-        botStages[bid] = cur
-        if !bid.isEmpty, selected != bid {
-            openBot(bid)
-        }
-        let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local")
-        let presBotId = bid.isEmpty ? nil : bid
+        sheet = nil; if inSettings { leaveSettings() }; detailOpen = false; var cur = botStages[bid] ?? BotStageState(); cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true); cur.unreadLatestStageId = nil; botStages[bid] = cur; if !bid.isEmpty, selected != bid { openBot(bid) }; let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local"); let presBotId = bid.isEmpty ? nil : bid
         if desktop == nil {
             #if os(iOS)
             if hadSheet {
                 let seq = deepLinkRouteSeq
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard self.deepLinkRouteSeq == seq, self.desktop == nil else { return }
-                    self.setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
+                    try? await Task.sleep(for: .milliseconds(350)); guard self.deepLinkRouteSeq == seq, self.desktop == nil else { return }; self.setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
                 }
                 return
             }
             #endif
             setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
         } else {
-            if desktop?.botId != presBotId {
-                desktop?.botId = presBotId
-            }
-            if tab.kind == .desktop, desktop?.target != target {
-                desktop?.target = target
-            }
+            if desktop?.botId != presBotId { desktop?.botId = presBotId }; if tab.kind == .desktop, desktop?.target != target { desktop?.target = target }
         }
     }
-
     func openStage(botId: String?, ref: StageRef) {
-        let tab = StageStateOps.tab(
-            from: ref,
-            botId: botId,
-            filesTitle: L.t("stageFilesTab"),
-            desktopTitle: L.t("stageDesktopTab"),
-            newTabTitle: L.t("stageNewTab")
-        )
-        openStage(botId: botId, tab: tab, replaceNew: false)
+        let tab = StageStateOps.tab(from: ref, botId: botId, filesTitle: L.t("stageFilesTab"), desktopTitle: L.t("stageDesktopTab"), newTabTitle: L.t("stageNewTab")); openStage(botId: botId, tab: tab, replaceNew: false)
     }
-
     func openLatestStage(botId: String, latestStage: StageRef?) {
         if let latestStage {
-            openStage(botId: botId, ref: latestStage)
-            return
+            openStage(botId: botId, ref: latestStage); return
         }
         if let existing = botStages[botId], !existing.tabs.isEmpty {
-            clearUnreadLatestStage(botId: botId)
-            sheet = nil
-            if inSettings { leaveSettings() }
-            detailOpen = false
-            let target = existing.activeTab?.target ?? "local"
-            if desktop == nil {
-                setDesktopPresentation(DesktopPresentation(target: target, botId: botId))
-            } else {
-                if desktop?.botId != botId {
-                    desktop?.botId = botId
-                }
-                if !target.isEmpty, desktop?.target != target {
-                    desktop?.target = target
-                }
+            clearUnreadLatestStage(botId: botId); sheet = nil; if inSettings { leaveSettings() }; detailOpen = false; let target = existing.activeTab?.target ?? "local"
+            if desktop == nil { setDesktopPresentation(DesktopPresentation(target: target, botId: botId)) } else {
+                if desktop?.botId != botId { desktop?.botId = botId }; if !target.isEmpty, desktop?.target != target { desktop?.target = target }
             }
             return
         }
         openStage(botId: botId, tab: StageStateOps.newTab(title: L.t("stageNewTab")), replaceNew: false)
     }
-
     func openDesktop(_ target: String = "local", botId: String? = nil) {
-        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dest = resolved.isEmpty ? "local" : resolved
-        let tab = StageStateOps.desktopTab(target: dest, title: L.t("stageDesktopTab"))
-        openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
+        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; let tab = StageStateOps.desktopTab(target: dest, title: L.t("stageDesktopTab")); openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
     }
-
     func openStandaloneDesktop(target: String = "local") {
-        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dest = resolved.isEmpty ? "local" : resolved
-        sheet = nil
-        if inSettings { leaveSettings() }
-        detailOpen = false
-        setDesktopPresentation(DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false))
+        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; sheet = nil; if inSettings { leaveSettings() }; detailOpen = false; setDesktopPresentation(DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false))
     }
-
     func openStandaloneDesktopGrid() {
-        sheet = nil
-        if inSettings { leaveSettings() }
-        detailOpen = false
-        setDesktopPresentation(DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true))
+        sheet = nil; if inSettings { leaveSettings() }; detailOpen = false; setDesktopPresentation(DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true))
     }
-
     func openQuickDesktop(hub: HubStore) {
         if let firstTakeover = hub.takeovers.first {
-            openStandaloneDesktop(target: StageStateOps.resolveTakeoverTarget(takeover: firstTakeover))
-            return
+            openStandaloneDesktop(target: StageStateOps.resolveTakeoverTarget(takeover: firstTakeover)); return
         }
         let targets = hub.desktopTargets
         if targets.count > 1 {
-            let remoteTargets = targets.filter { !hub.isSelfControlDesktopTarget($0.id) }
-            if remoteTargets.count == 1, let only = remoteTargets.first {
-                openStandaloneDesktop(target: only.id)
-            } else {
-                openStandaloneDesktopGrid()
-            }
-            return
+            let remoteTargets = targets.filter { !hub.isSelfControlDesktopTarget($0.id) }; if remoteTargets.count == 1, let only = remoteTargets.first { openStandaloneDesktop(target: only.id) } else { openStandaloneDesktopGrid() }; return
         }
-        let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = targets.first?.id ?? (activeTarget.isEmpty ? "local" : activeTarget)
-        openStandaloneDesktop(target: fallback)
+        let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines); let fallback = targets.first?.id ?? (activeTarget.isEmpty ? "local" : activeTarget); openStandaloneDesktop(target: fallback)
     }
-
     func openFiles(botId: String, path: String? = nil) {
         let clean = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let tab = clean.isEmpty
@@ -875,75 +370,33 @@ final class Router {
             : StageStateOps.fileTab(path: clean)
         openStage(botId: botId, tab: tab, replaceNew: false)
     }
-
     func openTask(botId: String, task: BotTask, replaceNew: Bool = false) {
-        let tab = StageStateOps.taskTab(task: task)
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        let tab = StageStateOps.taskTab(task: task); openStage(botId: botId, tab: tab, replaceNew: replaceNew)
     }
-
     func openTask(botId: String, taskId: String, title: String? = nil, replaceNew: Bool = false) {
-        let tab = StageStateOps.taskTab(taskId: taskId, title: title, botId: botId, defaultTitle: L.t("stageTaskTab"))
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        let tab = StageStateOps.taskTab(taskId: taskId, title: title, botId: botId, defaultTitle: L.t("stageTaskTab")); openStage(botId: botId, tab: tab, replaceNew: replaceNew)
     }
-
     func openRipple(botId: String, ripple: Ripple, replaceNew: Bool = false) {
-        let tab = StageStateOps.rippleTab(ripple: ripple)
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        let tab = StageStateOps.rippleTab(ripple: ripple); openStage(botId: botId, tab: tab, replaceNew: replaceNew)
     }
-
     func openRipple(botId: String, rippleId: String, title: String? = nil, replaceNew: Bool = false) {
-        let tab = StageStateOps.rippleTab(rippleId: rippleId, title: title, botId: botId, defaultTitle: L.t("stageRippleTab"))
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        let tab = StageStateOps.rippleTab(rippleId: rippleId, title: title, botId: botId, defaultTitle: L.t("stageRippleTab")); openStage(botId: botId, tab: tab, replaceNew: replaceNew)
     }
-
     func handleStageOpen(_ ev: StageOpenEvent) {
-        let targetBot = (ev.botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetBot.isEmpty else { return }
-        let tab = StageStateOps.tab(
-            from: ev,
-            filesTitle: L.t("stageFilesTab"),
-            desktopTitle: L.t("stageDesktopTab"),
-            newTabTitle: L.t("stageNewTab")
-        )
-        let alreadyInStageForBot = desktop != nil && (desktop?.botId == targetBot || selected == targetBot)
-        let shouldAutoActivate = alreadyInStageForBot || (ev.autoOpen == true)
-
-        var cur = botStages[targetBot] ?? BotStageState()
-        cur = StageStateOps.upsert(cur, tab: tab, activate: shouldAutoActivate || cur.activeTabId.isEmpty)
-        cur.unreadLatestStageId = shouldAutoActivate ? nil : (ev.id ?? tab.id)
-        botStages[targetBot] = cur
-
-        if ev.autoOpen == true && !alreadyInStageForBot {
-            openStage(botId: targetBot, tab: tab, replaceNew: false)
-        }
+        let targetBot = (ev.botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !targetBot.isEmpty else { return }; let tab = StageStateOps.tab(from: ev, filesTitle: L.t("stageFilesTab"), desktopTitle: L.t("stageDesktopTab"), newTabTitle: L.t("stageNewTab")); let alreadyInStageForBot = desktop != nil && (desktop?.botId == targetBot || selected == targetBot); let shouldAutoActivate = alreadyInStageForBot || (ev.autoOpen == true); var cur = botStages[targetBot] ?? BotStageState(); cur = StageStateOps.upsert(cur, tab: tab, activate: shouldAutoActivate || cur.activeTabId.isEmpty); cur.unreadLatestStageId = shouldAutoActivate ? nil : (ev.id ?? tab.id); botStages[targetBot] = cur; if ev.autoOpen == true && !alreadyInStageForBot { openStage(botId: targetBot, tab: tab, replaceNew: false) }
     }
-
-    func closeStage() {
-        setDesktopPresentation(nil)
-    }
+    func closeStage() { setDesktopPresentation(nil) }
 }
-
 #if os(iOS)
 private final class PendingInterruptDarwinObserver {
-    static let shared = PendingInterruptDarwinObserver()
-    private var started = false
-
-    private init() {}
-
+    static let shared = PendingInterruptDarwinObserver(); private var started = false; private init() {}
     func start() {
-        guard !started else { return }
-        started = true
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        guard !started else { return }; started = true; let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(
             center,
             Unmanaged.passUnretained(self).toOpaque(),
             { _, _, _, _, _ in
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(
-                        name: PebbleSharedStore.pendingInterruptNotification,
-                        object: nil
-                    )
-                }
+                DispatchQueue.main.async { NotificationCenter.default.post(name: PebbleSharedStore.pendingInterruptNotification, object: nil) }
             },
             PebbleSharedStore.pendingInterruptDarwinName as CFString,
             nil,
@@ -952,41 +405,21 @@ private final class PendingInterruptDarwinObserver {
     }
 }
 #endif
-
 struct RootView: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(Router.self) private var router
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.hubWindowVisible) private var windowVisible
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var resumingFromBackground = false
-    @State private var resumeTracker = ForegroundResumeTracker()
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-
-    private var showGate: Bool {
-        shouldShowConnectionGate(
-            managedMode: hub.managedMode,
-            hasActiveServer: hub.activeServer != nil,
-            connState: hub.connState
-        )
-    }
-
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
-        let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
-        let palette = Palette.resolved(dark: dark)
+        let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
         #if os(macOS)
         let compact = false
         let macStage = true
         #else
-        let compact = hubIsCompactSizeClass(
-            horizontalIsCompact: hsc == .compact,
-            verticalIsCompact: vsc == .compact
-        )
+        let compact = hubIsCompactSizeClass(horizontalIsCompact: hsc == .compact, verticalIsCompact: vsc == .compact)
         let macStage = false
         #endif
         @Bindable var r = router
@@ -998,31 +431,17 @@ struct RootView: View {
                     HStack(spacing: 10) {
                         Button(hub.t("retry")) {
                             Task { await hub.reconnect() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(palette.accent)
-                        .hubProminentForeground()
+                        }.buttonStyle(.borderedProminent).tint(palette.accent).hubProminentForeground()
                         Button(hub.t("macSwitchMode")) {
                             Task { await DesktopHostManager.shared.resetMode() }
-                        }
-                        .buttonStyle(.bordered)
+                        }.buttonStyle(.bordered)
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.page)
-                .macRestoreWindowToolbar()
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page).macRestoreWindowToolbar()
                 #else
                 ConnectView(startScan: false, isGate: true)
                 #endif
             } else if macStage, let pres = router.desktop {
-                DesktopView(
-                    initialTarget: pres.target,
-                    initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
-                    standalone: pres.standalone,
-                    initialGridMode: pres.gridMode,
-                    onClose: { router.closeStage() }
-                )
-                .id(pres.id)
+                DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).id(pres.id)
             } else {
                 let selectedBotId: String? = (compact || !router.inSettings)
                     ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
@@ -1041,25 +460,13 @@ struct RootView: View {
                 )
                 NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
                     Group {
-                        if router.inSettings && !compact {
-                            SettingsSidebarView(compact: compact)
-                        } else {
-                            BotListView(compact: compact)
-                        }
-                    }
-                    .frame(minHeight: 0)
-                    .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
+                        if router.inSettings && !compact { SettingsSidebarView(compact: compact) } else { BotListView(compact: compact) }
+                    }.frame(minHeight: 0).navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
                 } detail: {
                     let detailBody = Group {
-                        if router.inSettings && !compact {
-                            SettingsView(tab: router.settingsTab ?? .general)
-                        } else if let id = selectedBotId {
-                            ChatView(botId: id)
-                        } else {
+                        if router.inSettings && !compact { SettingsView(tab: router.settingsTab ?? .general) } else if let id = selectedBotId { ChatView(botId: id) } else {
                             let detailHint: String = {
-                                if !hub.bots.isEmpty || hub.isConnected {
-                                    return hub.t("selectBotHint")
-                                }
+                                if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
                                 if hub.connState == .connecting {
                                     return hub.managedMode && !hub.managedStatusText.isEmpty
                                         ? hub.managedStatusText
@@ -1067,146 +474,49 @@ struct RootView: View {
                                 }
                                 return hub.t("connectHost")
                             }()
-                            ContentUnavailableView(
-                                detailHint,
-                                systemImage: "bubble.left.and.bubble.right"
-                            )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(palette.page.ignoresSafeArea())
-                            .hubDismissKeyboardOnTap()
-                            .navigationTitle("")
-                            .inlineNavTitle()
+                            ContentUnavailableView(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
                         }
-                    }
-                    .frame(minWidth: 0, minHeight: 0)
-                    if compact {
-                        detailBody
-                    } else {
-                        NavigationStack {
-                            detailBody
-                        }
+                    }.frame(minWidth: 0, minHeight: 0)
+                    if compact { detailBody } else {
+                        NavigationStack { detailBody }
                     }
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {
                     Group {
-                        if let id = selectedBotId {
-                            BotDetailView(botId: id, isPresented: inspectorPresented)
-                                .id(id)
-                        } else {
-                            Color.clear
-                        }
-                    }
-                    .frame(minHeight: 0)
-                    .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
+                        if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
+                    }.frame(minHeight: 0).inspectorColumnWidth(min: 320, ideal: 360, max: 440)
                     .overlay(alignment: .leading) {
-                        if !compact {
-                            Rectangle()
-                                .fill(platformSeparatorColor)
-                                .frame(width: 0.5)
-                                .ignoresSafeArea()
-                        }
-                    }
-                    .environment(\.palette, palette)
-                    .environment(\.hubCompact, compact)
-                    .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
-                    .environment(\.hubWindowVisible, windowVisible)
-                    .environment(router)
-                    .environment(hub)
-                    .tint(palette.accent)
-                    .buttonBorderShape(.capsule)
-                    .font(AppFont.font(.body))
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-                    .environment(\.colorScheme, resolvedScheme)
-                }
-                .onChange(of: selectedBotId) { _, id in
-                    if id == nil && router.detailOpen {
-                        router.detailOpen = false
-                    }
-                }
-                .macRestoreWindowToolbar()
+                        if !compact { Rectangle().fill(platformSeparatorColor).frame(width: 0.5).ignoresSafeArea() }
+                    }.environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+                }.onChange(of: selectedBotId) { _, id in
+                    if id == nil && router.detailOpen { router.detailOpen = false }
+                }.macRestoreWindowToolbar()
             }
-        }
-        .tint(palette.accent)
-        .buttonBorderShape(.capsule)
-        .font(AppFont.font(.body))
-        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-        .environment(\.palette, palette)
-        .environment(\.hubCompact, compact)
-        .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
-        .environment(\.colorScheme, resolvedScheme)
-        .sheet(item: $r.sheet) { route in
-            SheetHost(route: route)
-                .deepLinkConfirmationAlerts(
-                    active: DeepLinkRoute.shouldPresentConfirmationOnSheet(
-                        macStage: macStage,
-                        hasDesktop: router.desktop != nil
-                    )
-                )
-                .environment(\.palette, palette)
-                .environment(\.hubCompact, compact)
-                .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
-                .environment(\.hubWindowVisible, windowVisible)
-                .environment(router)
-                .environment(hub)
-                .tint(palette.accent)
-                .buttonBorderShape(.capsule)
-                .font(AppFont.font(.body))
-                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-                .environment(\.colorScheme, resolvedScheme)
-        }
-        .onChange(of: router.selected) { _, id in
+        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
+        .environment(\.colorScheme, resolvedScheme).sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
-        }
-        .onChange(of: router.preferredColumn) { _, col in
-            if compact && col == .sidebar {
-                router.scheduleCompactPopCleanup()
-            } else if col == .detail {
-                router.cancelCompactPopCleanup()
-            }
-        }
-        .lanJoinApprovalAlert()
+        }.onChange(of: router.preferredColumn) { _, col in
+            if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
+        }.lanJoinApprovalAlert()
         #if os(iOS)
-        .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
-        .fullScreenCover(item: $r.desktop) { pres in
-            DesktopView(
-                initialTarget: pres.target,
-                initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
-                standalone: pres.standalone,
-                initialGridMode: pres.gridMode,
-                onClose: { router.closeStage() }
-            )
-            .deepLinkConfirmationAlerts(active: true)
-            .environment(\.palette, palette)
-            .environment(\.hubCompact, compact)
-            .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
-            .environment(\.hubWindowVisible, windowVisible)
-            .environment(router)
-            .environment(hub)
-            .tint(palette.accent)
-            .buttonBorderShape(.capsule)
-            .font(AppFont.font(.body))
-            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
-            .environment(\.colorScheme, resolvedScheme)
+        .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil).fullScreenCover(item: $r.desktop) { pres in
+            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).hubCompactHorizontalSizeClassOverride(compact, fallback: hsc).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
         }
         #endif
         .onChange(of: hub.pendingStageOpen) { _, ev in
             guard let ev else { return }
             router.handleStageOpen(ev)
             hub.pendingStageOpen = nil
-        }
-        .onChange(of: showGate) { _, gate in
+        }.onChange(of: showGate) { _, gate in
             if gate {
                 router.sheet = nil
                 router.desktop = nil
                 router.closeBot()
             } else {
                 applyPendingDeepLinkIfReady(compact: compact)
-                if hub.connState == .connected {
-                    router.consumePendingBotIfAvailable(bots: hub.bots)
-                }
+                if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
             }
-        }
-        .onChange(of: phase) { _, new in
+        }.onChange(of: phase) { _, new in
             let mapped: AppLifecyclePhase = switch new {
             case .active: .active
             case .inactive: .inactive
@@ -1236,50 +546,25 @@ struct RootView: View {
             hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()
-            PushManager.shared.onDeepLink = { url in
-                _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact)
-            }
+            PushManager.shared.onDeepLink = { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact) }
             drainPendingIntentInterruptIfConnected()
             #endif
             applyPendingDeepLinkIfReady(compact: compact)
-            if hub.connState == .connected {
-                router.consumePendingBotIfAvailable(bots: hub.bots)
-            }
+            if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
         }
         #if os(iOS)
-        .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in
-            drainPendingIntentInterruptIfConnected()
-        }
-        .onOpenURL { url in
-            _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact)
-        }
+        .onReceive(NotificationCenter.default.publisher(for: PebbleSharedStore.pendingInterruptNotification)) { _ in drainPendingIntentInterruptIfConnected() }
+        .onOpenURL { url in _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact) }
         #else
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hub.setAppActive(true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            hub.setAppActive(false)
-        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in hub.setAppActive(true) }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in hub.setAppActive(false) }
         #endif
-        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
-            router.openSettings(compact: compact)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if hub.isConnected {
-                router.sheet = .createBot
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
-            if !showGate && hub.isConnected {
-                router.openQuickDesktop(hub: hub)
-            }
-        }
-        .onChange(of: hub.bots.map(\.id)) { _, _ in
-            if hub.connState == .connected {
-                router.consumePendingBotIfAvailable(bots: hub.bots)
-            }
-        }
-        .onChange(of: hub.connState) { _, st in
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in router.openSettings(compact: compact) }.onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
+            if hub.isConnected { router.sheet = .createBot }
+        }.onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
+            if !showGate && hub.isConnected { router.openQuickDesktop(hub: hub) }
+        }.onChange(of: hub.bots.map(\.id)) { _, _ in
+            if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+        }.onChange(of: hub.connState) { _, st in
             applyPendingDeepLinkIfReady(compact: compact)
             if st == .connected {
                 router.consumePendingBotIfAvailable(bots: hub.bots)
@@ -1287,20 +572,10 @@ struct RootView: View {
                 drainPendingIntentInterruptIfConnected()
                 #endif
             }
-        }
-        .onChange(of: router.pendingDeepLink) { _, _ in
-            applyPendingDeepLinkIfReady(compact: compact)
-        }
-        .onChange(of: router.pendingBotId) { _, _ in
-            if hub.connState == .connected {
-                router.consumePendingBotIfAvailable(bots: hub.bots)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            HubToastOverlay(message: hub.toastMessage, palette: palette)
-        }
+        }.onChange(of: router.pendingDeepLink) { _, _ in applyPendingDeepLinkIfReady(compact: compact) }.onChange(of: router.pendingBotId) { _, _ in
+            if hub.connState == .connected { router.consumePendingBotIfAvailable(bots: hub.bots) }
+        }.overlay(alignment: .bottom) { HubToastOverlay(message: hub.toastMessage, palette: palette) }
     }
-
     #if os(iOS)
     private func drainPendingIntentInterruptIfConnected() {
         guard hub.isConnected, !resumingFromBackground else { return }
@@ -1309,53 +584,20 @@ struct RootView: View {
         }
     }
     #endif
-
     private func applyPendingDeepLinkIfReady(compact: Bool) {
-        guard hub.isConnected, !showGate, let pending = router.pendingDeepLink else { return }
-        router.pendingDeepLink = nil
-        if let pendingInterrupt = DeepLinkRoute.pendingInterrupt(from: pending) {
-            router.pendingInterruptConfirm = pendingInterrupt
-            return
-        }
-        if let theme = pending.theme {
-            hub.themePref = theme
-        }
-        if let lang = pending.lang {
-            hub.langPref = lang
-        }
-        applyDeepLinkAction(pending.action, hub: hub, router: router, compact: compact)
+        guard hub.isConnected, !showGate, let pending = router.pendingDeepLink else { return }; router.pendingDeepLink = nil; if let pendingInterrupt = DeepLinkRoute.pendingInterrupt(from: pending) { router.pendingInterruptConfirm = pendingInterrupt; return }; if let theme = pending.theme { hub.themePref = theme }; if let lang = pending.lang { hub.langPref = lang }; applyDeepLinkAction(pending.action, hub: hub, router: router, compact: compact)
     }
 }
-
 private struct HubToastOverlay: View {
-    let message: String
-    let palette: Palette
-
+    let message: String; let palette: Palette
     var body: some View {
         Group {
-            if !message.isEmpty {
-                Text(message)
-                    .font(AppFont.font(.caption, weight: .medium))
-                    .foregroundStyle(palette.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(palette.card, in: Capsule())
-                    .overlay(Capsule().stroke(palette.s2, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 2)
-                    .padding(.bottom, 20)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(.easeOut(duration: 0.16), value: message)
+            if !message.isEmpty { Text(message).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(palette.text).padding(.horizontal, 14).padding(.vertical, 8).background(palette.card, in: Capsule()).overlay(Capsule().stroke(palette.s2, lineWidth: 1)).shadow(color: Color.black.opacity(0.18), radius: 8, y: 2).padding(.bottom, 20).transition(.opacity).allowsHitTesting(false) }
+        }.animation(.easeOut(duration: 0.16), value: message)
     }
 }
-
 private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
-    @Environment(HubStore.self) private var hub
-    @Environment(Router.self) private var router
-    var active: Bool
-
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; var active: Bool
     func body(content: Content) -> some View {
         let connectBinding = Binding<Bool>(
             get: { active && router.pendingConnectConfirm != nil },
@@ -1371,85 +613,44 @@ private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
         )
         content
             .alert(hub.t("connectHost"), isPresented: connectBinding, presenting: router.pendingConnectConfirm) { pending in
-                Button(hub.t("cancel"), role: .cancel) {
-                    router.pendingConnectConfirm = nil
-                }
+                Button(hub.t("cancel"), role: .cancel) { router.pendingConnectConfirm = nil }
                 Button(hub.t("connect")) {
-                    router.pendingConnectConfirm = nil
-                    executeConfirmedConnect(pending)
+                    router.pendingConnectConfirm = nil; executeConfirmedConnect(pending)
                 }
-            } message: { pending in
-                Text("\(hub.t("connAddr")): \(pending.displayTarget)")
-            }
-            .alert(hub.t("stopOutput"), isPresented: interruptBinding, presenting: router.pendingInterruptConfirm) { pending in
-                Button(hub.t("cancel"), role: .cancel) {
-                    router.pendingInterruptConfirm = nil
-                }
+            } message: { pending in Text("\(hub.t("connAddr")): \(pending.displayTarget)") }.alert(hub.t("stopOutput"), isPresented: interruptBinding, presenting: router.pendingInterruptConfirm) { pending in
+                Button(hub.t("cancel"), role: .cancel) { router.pendingInterruptConfirm = nil }
                 Button(hub.t("stopOutput"), role: .destructive) {
-                    router.pendingInterruptConfirm = nil
-                    executeConfirmedInterrupt(pending)
+                    router.pendingInterruptConfirm = nil; executeConfirmedInterrupt(pending)
                 }
             } message: { pending in
-                let botName = hub.bots.first(where: { $0.id == pending.botId })?.displayName ?? pending.botId
-                Text(botName)
+                let botName = hub.bots.first(where: { $0.id == pending.botId })?.displayName ?? pending.botId; Text(botName)
             }
     }
-
     private func executeConfirmedConnect(_ pending: PendingDeepLinkConnect) {
-        if pending.ephemeral {
-            hub.ephemeralPrefs = true
-        }
-        if let theme = pending.theme {
-            hub.themePref = theme
-        }
-        if let lang = pending.lang {
-            hub.langPref = lang
-        }
-        if let botId = pending.botId, !botId.isEmpty {
-            router.queueOpenBot(botId)
-        }
+        if pending.ephemeral { hub.ephemeralPrefs = true }; if let theme = pending.theme { hub.themePref = theme }; if let lang = pending.lang { hub.langPref = lang }
+        if let botId = pending.botId, !botId.isEmpty { router.queueOpenBot(botId) }
         #if os(iOS)
         if pending.ephemeral {
-            if !normalizeAddress(pending.link).cleanAddress.isEmpty {
-                hub.connState = .connecting
-            }
+            if !normalizeAddress(pending.link).cleanAddress.isEmpty { hub.connState = .connecting }
             Task { try? await hub.connectEphemeralServer(address: pending.link, token: pending.token) }
         } else {
-            if !normalizeAddress(pending.link).cleanAddress.isEmpty {
-                hub.connState = .connecting
-            }
-            Task { try? await hub.addAndConnectServer(label: "", address: pending.link, token: pending.token) }
+            if !normalizeAddress(pending.link).cleanAddress.isEmpty { hub.connState = .connecting }; Task { try? await hub.addAndConnectServer(label: "", address: pending.link, token: pending.token) }
         }
         #else
         if pending.ephemeral, let validURL = RegressionLaunchConfig.validateLoopbackURL(pending.link) {
             hub.connState = .connecting
             Task { await hub.connectManagedEndpoint(url: validURL, token: pending.token, isRemote: false) }
-        } else if let handler = router.onMacConfirmedConnect {
-            handler(pending.link, pending.token)
-        } else {
+        } else if let handler = router.onMacConfirmedConnect { handler(pending.link, pending.token) } else {
             Task { await DesktopHostManager.shared.joinMesh(link: pending.link, token: pending.token) }
         }
         #endif
     }
-
     private func executeConfirmedInterrupt(_ pending: PendingDeepLinkInterrupt) {
-        if let theme = pending.theme {
-            hub.themePref = theme
-        }
-        if let lang = pending.lang {
-            hub.langPref = lang
-        }
-        Task { _ = try? await hub.interruptBot(pending.botId) }
+        if let theme = pending.theme { hub.themePref = theme }; if let lang = pending.lang { hub.langPref = lang }; Task { _ = try? await hub.interruptBot(pending.botId) }
     }
 }
-
 private struct LANJoinApprovalAlertModifier: ViewModifier {
-    @Environment(HubStore.self) private var hub
-
-    private var activeRequest: LANJoinRequestView? {
-        hub.lanJoinRequests.first
-    }
-
+    @Environment(HubStore.self) private var hub; private var activeRequest: LANJoinRequestView? { hub.lanJoinRequests.first }
     func body(content: Content) -> some View {
         content.alert(
             hub.t("lanApproveTitle"),
@@ -1470,97 +671,41 @@ private struct LANJoinApprovalAlertModifier: ViewModifier {
                 Task { await hub.approveLANJoinRequest(req) }
             }
         } message: { req in
-            let roleLabel = hub.t(req.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
-            Text("\(hub.t("lanApproveDesc", ["name": req.name, "role": roleLabel]))\n\n\(hub.t("lanJoinCodeLabel")): \(req.sasCode)")
+            let roleLabel = hub.t(req.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer"); Text("\(hub.t("lanApproveDesc", ["name": req.name, "role": roleLabel]))\n\n\(hub.t("lanJoinCodeLabel")): \(req.sasCode)")
         }
     }
 }
-
 private extension View {
-    func deepLinkConfirmationAlerts(active: Bool) -> some View {
-        modifier(DeepLinkConfirmationAlertsModifier(active: active))
-    }
-
-    func lanJoinApprovalAlert() -> some View {
-        modifier(LANJoinApprovalAlertModifier())
-    }
+    func deepLinkConfirmationAlerts(active: Bool) -> some View { modifier(DeepLinkConfirmationAlertsModifier(active: active)) }; func lanJoinApprovalAlert() -> some View { modifier(LANJoinApprovalAlertModifier()) }
 }
-
-@MainActor
-@discardableResult
-private func handleAppDeepLink(
-    _ url: URL,
-    hub: HubStore,
-    router: Router,
-    compact: Bool,
-    canNavigate: Bool = true,
-    regressionConfig: RegressionLaunchConfig? = nil
-) -> Bool {
-    guard let route = DeepLinkRoute.parse(url) else { return false }
-    return handleAppDeepLink(
-        route,
-        hub: hub,
-        router: router,
-        compact: compact,
-        canNavigate: canNavigate,
-        regressionConfig: regressionConfig
-    )
+@MainActor @discardableResult
+private func handleAppDeepLink(_ url: URL, hub: HubStore, router: Router, compact: Bool, canNavigate: Bool = true, regressionConfig: RegressionLaunchConfig? = nil) -> Bool {
+    guard let route = DeepLinkRoute.parse(url) else { return false }; return handleAppDeepLink(route, hub: hub, router: router, compact: compact, canNavigate: canNavigate, regressionConfig: regressionConfig)
 }
-
-@MainActor
-@discardableResult
-private func handleAppDeepLink(
-    _ route: DeepLinkRoute,
-    hub: HubStore,
-    router: Router,
-    compact: Bool,
-    canNavigate: Bool = true,
-    regressionConfig: RegressionLaunchConfig? = nil
-) -> Bool {
+@MainActor @discardableResult
+private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Router, compact: Bool, canNavigate: Bool = true, regressionConfig: RegressionLaunchConfig? = nil) -> Bool {
     switch DeepLinkRoute.decide(route, regressionConfig: regressionConfig) {
-    case .reject:
-        return false
+    case .reject: return false
     case let .confirmConnect(pending):
-        router.pendingDeepLink = nil
-        router.pendingConnectConfirm = pending
-        return true
+        router.pendingDeepLink = nil; router.pendingConnectConfirm = pending; return true
     case let .confirmInterrupt(pending):
         if hub.isConnected && canNavigate {
             router.pendingDeepLink = nil
             router.pendingInterruptConfirm = pending
-        } else {
-            router.pendingDeepLink = route
-        }
+        } else { router.pendingDeepLink = route }
         return true
     case let .apply(approvedRoute):
-        if case .connect(_, _, _, true) = approvedRoute.action {
-            hub.ephemeralPrefs = true
-        }
-        if let theme = approvedRoute.theme {
-            hub.themePref = theme
-        }
-        if let lang = approvedRoute.lang {
-            hub.langPref = lang
-        }
-
+        if case .connect(_, _, _, true) = approvedRoute.action { hub.ephemeralPrefs = true }; if let theme = approvedRoute.theme { hub.themePref = theme }; if let lang = approvedRoute.lang { hub.langPref = lang }
         switch approvedRoute.action {
-        case .appearance, .interrupt:
-            return true
+        case .appearance, .interrupt: return true
         case let .connect(link, token, botId, ephemeral):
             router.pendingDeepLink = nil
-            if let botId, !botId.isEmpty {
-                router.queueOpenBot(botId)
-            }
+            if let botId, !botId.isEmpty { router.queueOpenBot(botId) }
             #if os(macOS)
-            if regressionConfig != nil || ephemeral {
-                hub.ephemeralPrefs = true
-            }
-            hub.connState = .connecting
+            if regressionConfig != nil || ephemeral { hub.ephemeralPrefs = true }; hub.connState = .connecting
             Task { await hub.connectManagedEndpoint(url: link, token: token ?? "", isRemote: false) }
             #else
-            if !normalizeAddress(link).cleanAddress.isEmpty {
-                hub.connState = .connecting
-            }
+            if !normalizeAddress(link).cleanAddress.isEmpty { hub.connState = .connecting }
             if ephemeral || regressionConfig != nil {
                 hub.ephemeralPrefs = true
                 Task { try? await hub.connectEphemeralServer(address: link, token: token ?? "") }
@@ -1569,208 +714,97 @@ private func handleAppDeepLink(
             }
             #endif
             return true
-        default:
-            break
+        default: break
         }
-
         if hub.isConnected && canNavigate {
             router.pendingDeepLink = nil
             applyDeepLinkAction(approvedRoute.action, hub: hub, router: router, compact: compact)
-        } else {
-            router.pendingDeepLink = approvedRoute
-        }
+        } else { router.pendingDeepLink = approvedRoute }
         return true
     }
 }
-
-@MainActor
-private func openStageDeepLink(
-    botId: String,
-    stageKind: String?,
-    taskId: String?,
-    rippleId: String?,
-    path: String?,
-    hub: HubStore,
-    router: Router
-) {
+@MainActor private func openStageDeepLink(botId: String, stageKind: String?, taskId: String?, rippleId: String?, path: String?, hub: HubStore, router: Router) {
     let latest = hub.bots.first(where: { $0.id == botId })?.latestStage
     switch stageKind {
     case "task":
         let cleanTaskId = (taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanTaskId.isEmpty {
-            if let existing = hub.tasks[botId]?.first(where: { $0.id == cleanTaskId }) {
-                router.openTask(botId: botId, task: existing)
-            } else {
-                router.openTask(botId: botId, taskId: cleanTaskId)
-            }
-        } else if let firstTask = hub.tasks[botId]?.first {
-            router.openTask(botId: botId, task: firstTask)
-        } else {
-            router.openLatestStage(botId: botId, latestStage: latest)
-        }
+            if let existing = hub.tasks[botId]?.first(where: { $0.id == cleanTaskId }) { router.openTask(botId: botId, task: existing) } else { router.openTask(botId: botId, taskId: cleanTaskId) }
+        } else if let firstTask = hub.tasks[botId]?.first { router.openTask(botId: botId, task: firstTask) } else { router.openLatestStage(botId: botId, latestStage: latest) }
     case "ripple":
         let cleanRippleId = (rippleId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanRippleId.isEmpty {
-            if let existing = hub.ripples[botId]?.first(where: { $0.id == cleanRippleId }) {
-                router.openRipple(botId: botId, ripple: existing)
-            } else {
-                router.openRipple(botId: botId, rippleId: cleanRippleId)
-            }
-        } else if let firstRipple = hub.ripples[botId]?.first {
-            router.openRipple(botId: botId, ripple: firstRipple)
-        } else {
-            router.openLatestStage(botId: botId, latestStage: latest)
-        }
+            if let existing = hub.ripples[botId]?.first(where: { $0.id == cleanRippleId }) { router.openRipple(botId: botId, ripple: existing) } else { router.openRipple(botId: botId, rippleId: cleanRippleId) }
+        } else if let firstRipple = hub.ripples[botId]?.first { router.openRipple(botId: botId, ripple: firstRipple) } else { router.openLatestStage(botId: botId, latestStage: latest) }
     case "file":
-        let cleanPath = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        router.openFiles(botId: botId, path: cleanPath.isEmpty ? nil : cleanPath)
+        let cleanPath = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); router.openFiles(botId: botId, path: cleanPath.isEmpty ? nil : cleanPath)
     case "files":
-        let cleanPath = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let tab = StageStateOps.filesTab(
-            title: L.t("stageFilesTab"),
-            path: cleanPath.isEmpty ? nil : cleanPath
-        )
-        router.openStage(botId: botId, tab: tab, replaceNew: false)
+        let cleanPath = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let tab = StageStateOps.filesTab(title: L.t("stageFilesTab"), path: cleanPath.isEmpty ? nil : cleanPath); router.openStage(botId: botId, tab: tab, replaceNew: false)
     case "desktop":
-        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target
-            ?? hub.bots.first(where: { $0.id == botId })?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
-            ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
-        router.openDesktop(toTarget, botId: botId)
+        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target ?? hub.bots.first(where: { $0.id == botId })?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 } ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target); router.openDesktop(toTarget, botId: botId)
     case "terminal":
         Task {
             do {
-                let list = try await hub.listBotTerminals(botId: botId)
-                let term: TerminalSession
-                if let running = list.first(where: { $0.status == "running" }) ?? list.first {
-                    term = running
-                } else {
-                    term = try await hub.createTerminalSession(botId: botId)
-                }
-                let tab = StageStateOps.terminalTab(session: term, defaultTitle: L.t("stageTerminalTab"))
+                let list = try await hub.listBotTerminals(botId: botId); let term: TerminalSession; if let running = list.first(where: { $0.status == "running" }) ?? list.first { term = running } else { term = try await hub.createTerminalSession(botId: botId) }; let tab = StageStateOps.terminalTab(session: term, defaultTitle: L.t("stageTerminalTab"))
                 router.openStage(botId: botId, tab: tab, replaceNew: false)
             } catch {}
         }
-    case "new":
-        if let existingNew = router.botStages[botId]?.tabs.first(where: { $0.kind == .new }) {
-            router.openStage(botId: botId, tab: existingNew, replaceNew: false)
-        } else {
-            router.openStage(botId: botId, tab: StageStateOps.newTab(title: L.t("stageNewTab")), replaceNew: false)
-        }
-    default:
-        router.openLatestStage(botId: botId, latestStage: latest)
+    case "new": if let existingNew = router.botStages[botId]?.tabs.first(where: { $0.kind == .new }) { router.openStage(botId: botId, tab: existingNew, replaceNew: false) } else { router.openStage(botId: botId, tab: StageStateOps.newTab(title: L.t("stageNewTab")), replaceNew: false) }; default: router.openLatestStage(botId: botId, latestStage: latest)
     }
 }
-
-@MainActor
-private func applyDeepLinkAction(
-    _ action: DeepLinkAction,
-    hub: HubStore,
-    router: Router,
-    compact: Bool
-) {
-    router.deepLinkRouteSeq += 1
-    let routeSeq = router.deepLinkRouteSeq
-
+@MainActor private func applyDeepLinkAction(_ action: DeepLinkAction, hub: HubStore, router: Router, compact: Bool) {
+    router.deepLinkRouteSeq += 1; let routeSeq = router.deepLinkRouteSeq
     switch action {
-    case .connect, .interrupt, .appearance:
-        break
+    case .connect, .interrupt, .appearance: break
     case let .bot(botId, panel, stageKind, taskId, rippleId, path, scroll):
-        if let scroll {
-            router.requestChatScroll(botId: botId, position: scroll)
-        }
+        if let scroll { router.requestChatScroll(botId: botId, position: scroll) }
         switch panel {
         case .chat:
             if hub.bots.contains(where: { $0.id == botId }) {
                 router.sheet = nil
-                router.desktop = nil
-                router.detailOpen = false
+                router.desktop = nil; router.detailOpen = false
                 router.openBot(botId)
-            } else {
-                router.queueOpenBot(botId)
-            }
+            } else { router.queueOpenBot(botId) }
         case .detail:
             router.sheet = nil
-            router.desktop = nil
-            router.openBot(botId)
-            router.detailOpen = true
+            router.desktop = nil; router.openBot(botId); router.detailOpen = true
         case .info:
-            router.desktop = nil
-            router.detailOpen = false
-            router.openBot(botId)
+            router.desktop = nil; router.detailOpen = false; router.openBot(botId)
             router.sheet = .botInfo(botId)
-        case .files:
-            router.openFiles(botId: botId, path: path)
+        case .files: router.openFiles(botId: botId, path: path)
         case .stage:
-            if router.selected != botId {
-                router.openBot(botId)
-            }
-            openStageDeepLink(
-                botId: botId,
-                stageKind: stageKind,
-                taskId: taskId,
-                rippleId: rippleId,
-                path: path,
-                hub: hub,
-                router: router
-            )
+            if router.selected != botId { router.openBot(botId) }; openStageDeepLink(botId: botId, stageKind: stageKind, taskId: taskId, rippleId: rippleId, path: path, hub: hub, router: router)
         }
     case let .settings(tab, sub):
         router.sheet = nil
-        router.desktop = nil
-        router.detailOpen = false
-        router.clearSettingsDirty()
-        let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }
-        if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) {
-            router.contextSubTab = parsed
-        }
-        if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) {
-            router.memorySubTab = parsed
-        }
+        router.desktop = nil; router.detailOpen = false; router.clearSettingsDirty(); let mappedTab = tab.flatMap { SettingsTab(rawValue: $0.rawValue) }; if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }; if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }
         if compact {
-            let wasInSettings = router.inSettings
-            router.openSettings(compact: true)
+            let wasInSettings = router.inSettings; router.openSettings(compact: true)
             if let mappedTab {
-                if wasInSettings {
-                    router.settingsTab = mappedTab
-                } else {
+                if wasInSettings { router.settingsTab = mappedTab } else {
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        guard router.deepLinkRouteSeq == routeSeq, router.inSettings else { return }
-                        router.settingsTab = mappedTab
+                        try? await Task.sleep(for: .milliseconds(350)); guard router.deepLinkRouteSeq == routeSeq, router.inSettings else { return }; router.settingsTab = mappedTab
                     }
                 }
             }
         } else {
-            router.openSettings(compact: false)
-            if let mappedTab {
-                router.settingsTab = mappedTab
-            }
+            router.openSettings(compact: false); if let mappedTab { router.settingsTab = mappedTab }
         }
-    case .closeSettings:
-        router.leaveSettings()
+    case .closeSettings: router.leaveSettings()
     case .createBot:
-        router.desktop = nil
-        router.detailOpen = false
-        router.leaveSettings()
+        router.desktop = nil; router.detailOpen = false; router.leaveSettings()
         router.sheet = .createBot
     case let .desktop(target, botId):
-        let resolvedBot = botId ?? router.selected ?? hub.bots.first?.id
-        router.openDesktop(target, botId: resolvedBot)
+        let resolvedBot = botId ?? router.selected ?? hub.bots.first?.id; router.openDesktop(target, botId: resolvedBot)
     }
 }
-
 struct SheetHost: View {
-    @Environment(\.palette) private var p
-    var route: SheetRoute
-
+    @Environment(\.palette) private var p; var route: SheetRoute
     private var frameSize: (CGFloat, CGFloat) {
         switch route {
-        case .createBot: return (520, 620)
-        case .botInfo: return (520, 640)
-        case .connect: return (480, 540)
+        case .createBot: return (520, 620); case .botInfo: return (520, 640); case .connect: return (480, 540)
         }
     }
-
     var body: some View {
         Group {
             switch route {
@@ -1779,7 +813,6 @@ struct SheetHost: View {
             case let .botInfo(botId): BotInfoSheet(botId: botId)
             }
         }
-        .hubSheetFrame(width: frameSize.0, height: frameSize.1)
-        .background(p.page.ignoresSafeArea())
+        .hubSheetFrame(width: frameSize.0, height: frameSize.1).background(p.page.ignoresSafeArea())
     }
 }

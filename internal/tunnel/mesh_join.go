@@ -3,6 +3,7 @@ package tunnel
 import (
 	"bot-hub/internal/mesh"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,6 @@ type MeshBootstrapPeer struct {
 	Link         string `json:"link,omitempty"`
 	Online       bool   `json:"online"`
 }
-
 type MeshBootstrapResult struct {
 	MeshID        string              `json:"meshId"`
 	RemoteHostID  string              `json:"remoteHostId"`
@@ -36,16 +36,12 @@ type MeshBootstrapResult struct {
 	Role          string              `json:"role"`
 	Peers         []MeshBootstrapPeer `json:"peers,omitempty"`
 }
-
 type MeshJoinClientOptions struct {
-	Identity     *mesh.Identity
-	Name         string
-	Role         string
-	PriorityTier string
-	ListenAddrs  []string
-	ExplicitTok  string
+	Identity                 *mesh.Identity
+	Name, Role, PriorityTier string
+	ListenAddrs              []string
+	ExplicitTok              string
 }
-
 type LANJoinPending struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`
@@ -57,7 +53,6 @@ type LANJoinPending struct {
 	Nonce         string `json:"nonce"`
 	TargetLink    string `json:"targetLink"`
 }
-
 type LANJoinPollResult struct {
 	ID        string               `json:"id"`
 	Status    string               `json:"status"`
@@ -79,21 +74,14 @@ func dialMeshHTTPClient(ctx context.Context, rawLink string, id *mesh.Identity) 
 		return &http.Client{Transport: tr, Timeout: 15 * time.Second}, u.Scheme + "://" + u.Host, func() { tr.CloseIdleConnections() }, nil
 	}
 	if strings.HasPrefix(lower, "mesh://") {
-		dial, closeFn, err := ConnectMesh(ctx, clean, MeshTransportOptions{
-			Identity:   id,
-			StreamKind: mesh.StreamHTTP,
-		})
+		dial, closeFn, err := ConnectMesh(ctx, clean, MeshTransportOptions{Identity: id, StreamKind: mesh.StreamHTTP})
 		if err != nil {
 			return nil, "", nil, err
 		}
-		tr := &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-		}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}
 		cleanup := func() {
 			tr.CloseIdleConnections()
-			if closeFn != nil {
-				_ = closeFn()
-			}
+			zzIf(closeFn != nil, func() { _ = closeFn() })
 		}
 		return &http.Client{Transport: tr, Timeout: 15 * time.Second}, "http://127.0.0.1:3789", cleanup, nil
 	}
@@ -102,21 +90,16 @@ func dialMeshHTTPClient(ctx context.Context, rawLink string, id *mesh.Identity) 
 		if err != nil {
 			return nil, "", nil, err
 		}
-		tr := &http.Transport{
-			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-		}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }}
 		cleanup := func() {
 			tr.CloseIdleConnections()
-			if closeFn != nil {
-				_ = closeFn()
-			}
+			zzIf(closeFn != nil, func() { _ = closeFn() })
 		}
 		return &http.Client{Transport: tr, Timeout: 15 * time.Second}, "http://127.0.0.1:3789", cleanup, nil
 	}
 	return nil, "", nil, fmt.Errorf("unsupported join link scheme: %s", clean)
 }
-
-func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerToken string, headers map[string]string, body any, out any) (int, []byte, error) {
+func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerToken string, headers map[string]string, body, out any) (int, []byte, error) {
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -129,12 +112,8 @@ func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerT
 	if err != nil {
 		return 0, nil, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if bearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
+	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
+	zzIf(bearerToken != "", func() { req.Header.Set("Authorization", "Bearer "+bearerToken) })
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -154,9 +133,7 @@ func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerT
 		}
 		_ = json.Unmarshal(rawResp, &errBody)
 		msg := strings.TrimSpace(errBody.Error)
-		if msg == "" {
-			msg = fmt.Sprintf("http %d", resp.StatusCode)
-		}
+		zzIf(msg == "", func() { msg = fmt.Sprintf("http %d", resp.StatusCode) })
 		return resp.StatusCode, rawResp, errors.New(msg)
 	}
 	if out != nil && len(rawResp) > 0 {
@@ -166,23 +143,14 @@ func doJoinJSON(ctx context.Context, cli *http.Client, method, endpoint, bearerT
 	}
 	return resp.StatusCode, rawResp, nil
 }
-
 func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOptions) (MeshBootstrapResult, error) {
 	trimmed := strings.TrimSpace(rawLink)
 	if trimmed == "" {
 		return MeshBootstrapResult{}, errors.New("invite link is required")
 	}
-	role := strings.TrimSpace(opts.Role)
-	if role == "" {
-		role = "peer"
-	}
-	peerID := ""
-	if opts.Identity != nil {
-		peerID = opts.Identity.PeerID.String()
-	}
-
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "pebble://join") || strings.HasPrefix(lower, "bothub://join") {
+	role, peerID := cmp.Or(strings.TrimSpace(opts.Role), "peer"), ""
+	zzIf(opts.Identity != nil, func() { peerID = opts.Identity.PeerID.String() })
+	if lower := strings.ToLower(trimmed); strings.HasPrefix(lower, "pebble://join") || strings.HasPrefix(lower, "bothub://join") {
 		inv, err := mesh.ParseInviteURI(trimmed)
 		if err != nil {
 			return MeshBootstrapResult{}, err
@@ -191,16 +159,7 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 		if len(candidates) == 0 {
 			return MeshBootstrapResult{}, errors.New("invite contains no reachable peer addresses")
 		}
-		payload := map[string]any{
-			"enrollToken":  inv.EnrollToken,
-			"peerId":       peerID,
-			"name":         strings.TrimSpace(opts.Name),
-			"os":           runtime.GOOS,
-			"arch":         runtime.GOARCH,
-			"role":         role,
-			"priorityTier": strings.TrimSpace(opts.PriorityTier),
-			"listenAddrs":  opts.ListenAddrs,
-		}
+		payload := map[string]any{"enrollToken": inv.EnrollToken, "peerId": peerID, "name": strings.TrimSpace(opts.Name), "os": runtime.GOOS, "arch": runtime.GOARCH, "role": role, "priorityTier": strings.TrimSpace(opts.PriorityTier), "listenAddrs": opts.ListenAddrs}
 		var lastErr error
 		for _, cand := range candidates {
 			dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -224,22 +183,14 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 				}
 				continue
 			}
-			if resp.Bootstrap.MeshLink == "" {
-				resp.Bootstrap.MeshLink = cand
-			}
+			zzIf(resp.Bootstrap.MeshLink == "", func() { resp.Bootstrap.MeshLink = cand })
 			return resp.Bootstrap, nil
 		}
-		if lastErr == nil {
-			lastErr = errors.New("failed to reach invite peer")
-		}
+		zzIf(lastErr == nil, func() { lastErr = errors.New("failed to reach invite peer") })
 		return MeshBootstrapResult{}, lastErr
 	}
-
 	cleanLink, fragTok := ExtractTokenFromLink(trimmed)
-	tok := strings.TrimSpace(opts.ExplicitTok)
-	if tok == "" {
-		tok = fragTok
-	}
+	tok := cmp.Or(strings.TrimSpace(opts.ExplicitTok), fragTok)
 	dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	cli, base, cleanup, err := dialMeshHTTPClient(dctx, cleanLink, opts.Identity)
@@ -247,33 +198,19 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 		return MeshBootstrapResult{}, err
 	}
 	defer cleanup()
-
 	if tok != "" {
-		payload := map[string]any{
-			"peerId":       peerID,
-			"name":         strings.TrimSpace(opts.Name),
-			"os":           runtime.GOOS,
-			"arch":         runtime.GOARCH,
-			"role":         role,
-			"priorityTier": strings.TrimSpace(opts.PriorityTier),
-			"listenAddrs":  opts.ListenAddrs,
-		}
+		payload := map[string]any{"peerId": peerID, "name": strings.TrimSpace(opts.Name), "os": runtime.GOOS, "arch": runtime.GOARCH, "role": role, "priorityTier": strings.TrimSpace(opts.PriorityTier), "listenAddrs": opts.ListenAddrs}
 		var joinResp struct {
 			OK        bool                `json:"ok"`
 			Bootstrap MeshBootstrapResult `json:"bootstrap"`
 		}
 		if _, _, jerr := doJoinJSON(dctx, cli, http.MethodPost, base+"/api/mesh/join", tok, nil, payload, &joinResp); jerr == nil && joinResp.OK {
 			bs := joinResp.Bootstrap
-			if strings.TrimSpace(bs.MeshLink) == "" {
-				bs.MeshLink = strings.TrimSpace(cleanLink)
-			}
-			if strings.TrimSpace(bs.Token) == "" {
-				bs.Token = tok
-			}
+			zzIf(strings.TrimSpace(bs.MeshLink) == "", func() { bs.MeshLink = strings.TrimSpace(cleanLink) })
+			zzIf(strings.TrimSpace(bs.Token) == "", func() { bs.Token = tok })
 			return bs, nil
 		}
 	}
-
 	var meta struct {
 		HostID string `json:"hostId"`
 	}
@@ -287,28 +224,10 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 	_, _, _ = doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/status", tok, nil, nil, &ms)
 	linkOut := strings.TrimSpace(cleanLink)
 	if strings.HasPrefix(strings.ToLower(ms.Link), "mesh://") && !strings.HasPrefix(strings.ToLower(linkOut), "mesh://") {
-		return MeshBootstrapResult{
-			MeshID:        mesh.MeshIDFromSeed(ms.PeerID),
-			RemoteHostID:  strings.TrimSpace(meta.HostID),
-			InviterPeerID: strings.TrimSpace(ms.PeerID),
-			InviterName:   strings.TrimSpace(meta.HostID),
-			MeshLink:      linkOut,
-			FallbackLinks: []string{strings.TrimSpace(ms.Link)},
-			Token:         tok,
-			Role:          role,
-		}, nil
+		return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, FallbackLinks: []string{strings.TrimSpace(ms.Link)}, Token: tok, Role: role}, nil
 	}
-	return MeshBootstrapResult{
-		MeshID:        mesh.MeshIDFromSeed(ms.PeerID),
-		RemoteHostID:  strings.TrimSpace(meta.HostID),
-		InviterPeerID: strings.TrimSpace(ms.PeerID),
-		InviterName:   strings.TrimSpace(meta.HostID),
-		MeshLink:      linkOut,
-		Token:         tok,
-		Role:          role,
-	}, nil
+	return MeshBootstrapResult{MeshID: mesh.MeshIDFromSeed(ms.PeerID), RemoteHostID: strings.TrimSpace(meta.HostID), InviterPeerID: strings.TrimSpace(ms.PeerID), InviterName: strings.TrimSpace(meta.HostID), MeshLink: linkOut, Token: tok, Role: role}, nil
 }
-
 func RequestLANJoin(ctx context.Context, targetLink string, opts MeshJoinClientOptions) (LANJoinPending, error) {
 	if opts.Identity == nil {
 		id, err := mesh.GenerateIdentity()
@@ -321,10 +240,7 @@ func RequestLANJoin(ctx context.Context, targetLink string, opts MeshJoinClientO
 	if err != nil {
 		return LANJoinPending{}, err
 	}
-	role := strings.TrimSpace(opts.Role)
-	if role == "" {
-		role = "peer"
-	}
+	role := cmp.Or(strings.TrimSpace(opts.Role), "peer")
 	dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	cli, base, cleanup, err := dialMeshHTTPClient(dctx, targetLink, opts.Identity)
@@ -332,26 +248,14 @@ func RequestLANJoin(ctx context.Context, targetLink string, opts MeshJoinClientO
 		return LANJoinPending{}, err
 	}
 	defer cleanup()
-
-	reqBody := map[string]any{
-		"peerId":       opts.Identity.PeerID.String(),
-		"name":         strings.TrimSpace(opts.Name),
-		"os":           runtime.GOOS,
-		"arch":         runtime.GOARCH,
-		"role":         role,
-		"priorityTier": strings.TrimSpace(opts.PriorityTier),
-		"nonce":        nonce,
-		"listenAddrs":  opts.ListenAddrs,
-	}
+	reqBody := map[string]any{"peerId": opts.Identity.PeerID.String(), "name": strings.TrimSpace(opts.Name), "os": runtime.GOOS, "arch": runtime.GOARCH, "role": role, "priorityTier": strings.TrimSpace(opts.PriorityTier), "nonce": nonce, "listenAddrs": opts.ListenAddrs}
 	var out LANJoinPending
 	if _, _, err := doJoinJSON(dctx, cli, http.MethodPost, base+"/api/mesh/join-requests", "", nil, reqBody, &out); err != nil {
 		return LANJoinPending{}, err
 	}
-	out.Nonce = nonce
-	out.TargetLink = strings.TrimSpace(targetLink)
+	out.Nonce, out.TargetLink = nonce, strings.TrimSpace(targetLink)
 	return out, nil
 }
-
 func PollLANJoin(ctx context.Context, pending LANJoinPending, id *mesh.Identity) (LANJoinPollResult, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -360,17 +264,7 @@ func PollLANJoin(ctx context.Context, pending LANJoinPending, id *mesh.Identity)
 		return LANJoinPollResult{}, err
 	}
 	defer cleanup()
-
 	var out LANJoinPollResult
-	_, _, err = doJoinJSON(
-		dctx,
-		cli,
-		http.MethodGet,
-		base+"/api/mesh/join-requests/"+url.PathEscape(pending.ID),
-		"",
-		map[string]string{"X-Pebble-Join-Nonce": pending.Nonce},
-		nil,
-		&out,
-	)
+	_, _, err = doJoinJSON(dctx, cli, http.MethodGet, base+"/api/mesh/join-requests/"+url.PathEscape(pending.ID), "", map[string]string{"X-Pebble-Join-Nonce": pending.Nonce}, nil, &out)
 	return out, err
 }

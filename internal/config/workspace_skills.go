@@ -7,10 +7,7 @@ import (
 	"strings"
 )
 
-const (
-	PebbleSetupSkillName  = "pebble-setup"
-	PebbleRippleSkillName = "pebble-ripple"
-)
+const PebbleSetupSkillName, PebbleRippleSkillName = "pebble-setup", "pebble-ripple"
 
 //go:embed skills/pebble-setup/SKILL.md
 var pebbleSetupSkillMD string
@@ -18,14 +15,8 @@ var pebbleSetupSkillMD string
 //go:embed skills/pebble-ripple/SKILL.md
 var pebbleRippleSkillMD string
 
-func PebbleSetupSkillText() string {
-	return pebbleSetupSkillMD
-}
-
-func PebbleRippleSkillText() string {
-	return pebbleRippleSkillMD
-}
-
+func PebbleSetupSkillText() string  { return pebbleSetupSkillMD }
+func PebbleRippleSkillText() string { return pebbleRippleSkillMD }
 func writeSkillFileIfChanged(target, content string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
@@ -43,7 +34,6 @@ func writeSkillFileIfChanged(target, content string) error {
 	}
 	return nil
 }
-
 func EnsureClaudeWorkspaceSkill(workspace string) error {
 	ws := strings.TrimSpace(workspace)
 	if ws == "" {
@@ -54,7 +44,6 @@ func EnsureClaudeWorkspaceSkill(workspace string) error {
 	}
 	return writeSkillFileIfChanged(filepath.Join(ws, ".claude", "skills", PebbleRippleSkillName, "SKILL.md"), PebbleRippleSkillText())
 }
-
 func EnsureWorkspaceSkill(bot *BotConfig) error {
 	if bot == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil

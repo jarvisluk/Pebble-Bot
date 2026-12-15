@@ -3,6 +3,7 @@ package config
 import (
 	"bot-hub/internal/project"
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,21 +15,14 @@ import (
 
 var persistFileMu sync.Mutex
 
-func ContainsEnvRef(s string) bool {
-	return envRefRe.MatchString(s)
-}
-
-func ExpandEnv(s string) string {
-	return expandEnv(s)
-}
-
+func ContainsEnvRef(s string) bool { return envRefRe.MatchString(s) }
+func ExpandEnv(s string) string    { return expandEnv(s) }
 func expandEnv(s string) string {
 	return envRefRe.ReplaceAllStringFunc(s, func(m string) string {
 		key := m[2 : len(m)-1]
 		return os.Getenv(key)
 	})
 }
-
 func loadDotEnv(projectRoot string) {
 	p := filepath.Join(projectRoot, ".env")
 	f, err := os.Open(p)
@@ -36,7 +30,6 @@ func loadDotEnv(projectRoot string) {
 		return
 	}
 	defer f.Close()
-
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -47,15 +40,13 @@ func loadDotEnv(projectRoot string) {
 		if !ok {
 			continue
 		}
-		k = strings.TrimSpace(k)
-		v = strings.TrimSpace(v)
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		v = strings.Trim(v, `"'`)
 		if _, exists := os.LookupEnv(k); !exists {
 			_ = os.Setenv(k, v)
 		}
 	}
 }
-
 func ResolvePath(projectRoot, explicit string) (string, error) {
 	if explicit != "" {
 		if filepath.IsAbs(explicit) {
@@ -73,7 +64,6 @@ func ResolvePath(projectRoot, explicit string) (string, error) {
 	}
 	return "", fmt.Errorf("no config file found; create %s from config/bots.example.json", local)
 }
-
 func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, error) {
 	path := filepath.Join(projectRoot, "config", "bots.json")
 	if _, err := os.Stat(path); err == nil {
@@ -81,30 +71,11 @@ func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, er
 	} else if !os.IsNotExist(err) {
 		return "", false, err
 	}
-	hKind := strings.TrimSpace(preferredHarness)
-	if hKind == "" {
-		hKind = "opencode"
-	}
+	hKind := cmp.Or(strings.TrimSpace(preferredHarness), "opencode")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", false, err
 	}
-	starter := HubConfig{
-		PrimaryBotID: "assistant",
-		HTTP: HTTPConfig{
-			Host: "127.0.0.1",
-			Port: 3789,
-		},
-		Bots: []BotConfig{
-			{
-				ID:          "assistant",
-				Name:        "Pebble",
-				Description: "General assistant for Q&A, organizing info, and everyday tasks",
-				Color:       "#7aaa98",
-				Workspace:   "./workspaces/assistant",
-				Harness:     hKind,
-			},
-		},
-	}
+	starter := HubConfig{PrimaryBotID: "assistant", HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789}, Bots: []BotConfig{{ID: "assistant", Name: "Pebble", Description: "General assistant for Q&A, organizing info, and everyday tasks", Color: "#7aaa98", Workspace: "./workspaces/assistant", Harness: hKind}}}
 	raw, err := json.MarshalIndent(starter, "", "  ")
 	if err != nil {
 		return "", false, err
@@ -115,27 +86,21 @@ func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, er
 	}
 	return path, true, nil
 }
-
 func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	loadDotEnv(projectRoot)
-
 	cfgPath, err := ResolvePath(projectRoot, explicitPath)
 	if err != nil {
 		return nil, "", err
 	}
-
 	rawBytes, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return nil, cfgPath, fmt.Errorf("read config %s: %w", cfgPath, err)
 	}
-
 	var cfg HubConfig
 	if err := json.Unmarshal(rawBytes, &cfg); err != nil {
 		return nil, cfgPath, fmt.Errorf("parse config %s: %w", cfgPath, err)
 	}
-
-	cfg.ProjectRoot = projectRoot
-	cfg.ConfigPath = cfgPath
+	cfg.ProjectRoot, cfg.ConfigPath = projectRoot, cfgPath
 	dpm, err := NormalizePermissionMode(cfg.DefaultPermissionMode)
 	if err != nil {
 		return nil, cfgPath, err
@@ -195,9 +160,7 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			ws.RootCommit = strings.TrimSpace(ws.RootCommit)
 			ws.CanonicalOrigin = strings.TrimSpace(ws.CanonicalOrigin)
 			ws.UpstreamURL = strings.TrimSpace(expandEnv(ws.UpstreamURL))
-			if ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~" {
-				ws.Path = absFrom(projectRoot, ws.Path)
-			}
+			zzIf(ws.Path != "" && !filepath.IsAbs(ws.Path) && !strings.HasPrefix(ws.Path, "~/") && ws.Path != "~", func() { ws.Path = absFrom(projectRoot, ws.Path) })
 			if err := ValidateNodeWorkspaceConfig(*ws); err != nil {
 				return nil, cfgPath, fmt.Errorf("node workspace %q: %w", ws.ID, err)
 			}
@@ -227,15 +190,12 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	}
 	cfg.Push.RelayURL = strings.TrimSpace(expandEnv(cfg.Push.RelayURL))
 	cfg.Push.APNs.KeyPath = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPath))
-	if cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath) {
-		cfg.Push.APNs.KeyPath = absFrom(projectRoot, cfg.Push.APNs.KeyPath)
-	}
+	zzIf(cfg.Push.APNs.KeyPath != "" && !filepath.IsAbs(cfg.Push.APNs.KeyPath), func() { cfg.Push.APNs.KeyPath = absFrom(projectRoot, cfg.Push.APNs.KeyPath) })
 	cfg.Push.APNs.KeyPEM = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyPEM))
 	cfg.Push.APNs.KeyID = strings.TrimSpace(expandEnv(cfg.Push.APNs.KeyID))
 	cfg.Push.APNs.TeamID = strings.TrimSpace(expandEnv(cfg.Push.APNs.TeamID))
 	cfg.Push.APNs.BundleID = strings.TrimSpace(expandEnv(cfg.Push.APNs.BundleID))
 	cfg.Push.APNs.DefaultEnv = strings.ToLower(strings.TrimSpace(expandEnv(cfg.Push.APNs.DefaultEnv)))
-
 	if cfg.Memory != nil {
 		if err := ValidateMemoryConfig(cfg.Memory); err != nil {
 			return nil, cfgPath, err
@@ -257,7 +217,6 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	if err := ValidateSessionContextConfig(cfg.SessionContext); err != nil {
 		return nil, cfgPath, err
 	}
-
 	if err := ValidateProjects(cfg.Projects); err != nil {
 		return nil, cfgPath, fmt.Errorf("projects: %w", err)
 	}
@@ -289,29 +248,14 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		}
 		p.Sync.AutoFastForward = p.Sync.EffectiveAutoFastForward()
 	}
-
-	if cfg.SharedDir == "" {
-		cfg.SharedDir = "./workspaces/_shared"
-	}
+	cfg.SharedDir = cmp.Or(cfg.SharedDir, "./workspaces/_shared")
 	cfg.SharedDir = absFrom(projectRoot, cfg.SharedDir)
-
-	if cfg.StateFile == "" {
-		cfg.StateFile = "./state/sessions.json"
-	}
+	cfg.StateFile = cmp.Or(cfg.StateFile, "./state/sessions.json")
 	cfg.StateFile = absFrom(projectRoot, cfg.StateFile)
-
-	if cfg.MessagesDir == "" {
-		cfg.MessagesDir = "./state/messages"
-	}
+	cfg.MessagesDir = cmp.Or(cfg.MessagesDir, "./state/messages")
 	cfg.MessagesDir = absFrom(projectRoot, cfg.MessagesDir)
-
-	if cfg.HTTP.Host == "" {
-		cfg.HTTP.Host = "127.0.0.1"
-	}
-	if cfg.HTTP.Port == 0 {
-		cfg.HTTP.Port = 3789
-	}
-
+	zzIf(cfg.HTTP.Host == "", func() { cfg.HTTP.Host = "127.0.0.1" })
+	zzIf(cfg.HTTP.Port == 0, func() { cfg.HTTP.Port = 3789 })
 	seen := make(map[string]struct{}, len(cfg.Bots))
 	for i := range cfg.Bots {
 		b := &cfg.Bots[i]
@@ -322,7 +266,6 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			return nil, cfgPath, fmt.Errorf("duplicate bot id %q", b.ID)
 		}
 		seen[b.ID] = struct{}{}
-
 		tag, err := NormalizeBotTag(b.Tag)
 		if err != nil {
 			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)
@@ -368,20 +311,16 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 			}
 			b.Schedules[j].PermissionMode = rpm
 		}
-
 		normalizeBot(b, &cfg, true)
 		if err := EnsureWorkspace(b, &cfg, ""); err != nil {
 			return nil, cfgPath, fmt.Errorf("init workspace for bot %q: %w", b.ID, err)
 		}
 	}
-
 	if len(cfg.Bots) == 0 {
 		return nil, cfgPath, errors.New("config has no bots")
 	}
-
 	return &cfg, cfgPath, nil
 }
-
 func absFrom(root, p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -420,15 +359,12 @@ func readRawAPIToken(configPath string) string {
 	}
 	return strings.TrimSpace(doc.HTTP.APIToken)
 }
-
 func RawAPITokenEnvRef(configPath string) string {
-	tok := readRawAPIToken(configPath)
-	if envRefRe.MatchString(tok) {
+	if tok := readRawAPIToken(configPath); envRefRe.MatchString(tok) {
 		return tok
 	}
 	return ""
 }
-
 func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	if configPath == "" {
 		return ""
@@ -441,13 +377,11 @@ func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	if json.Unmarshal(raw, &doc) != nil || doc.HTTP.Tailscale == nil {
 		return ""
 	}
-	ak := strings.TrimSpace(doc.HTTP.Tailscale.AuthKey)
-	if envRefRe.MatchString(ak) {
+	if ak := strings.TrimSpace(doc.HTTP.Tailscale.AuthKey); envRefRe.MatchString(ak) {
 		return ak
 	}
 	return ""
 }
-
 func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	if configPath == "" {
 		return ""
@@ -460,13 +394,11 @@ func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	if json.Unmarshal(raw, &doc) != nil || doc.Memory == nil || doc.Memory.Embedding == nil {
 		return ""
 	}
-	key := strings.TrimSpace(doc.Memory.Embedding.APIKey)
-	if envRefRe.MatchString(key) {
+	if key := strings.TrimSpace(doc.Memory.Embedding.APIKey); envRefRe.MatchString(key) {
 		return key
 	}
 	return ""
 }
-
 func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
 	if configPath == "" {
 		return ""
@@ -479,13 +411,11 @@ func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
 	if json.Unmarshal(raw, &doc) != nil || doc.BackgroundModel == nil {
 		return ""
 	}
-	key := strings.TrimSpace(doc.BackgroundModel.APIKey)
-	if envRefRe.MatchString(key) {
+	if key := strings.TrimSpace(doc.BackgroundModel.APIKey); envRefRe.MatchString(key) {
 		return key
 	}
 	return ""
 }
-
 func ReadAPIToken(configPath string) string {
 	tok := readRawAPIToken(configPath)
 	if tok == "" {
@@ -494,19 +424,14 @@ func ReadAPIToken(configPath string) string {
 	loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
 	return strings.TrimSpace(expandEnv(tok))
 }
-
 func SaveLocal(cfg *HubConfig) (string, error) {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()
-
 	target := cfg.ConfigPath
-	if target == "" || strings.HasSuffix(target, "bots.example.json") {
-		target = filepath.Join(cfg.ProjectRoot, "config", "bots.json")
-	}
+	zzIf(target == "" || strings.HasSuffix(target, "bots.example.json"), func() { target = filepath.Join(cfg.ProjectRoot, "config", "bots.json") })
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", err
 	}
-
 	if raw, err := os.ReadFile(cfg.ConfigPath); err == nil {
 		var onDisk HubConfig
 		if err := json.Unmarshal(raw, &onDisk); err == nil {
@@ -523,18 +448,13 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 					b.Workspace = "./" + filepath.ToSlash(rel)
 				}
-				if b.ModelInherited {
-					b.Model = ""
-				}
-				if b.TimeoutInherited {
-					b.TimeoutSec = 0
-				}
+				zzIf(b.ModelInherited, func() { b.Model = "" })
+				zzIf(b.TimeoutInherited, func() { b.TimeoutSec = 0 })
 				onDisk.Bots = append(onDisk.Bots, b)
 			}
 			return writeConfigLocked(cfg, target, onDisk)
 		}
 	}
-
 	toSave := *cfg
 	toSave.Bots = make([]BotConfig, len(cfg.Bots))
 	for i, b := range cfg.Bots {
@@ -542,12 +462,8 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		if rel, err := filepath.Rel(cfg.ProjectRoot, b.Workspace); err == nil && !strings.HasPrefix(rel, "..") {
 			bc.Workspace = "./" + filepath.ToSlash(rel)
 		}
-		if bc.ModelInherited {
-			bc.Model = ""
-		}
-		if bc.TimeoutInherited {
-			bc.TimeoutSec = 0
-		}
+		zzIf(bc.ModelInherited, func() { bc.Model = "" })
+		zzIf(bc.TimeoutInherited, func() { bc.TimeoutSec = 0 })
 		toSave.Bots[i] = bc
 	}
 	if rel, err := filepath.Rel(cfg.ProjectRoot, cfg.SharedDir); err == nil && !strings.HasPrefix(rel, "..") {
@@ -559,14 +475,11 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 	if rel, err := filepath.Rel(cfg.ProjectRoot, cfg.MessagesDir); err == nil && !strings.HasPrefix(rel, "..") {
 		toSave.MessagesDir = "./" + filepath.ToSlash(rel)
 	}
-
 	return writeConfigLocked(cfg, target, toSave)
 }
-
 func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()
-
 	raw, err := os.ReadFile(cfg.ConfigPath)
 	if err != nil {
 		return err
@@ -579,13 +492,10 @@ func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 		return err
 	}
 	target := cfg.ConfigPath
-	if strings.HasSuffix(target, "bots.example.json") {
-		target = filepath.Join(cfg.ProjectRoot, "config", "bots.json")
-	}
+	zzIf(strings.HasSuffix(target, "bots.example.json"), func() { target = filepath.Join(cfg.ProjectRoot, "config", "bots.json") })
 	_, err = writeConfigLocked(cfg, target, onDisk)
 	return err
 }
-
 func writeConfigLocked(cfg *HubConfig, target string, toSave HubConfig) (string, error) {
 	raw, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {

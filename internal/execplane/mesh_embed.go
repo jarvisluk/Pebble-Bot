@@ -2,38 +2,27 @@ package execplane
 
 import (
 	"bot-hub/internal/mesh"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/fxamacker/cbor/v2"
 	"io"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
-const (
-	maxMeshEmbedFrameBytes   = 8 << 20
-	maxMeshEmbedInputs       = 128
-	defaultMeshEmbedTimeout  = 30 * time.Second
-	meshEmbedAuthGraceReadTO = 10 * time.Second
-)
+const maxMeshEmbedFrameBytes, maxMeshEmbedInputs, defaultMeshEmbedTimeout, meshEmbedAuthGraceReadTO = 8 << 20, 128, 30 * time.Second, 10 * time.Second
 
-var (
-	meshEmbedCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
-	meshEmbedCBORDec, _ = cbor.DecOptions{
-		MaxArrayElements: 65536,
-		MaxMapPairs:      256,
-	}.DecMode()
-)
+var meshEmbedCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
+var meshEmbedCBORDec, _ = cbor.DecOptions{MaxArrayElements: 65536, MaxMapPairs: 256}.DecMode()
 
 type MeshEmbedRequest struct {
 	Model  string   `cbor:"1,keyasint"`
 	Inputs []string `cbor:"2,keyasint"`
 }
-
 type MeshEmbedResponse struct {
 	OK      bool        `cbor:"1,keyasint"`
 	Model   string      `cbor:"2,keyasint,omitempty"`
@@ -41,27 +30,19 @@ type MeshEmbedResponse struct {
 	Vectors [][]float32 `cbor:"4,keyasint,omitempty"`
 	Error   string      `cbor:"5,keyasint,omitempty"`
 }
-
 type MeshEmbedHandler func(ctx context.Context, model string, inputs []string) ([][]float32, error)
-
 type MeshEmbedAuthorizer func(peer mesh.PeerID, req MeshEmbedRequest) error
-
 type MeshEmbedServer struct {
 	handler MeshEmbedHandler
 	auth    MeshEmbedAuthorizer
-
-	mu     sync.Mutex
-	node   *mesh.Node
-	closed bool
+	mu      sync.Mutex
+	node    *mesh.Node
+	closed  bool
 }
 
 func NewMeshEmbedServer(handler MeshEmbedHandler, auth MeshEmbedAuthorizer) *MeshEmbedServer {
-	return &MeshEmbedServer{
-		handler: handler,
-		auth:    auth,
-	}
+	return &MeshEmbedServer{handler: handler, auth: auth}
 }
-
 func (s *MeshEmbedServer) AttachToNode(n *mesh.Node) {
 	if s == nil || n == nil {
 		return
@@ -71,7 +52,6 @@ func (s *MeshEmbedServer) AttachToNode(n *mesh.Node) {
 	s.mu.Unlock()
 	n.HandleStream(mesh.StreamEmbedding, s.handleStream)
 }
-
 func (s *MeshEmbedServer) Close() {
 	if s == nil {
 		return
@@ -85,11 +65,8 @@ func (s *MeshEmbedServer) Close() {
 	n := s.node
 	s.node = nil
 	s.mu.Unlock()
-	if n != nil {
-		n.HandleStream(mesh.StreamEmbedding, nil)
-	}
+	zzIf(n != nil, func() { n.HandleStream(mesh.StreamEmbedding, nil) })
 }
-
 func writeMeshEmbedPayload(w io.Writer, v any) error {
 	raw, err := meshEmbedCBOREnc.Marshal(v)
 	if err != nil {
@@ -110,7 +87,6 @@ func writeMeshEmbedPayload(w io.Writer, v any) error {
 	}
 	return nil
 }
-
 func readMeshEmbedPayload(r io.Reader, out any) error {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -126,10 +102,8 @@ func readMeshEmbedPayload(r io.Reader, out any) error {
 	}
 	return meshEmbedCBORDec.Unmarshal(buf, out)
 }
-
 func (s *MeshEmbedServer) handleStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
-
 	var req MeshEmbedRequest
 	if err := readMeshEmbedPayload(stream, &req); err != nil {
 		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: false, Error: "invalid embedding request"})
@@ -141,10 +115,7 @@ func (s *MeshEmbedServer) handleStream(ctx context.Context, peer mesh.PeerID, st
 		return
 	}
 	if len(req.Inputs) > maxMeshEmbedInputs {
-		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{
-			OK:    false,
-			Error: fmt.Sprintf("too many inputs: %d (max %d)", len(req.Inputs), maxMeshEmbedInputs),
-		})
+		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: false, Error: fmt.Sprintf("too many inputs: %d (max %d)", len(req.Inputs), maxMeshEmbedInputs)})
 		return
 	}
 	if s.auth != nil {
@@ -159,24 +130,15 @@ func (s *MeshEmbedServer) handleStream(ctx context.Context, peer mesh.PeerID, st
 	}
 	runCtx, cancel := context.WithTimeout(ctx, defaultMeshEmbedTimeout)
 	defer cancel()
-
 	vecs, err := s.handler(runCtx, req.Model, req.Inputs)
 	if err != nil {
 		_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: false, Error: err.Error()})
 		return
 	}
 	dims := 0
-	if len(vecs) > 0 {
-		dims = len(vecs[0])
-	}
-	_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{
-		OK:      true,
-		Model:   req.Model,
-		Dims:    dims,
-		Vectors: vecs,
-	})
+	zzIf(len(vecs) > 0, func() { dims = len(vecs[0]) })
+	_ = writeMeshEmbedPayload(stream, MeshEmbedResponse{OK: true, Model: req.Model, Dims: dims, Vectors: vecs})
 }
-
 func CallMeshEmbed(ctx context.Context, n *mesh.Node, peer mesh.PeerID, model string, inputs []string) ([][]float32, error) {
 	if n == nil || peer.IsZero() {
 		return nil, errors.New("mesh node or peer unavailable")
@@ -184,15 +146,12 @@ func CallMeshEmbed(ctx context.Context, n *mesh.Node, peer mesh.PeerID, model st
 	if len(inputs) == 0 {
 		return nil, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	stream, err := n.OpenStream(ctx, peer, mesh.StreamEmbedding)
 	if err != nil {
 		return nil, fmt.Errorf("open mesh embedding stream: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
-
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -202,11 +161,7 @@ func CallMeshEmbed(ctx context.Context, n *mesh.Node, peer mesh.PeerID, model st
 		case <-done:
 		}
 	}()
-
-	req := MeshEmbedRequest{
-		Model:  strings.TrimSpace(model),
-		Inputs: inputs,
-	}
+	req := MeshEmbedRequest{Model: strings.TrimSpace(model), Inputs: inputs}
 	if err := writeMeshEmbedPayload(stream, req); err != nil {
 		return nil, fmt.Errorf("send mesh embedding request: %w", err)
 	}
@@ -215,10 +170,7 @@ func CallMeshEmbed(ctx context.Context, n *mesh.Node, peer mesh.PeerID, model st
 		return nil, fmt.Errorf("read mesh embedding response: %w", err)
 	}
 	if !resp.OK {
-		msg := strings.TrimSpace(resp.Error)
-		if msg == "" {
-			msg = "remote mesh embedding failed"
-		}
+		msg := cmp.Or(strings.TrimSpace(resp.Error), "remote mesh embedding failed")
 		return nil, errors.New(msg)
 	}
 	if len(resp.Vectors) != len(inputs) {

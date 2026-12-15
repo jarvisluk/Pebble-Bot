@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,54 +12,31 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 func TestWritePiMCPConfigPreservesExistingServers(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
 	piDir := filepath.Join(ws, ".pi")
-	if err := os.MkdirAll(piDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(piDir, 0o755))
 	mcpPath := filepath.Join(piDir, "mcp.json")
-	if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{"keep":{"command":"echo","args":["hi"]},"bot-hub":{"command":"/old/bot-hub"}}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(mcpPath, []byte(`{"mcpServers":{"keep":{"command":"echo","args":["hi"]},"bot-hub":{"command":"/old/bot-hub"}}}`), 0o644))
 	h := &PiHarness{}
-	err := h.writePiMCPConfig(ws, RunOptions{
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-bot"},
-		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "tok-pi"},
-	})
-	if err != nil {
-		t.Fatalf("writePiMCPConfig failed: %v", err)
-	}
-
-	info, err := os.Stat(mcpPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	err := h.writePiMCPConfig(ws, RunOptions{MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-bot"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-pi"}})
+	tbFailIf(t, err != nil, "writePiMCPConfig failed: %v", err)
+	if info, err := os.Stat(mcpPath); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions on .pi/mcp.json, got %v (err=%v)", info.Mode().Perm(), err)
 	}
-	raw, err := os.ReadFile(mcpPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := tbVal(os.ReadFile(mcpPath))(t)
 	var doc struct {
 		MCPServers map[string]any `json:"mcpServers"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.MCPServers["keep"] == nil || doc.MCPServers["pebble"] == nil || doc.MCPServers["bot-hub"] != nil {
-		t.Fatalf("expected keep and pebble (and no legacy bot-hub) in .pi/mcp.json: %s", raw)
-	}
+	tbMust(t, json.Unmarshal(raw, &doc))
+	tbFailIf(t, doc.MCPServers["keep"] == nil || doc.MCPServers["pebble"] == nil || doc.MCPServers["bot-hub"] != nil, "expected keep and pebble (and no legacy bot-hub) in .pi/mcp.json: %s", raw)
 }
-
 func TestPiExtensionUIRequestQuestionFlow(t *testing.T) {
 	dir := t.TempDir()
-	outLog := filepath.Join(dir, "stdin.log")
-	script := filepath.Join(dir, "fake-pi.sh")
+	outLog, script := filepath.Join(dir, "stdin.log"), filepath.Join(dir, "fake-pi.sh")
 	sh := `#!/bin/sh
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "` + outLog + `"
@@ -79,22 +57,15 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	t.Setenv("PI_BIN", script)
 	h := NewPiHarness()
 	defer h.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
 	var seen []QuestionRequest
 	res, err := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "pi-bot", Workspace: dir},
-		Ephemeral: true,
-		Prompt:    "hi",
+		Bot: config.BotConfig{ID: "pi-bot", Workspace: dir}, Ephemeral: true, Prompt: "hi",
 		OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
 			seen = append(seen, req)
 			if len(seen) == 1 {
@@ -103,28 +74,20 @@ done
 			return QuestionResponse{Answers: map[string]any{"value": true}}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("RunTurn failed: %v", err)
-	}
-	if res.Text != "confirmed tea" {
-		t.Fatalf("unexpected text: %q", res.Text)
-	}
-	if len(seen) != 2 || seen[0].Fields[0].Type != "string" || len(seen[0].Fields[0].Options) != 2 || seen[1].Fields[0].Type != "boolean" {
-		t.Fatalf("unexpected questions seen: %+v", seen)
-	}
-	logged, _ := os.ReadFile(outLog)
-	if !strings.Contains(string(logged), `"value":"tea"`) || !strings.Contains(string(logged), `"confirmed":true`) {
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res.Text != "confirmed tea", "unexpected text: %q", res.Text)
+	tbFailIf(t, len(seen) != 2 || seen[0].Fields[0].Type != "string" || len(seen[0].Fields[0].Options) != 2 || seen[1].Fields[0].Type != "boolean", "unexpected questions seen: %+v", seen)
+	if logged, _ := os.ReadFile(outLog); !strings.Contains(string(logged), `"value":"tea"`) || !strings.Contains(string(logged), `"confirmed":true`) {
 		t.Fatalf("expected extension_ui_response in stdin log, got:\n%s", logged)
 	}
 }
-
 func TestPiGetCommandsAndCompact(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	outLog := filepath.Join(dir, "stdin.log")
-	script := filepath.Join(dir, "fake-pi.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	outLog, script := filepath.Join(dir, "stdin.log"), filepath.Join(dir, "fake-pi.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 LOG=%q
 while IFS= read -r line; do
   printf '%%s\n' "$line" >> "$LOG"
@@ -144,47 +107,25 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, outLog)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		outLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	bot := config.BotConfig{ID: "pi-cmd", Workspace: dir}
-
-	res, err := h.RunTurn(ctx, RunOptions{
-		Bot:    bot,
-		Prompt: "/compact keep decisions",
-	})
-	if err != nil {
-		t.Fatalf("compact RunTurn failed: %v", err)
-	}
-	if res.Text != "compacted summary" {
-		t.Fatalf("unexpected compact text: %q", res.Text)
-	}
-	if res.Usage.ContextWindowTokens != 200000 {
-		t.Fatalf("expected context window 200000 after compact, got %d", res.Usage.ContextWindowTokens)
-	}
-
-	cmds, err := h.ListCommands(ctx, bot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "/compact keep decisions"}))(t, "compact RunTurn failed: %v")
+	tbFailIf(t, res.Text != "compacted summary", "unexpected compact text: %q", res.Text)
+	tbFailIf(t, res.Usage.ContextWindowTokens != 200000, "expected context window 200000 after compact, got %d", res.Usage.ContextWindowTokens)
+	cmds := tbVal(h.ListCommands(ctx, bot))(t)
 	var foundHello bool
 	for _, c := range cmds {
-		if c.Name == "hello" {
-			foundHello = true
-		}
+		tbIf(c.Name == "hello", func() { foundHello = true })
 	}
-	if !foundHello {
-		t.Fatalf("expected cached get_commands result, got %+v", cmds)
-	}
+	tbFailIf(t, !foundHello, "expected cached get_commands result, got %+v", cmds)
 }
-
 func TestPiModelsReadsStderrAndFallback(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -201,19 +142,11 @@ if [ "$1" = "--list-models" ]; then
   exit 0
 fi
 `
-		if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 		h := &PiHarness{binary: script}
-		models, err := h.Models(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(models) != 2 || models[0] != "magpie/acer/auto/gemini-4-neon" || models[1] != "magpie/acer/auto/claude-opus-5-5" {
-			t.Fatalf("unexpected models from stderr: %#v", models)
-		}
+		models := tbVal(h.Models(context.Background()))(t)
+		tbFailIf(t, len(models) != 2 || models[0] != "magpie/acer/auto/gemini-4-neon" || models[1] != "magpie/acer/auto/claude-opus-5-5", "unexpected models from stderr: %#v", models)
 	})
-
 	t.Run("falls back without --offline", func(t *testing.T) {
 		dir := t.TempDir()
 		script := filepath.Join(dir, "fake-pi-old.sh")
@@ -225,25 +158,17 @@ fi
 printf 'provider  model\n'
 printf 'openai    gpt-5.4\n'
 `
-		if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 		h := &PiHarness{binary: script}
-		models, err := h.Models(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(models) != 1 || models[0] != "openai/gpt-5.4" {
-			t.Fatalf("unexpected fallback models: %#v", models)
-		}
+		models := tbVal(h.Models(context.Background()))(t)
+		tbFailIf(t, len(models) != 1 || models[0] != "openai/gpt-5.4", "unexpected fallback models: %#v", models)
 	})
 }
-
 func TestPiPreservesUpstreamErrorWhenInterruptedDuringRetry(t *testing.T) {
 	dir := t.TempDir()
-	readyFile := filepath.Join(dir, "retry-started")
-	script := filepath.Join(dir, "fake-pi-retry.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	readyFile, script := filepath.Join(dir, "retry-started"), filepath.Join(dir, "fake-pi-retry.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 READY=%q
 while IFS= read -r line; do
   id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -260,14 +185,12 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, readyFile)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		readyFile,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
@@ -281,21 +204,11 @@ done
 		}
 		cancel()
 	}()
-
-	_, err := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "pi-retry", Workspace: dir},
-		Ephemeral: true,
-		Prompt:    "hi",
-	})
-	if err == nil {
-		t.Fatal("expected error when interrupted during retry")
-	}
+	_, err := h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "pi-retry", Workspace: dir}, Ephemeral: true, Prompt: "hi"})
+	tbFailNowIf(t, err == nil, "expected error when interrupted during retry")
 	var iae *InterruptedAfterError
-	if !errors.As(err, &iae) || !strings.Contains(iae.Cause, "HTTP 429 rate limit") {
-		t.Fatalf("expected InterruptedAfterError preserving upstream cause, got %T: %v", err, err)
-	}
+	tbFailIf(t, !errors.As(err, &iae) || !strings.Contains(iae.Cause, "HTTP 429 rate limit"), "expected InterruptedAfterError preserving upstream cause, got %T: %v", err, err)
 }
-
 func TestPiEmptyErrorMessageStillFails(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "fake-pi-empty-err.sh")
@@ -311,24 +224,13 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	_, err := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "pi-empty-err", Workspace: dir},
-		Ephemeral: true,
-		Prompt:    "hi",
-	})
-	if err == nil || !strings.Contains(err.Error(), "stopReason=error") {
-		t.Fatalf("expected fallback error when stopReason=error has empty errorMessage, got %v", err)
-	}
+	_, err := h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "pi-empty-err", Workspace: dir}, Ephemeral: true, Prompt: "hi"})
+	tbFailIf(t, err == nil || !strings.Contains(err.Error(), "stopReason=error"), "expected fallback error when stopReason=error has empty errorMessage, got %v", err)
 }
 
 type nopWriteCloser struct {
@@ -336,34 +238,22 @@ type nopWriteCloser struct {
 }
 
 func (n *nopWriteCloser) Close() error { return nil }
-
 func TestPiCallSkipsWriteWhenCtxCancelledAndDropsProcOnCancelOrError(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-
 	var buf nopWriteCloser
-	p := &piProc{
-		lineProc: &lineProc{
-			stdin: &buf,
-			lines: make(chan []byte, 1),
-			done:  make(chan struct{}),
-		},
-	}
+	p := &piProc{lineProc: &lineProc{stdin: &buf, lines: make(chan []byte, 1), done: make(chan struct{})}}
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	hUnit := &PiHarness{}
 	if _, err := hUnit.call(cancelledCtx, p, map[string]any{"type": "prompt", "message": "should not send"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from call(), got %v", err)
 	}
-	if buf.Len() != 0 {
-		t.Fatalf("call() wrote to stdin despite cancelled ctx: %q", buf.String())
-	}
-
+	tbLazyF(t, buf.Len() != 0, "call() wrote to stdin despite cancelled ctx: %q", func() []any { return []any{buf.String()} })
 	dir := t.TempDir()
-	pidLog := filepath.Join(dir, "pids.log")
-	hangStarted := filepath.Join(dir, "hang-started")
-	script := filepath.Join(dir, "fake-pi-drop.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	pidLog, hangStarted, script := filepath.Join(dir, "pids.log"), filepath.Join(dir, "hang-started"), filepath.Join(dir, "fake-pi-drop.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 echo "PID:$$" >> %q
 while IFS= read -r line; do
   id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -389,15 +279,13 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, pidLog, hangStarted)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		pidLog, hangStarted,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	bot := config.BotConfig{ID: "pi-drop", Workspace: dir}
-
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
@@ -411,40 +299,23 @@ done
 		}
 		cancel1()
 	}()
-	if _, err := h.RunTurn(ctx1, RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "hang_prompt"}); err == nil {
-		t.Fatal("expected cancelled prompt to fail")
-	}
-
+	tbFailNowIf(t, tbDrop1(h.RunTurn(ctx1, RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "hang_prompt"})) == nil, "expected cancelled prompt to fail")
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "ok"})
-	if err != nil || res2.Text != "fresh ok" {
-		t.Fatalf("Turn 2 after dropped proc failed: res=%+v err=%v", res2, err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "/compact"}); err == nil {
-		t.Fatal("expected compact error")
-	}
+	tbFailIf(t, err != nil || res2.Text != "fresh ok", "Turn 2 after dropped proc failed: res=%+v err=%v", res2, err)
+	tbFailNowIf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "/compact"})) == nil, "expected compact error")
 	res4, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "after-compact-err"})
-	if err != nil || res4.Text != "fresh ok" {
-		t.Fatalf("Turn 4 after compact error failed: res=%+v err=%v", res4, err)
-	}
-
-	raw, err := os.ReadFile(pidLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil || res4.Text != "fresh ok", "Turn 4 after compact error failed: res=%+v err=%v", res4, err)
+	raw := tbVal(os.ReadFile(pidLog))(t)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 distinct pi processes (dropped after prompt cancel and compact error), got %d:\n%s", len(lines), raw)
-	}
+	tbFailIf(t, len(lines) != 3, "expected 3 distinct pi processes (dropped after prompt cancel and compact error), got %d:\n%s", len(lines), raw)
 }
-
 func TestPiEphemeralAndNoPoolDoNotOverwriteSharedMCPConfig(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	envLog := filepath.Join(dir, "env.log")
-	script := filepath.Join(dir, "fake-pi-mcp.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	envLog, script := filepath.Join(dir, "env.log"), filepath.Join(dir, "fake-pi-mcp.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 printf 'TOK=%%s ROLE=%%s\n' "$PEBBLE_API_TOKEN" "$PEBBLE_MCP_ROLE" >> %q
 while IFS= read -r line; do
   id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -462,81 +333,43 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, envLog)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		envLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	bot := config.BotConfig{ID: "pi-r4", Workspace: dir}
-	if err := h.writePiMCPConfig(dir, RunOptions{
-		Bot:        bot,
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-r4"},
-		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "main-bot-token"},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, h.writePiMCPConfig(dir, RunOptions{Bot: bot, MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-r4"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "main-bot-token"}}))
 	mcpPath := filepath.Join(dir, ".pi", "mcp.json")
 	beforeBytes, err := os.ReadFile(mcpPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, err)
 	for _, tc := range []struct {
-		name      string
-		ephemeral bool
-		noPool    bool
-		tok       string
-	}{
-		{name: "ephemeral", ephemeral: true, tok: "pbl_s_ephemeral_cu"},
-		{name: "nopool", noPool: true, tok: "pbl_s_worker_tok"},
-	} {
-		if _, err := h.RunTurn(context.Background(), RunOptions{
-			Bot:        bot,
-			Prompt:     tc.name,
-			Ephemeral:  tc.ephemeral,
-			NoPool:     tc.noPool,
-			MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-r4"},
-			MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": tc.tok, "PEBBLE_MCP_ROLE": "computer_use"},
-		}); err != nil {
+		name              string
+		ephemeral, noPool bool
+		tok               string
+	}{{name: "ephemeral", ephemeral: true, tok: "pbl_s_ephemeral_cu"}, {name: "nopool", noPool: true, tok: "pbl_s_worker_tok"}} {
+		if _, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: tc.name, Ephemeral: tc.ephemeral, NoPool: tc.noPool, MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-r4"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": tc.tok, "PEBBLE_MCP_ROLE": "computer_use"}}); err != nil {
 			t.Fatalf("%s RunTurn failed: %v", tc.name, err)
 		}
 	}
-
-	afterBytes, err := os.ReadFile(mcpPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(beforeBytes, afterBytes) {
-		t.Fatalf("Ephemeral/NoPool clobbered shared .pi/mcp.json:\nbefore:\n%s\nafter:\n%s", beforeBytes, afterBytes)
-	}
-	envRaw, err := os.ReadFile(envLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	afterBytes := tbVal(os.ReadFile(mcpPath))(t)
+	tbFailIf(t, !bytes.Equal(beforeBytes, afterBytes), "Ephemeral/NoPool clobbered shared .pi/mcp.json:\nbefore:\n%s\nafter:\n%s", beforeBytes, afterBytes)
+	envRaw := tbVal(os.ReadFile(envLog))(t)
 	envStr := string(envRaw)
-	if !strings.Contains(envStr, "TOK=pbl_s_ephemeral_cu ROLE=computer_use") ||
-		!strings.Contains(envStr, "TOK=pbl_s_worker_tok ROLE=computer_use") {
-		t.Fatalf("expected isolated MCPEnv passed to child process env, got:\n%s", envStr)
-	}
+	tbFailIf(t, !strings.Contains(envStr, "TOK=pbl_s_ephemeral_cu ROLE=computer_use") || !strings.Contains(envStr, "TOK=pbl_s_worker_tok ROLE=computer_use"), "expected isolated MCPEnv passed to child process env, got:\n%s", envStr)
 }
-
 func TestPiWorkspacePoolKeyAndStaleUIReplySuppressed(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	ws1 := filepath.Join(dir, "ws1")
-	ws2 := filepath.Join(dir, "ws2")
+	ws1, ws2 := filepath.Join(dir, "ws1"), filepath.Join(dir, "ws2")
 	for _, d := range []string{ws1, ws2} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+		tbMust(t, os.MkdirAll(d, 0o755))
 	}
-	rxLog := filepath.Join(dir, "rx.log")
-	script := filepath.Join(dir, "fake-pi-p2.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	rxLog, script := filepath.Join(dir, "rx.log"), filepath.Join(dir, "fake-pi-p2.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 printf 'SPAWN PWD=%%s\n' "$PWD" >> %q
 while IFS= read -r line; do
   printf 'RX:%%s\n' "$line" >> %q
@@ -561,91 +394,47 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, rxLog, rxLog)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		rxLog, rxLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-p2", Workspace: ws1},
-		SessionID: "sess-p2",
-		Prompt:    "hi",
+		Bot: config.BotConfig{ID: "pi-p2", Workspace: ws1}, SessionID: "sess-p2", Prompt: "hi",
 		OnQuestion: func(qctx context.Context, req QuestionRequest) (QuestionResponse, error) {
 			<-qctx.Done()
 			return QuestionResponse{Cancelled: true}, nil
 		},
 	})
-	if err != nil || res.Text != "settled" {
-		t.Fatalf("RunTurn ws1 failed: res=%+v err=%v", res, err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-p2", Workspace: ws2},
-		SessionID: "sess-p2",
-		Prompt:    "hi2",
-	}); err != nil {
-		t.Fatalf("RunTurn ws2 failed: %v", err)
-	}
-
-	raw, err := os.ReadFile(rxLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbFailIf(t, err != nil || res.Text != "settled", "RunTurn ws1 failed: res=%+v err=%v", res, err)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-p2", Workspace: ws2}, SessionID: "sess-p2", Prompt: "hi2"})), "RunTurn ws2 failed: %v")
+	raw := tbVal(os.ReadFile(rxLog))(t)
 	s := string(raw)
-	if strings.Contains(s, `"extension_ui_response"`) {
-		t.Fatalf("stale extension_ui_response should have been suppressed after agent_settled, got:\n%s", s)
-	}
-	if !strings.Contains(s, "SPAWN PWD="+ws1) || !strings.Contains(s, "SPAWN PWD="+ws2) {
-		t.Fatalf("expected separate pi spawns for ws1 and ws2, got:\n%s", s)
-	}
+	tbFailIf(t, strings.Contains(s, `"extension_ui_response"`), "stale extension_ui_response should have been suppressed after agent_settled, got:\n%s", s)
+	tbFailIf(t, !strings.Contains(s, "SPAWN PWD="+ws1) || !strings.Contains(s, "SPAWN PWD="+ws2), "expected separate pi spawns for ws1 and ws2, got:\n%s", s)
 }
-
 func TestPiIsolatedExternalWorktreeZeroPollutionAndMCP(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	tmp := t.TempDir()
-
 	baseAgentDir := filepath.Join(tmp, "pi-agent")
-	if err := os.MkdirAll(filepath.Join(baseAgentDir, "sessions"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(baseAgentDir, "auth.json"), []byte(`{"ok":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(baseAgentDir, "models.json"), []byte(`{"models":[]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(baseAgentDir, "sessions"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(baseAgentDir, "auth.json"), []byte(`{"ok":true}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(baseAgentDir, "models.json"), []byte(`{"models":[]}`), 0o644))
 	globalMCP := `{"autoEnableCodemode":true,"mcpServers":{"global-srv":{"command":"echo","args":["global"]},"pebble":{"command":"old","env":{"PEBBLE_API_TOKEN":"old-global"}}}}`
-	if err := os.WriteFile(filepath.Join(baseAgentDir, "mcp.json"), []byte(globalMCP), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(filepath.Join(baseAgentDir, "mcp.json"), []byte(globalMCP), 0o600))
 	cfgWS := filepath.Join(tmp, "bot-home")
-	if err := os.MkdirAll(filepath.Join(cfgWS, ".pi"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, os.MkdirAll(filepath.Join(cfgWS, ".pi"), 0o755))
 	cfgMCP := `{"mcpServers":{"bot-home-srv":{"command":"echo","args":["home"]},"pebble":{"command":"pebble","args":["mcp"],"env":{"PEBBLE_API_TOKEN":"main-bot-token"}}}}`
-	if err := os.WriteFile(filepath.Join(cfgWS, ".pi", "mcp.json"), []byte(cfgMCP), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(filepath.Join(cfgWS, ".pi", "mcp.json"), []byte(cfgMCP), 0o600))
 	instPath := filepath.Join(tmp, "PEBBLE.md")
-	if err := os.WriteFile(instPath, []byte("# Pebble Guide\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(instPath, []byte("# Pebble Guide\n"), 0o644))
 	extWS := filepath.Join(tmp, "ext-repo")
-	if err := os.MkdirAll(extWS, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	captureFile := filepath.Join(tmp, "capture.txt")
-	mcpDumpFile := filepath.Join(tmp, "iso-mcp.json")
-	script := filepath.Join(tmp, "fake-pi-iso.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	tbMust(t, os.MkdirAll(extWS, 0o755))
+	captureFile, mcpDumpFile, script := filepath.Join(tmp, "capture.txt"), filepath.Join(tmp, "iso-mcp.json"), filepath.Join(tmp, "fake-pi-iso.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 CAPTURE=%q
 MCPDUMP=%q
 printf 'ARGS=%%s\nAGENT_DIR=%%s\nHAS_AUTH=%%s\nHAS_SESSIONS=%%s\n' "$*" "$PI_CODING_AGENT_DIR" "$(test -e "$PI_CODING_AGENT_DIR/auth.json" && echo yes || echo no)" "$(test -L "$PI_CODING_AGENT_DIR/sessions" && echo yes || echo no)" > "$CAPTURE"
@@ -668,31 +457,14 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, captureFile, mcpDumpFile)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		captureFile, mcpDumpFile,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
-	res, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{
-			ID:        "pi-ext",
-			Workspace: extWS,
-			Env:       map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir},
-		},
-		ConfigWorkspace:          cfgWS,
-		NoPool:                   true,
-		Prompt:                   "work on external repo",
-		PlatformInstructionsPath: instPath,
-		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-ext"},
-		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "pbl_s_pi_worker", "PEBBLE_RIPPLE_ID": "rip-pi"},
-	})
-	if err != nil || res.Text != "ext pi ok" {
-		t.Fatalf("external Pi RunTurn failed: res=%+v err=%v", res, err)
-	}
-
+	res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-ext", Workspace: extWS, Env: map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir}}, ConfigWorkspace: cfgWS, NoPool: true, Prompt: "work on external repo", PlatformInstructionsPath: instPath, MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-ext"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_pi_worker", "PEBBLE_RIPPLE_ID": "rip-pi"}})
+	tbFailIf(t, err != nil || res.Text != "ext pi ok", "external Pi RunTurn failed: res=%+v err=%v", res, err)
 	if _, err := os.Stat(filepath.Join(extWS, ".pi")); !os.IsNotExist(err) {
 		t.Fatalf("Pi NoPool polluted external workspace with .pi/ (err=%v)", err)
 	}
@@ -702,35 +474,21 @@ done
 	if afterCfg, err := os.ReadFile(filepath.Join(cfgWS, ".pi", "mcp.json")); err != nil || string(afterCfg) != cfgMCP {
 		t.Fatalf("ConfigWorkspace/.pi/mcp.json was modified: err=%v content=%s", err, afterCfg)
 	}
-
 	capRaw, err := os.ReadFile(captureFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	capStr := string(capRaw)
-	if !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt "+instPath) {
-		t.Fatalf("unexpected CLI args for external worktree:\n%s", capStr)
-	}
-	if !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=yes") {
-		t.Fatalf("isolated PI_CODING_AGENT_DIR missing auth/sessions symlinks:\n%s", capStr)
-	}
+	tbFailIf(t, !strings.Contains(capStr, "--approve") || !strings.Contains(capStr, "--append-system-prompt "+instPath), "unexpected CLI args for external worktree:\n%s", capStr)
+	tbFailIf(t, !strings.Contains(capStr, "HAS_AUTH=yes") || !strings.Contains(capStr, "HAS_SESSIONS=yes"), "isolated PI_CODING_AGENT_DIR missing auth/sessions symlinks:\n%s", capStr)
 	var isoDir string
 	for _, line := range strings.Split(capStr, "\n") {
-		if strings.HasPrefix(line, "AGENT_DIR=") {
-			isoDir = strings.TrimPrefix(line, "AGENT_DIR=")
-		}
+		tbIf(strings.HasPrefix(line, "AGENT_DIR="), func() { isoDir = strings.TrimPrefix(line, "AGENT_DIR=") })
 	}
-	if isoDir == "" || isoDir == baseAgentDir {
-		t.Fatalf("expected isolated temp PI_CODING_AGENT_DIR != %q, got %q", baseAgentDir, isoDir)
-	}
+	tbFailIf(t, isoDir == "" || isoDir == baseAgentDir, "expected isolated temp PI_CODING_AGENT_DIR != %q, got %q", baseAgentDir, isoDir)
 	if _, err := os.Stat(isoDir); !os.IsNotExist(err) {
 		t.Fatalf("expected isolated PI_CODING_AGENT_DIR %q cleaned up after RunTurn, err=%v", isoDir, err)
 	}
-
 	mcpDump, err := os.ReadFile(mcpDumpFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tbMust(t, err)
 	var parsed struct {
 		AutoEnableCodemode bool                      `json:"autoEnableCodemode"`
 		MCPServers         map[string]map[string]any `json:"mcpServers"`
@@ -738,41 +496,14 @@ done
 	if err := json.Unmarshal(mcpDump, &parsed); err != nil {
 		t.Fatalf("parse isolated mcp.json: %v\n%s", err, mcpDump)
 	}
-	if !parsed.AutoEnableCodemode {
-		t.Fatalf("expected top-level global setting preserved: %s", mcpDump)
-	}
-	if parsed.MCPServers["global-srv"] == nil || parsed.MCPServers["bot-home-srv"] == nil || parsed.MCPServers["pebble"] == nil {
-		t.Fatalf("expected global-srv, bot-home-srv, and pebble in isolated mcp.json:\n%s", mcpDump)
-	}
-	if strings.Contains(string(mcpDump), "main-bot-token") || strings.Contains(string(mcpDump), "old-global") {
-		t.Fatalf("isolated mcp.json leaked old/main token:\n%s", mcpDump)
-	}
-	if !strings.Contains(string(mcpDump), "pbl_s_pi_worker") || !strings.Contains(string(mcpDump), "rip-pi") {
-		t.Fatalf("isolated mcp.json missing scoped MCPEnv:\n%s", mcpDump)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot: config.BotConfig{
-			ID:        "pi-same",
-			Workspace: cfgWS,
-			Env:       map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir},
-		},
-		NoPool:     true,
-		Prompt:     "worker in main ws",
-		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-same"},
-		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "pbl_s_scoped_override"},
-	}); err != nil {
-		t.Fatalf("main-ws NoPool RunTurn failed: %v", err)
-	}
-	capRaw2, err := os.ReadFile(captureFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(capRaw2), "--no-approve") {
-		t.Fatalf("expected --no-approve when workspace .pi/mcp.json defines pebble, got:\n%s", capRaw2)
-	}
+	tbFailIf(t, !parsed.AutoEnableCodemode, "expected top-level global setting preserved: %s", mcpDump)
+	tbFailIf(t, parsed.MCPServers["global-srv"] == nil || parsed.MCPServers["bot-home-srv"] == nil || parsed.MCPServers["pebble"] == nil, "expected global-srv, bot-home-srv, and pebble in isolated mcp.json:\n%s", mcpDump)
+	tbFailIf(t, strings.Contains(string(mcpDump), "main-bot-token") || strings.Contains(string(mcpDump), "old-global"), "isolated mcp.json leaked old/main token:\n%s", mcpDump)
+	tbFailIf(t, !strings.Contains(string(mcpDump), "pbl_s_pi_worker") || !strings.Contains(string(mcpDump), "rip-pi"), "isolated mcp.json missing scoped MCPEnv:\n%s", mcpDump)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-same", Workspace: cfgWS, Env: map[string]string{"PI_CODING_AGENT_DIR": baseAgentDir}}, NoPool: true, Prompt: "worker in main ws", MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "pi-same"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "pbl_s_scoped_override"}})), "main-ws NoPool RunTurn failed: %v")
+	capRaw2 := tbVal(os.ReadFile(captureFile))(t)
+	tbFailIf(t, !strings.Contains(string(capRaw2), "--no-approve"), "expected --no-approve when workspace .pi/mcp.json defines pebble, got:\n%s", capRaw2)
 }
-
 func TestPiContextWindowFromGetStateAndSetModel(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
@@ -799,48 +530,23 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	res1, err := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir},
-		SessionID: "sess-win",
-		Prompt:    "hello",
-	})
-	if err != nil {
-		t.Fatalf("Turn 1 failed: %v", err)
-	}
-	if res1.Usage.ContextWindowTokens != 200000 {
-		t.Fatalf("expected Turn 1 ContextWindowTokens=200000 from get_state, got %d", res1.Usage.ContextWindowTokens)
-	}
-
-	res2, err := h.RunTurn(ctx, RunOptions{
-		Bot:       config.BotConfig{ID: "pi-win", Workspace: dir, Model: "google/gemini-3-pro"},
-		SessionID: "sess-win",
-		Prompt:    "second turn",
-	})
-	if err != nil {
-		t.Fatalf("Turn 2 failed: %v", err)
-	}
-	if res2.Usage.ContextWindowTokens != 1000000 {
-		t.Fatalf("expected Turn 2 ContextWindowTokens=1000000 from set_model, got %d", res2.Usage.ContextWindowTokens)
-	}
+	res1 := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "pi-win", Workspace: dir}, SessionID: "sess-win", Prompt: "hello"}))(t, "Turn 1 failed: %v")
+	tbFailIf(t, res1.Usage.ContextWindowTokens != 200000, "expected Turn 1 ContextWindowTokens=200000 from get_state, got %d", res1.Usage.ContextWindowTokens)
+	res2 := tbVal(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "pi-win", Workspace: dir, Model: "google/gemini-3-pro"}, SessionID: "sess-win", Prompt: "second turn"}))(t, "Turn 2 failed: %v")
+	tbFailIf(t, res2.Usage.ContextWindowTokens != 1000000, "expected Turn 2 ContextWindowTokens=1000000 from set_model, got %d", res2.Usage.ContextWindowTokens)
 }
-
 func TestPiPoolEnvDigestAndOnQuestionTurnTimeout(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
 	dir := t.TempDir()
-	pidLog := filepath.Join(dir, "pi-env-pids.log")
-	script := filepath.Join(dir, "fake-pi-env.sh")
-	sh := fmt.Sprintf(`#!/bin/sh
+	pidLog, script := filepath.Join(dir, "pi-env-pids.log"), filepath.Join(dir, "fake-pi-env.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
 printf 'PID=%%d\n' "$$" >> %q
 while IFS= read -r line; do
   id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -866,21 +572,15 @@ while IFS= read -r line; do
       ;;
   esac
 done
-`, pidLog)
-	if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
+`,
+		pidLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
 	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
-
 	var remaining time.Duration
 	resQ, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, TimeoutSec: 30, Env: map[string]string{"FOO": "1"}},
-		SessionID: "pi-s1",
-		Prompt:    "ask_q",
-		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
+		Bot: config.BotConfig{ID: "pi-env", Workspace: dir, TimeoutSec: 30, Env: map[string]string{"FOO": "1"}}, SessionID: "pi-s1", Prompt: "ask_q", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
 		OnQuestion: func(qCtx context.Context, _ QuestionRequest) (QuestionResponse, error) {
 			if dl, ok := qCtx.Deadline(); ok {
 				remaining = time.Until(dl)
@@ -888,46 +588,12 @@ done
 			return QuestionResponse{Answers: map[string]any{"value": true}}, nil
 		},
 	})
-	if err != nil || resQ.Text != "answered" {
-		t.Fatalf("question turn failed: res=%+v err=%v", resQ, err)
-	}
-	if remaining < 890*time.Second {
-		t.Fatalf("expected PiHarness OnQuestion turn timeout extended to >= 900s, got remaining=%v", remaining)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
-		SessionID: "pi-s1",
-		Prompt:    "t2",
-		ExtraEnv:  map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-1"},
-	}); err != nil {
-		t.Fatalf("t2 failed: %v", err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}},
-		SessionID: "pi-s1",
-		Prompt:    "t3",
-		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-	}); err != nil {
-		t.Fatalf("t3 failed: %v", err)
-	}
-
-	if _, err := h.RunTurn(context.Background(), RunOptions{
-		Bot:       config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "2"}},
-		SessionID: "pi-s1",
-		Prompt:    "t4",
-		ExtraEnv:  map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"},
-		MCPEnv:    map[string]string{"PEBBLE_API_TOKEN": "tok-2"},
-	}); err != nil {
-		t.Fatalf("t4 failed: %v", err)
-	}
-
+	tbFailIf(t, err != nil || resQ.Text != "answered", "question turn failed: res=%+v err=%v", resQ, err)
+	tbFailIf(t, remaining < 890*time.Second, "expected PiHarness OnQuestion turn timeout extended to >= 900s, got remaining=%v", remaining)
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}}, SessionID: "pi-s1", Prompt: "t2", ExtraEnv: map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1"}})), "t2 failed: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "1"}}, SessionID: "pi-s1", Prompt: "t3", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}})), "t3 failed: %v")
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-env", Workspace: dir, Env: map[string]string{"FOO": "2"}}, SessionID: "pi-s1", Prompt: "t4", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2"}})), "t4 failed: %v")
 	raw, _ := os.ReadFile(pidLog)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 pi spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
-	}
+	tbFailIf(t, len(lines) != 3, "expected 3 pi spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
 }

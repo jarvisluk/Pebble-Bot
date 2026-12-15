@@ -2,6 +2,4 @@
 
 package protocol
 
-func hostSupportsDesktopWSHEVC() bool {
-	return false
-}
+func hostSupportsDesktopWSHEVC() bool { return false }

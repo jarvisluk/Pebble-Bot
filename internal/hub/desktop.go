@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -21,10 +22,7 @@ import (
 	"time"
 )
 
-const (
-	DesktopTaskModeDesktop = "desktop"
-	DesktopTaskModeBrowser = "browser"
-)
+const DesktopTaskModeDesktop, DesktopTaskModeBrowser = "desktop", "browser"
 
 func NormalizeDesktopTaskMode(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -47,7 +45,6 @@ type DesktopTaskRequest struct {
 	Async      bool   `json:"async,omitempty"`
 	Delivery   string `json:"delivery,omitempty"`
 }
-
 type DesktopTaskResult struct {
 	Async    bool                `json:"async,omitempty"`
 	TaskID   string              `json:"taskId,omitempty"`
@@ -60,18 +57,9 @@ type DesktopTaskResult struct {
 	Turn     *harness.TurnResult `json:"-"`
 }
 
-const (
-	defaultDesktopTargetTTL     = 30 * time.Minute
-	defaultCUWorkdirCleanupWait = 3 * time.Second
-	defaultPhysicalIdleMin      = desktop.DefaultPhysicalUserIdleMin
-	defaultPhysicalIdlePoll     = desktop.DefaultPhysicalUserIdlePoll
-)
+const defaultDesktopTargetTTL, defaultCUWorkdirCleanupWait, defaultPhysicalIdleMin, defaultPhysicalIdlePoll = 30 * time.Minute, 3 * time.Second, desktop.DefaultPhysicalUserIdleMin, desktop.DefaultPhysicalUserIdlePoll
 
-var (
-	cuWorkdirCleanupWaitNs    atomic.Int64
-	desktopPhysicalIdleMinNs  atomic.Int64
-	desktopPhysicalIdlePollNs atomic.Int64
-)
+var cuWorkdirCleanupWaitNs, desktopPhysicalIdleMinNs, desktopPhysicalIdlePollNs atomic.Int64
 
 func desktopPhysicalIdleMin() time.Duration {
 	if override := desktopPhysicalIdleMinNs.Load(); override > 0 {
@@ -79,7 +67,6 @@ func desktopPhysicalIdleMin() time.Duration {
 	}
 	return defaultPhysicalIdleMin
 }
-
 func desktopPhysicalIdlePoll() time.Duration {
 	if override := desktopPhysicalIdlePollNs.Load(); override > 0 {
 		return time.Duration(override)
@@ -109,17 +96,14 @@ func (h *Hub) findRemoteDesktopNode(target string) (node.NodeInfo, bool) {
 	}
 	return node.NodeInfo{}, false
 }
-
 func (h *Hub) resetActiveDesktopTargetLocked() ActiveDesktopTarget {
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
 		h.activeDesktopTimer = nil
 	}
-	h.activeDesktopTarget = "local"
-	h.activeDesktopExpires = time.Time{}
+	h.activeDesktopTarget, h.activeDesktopExpires = "local", time.Time{}
 	return ActiveDesktopTarget{Target: "local", Temporary: false}
 }
-
 func formatVirtualTargetName(hostName, slot string) string {
 	if slot == "" {
 		return hostName
@@ -129,25 +113,18 @@ func formatVirtualTargetName(hostName, slot string) string {
 	}
 	return hostName + " · Virtual Screen " + slot
 }
-
 func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	h.desktopTargetMu.Lock()
-	cur := strings.TrimSpace(h.activeDesktopTarget)
-	exp := h.activeDesktopExpires
+	cur, exp := strings.TrimSpace(h.activeDesktopTarget), h.activeDesktopExpires
 	spec := desktop.ParseTarget(cur)
 	if spec.IsLocal() && !spec.IsVirtualSlot() {
 		h.desktopTargetMu.Unlock()
 		return ActiveDesktopTarget{Target: "local", Temporary: false}
 	}
 	if spec.IsLocal() && spec.IsVirtualSlot() {
-		supported := h.localDeskPool != nil && h.localDeskPool.VirtualSupported()
-		if supported {
+		if supported := h.localDeskPool != nil && h.localDeskPool.VirtualSupported(); supported {
 			h.desktopTargetMu.Unlock()
-			return ActiveDesktopTarget{
-				Target:    spec.Raw,
-				Name:      formatVirtualTargetName("local", spec.VirtualSlot),
-				Temporary: false,
-			}
+			return ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName("local", spec.VirtualSlot), Temporary: false}
 		}
 		snap := h.resetActiveDesktopTargetLocked()
 		h.desktopTargetMu.Unlock()
@@ -156,21 +133,13 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	}
 	expired := !exp.IsZero() && !time.Now().Before(exp)
 	h.desktopTargetMu.Unlock()
-
 	if !expired {
 		if n, ok := h.findRemoteDesktopNode(spec.NodeID); ok && (!spec.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
-			return ActiveDesktopTarget{
-				Target:    spec.Raw,
-				Name:      formatVirtualTargetName(n.Name, spec.VirtualSlot),
-				Temporary: true,
-				ExpiresAt: exp.UTC().Format(time.RFC3339),
-			}
+			return ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName(n.Name, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
 		}
 	}
-
 	h.desktopTargetMu.Lock()
-	changed := h.activeDesktopTarget == cur
-	snap := ActiveDesktopTarget{Target: "local", Temporary: false}
+	changed, snap := h.activeDesktopTarget == cur, ActiveDesktopTarget{Target: "local", Temporary: false}
 	if changed {
 		snap = h.resetActiveDesktopTargetLocked()
 	} else {
@@ -179,22 +148,13 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 		if specNow.IsLocal() && specNow.IsVirtualSlot() {
 			if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
 				h.desktopTargetMu.Unlock()
-				return ActiveDesktopTarget{
-					Target:    specNow.Raw,
-					Name:      formatVirtualTargetName("local", specNow.VirtualSlot),
-					Temporary: false,
-				}
+				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName("local", specNow.VirtualSlot), Temporary: false}
 			}
 		} else if !specNow.IsLocal() {
 			expNow := h.activeDesktopExpires
 			h.desktopTargetMu.Unlock()
 			if n, ok := h.findRemoteDesktopNode(specNow.NodeID); ok && (!specNow.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
-				return ActiveDesktopTarget{
-					Target:    specNow.Raw,
-					Name:      formatVirtualTargetName(n.Name, specNow.VirtualSlot),
-					Temporary: true,
-					ExpiresAt: expNow.UTC().Format(time.RFC3339),
-				}
+				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName(n.Name, specNow.VirtualSlot), Temporary: true, ExpiresAt: expNow.UTC().Format(time.RFC3339)}
 			}
 			return ActiveDesktopTarget{Target: "local", Temporary: false}
 		}
@@ -205,10 +165,8 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 	}
 	return snap
 }
-
 func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDesktopTarget, error) {
-	spec := desktop.ParseTarget(target)
-	selfHostID := h.HostID()
+	spec, selfHostID := desktop.ParseTarget(target), h.HostID()
 	if spec.IsLocalFor(selfHostID) && !spec.IsVirtualSlot() {
 		h.desktopTargetMu.Lock()
 		snap := h.resetActiveDesktopTargetLocked()
@@ -225,14 +183,9 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 			h.activeDesktopTimer.Stop()
 			h.activeDesktopTimer = nil
 		}
-		h.activeDesktopTarget = spec.Raw
-		h.activeDesktopExpires = time.Time{}
+		h.activeDesktopTarget, h.activeDesktopExpires = spec.Raw, time.Time{}
 		h.desktopTargetMu.Unlock()
-		snap := ActiveDesktopTarget{
-			Target:    spec.Raw,
-			Name:      formatVirtualTargetName("local", spec.VirtualSlot),
-			Temporary: false,
-		}
+		snap := ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName("local", spec.VirtualSlot), Temporary: false}
 		h.broadcast(Event{Type: "desktop_target", Payload: snap})
 		return snap, nil
 	}
@@ -246,11 +199,8 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 		}
 		return ActiveDesktopTarget{}, fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", spec.NodeID, ErrNodeUpgradeRequired)
 	}
-	if ttl <= 0 {
-		ttl = defaultDesktopTargetTTL
-	}
+	zzSet(ttl <= 0, &ttl, defaultDesktopTargetTTL)
 	exp := time.Now().Add(ttl)
-
 	h.desktopTargetMu.Lock()
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
@@ -259,17 +209,10 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 	h.activeDesktopExpires = exp
 	h.activeDesktopTimer = time.AfterFunc(ttl, h.reconcileActiveDesktopTarget)
 	h.desktopTargetMu.Unlock()
-
-	snap := ActiveDesktopTarget{
-		Target:    spec.Raw,
-		Name:      formatVirtualTargetName(n.Name, spec.VirtualSlot),
-		Temporary: true,
-		ExpiresAt: exp.UTC().Format(time.RFC3339),
-	}
+	snap := ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName(n.Name, spec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}
 	h.broadcast(Event{Type: "desktop_target", Payload: snap})
 	return snap, nil
 }
-
 func (h *Hub) reconcileActiveDesktopTarget() {
 	h.closeMu.Lock()
 	closed := h.closed
@@ -279,7 +222,6 @@ func (h *Hub) reconcileActiveDesktopTarget() {
 	}
 	_ = h.ActiveDesktopTarget()
 }
-
 func (h *Hub) touchActiveDesktopTarget(target string) {
 	spec := desktop.ParseTarget(target)
 	if spec.IsLocal() {
@@ -298,33 +240,20 @@ func (h *Hub) touchActiveDesktopTarget(target string) {
 	h.activeDesktopExpires = exp
 	h.activeDesktopTimer = time.AfterFunc(defaultDesktopTargetTTL, h.reconcileActiveDesktopTarget)
 	h.desktopTargetMu.Unlock()
-
 	if n, ok := h.findRemoteDesktopNode(curSpec.NodeID); ok {
-		h.broadcast(Event{
-			Type: "desktop_target",
-			Payload: ActiveDesktopTarget{
-				Target:    curSpec.Raw,
-				Name:      formatVirtualTargetName(n.Name, curSpec.VirtualSlot),
-				Temporary: true,
-				ExpiresAt: exp.UTC().Format(time.RFC3339),
-			},
-		})
+		h.broadcast(Event{Type: "desktop_target", Payload: ActiveDesktopTarget{Target: curSpec.Raw, Name: formatVirtualTargetName(n.Name, curSpec.VirtualSlot), Temporary: true, ExpiresAt: exp.UTC().Format(time.RFC3339)}})
 	}
 }
-
 func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, error) {
-	raw := strings.TrimSpace(explicitTarget)
-	boundFromBot := false
+	raw, boundFromBot := strings.TrimSpace(explicitTarget), false
 	if raw == "" && strings.TrimSpace(botID) != "" {
 		if bot, ok := h.GetBot(botID); ok && strings.TrimSpace(bot.DesktopTarget) != "" {
-			raw = bot.DesktopTarget
-			boundFromBot = true
+			raw, boundFromBot = bot.DesktopTarget, true
 		}
 	}
 	if raw == "" {
 		return h.ActiveDesktopTarget().Target, nil
 	}
-
 	spec := desktop.ParseTarget(raw)
 	if spec.IsLocalFor(h.HostID()) {
 		if spec.IsVirtualSlot() && (h.localDeskPool == nil || !h.localDeskPool.VirtualSupported()) {
@@ -332,7 +261,6 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 		}
 		return spec.Raw, nil
 	}
-
 	n, ok := h.findRemoteDesktopNode(spec.NodeID)
 	if !ok {
 		if boundFromBot {
@@ -354,7 +282,6 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	}
 	return spec.Raw, nil
 }
-
 func (h *Hub) ResolveTaskDesktopTarget(taskID string) string {
 	if h == nil {
 		return ""
@@ -387,7 +314,6 @@ func (h *Hub) ResolveTaskDesktopTarget(taskID string) string {
 	}
 	return ""
 }
-
 func (h *Hub) BrowserProfileDir(botID string) string {
 	base := ""
 	if h.cfg != nil && strings.TrimSpace(h.cfg.StateFile) != "" {
@@ -399,7 +325,6 @@ func (h *Hub) BrowserProfileDir(botID string) string {
 	}
 	return filepath.Join(base, "browsers", botID)
 }
-
 func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 	env := make(map[string]string)
 	if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" {
@@ -425,34 +350,28 @@ func (h *Hub) botBrowserEnv(bot config.BotConfig) map[string]string {
 	}
 	return env
 }
-
 func (h *Hub) GetBotBrowserInfo(botID string) (session string, isolated bool, boundNodeID string, boundSlot string) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
 		return "", false, "", ""
 	}
 	session = strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"])
-	if session == "" {
-		session = "bot-" + bot.ID
-	}
+	zzSet(session == "", &session, "bot-"+bot.ID)
 	isolated = bot.EffectiveBrowserMode() == "isolated"
 	if strings.TrimSpace(bot.DesktopTarget) != "" {
 		spec := desktop.ParseTarget(bot.DesktopTarget)
 		if !spec.IsLocalFor(h.HostID()) {
-			boundNodeID = spec.NodeID
-			boundSlot = spec.VirtualSlot
+			boundNodeID, boundSlot = spec.NodeID, spec.VirtualSlot
 		}
 	}
 	return session, isolated, boundNodeID, boundSlot
 }
-
 func closeBotBrowserSession(botID string) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
 	closeBrowserSession("bot-" + botID)
 }
-
 func (h *Hub) closeBrowserSession(session string) {
 	if h != nil && h.closeBrowserSessionFn != nil {
 		h.closeBrowserSessionFn(session)
@@ -460,7 +379,6 @@ func (h *Hub) closeBrowserSession(session string) {
 	}
 	closeBrowserSession(session)
 }
-
 func closeBrowserSession(session string) {
 	session = strings.TrimSpace(session)
 	if session == "" {
@@ -474,17 +392,14 @@ func closeBrowserSession(session string) {
 	defer cancel()
 	_ = exec.CommandContext(ctx, bin, "--session", session, "close").Run()
 }
-
 func newTaskBrowserSession(botID string) string {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return fmt.Sprintf("bot-%s-%s", strings.TrimSpace(botID), hex.EncodeToString(b[:]))
 }
-
 func (h *Hub) ActiveDesktopTaskBot(target string) string {
 	selfHostID := h.HostID()
-	key := desktop.CanonicalTarget(target, selfHostID)
-	spec := desktop.ParseTarget(target)
+	key, spec := desktop.CanonicalTarget(target, selfHostID), desktop.ParseTarget(target)
 	h.desktopTaskMu.Lock()
 	defer h.desktopTaskMu.Unlock()
 	if id := h.activeDesktopTasks[key]; id != "" {
@@ -495,7 +410,6 @@ func (h *Hub) ActiveDesktopTaskBot(target string) string {
 	}
 	return ""
 }
-
 func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harness.TurnResult, error) {
 	res, err := h.RunDesktopTaskResult(ctx, req)
 	if res != nil && res.Turn != nil {
@@ -503,7 +417,6 @@ func (h *Hub) RunDesktopTask(ctx context.Context, req DesktopTaskRequest) (*harn
 	}
 	return nil, err
 }
-
 func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) (*DesktopTaskResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -523,15 +436,10 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	if err != nil {
 		return nil, err
 	}
-	isBrowserMode := mode == DesktopTaskModeBrowser
-
-	delivery := state.TaskDeliverySilent
-	managedDelivery := true
+	isBrowserMode, delivery, managedDelivery := mode == DesktopTaskModeBrowser, state.TaskDeliverySilent, true
 	if req.Async {
 		delivery = strings.ToLower(strings.TrimSpace(req.Delivery))
-		if delivery == "" {
-			delivery = state.TaskDeliveryWake
-		}
+		delivery = cmp.Or(delivery, state.TaskDeliveryWake)
 		switch delivery {
 		case state.TaskDeliveryWake, state.TaskDeliveryReceipt, state.TaskDeliverySilent:
 		default:
@@ -545,20 +453,16 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			return nil, fmt.Errorf("invalid delivery %q (expected wake, receipt, or silent)", req.Delivery)
 		}
 	}
-
 	deskHarness, deskModel := h.DesktopWorkerSnapshot()
 	if strings.TrimSpace(deskModel) == "" {
 		return nil, ErrDesktopModelNotConfigured
 	}
-
 	target, err := h.ResolveBotDesktopTarget(botID, req.Target)
 	if err != nil {
 		return nil, err
 	}
-	selfHostID := h.HostID()
-	spec := desktop.ParseTarget(target)
-	isLocalTarget := spec.IsLocalFor(selfHostID)
-	coordTarget := target
+	selfHostID, spec := h.HostID(), desktop.ParseTarget(target)
+	isLocalTarget, coordTarget := spec.IsLocalFor(selfHostID), target
 	if isLocalTarget {
 		if spec.IsVirtualSlot() {
 			coordTarget = "virtual:" + spec.VirtualSlot
@@ -566,21 +470,16 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			coordTarget = "local"
 		}
 	}
-
-	var (
-		taskEnv            map[string]string
-		browserSession     string
-		lockKey            string
-		lockAcquired       bool
-		releaseEngineLease func()
-		cuWorkdir          string
-
-		leaseMu       sync.Mutex
-		activeTaskID  string
-		leaseReleased bool
-		cleanupOnce   sync.Once
-		handedOff     bool
-	)
+	var taskEnv map[string]string
+	var browserSession, lockKey string
+	var lockAcquired bool
+	var releaseEngineLease func()
+	var cuWorkdir string
+	var leaseMu sync.Mutex
+	var activeTaskID string
+	var leaseReleased bool
+	var cleanupOnce sync.Once
+	var handedOff bool
 	getActiveTaskID := func() string {
 		leaseMu.Lock()
 		defer leaseMu.Unlock()
@@ -589,10 +488,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	releaseDesktopResources := func(tid string) {
 		cleanupOnce.Do(func() {
 			leaseMu.Lock()
-			leaseReleased = true
-			if tid == "" {
-				tid = activeTaskID
-			}
+			leaseReleased, tid = true, cmp.Or(tid, activeTaskID)
 			leaseMu.Unlock()
 			if isBrowserMode && isLocalTarget && browserSession != "" {
 				go h.closeBrowserSession(browserSession)
@@ -619,25 +515,20 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			h.cleanupDesktopWorkdir(tid, cuWorkdir)
 		}
 	}()
-
 	if isBrowserMode {
 		browserSession = newTaskBrowserSession(botID)
-		taskEnv = map[string]string{
-			"AGENT_BROWSER_SESSION": browserSession,
-		}
+		taskEnv = map[string]string{"AGENT_BROWSER_SESSION": browserSession}
 	} else {
 		lockKey = desktop.CanonicalTarget(target, selfHostID)
 		if !isLocalTarget {
 			h.touchActiveDesktopTarget(spec.HostKey())
 		}
-
 		h.desktopTaskMu.Lock()
 		if holder := h.activeDesktopTasks[lockKey]; holder != "" {
 			h.desktopTaskMu.Unlock()
 			return nil, h.desktopTaskBusyError(target, coordTarget, holder)
 		}
 		h.desktopTaskMu.Unlock()
-
 		waitCtx := ctx
 		var cancelWait context.CancelFunc
 		if req.TimeoutSec > 0 {
@@ -683,19 +574,16 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if cancelWait != nil {
 			cancelWait()
 		}
-
 		h.desktopTaskMu.Lock()
 		if holder := h.activeDesktopTasks[lockKey]; holder != "" {
 			h.desktopTaskMu.Unlock()
 			return nil, h.desktopTaskBusyError(target, coordTarget, holder)
 		}
-		h.activeDesktopTasks[lockKey] = botID
-		lockAcquired = true
+		h.activeDesktopTasks[lockKey], lockAcquired = botID, true
 		h.desktopTaskMu.Unlock()
 		if h.desktop != nil {
 			h.desktop.BeginAITask(coordTarget, botID, h.BotName(botID), "", selfHostID)
 		}
-
 		if isLocalTarget && h.localDeskPool != nil {
 			eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot)
 			if err != nil {
@@ -715,59 +603,37 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			}
 		}
 	}
-
 	cuWorkdir, err = os.MkdirTemp("", "pebble-cu-*")
 	if err != nil {
 		return nil, fmt.Errorf("create computer-use workdir: %w", err)
 	}
-
 	var lines []string
 	if isBrowserMode {
-		lines = append(lines,
-			"[Computer Use Worker · Browser]",
-			fmt.Sprintf("Target: %s", target),
-		)
+		lines = append(lines, "[Computer Use Worker · Browser]", fmt.Sprintf("Target: %s", target))
 		if browserSession != "" {
 			lines = append(lines, fmt.Sprintf("Browser session: %s", browserSession))
 		}
 		if app := strings.TrimSpace(req.App); app != "" {
 			lines = append(lines, fmt.Sprintf("Target app: %s", app))
 		}
-		lines = append(lines,
-			"Tools & Rules:",
-			"- Complete this web/browser task using `agent-browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.",
-			"- Prefer headless `agent-browser` for background/read-only work, or `agent-browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.",
-			"- Save tokens: prefer compact interactive snapshots (`agent-browser snapshot -i -c`) and targeted text extraction (`agent-browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
+		lines = append(
+			lines, "Tools & Rules:", "- Complete this web/browser task using `agent-browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.", "- Prefer headless `agent-browser` for background/read-only work, or `agent-browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.", "- Save tokens: prefer compact interactive snapshots (`agent-browser snapshot -i -c`) and targeted text extraction (`agent-browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
 			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user chooses 'Remote desktop' (`status='takeover_requested'`), escalate to `request_takeover` or report that clearly for visible desktop takeover.",
-			"- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.",
-			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
-			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.",
-			"",
-			"Goal:",
-			goal,
+			"- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
+			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal,
 		)
 	} else {
-		lines = append(lines,
-			"[Computer Use Worker · Desktop]",
-			fmt.Sprintf("Target desktop: %s", target),
-		)
+		lines = append(lines, "[Computer Use Worker · Desktop]", fmt.Sprintf("Target desktop: %s", target))
 		if app := strings.TrimSpace(req.App); app != "" {
 			lines = append(lines, fmt.Sprintf("Target app: %s", app))
 		}
-		lines = append(lines,
-			"Tools & Rules:",
-			"- Operate ONLY on the visible desktop using `agent-desktop` (GUI apps via accessibility-tree `snapshot` + `@ref`) or `agent-browser` (visible browser: `--auto-connect --pin-tab` in attach/auto mode, or `--headed` when isolated/takeover needed; never launch headless browsers). On remote targets, run commands via `node_exec`.",
-			"- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `agent-browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
+		lines = append(
+			lines, "Tools & Rules:", "- Operate ONLY on the visible desktop using `agent-desktop` (GUI apps via accessibility-tree `snapshot` + `@ref`) or `agent-browser` (visible browser: `--auto-connect --pin-tab` in attach/auto mode, or `--headed` when isolated/takeover needed; never launch headless browsers). On remote targets, run commands via `node_exec`.", "- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `agent-browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
 			"- Inspect the current UI state before clicking/typing; verify the final state after acting.",
 			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. Only call `request_takeover(reason=...)` if the user clicks 'Remote desktop' (`status='takeover_requested'`) or for visual/hardware steps that cannot be entered as text (QR code, CAPTCHA, Passkey/biometrics, payment confirmation); right after calling `request_takeover`, immediately stop calling tools and end this turn so the task remains paused and automatically resumes once the user clicks 'Done & Resume AI'.",
-			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
-			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was done and observed; if blocked by something outside visible desktop scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.",
-			"",
-			"Goal:",
-			goal,
+			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.", "- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was done and observed; if blocked by something outside visible desktop scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.", "", "Goal:", goal,
 		)
 	}
-
 	title := firstLineSummary(goal, 80)
 	if app := strings.TrimSpace(req.App); app != "" {
 		title = app + ": " + title
@@ -776,34 +642,15 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	var onFinished func(state.BotTask)
 	if req.Async {
-		onFinished = func(finished state.BotTask) {
-			releaseDesktopResources(finished.ID)
-		}
+		onFinished = func(finished state.BotTask) { releaseDesktopResources(finished.ID) }
 	}
 	task, err := h.SpawnTask(ctx, TaskSpawnRequest{
-		BotID:           botID,
-		Kind:            state.TaskKindDesktop,
-		Title:           title,
-		Prompt:          strings.Join(lines, "\n"),
-		DeviceID:        target,
-		Workdir:         cuWorkdir,
-		Harness:         deskHarness,
-		Model:           deskModel,
-		PermissionMode:  config.PermissionModeAuto,
-		Delivery:        delivery,
-		MCPRole:         "computer_use",
-		TimeoutSec:      req.TimeoutSec,
-		ExtraEnv:        taskEnv,
-		ManagedDelivery: managedDelivery,
-		OnFinished:      onFinished,
+		BotID: botID, Kind: state.TaskKindDesktop, Title: title, Prompt: strings.Join(lines, "\n"), DeviceID: target, Workdir: cuWorkdir, Harness: deskHarness, Model: deskModel, PermissionMode: config.PermissionModeAuto, Delivery: delivery, MCPRole: "computer_use", TimeoutSec: req.TimeoutSec, ExtraEnv: taskEnv, ManagedDelivery: managedDelivery, OnFinished: onFinished,
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
-			prefix := "desktop:"
-			if isBrowserMode {
-				prefix = "browser:"
-			}
+			prefix := zzPick(isBrowserMode, "browser:", "desktop:")
 			tool := prefix + toolName
 			h.emitLiveToolStepByBot(botID, tool)
 		},
@@ -818,14 +665,11 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		h.desktop.BeginAITask(coordTarget, botID, h.BotName(botID), task.ID, selfHostID)
 	}
 	leaseMu.Unlock()
-
 	if req.Async {
 		handedOff = true
-		taskID := task.ID
-		workdir := cuWorkdir
+		taskID, workdir := task.ID, cuWorkdir
 		watchAsync := func() {
-			finished, waitErr := h.WaitTask(h.TurnContext(), taskID)
-			if waitErr != nil || !state.IsTaskTerminalStatus(finished.Status) {
+			if finished, waitErr := h.WaitTask(h.TurnContext(), taskID); waitErr != nil || !state.IsTaskTerminalStatus(finished.Status) {
 				return
 			}
 			releaseDesktopResources(taskID)
@@ -838,59 +682,16 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if delivery == state.TaskDeliveryWake {
 			msg = fmt.Sprintf("Desktop task started in background (taskId=%s, mode=%s, target=%s, delivery=wake). It will automatically wake this session when finished.", task.ID, mode, target)
 		}
-		return &DesktopTaskResult{
-			Async:    true,
-			TaskID:   task.ID,
-			Status:   task.Status,
-			Target:   target,
-			Mode:     mode,
-			Delivery: delivery,
-			Message:  msg,
-			Task:     task,
-			Turn: &harness.TurnResult{
-				BotID:    botID,
-				Provider: task.Harness,
-				Model:    task.Model,
-				Text:     msg,
-			},
-		}, nil
+		return &DesktopTaskResult{Async: true, TaskID: task.ID, Status: task.Status, Target: target, Mode: mode, Delivery: delivery, Message: msg, Task: task, Turn: &harness.TurnResult{BotID: botID, Provider: task.Harness, Model: task.Model, Text: msg}}, nil
 	}
-
 	finished, waitErr := h.WaitTask(ctx, task.ID)
 	if waitErr != nil {
 		_, _ = h.CancelTask(task.ID)
 		turnRes := &harness.TurnResult{BotID: botID, Provider: task.Harness, Model: task.Model}
-		return &DesktopTaskResult{
-			Async:  false,
-			TaskID: task.ID,
-			Status: state.TaskStatusCancelled,
-			Target: target,
-			Mode:   mode,
-			Turn:   turnRes,
-		}, waitErr
+		return &DesktopTaskResult{Async: false, TaskID: task.ID, Status: state.TaskStatusCancelled, Target: target, Mode: mode, Turn: turnRes}, waitErr
 	}
-	res := &harness.TurnResult{
-		BotID:      botID,
-		SessionID:  finished.RuntimeSessionID,
-		Provider:   finished.Harness,
-		Model:      finished.Model,
-		Text:       finished.Output,
-		Tools:      finished.Tools,
-		DurationMs: finished.DurationMs,
-		Usage: harness.Usage{
-			CostUSD:      finished.CostUSD,
-			InputTokens:  finished.InputTokens,
-			OutputTokens: finished.OutputTokens,
-		},
-	}
-	out := &DesktopTaskResult{
-		Async:  false,
-		TaskID: task.ID,
-		Status: finished.Status,
-		Target: target,
-		Mode:   mode,
-		Turn:   res,
-	}
+	res := &harness.TurnResult{BotID: botID, SessionID: finished.RuntimeSessionID, Provider: finished.Harness, Model: finished.Model, Text: finished.Output, Tools: finished.Tools, DurationMs: finished.DurationMs, Usage: harness.Usage{CostUSD: finished.CostUSD, InputTokens: finished.InputTokens, OutputTokens: finished.OutputTokens}}
+	out := &DesktopTaskResult{Async: false, TaskID: task.ID, Status: finished.Status, Target: target, Mode: mode, Turn: res}
 	switch finished.Status {
 	case state.TaskStatusCancelled:
 		return out, context.Canceled
@@ -900,7 +701,6 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		return out, nil
 	}
 }
-
 func (h *Hub) desktopTaskBusyError(target, coordTarget, holder string) error {
 	if h != nil && h.desktop != nil {
 		for _, item := range h.desktop.ListTakeovers() {
@@ -914,19 +714,13 @@ func (h *Hub) desktopTaskBusyError(target, coordTarget, holder string) error {
 	}
 	return fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
 }
-
 func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequest) {
 	if h == nil || req == nil || task.Kind != state.TaskKindDesktop {
 		return
 	}
-	target := strings.TrimSpace(task.DeviceID)
-	if target == "" {
-		target = "local"
-	}
-	selfHostID := h.HostID()
+	target, selfHostID := cmp.Or(strings.TrimSpace(task.DeviceID), "local"), h.HostID()
 	spec := desktop.ParseTarget(target)
-	isLocalTarget := spec.IsLocalFor(selfHostID)
-	coordTarget := target
+	isLocalTarget, coordTarget := spec.IsLocalFor(selfHostID), target
 	if isLocalTarget {
 		if spec.IsVirtualSlot() {
 			coordTarget = "virtual:" + spec.VirtualSlot
@@ -934,22 +728,17 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			coordTarget = "local"
 		}
 	}
-
 	browserSession := strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"])
 	isBrowserMode := browserSession != ""
-
-	var (
-		lockKey            string
-		lockAcquired       bool
-		releaseEngineLease func()
-		cleanupOnce        sync.Once
-	)
+	var lockKey string
+	var lockAcquired bool
+	var releaseEngineLease func()
+	var cleanupOnce sync.Once
 	if !isBrowserMode {
 		lockKey = desktop.CanonicalTarget(target, selfHostID)
 		h.desktopTaskMu.Lock()
 		if h.activeDesktopTasks[lockKey] == "" {
-			h.activeDesktopTasks[lockKey] = task.BotID
-			lockAcquired = true
+			h.activeDesktopTasks[lockKey], lockAcquired = task.BotID, true
 		}
 		h.desktopTaskMu.Unlock()
 		if lockAcquired {
@@ -963,9 +752,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			}
 		}
 	}
-
-	workdir := strings.TrimSpace(task.Workdir)
-	prevOnFinished := req.OnFinished
+	workdir, prevOnFinished := strings.TrimSpace(task.Workdir), req.OnFinished
 	req.OnFinished = func(finished state.BotTask) {
 		cleanupOnce.Do(func() {
 			if isBrowserMode && isLocalTarget && browserSession != "" {
@@ -986,9 +773,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			}
 			if workdir != "" {
 				fid := finished.ID
-				cleanup := func() {
-					h.cleanupDesktopWorkdir(fid, workdir)
-				}
+				cleanup := func() { h.cleanupDesktopWorkdir(fid, workdir) }
 				if !h.GoBackground(cleanup) {
 					go cleanup()
 				}
@@ -998,14 +783,10 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			prevOnFinished(finished)
 		}
 	}
-
 	prevOnToolUse := req.OnToolUse
 	req.OnToolUse = func(toolName string) {
 		if toolName != "" {
-			prefix := "desktop:"
-			if isBrowserMode {
-				prefix = "browser:"
-			}
+			prefix := zzPick(isBrowserMode, "browser:", "desktop:")
 			h.emitLiveToolStepByBot(task.BotID, prefix+toolName)
 		}
 		if prevOnToolUse != nil {
@@ -1013,7 +794,6 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 		}
 	}
 }
-
 func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
 	if dir == "" {
 		return

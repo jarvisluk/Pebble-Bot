@@ -32,18 +32,12 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 	msg, err := s.hub.CreateChatCard(botID, req)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, hub.ErrBotNotFound) {
-			status = http.StatusNotFound
-		}
+		zzIf(errors.Is(err, hub.ErrBotNotFound), func() { status = http.StatusNotFound })
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"message": msg,
-		"card":    msg.Card,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg, "card": msg.Card})
 }
-
 func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot respond to interactive cards"})

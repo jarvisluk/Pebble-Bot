@@ -4,11 +4,15 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bytes"
+	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,17 +28,12 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
-				sts[i].LatestStage = nil
-				sts[i].LiveTurn = nil
+				sts[i].LatestStage, sts[i].LiveTurn = nil, nil
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"bots":   sts,
-		"server": s.serverInfoForRequest(r),
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"bots": sts, "server": s.serverInfoForRequest(r)})
 }
-
 func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	var req hub.CreateBotRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -62,8 +61,7 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if pt := strings.TrimSpace(req.ProjectTarget); pt != "" {
-				pid, _ := config.ParseProjectTarget(pt)
-				if pid != "" && !p.canAccessProject(pid) {
+				if pid, _ := config.ParseProjectTarget(pt); pid != "" && !p.canAccessProject(pid) {
 					writeJSON(w, http.StatusForbidden, map[string]any{"error": "projectTarget exceeds caller project scope"})
 					return
 				}
@@ -85,7 +83,6 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, st)
 }
-
 func (s *HTTPServer) handleBotDetail(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
@@ -99,7 +96,6 @@ func (s *HTTPServer) handleBotDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
-
 func etagMatches(ifNoneMatch, etag string) bool {
 	if ifNoneMatch == "" || etag == "" {
 		return false
@@ -107,16 +103,25 @@ func etagMatches(ifNoneMatch, etag string) bool {
 	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
 	for part := range strings.SplitSeq(ifNoneMatch, ",") {
 		cand := strings.TrimSpace(part)
-		if cand == "*" {
-			return true
-		}
-		if strings.TrimPrefix(cand, "W/") == target {
+		if cand == "*" || strings.TrimPrefix(cand, "W/") == target {
 			return true
 		}
 	}
 	return false
 }
-
+func formatMessagesETag(botID, epoch string, ver uint64, limit int) string {
+	var buf [128]byte
+	b := append(buf[:0], `"m-`...)
+	b = append(b, botID...)
+	b = append(b, '-')
+	b = append(b, epoch...)
+	b = append(b, '-')
+	b = strconv.AppendUint(b, ver, 10)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, int64(limit), 10)
+	b = append(b, '"')
+	return string(b)
+}
 func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
@@ -124,9 +129,11 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := 200
-	if q := r.URL.Query().Get("limit"); q != "" {
-		if n, err := strconv.Atoi(q); err == nil && n > 0 {
-			limit = n
+	if strings.Contains(r.URL.RawQuery, "limit=") {
+		if q := r.URL.Query().Get("limit"); q != "" {
+			if n, err := strconv.Atoi(q); err == nil && n > 0 {
+				limit = n
+			}
 		}
 	}
 	epoch, ver, err := s.hub.MessagesVersion(botID)
@@ -134,24 +141,67 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	etag := fmt.Sprintf(`"m-%s-%s-%d-%d"`, botID, epoch, ver, limit)
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-cache")
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+	etag, h := formatMessagesETag(botID, epoch, ver, limit), w.Header()
+	h.Set("ETag", etag)
+	h.Set("Cache-Control", "no-cache")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && etagMatches(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	msgs, err := s.hub.Messages(botID, limit)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+	ckey := botMsgHTTPCacheKey{botID: botID, limit: limit}
+	s.botMsgHTTPMu.RLock()
+	ent, cached := s.botMsgHTTPCache[ckey]
+	s.botMsgHTTPMu.RUnlock()
+	if !cached || ent.epoch != epoch || ent.ver != ver {
+		msgs, err := s.hub.Messages(botID, limit)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		var rawBuf bytes.Buffer
+		rawBuf.Grow(1024)
+		if err := json.NewEncoder(&rawBuf).Encode(map[string]any{"messages": msgs}); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		rawBytes := rawBuf.Bytes()
+		var gzBytes []byte
+		if len(rawBytes) >= gzipMinBytes {
+			var gzBuf bytes.Buffer
+			gzBuf.Grow(len(rawBytes)/4 + 128)
+			gzw := gzipWriterPool.Get().(*gzip.Writer)
+			gzw.Reset(&gzBuf)
+			_, _ = gzw.Write(rawBytes)
+			_ = gzw.Close()
+			gzw.Reset(io.Discard)
+			gzipWriterPool.Put(gzw)
+			gzBytes = gzBuf.Bytes()
+		}
+		ent = botMsgHTTPCacheEntry{epoch: epoch, ver: ver, raw: rawBytes, gz: gzBytes}
+		if _, curVer, vErr := s.hub.MessagesVersion(botID); vErr == nil && curVer == ver {
+			s.botMsgHTTPMu.Lock()
+			if s.botMsgHTTPCache == nil || len(s.botMsgHTTPCache) >= 64 {
+				s.botMsgHTTPCache = make(map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry, 16)
+			}
+			s.botMsgHTTPCache[ckey] = ent
+			s.botMsgHTTPMu.Unlock()
+		}
+	}
+	h.Set("Content-Type", "application/json")
+	if gw, ok := w.(*gzipResponseWriter); ok && len(ent.gz) > 0 && !gw.wroteHeader && h.Get("Content-Encoding") == "" {
+		gw.wroteHeader, gw.decided = true, true
+		addVaryAcceptEncoding(h)
+		h.Set("Content-Encoding", "gzip")
+		h.Set("ETag", "W/"+etag)
+		gw.ResponseWriter.WriteHeader(http.StatusOK)
+		_, _ = gw.ResponseWriter.Write(ent.gz)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(ent.raw)
 }
-
 func (s *HTTPServer) handleBotCollabMessages(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	peerID := r.PathValue("peerId")
+	botID, peerID := r.PathValue("id"), r.PathValue("peerId")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && (s.hub.IsPrivateFor(botID, p.BotID) || s.hub.IsPrivateFor(peerID, p.BotID)) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot collaboration messages are private"})
 		return
@@ -238,7 +288,6 @@ func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(con
 		return zero, nil, true
 	}
 }
-
 func runDetachedWithTimeout[T any](h *hub.Hub, reqCtx, baseCtx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error, bool) {
 	return runDetached(h, reqCtx, baseCtx, func(ctx context.Context) (T, error) {
 		tctx, cancel := context.WithTimeout(ctx, timeout)
@@ -246,7 +295,6 @@ func runDetachedWithTimeout[T any](h *hub.Hub, reqCtx, baseCtx context.Context, 
 		return fn(tctx)
 	})
 }
-
 func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	var req messageReq
@@ -258,7 +306,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "message or mediaIds is required"})
 		return
 	}
-
 	callerTaskID := strings.TrimSpace(req.FromTaskID)
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
 		req.FromBotID = p.BotID
@@ -266,7 +313,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 			callerTaskID = p.TaskID
 		}
 	}
-
 	if req.FromBotID != "" {
 		workCtx := s.hub.TurnContext()
 		if callerTaskID != "" {
@@ -322,20 +368,13 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-
 	src := req.Source
-	if src == "" {
-		src = "web"
-	}
+	src = cmp.Or(src, "web")
 	if strings.TrimSpace(src) == "auto_compact" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
 		return
 	}
-	opts := hub.SendOptions{
-		Source:       src,
-		MediaIDs:     req.MediaIDs,
-		DeliveryMode: req.Mode,
-	}
+	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
 		if err != nil {
@@ -369,7 +408,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
 		return s.hub.HandleInput(ctx, botID, req.Message, opts)
 	})
@@ -390,7 +428,6 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleBotCommands(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
@@ -419,15 +456,13 @@ func (s *HTTPServer) handleBotCommands(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"commands": cmds})
 }
-
 func (s *HTTPServer) handleBotMentions(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace mentions are private"})
 		return
 	}
-	q := r.URL.Query().Get("q")
-	limit := 30
+	q, limit := r.URL.Query().Get("q"), 30
 	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
 		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 && n <= 100 {
 			limit = n
@@ -447,15 +482,13 @@ func (s *HTTPServer) handleBotMentions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
 func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 	var upd hub.BotUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&upd); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	botID := r.PathValue("id")
-	strict := queryBool(r, "strict")
+	botID, strict := r.PathValue("id"), queryBool(r, "strict")
 	vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer vcancel()
 	preview, err := s.hub.ValidateBotUpdate(vctx, botID, upd, strict)
@@ -469,7 +502,6 @@ func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, preview)
 }
-
 func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	var upd hub.BotUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&upd); err != nil {
@@ -505,8 +537,7 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			}
 			if upd.ProjectTarget != nil {
 				if pt := strings.TrimSpace(*upd.ProjectTarget); pt != "" {
-					pid, _ := config.ParseProjectTarget(pt)
-					if pid != "" && !p.canAccessProject(pid) {
+					if pid, _ := config.ParseProjectTarget(pt); pid != "" && !p.canAccessProject(pid) {
 						writeJSON(w, http.StatusForbidden, map[string]any{"error": "projectTarget exceeds caller project scope"})
 						return
 					}
@@ -514,8 +545,7 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	validate := queryBool(r, "validate")
-	dryRun := queryBool(r, "dryRun")
+	validate, dryRun := queryBool(r, "validate"), queryBool(r, "dryRun")
 	if validate || dryRun {
 		vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer vcancel()
@@ -544,10 +574,8 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-
 func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
-	botID := r.PathValue("id")
-	actor := "admin"
+	botID, actor := r.PathValue("id"), "admin"
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		if !p.CanManageBots || p.TaskID != "" {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "deleting bots is restricted to the primary bot during direct user turns"})
@@ -562,8 +590,7 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.hub.DeleteBotWithActor(botID, actor); err != nil {
-		status := http.StatusBadRequest
-		code := ""
+		status, code := http.StatusBadRequest, ""
 		if errors.Is(err, hub.ErrBotNotFound) {
 			status = http.StatusNotFound
 		} else if errors.Is(err, hub.ErrCannotDeletePrimaryBot) {
@@ -578,7 +605,6 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashed": true, "retentionDays": 7})
 }
-
 func (s *HTTPServer) handleListTrashedBots(w http.ResponseWriter, r *http.Request) {
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && (!p.CanManageBots || p.TaskID != "") {
@@ -600,12 +626,8 @@ func (s *HTTPServer) handleListTrashedBots(w http.ResponseWriter, r *http.Reques
 		}
 		items = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"bots":          items,
-		"retentionDays": 7,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"bots": items, "retentionDays": 7})
 }
-
 func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Request) {
 	botID := strings.TrimSpace(r.PathValue("id"))
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
@@ -629,7 +651,6 @@ func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-
 func (s *HTTPServer) handlePurgeTrashedBot(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "permanently deleting trashed bots requires admin permission"})
@@ -646,7 +667,6 @@ func (s *HTTPServer) handlePurgeTrashedBot(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": true})
 }
-
 func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	ok, err := s.hub.Interrupt(r.PathValue("id"))
 	if err != nil {
@@ -655,7 +675,6 @@ func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"interrupted": ok})
 }
-
 func (s *HTTPServer) ensureBotQueueAccess(w http.ResponseWriter, r *http.Request, botID string) bool {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot manage another bot's queue"})
@@ -663,7 +682,6 @@ func (s *HTTPServer) ensureBotQueueAccess(w http.ResponseWriter, r *http.Request
 	}
 	return true
 }
-
 func (s *HTTPServer) handleBotQueueDelete(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if !s.ensureBotQueueAccess(w, r, botID) {
@@ -684,7 +702,6 @@ func (s *HTTPServer) handleBotQueueDelete(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if !s.ensureBotQueueAccess(w, r, botID) {
@@ -704,13 +721,11 @@ func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request
 	}
 	item, err := s.hub.UpdateBotQueueItem(botID, itemID, body.Text)
 	if err != nil {
-		status := http.StatusBadRequest
-		code := ""
+		status, code := http.StatusBadRequest, ""
 		if errors.Is(err, hub.ErrBotNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
 			status = http.StatusNotFound
 		} else if errors.Is(err, hub.ErrQueueItemNotEditable) {
-			status = http.StatusForbidden
-			code = "queue_item_not_editable"
+			status, code = http.StatusForbidden, "queue_item_not_editable"
 		}
 		resp := map[string]any{"error": err.Error()}
 		if code != "" {
@@ -721,7 +736,6 @@ func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"item": item})
 }
-
 func (s *HTTPServer) handleBotQueueSteer(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if !s.ensureBotQueueAccess(w, r, botID) {
@@ -750,7 +764,6 @@ func (s *HTTPServer) handleBotQueueSteer(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
-
 func (s *HTTPServer) handleBotQueueResume(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if !s.ensureBotQueueAccess(w, r, botID) {
@@ -766,14 +779,10 @@ func (s *HTTPServer) handleBotQueueResume(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	expectedSecret := s.webhookSecret()
 	if expectedSecret == "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{
-			"error": "webhook secret must be configured before accepting webhook requests",
-			"code":  "webhook_secret_required",
-		})
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "webhook secret must be configured before accepting webhook requests", "code": "webhook_secret_required"})
 		return
 	}
 	got := r.Header.Get("X-Webhook-Secret")
@@ -784,7 +793,6 @@ func (s *HTTPServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid webhook secret"})
 		return
 	}
-
 	botID := r.PathValue("id")
 	var payload map[string]any
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
@@ -793,7 +801,6 @@ func (s *HTTPServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	pretty, _ := json.MarshalIndent(payload, "", "  ")
 	prompt := fmt.Sprintf("[Webhook Event]\n```json\n%s\n```", string(pretty))
-
 	res, err, disconnected := runDetached(s.hub, r.Context(), s.hub.TurnContext(), func(ctx context.Context) (*harness.TurnResult, error) {
 		return s.hub.Send(ctx, botID, prompt, hub.SendOptions{Source: "webhook"})
 	})

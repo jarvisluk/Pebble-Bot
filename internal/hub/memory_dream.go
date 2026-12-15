@@ -45,14 +45,10 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 	} else {
 		targets = h.Bots()
 	}
-
 	h.lanesMu.RLock()
-	memCfg := h.cfg.Memory
-	bgConfigured := h.resolveBackgroundTargetLocked(nil).configured
+	memCfg, bgConfigured := h.cfg.Memory, h.resolveBackgroundTargetLocked(nil).configured
 	h.lanesMu.RUnlock()
-	minNew := memCfg.EffectiveDreamMinNewMessages()
-
-	results := make([]DreamRunResult, 0, len(targets))
+	minNew, results := memCfg.EffectiveDreamMinNewMessages(), make([]DreamRunResult, 0, len(targets))
 	for _, bot := range targets {
 		if err := ctx.Err(); err != nil {
 			return results, err
@@ -61,14 +57,12 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 	}
 	return results, nil
 }
-
 func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfigured bool, minNew int, force bool) DreamRunResult {
 	res := DreamRunResult{BotID: bot.ID}
 	h.dreamMu.Lock()
 	if h.dreamActive[bot.ID] {
 		h.dreamMu.Unlock()
-		res.Skipped = true
-		res.Reason = "dream already running"
+		res.Skipped, res.Reason = true, "dream already running"
 		return res
 	}
 	h.dreamActive[bot.ID] = true
@@ -80,158 +74,93 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 		h.dreamMu.Unlock()
 		h.notifyDrainState()
 	}()
-
 	cur := h.memory.GetDreamCursor(memory.ScopeBot, bot.ID)
 	excerpts, maxRowID, lastSessID, sessionIDs, msgCount := h.collectDreamMessages(bot.ID, cur.LastMessageRowID)
 	dailyLogs, latestDaily := h.collectRecentDailyLogs(bot.ID, cur.LastDailyDate)
-
 	if !force && msgCount < minNew {
-		res.Skipped = true
-		res.Reason = fmt.Sprintf("only %d new messages (min %d)", msgCount, minNew)
+		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d)", msgCount, minNew)
 		return res
 	}
-
 	var existingItems []memory.Item
-	if list, err := h.memory.Search(ctx, memory.SearchOpts{
-		Scope:  memory.ScopeBot,
-		BotID:  bot.ID,
-		Status: memory.StatusActive,
-		Limit:  100,
-	}); err == nil && list != nil {
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: bot.ID, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
 		existingItems = list.Items
 	}
 	var candidateItems []memory.Item
-	if list, err := h.memory.Search(ctx, memory.SearchOpts{
-		Scope:  memory.ScopeBot,
-		BotID:  bot.ID,
-		Status: memory.StatusCandidate,
-		Limit:  30,
-	}); err == nil && list != nil {
+	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: bot.ID, Status: memory.StatusCandidate, Limit: 30}); err == nil && list != nil {
 		candidateItems = append(candidateItems, list.Items...)
 	}
 	if !bot.PrivateSessions {
-		if list, err := h.memory.Search(ctx, memory.SearchOpts{
-			Scope:  memory.ScopeGlobal,
-			Status: memory.StatusCandidate,
-			Limit:  30,
-		}); err == nil && list != nil {
+		if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeGlobal, Status: memory.StatusCandidate, Limit: 30}); err == nil && list != nil {
 			candidateItems = append(candidateItems, list.Items...)
 		}
 	}
 	dismissed := h.collectDismissedHints(bot.ID)
-
-	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{
-		Scope:           memory.ScopeBot,
-		BotID:           bot.ID,
-		ExistingItems:   existingItems,
-		CandidateItems:  candidateItems,
-		DailyLogs:       dailyLogs,
-		SessionExcerpts: excerpts,
-		DismissedHints:  dismissed,
-		MaxIndexLines:   memory.BotIndexMaxLines,
-	})
-
+	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{Scope: memory.ScopeBot, BotID: bot.ID, ExistingItems: existingItems, CandidateItems: candidateItems, DailyLogs: dailyLogs, SessionExcerpts: excerpts, DismissedHints: dismissed, MaxIndexLines: memory.BotIndexMaxLines})
 	var outputText string
 	if bgConfigured {
-		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{
-			Kind:       BgTaskMemoryDream,
-			BotID:      bot.ID,
-			Prompt:     prompt,
-			TimeoutSec: 180,
-		})
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: bot.ID, Prompt: prompt, TimeoutSec: 180})
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		if bgRes != nil {
-			outputText = bgRes.Text
-		}
+		zzIf(bgRes != nil, func() { outputText = bgRes.Text })
 	} else {
-		turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{
-			Source:         "memory_dream",
-			PermissionMode: config.PermissionModePlan,
-			TimeoutSec:     180,
-			TextOnly:       true,
-		})
+		turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{Source: "memory_dream", PermissionMode: config.PermissionModePlan, TimeoutSec: 180, TextOnly: true})
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		if turnRes != nil {
-			outputText = turnRes.Text
-		}
+		zzIf(turnRes != nil, func() { outputText = turnRes.Text })
 	}
 	plan, err := memory.ParseDreamPlan(outputText)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	if bot.PrivateSessions {
-		sanitizePrivateBotDreamPlan(plan, bot.ID)
-	}
+	zzIf(bot.PrivateSessions, func() { sanitizePrivateBotDreamPlan(plan, bot.ID) })
 	now := time.Now().UTC()
-	applied, err := h.memory.ApplyDreamPlanWithContext(ctx, memory.ScopeBot, bot.ID, plan, now, memory.DreamApplyContext{
-		SourceBotID:     bot.ID,
-		SessionIDs:      sessionIDs,
-		PrivateSessions: bot.PrivateSessions,
-	})
+	applied, err := h.memory.ApplyDreamPlanWithContext(ctx, memory.ScopeBot, bot.ID, plan, now, memory.DreamApplyContext{SourceBotID: bot.ID, SessionIDs: sessionIDs, PrivateSessions: bot.PrivateSessions})
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-
 	nextCur := cur
 	nextCur.LastRunAt = now.Format(time.RFC3339)
-	if maxRowID > nextCur.LastMessageRowID {
-		nextCur.LastMessageRowID = maxRowID
-	}
-	if lastSessID != "" {
-		nextCur.LastSessionID = lastSessID
-	}
-	if latestDaily != "" {
-		nextCur.LastDailyDate = latestDaily
-	}
+	zzIf(maxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = maxRowID })
+	zzIf(lastSessID != "", func() { nextCur.LastSessionID = lastSessID })
+	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
 	nextCur.RunCount++
 	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
-
-	res.Summary = plan.Summary
-	res.DiaryPath = applied.DiaryPath
-	res.IndexPath = applied.IndexPath
-	res.IndexLines = applied.IndexLines
-	res.Applied = applied
+	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
 	return res
 }
-
 func sanitizePrivateBotDreamPlan(plan *memory.DreamPlan, botID string) {
 	if plan == nil {
 		return
 	}
 	for i := range plan.Operations {
 		op := &plan.Operations[i]
-		if strings.EqualFold(strings.TrimSpace(op.Scope), memory.ScopeGlobal) ||
-			(strings.TrimSpace(op.BotID) != "" && strings.TrimSpace(op.BotID) != botID) {
-			op.Scope = memory.ScopeBot
-			op.BotID = botID
-		}
+		zzIf(strings.EqualFold(strings.TrimSpace(op.Scope), memory.ScopeGlobal) || (strings.TrimSpace(op.BotID) != "" && strings.TrimSpace(op.BotID) != botID), func() { op.Scope, op.BotID = memory.ScopeBot, botID })
 	}
 }
-
 func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []string, maxRowID int64, lastSessionID string, sessionIDs []string, count int) {
 	if h.store == nil || h.store.DB() == nil {
 		return nil, sinceRowID, "", nil, 0
 	}
-	rows, err := h.store.DB().Query(`
+	rows, err := h.store.DB().Query(
+		`
 		SELECT id, session_id, role, text, created_at
 		FROM messages
 		WHERE bot_id = ? AND id > ? AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 		ORDER BY id ASC
 		LIMIT 200
-	`, botID, sinceRowID)
+	`,
+		botID, sinceRowID,
+	)
 	if err != nil {
 		return nil, sinceRowID, "", nil, 0
 	}
 	defer rows.Close()
-
 	maxRowID = sinceRowID
 	seenSessions := make(map[string]bool)
 	var lines []string
@@ -241,14 +170,11 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 		if rows.Scan(&rowID, &sessID, &role, &text, &createdAt) != nil {
 			continue
 		}
-		if rowID > maxRowID {
-			maxRowID = rowID
-		}
+		zzIf(rowID > maxRowID, func() { maxRowID = rowID })
 		if sessID != "" {
 			lastSessionID = sessID
 			if !seenSessions[sessID] {
-				seenSessions[sessID] = true
-				sessionIDs = append(sessionIDs, sessID)
+				seenSessions[sessID], sessionIDs = true, append(sessionIDs, sessID)
 			}
 		}
 		count++
@@ -258,12 +184,9 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 		}
 		lines = append(lines, fmt.Sprintf("[%s] %s: %s", createdAt, role, truncateRunes(trimmed, 400)))
 	}
-	if len(lines) > 0 {
-		excerpts = append(excerpts, strings.Join(lines, "\n"))
-	}
+	zzIf(len(lines) > 0, func() { excerpts = append(excerpts, strings.Join(lines, "\n")) })
 	return excerpts, maxRowID, lastSessionID, sessionIDs, count
 }
-
 func readDailyLogWithinMemoryJail(botMemRoot, dailyDir, name string) ([]byte, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return nil, os.ErrPermission
@@ -301,7 +224,6 @@ func readDailyLogWithinMemoryJail(botMemRoot, dailyDir, name string) ([]byte, er
 	}
 	return os.ReadFile(realPath)
 }
-
 func (h *Hub) collectRecentDailyLogs(botID, sinceDate string) (logs []string, latestDate string) {
 	if h.memory == nil {
 		return nil, sinceDate
@@ -323,9 +245,7 @@ func (h *Hub) collectRecentDailyLogs(botID, sinceDate string) (logs []string, la
 		names = append(names, ent.Name())
 	}
 	sort.Strings(names)
-	if len(names) > 7 {
-		names = names[len(names)-7:]
-	}
+	zzIf(len(names) > 7, func() { names = names[len(names)-7:] })
 	latestDate = sinceDate
 	for _, name := range names {
 		d := strings.TrimSuffix(name, filepath.Ext(name))
@@ -337,24 +257,24 @@ func (h *Hub) collectRecentDailyLogs(botID, sinceDate string) (logs []string, la
 			continue
 		}
 		logs = append(logs, truncateRunes(strings.TrimSpace(string(raw)), 2000))
-		if d > latestDate {
-			latestDate = d
-		}
+		zzIf(d > latestDate, func() { latestDate = d })
 	}
 	return logs, latestDate
 }
-
 func (h *Hub) collectDismissedHints(botID string) []string {
 	if h.store == nil || h.store.DB() == nil {
 		return nil
 	}
-	rows, err := h.store.DB().Query(`
+	rows, err := h.store.DB().Query(
+		`
 		SELECT summary
 		FROM memory_dismissed
 		WHERE (scope = 'bot' AND bot_id = ?) OR scope = 'global'
 		ORDER BY dismissed_at DESC
 		LIMIT 50
-	`, botID)
+	`,
+		botID,
+	)
 	if err != nil {
 		return nil
 	}
@@ -362,13 +282,10 @@ func (h *Hub) collectDismissedHints(botID string) []string {
 	var hints []string
 	for rows.Next() {
 		var s string
-		if rows.Scan(&s) == nil && strings.TrimSpace(s) != "" {
-			hints = append(hints, strings.TrimSpace(s))
-		}
+		zzIf(rows.Scan(&s) == nil && strings.TrimSpace(s) != "", func() { hints = append(hints, strings.TrimSpace(s)) })
 	}
 	return hints
 }
-
 func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() || !h.BackgroundModelConfigured() {
 		return
@@ -381,18 +298,11 @@ func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 	h.bgWG.Add(1)
 	bgCtx := h.bgCtx
 	h.closeMu.Unlock()
-
 	go func() {
 		defer h.bgWG.Done()
 		ctx, cancel := context.WithTimeout(bgCtx, 60*time.Second)
 		defer cancel()
-
-		recalled, err := h.store.RecallSession(state.RecallOptions{
-			SessionID: sessionID,
-			BotID:     botID,
-			Tail:      24,
-			MaxChars:  1000,
-		})
+		recalled, err := h.store.RecallSession(state.RecallOptions{SessionID: sessionID, BotID: botID, Tail: 24, MaxChars: 1000})
 		if err != nil || recalled == nil || len(recalled.Messages) == 0 {
 			return
 		}
@@ -407,25 +317,13 @@ func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 			}
 			lines = append(lines, fmt.Sprintf("%s: %s", m.Role, truncateRunes(txt, 500)))
 		}
-		if len(lines) == 0 {
+		if len(lines) == 0 || !h.BackgroundModelConfigured() {
 			return
 		}
-
-		if !h.BackgroundModelConfigured() {
-			return
-		}
-
 		prompt := memory.BuildFlushPrompt(botID, reason, strings.Join(lines, "\n"))
-		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{
-			Kind:       BgTaskSessionFlush,
-			BotID:      botID,
-			Prompt:     prompt,
-			TimeoutSec: 60,
-		})
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskSessionFlush, BotID: botID, Prompt: prompt, TimeoutSec: 60})
 		if err != nil || bgRes == nil {
-			if err != nil && ctx.Err() == nil {
-				log.Printf("[memory] session flush for %s (%s) failed: %v", botID, reason, err)
-			}
+			zzIf(err != nil && ctx.Err() == nil, func() { log.Printf("[memory] session flush for %s (%s) failed: %v", botID, reason, err) })
 			return
 		}
 		if _, err := h.memory.ApplyFlushNote(ctx, memory.ScopeBot, botID, bgRes.Text, time.Now()); err != nil && ctx.Err() == nil {

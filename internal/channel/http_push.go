@@ -14,7 +14,6 @@ func (s *HTTPServer) handlePushStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, s.hub.PushStatus())
 }
-
 func (s *HTTPServer) handlePushRegister(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -38,25 +37,13 @@ func (s *HTTPServer) handlePushRegister(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	enabled := true
-	if body.Enabled != nil {
-		enabled = *body.Enabled
-	}
-	err := s.hub.UpsertPushDevice(state.PushDevice{
-		DeviceID:               body.DeviceID,
-		Platform:               body.Platform,
-		Env:                    body.Env,
-		BundleID:               body.BundleID,
-		PushToken:              body.PushToken,
-		LiveActivityStartToken: body.LiveActivityStartToken,
-		Enabled:                enabled,
-	})
-	if err != nil {
+	zzIf(body.Enabled != nil, func() { enabled = *body.Enabled })
+	if err := s.hub.UpsertPushDevice(state.PushDevice{DeviceID: body.DeviceID, Platform: body.Platform, Env: body.Env, BundleID: body.BundleID, PushToken: body.PushToken, LiveActivityStartToken: body.LiveActivityStartToken, Enabled: enabled}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.hub.PushStatus()})
 }
-
 func (s *HTTPServer) handlePushActivityToken(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -81,7 +68,6 @@ func (s *HTTPServer) handlePushActivityToken(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handlePushDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})

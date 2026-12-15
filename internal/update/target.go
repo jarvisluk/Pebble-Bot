@@ -7,36 +7,22 @@ import (
 	"strings"
 )
 
-const (
-	InstallKindBinary   = "binary"
-	InstallKindMacOSApp = "macos_app"
-
-	ReasonDevBuild            = "dev_build"
-	ReasonNotWritable         = "not_writable"
-	ReasonUnsupportedPlatform = "unsupported_platform"
-)
+const InstallKindBinary, InstallKindMacOSApp, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "dev_build", "not_writable", "unsupported_platform"
 
 type InstallTarget struct {
-	Supported bool
-	Kind      string
-	Path      string
-	Reason    string
+	Supported          bool
+	Kind, Path, Reason string
 }
 
 func DetectInstallTarget(overridePath string) InstallTarget {
 	return detectInstallTargetFor(overridePath, runtime.GOOS)
 }
-
 func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	if goos != "darwin" && goos != "linux" {
 		return InstallTarget{Supported: false, Reason: ReasonUnsupportedPlatform}
 	}
-
 	explicit := strings.TrimSpace(overridePath)
-	if explicit == "" {
-		explicit = strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET"))
-	}
-
+	zzIf(explicit == "", func() { explicit = strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET")) })
 	exePath := explicit
 	if exePath == "" {
 		var err error
@@ -52,57 +38,26 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 		exePath = abs
 	}
 	exePath = filepath.Clean(exePath)
-
 	if explicit == "" && isEphemeralGoBuildPath(exePath) {
 		return InstallTarget{Supported: false, Path: exePath, Reason: ReasonDevBuild}
 	}
-
 	if goos == "darwin" {
 		if appPath, ok := extractMacOSAppBundlePath(exePath); ok {
-			parentDir := filepath.Dir(appPath)
-			if !isDirWritable(parentDir) {
-				return InstallTarget{
-					Supported: false,
-					Kind:      InstallKindMacOSApp,
-					Path:      appPath,
-					Reason:    ReasonNotWritable,
-				}
+			if parentDir := filepath.Dir(appPath); !isDirWritable(parentDir) {
+				return InstallTarget{Supported: false, Kind: InstallKindMacOSApp, Path: appPath, Reason: ReasonNotWritable}
 			}
-			return InstallTarget{
-				Supported: true,
-				Kind:      InstallKindMacOSApp,
-				Path:      appPath,
-			}
+			return InstallTarget{Supported: true, Kind: InstallKindMacOSApp, Path: appPath}
 		}
 	}
-
-	parentDir := filepath.Dir(exePath)
-	if !isDirWritable(parentDir) {
-		return InstallTarget{
-			Supported: false,
-			Kind:      InstallKindBinary,
-			Path:      exePath,
-			Reason:    ReasonNotWritable,
-		}
+	if parentDir := filepath.Dir(exePath); !isDirWritable(parentDir) {
+		return InstallTarget{Supported: false, Kind: InstallKindBinary, Path: exePath, Reason: ReasonNotWritable}
 	}
-	return InstallTarget{
-		Supported: true,
-		Kind:      InstallKindBinary,
-		Path:      exePath,
-	}
+	return InstallTarget{Supported: true, Kind: InstallKindBinary, Path: exePath}
 }
-
 func isEphemeralGoBuildPath(p string) bool {
 	slash := filepath.ToSlash(p)
-	if strings.Contains(slash, "/go-build") {
-		return true
-	}
-	if strings.HasSuffix(slash, ".test") {
-		return true
-	}
-	return false
+	return zzPick(strings.Contains(slash, "/go-build") || strings.HasSuffix(slash, ".test"), true, false)
 }
-
 func extractMacOSAppBundlePath(exePath string) (string, bool) {
 	cleaned := filepath.Clean(exePath)
 	if strings.HasSuffix(cleaned, ".app") {
@@ -114,15 +69,13 @@ func extractMacOSAppBundlePath(exePath string) (string, bool) {
 	slash := filepath.ToSlash(cleaned)
 	for _, suffix := range []string{"/Contents/Resources/bin/pebble", "/Contents/Resources/bin/bot-hub"} {
 		if strings.HasSuffix(slash, suffix) {
-			appSlash := strings.TrimSuffix(slash, suffix)
-			if strings.HasSuffix(appSlash, ".app") {
+			if appSlash := strings.TrimSuffix(slash, suffix); strings.HasSuffix(appSlash, ".app") {
 				return filepath.FromSlash(appSlash), true
 			}
 		}
 	}
 	return "", false
 }
-
 func isDirWritable(dir string) bool {
 	if strings.TrimSpace(dir) == "" {
 		return false
@@ -136,10 +89,8 @@ func isDirWritable(dir string) bool {
 	_ = os.Remove(name)
 	return true
 }
-
 func samePathOrFile(a, b string) bool {
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
 	if ca == cb {
 		return true
 	}
@@ -153,8 +104,7 @@ func samePathOrFile(a, b string) bool {
 		return true
 	}
 	ia, errA := os.Stat(ca)
-	ib, errB := os.Stat(cb)
-	if errA == nil && errB == nil && os.SameFile(ia, ib) {
+	if ib, errB := os.Stat(cb); errA == nil && errB == nil && os.SameFile(ia, ib) {
 		return true
 	}
 	return false

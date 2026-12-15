@@ -12,7 +12,6 @@ func (h *Hub) DiagLogs() *diaglog.Store {
 	}
 	return h.diagLogs
 }
-
 func (h *Hub) LogDiag(level, category, msg string, fields map[string]string) {
 	if h == nil || h.diagLogs == nil {
 		return
@@ -22,13 +21,5 @@ func (h *Hub) LogDiag(level, category, msg string, fields map[string]string) {
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		hostName = strings.TrimSpace(hn)
 	}
-	h.diagLogs.Append(diaglog.Entry{
-		Level:      level,
-		Source:     "hub",
-		SourceID:   hostID,
-		SourceName: hostName,
-		Category:   category,
-		Message:    msg,
-		Fields:     fields,
-	})
+	h.diagLogs.Append(diaglog.Entry{Level: level, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 }

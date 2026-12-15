@@ -15,14 +15,8 @@ type DrainActivity struct {
 	PendingInputs int `json:"pendingInputs"`
 }
 
-func (a DrainActivity) Total() int {
-	return a.ActiveTurns + a.QueuedTurns + a.ActiveTasks
-}
-
-func (a DrainActivity) IsIdle() bool {
-	return a.Total() == 0 && a.PendingInputs == 0
-}
-
+func (a DrainActivity) Total() int   { return a.ActiveTurns + a.QueuedTurns + a.ActiveTasks }
+func (a DrainActivity) IsIdle() bool { return a.Total() == 0 && a.PendingInputs == 0 }
 func (h *Hub) IsDraining() bool {
 	if h == nil {
 		return false
@@ -31,113 +25,81 @@ func (h *Hub) IsDraining() bool {
 	defer h.drainMu.Unlock()
 	return h.draining
 }
-
 func (h *Hub) BeginDrain(reason string) DrainActivity {
 	if h == nil {
 		return DrainActivity{}
 	}
 	h.drainMu.Lock()
-	h.draining = true
-	h.drainReason = reason
-	if h.drainStartedAt.IsZero() {
-		h.drainStartedAt = h.now()
-	}
+	h.draining, h.drainReason = true, reason
+	zzIf(h.drainStartedAt.IsZero(), func() { h.drainStartedAt = h.now() })
 	h.drainMu.Unlock()
-
 	h.cancelAllCacheProbes()
 	h.notifyDrainState()
 	return h.DrainActivity()
 }
-
 func (h *Hub) EndDrain() {
 	if h == nil {
 		return
 	}
 	h.drainMu.Lock()
 	was := h.draining
-	h.draining = false
-	h.drainReason = ""
-	h.drainStartedAt = time.Time{}
+	h.draining, h.drainReason, h.drainStartedAt = false, "", time.Time{}
 	h.drainMu.Unlock()
-	if was {
-		h.notifyDrainState()
-	}
+	zzIf(was, func() { h.notifyDrainState() })
 }
-
 func (h *Hub) DrainActivity() DrainActivity {
 	if h == nil {
 		return DrainActivity{}
 	}
 	var act DrainActivity
-
 	h.lanesMu.RLock()
 	for _, lane := range h.lanes {
-		if lane.busy.Load() {
-			act.ActiveTurns++
-		}
+		zzIf(lane.busy.Load(), func() { act.ActiveTurns++ })
 		if q := int(lane.queued.Load()); q > 0 {
 			act.QueuedTurns += q
 		}
 	}
 	h.lanesMu.RUnlock()
-
 	h.tasksMu.Lock()
 	taskCount := len(h.taskRuns)
 	h.tasksMu.Unlock()
-
 	h.isolatedCancelsMu.Lock()
 	isoCount := 0
 	for _, m := range h.isolatedCancels {
 		isoCount += len(m)
 	}
 	h.isolatedCancelsMu.Unlock()
-
 	h.dreamMu.Lock()
 	dreamCount := len(h.dreamActive)
 	h.dreamMu.Unlock()
-
 	extra := isoCount
-	if dreamCount > extra {
-		extra = dreamCount
-	}
+	zzIf(dreamCount > extra, func() { extra = dreamCount })
 	act.ActiveTasks = taskCount + extra
-
 	h.approvalsMu.Lock()
 	approvalsCount := len(h.approvals)
 	h.approvalsMu.Unlock()
-
 	h.questionsMu.Lock()
 	questionsCount := len(h.questions)
 	h.questionsMu.Unlock()
-
 	h.secretsMu.Lock()
 	secretsCount := len(h.secrets)
 	h.secretsMu.Unlock()
-
 	takeoversCount := 0
-	if h.desktop != nil {
-		takeoversCount = len(h.desktop.ListTakeovers())
-	}
+	zzIf(h.desktop != nil, func() { takeoversCount = len(h.desktop.ListTakeovers()) })
 	act.PendingInputs = approvalsCount + questionsCount + secretsCount + takeoversCount
-
 	return act
 }
-
 func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) error {
 	if h == nil {
 		return nil
 	}
 	last := h.DrainActivity()
-	if onChange != nil {
-		onChange(last)
-	}
+	zzIf(onChange != nil, func() { onChange(last) })
 	if last.Total() == 0 {
 		return nil
 	}
-
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -151,28 +113,20 @@ func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) err
 		cur := h.DrainActivity()
 		if cur != last {
 			last = cur
-			if onChange != nil {
-				onChange(cur)
-			}
+			zzIf(onChange != nil, func() { onChange(cur) })
 		}
 		if cur.Total() == 0 {
 			return nil
 		}
 	}
 }
-
 func (h *Hub) WaitIdle(ctx context.Context, quiet time.Duration, onChange func(DrainActivity)) error {
 	if h == nil {
 		return nil
 	}
-	if quiet < 0 {
-		quiet = 0
-	}
+	quiet = max(quiet, 0)
 	last := h.DrainActivity()
-	if onChange != nil {
-		onChange(last)
-	}
-
+	zzIf(onChange != nil, func() { onChange(last) })
 	var idleSince time.Time
 	if last.IsIdle() {
 		if quiet == 0 {
@@ -180,17 +134,13 @@ func (h *Hub) WaitIdle(ctx context.Context, quiet time.Duration, onChange func(D
 		}
 		idleSince = h.now()
 	}
-
 	pollInterval := 250 * time.Millisecond
 	if quiet > 0 && quiet/4 < pollInterval {
 		pollInterval = quiet / 4
-		if pollInterval < 25*time.Millisecond {
-			pollInterval = 25 * time.Millisecond
-		}
+		zzIf(pollInterval < 25*time.Millisecond, func() { pollInterval = 25 * time.Millisecond })
 	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -201,9 +151,7 @@ func (h *Hub) WaitIdle(ctx context.Context, quiet time.Duration, onChange func(D
 		cur := h.DrainActivity()
 		if cur != last {
 			last = cur
-			if onChange != nil {
-				onChange(cur)
-			}
+			zzIf(onChange != nil, func() { onChange(cur) })
 		}
 		if cur.IsIdle() {
 			if idleSince.IsZero() {
@@ -219,7 +167,6 @@ func (h *Hub) WaitIdle(ctx context.Context, quiet time.Duration, onChange func(D
 		}
 	}
 }
-
 func (h *Hub) notifyDrainState() {
 	if h == nil || h.drainNotify == nil {
 		return
@@ -229,7 +176,6 @@ func (h *Hub) notifyDrainState() {
 	default:
 	}
 }
-
 func (h *Hub) isBotLaneBusy(botID string) bool {
 	if h == nil || botID == "" {
 		return false
@@ -239,7 +185,6 @@ func (h *Hub) isBotLaneBusy(botID string) bool {
 	h.lanesMu.RUnlock()
 	return lane != nil && lane.busy.Load()
 }
-
 func (h *Hub) isBotActiveForDrain(botID string) bool {
 	if h.isBotLaneBusy(botID) {
 		return true

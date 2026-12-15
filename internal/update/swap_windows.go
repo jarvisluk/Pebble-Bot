@@ -8,11 +8,7 @@ import (
 	"syscall"
 )
 
-const (
-	winProcessQueryLimitedInfo = 0x1000
-	winStillActive             = 259
-	winDetachedProcess         = 0x00000008
-)
+const winProcessQueryLimitedInfo, winStillActive, winDetachedProcess = 0x1000, 259, 0x00000008
 
 func isProcessAlive(pid int) bool {
 	if pid <= 0 {
@@ -29,17 +25,12 @@ func isProcessAlive(pid int) bool {
 	}
 	return code == winStillActive
 }
-
 func configureDetachedProcess(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | winDetachedProcess,
-		HideWindow:    true,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | winDetachedProcess, HideWindow: true}
 }
-
 func replaceCurrentProcess(targetPath string, args, env []string) error {
 	return errors.New("in-place process exec replacement is unsupported on windows")
 }

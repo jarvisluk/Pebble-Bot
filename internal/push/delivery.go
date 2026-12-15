@@ -2,6 +2,7 @@ package push
 
 import (
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,21 +17,12 @@ const alertDedupWindow = 30 * time.Second
 
 func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
 	h := sha256.New()
-	for _, part := range []string{
-		strings.TrimSpace(kind),
-		strings.TrimSpace(collapseID),
-		strings.TrimSpace(botID),
-		strings.TrimSpace(target),
-		strings.TrimSpace(alert.Title),
-		strings.TrimSpace(alert.Subtitle),
-		strings.TrimSpace(alert.Body),
-	} {
+	for _, part := range []string{strings.TrimSpace(kind), strings.TrimSpace(collapseID), strings.TrimSpace(botID), strings.TrimSpace(target), strings.TrimSpace(alert.Title), strings.TrimSpace(alert.Subtitle), strings.TrimSpace(alert.Body)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }
-
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {
 		Items []struct {
@@ -44,47 +36,24 @@ func (m *Manager) handleTakeover(payload any) {
 	if !decodePayload(payload, &p) {
 		return
 	}
-
 	current := make(map[string]string, len(p.Items))
 	for _, item := range p.Items {
-		target := strings.TrimSpace(item.Target)
-		if target == "" {
-			target = "local"
-		}
+		target := cmp.Or(strings.TrimSpace(item.Target), "local")
 		current[target] = item.ID
-
 		m.mu.Lock()
 		prevID := m.activeTakeover[target]
 		m.activeTakeover[target] = item.ID
 		m.mu.Unlock()
-
 		if prevID != item.ID {
 			reason := compactPreview(item.Reason, 160)
-			if reason == "" {
-				reason = "Manual action required"
-			}
-			botID := strings.TrimSpace(item.BotID)
-			deepLink := "pebble://desktop?target=" + url.QueryEscape(target)
-			if botID != "" {
-				deepLink += "&bot=" + url.QueryEscape(botID)
-			}
-			m.pushAlert(APSAlert{
-				Title:    "Remote desktop takeover needed",
-				Subtitle: compactPreview(target, 64),
-				Body:     reason,
-			}, "time-sensitive", "takeover-"+target, deepLink, botID, target, "takeover")
-
+			reason = cmp.Or(reason, "Manual action required")
+			botID, deepLink := strings.TrimSpace(item.BotID), "pebble://desktop?target="+url.QueryEscape(target)
+			zzIf(botID != "", func() { deepLink += "&bot=" + url.QueryEscape(botID) })
+			m.pushAlert(APSAlert{Title: "Remote desktop takeover needed", Subtitle: compactPreview(target, 64), Body: reason}, "time-sensitive", "takeover-"+target, deepLink, botID, target, "takeover")
 			now := time.Now()
-			m.pushDesktopActivity("desktop:"+target, target, botID, "start", LiveActivityContentState{
-				Phase:          "takeover",
-				StatusText:     "Waiting for takeover",
-				StartedAt:      float64(now.UnixMilli()) / 1000.0,
-				TakeoverReason: reason,
-				BotID:          botID,
-			})
+			m.pushDesktopActivity("desktop:"+target, target, botID, "start", LiveActivityContentState{Phase: "takeover", StatusText: "Waiting for takeover", StartedAt: float64(now.UnixMilli()) / 1000.0, TakeoverReason: reason, BotID: botID})
 		}
 	}
-
 	m.mu.Lock()
 	var cleared []string
 	for target := range m.activeTakeover {
@@ -94,18 +63,11 @@ func (m *Manager) handleTakeover(payload any) {
 		}
 	}
 	m.mu.Unlock()
-
 	for _, target := range cleared {
 		now := time.Now()
-		m.pushDesktopActivity("desktop:"+target, target, "", "end", LiveActivityContentState{
-			Phase:      "completed",
-			StatusText: "Takeover completed",
-			StartedAt:  float64(now.UnixMilli()) / 1000.0,
-			Summary:    "Automation resumed",
-		})
+		m.pushDesktopActivity("desktop:"+target, target, "", "end", LiveActivityContentState{Phase: "completed", StatusText: "Takeover completed", StartedAt: float64(now.UnixMilli()) / 1000.0, Summary: "Automation resumed"})
 	}
 }
-
 func (m *Manager) handleQuestions(payload any) {
 	var p struct {
 		Items []struct {
@@ -130,31 +92,18 @@ func (m *Manager) handleQuestions(payload any) {
 			continue
 		}
 		name := m.resolveBotProfile(item.BotID, item.BotName).Name
-		if name == "" {
-			name = "Bot"
-		}
+		name = cmp.Or(name, "Bot")
 		body := compactPreview(item.Title, 120)
-		if body == "" {
-			body = compactPreview(item.Prompt, 120)
-		}
-		if body == "" {
-			body = "Waiting for your reply"
-		}
-		m.pushAlert(APSAlert{
-			Title: name + " is waiting for a reply",
-			Body:  body,
-		}, "active", "question-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "question")
+		zzIf(body == "", func() { body = compactPreview(item.Prompt, 120) })
+		body = cmp.Or(body, "Waiting for your reply")
+		m.pushAlert(APSAlert{Title: name + " is waiting for a reply", Body: body}, "active", "question-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "question")
 	}
-
 	m.mu.Lock()
 	for id := range m.knownQuestions {
-		if !current[id] {
-			delete(m.knownQuestions, id)
-		}
+		zzIf(!current[id], func() { delete(m.knownQuestions, id) })
 	}
 	m.mu.Unlock()
 }
-
 func (m *Manager) handleSecrets(payload any) {
 	var p struct {
 		Items []struct {
@@ -177,24 +126,15 @@ func (m *Manager) handleSecrets(payload any) {
 			continue
 		}
 		name := m.resolveBotProfile(item.BotID, item.BotName).Name
-		if name == "" {
-			name = "Bot"
-		}
-		m.pushAlert(APSAlert{
-			Title: name + " is waiting for input",
-			Body:  "Input required",
-		}, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
+		name = cmp.Or(name, "Bot")
+		m.pushAlert(APSAlert{Title: name + " is waiting for input", Body: "Input required"}, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
 	}
-
 	m.mu.Lock()
 	for id := range m.knownSecrets {
-		if !current[id] {
-			delete(m.knownSecrets, id)
-		}
+		zzIf(!current[id], func() { delete(m.knownSecrets, id) })
 	}
 	m.mu.Unlock()
 }
-
 func (m *Manager) handleApprovals(payload any) {
 	var p struct {
 		Items []struct {
@@ -209,40 +149,26 @@ func (m *Manager) handleApprovals(payload any) {
 	if !decodePayload(payload, &p) {
 		return
 	}
-	currentIDs := make(map[string]bool, len(p.Items))
-	currentBots := make(map[string]bool)
+	currentIDs, currentBots := make(map[string]bool, len(p.Items)), make(map[string]bool)
 	for _, item := range p.Items {
 		currentIDs[item.ID] = true
-		if item.BotID != "" {
-			currentBots[item.BotID] = true
-		}
-
+		zzIf(item.BotID != "", func() { currentBots[item.BotID] = true })
 		m.mu.Lock()
 		seen := m.knownApprovals[item.ID]
 		m.knownApprovals[item.ID] = true
 		run := m.botRuns[item.BotID]
 		var startedAt time.Time
-		var steps int
-		var queued int
-		if run != nil {
-			startedAt = run.StartedAt
-			steps = run.StepCount
-			queued = run.Queued
-		}
+		var steps, queued int
+		zzIf(run != nil, func() { startedAt, steps, queued = run.StartedAt, run.StepCount, run.Queued })
 		m.mu.Unlock()
 		if seen {
 			continue
 		}
 		name := m.resolveBotProfile(item.BotID, item.BotName).Name
-		if name == "" {
-			name = "Bot"
-		}
+		name = cmp.Or(name, "Bot")
 		label := compactPreview(item.ToolName, 64)
-		if label == "" {
-			label = compactPreview(item.Title, 64)
-		}
-		summary := compactPreview(item.Summary, 100)
-		body := label
+		zzIf(label == "", func() { label = compactPreview(item.Title, 64) })
+		summary, body := compactPreview(item.Summary, 100), label
 		if summary != "" {
 			if body != "" {
 				body += ": " + summary
@@ -250,44 +176,23 @@ func (m *Manager) handleApprovals(payload any) {
 				body = summary
 			}
 		}
-		if body == "" {
-			body = "Approval required to run action"
-		}
-
-		m.pushAlert(APSAlert{
-			Title: name + " needs approval",
-			Body:  body,
-		}, "time-sensitive", "approval-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "approval")
-
+		body = cmp.Or(body, "Approval required to run action")
+		m.pushAlert(APSAlert{Title: name + " needs approval", Body: body}, "time-sensitive", "approval-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "approval")
 		if item.BotID != "" {
-			if startedAt.IsZero() {
-				startedAt = m.now()
-			}
+			zzIf(startedAt.IsZero(), func() { startedAt = m.now() })
 			m.mu.Lock()
-			m.activeApprovalBots[item.BotID] = true
-			m.approvalSummary[item.BotID] = body
+			m.activeApprovalBots[item.BotID], m.approvalSummary[item.BotID] = true, body
 			if run := m.botRuns[item.BotID]; run == nil || !run.Busy {
-				m.botRuns[item.BotID] = &botRunState{
-					BotID:     item.BotID,
-					BotName:   name,
-					StartedAt: startedAt,
-					StepCount: steps,
-					Queued:    queued,
-					MainBusy:  true,
-					Busy:      true,
-				}
+				m.botRuns[item.BotID] = &botRunState{BotID: item.BotID, BotName: name, StartedAt: startedAt, StepCount: steps, Queued: queued, MainBusy: true, Busy: true}
 			}
 			m.mu.Unlock()
 			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 		}
 	}
-
 	var restoredAny bool
 	m.mu.Lock()
 	for id := range m.knownApprovals {
-		if !currentIDs[id] {
-			delete(m.knownApprovals, id)
-		}
+		zzIf(!currentIDs[id], func() { delete(m.knownApprovals, id) })
 	}
 	for botID := range m.activeApprovalBots {
 		if !currentBots[botID] {
@@ -299,12 +204,8 @@ func (m *Manager) handleApprovals(payload any) {
 		}
 	}
 	m.mu.Unlock()
-
-	if restoredAny {
-		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
-	}
+	zzIf(restoredAny, func() { m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "") })
 }
-
 func senderSupportsPlatform(sender Sender, platform string) bool {
 	if sender == nil {
 		return false
@@ -317,16 +218,9 @@ func senderSupportsPlatform(sender Sender, platform string) bool {
 	}
 	return true
 }
-
 func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, target, kind string) {
 	parentCtx := m.parentContext()
-	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
-		return
-	}
-	if !m.shouldDispatch(parentCtx) {
-		return
-	}
-	if !m.claimAlertDedup(parentCtx, buildAlertDedupKey(kind, collapseID, botID, target, alert), alertDedupWindow) {
+	if parentCtx.Err() != nil || m.store == nil || m.sender == nil || !m.shouldDispatch(parentCtx) || !m.claimAlertDedup(parentCtx, buildAlertDedupKey(kind, collapseID, botID, target, alert), alertDedupWindow) {
 		return
 	}
 	devices, err := m.store.ListPushDevices()
@@ -334,26 +228,10 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 		return
 	}
 	defaultBadge := 1
-	payload := APNSPayload{
-		APS: APSBody{
-			Alert:             &alert,
-			Badge:             &defaultBadge,
-			Sound:             "default",
-			InterruptionLevel: level,
-			MutableContent:    1,
-		},
-		DeepLink: deepLink,
-		BotID:    botID,
-		Target:   target,
-		Kind:     kind,
-	}
+	payload := APNSPayload{APS: APSBody{Alert: &alert, Badge: &defaultBadge, Sound: "default", InterruptionLevel: level, MutableContent: 1}, DeepLink: deepLink, BotID: botID, Target: target, Kind: kind}
 	if cleanBotID := strings.TrimSpace(botID); cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
-		payload.APS.ThreadID = "bot-" + cleanBotID
-		payload.BotID = cleanBotID
-		payload.BotName = prof.Name
-		payload.BotAvatar = prof.Avatar
-		payload.BotColor = prof.Color
+		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color
 	}
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
@@ -363,81 +241,27 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 			continue
 		}
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		err := m.sender.Send(ctx, SendRequest{
-			Platform:   d.Platform,
-			Env:        d.Env,
-			BundleID:   d.BundleID,
-			PushType:   PushTypeAlert,
-			Token:      d.PushToken,
-			Priority:   10,
-			CollapseID: collapseID,
-			Payload:    payload,
-		})
+		err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeAlert, Token: d.PushToken, Priority: 10, CollapseID: collapseID, Payload: payload})
 		cancel()
-		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
-			_ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken)
-		}
+		zzIf(errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken) })
 	}
 }
-
 func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
-	m.pushLiveActivity(activityKey, LiveActivityAttributes{
-		Kind:   "desktop",
-		BotID:  botID,
-		Target: target,
-	}, event, stateVal)
+	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, Target: target}, event, stateVal)
 }
-
-func (m *Manager) sendSingleLiveActivity(
-	parentCtx context.Context,
-	d state.PushDevice,
-	sendEvent string,
-	token string,
-	tokenField string,
-	activityKey string,
-	attrs LiveActivityAttributes,
-	stateVal LiveActivityContentState,
-	nowUnix int64,
-	dismissDate int64,
-) error {
+func (m *Manager) sendSingleLiveActivity(parentCtx context.Context, d state.PushDevice, sendEvent, token, tokenField, activityKey string, attrs LiveActivityAttributes, stateVal LiveActivityContentState, nowUnix, dismissDate int64) error {
 	if !m.shouldDispatch(parentCtx) {
 		return nil
 	}
-	aps := APSBody{
-		Event:        sendEvent,
-		ContentState: &stateVal,
-		Timestamp:    nowUnix,
-	}
-	if sendEvent == "start" {
-		aps.AttributesType = "PebbleActivityAttributes"
-		aps.Attributes = &attrs
-	}
-	if sendEvent == "end" && dismissDate > 0 {
-		aps.DismissalDate = dismissDate
-	}
-
+	aps := APSBody{Event: sendEvent, ContentState: &stateVal, Timestamp: nowUnix}
+	zzIf(sendEvent == "start", func() { aps.AttributesType, aps.Attributes = "PebbleActivityAttributes", &attrs })
+	zzIf(sendEvent == "end" && dismissDate > 0, func() { aps.DismissalDate = dismissDate })
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	err := m.sender.Send(ctx, SendRequest{
-		Platform: d.Platform,
-		Env:      d.Env,
-		BundleID: d.BundleID,
-		PushType: PushTypeLiveActivity,
-		Token:    token,
-		Priority: 10,
-		Payload: APNSPayload{
-			APS:    aps,
-			BotID:  attrs.BotID,
-			Target: attrs.Target,
-			Kind:   attrs.Kind,
-		},
-	})
+	err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeLiveActivity, Token: token, Priority: 10, Payload: APNSPayload{APS: aps, BotID: attrs.BotID, Target: attrs.Target, Kind: attrs.Kind}})
 	cancel()
-	if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
-		_ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token)
-	}
+	zzIf(errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token) })
 	return err
 }
-
 func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttributes, event string, stateVal LiveActivityContentState) {
 	parentCtx := m.parentContext()
 	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
@@ -455,39 +279,26 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
 			continue
 		}
-		actToken := strings.TrimSpace(d.ActivityTokens[activityKey])
-		sendEvent := event
-		token := actToken
-		tokenField := "activity"
-
+		actToken, sendEvent := strings.TrimSpace(d.ActivityTokens[activityKey]), event
+		token, tokenField := actToken, "activity"
 		if token != "" {
-			if sendEvent == "start" {
-				sendEvent = "update"
-			}
+			zzIf(sendEvent == "start", func() { sendEvent = "update" })
 		} else {
 			if event != "start" || strings.TrimSpace(d.LiveActivityStartToken) == "" {
 				continue
 			}
-			sendEvent = "start"
-			token = d.LiveActivityStartToken
-			tokenField = "start"
+			sendEvent, token, tokenField = "start", d.LiveActivityStartToken, "start"
 		}
-
 		dismissDate := int64(0)
-		if sendEvent == "end" {
-			dismissDate = nowUnix + dismissAfterSeconds
-		}
+		zzIf(sendEvent == "end", func() { dismissDate = nowUnix + dismissAfterSeconds })
 		err := m.sendSingleLiveActivity(parentCtx, d, sendEvent, token, tokenField, activityKey, attrs, stateVal, nowUnix, dismissDate)
 		if errors.Is(err, ErrInvalidToken) && tokenField == "activity" && event == "start" && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
 			_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
 		}
-		if sendEvent == "end" && tokenField == "activity" && parentCtx.Err() == nil {
-			_ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", activityKey, token)
-		}
+		zzIf(sendEvent == "end" && tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", activityKey, token) })
 	}
 }
-
-func decodePayload(v any, dst any) bool {
+func decodePayload(v, dst any) bool {
 	if v == nil {
 		return false
 	}

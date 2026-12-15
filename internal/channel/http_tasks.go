@@ -23,36 +23,26 @@ func (s *HTTPServer) handleListBotTasks(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot tasks are private"})
 		return
 	}
-	q := r.URL.Query()
-	limit := 50
+	q, limit := r.URL.Query(), 50
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			limit = n
 		}
 	}
-	tasks, err := s.hub.ListTasks(botID, state.TaskListFilter{
-		Kind:     q.Get("kind"),
-		Status:   q.Get("status"),
-		RippleID: q.Get("rippleId"),
-		Limit:    limit,
-	})
+	tasks, err := s.hub.ListTasks(botID, state.TaskListFilter{Kind: q.Get("kind"), Status: q.Get("status"), RippleID: q.Get("rippleId"), Limit: limit})
 	if err != nil {
 		writeHubErr(w, err)
 		return
 	}
-	if tasks == nil {
-		tasks = []state.BotTask{}
-	}
+	zzSet(tasks == nil, &tasks, []state.BotTask{})
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
-
 func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	botID := r.PathValue("id")
-	p := authPrincipalFromRequest(r)
+	botID, p := r.PathValue("id"), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped {
 		if p.BotID == "" || p.BotID != botID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot spawn tasks on another bot"})
@@ -102,7 +92,6 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	} else if req.CallerBotID != "" {
 		ctx = hub.WithCallerBotID(ctx, req.CallerBotID)
 	}
-
 	task, err := s.hub.SpawnTask(ctx, req)
 	if err != nil {
 		writeHubErr(w, err)
@@ -111,13 +100,9 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusCreated, task)
 }
-
 func (s *HTTPServer) ensureTaskAccessible(w http.ResponseWriter, r *http.Request, taskID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin {
-		return true
-	}
-	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
+	if p.Kind == principalAdmin || p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	task, err := s.hub.GetTask(taskID)
@@ -130,13 +115,9 @@ func (s *HTTPServer) ensureTaskAccessible(w http.ResponseWriter, r *http.Request
 	}
 	return true
 }
-
 func (s *HTTPServer) ensureTaskOwned(w http.ResponseWriter, r *http.Request, taskID string) bool {
 	p := authPrincipalFromRequest(r)
-	if p.Kind == principalAdmin {
-		return true
-	}
-	if p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
+	if p.Kind == principalAdmin || p.Kind == principalDevice && !p.isRestrictedDeviceToken() {
 		return true
 	}
 	task, err := s.hub.GetTask(taskID)
@@ -153,7 +134,6 @@ func (s *HTTPServer) ensureTaskOwned(w http.ResponseWriter, r *http.Request, tas
 	}
 	return true
 }
-
 func (s *HTTPServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -170,7 +150,6 @@ func (s *HTTPServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleListTaskEvents(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -205,12 +184,9 @@ func (s *HTTPServer) handleListTaskEvents(w http.ResponseWriter, r *http.Request
 		writeHubErr(w, err)
 		return
 	}
-	if events == nil {
-		events = []state.BotTaskEvent{}
-	}
+	zzSet(events == nil, &events, []state.BotTaskEvent{})
 	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }
-
 func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -238,10 +214,7 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 			ctx = hub.WithCallerTaskID(ctx, p.TaskID)
 		}
 	}
-	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{
-		MediaIDs: body.MediaIDs,
-		Mode:     body.Mode,
-	})
+	task, receipt, err := s.hub.SendToTaskWithReceipt(ctx, taskID, body.Message, hub.TaskSendOptions{MediaIDs: body.MediaIDs, Mode: body.Mode})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
 			writeHubErr(w, err)
@@ -251,17 +224,15 @@ func (s *HTTPServer) handleSendToTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hub.HydrateTaskPlacement(task)
-	writeJSON(w, http.StatusOK, struct {
-		*state.BotTask
-		AppliedMode string `json:"appliedMode,omitempty"`
-		QueueItemID int64  `json:"queueItemId,omitempty"`
-	}{
-		BotTask:     task,
-		AppliedMode: receipt.AppliedMode,
-		QueueItemID: receipt.QueueItemID,
-	})
+	writeJSON(
+		w, http.StatusOK,
+		struct {
+			*state.BotTask
+			AppliedMode string `json:"appliedMode,omitempty"`
+			QueueItemID int64  `json:"queueItemId,omitempty"`
+		}{BotTask: task, AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID},
+	)
 }
-
 func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -279,15 +250,12 @@ func (s *HTTPServer) handleTaskQueueDelete(w http.ResponseWriter, r *http.Reques
 	task, err := s.hub.DeleteTaskQueueItem(taskID, itemID)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
-			status = http.StatusNotFound
-		}
+		zzSet(errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound), &status, http.StatusNotFound)
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -311,13 +279,11 @@ func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	task, item, err := s.hub.UpdateTaskQueueItem(taskID, itemID, body.Text)
 	if err != nil {
-		status := http.StatusBadRequest
-		code := ""
+		status, code := http.StatusBadRequest, ""
 		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
 			status = http.StatusNotFound
 		} else if errors.Is(err, hub.ErrQueueItemNotEditable) {
-			status = http.StatusForbidden
-			code = "queue_item_not_editable"
+			status, code = http.StatusForbidden, "queue_item_not_editable"
 		}
 		resp := map[string]any{"error": err.Error()}
 		if code != "" {
@@ -328,7 +294,6 @@ func (s *HTTPServer) handleTaskQueueUpdate(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": task, "item": item})
 }
-
 func (s *HTTPServer) handleTaskQueueSteer(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -346,23 +311,19 @@ func (s *HTTPServer) handleTaskQueueSteer(w http.ResponseWriter, r *http.Request
 	task, receipt, err := s.hub.SteerTaskQueueItem(r.Context(), taskID, itemID)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
-			status = http.StatusNotFound
-		}
+		zzSet(errors.Is(err, state.ErrTaskNotFound) || errors.Is(err, hub.ErrQueueItemNotFound), &status, http.StatusNotFound)
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
-		*state.BotTask
-		AppliedMode string `json:"appliedMode,omitempty"`
-		QueueItemID int64  `json:"queueItemId,omitempty"`
-	}{
-		BotTask:     task,
-		AppliedMode: receipt.AppliedMode,
-		QueueItemID: receipt.QueueItemID,
-	})
+	writeJSON(
+		w, http.StatusOK,
+		struct {
+			*state.BotTask
+			AppliedMode string `json:"appliedMode,omitempty"`
+			QueueItemID int64  `json:"queueItemId,omitempty"`
+		}{BotTask: task, AppliedMode: receipt.AppliedMode, QueueItemID: receipt.QueueItemID},
+	)
 }
-
 func (s *HTTPServer) handleTaskQueueResume(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -375,15 +336,12 @@ func (s *HTTPServer) handleTaskQueueResume(w http.ResponseWriter, r *http.Reques
 	task, err := s.hub.ResumeTaskQueue(r.Context(), taskID)
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, state.ErrTaskNotFound) {
-			status = http.StatusNotFound
-		}
+		zzSet(errors.Is(err, state.ErrTaskNotFound), &status, http.StatusNotFound)
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -405,11 +363,7 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	task, err := s.hub.UpdateTask(r.Context(), taskID, hub.TaskUpdate{
-		Harness:        body.Harness,
-		Model:          body.Model,
-		PermissionMode: body.PermissionMode,
-	})
+	task, err := s.hub.UpdateTask(r.Context(), taskID, hub.TaskUpdate{Harness: body.Harness, Model: body.Model, PermissionMode: body.PermissionMode})
 	if err != nil {
 		if errors.Is(err, state.ErrTaskNotFound) {
 			writeHubErr(w, err)
@@ -421,7 +375,6 @@ func (s *HTTPServer) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -442,7 +395,6 @@ func (s *HTTPServer) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	s.hub.HydrateTaskPlacement(task)
 	writeJSON(w, http.StatusOK, task)
 }
-
 func (s *HTTPServer) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -459,7 +411,6 @@ func (s *HTTPServer) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, diff)
 }
-
 func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -481,9 +432,7 @@ func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if !body.RemoveWorktree && queryBool(r, "removeWorktree") {
-		body.RemoveWorktree = true
-	}
+	zzSet(!body.RemoveWorktree && queryBool(r, "removeWorktree"), &body.RemoveWorktree, true)
 	res, err := s.hub.RollbackTask(r.Context(), taskID, body.RemoveWorktree)
 	if err != nil {
 		writeHubErr(w, err)
@@ -491,17 +440,15 @@ func (s *HTTPServer) handleTaskRollback(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func writeLandConflictJSON(w http.ResponseWriter, res *hub.TaskLandResult) {
-	writeJSON(w, http.StatusConflict, struct {
-		Code string `json:"code"`
-		*hub.TaskLandResult
-	}{
-		Code:           "land_conflict",
-		TaskLandResult: res,
-	})
+	writeJSON(
+		w, http.StatusConflict,
+		struct {
+			Code string `json:"code"`
+			*hub.TaskLandResult
+		}{Code: "land_conflict", TaskLandResult: res},
+	)
 }
-
 func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -525,17 +472,9 @@ func (s *HTTPServer) handleTaskLand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !body.RemoveWorktree && queryBool(r, "removeWorktree") {
-		body.RemoveWorktree = true
-	}
-	if !body.LandToMain && queryBool(r, "landToMain") {
-		body.LandToMain = true
-	}
-	res, err := s.hub.LandTaskWithOptions(r.Context(), taskID, hub.TaskLandOptions{
-		RemoveWorktree: body.RemoveWorktree,
-		LandToMain:     body.LandToMain,
-		CommitMessage:  body.CommitMessage,
-	})
+	zzSet(!body.RemoveWorktree && queryBool(r, "removeWorktree"), &body.RemoveWorktree, true)
+	zzSet(!body.LandToMain && queryBool(r, "landToMain"), &body.LandToMain, true)
+	res, err := s.hub.LandTaskWithOptions(r.Context(), taskID, hub.TaskLandOptions{RemoveWorktree: body.RemoveWorktree, LandToMain: body.LandToMain, CommitMessage: body.CommitMessage})
 	if err != nil {
 		if errors.Is(err, hub.ErrLandConflict) && res != nil {
 			writeLandConflictJSON(w, res)

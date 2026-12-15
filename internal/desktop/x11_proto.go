@@ -13,26 +13,11 @@ import (
 	"unicode"
 )
 
-const (
-	x11OpcodeGetGeometry        = 14
-	x11OpcodeGetInputFocus      = 43
-	x11OpcodeQueryExtension     = 98
-	x11OpcodeGetKeyboardMapping = 101
-
-	xtestMinorFakeInput = 2
-
-	x11EventKeyPress      = 2
-	x11EventKeyRelease    = 3
-	x11EventButtonPress   = 4
-	x11EventButtonRelease = 5
-	x11EventMotionNotify  = 6
-)
+const x11OpcodeGetGeometry, x11OpcodeGetInputFocus, x11OpcodeQueryExtension, x11OpcodeGetKeyboardMapping, xtestMinorFakeInput, x11EventKeyPress, x11EventKeyRelease, x11EventButtonPress, x11EventButtonRelease, x11EventMotionNotify = 14, 43, 98, 101, 2, 2, 3, 4, 5, 6
 
 type x11DisplayTarget struct {
-	Network    string
-	Address    string
-	DisplayNum string
-	ScreenNum  int
+	Network, Address, DisplayNum string
+	ScreenNum                    int
 }
 
 func parseX11Display(disp string) (x11DisplayTarget, error) {
@@ -46,24 +31,17 @@ func parseX11Display(disp string) (x11DisplayTarget, error) {
 			base = base[idx+1:]
 		}
 		num := strings.TrimPrefix(base, "X")
-		return x11DisplayTarget{
-			Network:    "unix",
-			Address:    s,
-			DisplayNum: num,
-			ScreenNum:  0,
-		}, nil
+		return x11DisplayTarget{Network: "unix", Address: s, DisplayNum: num, ScreenNum: 0}, nil
 	}
 	colon := strings.LastIndexByte(s, ':')
 	if colon < 0 {
 		return x11DisplayTarget{}, fmt.Errorf("invalid X11 DISPLAY %q", disp)
 	}
-	host := strings.TrimSpace(s[:colon])
-	rest := strings.TrimSpace(s[colon+1:])
+	host, rest := strings.TrimSpace(s[:colon]), strings.TrimSpace(s[colon+1:])
 	if rest == "" {
 		return x11DisplayTarget{}, fmt.Errorf("missing display number in DISPLAY %q", disp)
 	}
-	numStr := rest
-	screenNum := 0
+	numStr, screenNum := rest, 0
 	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
 		numStr = rest[:dot]
 		if sc, err := strconv.Atoi(rest[dot+1:]); err == nil && sc >= 0 {
@@ -75,27 +53,15 @@ func parseX11Display(disp string) (x11DisplayTarget, error) {
 		return x11DisplayTarget{}, fmt.Errorf("invalid display number in DISPLAY %q", disp)
 	}
 	if host == "" || host == "unix" || strings.HasPrefix(host, "unix/") {
-		return x11DisplayTarget{
-			Network:    "unix",
-			Address:    fmt.Sprintf("/tmp/.X11-unix/X%d", num),
-			DisplayNum: strconv.Itoa(num),
-			ScreenNum:  screenNum,
-		}, nil
+		return x11DisplayTarget{Network: "unix", Address: fmt.Sprintf("/tmp/.X11-unix/X%d", num), DisplayNum: strconv.Itoa(num), ScreenNum: screenNum}, nil
 	}
-	return x11DisplayTarget{
-		Network:    "tcp",
-		Address:    net.JoinHostPort(host, strconv.Itoa(6000+num)),
-		DisplayNum: strconv.Itoa(num),
-		ScreenNum:  screenNum,
-	}, nil
+	return x11DisplayTarget{Network: "tcp", Address: net.JoinHostPort(host, strconv.Itoa(6000+num)), DisplayNum: strconv.Itoa(num), ScreenNum: screenNum}, nil
 }
 
 type xauthEntry struct {
-	Family  uint16
-	Address string
-	Number  string
-	Name    string
-	Data    []byte
+	Family                uint16
+	Address, Number, Name string
+	Data                  []byte
 }
 
 func parseXAuthorityEntries(raw []byte) []xauthEntry {
@@ -133,24 +99,16 @@ func parseXAuthorityEntries(raw []byte) []xauthEntry {
 		if !ok {
 			break
 		}
-		out = append(out, xauthEntry{
-			Family:  family,
-			Address: string(addr),
-			Number:  string(num),
-			Name:    string(name),
-			Data:    data,
-		})
+		out = append(out, xauthEntry{Family: family, Address: string(addr), Number: string(num), Name: string(name), Data: data})
 	}
 	return out
 }
-
 func selectXAuthorityCookie(entries []xauthEntry, hostname, displayNum string) (proto string, cookie []byte) {
 	num := strings.TrimPrefix(strings.TrimSpace(displayNum), ":")
 	if dot := strings.IndexByte(num, '.'); dot >= 0 {
 		num = num[:dot]
 	}
 	host := strings.TrimSpace(hostname)
-
 	var fallback *xauthEntry
 	for i := range entries {
 		e := &entries[i]
@@ -163,16 +121,13 @@ func selectXAuthorityCookie(entries []xauthEntry, hostname, displayNum string) (
 		if e.Family == xauthFamilyWild || (e.Family == xauthFamilyLocal && host != "" && e.Address == host) {
 			return e.Name, append([]byte(nil), e.Data...)
 		}
-		if fallback == nil {
-			fallback = e
-		}
+		zzIf(fallback == nil, func() { fallback = e })
 	}
 	if fallback != nil {
 		return fallback.Name, append([]byte(nil), fallback.Data...)
 	}
 	return "", nil
 }
-
 func readXAuthorityFileCookie(path, hostname, displayNum string) (proto string, cookie []byte) {
 	if strings.TrimSpace(path) == "" {
 		return "", nil
@@ -183,16 +138,10 @@ func readXAuthorityFileCookie(path, hostname, displayNum string) (proto string, 
 	}
 	return selectXAuthorityCookie(parseXAuthorityEntries(raw), hostname, displayNum)
 }
-
-func x11Pad4(n int) int {
-	return (4 - (n % 4)) % 4
-}
-
+func x11Pad4(n int) int { return (4 - (n % 4)) % 4 }
 func encodeX11SetupRequest(authProto string, authData []byte) []byte {
-	nameLen := len(authProto)
-	dataLen := len(authData)
-	namePad := x11Pad4(nameLen)
-	dataPad := x11Pad4(dataLen)
+	nameLen, dataLen := len(authProto), len(authData)
+	namePad, dataPad := x11Pad4(nameLen), x11Pad4(dataLen)
 	buf := make([]byte, 12+nameLen+namePad+dataLen+dataPad)
 	buf[0] = 'l'
 	binary.LittleEndian.PutUint16(buf[2:4], 11)
@@ -207,58 +156,37 @@ func encodeX11SetupRequest(authProto string, authData []byte) []byte {
 }
 
 type x11SetupInfo struct {
-	RootWindow uint32
-	Width      int
-	Height     int
-	MinKeycode uint8
-	MaxKeycode uint8
+	RootWindow             uint32
+	Width, Height          int
+	MinKeycode, MaxKeycode uint8
 }
 
 func parseX11SetupReply(header [8]byte, body []byte, screenNum int) (x11SetupInfo, error) {
-	status := header[0]
-	if status != 1 {
+	if status := header[0]; status != 1 {
 		reasonLen := int(header[1])
-		if reasonLen > len(body) {
-			reasonLen = len(body)
-		}
+		zzIf(reasonLen > len(body), func() { reasonLen = len(body) })
 		reason := strings.TrimSpace(string(body[:reasonLen]))
-		if reason == "" {
-			reason = fmt.Sprintf("X11 setup rejected (status=%d)", status)
-		}
+		zzIf(reason == "", func() { reason = fmt.Sprintf("X11 setup rejected (status=%d)", status) })
 		return x11SetupInfo{}, errors.New(reason)
 	}
 	if len(body) < 32 {
 		return x11SetupInfo{}, errors.New("X11 setup reply too short")
 	}
-	vendorLen := int(binary.LittleEndian.Uint16(body[16:18]))
-	numScreens := int(body[20])
-	numFormats := int(body[21])
-	minKeycode := body[26]
-	maxKeycode := body[27]
-
+	vendorLen, numScreens, numFormats, minKeycode, maxKeycode := int(binary.LittleEndian.Uint16(body[16:18])), int(body[20]), int(body[21]), body[26], body[27]
 	off := 32 + vendorLen + x11Pad4(vendorLen) + numFormats*8
 	if numScreens <= 0 {
 		return x11SetupInfo{}, errors.New("X11 server reported zero screens")
 	}
-	if screenNum < 0 || screenNum >= numScreens {
-		screenNum = 0
-	}
-
+	zzIf(screenNum < 0 || screenNum >= numScreens, func() { screenNum = 0 })
 	var chosen x11SetupInfo
-	chosen.MinKeycode = minKeycode
-	chosen.MaxKeycode = maxKeycode
+	chosen.MinKeycode, chosen.MaxKeycode = minKeycode, maxKeycode
 	for s := 0; s < numScreens; s++ {
 		if off+40 > len(body) {
 			return x11SetupInfo{}, errors.New("X11 setup reply truncated inside screen list")
 		}
-		root := binary.LittleEndian.Uint32(body[off : off+4])
-		w := int(binary.LittleEndian.Uint16(body[off+20 : off+22]))
-		h := int(binary.LittleEndian.Uint16(body[off+22 : off+24]))
-		allowedDepths := int(body[off+39])
+		root, w, h, allowedDepths := binary.LittleEndian.Uint32(body[off:off+4]), int(binary.LittleEndian.Uint16(body[off+20:off+22])), int(binary.LittleEndian.Uint16(body[off+22:off+24])), int(body[off+39])
 		if s == screenNum {
-			chosen.RootWindow = root
-			chosen.Width = w
-			chosen.Height = h
+			chosen.RootWindow, chosen.Width, chosen.Height = root, w, h
 			return chosen, nil
 		}
 		off += 40
@@ -272,7 +200,6 @@ func parseX11SetupReply(header [8]byte, body []byte, screenNum int) (x11SetupInf
 	}
 	return x11SetupInfo{}, errors.New("X11 requested screen not found")
 }
-
 func encodeX11QueryExtension(name string) []byte {
 	n := len(name)
 	pad := x11Pad4(n)
@@ -284,16 +211,13 @@ func encodeX11QueryExtension(name string) []byte {
 	copy(buf[8:], name)
 	return buf
 }
-
 func encodeX11GetKeyboardMapping(firstKeycode, count uint8) []byte {
 	buf := make([]byte, 8)
 	buf[0] = x11OpcodeGetKeyboardMapping
 	binary.LittleEndian.PutUint16(buf[2:4], 2)
-	buf[4] = firstKeycode
-	buf[5] = count
+	buf[4], buf[5] = firstKeycode, count
 	return buf
 }
-
 func encodeX11GetGeometry(drawable uint32) []byte {
 	buf := make([]byte, 8)
 	buf[0] = x11OpcodeGetGeometry
@@ -301,21 +225,17 @@ func encodeX11GetGeometry(drawable uint32) []byte {
 	binary.LittleEndian.PutUint32(buf[4:8], drawable)
 	return buf
 }
-
 func encodeX11GetInputFocus() []byte {
 	buf := make([]byte, 4)
 	buf[0] = x11OpcodeGetInputFocus
 	binary.LittleEndian.PutUint16(buf[2:4], 1)
 	return buf
 }
-
 func encodeXTestFakeInput(xtestOpcode, eventType, detail uint8, root uint32, rootX, rootY int16) []byte {
 	var buf [36]byte
-	buf[0] = xtestOpcode
-	buf[1] = xtestMinorFakeInput
+	buf[0], buf[1] = xtestOpcode, xtestMinorFakeInput
 	binary.LittleEndian.PutUint16(buf[2:4], 9)
-	buf[4] = eventType
-	buf[5] = detail
+	buf[4], buf[5] = eventType, detail
 	binary.LittleEndian.PutUint32(buf[12:16], root)
 	binary.LittleEndian.PutUint16(buf[24:26], uint16(rootX))
 	binary.LittleEndian.PutUint16(buf[26:28], uint16(rootY))
@@ -328,29 +248,23 @@ type x11KeyBinding struct {
 }
 
 func buildX11KeysymTable(minKeycode, keysymsPerKeycode uint8, body []byte) map[uint32]x11KeyBinding {
-	out := make(map[uint32]x11KeyBinding, 256)
-	per := int(keysymsPerKeycode)
+	out, per := make(map[uint32]x11KeyBinding, 256), int(keysymsPerKeycode)
 	if per <= 0 {
 		return out
 	}
 	totalSyms := len(body) / 4
 	numKeycodes := totalSyms / per
 	for i := 0; i < numKeycodes; i++ {
-		kc := uint8(int(minKeycode) + i)
-		base := i * per * 4
+		kc, base := uint8(int(minKeycode)+i), i*per*4
 		col0 := binary.LittleEndian.Uint32(body[base : base+4])
 		var col1 uint32
-		if per >= 2 {
-			col1 = binary.LittleEndian.Uint32(body[base+4 : base+8])
-		}
+		zzIf(per >= 2, func() { col1 = binary.LittleEndian.Uint32(body[base+4 : base+8]) })
 		if col0 != 0 {
 			if _, exists := out[col0]; !exists {
 				out[col0] = x11KeyBinding{Keycode: kc, NeedsShift: false}
 			}
 		}
-		if col1 == 0 && col0 >= 'a' && col0 <= 'z' {
-			col1 = col0 - ('a' - 'A')
-		}
+		zzIf(col1 == 0 && col0 >= 'a' && col0 <= 'z', func() { col1 = col0 - ('a' - 'A') })
 		if col1 != 0 && col1 != col0 {
 			if _, exists := out[col1]; !exists {
 				out[col1] = x11KeyBinding{Keycode: kc, NeedsShift: true}
@@ -360,45 +274,9 @@ func buildX11KeysymTable(minKeycode, keysymsPerKeycode uint8, body []byte) map[u
 	return out
 }
 
-const (
-	xkBackSpace = 0xFF08
-	xkTab       = 0xFF09
-	xkReturn    = 0xFF0D
-	xkEscape    = 0xFF1B
-	xkHome      = 0xFF50
-	xkLeft      = 0xFF51
-	xkUp        = 0xFF52
-	xkRight     = 0xFF53
-	xkDown      = 0xFF54
-	xkPageUp    = 0xFF55
-	xkPageDown  = 0xFF56
-	xkEnd       = 0xFF57
-	xkInsert    = 0xFF63
-	xkDelete    = 0xFFFF
-
-	xkF1  = 0xFFBE
-	xkF2  = 0xFFBF
-	xkF3  = 0xFFC0
-	xkF4  = 0xFFC1
-	xkF5  = 0xFFC2
-	xkF6  = 0xFFC3
-	xkF7  = 0xFFC4
-	xkF8  = 0xFFC5
-	xkF9  = 0xFFC6
-	xkF10 = 0xFFC7
-	xkF11 = 0xFFC8
-	xkF12 = 0xFFC9
-
-	xkShiftL   = 0xFFE1
-	xkShiftR   = 0xFFE2
-	xkControlL = 0xFFE3
-	xkControlR = 0xFFE4
-	xkCapsLock = 0xFFE5
-	xkAltL     = 0xFFE9
-	xkAltR     = 0xFFEA
-	xkSuperL   = 0xFFEB
-	xkSuperR   = 0xFFEC
-)
+const xkBackSpace, xkTab, xkReturn, xkEscape, xkHome, xkLeft, xkUp, xkRight, xkDown, xkPageUp, xkPageDown, xkEnd = 0xFF08, 0xFF09, 0xFF0D, 0xFF1B, 0xFF50, 0xFF51, 0xFF52, 0xFF53, 0xFF54, 0xFF55, 0xFF56, 0xFF57
+const xkInsert, xkDelete, xkF1, xkF2, xkF3, xkF4, xkF5, xkF6, xkF7, xkF8, xkF9, xkF10 = 0xFF63, 0xFFFF, 0xFFBE, 0xFFBF, 0xFFC0, 0xFFC1, 0xFFC2, 0xFFC3, 0xFFC4, 0xFFC5, 0xFFC6, 0xFFC7
+const xkF11, xkF12, xkShiftL, xkShiftR, xkControlL, xkControlR, xkCapsLock, xkAltL, xkAltR, xkSuperL, xkSuperR = 0xFFC8, 0xFFC9, 0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE5, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC
 
 func isX11ModifierKeysym(sym uint32) bool {
 	switch sym {
@@ -408,22 +286,12 @@ func isX11ModifierKeysym(sym uint32) bool {
 		return false
 	}
 }
-
 func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool) {
-	mods = keyModifiers{
-		Shift: ev.Shift,
-		Ctrl:  ev.Ctrl,
-		Alt:   ev.Alt,
-		Meta:  ev.Meta,
-	}
-
-	rawKey := strings.TrimSpace(ev.Key)
-	rawCode := strings.TrimSpace(ev.Code)
-
+	mods = keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
+	rawKey, rawCode := strings.TrimSpace(ev.Key), strings.TrimSpace(ev.Code)
 	if ev.Key == " " {
 		return 0x0020, mods, true
 	}
-
 	if strings.Contains(rawKey, "+") && len(rawKey) > 1 {
 		parts := strings.Split(rawKey, "+")
 		var keyPart string
@@ -451,7 +319,6 @@ func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool
 			}
 		}
 	}
-
 	if rawKey != "" {
 		if s, found := lookupX11Keysym(rawKey); found {
 			return s, mods, true
@@ -467,7 +334,6 @@ func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool
 	}
 	return 0, mods, false
 }
-
 func lookupX11Keysym(name string) (uint32, bool) {
 	if name == " " {
 		return 0x0020, true
@@ -561,12 +427,10 @@ func lookupX11Keysym(name string) (uint32, bool) {
 	}
 	return 0, false
 }
-
 func lookupX11CodeKeysym(code string) (uint32, bool) {
 	c := strings.TrimSpace(code)
 	if len(c) == 4 && strings.HasPrefix(c, "Key") {
-		ch := unicode.ToLower(rune(c[3]))
-		if ch >= 'a' && ch <= 'z' {
+		if ch := unicode.ToLower(rune(c[3])); ch >= 'a' && ch <= 'z' {
 			return uint32(ch), true
 		}
 	}

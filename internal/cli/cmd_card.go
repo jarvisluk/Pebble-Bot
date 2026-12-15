@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bot-hub/internal/pebbleapi"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,38 +9,22 @@ import (
 	"fmt"
 	"io"
 	"strings"
-
-	"bot-hub/internal/pebbleapi"
 )
 
 func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: pebble card <send> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "send":
 		fs := newSubFlagSet("card send", stderr, &co)
-		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
-		kind := fs.String("kind", "", "card kind (settings|confirm|choice|config|info)")
-		badge := fs.String("badge", "", "optional short category eyebrow")
-		title := fs.String("title", "", "card title")
-		description := fs.String("description", "", "optional description")
-		fieldsJSON := fs.String("fields-json", "", "JSON array of fields ([{label,value,mono?}])")
-		settingsJSON := fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])")
-		optionsJSON := fs.String("options-json", "", "JSON array of selectable options ([{id,label,description?,badge?,payload?}])")
-		selectedOption := fs.String("selected-option", "", "default selected option ID")
-		actionsJSON := fs.String("actions-json", "", "JSON array of actions ([{id,label,style?,kind?,payload?}])")
-		wakeOnResolve := fs.Bool("wake-on-resolve", true, "wake the bot as an internal turn when confirmed")
-		continuePrompt := fs.String("continue-prompt", "", "instruction sent when waking the bot")
-		rawJSON := fs.String("json", "", "full JSON card payload object (flags override fields)")
+		botID, kind, badge, title, description, fieldsJSON, settingsJSON, optionsJSON := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("kind", "", "card kind (settings|confirm|choice|config|info)"), fs.String("badge", "", "optional short category eyebrow"), fs.String("title", "", "card title"), fs.String("description", "", "optional description"), fs.String("fields-json", "", "JSON array of fields ([{label,value,mono?}])"), fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])"), fs.String("options-json", "", "JSON array of selectable options ([{id,label,description?,badge?,payload?}])")
+		selectedOption, actionsJSON, wakeOnResolve, continuePrompt, rawJSON := fs.String("selected-option", "", "default selected option ID"), fs.String("actions-json", "", "JSON array of actions ([{id,label,style?,kind?,payload?}])"), fs.Bool("wake-on-resolve", true, "wake the bot as an internal turn when confirmed"), fs.String("continue-prompt", "", "instruction sent when waking the bot"), fs.String("json", "", "full JSON card payload object (flags override fields)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-
 		var req pebbleapi.SendCardRequest
 		if s := strings.TrimSpace(*rawJSON); s != "" {
 			if err := json.Unmarshal([]byte(s), &req); err != nil {
@@ -94,9 +79,7 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		}
 		wakeFlagExplicit := false
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "wake-on-resolve" {
-				wakeFlagExplicit = true
-			}
+			zzIf(f.Name == "wake-on-resolve", func() { wakeFlagExplicit = true })
 		})
 		if wakeFlagExplicit || req.WakeOnResolve == nil {
 			v := *wakeOnResolve
@@ -114,7 +97,6 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown card action %q (expected send)", action)
 	}

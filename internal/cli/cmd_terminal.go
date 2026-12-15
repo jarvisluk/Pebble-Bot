@@ -12,10 +12,8 @@ func runTerminalCmd(ctx context.Context, args []string, cwd string, stdout, stde
 	if len(args) == 0 {
 		return errors.New("usage: pebble terminal <list|read> [flags]")
 	}
-	action := args[0]
-	rest := args[1:]
+	action, rest := args[0], args[1:]
 	var co connOpts
-
 	switch action {
 	case "list":
 		fs := newSubFlagSet("terminal list", stderr, &co)
@@ -29,7 +27,6 @@ func runTerminalCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	case "read":
 		fs := newSubFlagSet("terminal read", stderr, &co)
 		tail := fs.Int("tail", 120, "number of tail lines to return")
@@ -46,7 +43,6 @@ func runTerminalCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			return err
 		}
 		return writeJSONOut(stdout, body)
-
 	default:
 		return fmt.Errorf("unknown terminal action %q (expected list|read)", action)
 	}

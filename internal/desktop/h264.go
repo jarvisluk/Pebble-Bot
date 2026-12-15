@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -18,34 +19,21 @@ import (
 	"time"
 )
 
-const (
-	DefaultFirstFrameWatchdog = 3 * time.Second
-	DefaultCaptureInitTimeout = 5 * time.Second
-)
+const DefaultFirstFrameWatchdog, DefaultCaptureInitTimeout = 3 * time.Second, 5 * time.Second
 
 type VideoPresetConfig struct {
-	FPS         int
-	MaxDim      int
-	BitrateKbps int
+	FPS, MaxDim, BitrateKbps int
 }
 
-var videoPresets = map[string]VideoPresetConfig{
-	"ultra":   {FPS: 60, MaxDim: 3840, BitrateKbps: 35000},
-	"high":    {FPS: 60, MaxDim: 2560, BitrateKbps: 16000},
-	"medium":  {FPS: 30, MaxDim: 1920, BitrateKbps: 4500},
-	"low":     {FPS: 20, MaxDim: 1280, BitrateKbps: 1800},
-	"preview": {FPS: 4, MaxDim: 640, BitrateKbps: 600},
-}
+var videoPresets = map[string]VideoPresetConfig{"ultra": {FPS: 60, MaxDim: 3840, BitrateKbps: 35000}, "high": {FPS: 60, MaxDim: 2560, BitrateKbps: 16000}, "medium": {FPS: 30, MaxDim: 1920, BitrateKbps: 4500}, "low": {FPS: 20, MaxDim: 1280, BitrateKbps: 1800}, "preview": {FPS: 4, MaxDim: 640, BitrateKbps: 600}}
 
 type StreamControl interface {
 	SetBitrate(kbps int)
 	ForceKeyframe()
 }
-
 type ffmpegStreamControl struct {
-	bitrateKbps      atomic.Int32
-	keyframeRequests atomic.Int32
-	onForceKeyframe  func()
+	bitrateKbps, keyframeRequests atomic.Int32
+	onForceKeyframe               func()
 }
 
 func newFFmpegStreamControl(initialKbps int, onForceKeyframe func()) *ffmpegStreamControl {
@@ -53,14 +41,12 @@ func newFFmpegStreamControl(initialKbps int, onForceKeyframe func()) *ffmpegStre
 	c.bitrateKbps.Store(int32(initialKbps))
 	return c
 }
-
 func (c *ffmpegStreamControl) SetBitrate(kbps int) {
 	if c == nil || kbps <= 0 {
 		return
 	}
 	c.bitrateKbps.Store(int32(kbps))
 }
-
 func (c *ffmpegStreamControl) ForceKeyframe() {
 	if c == nil {
 		return
@@ -70,7 +56,6 @@ func (c *ffmpegStreamControl) ForceKeyframe() {
 		c.onForceKeyframe()
 	}
 }
-
 func WaitFirstFrame(ctx context.Context, timeout time.Duration, firstFrame <-chan struct{}) error {
 	if timeout <= 0 {
 		select {
@@ -91,7 +76,6 @@ func WaitFirstFrame(ctx context.Context, timeout time.Duration, firstFrame <-cha
 		return ErrCaptureStalled
 	}
 }
-
 func ResolveVideoPreset(name string) (string, VideoPresetConfig) {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if cfg, ok := videoPresets[key]; ok {
@@ -99,7 +83,6 @@ func ResolveVideoPreset(name string) (string, VideoPresetConfig) {
 	}
 	return "high", videoPresets["high"]
 }
-
 func PresetRank(name string) int {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "preview":
@@ -116,7 +99,6 @@ func PresetRank(name string) int {
 		return 3
 	}
 }
-
 func StepDownPreset(cur string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case "preview":
@@ -131,7 +113,6 @@ func StepDownPreset(cur string) (string, bool) {
 		return "low", false
 	}
 }
-
 func StepUpPreset(cur string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(cur)) {
 	case "preview":
@@ -156,7 +137,6 @@ type H264Chunk struct {
 	PTSUs         uint64
 	IdleHeartbeat bool
 }
-
 type H264Meta struct {
 	Width         int     `json:"imageWidth"`
 	Height        int     `json:"imageHeight"`
@@ -170,17 +150,10 @@ type H264Meta struct {
 	Codec         string  `json:"codec"`
 	Backend       string  `json:"backend"`
 }
-
 type AnnexBSplitter struct {
-	isHEVC     bool
-	buf        []byte
-	vps        []byte
-	sps        []byte
-	pps        []byte
-	auBuf      []byte
-	auAVCCBuf  []byte
-	auIsKey    bool
-	auHasSlice bool
+	isHEVC                               bool
+	buf, vps, sps, pps, auBuf, auAVCCBuf []byte
+	auIsKey, auHasSlice                  bool
 }
 
 func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
@@ -192,9 +165,7 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	for {
 		sc1, sc1Len := findStartCode(s.buf, offset)
 		if sc1 < 0 {
-			if len(s.buf)-offset > 4 {
-				offset = len(s.buf) - 4
-			}
+			zzSet(len(s.buf)-offset > 4, &offset, len(s.buf)-4)
 			break
 		}
 		sc2, _ := findStartCode(s.buf, sc1+sc1Len)
@@ -212,7 +183,6 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	s.compactBuf(offset)
 	return nil
 }
-
 func (s *AnnexBSplitter) compactBuf(offset int) {
 	if offset <= 0 {
 		return
@@ -223,7 +193,6 @@ func (s *AnnexBSplitter) compactBuf(offset int) {
 	}
 	s.buf = s.buf[:rem]
 }
-
 func (s *AnnexBSplitter) Flush(emit func(H264Chunk) error) error {
 	if sc1, sc1Len := findStartCode(s.buf, 0); sc1 >= 0 && sc1+sc1Len < len(s.buf) {
 		nal := s.buf[sc1+sc1Len:]
@@ -234,15 +203,8 @@ func (s *AnnexBSplitter) Flush(emit func(H264Chunk) error) error {
 	}
 	return s.flushAU(emit)
 }
-
-func isFirstSliceOfFrame(nal []byte) bool {
-	return len(nal) <= 1 || (nal[1]&0x80) != 0
-}
-
-func isFirstHEVCSliceOfFrame(nal []byte) bool {
-	return len(nal) <= 2 || (nal[2]&0x80) != 0
-}
-
+func isFirstSliceOfFrame(nal []byte) bool     { return len(nal) <= 1 || (nal[1]&0x80) != 0 }
+func isFirstHEVCSliceOfFrame(nal []byte) bool { return len(nal) <= 2 || (nal[2]&0x80) != 0 }
 func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error {
 	if len(nal) == 0 {
 		return nil
@@ -294,9 +256,7 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 				return err
 			}
 		}
-		if !s.auHasSlice {
-			s.auIsKey = false
-		}
+		zzSet(!s.auHasSlice, &s.auIsKey, false)
 		s.appendAnnexBNAL(nal)
 		s.appendAVCCNAL(nal)
 		s.auHasSlice = true
@@ -308,7 +268,6 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 	}
 	return nil
 }
-
 func (s *AnnexBSplitter) handleHEVCNAL(nal []byte, emit func(H264Chunk) error) error {
 	if len(nal) < 2 {
 		return nil
@@ -367,9 +326,7 @@ func (s *AnnexBSplitter) handleHEVCNAL(nal []byte, emit func(H264Chunk) error) e
 				return err
 			}
 		}
-		if !s.auHasSlice {
-			s.auIsKey = false
-		}
+		zzSet(!s.auHasSlice, &s.auIsKey, false)
 		s.appendAnnexBNAL(nal)
 		s.appendAVCCNAL(nal)
 		s.auHasSlice = true
@@ -381,19 +338,16 @@ func (s *AnnexBSplitter) handleHEVCNAL(nal []byte, emit func(H264Chunk) error) e
 	}
 	return nil
 }
-
 func (s *AnnexBSplitter) appendAnnexBNAL(nal []byte) {
 	s.auBuf = append(s.auBuf, 0x00, 0x00, 0x00, 0x01)
 	s.auBuf = append(s.auBuf, nal...)
 }
-
 func (s *AnnexBSplitter) appendAVCCNAL(nal []byte) {
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
 	s.auAVCCBuf = append(s.auAVCCBuf, hdr[:]...)
 	s.auAVCCBuf = append(s.auAVCCBuf, nal...)
 }
-
 func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
 	if !s.auHasSlice || len(s.auBuf) == 0 {
 		s.auBuf = s.auBuf[:0]
@@ -426,15 +380,8 @@ func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
 	s.auAVCCBuf = s.auAVCCBuf[:0]
 	s.auIsKey = false
 	s.auHasSlice = false
-	return emit(H264Chunk{
-		Data:      out,
-		Key:       key,
-		AVCCData:  avccOut,
-		ParamSets: paramSets,
-		PTSUs:     uint64(time.Now().UnixMicro()),
-	})
+	return emit(H264Chunk{Data: out, Key: key, AVCCData: avccOut, ParamSets: paramSets, PTSUs: uint64(time.Now().UnixMicro())})
 }
-
 func findStartCode(b []byte, from int) (idx int, length int) {
 	for i := from; i+2 < len(b); i++ {
 		if b[i] == 0 && b[i+1] == 0 {
@@ -448,7 +395,6 @@ func findStartCode(b []byte, from int) (idx int, length int) {
 	}
 	return -1, 0
 }
-
 func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, hasIDR bool) {
 	if len(annexB) == 0 {
 		return nil, nil, false
@@ -462,9 +408,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 		start := sc1 + sc1Len
 		sc2, _ := findStartCode(annexB, start)
 		end := len(annexB)
-		if sc2 >= 0 {
-			end = sc2
-		}
+		zzSet(sc2 >= 0, &end, sc2)
 		nal := annexB[start:end]
 		if len(nal) > 0 {
 			if isHEVC {
@@ -475,9 +419,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 						paramSets = append(paramSets, append([]byte(nil), nal...))
 					case nalType == 35:
 					default:
-						if nalType >= 16 && nalType <= 21 {
-							hasIDR = true
-						}
+						zzSet(nalType >= 16 && nalType <= 21, &hasIDR, true)
 						var hdr [4]byte
 						binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
 						avcc = append(avcc, hdr[:]...)
@@ -491,9 +433,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 					paramSets = append(paramSets, append([]byte(nil), nal...))
 				case 9:
 				default:
-					if nalType == 5 {
-						hasIDR = true
-					}
+					zzSet(nalType == 5, &hasIDR, true)
 					var hdr [4]byte
 					binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
 					avcc = append(avcc, hdr[:]...)
@@ -508,7 +448,6 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 	}
 	return avcc, paramSets, hasIDR
 }
-
 func avccToAnnexB(avcc []byte, paramSets [][]byte) []byte {
 	capHint := len(avcc)
 	for _, ps := range paramSets {
@@ -535,7 +474,6 @@ func avccToAnnexB(avcc []byte, paramSets [][]byte) []byte {
 	}
 	return out
 }
-
 func stripLeadingStartCode(nal []byte) []byte {
 	if len(nal) >= 4 && nal[0] == 0 && nal[1] == 0 && nal[2] == 0 && nal[3] == 1 {
 		return nal[4:]
@@ -545,7 +483,6 @@ func stripLeadingStartCode(nal []byte) []byte {
 	}
 	return nal
 }
-
 func BuildAVCCConfig(sps, pps []byte) ([]byte, string, error) {
 	sps = stripLeadingStartCode(sps)
 	pps = stripLeadingStartCode(pps)
@@ -558,52 +495,30 @@ func BuildAVCCConfig(sps, pps []byte) ([]byte, string, error) {
 	if len(sps) > 0xFFFF || len(pps) > 0xFFFF {
 		return nil, "", errors.New("h264 parameter set exceeds uint16 length")
 	}
-
-	profileIDC := sps[1]
-	profileCompat := sps[2]
-	levelIDC := sps[3]
-	codecStr := fmt.Sprintf("avc1.%02X%02X%02X", profileIDC, profileCompat, levelIDC)
-
-	avcC := make([]byte, 0, 11+len(sps)+len(pps))
-	avcC = append(avcC,
-		0x01,
-		profileIDC,
-		profileCompat,
-		levelIDC,
-		0xFF,
-		0xE1,
-		byte(len(sps)>>8), byte(len(sps)),
-	)
+	profileIDC, profileCompat, levelIDC := sps[1], sps[2], sps[3]
+	codecStr, avcC := fmt.Sprintf("avc1.%02X%02X%02X", profileIDC, profileCompat, levelIDC), make([]byte, 0, 11+len(sps)+len(pps))
+	avcC = append(avcC, 0x01, profileIDC, profileCompat, levelIDC, 0xFF, 0xE1, byte(len(sps)>>8), byte(len(sps)))
 	avcC = append(avcC, sps...)
-	avcC = append(avcC,
-		0x01,
-		byte(len(pps)>>8), byte(len(pps)),
-	)
+	avcC = append(avcC, 0x01, byte(len(pps)>>8), byte(len(pps)))
 	avcC = append(avcC, pps...)
 	return avcC, codecStr, nil
 }
-
 func ParseCodecStringFromAVCC(avcC []byte) (string, error) {
 	if len(avcC) < 4 || avcC[0] != 0x01 {
 		return "", errors.New("invalid avcC configuration record")
 	}
 	return fmt.Sprintf("avc1.%02X%02X%02X", avcC[1], avcC[2], avcC[3]), nil
 }
-
 func ParseCodecStringFromHVCC(hvcC []byte) (string, error) {
 	if len(hvcC) < 13 || hvcC[0] != 0x01 {
 		return "", errors.New("invalid hvcC configuration record")
 	}
-	profileSpace := (hvcC[1] >> 6) & 0x03
-	tierFlag := (hvcC[1] >> 5) & 0x01
-	profileIDC := hvcC[1] & 0x1F
-	compatFlags := binary.BigEndian.Uint32(hvcC[2:6])
+	profileSpace, tierFlag, profileIDC, compatFlags := (hvcC[1]>>6)&0x03, (hvcC[1]>>5)&0x01, hvcC[1]&0x1F, binary.BigEndian.Uint32(hvcC[2:6])
 	var constraints [6]byte
 	copy(constraints[:], hvcC[6:12])
 	levelIDC := hvcC[12]
 	return formatHEVCCodecString(profileSpace, tierFlag, profileIDC, compatFlags, constraints, levelIDC), nil
 }
-
 func formatHEVCCodecString(profileSpace, tierFlag, profileIDC uint8, compatFlags uint32, constraints [6]byte, levelIDC uint8) string {
 	var spaceStr string
 	switch profileSpace {
@@ -614,15 +529,9 @@ func formatHEVCCodecString(profileSpace, tierFlag, profileIDC uint8, compatFlags
 	case 3:
 		spaceStr = "C"
 	}
-	tierChar := "L"
-	if tierFlag != 0 {
-		tierChar = "H"
-	}
-	revCompat := bits.Reverse32(compatFlags)
-
+	tierChar, revCompat := zzPick(tierFlag != 0, "H", "L"), bits.Reverse32(compatFlags)
 	var b strings.Builder
 	fmt.Fprintf(&b, "hvc1.%s%d.%X.%s%d", spaceStr, profileIDC, revCompat, tierChar, levelIDC)
-
 	lastNonZero := -1
 	for i := len(constraints) - 1; i >= 0; i-- {
 		if constraints[i] != 0 {
@@ -639,10 +548,8 @@ func formatHEVCCodecString(profileSpace, tierFlag, profileIDC uint8, compatFlags
 	}
 	return b.String()
 }
-
 func removeEmulationPrevention(data []byte) []byte {
-	out := make([]byte, 0, len(data))
-	zeros := 0
+	out, zeros := make([]byte, 0, len(data)), 0
 	for _, v := range data {
 		if zeros == 2 && v == 0x03 {
 			zeros = 0
@@ -665,24 +572,19 @@ type bitReader struct {
 	bitPos int
 }
 
-func (r *bitReader) remaining() int {
-	return len(r.data)*8 - r.bitPos
-}
-
+func (r *bitReader) remaining() int { return len(r.data)*8 - r.bitPos }
 func (r *bitReader) readBits(n int) (uint32, bool) {
 	if n < 0 || n > 32 || r.remaining() < n {
 		return 0, false
 	}
 	var out uint32
 	for i := 0; i < n; i++ {
-		byteIdx := r.bitPos >> 3
-		bitIdx := 7 - (r.bitPos & 7)
+		byteIdx, bitIdx := r.bitPos>>3, 7-(r.bitPos&7)
 		out = (out << 1) | uint32((r.data[byteIdx]>>bitIdx)&1)
 		r.bitPos++
 	}
 	return out, true
 }
-
 func (r *bitReader) readUE() (uint32, bool) {
 	zeros := 0
 	for {
@@ -707,7 +609,6 @@ func (r *bitReader) readUE() (uint32, bool) {
 	}
 	return (uint32(1) << zeros) - 1 + suffix, true
 }
-
 func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	vps = stripLeadingStartCode(vps)
 	sps = stripLeadingStartCode(sps)
@@ -721,7 +622,6 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	if len(vps) > 0xFFFF || len(sps) > 0xFFFF || len(pps) > 0xFFFF {
 		return nil, "", errors.New("hevc parameter set exceeds uint16 length")
 	}
-
 	rbsp := removeEmulationPrevention(sps[2:])
 	br := &bitReader{data: rbsp}
 	if _, ok := br.readBits(4); !ok {
@@ -735,7 +635,6 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	if !ok {
 		return nil, "", errors.New("hevc SPS truncated")
 	}
-
 	profileSpace, ok := br.readBits(2)
 	if !ok {
 		return nil, "", errors.New("hevc SPS missing profile_tier_level")
@@ -764,14 +663,10 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	if !ok {
 		return nil, "", errors.New("hevc SPS missing level_idc")
 	}
-
-	chromaFormat := uint8(1)
-	bitDepthLumaMinus8 := uint8(0)
-	bitDepthChromaMinus8 := uint8(0)
+	chromaFormat, bitDepthLumaMinus8, bitDepthChromaMinus8 := uint8(1), uint8(0), uint8(0)
 	if parseRest := func() bool {
 		if maxSubLayersMinus1 > 0 {
-			subProfilePresent := make([]bool, maxSubLayersMinus1)
-			subLevelPresent := make([]bool, maxSubLayersMinus1)
+			subProfilePresent, subLevelPresent := make([]bool, maxSubLayersMinus1), make([]bool, maxSubLayersMinus1)
 			for i := uint32(0); i < maxSubLayersMinus1; i++ {
 				p, ok := br.readBits(1)
 				if !ok {
@@ -781,8 +676,7 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 				if !ok {
 					return false
 				}
-				subProfilePresent[i] = p != 0
-				subLevelPresent[i] = l != 0
+				subProfilePresent[i], subLevelPresent[i] = p != 0, l != 0
 			}
 			for i := maxSubLayersMinus1; i < 8; i++ {
 				if _, ok := br.readBits(2); !ok {
@@ -846,11 +740,8 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 		bitDepthChromaMinus8 = uint8(bdChroma & 0x07)
 		return true
 	}; !parseRest() {
-		chromaFormat = 1
-		bitDepthLumaMinus8 = 0
-		bitDepthChromaMinus8 = 0
+		chromaFormat, bitDepthLumaMinus8, bitDepthChromaMinus8 = 1, 0, 0
 	}
-
 	type nalArray struct {
 		nalType uint8
 		data    []byte
@@ -859,53 +750,23 @@ func BuildHVCCConfig(vps, sps, pps []byte) ([]byte, string, error) {
 	if len(vps) > 0 {
 		arrays = append(arrays, nalArray{nalType: 32, data: vps})
 	}
-	arrays = append(arrays,
-		nalArray{nalType: 33, data: sps},
-		nalArray{nalType: 34, data: pps},
-	)
-
+	arrays = append(arrays, nalArray{nalType: 33, data: sps}, nalArray{nalType: 34, data: pps})
 	totalLen := 23
 	for _, a := range arrays {
 		totalLen += 5 + len(a.data)
 	}
 	hvcC := make([]byte, 0, totalLen)
-	hvcC = append(hvcC,
-		0x01,
-		byte((profileSpace<<6)|(tierFlag<<5)|(profileIDC&0x1F)),
-		byte(compatFlags>>24), byte(compatFlags>>16), byte(compatFlags>>8), byte(compatFlags),
-		constraints[0], constraints[1], constraints[2], constraints[3], constraints[4], constraints[5],
-		byte(levelIDC),
-		0xF0, 0x00,
-		0xFC,
-		0xFC|(chromaFormat&0x03),
-		0xF8|(bitDepthLumaMinus8&0x07),
-		0xF8|(bitDepthChromaMinus8&0x07),
-		0x00, 0x00,
-		byte(((maxSubLayersMinus1+1)&0x07)<<3)|byte((temporalIDNesting&0x01)<<2)|0x03,
-		byte(len(arrays)),
-	)
+	hvcC = append(hvcC, 0x01, byte((profileSpace<<6)|(tierFlag<<5)|(profileIDC&0x1F)), byte(compatFlags>>24), byte(compatFlags>>16), byte(compatFlags>>8), byte(compatFlags), constraints[0], constraints[1], constraints[2], constraints[3], constraints[4], constraints[5], byte(levelIDC), 0xF0, 0x00, 0xFC, 0xFC|(chromaFormat&0x03), 0xF8|(bitDepthLumaMinus8&0x07), 0xF8|(bitDepthChromaMinus8&0x07), 0x00, 0x00, byte(((maxSubLayersMinus1+1)&0x07)<<3)|byte((temporalIDNesting&0x01)<<2)|0x03, byte(len(arrays)))
 	for _, a := range arrays {
-		hvcC = append(hvcC,
-			0x80|(a.nalType&0x3F),
-			0x00, 0x01,
-			byte(len(a.data)>>8), byte(len(a.data)),
-		)
+		hvcC = append(hvcC, 0x80|(a.nalType&0x3F), 0x00, 0x01, byte(len(a.data)>>8), byte(len(a.data)))
 		hvcC = append(hvcC, a.data...)
 	}
-
 	codecStr := formatHEVCCodecString(uint8(profileSpace), uint8(tierFlag), uint8(profileIDC), compatFlags, constraints, uint8(levelIDC))
 	return hvcC, codecStr, nil
 }
-
-func (e *Engine) StartH264Stream(
-	ctx context.Context,
-	preset string,
-	onMeta func(H264Meta) error,
-	onChunk func(H264Chunk) error,
-) error {
+func (e *Engine) StartH264Stream(ctx context.Context, preset string, onMeta func(H264Meta) error, onChunk func(H264Chunk) error) error {
 	return e.StartVideoStream(ctx, preset, "h264", onMeta, nil, onChunk)
 }
-
 func NormalizeVideoCodec(codec string) string {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "hevc", "h265", "h.265":
@@ -914,15 +775,7 @@ func NormalizeVideoCodec(codec string) string {
 		return "h264"
 	}
 }
-
-func (e *Engine) StartVideoStream(
-	ctx context.Context,
-	preset string,
-	codec string,
-	onMeta func(H264Meta) error,
-	onReady func(StreamControl),
-	onChunk func(H264Chunk) error,
-) error {
+func (e *Engine) StartVideoStream(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
@@ -934,7 +787,6 @@ func (e *Engine) StartVideoStream(
 	}
 	e.acquireStreamLease()
 	defer e.releaseStreamLease()
-
 	presetName, cfg := ResolveVideoPreset(preset)
 	codecName := NormalizeVideoCodec(codec)
 	srcW, srcH, bounds, ok := mainDisplayMetricsWithEnv(ctx, e.Env())
@@ -943,9 +795,7 @@ func (e *Engine) StartVideoStream(
 			vst := e.vm.Status()
 			if vst.Virtual {
 				if vw, vh, parsed := parseWxH(e.vm.cfg.Resolution); parsed {
-					srcW, srcH = vw, vh
-					bounds = displayBounds{Width: float64(vw), Height: float64(vh)}
-					ok = true
+					srcW, srcH, bounds, ok = vw, vh, displayBounds{Width: float64(vw), Height: float64(vh)}, true
 				}
 			}
 		}
@@ -955,45 +805,23 @@ func (e *Engine) StartVideoStream(
 		if err != nil {
 			return err
 		}
-		bounds = displayBounds{
-			X:      st.LogicalX,
-			Y:      st.LogicalY,
-			Width:  st.LogicalWidth,
-			Height: st.LogicalHeight,
-		}
+		bounds = displayBounds{X: st.LogicalX, Y: st.LogicalY, Width: st.LogicalWidth, Height: st.LogicalHeight}
 		if bounds.Width <= 0 || bounds.Height <= 0 {
 			bounds = fallbackBounds(ctx)
 		}
-		srcW = int(bounds.Width)
-		srcH = int(bounds.Height)
+		srcW, srcH = int(bounds.Width), int(bounds.Height)
 	}
 	w, h := fitDimensions(srcW, srcH, cfg.MaxDim)
 	if w < 16 || h < 16 {
 		return errors.New("invalid desktop frame dimensions")
 	}
-
 	if nativeCaptureAvailable() {
-		meta := H264Meta{
-			Width:         w,
-			Height:        h,
-			LogicalX:      bounds.X,
-			LogicalY:      bounds.Y,
-			LogicalWidth:  bounds.Width,
-			LogicalHeight: bounds.Height,
-			FPS:           cfg.FPS,
-			BitrateKbps:   cfg.BitrateKbps,
-			Preset:        presetName,
-			Codec:         codecName,
-			Backend:       "sck/" + codecName,
-		}
+		meta := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: codecName, Backend: "sck/" + codecName}
 		nativeCtx, nativeCancel := context.WithCancel(ctx)
 		defer nativeCancel()
-
-		var (
-			metaMu   sync.Mutex
-			metaSent bool
-			metaErr  error
-		)
+		var metaMu sync.Mutex
+		var metaSent bool
+		var metaErr error
 		emitMetaOnce := func() error {
 			metaMu.Lock()
 			defer metaMu.Unlock()
@@ -1006,20 +834,16 @@ func (e *Engine) StartVideoStream(
 			}
 			return metaErr
 		}
-
 		emitted := 0
-		err := startNativeVideoStream(
-			nativeCtx,
-			w, h, cfg.FPS, cfg.BitrateKbps, codecName,
-			func(ctrl StreamControl) {
-				if merr := emitMetaOnce(); merr != nil {
-					nativeCancel()
-					return
-				}
-				if onReady != nil {
-					onReady(ctrl)
-				}
-			},
+		err := startNativeVideoStream(nativeCtx, w, h, cfg.FPS, cfg.BitrateKbps, codecName, func(ctrl StreamControl) {
+			if merr := emitMetaOnce(); merr != nil {
+				nativeCancel()
+				return
+			}
+			if onReady != nil {
+				onReady(ctrl)
+			}
+		},
 			func(c H264Chunk) error {
 				if merr := emitMetaOnce(); merr != nil {
 					return merr
@@ -1043,8 +867,7 @@ func (e *Engine) StartVideoStream(
 		if emitted > 0 || err == nil {
 			return err
 		}
-		lower := strings.ToLower(err.Error())
-		if IsScreenRecordingDeniedError(err) || strings.Contains(lower, "declined") || strings.Contains(lower, "permission") {
+		if lower := strings.ToLower(err.Error()); IsScreenRecordingDeniedError(err) || strings.Contains(lower, "declined") || strings.Contains(lower, "permission") {
 			e.recordScreenRecording("denied")
 			return fmt.Errorf("%w: %v", ErrScreenRecordingDenied, err)
 		}
@@ -1052,15 +875,12 @@ func (e *Engine) StartVideoStream(
 			return err
 		}
 	}
-
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		return errors.New("ffmpeg is required to enable video streaming")
 	}
-
 	type encCandidate struct {
-		encoder string
-		codec   string
+		encoder, codec string
 	}
 	var candidates []encCandidate
 	if codecName == "hevc" {
@@ -1074,28 +894,10 @@ func (e *Engine) StartVideoStream(
 	if len(candidates) == 0 {
 		return fmt.Errorf("video streaming unsupported on %s", runtime.GOOS)
 	}
-
 	var lastErr error
 	for _, cand := range candidates {
-		enc := cand.encoder
-		candCodec := cand.codec
-		emitted := 0
-		meta := H264Meta{
-			Width:         w,
-			Height:        h,
-			LogicalX:      bounds.X,
-			LogicalY:      bounds.Y,
-			LogicalWidth:  bounds.Width,
-			LogicalHeight: bounds.Height,
-			FPS:           cfg.FPS,
-			BitrateKbps:   cfg.BitrateKbps,
-			Preset:        presetName,
-			Codec:         candCodec,
-			Backend:       "ffmpeg/" + enc,
-		}
-		ctrl := newFFmpegStreamControl(cfg.BitrateKbps, nil)
-		metaSent := false
-		ffmpegEnv := resolveStreamEnvForOS(e.Env())
+		enc, candCodec, emitted := cand.encoder, cand.codec, 0
+		meta, ctrl, metaSent, ffmpegEnv := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: candCodec, Backend: "ffmpeg/" + enc}, newFFmpegStreamControl(cfg.BitrateKbps, nil), false, resolveStreamEnvForOS(e.Env())
 		args := buildFFmpegH264Args(enc, ffmpegEnv, srcW, srcH, w, h, cfg)
 		err := runFFmpegVideo(ctx, ffmpegPath, ffmpegEnv, args, candCodec == "hevc", func(c H264Chunk) error {
 			if !metaSent {
@@ -1129,7 +931,6 @@ func (e *Engine) StartVideoStream(
 	}
 	return errors.New("ffmpeg failed to emit video frames")
 }
-
 func parseWxH(s string) (int, int, bool) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	parts := strings.Split(s, "x")
@@ -1143,7 +944,6 @@ func parseWxH(s string) (int, int, bool) {
 	}
 	return w, h, true
 }
-
 func fitDimensions(srcW, srcH, maxDim int) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
 		return 0, 0
@@ -1151,16 +951,13 @@ func fitDimensions(srcW, srcH, maxDim int) (int, int) {
 	w, h := srcW, srcH
 	if maxDim > 0 && (w > maxDim || h > maxDim) {
 		if w >= h {
-			h = (h * maxDim) / w
-			w = maxDim
+			h, w = (h*maxDim)/w, maxDim
 		} else {
-			w = (w * maxDim) / h
-			h = maxDim
+			w, h = (w*maxDim)/h, maxDim
 		}
 	}
 	return evenDim(w), evenDim(h)
 }
-
 func evenDim(v int) int {
 	if v <= 0 {
 		return 0
@@ -1171,14 +968,10 @@ func evenDim(v int) int {
 	return v
 }
 
-var (
-	preferredFFmpegEncMu       sync.RWMutex
-	preferredFFmpegEncoder     string
-	preferredFFmpegHEVCEncoder string
-
-	hwHEVCProbeOnce sync.Once
-	hwHEVCProbeOK   bool
-)
+var preferredFFmpegEncMu sync.RWMutex
+var preferredFFmpegEncoder, preferredFFmpegHEVCEncoder string
+var hwHEVCProbeOnce sync.Once
+var hwHEVCProbeOK bool
 
 func HardwareHEVCSupported() bool {
 	if nativeCaptureAvailable() {
@@ -1201,13 +994,10 @@ func HardwareHEVCSupported() bool {
 		if err != nil {
 			return
 		}
-		if strings.Contains(string(out), "hevc_nvenc") {
-			hwHEVCProbeOK = true
-		}
+		zzSet(strings.Contains(string(out), "hevc_nvenc"), &hwHEVCProbeOK, true)
 	})
 	return hwHEVCProbeOK
 }
-
 func recordWorkingFFmpegEncoder(codec, enc string) {
 	if enc == "" {
 		return
@@ -1220,7 +1010,6 @@ func recordWorkingFFmpegEncoder(codec, enc string) {
 	}
 	preferredFFmpegEncMu.Unlock()
 }
-
 func reorderWithPreferred(base []string, pref string) []string {
 	if len(base) <= 1 || pref == "" || base[0] == pref {
 		return base
@@ -1244,7 +1033,6 @@ func reorderWithPreferred(base []string, pref string) []string {
 	}
 	return out
 }
-
 func orderedFFmpegH264EncodersForOS() []string {
 	base := h264EncodersForOS()
 	preferredFFmpegEncMu.RLock()
@@ -1252,7 +1040,6 @@ func orderedFFmpegH264EncodersForOS() []string {
 	preferredFFmpegEncMu.RUnlock()
 	return reorderWithPreferred(base, pref)
 }
-
 func orderedFFmpegHEVCEncodersForOS() []string {
 	base := hevcEncodersForOS()
 	preferredFFmpegEncMu.RLock()
@@ -1260,7 +1047,6 @@ func orderedFFmpegHEVCEncodersForOS() []string {
 	preferredFFmpegEncMu.RUnlock()
 	return reorderWithPreferred(base, pref)
 }
-
 func hevcEncodersForOS() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -1273,7 +1059,6 @@ func hevcEncodersForOS() []string {
 		return nil
 	}
 }
-
 func h264EncodersForOS() []string {
 	switch runtime.GOOS {
 	case "darwin":
@@ -1286,35 +1071,22 @@ func h264EncodersForOS() []string {
 		return nil
 	}
 }
-
 func isHEVCEncoder(enc string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(enc)), "hevc_")
 }
-
 func buildFFmpegH264Args(encoder string, env []string, srcW, srcH, w, h int, cfg VideoPresetConfig) []string {
 	return buildFFmpegH264ArgsForOS(runtime.GOOS, encoder, env, srcW, srcH, w, h, cfg)
 }
-
 func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w, h int, cfg VideoPresetConfig) []string {
 	fpsVal := cfg.FPS
-	if fpsVal <= 0 {
-		fpsVal = 30
-	}
-	fps := strconv.Itoa(fpsVal)
-	gop := strconv.Itoa(fpsVal * 3)
-	kbps := strconv.Itoa(cfg.BitrateKbps)
-	maxKbps := strconv.Itoa((cfg.BitrateKbps * 15) / 10)
-	nvencCQ := "22"
-	x264CRF := "21"
+	zzSet(fpsVal <= 0, &fpsVal, 30)
+	fps, gop, kbps, maxKbps, nvencCQ, x264CRF := strconv.Itoa(fpsVal), strconv.Itoa(fpsVal*3), strconv.Itoa(cfg.BitrateKbps), strconv.Itoa((cfg.BitrateKbps*15)/10), "22", "21"
 	if cfg.BitrateKbps > 0 && cfg.BitrateKbps <= 1500 {
-		nvencCQ = "26"
-		x264CRF = "25"
+		nvencCQ, x264CRF = "26", "25"
 	} else if cfg.BitrateKbps >= 8000 {
-		nvencCQ = "19"
-		x264CRF = "19"
+		nvencCQ, x264CRF = "19", "19"
 	}
 	isVAAPI := encoder == "h264_vaapi" || encoder == "hevc_vaapi"
-
 	var args []string
 	args = append(args, "-loglevel", "error", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay")
 	if isVAAPI {
@@ -1328,10 +1100,7 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		if disp == "" {
 			disp = strings.TrimSpace(os.Getenv("DISPLAY"))
 		}
-		if disp == "" {
-			disp = ":0"
-		}
-		args = append(args, "-f", "x11grab", "-framerate", fps)
+		disp, args = cmp.Or(disp, ":0"), append(args, "-f", "x11grab", "-framerate", fps)
 		if srcW > 0 && srcH > 0 {
 			args = append(args, "-video_size", fmt.Sprintf("%dx%d", evenDim(srcW), evenDim(srcH)))
 		}
@@ -1339,7 +1108,6 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 	case "windows":
 		args = append(args, "-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1", "-i", "desktop")
 	}
-
 	var vfParts []string
 	if w > 0 && h > 0 && (w != evenDim(srcW) || h != evenDim(srcH)) {
 		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d:flags=lanczos", w, h))
@@ -1350,121 +1118,35 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 	if len(vfParts) > 0 {
 		args = append(args, "-vf", strings.Join(vfParts, ","))
 	}
-
 	switch encoder {
 	case "h264_videotoolbox":
-		args = append(args,
-			"-c:v", "h264_videotoolbox",
-			"-realtime", "1",
-			"-prio_speed", "1",
-			"-profile:v", "high",
-			"-bf", "0",
-			"-pix_fmt", "nv12",
-		)
+		args = append(args, "-c:v", "h264_videotoolbox", "-realtime", "1", "-prio_speed", "1", "-profile:v", "high", "-bf", "0", "-pix_fmt", "nv12")
 	case "hevc_videotoolbox":
-		args = append(args,
-			"-c:v", "hevc_videotoolbox",
-			"-realtime", "1",
-			"-prio_speed", "1",
-			"-profile:v", "main",
-			"-bf", "0",
-			"-pix_fmt", "nv12",
-		)
+		args = append(args, "-c:v", "hevc_videotoolbox", "-realtime", "1", "-prio_speed", "1", "-profile:v", "main", "-bf", "0", "-pix_fmt", "nv12")
 	case "h264_nvenc":
-		args = append(args,
-			"-c:v", "h264_nvenc",
-			"-preset", "p1",
-			"-tune", "ull",
-			"-rc", "vbr",
-			"-cq", nvencCQ,
-			"-b:v", "0",
-			"-spatial-aq", "1",
-			"-aq-strength", "8",
-			"-aud", "1",
-			"-bf", "0",
-			"-refs", "1",
-			"-pix_fmt", "yuv420p",
-		)
+		args = append(args, "-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-rc", "vbr", "-cq", nvencCQ, "-b:v", "0", "-spatial-aq", "1", "-aq-strength", "8", "-aud", "1", "-bf", "0", "-refs", "1", "-pix_fmt", "yuv420p")
 	case "hevc_nvenc":
-		args = append(args,
-			"-c:v", "hevc_nvenc",
-			"-preset", "p1",
-			"-tune", "ull",
-			"-rc", "vbr",
-			"-cq", nvencCQ,
-			"-b:v", "0",
-			"-spatial-aq", "1",
-			"-aq-strength", "8",
-			"-aud", "1",
-			"-bf", "0",
-			"-refs", "1",
-			"-pix_fmt", "yuv420p",
-		)
+		args = append(args, "-c:v", "hevc_nvenc", "-preset", "p1", "-tune", "ull", "-rc", "vbr", "-cq", nvencCQ, "-b:v", "0", "-spatial-aq", "1", "-aq-strength", "8", "-aud", "1", "-bf", "0", "-refs", "1", "-pix_fmt", "yuv420p")
 	case "h264_vaapi", "hevc_vaapi":
-		args = append(args,
-			"-c:v", encoder,
-			"-bf", "0",
-			"-refs", "1",
-		)
+		args = append(args, "-c:v", encoder, "-bf", "0", "-refs", "1")
 	case "h264_qsv", "hevc_qsv":
-		args = append(args,
-			"-c:v", encoder,
-			"-preset", "veryfast",
-			"-bf", "0",
-			"-refs", "1",
-			"-pix_fmt", "nv12",
-		)
+		args = append(args, "-c:v", encoder, "-preset", "veryfast", "-bf", "0", "-refs", "1", "-pix_fmt", "nv12")
 	case "h264_mf":
-		args = append(args,
-			"-c:v", "h264_mf",
-			"-rate_control", "cbr",
-			"-scenario", "display_remoting",
-			"-pix_fmt", "nv12",
-		)
+		args = append(args, "-c:v", "h264_mf", "-rate_control", "cbr", "-scenario", "display_remoting", "-pix_fmt", "nv12")
 	default:
-		args = append(args,
-			"-c:v", "libx264",
-			"-preset", "ultrafast",
-			"-tune", "zerolatency",
-			"-profile:v", "high",
-			"-bf", "0",
-			"-pix_fmt", "yuv420p",
-			"-threads", "0",
-			"-crf", x264CRF,
-			"-x264-params", "repeat-headers=1:aud=1:ref=1",
-		)
+		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "high", "-bf", "0", "-pix_fmt", "yuv420p", "-threads", "0", "-crf", x264CRF, "-x264-params", "repeat-headers=1:aud=1:ref=1")
 	}
-	args = append(args,
-		"-colorspace", "bt709",
-		"-color_primaries", "bt709",
-		"-color_trc", "bt709",
-		"-g", gop,
-	)
+	args = append(args, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-g", gop)
 	switch encoder {
 	case "h264_videotoolbox", "hevc_videotoolbox", "h264_vaapi", "hevc_vaapi", "h264_qsv", "hevc_qsv", "h264_mf":
-		args = append(args,
-			"-b:v", kbps+"k",
-			"-maxrate", maxKbps+"k",
-			"-bufsize", kbps+"k",
-		)
+		args = append(args, "-b:v", kbps+"k", "-maxrate", maxKbps+"k", "-bufsize", kbps+"k")
 	default:
-		args = append(args,
-			"-maxrate", kbps+"k",
-			"-bufsize", kbps+"k",
-		)
+		args = append(args, "-maxrate", kbps+"k", "-bufsize", kbps+"k")
 	}
-	outFmt := "h264"
-	if isHEVCEncoder(encoder) {
-		outFmt = "hevc"
-	}
-	args = append(args,
-		"-flush_packets", "1",
-		"-f", outFmt,
-		"pipe:1",
-	)
+	outFmt := zzPick(isHEVCEncoder(encoder), "hevc", "h264")
+	args = append(args, "-flush_packets", "1", "-f", outFmt, "pipe:1")
 	return args
 }
-
 func envValue(env []string, key string) string {
 	prefix := key + "="
 	for _, item := range env {
@@ -1474,11 +1156,9 @@ func envValue(env []string, key string) string {
 	}
 	return ""
 }
-
 func runFFmpegH264(ctx context.Context, ffmpegPath string, env, args []string, emit func(H264Chunk) error) error {
 	return runFFmpegVideo(ctx, ffmpegPath, env, args, false, emit)
 }
-
 func runFFmpegVideo(ctx context.Context, ffmpegPath string, env, args []string, isHEVC bool, emit func(H264Chunk) error) error {
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	if len(env) > 0 {
@@ -1493,9 +1173,7 @@ func runFFmpegVideo(ctx context.Context, ffmpegPath string, env, args []string, 
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-
-	splitter := &AnnexBSplitter{isHEVC: isHEVC}
-	buf := make([]byte, 32*1024)
+	splitter, buf := &AnnexBSplitter{isHEVC: isHEVC}, make([]byte, 32*1024)
 	var readErr error
 	for {
 		n, rerr := stdout.Read(buf)
@@ -1506,16 +1184,13 @@ func runFFmpegVideo(ctx context.Context, ffmpegPath string, env, args []string, 
 			}
 		}
 		if rerr != nil {
-			if !errors.Is(rerr, io.EOF) {
-				readErr = rerr
-			}
+			zzSet(!errors.Is(rerr, io.EOF), &readErr, rerr)
 			break
 		}
 	}
 	if readErr == nil {
 		_ = splitter.Flush(emit)
 	}
-
 	if cmd.Process != nil && readErr != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -1530,13 +1205,11 @@ func runFFmpegVideo(ctx context.Context, ffmpegPath string, env, args []string, 
 		}
 		waitErr = <-waitDone
 	}
-
 	if readErr != nil {
 		return readErr
 	}
 	if waitErr != nil && ctx.Err() == nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg != "" {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
 			return fmt.Errorf("ffmpeg: %s", msg)
 		}
 		return waitErr

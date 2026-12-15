@@ -3,6 +3,7 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -20,63 +21,41 @@ import (
 )
 
 type OpenCodeHarness struct {
-	binary        string
-	external      string
-	dbPath        string
-	httpClient    *http.Client
-	modelsCache   ttlCache[[]string]
-	killGrace     time.Duration
-	interruptWait time.Duration
-
-	startMu   sync.Mutex
-	mu        sync.Mutex
-	server    *ocServer
-	isolated  map[*ocServer]struct{}
-	isoPool   map[string]*ocServer
-	reloadGen uint64
-	reloadCh  chan struct{}
-	closed    bool
-	closeCh   chan struct{}
-
-	subsMu           sync.Mutex
-	pendingInterrupt map[string]time.Time
-
-	applied      sync.Map
-	appliedAgent sync.Map
-	sessionSrv   sync.Map
-	modelWindows sync.Map
+	binary, external, dbPath                        string
+	httpClient                                      *http.Client
+	modelsCache                                     ttlCache[[]string]
+	killGrace, interruptWait                        time.Duration
+	startMu, mu                                     sync.Mutex
+	server                                          *ocServer
+	isolated                                        map[*ocServer]struct{}
+	isoPool                                         map[string]*ocServer
+	reloadGen                                       uint64
+	reloadCh                                        chan struct{}
+	closed                                          bool
+	closeCh                                         chan struct{}
+	subsMu                                          sync.Mutex
+	pendingInterrupt                                map[string]time.Time
+	applied, appliedAgent, sessionSrv, modelWindows sync.Map
 }
-
 type ocSub struct {
 	events chan ocEvent
 	resync chan struct{}
 }
-
 type ocServer struct {
-	baseURL  string
-	password string
-	cmd      *exec.Cmd
-	exited   chan struct{}
-	stopEv   context.CancelFunc
-	down     chan struct{}
-	downOnce sync.Once
-	tempDir  string
-	poolKey  string
-	isoKey   string
-
-	resyncMu sync.Mutex
-	resyncCh chan struct{}
-
-	subsMu sync.Mutex
-	subs   map[string]*ocSub
+	baseURL, password        string
+	cmd                      *exec.Cmd
+	exited                   chan struct{}
+	stopEv                   context.CancelFunc
+	down                     chan struct{}
+	downOnce                 sync.Once
+	tempDir, poolKey, isoKey string
+	resyncMu                 sync.Mutex
+	resyncCh                 chan struct{}
+	subsMu                   sync.Mutex
+	subs                     map[string]*ocSub
 }
 
-func (s *ocServer) markDown() {
-	s.downOnce.Do(func() {
-		close(s.down)
-	})
-}
-
+func (s *ocServer) markDown() { s.downOnce.Do(func() { close(s.down) }) }
 func (s *ocServer) isDown() bool {
 	select {
 	case <-s.down:
@@ -85,14 +64,12 @@ func (s *ocServer) isDown() bool {
 		return false
 	}
 }
-
 func (s *ocServer) resyncChan() <-chan struct{} {
 	s.resyncMu.Lock()
 	ch := s.resyncCh
 	s.resyncMu.Unlock()
 	return ch
 }
-
 func (s *ocServer) notifyResync() {
 	s.resyncMu.Lock()
 	close(s.resyncCh)
@@ -105,47 +82,16 @@ type ocEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
-var ocEventTypes = []string{
-	"session.text.delta",
-	"session.text.ended",
-	"session.reasoning.delta",
-	"session.tool.input.started",
-	"session.step.ended",
-	"session.execution.succeeded",
-	"session.execution.failed",
-	"session.execution.interrupted",
-	"permission.asked",
-	"permission.replied",
-	"form.created",
-	"form.replied",
-	"form.cancelled",
-	"todo.updated",
-	"session.todo.updated",
-}
+var ocEventTypes = []string{"session.text.delta", "session.text.ended", "session.reasoning.delta", "session.tool.input.started", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "todo.updated", "session.todo.updated"}
 
 func NewOpenCodeHarness(externalURL string) *OpenCodeHarness {
 	return NewOpenCodeHarnessWithDB(externalURL, "")
 }
-
 func NewOpenCodeHarnessWithDB(externalURL, dbPath string) *OpenCodeHarness {
 	binary := os.Getenv("OPENCODE_BIN")
-	if binary == "" {
-		binary = "opencode"
-	}
-	return &OpenCodeHarness{
-		binary:           binary,
-		external:         strings.TrimRight(externalURL, "/"),
-		dbPath:           strings.TrimSpace(dbPath),
-		httpClient:       &http.Client{Timeout: 60 * time.Second},
-		modelsCache:      ttlCache[[]string]{ttl: time.Minute},
-		isolated:         make(map[*ocServer]struct{}),
-		isoPool:          make(map[string]*ocServer),
-		reloadCh:         make(chan struct{}),
-		closeCh:          make(chan struct{}),
-		pendingInterrupt: make(map[string]time.Time),
-	}
+	binary = cmp.Or(binary, "opencode")
+	return &OpenCodeHarness{binary: binary, external: strings.TrimRight(externalURL, "/"), dbPath: strings.TrimSpace(dbPath), httpClient: &http.Client{Timeout: 60 * time.Second}, modelsCache: ttlCache[[]string]{ttl: time.Minute}, isolated: make(map[*ocServer]struct{}), isoPool: make(map[string]*ocServer), reloadCh: make(chan struct{}), closeCh: make(chan struct{}), pendingInterrupt: make(map[string]time.Time)}
 }
-
 func resolveOpenCodeDBPath(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
@@ -157,21 +103,18 @@ func resolveOpenCodeDBPath(cfg *config.HubConfig) string {
 	}
 	return defaultIsolatedOpenCodeDBPath()
 }
-
 func defaultIsolatedOpenCodeDBPath() string {
 	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
 		return filepath.Join(dir, "pebble", "opencode.db")
 	}
 	return filepath.Join(os.TempDir(), "pebble", "opencode.db")
 }
-
 func (h *OpenCodeHarness) effectiveDBPath() string {
 	if p := strings.TrimSpace(h.dbPath); p != "" {
 		return p
 	}
 	return defaultIsolatedOpenCodeDBPath()
 }
-
 func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	merged := make(map[string]string, len(extra)+2)
 	for k, v := range extra {
@@ -190,8 +133,7 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_CONFIG", "BOT_HUB_CONFIG",
-			"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT":
+		case "PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN", "PEBBLE_CONFIG", "BOT_HUB_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT":
 			continue
 		}
 		filtered = append(filtered, kv)
@@ -201,20 +143,9 @@ func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	}
 	return filtered
 }
-
 func (h *OpenCodeHarness) requiresStrictIsolation(opts RunOptions) bool {
-	if opts.isTextOnly() {
-		return true
-	}
-	if opts.mcpRole() != "" ||
-		strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" ||
-		strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" ||
-		strings.TrimSpace(opts.SystemPromptAppend) != "" {
-		return true
-	}
-	return false
+	return zzPick(opts.isTextOnly() || opts.mcpRole() != "" || strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.SystemPromptAppend) != "", true, false)
 }
-
 func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	if h.requiresStrictIsolation(opts) {
 		return true
@@ -224,14 +155,12 @@ func (h *OpenCodeHarness) needsIsolatedServer(opts RunOptions) bool {
 	}
 	return opts.Ephemeral || opts.NoPool || opts.SkipWorkspaceWrites || isExternalWorkspace(opts) || strings.TrimSpace(opts.SystemPromptAppend) != ""
 }
-
 func opencodeTaskIDFromOpts(opts RunOptions) string {
 	if id := strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]); id != "" {
 		return id
 	}
 	return strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"])
 }
-
 func sanitizeOpenCodeTaskKey(taskID string) string {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
@@ -247,14 +176,9 @@ func sanitizeOpenCodeTaskKey(taskID string) string {
 		}
 	}
 	out := strings.Trim(b.String(), "._")
-	if len(out) > 96 {
-		out = out[:96]
-	}
+	zzIf(len(out) > 96, func() { out = out[:96] })
 	return out
 }
-
-// OpenCodeTaskConfigDir returns the deterministic isolated config directory
-// used by persistent worker tasks so multi-turn wakes keep stable instruction paths.
 func OpenCodeTaskConfigDir(taskID string) string {
 	key := sanitizeOpenCodeTaskKey(taskID)
 	if key == "" {
@@ -262,9 +186,6 @@ func OpenCodeTaskConfigDir(taskID string) string {
 	}
 	return filepath.Join(os.TempDir(), "pebble-oc-tasks", key)
 }
-
-// CleanupOpenCodeTaskConfig removes the persistent isolated OpenCode config
-// directory for a terminal task.
 func CleanupOpenCodeTaskConfig(taskID string) {
 	dir := OpenCodeTaskConfigDir(taskID)
 	if dir == "" {
@@ -272,11 +193,9 @@ func CleanupOpenCodeTaskConfig(taskID string) {
 	}
 	_ = os.RemoveAll(dir)
 }
-
 func isPersistentOpenCodeTaskDir(opts RunOptions) bool {
 	return opencodeTaskIDFromOpts(opts) != "" && !opts.Ephemeral && !opts.ProbeMode && !opts.isTextOnly()
 }
-
 func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJSON []byte, err error) {
 	persistentDir := isPersistentOpenCodeTaskDir(opts)
 	if persistentDir {
@@ -297,44 +216,20 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			return "", "", nil, chmodErr
 		}
 	}
-	cleanupOnErr := func() {
-		if !persistentDir {
-			_ = os.RemoveAll(tmpDir)
-		}
-	}
-
-	doc := map[string]any{
-		"$schema": "https://opencode.ai/config.json",
-	}
-	textOnly := opts.isTextOnly()
-	isComputerUse := opts.isComputerUseRole()
-	sysAppend := strings.TrimSpace(opts.SystemPromptAppend)
-	hasTaskID := strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" ||
-		strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != ""
-	loadedFromConfigWS := false
+	cleanupOnErr := func() { zzIf(!persistentDir, func() { _ = os.RemoveAll(tmpDir) }) }
+	doc, textOnly, isComputerUse, sysAppend, hasTaskID, loadedFromConfigWS := map[string]any{"$schema": "https://opencode.ai/config.json"}, opts.isTextOnly(), opts.isComputerUseRole(), strings.TrimSpace(opts.SystemPromptAppend), strings.TrimSpace(opts.ExtraEnv["PEBBLE_TASK_ID"]) != "" || strings.TrimSpace(opts.MCPEnv["PEBBLE_TASK_ID"]) != "", false
 	if !textOnly && !isComputerUse {
 		var raw []byte
 		var rerr error
-		if opts.Bot.Workspace != "" {
-			raw, rerr = os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json"))
-		}
+		zzIf(opts.Bot.Workspace != "", func() { raw, rerr = os.ReadFile(filepath.Join(opts.Bot.Workspace, "opencode.json")) })
 		if (rerr != nil || len(raw) == 0) && isExternalWorkspace(opts) {
 			raw, rerr = os.ReadFile(filepath.Join(opts.ConfigWorkspace, "opencode.json"))
-			if rerr == nil && len(raw) > 0 {
-				loadedFromConfigWS = true
-			}
+			zzIf(rerr == nil && len(raw) > 0, func() { loadedFromConfigWS = true })
 		}
-		if rerr == nil && len(raw) > 0 {
-			_ = json.Unmarshal(raw, &doc)
-		}
+		zzIf(rerr == nil && len(raw) > 0, func() { _ = json.Unmarshal(raw, &doc) })
 	}
-
-	const (
-		relPlatInstr       = "_shared/" + config.PlatformInstructionsFilename
-		legacyRelPlatInstr = "_shared/" + config.LegacyPlatformInstructionsFilename
-	)
-	platPath := strings.TrimSpace(opts.PlatformInstructionsPath)
-	hasPlatFile := false
+	const relPlatInstr, legacyRelPlatInstr = "_shared/" + config.PlatformInstructionsFilename, "_shared/" + config.LegacyPlatformInstructionsFilename
+	platPath, hasPlatFile := strings.TrimSpace(opts.PlatformInstructionsPath), false
 	if platPath != "" {
 		if info, serr := os.Stat(platPath); serr == nil && !info.IsDir() {
 			hasPlatFile = true
@@ -343,8 +238,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	externalOrIsolated := shouldAvoidWorkspaceMutation(opts)
 	if !textOnly && (sysAppend != "" || hasTaskID) {
 		if sysAppend != "" {
-			instrPath := filepath.Join(tmpDir, "instructions.md")
-			wantContent := []byte(sysAppend + "\n")
+			instrPath, wantContent := filepath.Join(tmpDir, "instructions.md"), []byte(sysAppend+"\n")
 			existing, rerr := os.ReadFile(instrPath)
 			if rerr != nil || string(existing) != string(wantContent) {
 				if werr := os.WriteFile(instrPath, wantContent, 0o600); werr != nil {
@@ -364,8 +258,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			if p == "" || seenInstr[p] {
 				return
 			}
-			seenInstr[p] = true
-			nextInstr = append(nextInstr, p)
+			seenInstr[p], nextInstr = true, append(nextInstr, p)
 		}
 		if rawList, ok := doc["instructions"].([]any); ok {
 			for _, item := range rawList {
@@ -393,21 +286,13 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 				addInstr(trimmed)
 			}
 		}
-		if hasPlatFile && externalOrIsolated {
-			addInstr(platPath)
-		}
-		if len(nextInstr) > 0 {
-			doc["instructions"] = nextInstr
-		}
+		zzIf(hasPlatFile && externalOrIsolated, func() { addInstr(platPath) })
+		zzIf(len(nextInstr) > 0, func() { doc["instructions"] = nextInstr })
 	}
-
 	mcpMap, _ := doc["mcp"].(map[string]any)
-	if mcpMap == nil {
-		mcpMap = map[string]any{}
-	}
+	zzIf(mcpMap == nil, func() { mcpMap = map[string]any{} })
 	delete(mcpMap, config.LegacyMCPServerName)
 	delete(mcpMap, config.MCPServerName)
-
 	servers := map[string]any{}
 	if !textOnly && !isComputerUse {
 		if existing, ok := mcpMap["servers"].(map[string]any); ok {
@@ -420,10 +305,7 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 		}
 	}
 	if !textOnly && len(opts.MCPCommand) > 0 {
-		srvCfg := map[string]any{
-			"type":    "local",
-			"command": opts.MCPCommand,
-		}
+		srvCfg := map[string]any{"type": "local", "command": opts.MCPCommand}
 		if len(opts.MCPEnv) > 0 {
 			envCopy := make(map[string]string, len(opts.MCPEnv))
 			for k, v := range opts.MCPEnv {
@@ -435,18 +317,13 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	}
 	mcpMap["servers"] = servers
 	doc["mcp"] = mcpMap
-
 	if !textOnly {
 		if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 {
 			permMap, _ := doc["permission"].(map[string]any)
-			if permMap == nil && doc["permission"] == nil {
-				permMap = map[string]any{}
-			}
+			zzIf(permMap == nil && doc["permission"] == nil, func() { permMap = map[string]any{} })
 			if permMap != nil {
 				extDir, _ := permMap["external_directory"].(map[string]any)
-				if extDir == nil && permMap["external_directory"] == nil {
-					extDir = map[string]any{}
-				}
+				zzIf(extDir == nil && permMap["external_directory"] == nil, func() { extDir = map[string]any{} })
 				if extDir != nil {
 					for _, dir := range roDirs {
 						if _, exists := extDir[dir]; !exists {
@@ -459,7 +336,6 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 			}
 		}
 	}
-
 	cfgJSON, err = json.Marshal(doc)
 	if err != nil {
 		cleanupOnErr()
@@ -472,41 +348,21 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	}
 	return tmpDir, cfgPath, cfgJSON, nil
 }
-
 func (h *OpenCodeHarness) apiClient(base, pw string) *ocAPI {
 	return &ocAPI{base: base, pw: pw, client: h.httpClient}
 }
-
-func (h *OpenCodeHarness) Kind() string { return "opencode" }
-
+func (h *OpenCodeHarness) Kind() string  { return "opencode" }
 func (h *OpenCodeHarness) Label() string { return "OpenCode" }
-
 func (h *OpenCodeHarness) PermissionCapabilities() PermissionCapabilities {
-	return PermissionCapabilities{
-		Modes: []string{
-			config.PermissionModeAuto,
-			config.PermissionModeAsk,
-			config.PermissionModePlan,
-		},
-		InteractiveApproval: true,
-		SupportsAllowAlways: true,
-	}
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true}
 }
-
 func (h *OpenCodeHarness) SupportsCompact() bool { return true }
-
-func (h *OpenCodeHarness) SupportsSteer() bool { return true }
-
+func (h *OpenCodeHarness) SupportsSteer() bool   { return true }
 func (h *OpenCodeHarness) lookupModelContextWindow(provider, model, fallback string) int {
 	var cands []string
-	p := strings.TrimSpace(provider)
-	m := strings.TrimSpace(model)
-	if p != "" && m != "" {
-		cands = append(cands, p+"/"+m)
-	}
-	if m != "" {
-		cands = append(cands, m)
-	}
+	p, m := strings.TrimSpace(provider), strings.TrimSpace(model)
+	zzIf(p != "" && m != "", func() { cands = append(cands, p+"/"+m) })
+	zzIf(m != "", func() { cands = append(cands, m) })
 	if f := strings.TrimSpace(fallback); f != "" {
 		cands = append(cands, f)
 		if _, id, ok := strings.Cut(f, "/"); ok && strings.TrimSpace(id) != "" {
@@ -522,44 +378,29 @@ func (h *OpenCodeHarness) lookupModelContextWindow(provider, model, fallback str
 	}
 	return 0
 }
-
 func (h *OpenCodeHarness) MediaCapabilities() MediaCapabilities {
-	return MediaCapabilities{
-		ImageDelivery:       ImageDeliveryFileURI,
-		MaxInlineImageBytes: 8 << 20,
-		MaxImageDimension:   2048,
-		MaxImagesPerTurn:    20,
-	}
+	return MediaCapabilities{ImageDelivery: ImageDeliveryFileURI, MaxInlineImageBytes: 8 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-
 func (h *OpenCodeHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("OPENCODE_BIN", "opencode", h.binary)
 }
-
 func (h *OpenCodeHarness) effectiveKillGrace() time.Duration {
 	if h.killGrace > 0 {
 		return h.killGrace
 	}
 	return 2 * time.Second
 }
-
 func (h *OpenCodeHarness) effectiveInterruptWait() time.Duration {
 	if h.interruptWait > 0 {
 		return h.interruptWait
 	}
 	return 500 * time.Millisecond
 }
-
 func (h *OpenCodeHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struct{}, gen uint64) {
-	if h.closeCh == nil {
-		h.closeCh = make(chan struct{})
-	}
-	if h.reloadCh == nil {
-		h.reloadCh = make(chan struct{})
-	}
+	zzIf(h.closeCh == nil, func() { h.closeCh = make(chan struct{}) })
+	zzIf(h.reloadCh == nil, func() { h.reloadCh = make(chan struct{}) })
 	return h.closeCh, h.reloadCh, h.reloadGen
 }
-
 func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	h.mu.Lock()
 	if h.closed {
@@ -572,14 +413,11 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		return srv, nil
 	}
 	h.mu.Unlock()
-
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	h.startMu.Lock()
 	defer h.startMu.Unlock()
-
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -592,11 +430,9 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	}
 	closeCh, reloadCh, startGen := h.ensureChannelsLocked()
 	h.mu.Unlock()
-
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	base, pw := h.external, os.Getenv("OPENCODE_SERVER_PASSWORD")
 	var cmd *exec.Cmd
 	var exited chan struct{}
@@ -608,9 +444,7 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		pw = randHex(16)
 		base = fmt.Sprintf("http://127.0.0.1:%d", port)
 		bin, ok := h.resolveBinary()
-		if !ok {
-			bin = h.binary
-		}
+		zzIf(!ok, func() { bin = h.binary })
 		cmd = exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
 		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
 		configureProcessGroup(cmd)
@@ -619,17 +453,7 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		}
 		exited = make(chan struct{})
 	}
-
-	srv := &ocServer{
-		baseURL:  base,
-		password: pw,
-		cmd:      cmd,
-		exited:   exited,
-		down:     make(chan struct{}),
-		resyncCh: make(chan struct{}),
-		subs:     make(map[string]*ocSub),
-	}
-
+	srv := &ocServer{baseURL: base, password: pw, cmd: cmd, exited: exited, down: make(chan struct{}), resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
 	if cmd != nil {
 		go func() {
 			err := cmd.Wait()
@@ -643,17 +467,11 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 			h.mu.Unlock()
 		}()
 	}
-
 	cleanupFailedStart := func() {
-		if srv.stopEv != nil {
-			srv.stopEv()
-		}
+		zzIf(srv.stopEv != nil, func() { srv.stopEv() })
 		srv.markDown()
-		if cmd != nil {
-			terminateProcessGroup(cmd, exited, 0)
-		}
+		zzIf(cmd != nil, func() { terminateProcessGroup(cmd, exited, 0) })
 	}
-
 	healthCtx, cancelHealth := context.WithCancel(ctx)
 	go func() {
 		select {
@@ -685,12 +503,10 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		}
 		return nil, err
 	}
-
 	evCtx, cancelEv := context.WithCancel(context.Background())
 	srv.stopEv = cancelEv
 	ready := make(chan struct{})
 	go h.eventLoop(evCtx, srv, ready)
-
 	sseTimer := time.NewTimer(15 * time.Second)
 	defer sseTimer.Stop()
 	select {
@@ -711,11 +527,9 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		cleanupFailedStart()
 		return nil, errors.New("opencode event stream did not connect")
 	}
-
 	h.mu.Lock()
 	if h.closed || h.reloadGen != startGen || srv.isDown() {
-		wasClosed := h.closed
-		wasReloaded := h.reloadGen != startGen
+		wasClosed, wasReloaded := h.closed, h.reloadGen != startGen
 		h.mu.Unlock()
 		cleanupFailedStart()
 		if wasClosed {
@@ -728,17 +542,12 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	}
 	h.server = srv
 	h.mu.Unlock()
-	if cmd != nil {
-		log.Printf("[opencode] server ready at %s (pid %d)", base, cmd.Process.Pid)
-	}
+	zzIf(cmd != nil, func() { log.Printf("[opencode] server ready at %s (pid %d)", base, cmd.Process.Pid) })
 	return srv, nil
 }
-
 func opencodeIsolatedPoolKey(opts RunOptions) string {
 	h := sha256.New()
-	writePart := func(k, v string) {
-		_, _ = fmt.Fprintf(h, "%s=%d:%s\n", k, len(v), v)
-	}
+	writePart := func(k, v string) { _, _ = fmt.Fprintf(h, "%s=%d:%s\n", k, len(v), v) }
 	writePart("ws", opts.Bot.Workspace)
 	writePart("cfgws", opts.ConfigWorkspace)
 	writePart("sys", strings.TrimSpace(opts.SystemPromptAppend))
@@ -755,7 +564,6 @@ func opencodeIsolatedPoolKey(opts RunOptions) string {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
-
 func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	if opts.Ephemeral || opts.NoPool || opts.isTextOnly() || strings.TrimSpace(opts.Bot.ID) == "" {
 		return h.startIsolatedServer(ctx, opts)
@@ -765,7 +573,6 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		poolKey = "task:" + taskID
 	}
 	isoKey := opencodeIsolatedPoolKey(opts)
-
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -776,7 +583,6 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		return existing, func() {}, nil
 	}
 	h.mu.Unlock()
-
 	srv, release, err := h.startIsolatedServer(ctx, opts)
 	if err != nil {
 		return nil, nil, err
@@ -788,9 +594,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		release()
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	if h.isoPool == nil {
-		h.isoPool = make(map[string]*ocServer)
-	}
+	zzIf(h.isoPool == nil, func() { h.isoPool = make(map[string]*ocServer) })
 	if existing := h.isoPool[poolKey]; existing != nil && existing != srv {
 		if !existing.isDown() && existing.isoKey == isoKey {
 			h.mu.Unlock()
@@ -800,42 +604,29 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		replaced = existing
 		delete(h.isolated, existing)
 	}
-	srv.poolKey = poolKey
-	srv.isoKey = isoKey
+	srv.poolKey, srv.isoKey = poolKey, isoKey
 	h.isoPool[poolKey] = srv
 	h.mu.Unlock()
-
 	if replaced != nil {
-		if replaced.stopEv != nil {
-			replaced.stopEv()
-		}
+		zzIf(replaced.stopEv != nil, func() { replaced.stopEv() })
 		replaced.markDown()
-		if replaced.cmd != nil {
-			terminateProcessGroup(replaced.cmd, replaced.exited, h.effectiveKillGrace())
-		}
-		if replaced.tempDir != "" {
-			_ = os.RemoveAll(replaced.tempDir)
-		}
+		zzIf(replaced.cmd != nil, func() { terminateProcessGroup(replaced.cmd, replaced.exited, h.effectiveKillGrace()) })
+		zzIf(replaced.tempDir != "", func() { _ = os.RemoveAll(replaced.tempDir) })
 	}
 	return srv, func() {}, nil
 }
-
 func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	if h.closeCh == nil {
-		h.closeCh = make(chan struct{})
-	}
+	zzIf(h.closeCh == nil, func() { h.closeCh = make(chan struct{}) })
 	closeCh := h.closeCh
 	h.mu.Unlock()
-
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-
 	bin, ok := h.resolveBinary()
 	if !ok {
 		if h.external != "" {
@@ -843,7 +634,6 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		}
 		bin = h.binary
 	}
-
 	tmpDir, cfgPath, cfgJSON, err := buildIsolatedOpenCodeConfig(opts)
 	if err != nil {
 		return nil, nil, err
@@ -851,15 +641,10 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	removeTmpDir := !isPersistentOpenCodeTaskDir(opts)
 	port, err := freePort()
 	if err != nil {
-		if removeTmpDir {
-			_ = os.RemoveAll(tmpDir)
-		}
+		zzIf(removeTmpDir, func() { _ = os.RemoveAll(tmpDir) })
 		return nil, nil, err
 	}
-	pw := randHex(16)
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-
-	extra := make(map[string]string, len(opts.Bot.Env)+len(opts.MCPEnv)+len(opts.ExtraEnv)+4)
+	pw, base, extra := randHex(16), fmt.Sprintf("http://127.0.0.1:%d", port), make(map[string]string, len(opts.Bot.Env)+len(opts.MCPEnv)+len(opts.ExtraEnv)+4)
 	for k, v := range opts.Bot.Env {
 		extra[k] = v
 	}
@@ -869,80 +654,46 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 	for k, v := range opts.ExtraEnv {
 		extra[k] = v
 	}
-	extra["OPENCODE_SERVER_PASSWORD"] = pw
-	extra["OPENCODE_CONFIG"] = cfgPath
-	extra["OPENCODE_CONFIG_CONTENT"] = string(cfgJSON)
-	if opts.Ephemeral || opts.isTextOnly() {
-		extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db")
-	}
-
+	extra["OPENCODE_SERVER_PASSWORD"], extra["OPENCODE_CONFIG"], extra["OPENCODE_CONFIG_CONTENT"] = pw, cfgPath, string(cfgJSON)
+	zzIf(opts.Ephemeral || opts.isTextOnly(), func() { extra["OPENCODE_DB"] = filepath.Join(tmpDir, "opencode.db") })
 	cmd := exec.Command(bin, "serve", "--hostname", "127.0.0.1", "--port", fmt.Sprint(port))
-	if opts.Bot.Workspace != "" {
-		cmd.Dir = opts.Bot.Workspace
-	}
+	zzIf(opts.Bot.Workspace != "", func() { cmd.Dir = opts.Bot.Workspace })
 	cmd.Env = h.opencodeEnv(extra)
 	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
-		if removeTmpDir {
-			_ = os.RemoveAll(tmpDir)
-		}
+		zzIf(removeTmpDir, func() { _ = os.RemoveAll(tmpDir) })
 		return nil, nil, fmt.Errorf("start isolated opencode serve: %w", err)
 	}
-	exited := make(chan struct{})
-
-	srvTmpDir := ""
-	if removeTmpDir {
-		srvTmpDir = tmpDir
-	}
-	srv := &ocServer{
-		baseURL:  base,
-		password: pw,
-		cmd:      cmd,
-		exited:   exited,
-		down:     make(chan struct{}),
-		tempDir:  srvTmpDir,
-		resyncCh: make(chan struct{}),
-		subs:     make(map[string]*ocSub),
-	}
-
+	exited, srvTmpDir := make(chan struct{}), ""
+	zzIf(removeTmpDir, func() { srvTmpDir = tmpDir })
+	srv := &ocServer{baseURL: base, password: pw, cmd: cmd, exited: exited, down: make(chan struct{}), tempDir: srvTmpDir, resyncCh: make(chan struct{}), subs: make(map[string]*ocSub)}
 	go func() {
 		_ = cmd.Wait()
 		close(exited)
 		srv.markDown()
 		h.mu.Lock()
 		delete(h.isolated, srv)
-		if srv.poolKey != "" && h.isoPool[srv.poolKey] == srv {
-			delete(h.isoPool, srv.poolKey)
-		}
+		zzIf(srv.poolKey != "" && h.isoPool[srv.poolKey] == srv, func() { delete(h.isoPool, srv.poolKey) })
 		h.mu.Unlock()
 	}()
-
 	cleanupServer := func(grace time.Duration) {
 		h.mu.Lock()
 		delete(h.isolated, srv)
 		h.mu.Unlock()
-		if srv.stopEv != nil {
-			srv.stopEv()
-		}
+		zzIf(srv.stopEv != nil, func() { srv.stopEv() })
 		srv.markDown()
 		terminateProcessGroup(cmd, exited, grace)
-		if srv.tempDir != "" {
-			_ = os.RemoveAll(srv.tempDir)
-		}
+		zzIf(srv.tempDir != "", func() { _ = os.RemoveAll(srv.tempDir) })
 	}
-
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		cleanupServer(0)
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	if h.isolated == nil {
-		h.isolated = make(map[*ocServer]struct{})
-	}
+	zzIf(h.isolated == nil, func() { h.isolated = make(map[*ocServer]struct{}) })
 	h.isolated[srv] = struct{}{}
 	h.mu.Unlock()
-
 	healthCtx, cancelHealth := context.WithCancel(ctx)
 	go func() {
 		select {
@@ -970,12 +721,10 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		}
 		return nil, nil, err
 	}
-
 	evCtx, cancelEv := context.WithCancel(context.Background())
 	srv.stopEv = cancelEv
 	ready := make(chan struct{})
 	go h.eventLoop(evCtx, srv, ready)
-
 	sseTimer := time.NewTimer(15 * time.Second)
 	defer sseTimer.Stop()
 	select {
@@ -993,41 +742,28 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		cleanupServer(0)
 		return nil, nil, errors.New("isolated opencode event stream did not connect")
 	}
-
 	var releaseOnce sync.Once
-	release := func() {
-		releaseOnce.Do(func() {
-			cleanupServer(h.effectiveKillGrace())
-		})
-	}
+	release := func() { releaseOnce.Do(func() { cleanupServer(h.effectiveKillGrace()) }) }
 	return srv, release, nil
 }
-
 func (h *OpenCodeHarness) resetLocked() {
 	if h.server != nil {
-		if h.server.stopEv != nil {
-			h.server.stopEv()
-		}
+		zzIf(h.server.stopEv != nil, func() { h.server.stopEv() })
 		h.server.markDown()
 		h.server = nil
 	}
 }
-
 func (h *OpenCodeHarness) Close() {
 	h.mu.Lock()
 	if !h.closed {
 		h.closed = true
-		if h.closeCh != nil {
-			close(h.closeCh)
-		}
+		zzIf(h.closeCh != nil, func() { close(h.closeCh) })
 	}
 	srv := h.server
 	h.resetLocked()
 	var iso []*ocServer
 	for s := range h.isolated {
-		if s.stopEv != nil {
-			s.stopEv()
-		}
+		zzIf(s.stopEv != nil, func() { s.stopEv() })
 		s.markDown()
 		iso = append(iso, s)
 		delete(h.isolated, s)
@@ -1035,19 +771,12 @@ func (h *OpenCodeHarness) Close() {
 	h.isoPool = make(map[string]*ocServer)
 	h.mu.Unlock()
 	grace := h.effectiveKillGrace()
-	if srv != nil && srv.cmd != nil {
-		terminateProcessGroup(srv.cmd, srv.exited, grace)
-	}
+	zzIf(srv != nil && srv.cmd != nil, func() { terminateProcessGroup(srv.cmd, srv.exited, grace) })
 	for _, s := range iso {
-		if s.cmd != nil {
-			terminateProcessGroup(s.cmd, s.exited, grace)
-		}
-		if s.tempDir != "" {
-			_ = os.RemoveAll(s.tempDir)
-		}
+		zzIf(s.cmd != nil, func() { terminateProcessGroup(s.cmd, s.exited, grace) })
+		zzIf(s.tempDir != "", func() { _ = os.RemoveAll(s.tempDir) })
 	}
 }
-
 func (h *OpenCodeHarness) Reload() {
 	h.mu.Lock()
 	if h.closed {
@@ -1063,9 +792,7 @@ func (h *OpenCodeHarness) Reload() {
 	h.resetLocked()
 	var pooledIso []*ocServer
 	for k, s := range h.isoPool {
-		if s.stopEv != nil {
-			s.stopEv()
-		}
+		zzIf(s.stopEv != nil, func() { s.stopEv() })
 		s.markDown()
 		pooledIso = append(pooledIso, s)
 		delete(h.isolated, s)
@@ -1073,16 +800,10 @@ func (h *OpenCodeHarness) Reload() {
 	}
 	h.mu.Unlock()
 	grace := h.effectiveKillGrace()
-	if srv != nil && srv.cmd != nil {
-		terminateProcessGroup(srv.cmd, srv.exited, grace)
-	}
+	zzIf(srv != nil && srv.cmd != nil, func() { terminateProcessGroup(srv.cmd, srv.exited, grace) })
 	for _, s := range pooledIso {
-		if s.cmd != nil {
-			terminateProcessGroup(s.cmd, s.exited, grace)
-		}
-		if s.tempDir != "" {
-			_ = os.RemoveAll(s.tempDir)
-		}
+		zzIf(s.cmd != nil, func() { terminateProcessGroup(s.cmd, s.exited, grace) })
+		zzIf(s.tempDir != "", func() { _ = os.RemoveAll(s.tempDir) })
 	}
 	h.modelsCache.invalidate()
 	h.modelWindows.Range(func(k, _ any) bool {
@@ -1102,7 +823,6 @@ func (h *OpenCodeHarness) Reload() {
 		return true
 	})
 }
-
 func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready chan struct{}) {
 	q := url.Values{}
 	for _, t := range ocEventTypes {
@@ -1127,9 +847,7 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 					continue
 				}
 				if evt.Type == "server.connected" {
-					if connectedOnce {
-						srv.notifyResync()
-					}
+					zzIf(connectedOnce, func() { srv.notifyResync() })
 					connectedOnce = true
 					once.Do(func() { close(ready) })
 					continue
@@ -1137,15 +855,11 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 				srv.dispatch(evt)
 			}
 		}
-		if resp != nil {
-			resp.Body.Close()
-		}
+		zzIf(resp != nil, func() { resp.Body.Close() })
 		if ctx.Err() != nil {
 			return
 		}
-		if connectedOnce {
-			srv.notifyResync()
-		}
+		zzIf(connectedOnce, func() { srv.notifyResync() })
 		select {
 		case <-ctx.Done():
 			return
@@ -1153,7 +867,6 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 		}
 	}
 }
-
 func (s *ocServer) dispatch(evt ocEvent) {
 	var d struct {
 		SessionID string `json:"sessionID"`
@@ -1165,9 +878,7 @@ func (s *ocServer) dispatch(evt ocEvent) {
 		return
 	}
 	sid := d.SessionID
-	if sid == "" && d.Form != nil {
-		sid = d.Form.SessionID
-	}
+	zzIf(sid == "" && d.Form != nil, func() { sid = d.Form.SessionID })
 	if sid == "" {
 		return
 	}
@@ -1187,44 +898,30 @@ func (s *ocServer) dispatch(evt ocEvent) {
 		}
 	}
 }
-
 func (s *ocServer) subscribe(sid string) *ocSub {
-	sub := &ocSub{
-		events: make(chan ocEvent, 1024),
-		resync: make(chan struct{}, 1),
-	}
+	sub := &ocSub{events: make(chan ocEvent, 1024), resync: make(chan struct{}, 1)}
 	s.subsMu.Lock()
-	if s.subs == nil {
-		s.subs = make(map[string]*ocSub)
-	}
+	zzIf(s.subs == nil, func() { s.subs = make(map[string]*ocSub) })
 	s.subs[sid] = sub
 	s.subsMu.Unlock()
 	return sub
 }
-
 func (s *ocServer) unsubscribe(sid string, sub *ocSub) {
 	s.subsMu.Lock()
-	if s.subs[sid] == sub {
-		delete(s.subs, sid)
-	}
+	zzIf(s.subs[sid] == sub, func() { delete(s.subs, sid) })
 	s.subsMu.Unlock()
 }
-
 func (h *OpenCodeHarness) markPendingInterrupt(sid string) {
 	h.subsMu.Lock()
-	if h.pendingInterrupt == nil {
-		h.pendingInterrupt = make(map[string]time.Time)
-	}
+	zzIf(h.pendingInterrupt == nil, func() { h.pendingInterrupt = make(map[string]time.Time) })
 	h.pendingInterrupt[sid] = time.Now()
 	h.subsMu.Unlock()
 }
-
 func (h *OpenCodeHarness) clearPendingInterrupt(sid string) {
 	h.subsMu.Lock()
 	delete(h.pendingInterrupt, sid)
 	h.subsMu.Unlock()
 }
-
 func (h *OpenCodeHarness) consumePendingInterrupt(sid string) bool {
 	h.subsMu.Lock()
 	defer h.subsMu.Unlock()

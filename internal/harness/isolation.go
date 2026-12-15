@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -12,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"bot-hub/internal/config"
 )
 
 const agyAppDataDir = "pebble-acp"
@@ -21,8 +20,7 @@ const agyAppDataDir = "pebble-acp"
 var isolationMu sync.Mutex
 
 type isolatedDirHandle struct {
-	dir     string
-	tempDir string
+	dir, tempDir string
 }
 
 func (h isolatedDirHandle) cleanup() {
@@ -30,7 +28,6 @@ func (h isolatedDirHandle) cleanup() {
 		_ = os.RemoveAll(h.tempDir)
 	}
 }
-
 func resolveHarnessStateRoot(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
@@ -42,29 +39,24 @@ func resolveHarnessStateRoot(cfg *config.HubConfig) string {
 	}
 	return defaultHarnessStateRoot()
 }
-
 func defaultHarnessStateRoot() string {
 	if dir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
 		return filepath.Join(dir, "pebble", "harnesses")
 	}
 	return filepath.Join(os.TempDir(), "pebble", "harnesses")
 }
-
 func defaultHarnessStateDir(kind string) string {
 	return filepath.Join(defaultHarnessStateRoot(), kind)
 }
-
 func effectiveHarnessStateDir(configured, kind string) string {
 	if p := strings.TrimSpace(configured); p != "" {
 		return p
 	}
 	return defaultHarnessStateDir(kind)
 }
-
 func isStrictHarnessIsolation(opts RunOptions) bool {
 	return opts.isTextOnly() || opts.isComputerUseRole() || opts.Ephemeral
 }
-
 func hostUserHomeDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -72,7 +64,6 @@ func hostUserHomeDir() string {
 	}
 	return strings.TrimSpace(home)
 }
-
 func lookupConfigDirOverride(keys []string, opts RunOptions) string {
 	for _, k := range keys {
 		if v := lookupEnvMaps(k, opts.ExtraEnv, opts.Bot.Env); v != "" {
@@ -84,7 +75,6 @@ func lookupConfigDirOverride(keys []string, opts RunOptions) string {
 	}
 	return ""
 }
-
 func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
 	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
 		return nil
@@ -116,13 +106,11 @@ func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
 	}
 	return nil
 }
-
 func removeSymlinkIfPresent(dst string) {
 	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		_ = os.Remove(dst)
 	}
 }
-
 func ensureSymlinkOrCopy(src, dst string) {
 	info, err := os.Stat(src)
 	if err != nil {
@@ -148,7 +136,6 @@ func ensureSymlinkOrCopy(src, dst string) {
 		}
 	}
 }
-
 func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict bool) (isolatedDirHandle, error) {
 	if opts.ProbeMode && strings.TrimSpace(opts.Bot.Workspace) != "" {
 		dir := filepath.Join(opts.Bot.Workspace, ".pebble-probe-"+kind)
@@ -174,7 +161,6 @@ func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict b
 	}
 	return isolatedDirHandle{dir: dir}, nil
 }
-
 func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
 	strict := isStrictHarnessIsolation(opts)
 	if !strict {
@@ -182,17 +168,13 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 			return isolatedDirHandle{dir: override}, nil
 		}
 	}
-
 	h, err := allocIsolatedDir("agy", stateDir, opts, strict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
-
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
-
-	cfgDir := filepath.Join(h.dir, "config")
-	appDir := filepath.Join(h.dir, agyAppDataDir)
+	cfgDir, appDir := filepath.Join(h.dir, "config"), filepath.Join(h.dir, agyAppDataDir)
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		h.cleanup()
 		return isolatedDirHandle{}, err
@@ -201,18 +183,13 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 		h.cleanup()
 		return isolatedDirHandle{}, err
 	}
-
 	hostGemini := ""
 	if home := hostUserHomeDir(); home != "" {
 		hostGemini = filepath.Join(home, ".gemini")
 	}
 	sameAsHost := hostGemini != "" && filepath.Clean(hostGemini) == filepath.Clean(h.dir)
-
 	if hostGemini != "" && !sameAsHost {
-		for _, tokRel := range []string{
-			filepath.Join("antigravity-cli", "antigravity-oauth-token"),
-			filepath.Join("antigravity", "antigravity-oauth-token"),
-		} {
+		for _, tokRel := range []string{filepath.Join("antigravity-cli", "antigravity-oauth-token"), filepath.Join("antigravity", "antigravity-oauth-token")} {
 			tokSrc := filepath.Join(hostGemini, tokRel)
 			if _, serr := os.Stat(tokSrc); serr == nil {
 				ensureSymlinkOrCopy(tokSrc, filepath.Join(appDir, "antigravity-oauth-token"))
@@ -220,9 +197,7 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 			}
 		}
 	}
-
-	cfgJSONPath := filepath.Join(cfgDir, "config.json")
-	mcpPath := filepath.Join(cfgDir, "mcp_config.json")
+	cfgJSONPath, mcpPath := filepath.Join(cfgDir, "config.json"), filepath.Join(cfgDir, "mcp_config.json")
 	if strict {
 		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
@@ -238,7 +213,6 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 		}
 		return h, nil
 	}
-
 	if _, serr := os.Stat(cfgJSONPath); os.IsNotExist(serr) {
 		if err := writeFileIfChanged(cfgJSONPath, []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
@@ -265,18 +239,13 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 	}
 	return h, nil
 }
-
 func isSafeSessionFileID(sid string) bool {
 	sid = strings.TrimSpace(sid)
-	if sid == "" || sid == "." || sid == ".." {
-		return false
-	}
-	if strings.ContainsAny(sid, `/\`) {
+	if sid == "" || sid == "." || sid == ".." || strings.ContainsAny(sid, `/\`) {
 		return false
 	}
 	return filepath.Base(sid) == sid
 }
-
 func agySessionFilesExist(appDir, sid string) bool {
 	sid = strings.TrimSpace(sid)
 	if strings.TrimSpace(appDir) == "" || !isSafeSessionFileID(sid) {
@@ -290,31 +259,24 @@ func agySessionFilesExist(appDir, sid string) bool {
 	}
 	return false
 }
-
 func findLegacyAgySessionDir(hostGemini, targetDir, sid string) string {
 	sid = strings.TrimSpace(sid)
-	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) {
-		return ""
-	}
-	if strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
+	if strings.TrimSpace(hostGemini) == "" || !isSafeSessionFileID(sid) || strings.TrimSpace(targetDir) != "" && filepath.Clean(hostGemini) == filepath.Clean(targetDir) {
 		return ""
 	}
 	for _, sub := range []string{"antigravity-cli", "antigravity"} {
-		candidate := filepath.Join(hostGemini, sub)
-		if agySessionFilesExist(candidate, sid) {
+		if candidate := filepath.Join(hostGemini, sub); agySessionFilesExist(candidate, sid) {
 			return candidate
 		}
 	}
 	return ""
 }
-
 func copyFileAtomic(src, dst string, perm os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
@@ -342,7 +304,6 @@ func copyFileAtomic(src, dst string, perm os.FileMode) error {
 	}
 	return nil
 }
-
 func copyDirBestEffort(srcDir, dstDir string) error {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
@@ -355,8 +316,7 @@ func copyDirBestEffort(srcDir, dstDir string) error {
 		if ent.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		srcPath := filepath.Join(srcDir, ent.Name())
-		dstPath := filepath.Join(dstDir, ent.Name())
+		srcPath, dstPath := filepath.Join(srcDir, ent.Name()), filepath.Join(dstDir, ent.Name())
 		if ent.IsDir() {
 			if err := copyDirBestEffort(srcPath, dstPath); err != nil {
 				return err
@@ -374,7 +334,6 @@ func copyDirBestEffort(srcDir, dstDir string) error {
 	}
 	return nil
 }
-
 func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid string) bool {
 	sid = strings.TrimSpace(sid)
 	if !isSafeSessionFileID(sid) || agySessionFilesExist(appDir, sid) {
@@ -384,24 +343,16 @@ func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid stri
 	if srcAppDir == "" {
 		return false
 	}
-
-	srcConvDir := filepath.Join(srcAppDir, "conversations")
-	dstConvDir := filepath.Join(appDir, "conversations")
-
-	dbCopied := false
-	dbSrc := filepath.Join(srcConvDir, sid+".db")
-	dbDst := filepath.Join(dstConvDir, sid+".db")
+	srcConvDir, dstConvDir, dbCopied := filepath.Join(srcAppDir, "conversations"), filepath.Join(appDir, "conversations"), false
+	dbSrc, dbDst := filepath.Join(srcConvDir, sid+".db"), filepath.Join(dstConvDir, sid+".db")
 	if info, err := os.Stat(dbSrc); err == nil && !info.IsDir() {
 		if _, lerr := os.Lstat(dbDst); os.IsNotExist(lerr) {
-			if copyFileAtomic(dbSrc, dbDst, 0o600) == nil {
-				dbCopied = true
-			}
+			zzSet(copyFileAtomic(dbSrc, dbDst, 0o600) == nil, &dbCopied, true)
 		}
 	}
 	if dbCopied {
 		for _, suffix := range []string{".db-wal", ".db-shm"} {
-			sideSrc := filepath.Join(srcConvDir, sid+suffix)
-			sideDst := filepath.Join(dstConvDir, sid+suffix)
+			sideSrc, sideDst := filepath.Join(srcConvDir, sid+suffix), filepath.Join(dstConvDir, sid+suffix)
 			if info, err := os.Stat(sideSrc); err == nil && !info.IsDir() {
 				if _, lerr := os.Lstat(sideDst); os.IsNotExist(lerr) {
 					_ = copyFileAtomic(sideSrc, sideDst, 0o600)
@@ -409,64 +360,47 @@ func migrateLegacyAgySessionLocked(hostGemini, targetGeminiDir, appDir, sid stri
 			}
 		}
 	}
-
-	pbCopied := false
-	pbSrc := filepath.Join(srcConvDir, sid+".pb")
-	pbDst := filepath.Join(dstConvDir, sid+".pb")
+	pbCopied, pbSrc, pbDst := false, filepath.Join(srcConvDir, sid+".pb"), filepath.Join(dstConvDir, sid+".pb")
 	if info, err := os.Stat(pbSrc); err == nil && !info.IsDir() {
 		if _, lerr := os.Lstat(pbDst); os.IsNotExist(lerr) {
-			if copyFileAtomic(pbSrc, pbDst, 0o600) == nil {
-				pbCopied = true
-			}
+			zzSet(copyFileAtomic(pbSrc, pbDst, 0o600) == nil, &pbCopied, true)
 		}
 	}
-
 	if !dbCopied && !pbCopied {
 		_ = os.Remove(dbDst)
 		_ = os.Remove(pbDst)
 		return false
 	}
-
-	annSrc := filepath.Join(srcAppDir, "annotations", sid+".pbtxt")
-	annDst := filepath.Join(appDir, "annotations", sid+".pbtxt")
+	annSrc, annDst := filepath.Join(srcAppDir, "annotations", sid+".pbtxt"), filepath.Join(appDir, "annotations", sid+".pbtxt")
 	if info, err := os.Stat(annSrc); err == nil && !info.IsDir() {
 		if _, lerr := os.Lstat(annDst); os.IsNotExist(lerr) {
 			_ = copyFileAtomic(annSrc, annDst, 0o600)
 		}
 	}
-
-	brainSrc := filepath.Join(srcAppDir, "brain", sid)
-	brainDst := filepath.Join(appDir, "brain", sid)
+	brainSrc, brainDst := filepath.Join(srcAppDir, "brain", sid), filepath.Join(appDir, "brain", sid)
 	if info, err := os.Stat(brainSrc); err == nil && info.IsDir() {
 		_ = copyDirBestEffort(brainSrc, brainDst)
 	}
-
 	log.Printf("[agy] migrated legacy session %s into isolated state dir", sid)
 	return true
 }
-
 func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
-	strict := isStrictHarnessIsolation(opts)
-	explicit := lookupConfigDirOverride([]string{"CODEX_HOME"}, opts)
+	strict, explicit := isStrictHarnessIsolation(opts), lookupConfigDirOverride([]string{"CODEX_HOME"}, opts)
 	if !strict && explicit != "" {
 		return isolatedDirHandle{dir: explicit}, nil
 	}
-
 	hostDir := explicit
 	if hostDir == "" {
 		if home := hostUserHomeDir(); home != "" {
 			hostDir = filepath.Join(home, ".codex")
 		}
 	}
-
 	h, err := allocIsolatedDir("codex", stateDir, opts, strict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
-
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
-
 	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
 	if hostDir != "" && !sameAsHost {
 		ensureSymlinkOrCopy(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
@@ -491,7 +425,6 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 	}
 	return h, nil
 }
-
 func codexSectionName(trimmedLine string) (string, bool) {
 	if !strings.HasPrefix(trimmedLine, "[") {
 		return "", false
@@ -500,8 +433,7 @@ func codexSectionName(trimmedLine string) (string, bool) {
 	if end <= 0 {
 		return "", false
 	}
-	after := strings.TrimSpace(trimmedLine[end+1:])
-	if after != "" && !strings.HasPrefix(after, "#") {
+	if after := strings.TrimSpace(trimmedLine[end+1:]); after != "" && !strings.HasPrefix(after, "#") {
 		return "", false
 	}
 	inner := strings.TrimSpace(trimmedLine[1:end])
@@ -510,7 +442,6 @@ func codexSectionName(trimmedLine string) (string, bool) {
 	}
 	return inner, inner != ""
 }
-
 func codexSectionParts(section string) []string {
 	var parts []string
 	var cur strings.Builder
@@ -539,7 +470,6 @@ func codexSectionParts(section string) []string {
 	parts = append(parts, strings.TrimSpace(cur.String()))
 	return parts
 }
-
 func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFeatures bool) {
 	parts := codexSectionParts(section)
 	if len(parts) == 0 || parts[0] == "" {
@@ -556,8 +486,7 @@ func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFea
 			return false, false
 		}
 		if len(parts) >= 2 {
-			srv := strings.ToLower(parts[1])
-			if srv == config.MCPServerName || srv == config.LegacyMCPServerName {
+			if srv := strings.ToLower(parts[1]); srv == config.MCPServerName || srv == config.LegacyMCPServerName {
 				return false, false
 			}
 		}
@@ -568,7 +497,6 @@ func codexKeepSection(section string, includeUserMCP bool) (keep bool, filterFea
 		return false, false
 	}
 }
-
 func isStrippedCodexKey(sectionRoot, line string) bool {
 	k, _, ok := strings.Cut(line, "=")
 	if !ok {
@@ -590,7 +518,6 @@ func isStrippedCodexKey(sectionRoot, line string) bool {
 	}
 	return false
 }
-
 func tomlBracketDelta(s string) int {
 	delta := 0
 	var quote byte
@@ -608,9 +535,7 @@ func tomlBracketDelta(s string) int {
 					continue
 				}
 			}
-			if c == quote {
-				quote = 0
-			}
+			zzSet(c == quote, &quote, 0)
 			continue
 		}
 		if c == '#' {
@@ -629,19 +554,13 @@ func tomlBracketDelta(s string) int {
 	}
 	return delta
 }
-
 func filterCodexConfigTOML(raw string, includeUserMCP bool) string {
 	src := strings.TrimPrefix(raw, "\ufeff")
 	lines := strings.Split(src, "\n")
-
 	var out []string
 	var pendingHeader string
 	var sectionLines []string
-	inSection := false
-	keepCur := true
-	filterFeat := false
-	skipDepth := 0
-
+	inSection, keepCur, filterFeat, skipDepth := false, true, false, 0
 	flushSection := func() {
 		if !inSection {
 			return
@@ -653,24 +572,19 @@ func filterCodexConfigTOML(raw string, includeUserMCP bool) string {
 			out = append(out, pendingHeader)
 			out = append(out, sectionLines...)
 		}
-		pendingHeader = ""
-		sectionLines = nil
+		pendingHeader, sectionLines = "", nil
 	}
-
 	for _, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
 		trimmed := strings.TrimSpace(line)
 		if skipDepth > 0 {
 			skipDepth += tomlBracketDelta(trimmed)
-			if skipDepth < 0 {
-				skipDepth = 0
-			}
+			skipDepth = max(skipDepth, 0)
 			continue
 		}
 		if sec, isHeader := codexSectionName(trimmed); isHeader {
 			flushSection()
-			inSection = true
-			pendingHeader = line
+			inSection, pendingHeader = true, line
 			keepCur, filterFeat = codexKeepSection(sec, includeUserMCP)
 			continue
 		}
@@ -699,13 +613,11 @@ func filterCodexConfigTOML(raw string, includeUserMCP bool) string {
 		sectionLines = append(sectionLines, line)
 	}
 	flushSection()
-
 	if len(out) == 0 {
 		return ""
 	}
 	return strings.Join(out, "\n") + "\n"
 }
-
 func tomlStringArray(items []string) string {
 	if len(items) == 0 {
 		return "[]"
@@ -716,17 +628,12 @@ func tomlStringArray(items []string) string {
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }
-
 func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
 	if opts.isTextOnly() || len(opts.MCPCommand) == 0 {
 		return nil, nil
 	}
 	prefix := "mcp_servers." + config.MCPServerName
-	args := []string{
-		"-c", prefix + ".command=" + strconv.Quote(opts.MCPCommand[0]),
-		"-c", prefix + ".args=" + tomlStringArray(opts.MCPCommand[1:]),
-		"-c", prefix + ".tool_timeout_sec=3600",
-	}
+	args := []string{"-c", prefix + ".command=" + strconv.Quote(opts.MCPCommand[0]), "-c", prefix + ".args=" + tomlStringArray(opts.MCPCommand[1:]), "-c", prefix + ".tool_timeout_sec=3600"}
 	if len(opts.MCPEnv) == 0 {
 		return args, nil
 	}
@@ -742,7 +649,6 @@ func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
 	}
 	return args, keys
 }
-
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {
 		return []byte("{}\n")
@@ -770,7 +676,6 @@ func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	}
 	return append(b, '\n')
 }
-
 func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
 	strict := isStrictHarnessIsolation(opts)
 	if !strict {
@@ -778,21 +683,17 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 			return isolatedDirHandle{dir: override}, nil
 		}
 	}
-
 	h, err := allocIsolatedDir("qoder", stateDir, opts, strict)
 	if err != nil {
 		return isolatedDirHandle{}, err
 	}
-
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
-
 	hostDir := ""
 	if home := hostUserHomeDir(); home != "" {
 		hostDir = filepath.Join(home, ".qoder")
 	}
 	sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir)
-
 	if hostDir != "" && !sameAsHost {
 		for _, name := range []string{".auth", ".models"} {
 			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
@@ -807,7 +708,6 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 			}
 			return h, nil
 		}
-
 		for _, name := range []string{"skills", "agents", "AGENTS.md"} {
 			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
 		}

@@ -13,8 +13,7 @@ func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": []hub.PendingSecretRequest{}})
 		return
 	}
-	botID := strings.TrimSpace(r.URL.Query().Get("botId"))
-	p := authPrincipalFromRequest(r)
+	botID, p := strings.TrimSpace(r.URL.Query().Get("botId")), authPrincipalFromRequest(r)
 	if p.Kind == principalScoped && botID != "" && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot secret requests are private"})
 		return
@@ -23,18 +22,13 @@ func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
 	if p.Kind == principalScoped && len(items) > 0 {
 		filtered := make([]hub.PendingSecretRequest, 0, len(items))
 		for _, item := range items {
-			if !s.hub.IsPrivateFor(item.BotID, p.BotID) {
-				filtered = append(filtered, item)
-			}
+			zzIf(!s.hub.IsPrivateFor(item.BotID, p.BotID), func() { filtered = append(filtered, item) })
 		}
 		items = filtered
 	}
-	if items == nil {
-		items = []hub.PendingSecretRequest{}
-	}
+	zzIf(items == nil, func() { items = []hub.PendingSecretRequest{} })
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
 func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -50,31 +44,22 @@ func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-
-	p := authPrincipalFromRequest(r)
-	isCU := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-MCP-Role")), "computer_use")
+	p, isCU := authPrincipalFromRequest(r), strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-MCP-Role")), "computer_use")
 	if p.Kind == principalScoped {
 		if p.BotID != "" && p.BotID != botID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot request secrets for another bot"})
 			return
 		}
-		if p.TaskID != "" && strings.TrimSpace(req.TaskID) == "" {
-			req.TaskID = p.TaskID
-		}
+		zzIf(p.TaskID != "" && strings.TrimSpace(req.TaskID) == "", func() { req.TaskID = p.TaskID })
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 			isCU = true
 			if strings.TrimSpace(req.NodeID) == "" && strings.TrimSpace(p.DeviceID) != "" {
 				allowedNode, _ := allowedComputerUseNodeAndSlot(p.DeviceID, "")
-				if allowedNode != "" {
-					req.NodeID = allowedNode
-				}
+				zzIf(allowedNode != "", func() { req.NodeID = allowedNode })
 			}
 		}
 	}
-	if isCU {
-		req.ForceFileOnly = true
-	}
-
+	zzIf(isCU, func() { req.ForceFileOnly = true })
 	res, err := s.hub.RequestSecret(r.Context(), botID, req)
 	if err != nil {
 		switch {
@@ -91,7 +76,6 @@ func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -123,12 +107,9 @@ func (s *HTTPServer) handleSecretRespond(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if items == nil {
-		items = []hub.PendingSecretRequest{}
-	}
+	zzIf(items == nil, func() { items = []hub.PendingSecretRequest{} })
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items})
 }
-
 func (s *HTTPServer) handleSecretRevoke(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})

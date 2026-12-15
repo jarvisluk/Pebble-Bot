@@ -1,19 +1,17 @@
 package channel
 
 import (
+	"bot-hub/internal/hub"
+	"bot-hub/internal/terminal"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/coder/websocket"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/coder/websocket"
-
-	"bot-hub/internal/hub"
-	"bot-hub/internal/terminal"
 )
 
 type terminalWSClientMsg struct {
@@ -22,7 +20,6 @@ type terminalWSClientMsg struct {
 	Cols uint16 `json:"cols,omitempty"`
 	Rows uint16 `json:"rows,omitempty"`
 }
-
 type terminalWSServerMsg struct {
 	Type     string `json:"type"`
 	Data     string `json:"data,omitempty"`
@@ -44,7 +41,6 @@ func (s *HTTPServer) handleListBotTerminals(w http.ResponseWriter, r *http.Reque
 	items := s.hub.Terminals().List(botID)
 	writeJSON(w, http.StatusOK, map[string]any{"terminals": items})
 }
-
 func (s *HTTPServer) handleCreateBotTerminal(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot create interactive terminals"})
@@ -65,7 +61,6 @@ func (s *HTTPServer) handleCreateBotTerminal(w http.ResponseWriter, r *http.Requ
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"terminal": info})
 }
-
 func (s *HTTPServer) handleRunBotTerminal(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot execute in interactive terminals"})
@@ -84,7 +79,6 @@ func (s *HTTPServer) handleRunBotTerminal(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"terminal": info})
 }
-
 func (s *HTTPServer) handleTerminalExec(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot write to interactive terminals"})
@@ -109,7 +103,6 @@ func (s *HTTPServer) handleTerminalExec(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"terminal": sess.Info()})
 }
-
 func (s *HTTPServer) handleTerminalHandback(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot hand back interactive terminals"})
@@ -130,7 +123,6 @@ func (s *HTTPServer) handleTerminalHandback(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, res)
 }
-
 func (s *HTTPServer) handleTerminalOutput(w http.ResponseWriter, r *http.Request) {
 	termID := strings.TrimSpace(r.PathValue("termId"))
 	sess, ok := s.hub.Terminals().Get(termID)
@@ -151,14 +143,8 @@ func (s *HTTPServer) handleTerminalOutput(w http.ResponseWriter, r *http.Request
 		}
 	}
 	text, seq, truncated := sess.ReadOutput(tailLines, 32*1024)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"terminal":  sess.Info(),
-		"output":    text,
-		"seq":       seq,
-		"truncated": truncated,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"terminal": sess.Info(), "output": text, "seq": seq, "truncated": truncated})
 }
-
 func (s *HTTPServer) handleDeleteTerminal(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot delete interactive terminals"})
@@ -171,7 +157,6 @@ func (s *HTTPServer) handleDeleteTerminal(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
-
 func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot attach to interactive terminals"})
@@ -183,22 +168,16 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "terminal session not found"})
 		return
 	}
-
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(1 << 20)
-
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
 	defer conn.Close(websocket.StatusNormalClosure, "")
-
 	wsCtx, wsCancel := context.WithCancel(r.Context())
 	defer wsCancel()
-
 	resetCh := s.sseResetChan()
 	go func() {
 		select {
@@ -208,10 +187,8 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		case <-wsCtx.Done():
 		}
 	}()
-
 	replay, outCh, doneCh, unsub := sess.Subscribe()
 	defer unsub()
-
 	writeMsg := func(msg terminalWSServerMsg) error {
 		b, merr := json.Marshal(msg)
 		if merr != nil {
@@ -221,12 +198,8 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		return conn.Write(wctx, websocket.MessageText, b)
 	}
-
 	if len(replay) > 0 {
-		if err := writeMsg(terminalWSServerMsg{
-			Type: "output",
-			Data: base64.StdEncoding.EncodeToString(replay),
-		}); err != nil {
+		if err := writeMsg(terminalWSServerMsg{Type: "output", Data: base64.StdEncoding.EncodeToString(replay)}); err != nil {
 			return
 		}
 	}
@@ -234,7 +207,6 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		info := sess.Info()
 		_ = writeMsg(terminalWSServerMsg{Type: "exit", ExitCode: info.ExitCode})
 	}
-
 	writeDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
@@ -256,10 +228,7 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				if len(chunk) == 0 {
 					continue
 				}
-				if err := writeMsg(terminalWSServerMsg{
-					Type: "output",
-					Data: base64.StdEncoding.EncodeToString(chunk),
-				}); err != nil {
+				if err := writeMsg(terminalWSServerMsg{Type: "output", Data: base64.StdEncoding.EncodeToString(chunk)}); err != nil {
 					wsCancel()
 					return
 				}
@@ -281,7 +250,6 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-
 	for {
 		_, data, err := conn.Read(wsCtx)
 		if err != nil {
@@ -294,20 +262,15 @@ func (s *HTTPServer) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch msg.Type {
 		case "input":
-			if msg.Data != "" {
-				_ = sess.WriteInput([]byte(msg.Data))
-			}
+			zzIf(msg.Data != "", func() { _ = sess.WriteInput([]byte(msg.Data)) })
 		case "resize":
-			if msg.Cols > 0 && msg.Rows > 0 {
-				_ = sess.Resize(msg.Cols, msg.Rows)
-			}
+			zzIf(msg.Cols > 0 && msg.Rows > 0, func() { _ = sess.Resize(msg.Cols, msg.Rows) })
 		case "clear":
 			sess.ClearDisplay()
 		}
 	}
 	<-writeDone
 }
-
 func writeTerminalErr(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	switch {

@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,7 +27,6 @@ type activeHubProbe struct {
 	deleted atomic.Bool
 	harness string
 }
-
 type CacheProbeJob struct {
 	ProfileKey    string `json:"profileKey"`
 	Harness       string `json:"harness"`
@@ -40,27 +40,22 @@ type CacheProbeJob struct {
 	Message       string `json:"message,omitempty"`
 	Error         string `json:"error,omitempty"`
 }
-
 type CacheWindowsResponse struct {
 	Profiles     []state.CacheWindowProfile `json:"profiles"`
 	ActiveProbes []CacheProbeJob            `json:"activeProbes"`
 }
-
 type StartCacheProbeRequest struct {
 	Harness  string `json:"harness"`
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model"`
 	BotID    string `json:"botId,omitempty"`
 }
-
 type probeRunMeta struct {
-	mu          sync.Mutex
-	harnessKind string
-	rawModel    string
-	botEnv      map[string]string
-	sessionDirs map[string]string
-	sessionIDs  map[string]struct{}
-	extraDirs   []string
+	mu                    sync.Mutex
+	harnessKind, rawModel string
+	botEnv, sessionDirs   map[string]string
+	sessionIDs            map[string]struct{}
+	extraDirs             []string
 }
 
 func (m *probeRunMeta) cleanup(runner harness.Harness) {
@@ -71,9 +66,7 @@ func (m *probeRunMeta) cleanup(runner harness.Harness) {
 			dirs = append(dirs, d)
 		}
 	}
-	dirs = append(dirs, m.extraDirs...)
-	m.sessionDirs = make(map[string]string)
-	m.extraDirs = nil
+	dirs, m.sessionDirs, m.extraDirs = append(dirs, m.extraDirs...), make(map[string]string), nil
 	sids := make([]string, 0, len(m.sessionIDs))
 	for sid := range m.sessionIDs {
 		if sid != "" {
@@ -82,7 +75,6 @@ func (m *probeRunMeta) cleanup(runner harness.Harness) {
 	}
 	m.sessionIDs = make(map[string]struct{})
 	m.mu.Unlock()
-
 	if cleaner, ok := runner.(harness.SessionCleaner); ok && len(sids) > 0 {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -102,18 +94,13 @@ type hubProbeRunner struct {
 }
 
 func newHubProbeRunner(h *Hub) *hubProbeRunner {
-	return &hubProbeRunner{
-		hub:  h,
-		meta: make(map[string]*probeRunMeta),
-	}
+	return &hubProbeRunner{hub: h, meta: make(map[string]*probeRunMeta)}
 }
-
 func (r *hubProbeRunner) registerRun(profileKey string, meta *probeRunMeta) {
 	r.mu.Lock()
 	r.meta[profileKey] = meta
 	r.mu.Unlock()
 }
-
 func (r *hubProbeRunner) unregisterRun(profileKey string, expected *probeRunMeta) bool {
 	r.mu.Lock()
 	removed := false
@@ -124,31 +111,24 @@ func (r *hubProbeRunner) unregisterRun(profileKey string, expected *probeRunMeta
 	r.mu.Unlock()
 	return removed
 }
-
 func (r *hubProbeRunner) getRun(profileKey string) *probeRunMeta {
 	r.mu.Lock()
 	m := r.meta[profileKey]
 	r.mu.Unlock()
 	return m
 }
-
 func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeTurnInput) (cachewindow.ProbeTurnOutput, error) {
 	runner, err := r.hub.registry.Get(in.Target.Harness)
 	if err != nil {
 		return cachewindow.ProbeTurnOutput{}, err
 	}
-
 	meta := r.getRun(in.Target.Key())
-	var (
-		workDir        string
-		isFollowUp     = strings.TrimSpace(in.SessionID) != ""
-		createdTempDir bool
-		rawModel       = in.Target.Model
-		envCopy        map[string]string
-	)
-	if rawModel == "default" {
-		rawModel = ""
-	}
+	var workDir string
+	var isFollowUp = strings.TrimSpace(in.SessionID) != ""
+	var createdTempDir bool
+	var rawModel = in.Target.Model
+	var envCopy map[string]string
+	zzSet(rawModel == "default", &rawModel, "")
 	if meta != nil {
 		meta.mu.Lock()
 		rawModel = meta.rawModel
@@ -163,41 +143,20 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 		}
 		meta.mu.Unlock()
 	}
-
 	if workDir == "" {
 		dir, mkErr := os.MkdirTemp("", "pebble-cache-probe-*")
 		if mkErr != nil {
 			return cachewindow.ProbeTurnOutput{}, fmt.Errorf("create probe workspace: %w", mkErr)
 		}
-		workDir = dir
-		createdTempDir = true
+		workDir, createdTempDir = dir, true
 	}
-
 	cleanupOnExit := func() {
 		if createdTempDir && workDir != "" {
 			_ = os.RemoveAll(workDir)
 		}
 	}
-
-	bot := config.BotConfig{
-		ID:             "cache-probe",
-		Name:           "Cache Probe",
-		Workspace:      workDir,
-		Harness:        in.Target.Harness,
-		Model:          rawModel,
-		PermissionMode: config.PermissionModePlan,
-		TimeoutSec:     120,
-		Env:            envCopy,
-	}
-
-	res, err := runner.RunTurn(ctx, harness.RunOptions{
-		Bot:            bot,
-		Prompt:         in.Prompt,
-		SessionID:      in.SessionID,
-		NoPool:         true,
-		ProbeMode:      true,
-		PermissionMode: config.PermissionModePlan,
-	})
+	bot := config.BotConfig{ID: "cache-probe", Name: "Cache Probe", Workspace: workDir, Harness: in.Target.Harness, Model: rawModel, PermissionMode: config.PermissionModePlan, TimeoutSec: 120, Env: envCopy}
+	res, err := runner.RunTurn(ctx, harness.RunOptions{Bot: bot, Prompt: in.Prompt, SessionID: in.SessionID, NoPool: true, ProbeMode: true, PermissionMode: config.PermissionModePlan})
 	if err != nil {
 		if isFollowUp {
 			r.releaseSession(runner, meta, in.SessionID)
@@ -207,17 +166,12 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 		cleanupOnExit()
 		return cachewindow.ProbeTurnOutput{}, err
 	}
-
 	sessID := strings.TrimSpace(res.SessionID)
-	if sessID == "" {
-		sessID = strings.TrimSpace(in.SessionID)
-	}
-
+	zzSet(sessID == "", &sessID, strings.TrimSpace(in.SessionID))
 	if !isFollowUp {
 		if meta != nil && sessID != "" {
 			meta.mu.Lock()
-			meta.sessionDirs[sessID] = workDir
-			meta.sessionIDs[sessID] = struct{}{}
+			meta.sessionDirs[sessID], meta.sessionIDs[sessID] = workDir, struct{}{}
 			meta.mu.Unlock()
 			createdTempDir = false
 		} else if meta != nil && createdTempDir {
@@ -233,21 +187,10 @@ func (r *hubProbeRunner) RunProbeTurn(ctx context.Context, in cachewindow.ProbeT
 		}
 		cleanupOnExit()
 	}
-
 	totalInput, cacheRead, cacheWrite, exact := res.Usage.FirstStepTelemetry()
-	telemetryPresent := exact && (cacheRead > 0 || cacheWrite > 0 ||
-		(totalInput > 0 && harnessSupportsCacheTelemetry(in.Target.Harness)))
-
-	return cachewindow.ProbeTurnOutput{
-		SessionID:        sessID,
-		TotalInputTokens: totalInput,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
-		TelemetryPresent: telemetryPresent,
-		AggregatedOnly:   !exact,
-	}, nil
+	telemetryPresent := exact && (cacheRead > 0 || cacheWrite > 0 || (totalInput > 0 && harnessSupportsCacheTelemetry(in.Target.Harness)))
+	return cachewindow.ProbeTurnOutput{SessionID: sessID, TotalInputTokens: totalInput, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, TelemetryPresent: telemetryPresent, AggregatedOnly: !exact}, nil
 }
-
 func (r *hubProbeRunner) releaseSession(runner harness.Harness, meta *probeRunMeta, sessionID string) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -270,7 +213,6 @@ func (r *hubProbeRunner) releaseSession(runner harness.Harness, meta *probeRunMe
 		_ = os.RemoveAll(dir)
 	}
 }
-
 func (h *Hub) setNowFunc(fn func() time.Time) {
 	if h == nil {
 		return
@@ -281,7 +223,6 @@ func (h *Hub) setNowFunc(fn func() time.Time) {
 	}
 	h.nowFunc.Store(&fn)
 }
-
 func (h *Hub) now() time.Time {
 	if h != nil {
 		if fn := h.nowFunc.Load(); fn != nil && *fn != nil {
@@ -290,41 +231,24 @@ func (h *Hub) now() time.Time {
 	}
 	return time.Now()
 }
-
 func (h *Hub) ContextStats(botID string, days, limit int) (*state.ContextStatsSummary, error) {
-	if days <= 0 {
-		days = 30
-	}
-	if limit <= 0 {
-		limit = 20
-	}
+	zzSet(days <= 0, &days, 30)
+	zzSet(limit <= 0, &limit, 20)
 	botID = strings.TrimSpace(botID)
 	platChars := len(config.PlatformInstructionsText())
 	platEstTokens := (platChars + 3) / 4
 	if h.store == nil {
-		return &state.ContextStatsSummary{
-			Days:                    days,
-			BotID:                   botID,
-			PlatformPromptChars:     platChars,
-			PlatformPromptEstTokens: platEstTokens,
-			HarnessEvaluations:      []state.HarnessCacheEval{},
-			RecentRotations:         []state.ContextRotationRecord{},
-		}, nil
+		return &state.ContextStatsSummary{Days: days, BotID: botID, PlatformPromptChars: platChars, PlatformPromptEstTokens: platEstTokens, HarnessEvaluations: []state.HarnessCacheEval{}, RecentRotations: []state.ContextRotationRecord{}}, nil
 	}
 	res, err := h.store.GetContextStats(botID, days, limit)
 	if err != nil {
 		return nil, err
 	}
-	res.PlatformPromptChars = platChars
-	res.PlatformPromptEstTokens = platEstTokens
+	res.PlatformPromptChars, res.PlatformPromptEstTokens = platChars, platEstTokens
 	return res, nil
 }
-
 func (h *Hub) ListCacheWindows() (CacheWindowsResponse, error) {
-	resp := CacheWindowsResponse{
-		Profiles:     []state.CacheWindowProfile{},
-		ActiveProbes: []CacheProbeJob{},
-	}
+	resp := CacheWindowsResponse{Profiles: []state.CacheWindowProfile{}, ActiveProbes: []CacheProbeJob{}}
 	if h.store != nil {
 		profiles, err := h.store.ListCacheWindowProfiles()
 		if err != nil {
@@ -344,25 +268,15 @@ func (h *Hub) ListCacheWindows() (CacheWindowsResponse, error) {
 	})
 	return resp, nil
 }
-
 func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, error) {
-	harnessKind := strings.TrimSpace(req.Harness)
-	provider := strings.TrimSpace(req.Provider)
-	rawModel := strings.TrimSpace(req.Model)
-	botID := strings.TrimSpace(req.BotID)
-
+	harnessKind, provider, rawModel, botID := strings.TrimSpace(req.Harness), strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model), strings.TrimSpace(req.BotID)
 	var botEnv map[string]string
 	if botID != "" {
 		bot, ok := h.GetBot(botID)
 		if !ok {
 			return CacheProbeJob{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 		}
-		if harnessKind == "" {
-			harnessKind = bot.Harness
-		}
-		if rawModel == "" {
-			rawModel = bot.Model
-		}
+		harnessKind, rawModel = cmp.Or(harnessKind, bot.Harness), cmp.Or(rawModel, bot.Model)
 		if len(bot.Env) > 0 {
 			botEnv = make(map[string]string, len(bot.Env))
 			for k, v := range bot.Env {
@@ -370,7 +284,6 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 			}
 		}
 	}
-
 	if harnessKind == "" {
 		return CacheProbeJob{}, errors.New("harness is required")
 	}
@@ -388,29 +301,14 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 		}
 		h.lanesMu.RUnlock()
 	}
-
 	if provider == "" {
 		if derived := harness.ProviderFromEnv(harnessKind, botEnv); derived != "" {
 			provider = derived
 		}
 	}
-
 	target := cachewindow.NormalizeTarget(harnessKind, provider, "", rawModel)
-	profileKey := target.Key()
-	execModel := resolveProbeModelArg(target.Harness, provider, rawModel)
-
-	startedAt := h.now().UTC().Format(time.RFC3339)
-	initialJob := CacheProbeJob{
-		ProfileKey: profileKey,
-		Harness:    target.Harness,
-		Provider:   target.Provider,
-		Model:      target.Model,
-		Phase:      "smoke",
-		Step:       0,
-		StartedAt:  startedAt,
-		Message:    "starting probe",
-	}
-
+	profileKey, execModel, startedAt := target.Key(), resolveProbeModelArg(target.Harness, provider, rawModel), h.now().UTC().Format(time.RFC3339)
+	initialJob := CacheProbeJob{ProfileKey: profileKey, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Phase: "smoke", Step: 0, StartedAt: startedAt, Message: "starting probe"}
 	h.closeMu.Lock()
 	if h.closed || h.bgCtx == nil {
 		h.closeMu.Unlock()
@@ -429,11 +327,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 		return CacheProbeJob{}, ErrTooManyActiveProbes
 	}
 	probeCtx, probeCancel := context.WithCancel(bgCtx)
-	runHandle := &activeHubProbe{
-		cancel:  probeCancel,
-		done:    make(chan struct{}),
-		harness: target.Harness,
-	}
+	runHandle := &activeHubProbe{cancel: probeCancel, done: make(chan struct{}), harness: target.Harness}
 	h.probeJobs[profileKey] = initialJob
 	if h.probeRuns == nil {
 		h.probeRuns = make(map[string]*activeHubProbe)
@@ -445,25 +339,14 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 	h.activeEphemeralMu.Unlock()
 	h.bgWG.Add(1)
 	h.closeMu.Unlock()
-
-	meta := &probeRunMeta{
-		harnessKind: target.Harness,
-		rawModel:    execModel,
-		botEnv:      botEnv,
-		sessionDirs: make(map[string]string),
-		sessionIDs:  make(map[string]struct{}),
-	}
+	meta := &probeRunMeta{harnessKind: target.Harness, rawModel: execModel, botEnv: botEnv, sessionDirs: make(map[string]string), sessionIDs: make(map[string]struct{})}
 	h.probeRunner.registerRun(profileKey, meta)
-
 	var opts cachewindow.ProbeOptions
 	if h.probeOptsOverride != nil {
 		opts = h.probeOptsOverride()
 	}
-
-	var (
-		savedObsMu sync.Mutex
-		savedObs   int
-	)
+	var savedObsMu sync.Mutex
+	var savedObs int
 	opts.OnProgress = func(prog cachewindow.ProbeProgress) {
 		if runHandle.deleted.Load() {
 			return
@@ -478,34 +361,15 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 		if isTerminalProbePhase(phase) {
 			return
 		}
-		job := CacheProbeJob{
-			ProfileKey:    profileKey,
-			Harness:       target.Harness,
-			Provider:      target.Provider,
-			Model:         target.Model,
-			Phase:         phase,
-			Step:          prog.Step,
-			LowerBoundSec: prog.LowerBoundSec,
-			UpperBoundSec: prog.UpperBoundSec,
-			StartedAt:     startedAt,
-			Message:       prog.Message,
-		}
+		job := CacheProbeJob{ProfileKey: profileKey, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Phase: phase, Step: prog.Step, LowerBoundSec: prog.LowerBoundSec, UpperBoundSec: prog.UpperBoundSec, StartedAt: startedAt, Message: prog.Message}
 		h.probeJobsMu.Lock()
 		if cur, ok := h.probeRuns[profileKey]; ok && cur == runHandle {
 			h.probeJobs[profileKey] = job
 		}
 		h.probeJobsMu.Unlock()
-		h.broadcast(Event{
-			Type:    "cache_probe_updated",
-			Payload: job,
-		})
+		h.broadcast(Event{Type: "cache_probe_updated", Payload: job})
 	}
-
-	h.broadcast(Event{
-		Type:    "cache_probe_updated",
-		Payload: initialJob,
-	})
-
+	h.broadcast(Event{Type: "cache_probe_updated", Payload: initialJob})
 	go func() {
 		var cleanupOnce sync.Once
 		cleanupMeta := func() {
@@ -526,9 +390,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 			h.flushPendingReload(target.Harness)
 		}()
 		defer cleanupMeta()
-
 		res, runErr := h.cacheProber.StartProbe(probeCtx, target, opts)
-
 		if !runHandle.deleted.Load() && h.store != nil && res != nil {
 			savedObsMu.Lock()
 			already := savedObs
@@ -546,9 +408,7 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 				h.recomputeAndUpsertProfile(target, runErr == nil && !res.Cancelled, now)
 			}
 		}
-
 		cleanupMeta()
-
 		h.probeJobsMu.Lock()
 		lastJob := h.probeJobs[profileKey]
 		if cur, ok := h.probeRuns[profileKey]; ok && cur == runHandle {
@@ -556,51 +416,28 @@ func (h *Hub) StartCacheWindowProbe(req StartCacheProbeRequest) (CacheProbeJob, 
 			delete(h.probeRuns, profileKey)
 		}
 		h.probeJobsMu.Unlock()
-
-		finalJob := CacheProbeJob{
-			ProfileKey:    profileKey,
-			Harness:       target.Harness,
-			Provider:      target.Provider,
-			Model:         target.Model,
-			Step:          lastJob.Step,
-			LowerBoundSec: lastJob.LowerBoundSec,
-			UpperBoundSec: lastJob.UpperBoundSec,
-			StartedAt:     startedAt,
-		}
+		finalJob := CacheProbeJob{ProfileKey: profileKey, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Step: lastJob.Step, LowerBoundSec: lastJob.LowerBoundSec, UpperBoundSec: lastJob.UpperBoundSec, StartedAt: startedAt}
 		if res != nil {
 			if res.Profile.LowerBoundSec > 0 || res.Profile.UpperBoundSec > 0 {
-				finalJob.LowerBoundSec = res.Profile.LowerBoundSec
-				finalJob.UpperBoundSec = res.Profile.UpperBoundSec
+				finalJob.LowerBoundSec, finalJob.UpperBoundSec = res.Profile.LowerBoundSec, res.Profile.UpperBoundSec
 			}
 		}
 		switch {
 		case res != nil && res.Cancelled:
-			finalJob.Phase = "cancelled"
-			finalJob.Message = "probe cancelled"
+			finalJob.Phase, finalJob.Message = "cancelled", "probe cancelled"
 		case runErr != nil && errors.Is(runErr, context.Canceled):
-			finalJob.Phase = "cancelled"
-			finalJob.Message = "probe cancelled"
+			finalJob.Phase, finalJob.Message = "cancelled", "probe cancelled"
 		case runErr != nil:
-			finalJob.Phase = "error"
-			finalJob.Error = runErr.Error()
-			finalJob.Message = runErr.Error()
+			finalJob.Phase, finalJob.Error, finalJob.Message = "error", runErr.Error(), runErr.Error()
 		case res != nil && res.Profile.Status == cachewindow.StatusUnsupported:
-			finalJob.Phase = "done"
-			finalJob.Message = "prompt cache unsupported"
+			finalJob.Phase, finalJob.Message = "done", "prompt cache unsupported"
 		default:
-			finalJob.Phase = "done"
-			finalJob.Message = "probe completed"
+			finalJob.Phase, finalJob.Message = "done", "probe completed"
 		}
-
-		h.broadcast(Event{
-			Type:    "cache_probe_updated",
-			Payload: finalJob,
-		})
+		h.broadcast(Event{Type: "cache_probe_updated", Payload: finalJob})
 	}()
-
 	return initialJob, nil
 }
-
 func (h *Hub) CancelCacheWindowProbe(profileKey string) bool {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
@@ -613,12 +450,9 @@ func (h *Hub) CancelCacheWindowProbe(profileKey string) bool {
 		cancelled = true
 	}
 	h.probeJobsMu.Unlock()
-	if h.cacheProber != nil && h.cacheProber.CancelProbe(profileKey) {
-		cancelled = true
-	}
+	zzSet(h.cacheProber != nil && h.cacheProber.CancelProbe(profileKey), &cancelled, true)
 	return cancelled
 }
-
 func (h *Hub) cancelAllCacheProbes() {
 	h.probeJobsMu.Lock()
 	for _, run := range h.probeRuns {
@@ -632,7 +466,6 @@ func (h *Hub) cancelAllCacheProbes() {
 		h.cacheProber.CancelProbe(p.ProfileKey)
 	}
 }
-
 func (h *Hub) DeleteCacheWindowProfile(profileKey string) error {
 	profileKey = strings.TrimSpace(profileKey)
 	if profileKey == "" {
@@ -664,7 +497,6 @@ func (h *Hub) DeleteCacheWindowProfile(profileKey string) error {
 	}
 	return err
 }
-
 func (h *Hub) appendProbeObservation(target cachewindow.Target, o cachewindow.Observation) {
 	if h.store == nil {
 		return
@@ -673,21 +505,8 @@ func (h *Hub) appendProbeObservation(target cachewindow.Target, o cachewindow.Ob
 	if ts.IsZero() {
 		ts = h.now().UTC()
 	}
-	_, _ = h.store.AppendCacheWindowObservation(state.CacheWindowObservation{
-		ProfileKey:       target.Key(),
-		Harness:          target.Harness,
-		Provider:         target.Provider,
-		Model:            target.Model,
-		Source:           cachewindow.SourceProbe,
-		IdleSec:          o.IdleSec,
-		Hit:              o.Hit,
-		ContextTokens:    o.ContextTokens,
-		CacheReadTokens:  o.CacheReadTokens,
-		CacheWriteTokens: o.CacheWriteTokens,
-		CreatedAt:        ts.UTC().Format(time.RFC3339Nano),
-	})
+	_, _ = h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourceProbe, IdleSec: o.IdleSec, Hit: o.Hit, ContextTokens: o.ContextTokens, CacheReadTokens: o.CacheReadTokens, CacheWriteTokens: o.CacheWriteTokens, CreatedAt: ts.UTC().Format(time.RFC3339Nano)})
 }
-
 func (h *Hub) shouldExploreCacheWindow(profileKey string, prof cachewindow.Profile) bool {
 	if profileKey == "" || prof.Status == cachewindow.StatusProbed || prof.Status == cachewindow.StatusUnsupported || prof.UpperBoundSec > 0 {
 		return false
@@ -700,7 +519,6 @@ func (h *Hub) shouldExploreCacheWindow(profileKey string, prof cachewindow.Profi
 	h.cacheExploreCounts[profileKey]++
 	return h.cacheExploreCounts[profileKey]%cachewindow.ExplorationCadence == 0
 }
-
 func (h *Hub) hasActiveBotSubtasks(botID string) bool {
 	if h == nil || botID == "" {
 		return false
@@ -714,13 +532,11 @@ func (h *Hub) hasActiveBotSubtasks(botID string) bool {
 	}
 	return false
 }
-
 func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 	if h == nil || h.memory == nil || !h.memory.EmbeddingReady() {
 		return
 	}
-	botID = strings.TrimSpace(botID)
-	sessionID = strings.TrimSpace(sessionID)
+	botID, sessionID = strings.TrimSpace(botID), strings.TrimSpace(sessionID)
 	if botID == "" || sessionID == "" {
 		return
 	}
@@ -732,7 +548,6 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 	baseCtx := h.bgCtx
 	h.bgWG.Add(1)
 	h.closeMu.Unlock()
-
 	go func() {
 		defer h.bgWG.Done()
 		idxCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
@@ -740,33 +555,16 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
 	}()
 }
-
 func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int) {
 	if h.store == nil {
 		return
 	}
 	now := h.now().UTC()
-	_, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{
-		ProfileKey:       target.Key(),
-		BotID:            botID,
-		SessionID:        sessionID,
-		Harness:          target.Harness,
-		Provider:         target.Provider,
-		Model:            target.Model,
-		Source:           cachewindow.SourcePassive,
-		IdleSec:          idleSec,
-		Hit:              hit,
-		ContextTokens:    contextTokens,
-		CacheReadTokens:  cacheRead,
-		CacheWriteTokens: cacheWrite,
-		CreatedAt:        now.Format(time.RFC3339Nano),
-	})
-	if err != nil {
+	if _, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{ProfileKey: target.Key(), BotID: botID, SessionID: sessionID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Source: cachewindow.SourcePassive, IdleSec: idleSec, Hit: hit, ContextTokens: contextTokens, CacheReadTokens: cacheRead, CacheWriteTokens: cacheWrite, CreatedAt: now.Format(time.RFC3339Nano)}); err != nil {
 		return
 	}
 	h.recomputeAndUpsertProfile(target, false, now)
 }
-
 func (h *Hub) recomputeAndUpsertProfile(target cachewindow.Target, markProbed bool, now time.Time) {
 	if h.store == nil {
 		return
@@ -789,10 +587,8 @@ func (h *Hub) recomputeAndUpsertProfile(target cachewindow.Target, markProbed bo
 	_ = h.store.UpsertCacheWindowProfile(cacheWindowProfileToState(prof, now))
 	h.InvalidateBotStatusCache("")
 }
-
 func resolveProbeModelArg(harnessKind, provider, rawModel string) string {
-	rawModel = strings.TrimSpace(rawModel)
-	provider = strings.TrimSpace(provider)
+	rawModel, provider = strings.TrimSpace(rawModel), strings.TrimSpace(provider)
 	if rawModel == "" || strings.EqualFold(rawModel, "default") {
 		return ""
 	}
@@ -801,14 +597,12 @@ func resolveProbeModelArg(harnessKind, provider, rawModel string) string {
 		if provider != "" && !strings.EqualFold(provider, "default") && !strings.Contains(rawModel, "/") {
 			return provider + "/" + rawModel
 		}
-		if provider != "" && !strings.EqualFold(provider, "default") &&
-			!strings.HasPrefix(strings.ToLower(rawModel), strings.ToLower(provider)+"/") {
+		if provider != "" && !strings.EqualFold(provider, "default") && !strings.HasPrefix(strings.ToLower(rawModel), strings.ToLower(provider)+"/") {
 			return provider + "/" + rawModel
 		}
 	}
 	return rawModel
 }
-
 func harnessSupportsCacheTelemetry(harnessKind string) bool {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
 	case "claude", "pi", "opencode", "codex", "agy", "dsh":
@@ -817,7 +611,6 @@ func harnessSupportsCacheTelemetry(harnessKind string) bool {
 		return false
 	}
 }
-
 func mapProbePhase(phase string) string {
 	switch phase {
 	case cachewindow.ProbePhaseStarting, cachewindow.ProbePhaseSmoke:
@@ -836,11 +629,9 @@ func mapProbePhase(phase string) string {
 		return "smoke"
 	}
 }
-
 func isTerminalProbePhase(phase string) bool {
 	return phase == "done" || phase == "error" || phase == "cancelled"
 }
-
 func parseTimestamp(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -854,20 +645,8 @@ func parseTimestamp(raw string) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-
 func stateProfileToCacheWindow(sp state.CacheWindowProfile) cachewindow.Profile {
-	p := cachewindow.Profile{
-		Key:             sp.ProfileKey,
-		Harness:         sp.Harness,
-		Provider:        sp.Provider,
-		Model:           sp.Model,
-		Status:          sp.Status,
-		LowerBoundSec:   sp.LowerBoundSec,
-		UpperBoundSec:   sp.UpperBoundSec,
-		EstimatedTTLSec: sp.EstimatedTTLSec,
-		Confidence:      sp.Confidence,
-		SampleCount:     sp.SampleCount,
-	}
+	p := cachewindow.Profile{Key: sp.ProfileKey, Harness: sp.Harness, Provider: sp.Provider, Model: sp.Model, Status: sp.Status, LowerBoundSec: sp.LowerBoundSec, UpperBoundSec: sp.UpperBoundSec, EstimatedTTLSec: sp.EstimatedTTLSec, Confidence: sp.Confidence, SampleCount: sp.SampleCount}
 	if t, ok := parseTimestamp(sp.LastProbedAt); ok {
 		p.LastProbedAt = t
 	}
@@ -876,21 +655,8 @@ func stateProfileToCacheWindow(sp state.CacheWindowProfile) cachewindow.Profile 
 	}
 	return p
 }
-
 func cacheWindowProfileToState(p cachewindow.Profile, now time.Time) state.CacheWindowProfile {
-	sp := state.CacheWindowProfile{
-		ProfileKey:      p.Key,
-		Harness:         p.Harness,
-		Provider:        p.Provider,
-		Model:           p.Model,
-		Status:          p.Status,
-		LowerBoundSec:   p.LowerBoundSec,
-		UpperBoundSec:   p.UpperBoundSec,
-		EstimatedTTLSec: p.EstimatedTTLSec,
-		Confidence:      p.Confidence,
-		SampleCount:     p.SampleCount,
-		UpdatedAt:       now.UTC().Format(time.RFC3339),
-	}
+	sp := state.CacheWindowProfile{ProfileKey: p.Key, Harness: p.Harness, Provider: p.Provider, Model: p.Model, Status: p.Status, LowerBoundSec: p.LowerBoundSec, UpperBoundSec: p.UpperBoundSec, EstimatedTTLSec: p.EstimatedTTLSec, Confidence: p.Confidence, SampleCount: p.SampleCount, UpdatedAt: now.UTC().Format(time.RFC3339)}
 	if !p.LastProbedAt.IsZero() {
 		sp.LastProbedAt = p.LastProbedAt.UTC().Format(time.RFC3339)
 	}
@@ -899,17 +665,8 @@ func cacheWindowProfileToState(p cachewindow.Profile, now time.Time) state.Cache
 	}
 	return sp
 }
-
 func stateObsToCacheWindow(row state.CacheWindowObservation) cachewindow.Observation {
-	obs := cachewindow.Observation{
-		Source:           row.Source,
-		SessionID:        row.SessionID,
-		IdleSec:          row.IdleSec,
-		Hit:              row.Hit,
-		ContextTokens:    row.ContextTokens,
-		CacheReadTokens:  row.CacheReadTokens,
-		CacheWriteTokens: row.CacheWriteTokens,
-	}
+	obs := cachewindow.Observation{Source: row.Source, SessionID: row.SessionID, IdleSec: row.IdleSec, Hit: row.Hit, ContextTokens: row.ContextTokens, CacheReadTokens: row.CacheReadTokens, CacheWriteTokens: row.CacheWriteTokens}
 	if t, ok := parseTimestamp(row.CreatedAt); ok {
 		obs.ObservedAt = t
 	}

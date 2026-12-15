@@ -1,48 +1,24 @@
 package pebbleapi
 
 import (
+	"bot-hub/internal/config"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"bot-hub/internal/config"
 )
 
 type Options struct {
-	HubURL                string
-	BotID                 string
-	ConfigPath            string
-	Token                 string
-	Role                  string
-	CoordinatorCanApprove *bool
-	Hop                   *int
-	TaskID                string
-	TaskKind              string
-	ProjectID             string
-	DeviceID              string
-	RippleID              string
-	RippleAlias           string
+	HubURL, BotID, ConfigPath, Token, Role                       string
+	CoordinatorCanApprove                                        *bool
+	Hop                                                          *int
+	TaskID, TaskKind, ProjectID, DeviceID, RippleID, RippleAlias string
 }
 
 func ResolveOptions(explicit Options, cwd string) Options {
-	out := Options{
-		HubURL:                strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"),
-		BotID:                 strings.TrimSpace(explicit.BotID),
-		ConfigPath:            strings.TrimSpace(explicit.ConfigPath),
-		Token:                 strings.TrimSpace(explicit.Token),
-		Role:                  strings.TrimSpace(explicit.Role),
-		CoordinatorCanApprove: explicit.CoordinatorCanApprove,
-		Hop:                   explicit.Hop,
-		TaskID:                strings.TrimSpace(explicit.TaskID),
-		TaskKind:              strings.TrimSpace(explicit.TaskKind),
-		ProjectID:             strings.TrimSpace(explicit.ProjectID),
-		DeviceID:              strings.TrimSpace(explicit.DeviceID),
-		RippleID:              strings.TrimSpace(explicit.RippleID),
-		RippleAlias:           strings.TrimSpace(explicit.RippleAlias),
-	}
-
+	out := Options{HubURL: strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"), BotID: strings.TrimSpace(explicit.BotID), ConfigPath: strings.TrimSpace(explicit.ConfigPath), Token: strings.TrimSpace(explicit.Token), Role: strings.TrimSpace(explicit.Role), CoordinatorCanApprove: explicit.CoordinatorCanApprove, Hop: explicit.Hop, TaskID: strings.TrimSpace(explicit.TaskID), TaskKind: strings.TrimSpace(explicit.TaskKind), ProjectID: strings.TrimSpace(explicit.ProjectID), DeviceID: strings.TrimSpace(explicit.DeviceID), RippleID: strings.TrimSpace(explicit.RippleID), RippleAlias: strings.TrimSpace(explicit.RippleAlias)}
 	if out.HubURL == "" {
 		out.HubURL = strings.TrimRight(config.LookupEnv("PEBBLE_URL", "BOT_HUB_URL"), "/")
 	}
@@ -84,49 +60,38 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	if out.RippleAlias == "" {
 		out.RippleAlias = config.LookupEnv("PEBBLE_RIPPLE_ALIAS", "")
 	}
-
 	if (out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || out.Token == "") && strings.TrimSpace(cwd) != "" {
 		ws := DiscoverWorkspaceContext(cwd)
 		if strings.EqualFold(out.Role, RoleComputerUse) {
-			ws.Token = ""
-			ws.ConfigPath = ""
+			ws.Token, ws.ConfigPath = "", ""
 		} else if out.TaskID != "" {
 			ws.Token = ""
 		}
 		mergeMissingConn(&out, ws)
 	}
-
-	if out.HubURL == "" {
-		out.HubURL = "http://127.0.0.1:3789"
-	}
+	out.HubURL = cmp.Or(out.HubURL, "http://127.0.0.1:3789")
 	return out
 }
-
 func DiscoverWorkspaceContext(cwd string) Options {
 	var out Options
 	cleanCWD := strings.TrimSpace(cwd)
 	if cleanCWD == "" {
 		return out
 	}
-
 	foundDirect := false
 	if wc, ok := config.ReadWorkspaceContext(cleanCWD); ok {
 		mergeMissingConn(&out, workspaceCtxToOptions(wc))
 		foundDirect = true
 	}
-
 	if out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || out.Token == "" {
 		if legacy, ok := readLegacyMCPConfigs(cleanCWD); ok {
 			mergeMissingConn(&out, legacy)
 			foundDirect = true
 		}
 	}
-
 	if !foundDirect {
 		homeDir, _ := os.UserHomeDir()
-		if homeDir != "" {
-			homeDir = filepath.Clean(homeDir)
-		}
+		zzSet(homeDir != "", &homeDir, filepath.Clean(homeDir))
 		dir := filepath.Clean(cleanCWD)
 		for {
 			parent := filepath.Dir(dir)
@@ -145,16 +110,9 @@ func DiscoverWorkspaceContext(cwd string) Options {
 	}
 	return out
 }
-
 func workspaceCtxToOptions(wc config.WorkspaceContext) Options {
-	return Options{
-		HubURL:     wc.HubURL,
-		BotID:      wc.BotID,
-		ConfigPath: wc.ConfigPath,
-		Token:      wc.APIToken,
-	}
+	return Options{HubURL: wc.HubURL, BotID: wc.BotID, ConfigPath: wc.ConfigPath, Token: wc.APIToken}
 }
-
 func mergeMissingConn(dst *Options, src Options) {
 	if dst.HubURL == "" && src.HubURL != "" {
 		dst.HubURL = strings.TrimRight(strings.TrimSpace(src.HubURL), "/")
@@ -169,17 +127,14 @@ func mergeMissingConn(dst *Options, src Options) {
 		dst.Token = strings.TrimSpace(src.Token)
 	}
 }
-
 func lookupTokenEnvMap(m map[string]string) string {
 	if tok := strings.TrimSpace(m["PEBBLE_API_TOKEN"]); tok != "" {
 		return tok
 	}
 	return strings.TrimSpace(m["BOT_HUB_API_TOKEN"])
 }
-
 func readLegacyMCPConfigs(cwd string) (Options, bool) {
 	var out Options
-
 	if raw, err := os.ReadFile(filepath.Join(cwd, "opencode.json")); err == nil {
 		var doc struct {
 			MCP struct {
@@ -201,7 +156,6 @@ func readLegacyMCPConfigs(cwd string) (Options, bool) {
 			}
 		}
 	}
-
 	for _, rel := range []string{filepath.Join(".agents", "mcp_config.json"), filepath.Join(".pi", "mcp.json")} {
 		raw, err := os.ReadFile(filepath.Join(cwd, rel))
 		if err != nil {
@@ -228,7 +182,6 @@ func readLegacyMCPConfigs(cwd string) (Options, bool) {
 	}
 	return out, false
 }
-
 func parseMCPArgs(argv []string, out *Options) {
 	for i := 0; i < len(argv); i++ {
 		arg := argv[i]

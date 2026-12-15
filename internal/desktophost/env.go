@@ -1,6 +1,9 @@
 package desktophost
 
 import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -9,9 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"bot-hub/internal/config"
-	"bot-hub/internal/harness"
 )
 
 func DataDir() (string, error) {
@@ -25,7 +25,6 @@ func DataDir() (string, error) {
 	dir := resolveDefaultDataDir(base)
 	return dir, os.MkdirAll(dir, 0o700)
 }
-
 func resolveDefaultDataDir(base string) string {
 	pebbleDir := filepath.Join(base, "pebble")
 	if info, err := os.Stat(pebbleDir); err == nil && info.IsDir() {
@@ -37,12 +36,10 @@ func resolveDefaultDataDir(base string) string {
 	}
 	return pebbleDir
 }
-
 func EnsureConfig(dir string) error {
 	_, _, err := config.EnsureStarterConfig(dir, harness.PreferredInstalledHarness())
 	return err
 }
-
 func ShellEnv() {
 	if runtime.GOOS == "windows" {
 		return
@@ -63,25 +60,17 @@ func ShellEnv() {
 		if i := strings.LastIndex(string(out), "__ENV__\n"); err == nil && i >= 0 {
 			for _, kv := range strings.Split(string(out[i+len("__ENV__\n"):]), "\n") {
 				k, v, ok := strings.Cut(kv, "=")
-				if ok && v != "" && (k == "PATH" || strings.HasSuffix(strings.ToLower(k), "_proxy")) {
-					os.Setenv(k, v)
-				}
+				zzIf(ok && v != "" && (k == "PATH" || strings.HasSuffix(strings.ToLower(k), "_proxy")), func() { os.Setenv(k, v) })
 			}
 		}
 	}
 	extraBins := []string{"/opt/homebrew/bin", "/usr/local/bin"}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		extraBins = append(extraBins,
-			filepath.Join(home, ".opencode", "bin"),
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".npm-global", "bin"),
-		)
+		extraBins = append(extraBins, filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"))
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
-		if filepath.Base(exeDir) == "bin" && strings.HasSuffix(filepath.Clean(exeDir), filepath.Join("Resources", "bin")) {
-			extraBins = append(extraBins, exeDir)
-		}
+		zzIf(filepath.Base(exeDir) == "bin" && strings.HasSuffix(filepath.Clean(exeDir), filepath.Join("Resources", "bin")), func() { extraBins = append(extraBins, exeDir) })
 		resBin := filepath.Clean(filepath.Join(exeDir, "..", "Resources", "bin"))
 		if info, err := os.Stat(resBin); err == nil && info.IsDir() {
 			extraBins = append(extraBins, resBin)
@@ -98,7 +87,6 @@ func ShellEnv() {
 		}
 	}
 }
-
 func AppendPathIfMissing(pathEnv, dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -111,33 +99,15 @@ func AppendPathIfMissing(pathEnv, dir string) string {
 		if seg == "" {
 			continue
 		}
-		if filepath.Clean(seg) == cleanDir {
-			found = true
-		}
+		zzIf(filepath.Clean(seg) == cleanDir, func() { found = true })
 		parts = append(parts, seg)
 	}
-	if !found {
-		parts = append(parts, cleanDir)
-	}
+	zzIf(!found, func() { parts = append(parts, cleanDir) })
 	return strings.Join(parts, string(os.PathListSeparator))
 }
 
-var macChromiumApps = map[string]string{
-	"com.microsoft.edgemac":      "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-	"com.google.chrome":          "Google Chrome.app/Contents/MacOS/Google Chrome",
-	"com.google.chrome.canary":   "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-	"com.brave.browser":          "Brave Browser.app/Contents/MacOS/Brave Browser",
-	"company.thebrowser.browser": "Arc.app/Contents/MacOS/Arc",
-	"company.thebrowser.dia":     "Dia.app/Contents/MacOS/Dia",
-	"com.vivaldi.vivaldi":        "Vivaldi.app/Contents/MacOS/Vivaldi",
-	"org.chromium.chromium":      "Chromium.app/Contents/MacOS/Chromium",
-}
-
-var macChromiumFallbackBundles = []string{
-	"com.microsoft.edgemac",
-	"com.google.chrome",
-	"com.brave.browser",
-}
+var macChromiumApps = map[string]string{"com.microsoft.edgemac": "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "com.google.chrome": "Google Chrome.app/Contents/MacOS/Google Chrome", "com.google.chrome.canary": "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary", "com.brave.browser": "Brave Browser.app/Contents/MacOS/Brave Browser", "company.thebrowser.browser": "Arc.app/Contents/MacOS/Arc", "company.thebrowser.dia": "Dia.app/Contents/MacOS/Dia", "com.vivaldi.vivaldi": "Vivaldi.app/Contents/MacOS/Vivaldi", "org.chromium.chromium": "Chromium.app/Contents/MacOS/Chromium"}
+var macChromiumFallbackBundles = []string{"com.microsoft.edgemac", "com.google.chrome", "com.brave.browser"}
 
 func DetectDefaultChromiumExecutable() string {
 	home, _ := os.UserHomeDir()
@@ -157,7 +127,6 @@ func DetectDefaultChromiumExecutable() string {
 		return err == nil && !info.IsDir()
 	})
 }
-
 func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(string) bool) string {
 	resolveBundle := func(bundleID string) string {
 		rel, ok := macChromiumApps[strings.ToLower(strings.TrimSpace(bundleID))]
@@ -165,9 +134,7 @@ func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(s
 			return ""
 		}
 		candidates := []string{filepath.Join("/Applications", rel)}
-		if home != "" {
-			candidates = append(candidates, filepath.Join(home, "Applications", rel))
-		}
+		zzIf(home != "", func() { candidates = append(candidates, filepath.Join(home, "Applications", rel)) })
 		for _, c := range candidates {
 			if exists(c) {
 				return c
@@ -175,7 +142,6 @@ func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(s
 		}
 		return ""
 	}
-
 	if len(plistJSON) > 0 {
 		var doc struct {
 			LSHandlers []struct {
@@ -189,13 +155,9 @@ func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(s
 			for _, h := range doc.LSHandlers {
 				switch strings.ToLower(strings.TrimSpace(h.URLScheme)) {
 				case "https":
-					if httpsBundle == "" {
-						httpsBundle = h.RoleAll
-					}
+					httpsBundle = cmp.Or(httpsBundle, h.RoleAll)
 				}
-				if strings.EqualFold(strings.TrimSpace(h.ContentType), "com.apple.default-app.web-browser") && browserBundle == "" {
-					browserBundle = h.RoleAll
-				}
+				zzIf(strings.EqualFold(strings.TrimSpace(h.ContentType), "com.apple.default-app.web-browser") && browserBundle == "", func() { browserBundle = h.RoleAll })
 			}
 			for _, b := range []string{httpsBundle, browserBundle} {
 				if p := resolveBundle(b); p != "" {
@@ -204,7 +166,6 @@ func ChromiumExecutableFromHandlers(plistJSON []byte, home string, exists func(s
 			}
 		}
 	}
-
 	for _, b := range macChromiumFallbackBundles {
 		if p := resolveBundle(b); p != "" {
 			return p

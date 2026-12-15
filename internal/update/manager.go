@@ -1,6 +1,7 @@
 package update
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,16 +13,7 @@ import (
 	"time"
 )
 
-const (
-	StateIdle      = "idle"
-	StateChecking  = "checking"
-	StateUpToDate  = "up_to_date"
-	StateAvailable = "available"
-	StateError     = "error"
-
-	DefaultInterval = "6h"
-	defaultInitWait = 15 * time.Second
-)
+const StateIdle, StateChecking, StateUpToDate, StateAvailable, StateError, DefaultInterval, defaultInitWait = "idle", "checking", "up_to_date", "available", "error", "6h", 15 * time.Second
 
 type Config struct {
 	AutoCheck       bool   `json:"autoCheck"`
@@ -30,7 +22,6 @@ type Config struct {
 	Channel         string `json:"channel"`
 	Proxy           string `json:"proxy,omitempty"`
 }
-
 type ConfigPatch struct {
 	AutoCheck       *bool   `json:"autoCheck,omitempty"`
 	AutoFollowPeers *bool   `json:"autoFollowPeers,omitempty"`
@@ -38,7 +29,6 @@ type ConfigPatch struct {
 	Channel         *string `json:"channel,omitempty"`
 	Proxy           *string `json:"proxy,omitempty"`
 }
-
 type Status struct {
 	CurrentVersion      string       `json:"currentVersion"`
 	State               string       `json:"state"`
@@ -57,27 +47,18 @@ type Status struct {
 	Progress            int          `json:"progress,omitempty"`
 	Drain               *DrainStatus `json:"drain,omitempty"`
 }
-
 type Options struct {
-	StateDir            string
-	CurrentVersion      string
-	Repo                string
-	ManifestURL         string
-	WebBase             string
-	APIBase             string
-	InitialDelay        time.Duration
-	OnChange            func(Status)
-	InstallTargetPath   string
-	Drain               *DrainHooks
-	OnRestart           func(RestartRequest)
-	SkipCodesignVerify  bool
-	ExpectedBundleID    string
-	ExpectedTeamID      string
-	CodesignRequirement string
-	AllowPrivateHosts   bool
-	RestartGrace        time.Duration
+	StateDir, CurrentVersion, Repo, ManifestURL, WebBase, APIBase string
+	InitialDelay                                                  time.Duration
+	OnChange                                                      func(Status)
+	InstallTargetPath                                             string
+	Drain                                                         *DrainHooks
+	OnRestart                                                     func(RestartRequest)
+	SkipCodesignVerify                                            bool
+	ExpectedBundleID, ExpectedTeamID, CodesignRequirement         string
+	AllowPrivateHosts                                             bool
+	RestartGrace                                                  time.Duration
 }
-
 type persistedConfig struct {
 	AutoCheck       bool   `json:"autoCheck"`
 	AutoFollowPeers *bool  `json:"autoFollowPeers,omitempty"`
@@ -85,7 +66,6 @@ type persistedConfig struct {
 	Channel         string `json:"channel"`
 	Proxy           string `json:"proxy,omitempty"`
 }
-
 type persistedState struct {
 	Config        persistedConfig `json:"config"`
 	ETag          string          `json:"etag,omitempty"`
@@ -96,14 +76,8 @@ type persistedState struct {
 }
 
 func DefaultConfig() Config {
-	return Config{
-		AutoCheck:       true,
-		AutoFollowPeers: true,
-		Interval:        DefaultInterval,
-		Channel:         ChannelStable,
-	}
+	return Config{AutoCheck: true, AutoFollowPeers: true, Interval: DefaultInterval, Channel: ChannelStable}
 }
-
 func IntervalDuration(interval string) (time.Duration, bool) {
 	switch strings.ToLower(strings.TrimSpace(interval)) {
 	case "30m":
@@ -118,19 +92,14 @@ func IntervalDuration(interval string) (time.Duration, bool) {
 		return 0, false
 	}
 }
-
 func ValidateConfig(cfg Config) (Config, error) {
 	iv := strings.ToLower(strings.TrimSpace(cfg.Interval))
-	if iv == "" {
-		iv = DefaultInterval
-	}
+	iv = cmp.Or(iv, DefaultInterval)
 	if _, ok := IntervalDuration(iv); !ok {
 		return Config{}, fmt.Errorf("invalid update interval %q (expected 30m, 1h, 6h, or 24h)", cfg.Interval)
 	}
 	ch := strings.ToLower(strings.TrimSpace(cfg.Channel))
-	if ch == "" {
-		ch = ChannelStable
-	}
+	ch = cmp.Or(ch, ChannelStable)
 	if ch != ChannelStable && ch != ChannelPrerelease {
 		return Config{}, fmt.Errorf("invalid update channel %q (expected stable or prerelease)", cfg.Channel)
 	}
@@ -138,13 +107,7 @@ func ValidateConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{
-		AutoCheck:       cfg.AutoCheck,
-		AutoFollowPeers: cfg.AutoFollowPeers,
-		Interval:        iv,
-		Channel:         ch,
-		Proxy:           proxy,
-	}, nil
+	return Config{AutoCheck: cfg.AutoCheck, AutoFollowPeers: cfg.AutoFollowPeers, Interval: iv, Channel: ch, Proxy: proxy}, nil
 }
 
 type inflightCheck struct {
@@ -153,103 +116,56 @@ type inflightCheck struct {
 	result Status
 	err    error
 }
-
 type Manager struct {
-	statePath          string
-	currentVersion     string
-	checker            *Checker
-	initialDelay       time.Duration
-	onChange           func(Status)
-	installTargetPath  string
-	drainHooks         *DrainHooks
-	onRestart          func(RestartRequest)
-	skipCodesignVerify bool
-	codesignPolicy     codesignPolicy
-	restartGrace       time.Duration
-
-	mu            sync.Mutex
-	inFlight      *inflightCheck
-	cfg           Config
-	etag          string
-	etagCh        string
-	latest        *ReleaseInfo
-	latestCh      string
-	checked       string
-	state         string
-	errMsg        string
-	errCode       string
-	installTarget InstallTarget
-	targetVer     string
-	sourcePeer    string
-	localSource   bool
-	progress      int
-	drain         *DrainStatus
-	applyID       uint64
-	applyCancel   context.CancelFunc
-	applyDone     chan struct{}
-	applyErr      error
-	peerFailures  map[string]peerFailureRecord
-
-	bundleMu    sync.Mutex
-	bundleCache map[string]cachedSelfBundle
-
-	wakeCh chan struct{}
-	wg     sync.WaitGroup
+	statePath, currentVersion                 string
+	checker                                   *Checker
+	initialDelay                              time.Duration
+	onChange                                  func(Status)
+	installTargetPath                         string
+	drainHooks                                *DrainHooks
+	onRestart                                 func(RestartRequest)
+	skipCodesignVerify                        bool
+	codesignPolicy                            codesignPolicy
+	restartGrace                              time.Duration
+	mu                                        sync.Mutex
+	inFlight                                  *inflightCheck
+	cfg                                       Config
+	etag, etagCh                              string
+	latest                                    *ReleaseInfo
+	latestCh, checked, state, errMsg, errCode string
+	installTarget                             InstallTarget
+	targetVer, sourcePeer                     string
+	localSource                               bool
+	progress                                  int
+	drain                                     *DrainStatus
+	applyID                                   uint64
+	applyCancel                               context.CancelFunc
+	applyDone                                 chan struct{}
+	applyErr                                  error
+	peerFailures                              map[string]peerFailureRecord
+	bundleMu                                  sync.Mutex
+	bundleCache                               map[string]cachedSelfBundle
+	wakeCh                                    chan struct{}
+	wg                                        sync.WaitGroup
 }
 
 func NewManager(opts Options) *Manager {
 	initDelay := opts.InitialDelay
-	if initDelay <= 0 {
-		initDelay = defaultInitWait
-	}
+	zzSet(initDelay <= 0, &initDelay, defaultInitWait)
 	restartGrace := opts.RestartGrace
-	if restartGrace <= 0 {
-		restartGrace = restartNotifyGrace
-	}
+	zzSet(restartGrace <= 0, &restartGrace, restartNotifyGrace)
 	statePath := ""
 	if strings.TrimSpace(opts.StateDir) != "" {
 		statePath = filepath.Join(opts.StateDir, "update.json")
 	}
-	ver := strings.TrimSpace(opts.CurrentVersion)
-	if ver == "" {
-		ver = "0.1.0"
-	}
-	target := DetectInstallTarget(opts.InstallTargetPath)
+	ver, target := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0"), DetectInstallTarget(opts.InstallTargetPath)
 	if target.Supported && target.Kind == InstallKindBinary {
 		CleanupStaleBackup(target.Path)
 	}
-	m := &Manager{
-		statePath:      statePath,
-		currentVersion: ver,
-		checker: &Checker{
-			Repo:              opts.Repo,
-			ManifestURL:       opts.ManifestURL,
-			WebBase:           opts.WebBase,
-			APIBase:           opts.APIBase,
-			CurrentVersion:    ver,
-			AllowPrivateHosts: opts.AllowPrivateHosts,
-		},
-		initialDelay:       initDelay,
-		onChange:           opts.OnChange,
-		installTargetPath:  opts.InstallTargetPath,
-		drainHooks:         opts.Drain,
-		onRestart:          opts.OnRestart,
-		skipCodesignVerify: opts.SkipCodesignVerify,
-		codesignPolicy: codesignPolicy{
-			BundleID:    strings.TrimSpace(opts.ExpectedBundleID),
-			TeamID:      strings.TrimSpace(opts.ExpectedTeamID),
-			Requirement: strings.TrimSpace(opts.CodesignRequirement),
-		},
-		restartGrace:  restartGrace,
-		cfg:           DefaultConfig(),
-		state:         StateIdle,
-		installTarget: target,
-		wakeCh:        make(chan struct{}, 1),
-	}
+	m := &Manager{statePath: statePath, currentVersion: ver, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, wakeCh: make(chan struct{}, 1)}
 	m.load()
 	return m
 }
-
 func (m *Manager) load() {
 	if m.statePath == "" {
 		return
@@ -262,23 +178,14 @@ func (m *Manager) load() {
 	if json.Unmarshal(raw, &ps) != nil {
 		return
 	}
-	loadedCfg := Config{
-		AutoCheck:       ps.Config.AutoCheck,
-		AutoFollowPeers: true,
-		Interval:        ps.Config.Interval,
-		Channel:         ps.Config.Channel,
-		Proxy:           ps.Config.Proxy,
-	}
+	loadedCfg := Config{AutoCheck: ps.Config.AutoCheck, AutoFollowPeers: true, Interval: ps.Config.Interval, Channel: ps.Config.Channel, Proxy: ps.Config.Proxy}
 	if ps.Config.AutoFollowPeers != nil {
 		loadedCfg.AutoFollowPeers = *ps.Config.AutoFollowPeers
 	}
 	if norm, err := ValidateConfig(loadedCfg); err == nil {
 		m.cfg = norm
 	}
-	m.etag = strings.TrimSpace(ps.ETag)
-	m.etagCh = strings.TrimSpace(ps.ETagChannel)
-	m.latest = ps.Latest
-	m.latestCh = strings.TrimSpace(ps.LatestChannel)
+	m.etag, m.etagCh, m.latest, m.latestCh = strings.TrimSpace(ps.ETag), strings.TrimSpace(ps.ETagChannel), ps.Latest, strings.TrimSpace(ps.LatestChannel)
 	if m.latest != nil && m.latestCh == "" {
 		if m.etagCh != "" {
 			m.latestCh = m.etagCh
@@ -288,16 +195,11 @@ func (m *Manager) load() {
 	}
 	m.checked = strings.TrimSpace(ps.CheckedAt)
 	if m.latest != nil {
-		if IsNewer(m.latest.Version, m.currentVersion) {
-			m.state = StateAvailable
-		} else {
-			m.state = StateUpToDate
-		}
+		m.state = zzPick(IsNewer(m.latest.Version, m.currentVersion), StateAvailable, StateUpToDate)
 	} else if m.checked != "" {
 		m.state = StateUpToDate
 	}
 }
-
 func (m *Manager) saveLocked() error {
 	if m.statePath == "" {
 		return nil
@@ -312,20 +214,7 @@ func (m *Manager) saveLocked() error {
 		latestCopy = &cp
 	}
 	autoFollow := m.cfg.AutoFollowPeers
-	ps := persistedState{
-		Config: persistedConfig{
-			AutoCheck:       m.cfg.AutoCheck,
-			AutoFollowPeers: &autoFollow,
-			Interval:        m.cfg.Interval,
-			Channel:         m.cfg.Channel,
-			Proxy:           m.cfg.Proxy,
-		},
-		ETag:          m.etag,
-		ETagChannel:   m.etagCh,
-		Latest:        latestCopy,
-		LatestChannel: m.latestCh,
-		CheckedAt:     m.checked,
-	}
+	ps := persistedState{Config: persistedConfig{AutoCheck: m.cfg.AutoCheck, AutoFollowPeers: &autoFollow, Interval: m.cfg.Interval, Channel: m.cfg.Channel, Proxy: m.cfg.Proxy}, ETag: m.etag, ETagChannel: m.etagCh, Latest: latestCopy, LatestChannel: m.latestCh, CheckedAt: m.checked}
 	raw, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
@@ -335,8 +224,7 @@ func (m *Manager) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	committed := false
+	tmpPath, committed := tmp.Name(), false
 	defer func() {
 		if !committed {
 			_ = tmp.Close()
@@ -361,7 +249,6 @@ func (m *Manager) saveLocked() error {
 	committed = true
 	return nil
 }
-
 func (m *Manager) snapshotLocked() Status {
 	var latestCopy *ReleaseInfo
 	hasUpdate := false
@@ -371,9 +258,7 @@ func (m *Manager) snapshotLocked() Status {
 		hasUpdate = IsNewer(cp.Version, m.currentVersion)
 	}
 	st := m.state
-	if st == "" {
-		st = StateIdle
-	}
+	st = cmp.Or(st, StateIdle)
 	if st == StateUpToDate && hasUpdate {
 		st = StateAvailable
 	} else if st == StateAvailable && !hasUpdate {
@@ -384,51 +269,29 @@ func (m *Manager) snapshotLocked() Status {
 		d := *m.drain
 		drainCopy = &d
 	}
-	return Status{
-		CurrentVersion:      m.currentVersion,
-		State:               st,
-		HasUpdate:           hasUpdate,
-		Latest:              latestCopy,
-		CheckedAt:           m.checked,
-		Error:               m.errMsg,
-		ErrorCode:           m.errCode,
-		Config:              m.cfg,
-		SelfUpdateSupported: m.installTarget.Supported,
-		SelfUpdateReason:    m.installTarget.Reason,
-		InstallKind:         m.installTarget.Kind,
-		TargetVersion:       m.targetVer,
-		SourcePeer:          m.sourcePeer,
-		LocalSource:         m.localSource,
-		Progress:            m.progress,
-		Drain:               drainCopy,
-	}
+	return Status{CurrentVersion: m.currentVersion, State: st, HasUpdate: hasUpdate, Latest: latestCopy, CheckedAt: m.checked, Error: m.errMsg, ErrorCode: m.errCode, Config: m.cfg, SelfUpdateSupported: m.installTarget.Supported, SelfUpdateReason: m.installTarget.Reason, InstallKind: m.installTarget.Kind, TargetVersion: m.targetVer, SourcePeer: m.sourcePeer, LocalSource: m.localSource, Progress: m.progress, Drain: drainCopy}
 }
-
 func (m *Manager) emit(st Status) {
 	if m.onChange != nil {
 		m.onChange(st)
 	}
 }
-
 func (m *Manager) signalWake() {
 	select {
 	case m.wakeCh <- struct{}{}:
 	default:
 	}
 }
-
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.snapshotLocked()
 }
-
 func (m *Manager) CurrentVersion() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.currentVersion
 }
-
 func (m *Manager) InstallTarget() InstallTarget {
 	target := DetectInstallTarget(m.installTargetPath)
 	m.mu.Lock()
@@ -436,7 +299,6 @@ func (m *Manager) InstallTarget() InstallTarget {
 	m.mu.Unlock()
 	return target
 }
-
 func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	m.mu.Lock()
 	next := m.cfg
@@ -460,23 +322,14 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 		m.mu.Unlock()
 		return Status{}, err
 	}
-
-	channelChanged := validated.Channel != m.cfg.Channel
-	autoFollowChanged := validated.AutoFollowPeers != m.cfg.AutoFollowPeers
+	channelChanged, autoFollowChanged := validated.Channel != m.cfg.Channel, validated.AutoFollowPeers != m.cfg.AutoFollowPeers
 	scheduleChanged := validated.AutoCheck != m.cfg.AutoCheck || validated.Interval != m.cfg.Interval || channelChanged
 	m.cfg = validated
 	if channelChanged || autoFollowChanged {
 		m.peerFailures = nil
 	}
 	if channelChanged {
-		m.etag = ""
-		m.etagCh = ""
-		m.latest = nil
-		m.latestCh = ""
-		m.checked = ""
-		m.errMsg = ""
-		m.errCode = ""
-		m.state = StateIdle
+		m.etag, m.etagCh, m.latest, m.latestCh, m.checked, m.errMsg, m.errCode, m.state = "", "", nil, "", "", "", "", StateIdle
 	}
 	if err := m.saveLocked(); err != nil {
 		m.mu.Unlock()
@@ -484,21 +337,17 @@ func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
-
 	if scheduleChanged {
 		m.signalWake()
 	}
 	m.emit(snap)
 	return snap, nil
 }
-
 func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy string) Status {
-	var ch, proxy, key string
-	var cachedETag string
+	var ch, proxy, key, cachedETag string
 	var cachedLatest *ReleaseInfo
 	var isChannelOverride bool
 	var call *inflightCheck
-
 	for {
 		m.mu.Lock()
 		if IsApplyingState(m.state) {
@@ -514,9 +363,7 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 		if s := strings.TrimSpace(overrideProxy); s != "" {
 			proxy = s
 		}
-		isChannelOverride = ch != m.cfg.Channel
-		key = ch + "\x00" + proxy
-
+		isChannelOverride, key = ch != m.cfg.Channel, ch+"\x00"+proxy
 		if existing := m.inFlight; existing != nil {
 			m.mu.Unlock()
 			select {
@@ -529,11 +376,8 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 				return m.Status()
 			}
 		}
-
 		call = &inflightCheck{key: key, done: make(chan struct{})}
-		m.inFlight = call
-		cachedETag = ""
-		cachedLatest = nil
+		m.inFlight, cachedETag, cachedLatest = call, "", nil
 		if !isChannelOverride && m.etagCh == ch && m.latestCh == ch && m.latest != nil {
 			cachedETag = m.etag
 			cp := *m.latest
@@ -541,9 +385,7 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 		}
 		var checkingSnap Status
 		if !isChannelOverride {
-			m.state = StateChecking
-			m.errMsg = ""
-			m.errCode = ""
+			m.state, m.errMsg, m.errCode = StateChecking, "", ""
 			checkingSnap = m.snapshotLocked()
 		}
 		m.mu.Unlock()
@@ -552,7 +394,6 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 		}
 		break
 	}
-
 	var completed bool
 	defer func() {
 		if !completed {
@@ -565,78 +406,47 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 			m.mu.Unlock()
 		}
 	}()
-
 	info, etag, err := m.checker.Check(ctx, ch, proxy, cachedETag, cachedLatest)
-
 	m.mu.Lock()
-	now := time.Now().UTC().Format(time.RFC3339)
-	applying := IsApplyingState(m.state)
-	channelOverride := ch != m.cfg.Channel
-
+	now, applying, channelOverride := time.Now().UTC().Format(time.RFC3339), IsApplyingState(m.state), ch != m.cfg.Channel
 	var snap Status
 	if channelOverride {
 		snap = m.snapshotLocked()
 		snap.CheckedAt = now
 		if err != nil {
-			snap.State = StateError
-			snap.Error = err.Error()
+			snap.State, snap.Error = StateError, err.Error()
 			snap.ErrorCode = ErrorCodeOf(err)
-			if snap.ErrorCode == "" {
-				snap.ErrorCode = ErrCodeNetwork
-			}
-			snap.Latest = nil
-			snap.HasUpdate = false
+			snap.ErrorCode, snap.Latest, snap.HasUpdate = cmp.Or(snap.ErrorCode, ErrCodeNetwork), nil, false
 		} else {
-			snap.Error = ""
-			snap.ErrorCode = ""
+			snap.Error, snap.ErrorCode = "", ""
 			if info != nil {
 				cp := *info
 				snap.Latest = &cp
 				snap.HasUpdate = IsNewer(cp.Version, m.currentVersion)
-				if snap.HasUpdate {
-					snap.State = StateAvailable
-				} else {
-					snap.State = StateUpToDate
-				}
+				snap.State = zzPick(snap.HasUpdate, StateAvailable, StateUpToDate)
 			} else {
-				snap.Latest = nil
-				snap.HasUpdate = false
-				snap.State = StateUpToDate
+				snap.Latest, snap.HasUpdate, snap.State = nil, false, StateUpToDate
 			}
 		}
 	} else {
 		if err != nil {
 			if !applying {
-				m.state = StateError
-				m.errMsg = err.Error()
+				m.state, m.errMsg = StateError, err.Error()
 				m.errCode = ErrorCodeOf(err)
-				if m.errCode == "" {
-					m.errCode = ErrCodeNetwork
-				}
+				m.errCode = cmp.Or(m.errCode, ErrCodeNetwork)
 			}
 			m.checked = now
 		} else {
-			m.checked = now
-			m.latest = info
-			m.latestCh = ch
-			m.etag = etag
-			m.etagCh = ch
+			m.checked, m.latest, m.latestCh, m.etag, m.etagCh = now, info, ch, etag, ch
 			if !applying {
-				m.errMsg = ""
-				m.errCode = ""
-				if info != nil && IsNewer(info.Version, m.currentVersion) {
-					m.state = StateAvailable
-				} else {
-					m.state = StateUpToDate
-				}
+				m.errMsg, m.errCode = "", ""
+				m.state = zzPick(info != nil && IsNewer(info.Version, m.currentVersion), StateAvailable, StateUpToDate)
 			}
 			_ = m.saveLocked()
 		}
 		snap = m.snapshotLocked()
 	}
-
-	call.result = snap
-	call.err = err
+	call.result, call.err = snap, err
 	if m.inFlight == call {
 		m.inFlight = nil
 	}
@@ -648,7 +458,6 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 	}
 	return snap
 }
-
 func (m *Manager) Start(ctx context.Context) {
 	if os.Getenv("PEBBLE_UPDATE_DISABLE_AUTO") == "1" {
 		return
@@ -659,22 +468,16 @@ func (m *Manager) Start(ctx context.Context) {
 		m.runLoop(ctx)
 	}()
 }
-
-func (m *Manager) Wait() {
-	m.wg.Wait()
-}
-
+func (m *Manager) Wait() { m.wg.Wait() }
 func (m *Manager) runLoop(ctx context.Context) {
 	delayTimer := time.NewTimer(m.initialDelay)
 	defer delayTimer.Stop()
-
 	select {
 	case <-ctx.Done():
 		return
 	case <-delayTimer.C:
 	case <-m.wakeCh:
 	}
-
 	for {
 		if ctx.Err() != nil {
 			return
@@ -685,11 +488,8 @@ func (m *Manager) runLoop(ctx context.Context) {
 			_ = m.CheckNow(cctx, "", "")
 			cancel()
 			waitFor = m.nextWaitDuration()
-			if waitFor == 0 {
-				waitFor = 6 * time.Hour
-			}
+			zzSet(waitFor == 0, &waitFor, 6*time.Hour)
 		}
-
 		timer := time.NewTimer(waitFor)
 		select {
 		case <-ctx.Done():
@@ -701,13 +501,10 @@ func (m *Manager) runLoop(ctx context.Context) {
 		}
 	}
 }
-
 func (m *Manager) nextWaitDuration() time.Duration {
 	m.mu.Lock()
-	cfg := m.cfg
-	checkedStr := m.checked
+	cfg, checkedStr := m.cfg, m.checked
 	m.mu.Unlock()
-
 	if !cfg.AutoCheck {
 		return 24 * time.Hour
 	}

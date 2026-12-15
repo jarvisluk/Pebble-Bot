@@ -19,7 +19,6 @@ func (c *Client) ListTerminals(ctx context.Context, botID string) ([]byte, error
 	}
 	return c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/terminals", nil)
 }
-
 func (c *Client) ReadTerminal(ctx context.Context, terminalID string, tail int) ([]byte, error) {
 	if err := c.Check(CapBotRead, "terminal read"); err != nil {
 		return nil, err
@@ -29,8 +28,6 @@ func (c *Client) ReadTerminal(ctx context.Context, terminalID string, tail int) 
 		return nil, errors.New("terminal ID is required")
 	}
 	path := "/api/terminals/" + url.PathEscape(id) + "/output"
-	if tail > 0 {
-		path = fmt.Sprintf("%s?tail=%d", path, tail)
-	}
+	zzIf(tail > 0, func() { path = fmt.Sprintf("%s?tail=%d", path, tail) })
 	return c.DoJSON(ctx, http.MethodGet, path, nil)
 }

@@ -3,6 +3,7 @@ package update
 import (
 	"archive/zip"
 	"bot-hub/internal/fetchutil"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -18,30 +19,17 @@ import (
 	"time"
 )
 
-const (
-	maxBinaryExtractBytes  = 256 << 20
-	maxAppZipEntries       = 65536
-	maxAppZipUncompressed  = 2 << 30
-	binaryVerifyTimeout    = 15 * time.Second
-	codesignVerifyTimeout  = 15 * time.Second
-	codesignInspectTimeout = 10 * time.Second
-)
+const maxBinaryExtractBytes, maxAppZipEntries, maxAppZipUncompressed, binaryVerifyTimeout, codesignVerifyTimeout, codesignInspectTimeout = 256 << 20, 65536, 2 << 30, 15 * time.Second, 15 * time.Second, 10 * time.Second
 
 var codesignBinaryPath = "/usr/bin/codesign"
 
 type codesignPolicy struct {
-	TargetApp   string
-	BundleID    string
-	TeamID      string
-	Requirement string
+	TargetApp, BundleID, TeamID, Requirement string
 }
-
 type codesignInfo struct {
-	Identifier    string
-	TeamID        string
-	Authorities   []string
-	IsDeveloperID bool
-	IsAdHoc       bool
+	Identifier, TeamID     string
+	Authorities            []string
+	IsDeveloperID, IsAdHoc bool
 }
 
 func randomHexToken(nBytes int) string {
@@ -49,7 +37,6 @@ func randomHexToken(nBytes int) string {
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
-
 func cleanupStagedArtifact(stageDir, stagedPath string) {
 	if stageDir != "" {
 		_ = os.RemoveAll(stageDir)
@@ -57,31 +44,14 @@ func cleanupStagedArtifact(stageDir, stagedPath string) {
 		_ = os.Remove(stagedPath)
 	}
 }
-
 func minimalVerifyEnv() []string {
 	tmpDir := os.TempDir()
-	if strings.TrimSpace(tmpDir) == "" {
-		tmpDir = "/tmp"
-	}
-	return []string{
-		"PATH=/usr/bin:/bin",
-		"HOME=" + tmpDir,
-		"TMPDIR=" + tmpDir,
-	}
+	zzSet(strings.TrimSpace(tmpDir) == "", &tmpDir, "/tmp")
+	return []string{"PATH=/usr/bin:/bin", "HOME=" + tmpDir, "TMPDIR=" + tmpDir}
 }
-
 func extractBinaryFromTarGz(archivePath, destDir string) (string, error) {
 	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
-	err := fetchutil.ExtractSingleFromTarGz(archivePath, stagedPath, fetchutil.ExtractOptions{
-		MaxFileBytes:      maxBinaryExtractBytes,
-		RejectUnsafePaths: true,
-		RequireNonEmpty:   true,
-		SyncFiles:         true,
-		Exclusive:         true,
-		Filter:            func(_, base string) bool { return base == "pebble" },
-		FileMode:          func(string, os.FileMode) os.FileMode { return 0o755 },
-	})
-	if err != nil {
+	if err := fetchutil.ExtractSingleFromTarGz(archivePath, stagedPath, fetchutil.ExtractOptions{MaxFileBytes: maxBinaryExtractBytes, RejectUnsafePaths: true, RequireNonEmpty: true, SyncFiles: true, Exclusive: true, Filter: func(_, base string) bool { return base == "pebble" }, FileMode: func(string, os.FileMode) os.FileMode { return 0o755 }}); err != nil {
 		if errors.Is(err, fetchutil.ErrArchiveEntryNotFound) {
 			return "", &CheckError{Code: ErrCodeVerifyFailed, Message: "pebble binary not found inside release archive"}
 		}
@@ -99,14 +69,12 @@ func extractBinaryFromTarGz(archivePath, destDir string) (string, error) {
 	}
 	return stagedPath, nil
 }
-
 func precheckMacOSAppZip(archivePath string) error {
 	zr, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid release zip archive: %v", err), Err: err}
 	}
 	defer zr.Close()
-
 	if len(zr.File) == 0 {
 		return &CheckError{Code: ErrCodeVerifyFailed, Message: "release zip archive is empty"}
 	}
@@ -137,32 +105,26 @@ func precheckMacOSAppZip(archivePath string) error {
 			if target == "" || strings.HasPrefix(target, "/") || strings.ContainsRune(target, '\x00') {
 				return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("unsafe absolute symlink %q -> %q in release zip", zf.Name, target)}
 			}
-			resolved := path.Clean(path.Join(path.Dir(cleaned), strings.ReplaceAll(target, "\\", "/")))
-			if resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+			if resolved := path.Clean(path.Join(path.Dir(cleaned), strings.ReplaceAll(target, "\\", "/"))); resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
 				return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("escaping symlink %q -> %q in release zip", zf.Name, target)}
 			}
 		}
 	}
 	return nil
 }
-
 func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) (stageDir, stagedApp string, err error) {
 	if err := precheckMacOSAppZip(archivePath); err != nil {
 		return "", "", err
 	}
-
 	stageDir = filepath.Join(parentDir, ".pebble-app-update-"+randomHexToken(6))
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return "", "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot create staging dir in %s: %v", parentDir, err), Err: err}
 	}
-	cleanup := func() { _ = os.RemoveAll(stageDir) }
-
-	cmd := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archivePath, stageDir)
+	cleanup, cmd := func() { _ = os.RemoveAll(stageDir) }, exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archivePath, stageDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		cleanup()
 		return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("ditto extract failed: %s", strings.TrimSpace(string(out))), Err: err}
 	}
-
 	stagedApp = filepath.Join(stageDir, "Pebble.app")
 	if info, statErr := os.Lstat(stagedApp); statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		entries, _ := os.ReadDir(stageDir)
@@ -181,7 +143,6 @@ func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) 
 	}
 	return stageDir, stagedApp, nil
 }
-
 func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (string, error) {
 	vctx, cancel := context.WithTimeout(ctx, binaryVerifyTimeout)
 	defer cancel()
@@ -190,22 +151,14 @@ func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (s
 	cmd.Env = minimalVerifyEnv()
 	out, err := cmd.Output()
 	if err != nil {
-		return "", &CheckError{
-			Code:    ErrCodeVerifyFailed,
-			Message: fmt.Sprintf("staged binary verification failed: %v", err),
-			Err:     err,
-		}
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("staged binary verification failed: %v", err), Err: err}
 	}
 	var doc struct {
 		Version string `json:"version"`
 		Commit  string `json:"commit"`
 	}
 	if err := json.Unmarshal(out, &doc); err != nil || strings.TrimSpace(doc.Version) == "" {
-		return "", &CheckError{
-			Code:    ErrCodeVerifyFailed,
-			Message: "staged binary returned invalid version output",
-			Err:     err,
-		}
+		return "", &CheckError{Code: ErrCodeVerifyFailed, Message: "staged binary returned invalid version output", Err: err}
 	}
 	ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(doc.Version), "v"), "V")
 	if expected := strings.TrimSpace(expectedVersion); expected != "" {
@@ -213,29 +166,20 @@ func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (s
 		gotV, gotOK := ParseVersion(doc.Version)
 		if wantOK {
 			if !gotOK || Compare(wantV, gotV) != 0 {
-				return "", &CheckError{
-					Code:    ErrCodeVerifyFailed,
-					Message: fmt.Sprintf("staged binary version %q does not match expected %q", doc.Version, expectedVersion),
-				}
+				return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("staged binary version %q does not match expected %q", doc.Version, expectedVersion)}
 			}
 		} else {
-			wantNorm := strings.TrimPrefix(strings.TrimPrefix(expected, "v"), "V")
-			if !strings.EqualFold(ver, wantNorm) {
-				return "", &CheckError{
-					Code:    ErrCodeVerifyFailed,
-					Message: fmt.Sprintf("staged binary version %q does not match expected %q", doc.Version, expectedVersion),
-				}
+			if wantNorm := strings.TrimPrefix(strings.TrimPrefix(expected, "v"), "V"); !strings.EqualFold(ver, wantNorm) {
+				return "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("staged binary version %q does not match expected %q", doc.Version, expectedVersion)}
 			}
 		}
 		return ver, nil
 	}
-	commit := strings.TrimSpace(doc.Commit)
-	if commit != "" && !strings.EqualFold(commit, "unknown") {
+	if commit := strings.TrimSpace(doc.Commit); commit != "" && !strings.EqualFold(commit, "unknown") {
 		return ver + "+" + commit, nil
 	}
 	return ver, nil
 }
-
 func parseCodesignInfo(raw string) codesignInfo {
 	var info codesignInfo
 	for _, line := range strings.Split(raw, "\n") {
@@ -263,28 +207,22 @@ func parseCodesignInfo(raw string) codesignInfo {
 			}
 		}
 	}
-	if len(info.Authorities) == 0 && info.TeamID == "" {
-		info.IsAdHoc = true
-	}
+	zzSet(len(info.Authorities) == 0 && info.TeamID == "", &info.IsAdHoc, true)
 	return info
 }
-
 func isSafeCodesignLiteral(s string) bool {
 	if s == "" {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
+		if c := s[i]; !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
 			return false
 		}
 	}
 	return true
 }
-
 func buildCodesignRequirement(info codesignInfo) string {
-	teamID := strings.TrimSpace(info.TeamID)
-	bundleID := strings.TrimSpace(info.Identifier)
+	teamID, bundleID := strings.TrimSpace(info.TeamID), strings.TrimSpace(info.Identifier)
 	if teamID == "" || !isSafeCodesignLiteral(teamID) {
 		return ""
 	}
@@ -300,7 +238,6 @@ func buildCodesignRequirement(info codesignInfo) string {
 	parts = append(parts, fmt.Sprintf(`certificate leaf[subject.OU] = "%s"`, teamID))
 	return strings.Join(parts, " and ")
 }
-
 func inspectMacOSAppCodesign(ctx context.Context, appPath string) (codesignInfo, error) {
 	ictx, cancel := context.WithTimeout(ctx, codesignInspectTimeout)
 	defer cancel()
@@ -312,23 +249,17 @@ func inspectMacOSAppCodesign(ctx context.Context, appPath string) (codesignInfo,
 	}
 	return parseCodesignInfo(string(out)), nil
 }
-
 func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req string, wantBundleID string, err error) {
 	if r := strings.TrimSpace(policy.Requirement); r != "" {
 		return r, strings.TrimSpace(policy.BundleID), nil
 	}
-	info := codesignInfo{
-		Identifier: strings.TrimSpace(policy.BundleID),
-		TeamID:     strings.TrimSpace(policy.TeamID),
-	}
+	info := codesignInfo{Identifier: strings.TrimSpace(policy.BundleID), TeamID: strings.TrimSpace(policy.TeamID)}
 	if info.TeamID != "" {
 		return buildCodesignRequirement(info), info.Identifier, nil
 	}
 	if target := strings.TrimSpace(policy.TargetApp); target != "" {
 		if targetInfo, inspectErr := inspectMacOSAppCodesign(ctx, target); inspectErr == nil {
-			if info.Identifier == "" {
-				info.Identifier = targetInfo.Identifier
-			}
+			info.Identifier = cmp.Or(info.Identifier, targetInfo.Identifier)
 			if !targetInfo.IsAdHoc && targetInfo.TeamID != "" {
 				targetInfo.Identifier = info.Identifier
 				return buildCodesignRequirement(targetInfo), info.Identifier, nil
@@ -337,53 +268,33 @@ func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req
 	}
 	return "", info.Identifier, nil
 }
-
 func verifyMacOSAppCodesign(ctx context.Context, appPath string, policy codesignPolicy) error {
 	if info, err := os.Stat(codesignBinaryPath); err != nil || info.IsDir() {
-		return &CheckError{
-			Code:    ErrCodeVerifyFailed,
-			Message: fmt.Sprintf("codesign verification binary missing at %s", codesignBinaryPath),
-			Err:     err,
-		}
+		return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("codesign verification binary missing at %s", codesignBinaryPath), Err: err}
 	}
 	req, wantBundleID, err := resolveCodesignRequirement(ctx, policy)
 	if err != nil {
-		return &CheckError{
-			Code:    ErrCodeVerifyFailed,
-			Message: fmt.Sprintf("cannot determine app bundle codesign requirement: %v", err),
-			Err:     err,
-		}
+		return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("cannot determine app bundle codesign requirement: %v", err), Err: err}
 	}
-
 	args := []string{"--verify", "--deep", "--strict"}
 	if req != "" {
 		args = append(args, "-R", req)
 	}
 	args = append(args, appPath)
-
 	vctx, cancel := context.WithTimeout(ctx, codesignVerifyTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(vctx, codesignBinaryPath, args...)
 	cmd.Env = minimalVerifyEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return &CheckError{
-			Code:    ErrCodeVerifyFailed,
-			Message: fmt.Sprintf("app bundle signature verification failed: %s", strings.TrimSpace(string(out))),
-			Err:     err,
-		}
+		return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("app bundle signature verification failed: %s", strings.TrimSpace(string(out))), Err: err}
 	}
-
 	if req == "" && wantBundleID != "" {
 		if stagedInfo, ierr := inspectMacOSAppCodesign(ctx, appPath); ierr == nil && stagedInfo.Identifier != "" && stagedInfo.Identifier != wantBundleID {
-			return &CheckError{
-				Code:    ErrCodeVerifyFailed,
-				Message: fmt.Sprintf("staged app bundle identifier %q does not match expected %q", stagedInfo.Identifier, wantBundleID),
-			}
+			return &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("staged app bundle identifier %q does not match expected %q", stagedInfo.Identifier, wantBundleID)}
 		}
 	}
 	return nil
 }
-
 func stageLocalBinary(srcPath, targetPath string) (string, error) {
 	info, err := os.Stat(srcPath)
 	if err != nil {
@@ -398,13 +309,11 @@ func stageLocalBinary(srcPath, targetPath string) (string, error) {
 	if samePathOrFile(srcPath, targetPath) {
 		return "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local artifact path must differ from the running installation; build to a separate staging path first"}
 	}
-
 	in, err := os.Open(srcPath)
 	if err != nil {
 		return "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("cannot open local binary: %v", err), Err: err}
 	}
 	defer in.Close()
-
 	destDir := filepath.Dir(targetPath)
 	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
 	if _, err := fetchutil.WriteFileLimited(stagedPath, in, maxBinaryExtractBytes, 0o755, true, true); err != nil {
@@ -419,7 +328,6 @@ func stageLocalBinary(srcPath, targetPath string) (string, error) {
 	}
 	return stagedPath, nil
 }
-
 func copyDirRecursive(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -460,7 +368,6 @@ func copyDirRecursive(src, dst string) error {
 		return out.Close()
 	})
 }
-
 func stageLocalMacOSApp(ctx context.Context, srcPath, targetApp string) (stageDir, stagedApp string, err error) {
 	info, err := os.Stat(srcPath)
 	if err != nil {
@@ -476,14 +383,12 @@ func stageLocalMacOSApp(ctx context.Context, srcPath, targetApp string) (stageDi
 	if binfo, berr := os.Stat(bundledBin); berr != nil || binfo.IsDir() {
 		return "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local app bundle is missing Contents/Resources/bin/pebble"}
 	}
-
 	parentDir := filepath.Dir(targetApp)
 	stageDir = filepath.Join(parentDir, ".pebble-app-update-"+randomHexToken(6))
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return "", "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot create staging dir in %s: %v", parentDir, err), Err: err}
 	}
 	cleanup := func() { _ = os.RemoveAll(stageDir) }
-
 	stagedApp = filepath.Join(stageDir, "Pebble.app")
 	if _, lookErr := os.Stat("/usr/bin/ditto"); lookErr == nil {
 		cmd := exec.CommandContext(ctx, "/usr/bin/ditto", srcPath, stagedApp)
@@ -499,7 +404,6 @@ func stageLocalMacOSApp(ctx context.Context, srcPath, targetApp string) (stageDi
 	}
 	return stageDir, stagedApp, nil
 }
-
 func verifyStagedMacOSApp(ctx context.Context, stagedApp, expectedVersion string, skipCodesign bool, policy codesignPolicy) (string, error) {
 	if !skipCodesign {
 		if err := verifyMacOSAppCodesign(ctx, stagedApp, policy); err != nil {
@@ -509,7 +413,6 @@ func verifyStagedMacOSApp(ctx context.Context, stagedApp, expectedVersion string
 	bundledBin := filepath.Join(stagedApp, "Contents", "Resources", "bin", "pebble")
 	return verifyPebbleBinary(ctx, bundledBin, expectedVersion)
 }
-
 func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, target InstallTarget, targetVer string, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath string, err error) {
 	switch target.Kind {
 	case InstallKindBinary:
@@ -538,14 +441,12 @@ func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, targe
 		return "", "", &CheckError{Code: ErrCodeSelfUpdateUnsupported, Message: "unsupported install target kind"}
 	}
 }
-
 func stageAndVerifyLocalArtifact(ctx context.Context, localPath string, target InstallTarget, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath, targetVer string, err error) {
 	cleaned := strings.TrimSpace(localPath)
 	if cleaned == "" || !filepath.IsAbs(cleaned) {
 		return "", "", "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local artifact path must be an absolute path"}
 	}
 	cleaned = filepath.Clean(cleaned)
-
 	switch target.Kind {
 	case InstallKindBinary:
 		stagedPath, err = stageLocalBinary(cleaned, target.Path)

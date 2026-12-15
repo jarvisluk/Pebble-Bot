@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,36 +12,24 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"bot-hub/internal/config"
 )
 
 type PiHarness struct {
-	binary   string
-	stateDir string
-	mu       sync.Mutex
-	pool     procPool[*piProc]
-	commands map[string][]SlashCommand
-
-	modelsMu sync.Mutex
-	models   []string
+	binary, stateDir string
+	mu               sync.Mutex
+	pool             procPool[*piProc]
+	commands         map[string][]SlashCommand
+	modelsMu         sync.Mutex
+	models           []string
 }
-
 type piProc struct {
 	*lineProc
-	binary        string
-	workspace     string
-	model         string
-	agent         string
-	sessionID     string
-	envDigest     string
-	seq           int
-	contextWindow int
-	stateChecked  bool
-	tempDir       string
-	cleanOnce     sync.Once
+	binary, workspace, model, agent, sessionID, envDigest string
+	seq, contextWindow                                    int
+	stateChecked                                          bool
+	tempDir                                               string
+	cleanOnce                                             sync.Once
 }
-
 type piPlanItem struct {
 	Content    string `json:"content"`
 	Step       string `json:"step"`
@@ -93,7 +82,6 @@ type piEvent struct {
 		Delta string `json:"delta"`
 	} `json:"assistantMessageEvent"`
 }
-
 type piEventMessage struct {
 	Role     string          `json:"role"`
 	Provider string          `json:"provider"`
@@ -119,69 +107,29 @@ type piRPCError struct {
 }
 
 func (e *piRPCError) Error() string { return e.msg }
-
 func isPiRPCError(err error) bool {
 	var rpcErr *piRPCError
 	return errors.As(err, &rpcErr)
 }
-
-func NewPiHarness() *PiHarness {
-	return NewPiHarnessWithStateDir("")
-}
-
+func NewPiHarness() *PiHarness { return NewPiHarnessWithStateDir("") }
 func NewPiHarnessWithStateDir(stateDir string) *PiHarness {
-	return &PiHarness{
-		binary:   envOr("PI_BIN", "pi"),
-		stateDir: strings.TrimSpace(stateDir),
-		commands: make(map[string][]SlashCommand),
-	}
+	return &PiHarness{binary: envOr("PI_BIN", "pi"), stateDir: strings.TrimSpace(stateDir), commands: make(map[string][]SlashCommand)}
 }
-
 func (h *PiHarness) Kind() string  { return "pi" }
 func (h *PiHarness) Label() string { return "Pi" }
-
 func (h *PiHarness) PermissionCapabilities() PermissionCapabilities {
-	return PermissionCapabilities{
-		Modes:               []string{config.PermissionModeAuto},
-		InteractiveApproval: false,
-		SupportsAllowAlways: false,
-	}
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto}, InteractiveApproval: false, SupportsAllowAlways: false}
 }
-
 func (h *PiHarness) SupportsCompact() bool { return true }
-
-func (h *PiHarness) SupportsSteer() bool { return true }
-
+func (h *PiHarness) SupportsSteer() bool   { return true }
 func (h *PiHarness) MediaCapabilities() MediaCapabilities {
-	return MediaCapabilities{
-		ImageDelivery:       ImageDeliveryInlineBase64,
-		MaxInlineImageBytes: 4 << 20,
-		MaxImageDimension:   2048,
-		MaxImagesPerTurn:    20,
-	}
+	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }
-
 func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{
-		{Name: "compact", Description: "Compact current session context", Source: "harness"},
-		{Name: "new", Description: "Start a new session", Source: "harness"},
-		{Name: "clear", Description: "Clear current session", Source: "harness"},
-		{Name: "model", Description: "View or switch model", Source: "harness"},
-		{Name: "thinking", Description: "Adjust thinking level", Source: "harness"},
-		{Name: "tree", Description: "View session branch tree", Source: "harness"},
-		{Name: "fork", Description: "Fork a new session from current node", Source: "harness"},
-		{Name: "resume", Description: "Resume a previous session", Source: "harness"},
-		{Name: "export", Description: "Export current session", Source: "harness"},
-		{Name: "session", Description: "Show current session info", Source: "harness"},
-		{Name: "reload", Description: "Reload extensions and config", Source: "harness"},
-		{Name: "settings", Description: "View or update settings", Source: "harness"},
-		{Name: "hotkeys", Description: "Show keyboard shortcuts", Source: "harness"},
-		{Name: "help", Description: "Show available commands", Source: "harness"},
-	}
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "clear", Description: "Clear current session", Source: "harness"}, {Name: "model", Description: "View or switch model", Source: "harness"}, {Name: "thinking", Description: "Adjust thinking level", Source: "harness"}, {Name: "tree", Description: "View session branch tree", Source: "harness"}, {Name: "fork", Description: "Fork a new session from current node", Source: "harness"}, {Name: "resume", Description: "Resume a previous session", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "session", Description: "Show current session info", Source: "harness"}, {Name: "reload", Description: "Reload extensions and config", Source: "harness"}, {Name: "settings", Description: "View or update settings", Source: "harness"}, {Name: "hotkeys", Description: "Show keyboard shortcuts", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	h.mu.Lock()
 	cached := append([]SlashCommand(nil), h.commands[bot.ID]...)
 	h.mu.Unlock()
-
 	var local []SlashCommand
 	if bot.Workspace != "" {
 		local = append(local, scanMarkdownCommands(filepath.Join(bot.Workspace, ".pi", "prompts"), "harness")...)
@@ -194,7 +142,6 @@ func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sla
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
-
 func (h *PiHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	var local []AgentInfo
 	if bot.Workspace != "" {
@@ -205,11 +152,7 @@ func (h *PiHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agent
 	}
 	return mergeAgents(local), nil
 }
-
-func (h *PiHarness) resolveBinary() (string, bool) {
-	return resolveBinaryFor("PI_BIN", "pi", h.binary)
-}
-
+func (h *PiHarness) resolveBinary() (string, bool) { return resolveBinaryFor("PI_BIN", "pi", h.binary) }
 func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Lock()
 	defer h.modelsMu.Unlock()
@@ -229,7 +172,6 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	}
 	return append([]string(nil), h.models...), nil
 }
-
 func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...string) []string {
 	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -241,27 +183,21 @@ func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...strin
 	}
 	return parsePiModelList(string(out))
 }
-
 func parsePiModelList(raw string) []string {
 	cleaned := stripANSISequences(raw)
-	lines := strings.Split(cleaned, "\n")
-
-	headerIdx := -1
+	lines, headerIdx := strings.Split(cleaned, "\n"), -1
 	for i, line := range lines {
-		f := strings.Fields(strings.TrimSpace(line))
-		if len(f) >= 2 && strings.EqualFold(f[0], "provider") && strings.EqualFold(f[1], "model") {
+		if f := strings.Fields(strings.TrimSpace(line)); len(f) >= 2 && strings.EqualFold(f[0], "provider") && strings.EqualFold(f[1], "model") {
 			headerIdx = i
 			break
 		}
 	}
-
 	start := 0
 	if headerIdx >= 0 {
 		start = headerIdx + 1
 	} else {
 		start = 1
 	}
-
 	seen := make(map[string]struct{})
 	var list []string
 	for i := start; i < len(lines); i++ {
@@ -280,12 +216,10 @@ func parsePiModelList(raw string) []string {
 		if _, dup := seen[id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		list = append(list, id)
+		seen[id], list = struct{}{}, append(list, id)
 	}
 	return list
 }
-
 func stripANSISequences(s string) string {
 	if !strings.ContainsRune(s, '\x1b') {
 		return s
@@ -305,35 +239,24 @@ func stripANSISequences(s string) string {
 	}
 	return b.String()
 }
-
-func (h *PiHarness) Close() {
-	h.pool.close()
-}
-
+func (h *PiHarness) Close() { h.pool.close() }
 func (h *PiHarness) Reload() {
 	h.pool.clear()
 	h.modelsMu.Lock()
 	h.models = nil
 	h.modelsMu.Unlock()
 }
-
-func (h *PiHarness) drop(botID string, p *piProc) {
-	h.pool.drop(botID, p)
-}
-
+func (h *PiHarness) drop(botID string, p *piProc) { h.pool.drop(botID, p) }
 func (h *PiHarness) CleanupSession(_ context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
 	}
-	for _, p := range h.pool.popMatching(func(p *piProc) bool {
-		return p.sessionID == sessionID
-	}) {
+	for _, p := range h.pool.popMatching(func(p *piProc) bool { return p.sessionID == sessionID }) {
 		p.kill()
 	}
 	return nil
 }
-
 func (h *PiHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
 		return bin
@@ -343,42 +266,23 @@ func (h *PiHarness) effectiveBinary() string {
 	}
 	return envOr("PI_BIN", "pi")
 }
-
 func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), error) {
-	bot := opts.Bot
-	bin := h.effectiveBinary()
-	envDigest := poolEnvDigest(opts)
-	reqModel := strings.TrimSpace(bot.Model)
-	reqAgent := strings.TrimSpace(bot.Agent)
-	return h.pool.acquire(
-		bot.ID,
-		func(p *piProc) bool {
-			return p.binary == bin &&
-				p.workspace == bot.Workspace &&
-				sessionID != "" &&
-				p.sessionID == sessionID &&
-				p.envDigest == envDigest &&
-				p.agent == reqAgent &&
-				!(reqModel == "" && strings.TrimSpace(p.model) != "")
-		},
-		func() (*piProc, error) {
-			return h.startProc(bin, opts, sessionID, false)
-		},
+	bot, bin, envDigest := opts.Bot, h.effectiveBinary(), poolEnvDigest(opts)
+	reqModel, reqAgent := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent)
+	return h.pool.acquire(bot.ID, func(p *piProc) bool {
+		return p.binary == bin && p.workspace == bot.Workspace && sessionID != "" && p.sessionID == sessionID && p.envDigest == envDigest && p.agent == reqAgent && !(reqModel == "" && strings.TrimSpace(p.model) != "")
+	},
+		func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) },
 	)
 }
-
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
-	bot := opts.Bot
-	avoidMutation := shouldAvoidWorkspaceMutation(opts)
-	strict := isStrictHarnessIsolation(opts)
-	textOnly := opts.isTextOnly()
+	bot, avoidMutation, strict, textOnly := opts.Bot, shouldAvoidWorkspaceMutation(opts), isStrictHarnessIsolation(opts), opts.isTextOnly()
 	var isoAgentDir, isoSessionDir string
 	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
-		if !ephemeral && !opts.ProbeMode &&
-			lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
+		if !ephemeral && !opts.ProbeMode && lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
 			sessDir := filepath.Join(effectiveHarnessStateDir(h.stateDir, "pi"), "sessions")
 			if err := os.MkdirAll(sessDir, 0o700); err == nil {
 				isoSessionDir = sessDir
@@ -395,9 +299,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	suppressProjectApprove := isoAgentDir != "" && (strict || role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace))
-
-	args := []string{"--mode", "rpc"}
+	suppressProjectApprove, args := isoAgentDir != "" && (strict || role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace)), []string{"--mode", "rpc"}
 	if opts.ProbeMode {
 		args = append(args, "--no-tools", "--no-mcp", "--session-dir", filepath.Join(bot.Workspace, ".pi-sessions"))
 	} else if opts.TextOnly {
@@ -447,7 +349,6 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	}
 	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, envDigest: poolEnvDigest(opts), tempDir: isoAgentDir}, nil
 }
-
 func piAgentDir(opts RunOptions) string {
 	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
 		return dir
@@ -460,7 +361,6 @@ func piAgentDir(opts RunOptions) string {
 	}
 	return ""
 }
-
 func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {
@@ -478,7 +378,6 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	}
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
-
 func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, err error) {
 	tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*")
 	if err != nil {
@@ -488,9 +387,7 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 		_ = os.RemoveAll(tmpDir)
 		return "", "", chmodErr
 	}
-
-	baseAgentDir := piAgentDir(opts)
-	hasSessionsLink := false
+	baseAgentDir, hasSessionsLink := piAgentDir(opts), false
 	if baseAgentDir != "" {
 		if strict {
 			for _, name := range []string{"auth.json", "models.json"} {
@@ -509,10 +406,8 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 		}
 	}
 	if !ephemeral && !opts.ProbeMode && !hasSessionsLink {
-		if lookupEnvMaps("PI_CODING_AGENT_SESSION_DIR", opts.ExtraEnv, opts.Bot.Env) == "" &&
-			strings.TrimSpace(os.Getenv("PI_CODING_AGENT_SESSION_DIR")) == "" {
-			if lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env) == "" &&
-				strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")) == "" {
+		if lookupEnvMaps("PI_CODING_AGENT_SESSION_DIR", opts.ExtraEnv, opts.Bot.Env) == "" && strings.TrimSpace(os.Getenv("PI_CODING_AGENT_SESSION_DIR")) == "" {
+			if lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env) == "" && strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")) == "" {
 				sessDir := filepath.Join(effectiveHarnessStateDir(stateDir, "pi"), "sessions")
 				if mkErr := os.MkdirAll(sessDir, 0o700); mkErr == nil {
 					sessionDir = sessDir
@@ -522,13 +417,11 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 			}
 		}
 	}
-
 	role := strings.TrimSpace(opts.MCPEnv["PEBBLE_MCP_ROLE"])
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	doc := map[string]any{}
-	servers := map[string]any{}
+	doc, servers := map[string]any{}, map[string]any{}
 	mergeMCPFile := func(path string) {
 		if path == "" {
 			return
@@ -569,12 +462,8 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 			mergeMCPFile(filepath.Join(opts.Bot.Workspace, ".pi", "mcp.json"))
 		}
 	}
-
 	if !opts.isTextOnly() && len(opts.MCPCommand) > 0 {
-		pebbleSrv := map[string]any{
-			"command": opts.MCPCommand[0],
-			"args":    opts.MCPCommand[1:],
-		}
+		pebbleSrv := map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:]}
 		if len(opts.MCPEnv) > 0 {
 			envCopy := make(map[string]string, len(opts.MCPEnv))
 			for k, v := range opts.MCPEnv {
@@ -585,7 +474,6 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 		servers[config.MCPServerName] = pebbleSrv
 	}
 	doc["mcpServers"] = servers
-
 	b, merr := json.MarshalIndent(doc, "", "  ")
 	if merr != nil {
 		_ = os.RemoveAll(tmpDir)
@@ -602,31 +490,25 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir s
 	}
 	return tmpDir, sessionDir, nil
 }
-
 func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
 	if shouldAvoidWorkspaceMutation(opts) {
 		return nil
 	}
 	return upsertMCPConfig(filepath.Join(workspace, ".pi", "mcp.json"), opts)
 }
-
 func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
-	var (
-		sessionID string
-		p         *piProc
-		release   func()
-		err       error
-		unpooled  = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
-	)
+	var sessionID string
+	var p *piProc
+	var release func()
+	var err error
+	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if opts.Ephemeral {
 		bin := h.effectiveBinary()
-		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) {
-			return h.startProc(bin, opts, "", true)
-		})
+		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, "", true) })
 		if err != nil {
 			return nil, err
 		}
@@ -637,9 +519,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		if sessionID == "" {
 			sessionID = newUUID()
 		}
-		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) {
-			return h.startProc(bin, opts, sessionID, false)
-		})
+		p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) })
 		if err != nil {
 			return nil, err
 		}
@@ -663,13 +543,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 	initProv, initModel := splitProviderModel(bot.Model)
-	partial := &TurnResult{
-		BotID:     bot.ID,
-		SessionID: sessionID,
-		Provider:  initProv,
-		Model:     initModel,
-	}
-
+	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	if bot.Model != "" && bot.Model != p.model {
 		provider, id := splitModel(bot.Model)
 		setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
@@ -680,20 +554,16 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
 		}
-		p.model = bot.Model
-		p.contextWindow = 0
-		p.stateChecked = false
+		p.model, p.contextWindow, p.stateChecked = bot.Model, 0, false
 		if setEvt != nil {
 			var m struct {
 				ContextWindow int `json:"contextWindow"`
 			}
 			if json.Unmarshal(setEvt.Data.Raw, &m) == nil && m.ContextWindow > 0 {
-				p.contextWindow = m.ContextWindow
-				p.stateChecked = true
+				p.contextWindow, p.stateChecked = m.ContextWindow, true
 			}
 		}
 	}
-
 	h.mu.Lock()
 	_, hasCachedCmds := h.commands[bot.ID]
 	h.mu.Unlock()
@@ -710,15 +580,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		} else if evt != nil {
 			var list []SlashCommand
 			for _, c := range evt.Data.Commands {
-				src := "harness"
-				if c.Source == "skill" {
-					src = "skill"
-				}
-				list = append(list, SlashCommand{
-					Name:        c.Name,
-					Description: c.Description,
-					Source:      src,
-				})
+				src := zzPick(c.Source == "skill", "skill", "harness")
+				list = append(list, SlashCommand{Name: c.Name, Description: c.Description, Source: src})
 			}
 			h.mu.Lock()
 			if h.commands == nil {
@@ -728,7 +591,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			h.mu.Unlock()
 		}
 	}
-
 	if !p.stateChecked && !opts.Ephemeral {
 		stateEvt, err := h.call(ctx, p, map[string]any{"type": "get_state"})
 		if err != nil {
@@ -754,7 +616,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 		}
 	}
-
 	if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok && strings.EqualFold(cmdName, "compact") {
 		req := map[string]any{"type": "compact"}
 		if cmdArgs != "" {
@@ -793,22 +654,16 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 		return finish(partial, text, usage, started), nil
 	}
-
 	caps := h.MediaCapabilities()
 	promptText := AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)
 	promptReq := map[string]any{"type": "prompt", "message": promptText}
 	var piImages []map[string]any
 	for _, img := range readImageAttachmentsWithCaps(opts.Attachments, caps) {
-		piImages = append(piImages, map[string]any{
-			"type":     "image",
-			"data":     img.DataB64,
-			"mimeType": img.MimeType,
-		})
+		piImages = append(piImages, map[string]any{"type": "image", "data": img.DataB64, "mimeType": img.MimeType})
 	}
 	if len(piImages) > 0 {
 		promptReq["images"] = piImages
 	}
-
 	if _, err := h.call(ctx, p, promptReq); err != nil {
 		if errors.Is(err, errPiCommandHandled) {
 			return finish(partial, "Command executed.", Usage{}, started), nil
@@ -819,10 +674,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 		return partial, fmt.Errorf("pi failed for bot %q: %w", bot.ID, err)
 	}
-
 	var texts []string
-	var streamedText bool
-	var needTextBreak bool
+	var streamedText, needTextBreak bool
 	var usage Usage
 	var lastErr string
 	interrupted := false
@@ -838,7 +691,6 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		formMu.Unlock()
 	}
 	defer cancelAllForms()
-
 	steerCh := opts.SteerCh
 	if opts.isTextOnly() {
 		steerCh = nil
@@ -856,12 +708,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 	defer failPendingSteers(ErrSteerTurnInactive)
-
 	for {
 		select {
 		case <-ctxDone(ctx, interrupted):
-			interrupted = true
-			steerCh = nil
+			interrupted, steerCh = true, nil
 			failPendingSteers(ErrSteerTurnInactive)
 			cancelAllForms()
 			if err := p.send(map[string]any{"type": "abort"}); err != nil {
@@ -896,18 +746,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			p.seq++
 			reqID := fmt.Sprintf("hub-steer-%d", p.seq)
-			steerMsg := map[string]any{
-				"id":      reqID,
-				"type":    "steer",
-				"message": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps),
-			}
+			steerMsg := map[string]any{"id": reqID, "type": "steer", "message": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps)}
 			var sImgs []map[string]any
 			for _, img := range readImageAttachmentsWithCaps(req.Attachments, caps) {
-				sImgs = append(sImgs, map[string]any{
-					"type":     "image",
-					"data":     img.DataB64,
-					"mimeType": img.MimeType,
-				})
+				sImgs = append(sImgs, map[string]any{"type": "image", "data": img.DataB64, "mimeType": img.MimeType})
 			}
 			if len(sImgs) > 0 {
 				steerMsg["images"] = sImgs
@@ -1005,8 +847,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					continue
 				}
 				if t := strings.TrimSpace(piText(m.Content)); t != "" {
-					texts = append(texts, t)
-					needTextBreak = true
+					texts, needTextBreak = append(texts, t), true
 				}
 				if m.Stop == "error" {
 					if msg := strings.TrimSpace(m.ErrMsg); msg != "" {
@@ -1044,9 +885,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 						continue
 					}
 					qCtx, qCancel := context.WithCancel(ctx)
-					reqID := evt.ID
-					method := evt.Method
-					formEntry := &activePermEntry{cancel: qCancel}
+					reqID, method, formEntry := evt.ID, evt.Method, &activePermEntry{cancel: qCancel}
 					formMu.Lock()
 					if prev, exists := activeForms[reqID]; exists {
 						prev.cancel()
@@ -1061,10 +900,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							delete(activeForms, reqID)
 						}
 						formMu.Unlock()
-						if qCtx.Err() != nil && ctx.Err() == nil {
-							return
-						}
-						if !p.alive() {
+						if qCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
 							return
 						}
 						if qCtx.Err() != nil && ctx.Err() != nil {
@@ -1112,14 +948,12 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		}
 	}
 }
-
 func ctxDone(ctx context.Context, sent bool) <-chan struct{} {
 	if sent {
 		return nil
 	}
 	return ctx.Done()
 }
-
 func (h *PiHarness) call(ctx context.Context, p *piProc, cmd map[string]any) (*piEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1157,7 +991,6 @@ func (h *PiHarness) call(ctx context.Context, p *piProc, cmd map[string]any) (*p
 		}
 	}
 }
-
 func piText(raw json.RawMessage) string {
 	var blocks []struct {
 		Type string `json:"type"`
@@ -1176,7 +1009,6 @@ func piText(raw json.RawMessage) string {
 	}
 	return strings.Join(parts, "")
 }
-
 func emitPiPlan(evt piEvent, onPlan func(PlanProgress)) {
 	if onPlan == nil {
 		return
@@ -1210,7 +1042,6 @@ func emitPiPlan(evt piEvent, onPlan func(PlanProgress)) {
 	}
 	onPlan(PlanProgress{Done: done, Total: len(items), Current: current})
 }
-
 func piQuestionRequest(evt piEvent) (QuestionRequest, bool) {
 	if evt.ID == "" {
 		return QuestionRequest{}, false
@@ -1219,12 +1050,7 @@ func piQuestionRequest(evt piEvent) (QuestionRequest, bool) {
 	if len(evt.Message) > 0 {
 		_ = json.Unmarshal(evt.Message, &msg)
 	}
-	field := QuestionField{
-		Key:         "value",
-		Title:       evt.Title,
-		Description: msg,
-		Required:    true,
-	}
+	field := QuestionField{Key: "value", Title: evt.Title, Description: msg, Required: true}
 	switch evt.Method {
 	case "select":
 		field.Type = "string"
@@ -1234,17 +1060,12 @@ func piQuestionRequest(evt piEvent) (QuestionRequest, bool) {
 	case "confirm":
 		field.Type = "boolean"
 	case "input", "editor":
-		field.Type = "string"
-		field.Placeholder = evt.Placeholder
+		field.Type, field.Placeholder = "string", evt.Placeholder
 		if evt.Prefill != "" {
 			field.Default = evt.Prefill
 		}
 	default:
 		return QuestionRequest{}, false
 	}
-	return QuestionRequest{
-		ID:     evt.ID,
-		Title:  evt.Title,
-		Fields: []QuestionField{field},
-	}, true
+	return QuestionRequest{ID: evt.ID, Title: evt.Title, Fields: []QuestionField{field}}, true
 }

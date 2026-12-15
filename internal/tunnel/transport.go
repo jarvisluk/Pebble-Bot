@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bot-hub/internal/mesh"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -11,38 +12,25 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-
-	"bot-hub/internal/mesh"
 )
 
 type TransportClass string
 
-const (
-	ClassLoopback TransportClass = "loopback"
-	ClassLAN      TransportClass = "lan"
-	ClassWANP2P   TransportClass = "wan_p2p"
-	ClassRelay    TransportClass = "relay"
-)
+const ClassLoopback, ClassLAN, ClassWANP2P, ClassRelay TransportClass = "loopback", "lan", "wan_p2p", "relay"
 
 type PeerMeta struct {
-	ClusterID      string
-	HostID         string
-	DeviceID       string
-	PeerID         mesh.PeerID
-	PublicKey      ed25519.PublicKey
-	TransportClass TransportClass
-	Scheme         string
+	ClusterID, HostID, DeviceID string
+	PeerID                      mesh.PeerID
+	PublicKey                   ed25519.PublicKey
+	TransportClass              TransportClass
+	Scheme                      string
 }
-
 type peerMetaCtxKey struct{}
 
 func WithPeerMeta(ctx context.Context, meta PeerMeta) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
 	return context.WithValue(ctx, peerMetaCtxKey{}, meta)
 }
-
 func PeerMetaFromContext(ctx context.Context) (PeerMeta, bool) {
 	if ctx == nil {
 		return PeerMeta{}, false
@@ -50,7 +38,6 @@ func PeerMetaFromContext(ctx context.Context) (PeerMeta, bool) {
 	meta, ok := ctx.Value(peerMetaCtxKey{}).(PeerMeta)
 	return meta, ok
 }
-
 func ViaTunnel(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -68,13 +55,9 @@ func ViaTunnel(r *http.Request) bool {
 }
 
 type ParsedLink struct {
-	Scheme      string
-	CleanLink   string
-	Token       string
-	MeshPeerID  *mesh.PeerID
-	Addr        string
-	Relay       string
-	TailcatAddr string
+	Scheme, CleanLink, Token string
+	MeshPeerID               *mesh.PeerID
+	Addr, Relay, TailcatAddr string
 }
 
 func ParseAnyLink(raw string) (*ParsedLink, error) {
@@ -96,61 +79,35 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 		if merr != nil {
 			return nil, merr
 		}
-		return &ParsedLink{
-			Scheme:      "mesh",
-			CleanLink:   cleanTrim,
-			Token:       tok,
-			MeshPeerID:  parsed.Peer,
-			Addr:        parsed.Addr,
-			Relay:       parsed.Relay,
-			TailcatAddr: parsed.TailcatAddr,
-		}, nil
+		return &ParsedLink{Scheme: "mesh", CleanLink: cleanTrim, Token: tok, MeshPeerID: parsed.Peer, Addr: parsed.Addr, Relay: parsed.Relay, TailcatAddr: parsed.TailcatAddr}, nil
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
 		if terr != nil {
 			return nil, terr
 		}
-		return &ParsedLink{
-			Scheme:    "tailcat",
-			CleanLink: cleanLink,
-			Token:     tok,
-			Addr:      fmt.Sprintf("%s:%d", addr, port),
-		}, nil
+		return &ParsedLink{Scheme: "tailcat", CleanLink: cleanLink, Token: tok, Addr: fmt.Sprintf("%s:%d", addr, port)}, nil
 	case "tailscale":
 		addr, serr := ParseTailscaleLink(cleanLink)
 		if serr != nil {
 			return nil, serr
 		}
-		return &ParsedLink{
-			Scheme:    "tailscale",
-			CleanLink: cleanLink,
-			Token:     tok,
-			Addr:      addr,
-		}, nil
+		return &ParsedLink{Scheme: "tailscale", CleanLink: cleanLink, Token: tok, Addr: addr}, nil
 	case "http", "https":
 		if strings.TrimSpace(u.Host) == "" {
 			return nil, fmt.Errorf("invalid %s link host", scheme)
 		}
-		return &ParsedLink{
-			Scheme:    scheme,
-			CleanLink: strings.TrimRight(cleanLink, "/"),
-			Token:     tok,
-			Addr:      u.Host,
-		}, nil
+		return &ParsedLink{Scheme: scheme, CleanLink: strings.TrimRight(cleanLink, "/"), Token: tok, Addr: u.Host}, nil
 	default:
 		return nil, fmt.Errorf("unsupported link scheme %q", scheme)
 	}
 }
-
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
 	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
 	if _, perr := ParseMeshLinkFull(cleanLink); perr != nil {
 		return nil, nil, perr
 	}
-	if opts.StreamKind == 0 {
-		opts.StreamKind = mesh.StreamHTTP
-	}
+	zzIf(opts.StreamKind == 0, func() { opts.StreamKind = mesh.StreamHTTP })
 	tr, merr := NewMeshTransport(opts)
 	if merr != nil {
 		return nil, nil, merr
@@ -161,7 +118,6 @@ func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions)
 	}
 	return tr.DialFunc(cleanLink), tr.Close, nil
 }
-
 func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	for addr != nil {
 		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
@@ -213,20 +169,12 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	if ip.IsLoopback() {
 		return ClassLoopback
 	}
-	if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return ClassLAN
-	}
-	return ClassWANP2P
+	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast(), ClassLAN, ClassWANP2P)
 }
-
 func ProxyConns(a, b net.Conn) {
 	if a == nil || b == nil {
-		if a != nil {
-			_ = a.Close()
-		}
-		if b != nil {
-			_ = b.Close()
-		}
+		zzIf(a != nil, func() { _ = a.Close() })
+		zzIf(b != nil, func() { _ = b.Close() })
 		return
 	}
 	var wg sync.WaitGroup

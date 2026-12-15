@@ -14,9 +14,7 @@ import (
 )
 
 func TestSCKNullSafetyAndAvailability(t *testing.T) {
-	if !nativeCaptureAvailable() {
-		t.Fatal("expected nativeCaptureAvailable() == true on darwin/cgo")
-	}
+	tbFailNowIf(t, !nativeCaptureAvailable(), "expected nativeCaptureAvailable() == true on darwin/cgo")
 	cgoSCKSetBitrate(nil, 4000)
 	cgoSCKForceKeyframe(nil)
 	cgoSCKStop(nil)
@@ -24,28 +22,17 @@ func TestSCKNullSafetyAndAvailability(t *testing.T) {
 	goSCKOnFrame(0, nil, 0, 0, 0, 0)
 	goSCKOnError(0, nil, 0)
 }
-
 func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
-	origStart := sckStartFn
-	origBitrate := sckSetBitrateFn
-	origKey := sckForceKeyframeFn
-	origStop := sckStopFn
+	origStart, origBitrate, origKey, origStop := sckStartFn, sckSetBitrateFn, sckForceKeyframeFn, sckStopFn
 	defer func() {
-		sckStartFn = origStart
-		sckSetBitrateFn = origBitrate
-		sckForceKeyframeFn = origKey
-		sckStopFn = origStop
+		sckStartFn, sckSetBitrateFn, sckForceKeyframeFn, sckStopFn = origStart, origBitrate, origKey, origStop
 	}()
-
 	type fakeNativeCtx struct {
-		freed     bool
-		bitrate   int
-		keyframes int
+		freed              bool
+		bitrate, keyframes int
 	}
-
 	var stopCalls atomic.Int32
 	var ctxObj *fakeNativeCtx
-
 	sckStartFn = func(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 		ctxObj = &fakeNativeCtx{}
 		return unsafe.Pointer(ctxObj), nil
@@ -71,26 +58,17 @@ func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
 		fc := (*fakeNativeCtx)(ptr)
 		fc.freed = true
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	readyCh := make(chan StreamControl, 1)
-	doneCh := make(chan error, 1)
-
+	readyCh, doneCh := make(chan StreamControl, 1), make(chan error, 1)
 	go func() {
-		doneCh <- startNativeVideoStream(ctx, 1280, 720, 30, 6000, "h264", func(ctrl StreamControl) {
-			readyCh <- ctrl
-		}, func(H264Chunk) error {
-			return nil
-		})
+		doneCh <- startNativeVideoStream(ctx, 1280, 720, 30, 6000, "h264", func(ctrl StreamControl) { readyCh <- ctrl }, func(H264Chunk) error { return nil })
 	}()
-
 	var ctrl StreamControl
 	select {
 	case ctrl = <-readyCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for onReady")
 	}
-
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -105,49 +83,27 @@ func TestSCKSessionConcurrentControlAndStopSerialization(t *testing.T) {
 			}
 		}(i)
 	}
-
 	time.Sleep(2 * time.Millisecond)
 	cancel()
 	wg.Wait()
-
 	select {
 	case err := <-doneCh:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context.Canceled, got %v", err)
-		}
+		tbFailIf(t, !errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
 	case <-time.After(2 * time.Second):
 		t.Fatal("startNativeVideoStream did not exit after cancel")
 	}
-
 	ctrl.SetBitrate(8000)
 	ctrl.ForceKeyframe()
-
-	if got := stopCalls.Load(); got != 1 {
-		t.Fatalf("expected stopFn called exactly once, got %d", got)
-	}
+	tbGotEq(t, stopCalls.Load(), 1, "expected stopFn called exactly once, got %d")
 }
-
 func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
-	origStart := sckStartFn
-	origBitrate := sckSetBitrateFn
-	origKey := sckForceKeyframeFn
-	origStop := sckStopFn
+	origStart, origBitrate, origKey, origStop := sckStartFn, sckSetBitrateFn, sckForceKeyframeFn, sckStopFn
 	defer func() {
-		sckStartFn = origStart
-		sckSetBitrateFn = origBitrate
-		sckForceKeyframeFn = origKey
-		sckStopFn = origStop
+		sckStartFn, sckSetBitrateFn, sckForceKeyframeFn, sckStopFn = origStart, origBitrate, origKey, origStop
 	}()
-
-	var (
-		capturedHandle cgo.Handle
-		frameEntered   = make(chan struct{})
-		releaseFrame   = make(chan struct{})
-		stopDone       = make(chan struct{})
-		callbackDone   = make(chan struct{})
-		dummy          int
-	)
-
+	var capturedHandle cgo.Handle
+	var frameEntered, releaseFrame, stopDone, callbackDone = make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var dummy int
 	sckStartFn = func(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 		capturedHandle = handle
 		return unsafe.Pointer(&dummy), nil
@@ -158,18 +114,14 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 		<-callbackDone
 		close(stopDone)
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	readyCh := make(chan StreamControl, 1)
-	streamDone := make(chan error, 1)
-
+	readyCh, streamDone := make(chan StreamControl, 1), make(chan error, 1)
 	var ctrlRef atomic.Value
 	go func() {
-		streamDone <- startNativeVideoStream(ctx, 1280, 720, 30, 6000, "hevc",
-			func(ctrl StreamControl) {
-				ctrlRef.Store(ctrl)
-				readyCh <- ctrl
-			},
+		streamDone <- startNativeVideoStream(ctx, 1280, 720, 30, 6000, "hevc", func(ctrl StreamControl) {
+			ctrlRef.Store(ctrl)
+			readyCh <- ctrl
+		},
 			func(chunk H264Chunk) error {
 				close(frameEntered)
 				<-releaseFrame
@@ -181,231 +133,145 @@ func TestSCKSessionReentrantForceKeyframeNoDeadlock(t *testing.T) {
 			},
 		)
 	}()
-
 	select {
 	case <-readyCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for onReady")
 	}
-
 	go func() {
 		defer close(callbackDone)
 		sess := capturedHandle.Value().(*sckSession)
 		sess.deliverFrame([]byte{0x00, 0x00, 0x00, 0x01, 0x65}, true)
 	}()
-
 	<-frameEntered
 	cancel()
 	time.Sleep(15 * time.Millisecond)
 	close(releaseFrame)
-
 	select {
 	case err := <-streamDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context.Canceled, got %v", err)
-		}
+		tbFailIf(t, !errors.Is(err, context.Canceled), "expected context.Canceled, got %v", err)
 	case <-time.After(3 * time.Second):
 		t.Fatal("deadlock detected during re-entrant callback teardown")
 	}
-
 	select {
 	case <-stopDone:
 	default:
 		t.Fatal("expected stopFn to complete before startNativeVideoStream returned")
 	}
 }
-
 func TestSCKSessionFrameErrorAndStartFailure(t *testing.T) {
-	origStart := sckStartFn
-	origStop := sckStopFn
-	defer func() {
-		sckStartFn = origStart
-		sckStopFn = origStop
-	}()
-
+	origStart, origStop := sckStartFn, sckStopFn
+	defer func() { sckStartFn, sckStopFn = origStart, origStop }()
 	var stopCount atomic.Int32
 	sckStartFn = func(cgo.Handle, int, int, int, int, int) (unsafe.Pointer, error) {
 		return nil, errors.New("no capturable display found")
 	}
-	sckStopFn = func(unsafe.Pointer) {
-		stopCount.Add(1)
-	}
-	if err := startNativeVideoStream(context.Background(), 640, 480, 30, 2000, "h264", nil, nil); err == nil {
-		t.Fatal("expected start error")
-	}
-	if stopCount.Load() != 0 {
-		t.Fatalf("expected 0 stop calls on start failure, got %d", stopCount.Load())
-	}
-
-	var (
-		capturedHandle cgo.Handle
-		dummy          int
-		chunksSeen     atomic.Int32
-		wantErr        = errors.New("downstream closed")
-	)
+	sckStopFn = func(unsafe.Pointer) { stopCount.Add(1) }
+	tbFailNowIf(t, startNativeVideoStream(context.Background(), 640, 480, 30, 2000, "h264", nil, nil) == nil, "expected start error")
+	tbLazyF(t, stopCount.Load() != 0, "expected 0 stop calls on start failure, got %d", func() []any { return []any{stopCount.Load()} })
+	var capturedHandle cgo.Handle
+	var dummy int
+	var chunksSeen atomic.Int32
+	var wantErr = errors.New("downstream closed")
 	sckStartFn = func(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 		capturedHandle = handle
 		return unsafe.Pointer(&dummy), nil
 	}
-	readyCh := make(chan struct{}, 1)
-	errCh := make(chan error, 1)
+	readyCh, errCh := make(chan struct{}, 1), make(chan error, 1)
 	go func() {
-		errCh <- startNativeVideoStream(context.Background(), 640, 480, 30, 2000, "h264",
-			func(StreamControl) { readyCh <- struct{}{} },
-			func(chunk H264Chunk) error {
-				chunksSeen.Add(1)
-				return wantErr
-			},
-		)
+		errCh <- startNativeVideoStream(context.Background(), 640, 480, 30, 2000, "h264", func(StreamControl) { readyCh <- struct{}{} }, func(chunk H264Chunk) error {
+			chunksSeen.Add(1)
+			return wantErr
+		})
 	}()
 	<-readyCh
 	sess := capturedHandle.Value().(*sckSession)
 	sess.deliverFrame([]byte{1, 2, 3}, true)
-
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("got err=%v, want %v", err, wantErr)
-		}
+		tbFailIf(t, !errors.Is(err, wantErr), "got err=%v, want %v", err, wantErr)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for stream exit on onChunk error")
 	}
 	sess.deliverFrame([]byte{4, 5, 6}, false)
-	if chunksSeen.Load() != 1 || stopCount.Load() != 1 {
-		t.Fatalf("unexpected counts: chunks=%d stops=%d", chunksSeen.Load(), stopCount.Load())
-	}
+	tbLazyF(t, chunksSeen.Load() != 1 || stopCount.Load() != 1, "unexpected counts: chunks=%d stops=%d", func() []any { return []any{chunksSeen.Load(), stopCount.Load()} })
 }
-
 func TestSCKSessionErrorEvictionAndConfigAVCCDelivery(t *testing.T) {
-	origStart := sckStartFn
-	origStop := sckStopFn
-	defer func() {
-		sckStartFn = origStart
-		sckStopFn = origStop
-	}()
-
-	var (
-		capturedHandle cgo.Handle
-		dummy          int
-		gotChunks      []H264Chunk
-		mu             sync.Mutex
-	)
+	origStart, origStop := sckStartFn, sckStopFn
+	defer func() { sckStartFn, sckStopFn = origStart, origStop }()
+	var capturedHandle cgo.Handle
+	var dummy int
+	var gotChunks []H264Chunk
+	var mu sync.Mutex
 	sckStartFn = func(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 		capturedHandle = handle
 		return unsafe.Pointer(&dummy), nil
 	}
 	sckStopFn = func(unsafe.Pointer) {}
-
-	readyCh := make(chan struct{}, 1)
-	errCh := make(chan error, 1)
+	readyCh, errCh := make(chan struct{}, 1), make(chan error, 1)
 	go func() {
-		errCh <- startNativeVideoStream(
-			context.Background(),
-			1920, 1080, 30, 3000, "h264",
-			func(StreamControl) { readyCh <- struct{}{} },
-			func(c H264Chunk) error {
-				mu.Lock()
-				gotChunks = append(gotChunks, c)
-				mu.Unlock()
-				return nil
-			},
-		)
+		errCh <- startNativeVideoStream(context.Background(), 1920, 1080, 30, 3000, "h264", func(StreamControl) { readyCh <- struct{}{} }, func(c H264Chunk) error {
+			mu.Lock()
+			gotChunks = append(gotChunks, c)
+			mu.Unlock()
+			return nil
+		})
 	}()
-
 	select {
 	case <-readyCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for onReady")
 	}
-
-	sess := capturedHandle.Value().(*sckSession)
-	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
-	pps := []byte{0x68, 0xCE, 0x38, 0x80}
+	sess, sps, pps := capturedHandle.Value().(*sckSession), []byte{0x67, 0x64, 0x00, 0x28, 0xAC}, []byte{0x68, 0xCE, 0x38, 0x80}
 	avcC, _, err := BuildAVCCConfig(sps, pps)
-	if err != nil {
-		t.Fatalf("BuildAVCCConfig: %v", err)
-	}
+	tbFailIf(t, err != nil, "BuildAVCCConfig: %v", err)
 	psBlob := []byte{0x02, 0x00, byte(len(sps))}
 	psBlob = append(psBlob, sps...)
 	psBlob = append(psBlob, 0x00, byte(len(pps)))
 	psBlob = append(psBlob, pps...)
 	parsedPS := parseSCKParamSetsBlob(psBlob)
-	if len(parsedPS) != 2 {
-		t.Fatalf("parseSCKParamSetsBlob returned %d sets, want 2", len(parsedPS))
-	}
+	tbFailIf(t, len(parsedPS) != 2, "parseSCKParamSetsBlob returned %d sets, want 2", len(parsedPS))
 	sess.setConfig(avcC, parsedPS)
-
 	idrNAL := []byte{0x65, 0x88, 0x84, 0x21}
 	avccFrame := []byte{0x00, 0x00, 0x00, byte(len(idrNAL))}
 	avccFrame = append(avccFrame, idrNAL...)
 	sess.deliverAVCCFrame(avccFrame, true, 1234567, true)
-
 	t0 := time.Now()
 	sess.deliverError("display stream stopped", -3808)
-
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, ErrCaptureInterrupted) {
-			t.Fatalf("expected ErrCaptureInterrupted, got %v", err)
-		}
-		if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
-			t.Fatalf("SCStream error eviction took too long: %v", elapsed)
-		}
+		tbFailIf(t, !errors.Is(err, ErrCaptureInterrupted), "expected ErrCaptureInterrupted, got %v", err)
+		tbDurLe(t, time.Since(t0), 200*time.Millisecond, "SCStream error eviction took too long: %v")
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for SCStream error propagation")
 	}
-
 	mu.Lock()
 	defer mu.Unlock()
-	if len(gotChunks) != 1 {
-		t.Fatalf("expected 1 chunk, got %d", len(gotChunks))
-	}
+	tbFailIf(t, len(gotChunks) != 1, "expected 1 chunk, got %d", len(gotChunks))
 	c := gotChunks[0]
-	if !c.Key || !c.IdleHeartbeat || c.PTSUs != 1234567 {
-		t.Fatalf("unexpected chunk metadata: key=%v idle=%v pts=%d", c.Key, c.IdleHeartbeat, c.PTSUs)
-	}
-	if len(c.AVCCData) != len(avccFrame) || len(c.ParamSets) != 2 || len(c.CodecDesc) != len(avcC) {
-		t.Fatalf("unexpected AVCC/config fields: avcc=%d ps=%d desc=%d", len(c.AVCCData), len(c.ParamSets), len(c.CodecDesc))
-	}
-	if len(c.Data) == 0 {
-		t.Fatal("expected Annex-B Data populated alongside AVCCData")
-	}
-
+	tbFailIf(t, !c.Key || !c.IdleHeartbeat || c.PTSUs != 1234567, "unexpected chunk metadata: key=%v idle=%v pts=%d", c.Key, c.IdleHeartbeat, c.PTSUs)
+	tbLazyF(t, len(c.AVCCData) != len(avccFrame) || len(c.ParamSets) != 2 || len(c.CodecDesc) != len(avcC), "unexpected AVCC/config fields: avcc=%d ps=%d desc=%d", func() []any { return []any{len(c.AVCCData), len(c.ParamSets), len(c.CodecDesc)} })
+	tbFailNowIf(t, len(c.Data) == 0, "expected Annex-B Data populated alongside AVCCData")
 	if err := classifySCKError("user declined", -3801); !errors.Is(err, ErrScreenRecordingDenied) {
 		t.Fatalf("expected ErrScreenRecordingDenied for -3801, got %v", err)
 	}
 }
-
 func TestStartVideoStreamDoesNotEmitMetaBeforeCaptureInit(t *testing.T) {
-	origStart := sckStartFn
-	origSR := screenRecordingGrantedFn
-	defer func() {
-		sckStartFn = origStart
-		screenRecordingGrantedFn = origSR
-	}()
+	origStart, origSR := sckStartFn, screenRecordingGrantedFn
+	defer func() { sckStartFn, screenRecordingGrantedFn = origStart, origSR }()
 	screenRecordingGrantedFn = func() (bool, bool) { return true, true }
 	sckStartFn = func(cgo.Handle, int, int, int, int, int) (unsafe.Pointer, error) {
 		return nil, errors.New("The user declined TCCs for display capture")
 	}
-
 	eng := NewEngine()
 	eng.host = nil
 	var metaCalls atomic.Int32
-	err := eng.StartVideoStream(
-		context.Background(),
-		"medium",
-		"h264",
-		func(H264Meta) error {
-			metaCalls.Add(1)
-			return nil
-		},
-		nil,
-		nil,
+	err := eng.StartVideoStream(context.Background(), "medium", "h264", func(H264Meta) error {
+		metaCalls.Add(1)
+		return nil
+	},
+		nil, nil,
 	)
-	if !errors.Is(err, ErrScreenRecordingDenied) {
-		t.Fatalf("expected ErrScreenRecordingDenied, got %v", err)
-	}
-	if got := metaCalls.Load(); got != 0 {
-		t.Fatalf("onMeta must not be called when bh_sck_start fails; got %d calls", got)
-	}
+	tbFailIf(t, !errors.Is(err, ErrScreenRecordingDenied), "expected ErrScreenRecordingDenied, got %v", err)
+	tbGotEq(t, metaCalls.Load(), 0, "onMeta must not be called when bh_sck_start fails; got %d calls")
 }

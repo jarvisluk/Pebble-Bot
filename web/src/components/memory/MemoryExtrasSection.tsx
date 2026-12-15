@@ -1,42 +1,5 @@
-import React from 'react';
-import type { MemoryDreamEntry, ResolvedLang } from '../../types';
-import { translate } from '../../lib/i18n';
-import { formatMemoryStamp } from '../../lib/memoryApi';
-
-interface MemoryExtrasSectionProps {
-  recentDreams: MemoryDreamEntry[];
-  lang: ResolvedLang;
-}
-
-export const MemoryExtrasSection: React.FC<MemoryExtrasSectionProps> = ({
-  recentDreams,
-  lang,
-}) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-
-  if (recentDreams.length === 0) return null;
-
-  return (
-    <div className="mem-cfg-sec">
-      <div className="mem-cfg-sec-hd">
-        <h3>{t('memRecentDreamsTitle')}</h3>
-      </div>
-      <div className="mem-dream-list">
-        {recentDreams.map((entry, idx) => (
-          <div
-            key={`${entry.botId || 'global'}-${entry.date}-${idx}`}
-            className="mem-dream-item"
-          >
-            <div className="mem-dream-hd">
-              <span>
-                {entry.botId ? `@${entry.botId}` : t('memRecentDreamsGlobal')} · {entry.date}
-              </span>
-              {entry.updatedAt && <span>{formatMemoryStamp(entry.updatedAt)}</span>}
-            </div>
-            {entry.summary && <div className="mem-dream-sum">{entry.summary}</div>}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+import React from 'react'; import type { MemoryDreamEntry, ResolvedLang } from '../../types'; import { translate } from '../../lib/i18n'; import { formatMemoryStamp } from '../../lib/memoryApi'; interface MemoryExtrasSectionProps { recentDreams: MemoryDreamEntry[]; lang: ResolvedLang; }
+export const MemoryExtrasSection: React.FC<MemoryExtrasSectionProps> = ({ recentDreams, lang }) => {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); if (recentDreams.length === 0) return null;
+  return (<div className="mem-cfg-sec"><div className="mem-cfg-sec-hd"><h3>{t('memRecentDreamsTitle')}</h3></div><div className="mem-dream-list">{recentDreams.map((entry, idx) => (<div key={`${entry.botId || 'global'}-${entry.date}-${idx}`} className="mem-dream-item"><div className="mem-dream-hd"><span>{entry.botId ? `@${entry.botId}` : t('memRecentDreamsGlobal')} · {entry.date}</span>{entry.updatedAt && <span>{formatMemoryStamp(entry.updatedAt)}</span>}</div>{entry.summary && <div className="mem-dream-sum">{entry.summary}</div>}</div>))}</div></div>);
 };

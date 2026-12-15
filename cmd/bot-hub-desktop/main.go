@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bot-hub/internal/channel"
+	"bot-hub/internal/cli"
+	"bot-hub/internal/desktophost"
+	"bot-hub/internal/update"
+	webassets "bot-hub/internal/web"
 	"context"
 	_ "embed"
 	"encoding/json"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"io/fs"
 	"log"
 	"net/http"
@@ -14,15 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
-
-	"bot-hub/internal/channel"
-	"bot-hub/internal/cli"
-	"bot-hub/internal/desktophost"
-	"bot-hub/internal/update"
-	webassets "bot-hub/internal/web"
 )
 
 //go:embed assets/tray_mac_template.png
@@ -39,9 +37,7 @@ func main() {
 	}
 	desktophost.ShellEnv()
 	dir, err := desktophost.DataDir()
-	if err != nil {
-		log.Fatal(err)
-	}
+	zzIf(err != nil, func() { log.Fatal(err) })
 	d := newDesktop(dir)
 	d.host.Load()
 	channel.DesktopResetFunc = func() { go d.host.Reset() }
@@ -50,62 +46,45 @@ func main() {
 }
 
 type desktop struct {
-	dir    string
-	host   *desktophost.Host
-	app    *application.App
-	win    *application.WebviewWindow
-	trayMu sync.Mutex
-	menu   *application.Menu
-
+	dir              string
+	host             *desktophost.Host
+	app              *application.App
+	win              *application.WebviewWindow
+	trayMu           sync.Mutex
+	menu             *application.Menu
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
 	quitApp          func()
-
-	restartMu      sync.Mutex
-	pendingRestart *update.RestartRequest
+	restartMu        sync.Mutex
+	pendingRestart   *update.RestartRequest
 }
 
 func newDesktop(dir string) *desktop {
-	d := &desktop{
-		dir:              dir,
-		serveWithRestart: cli.ServeWithRestart,
-	}
+	d := &desktop{dir: dir, serveWithRestart: cli.ServeWithRestart}
 	d.host = desktophost.New(dir, d.hostHooks())
 	return d
 }
-
 func (d *desktop) hostHooks() desktophost.Hooks {
 	return desktophost.Hooks{
-		ServeLocal:      d.serveLocal,
-		OnUpdateRestart: d.requestUpdateRestart,
-		OnModeURL:       func(u string) { d.setWindowURL(u) },
-		OnReset:         func() { d.setWindowURL("/desktop-setup") },
+		ServeLocal: d.serveLocal, OnUpdateRestart: d.requestUpdateRestart, OnModeURL: func(u string) { d.setWindowURL(u) }, OnReset: func() { d.setWindowURL("/desktop-setup") },
 		OnOpenURL: func(u string) {
 			d.restartMu.Lock()
 			app := d.app
 			d.restartMu.Unlock()
-			if app != nil {
-				_ = app.Browser.OpenURL(u)
-			}
+			zzIf(app != nil, func() { _ = app.Browser.OpenURL(u) })
 		},
 	}
 }
-
 func (d *desktop) serveLocal(ctx context.Context, dir string) error {
 	fn := d.serveWithRestart
-	if fn == nil {
-		fn = cli.ServeWithRestart
-	}
+	zzIf(fn == nil, func() { fn = cli.ServeWithRestart })
 	return fn(ctx, dir, d.requestUpdateRestart)
 }
-
 func (d *desktop) requestUpdateRestart(req update.RestartRequest) {
 	d.restartMu.Lock()
 	cp := req
 	d.pendingRestart = &cp
-	quit := d.quitApp
-	app := d.app
+	quit, app := d.quitApp, d.app
 	d.restartMu.Unlock()
-
 	log.Printf("[update] restarting desktop app into v%s", req.NewVersion)
 	if quit != nil {
 		go quit()
@@ -115,7 +94,6 @@ func (d *desktop) requestUpdateRestart(req update.RestartRequest) {
 		go app.Quit()
 	}
 }
-
 func (d *desktop) execPendingRestart() error {
 	d.restartMu.Lock()
 	req := d.pendingRestart
@@ -127,45 +105,17 @@ func (d *desktop) execPendingRestart() error {
 	log.Printf("[update] executing restart into v%s", req.NewVersion)
 	return req.Exec()
 }
-
-func (d *desktop) setWindowURL(u string) {
-	if d.win != nil {
-		d.win.SetURL(u)
-	}
-}
-
+func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
 func (d *desktop) run() {
 	app := application.New(application.Options{
-		Name:        "Pebble",
-		Description: "Personal bot hub",
-		Assets:      application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true},
-		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		OnShutdown: func() {
-			d.host.Halt()
-		},
+		Name: "Pebble", Description: "Personal bot hub", Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		OnShutdown: func() { d.host.Halt() },
 	})
 	d.restartMu.Lock()
 	d.app = app
 	d.restartMu.Unlock()
-	d.win = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "Pebble",
-		Width:            1100,
-		Height:           760,
-		MinWidth:         680,
-		MinHeight:        520,
-		BackgroundColour: application.NewRGB(255, 255, 255),
-		URL:              "/desktop-setup",
-		JS:               "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}",
-		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarHiddenInset,
-			WebviewPreferences: application.MacWebviewPreferences{
-				FullscreenEnabled: application.Enabled,
-			},
-		},
-	})
-	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) {
-		configureMacWindow(d.win.NativeWindow())
-	})
+	d.win = d.app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "Pebble", Width: 1100, Height: 760, MinWidth: 680, MinHeight: 520, BackgroundColour: application.NewRGB(255, 255, 255), URL: "/desktop-setup", JS: "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}", Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInset, WebviewPreferences: application.MacWebviewPreferences{FullscreenEnabled: application.Enabled}}})
+	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(d.win.NativeWindow()) })
 	d.win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
 		configureMacWindow(d.win.NativeWindow())
 		if runtime.GOOS == "darwin" {
@@ -174,7 +124,6 @@ func (d *desktop) run() {
 	})
 	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); e.Cancel() })
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.win.Show() })
-
 	tray := d.app.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		tray.SetTemplateIcon(trayMacTemplateIcon)
@@ -190,14 +139,12 @@ func (d *desktop) run() {
 	d.menu = menu
 	d.trayMu.Unlock()
 	tray.SetMenu(menu)
-
 	p := d.host.Prefs()
 	if p.Mode == "local" {
 		go d.host.Start(p)
 	} else {
 		go d.host.WarmupCaches()
 	}
-
 	if err := d.app.Run(); err != nil {
 		log.Fatal(err)
 	}
@@ -212,27 +159,14 @@ func setSetupSecurityHeaders(w http.ResponseWriter, includeCSP bool) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if includeCSP {
-		w.Header().Set("Content-Security-Policy", desktopSetupCSP)
-	}
+	zzIf(includeCSP, func() { w.Header().Set("Content-Security-Policy", desktopSetupCSP) })
 }
-
 func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/api/desktop" && r.Method == http.MethodGet:
 		setSetupSecurityHeaders(w, false)
 		snap := d.host.Snapshot()
-		desktophost.WriteJSON(w, map[string]any{
-			"mode":             snap.Mode,
-			"status":           snap.Status,
-			"statusState":      snap.StatusState,
-			"statusError":      snap.StatusError,
-			"dataDir":          snap.DataDir,
-			"deviceName":       snap.DeviceName,
-			"priorityTier":     snap.PriorityTier,
-			"legacyRemoteLink": snap.LegacyRemoteLink,
-			"pendingLanJoin":   snap.PendingLANJoin,
-		})
+		desktophost.WriteJSON(w, map[string]any{"mode": snap.Mode, "status": snap.Status, "statusState": snap.StatusState, "statusError": snap.StatusError, "dataDir": snap.DataDir, "deviceName": snap.DeviceName, "priorityTier": snap.PriorityTier, "legacyRemoteLink": snap.LegacyRemoteLink, "pendingLanJoin": snap.PendingLANJoin})
 	case r.URL.Path == "/api/desktop/start" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
 		var req struct {
@@ -293,8 +227,7 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 		d.host.CancelLANJoinRequest()
 		desktophost.WriteJSON(w, map[string]any{"ok": true})
 	default:
-		distFS := webassets.DistFS()
-		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		distFS, clean := webassets.DistFS(), strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if clean != "" && clean != "." {
 			if info, err := fs.Stat(distFS, clean); err == nil && !info.IsDir() {
 				setSetupSecurityHeaders(w, false)
