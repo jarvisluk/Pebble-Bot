@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.127] - 2026-12-15
+
+### Features
+- **routines**: error ack watermark, direct trace links, mesh trace proxy, and failure auto-triage (`f14313c5`)
+- **harness**: harden all subprocess lifecycles, read-only MCP approvals, and ACP v2 dual-stack support (`58c806e4`)
+- **intranet**: add cross-device intranet browser tabs and local port forwarding (`b5b28ffb`)
+- **site**: point iOS download CTA to TestFlight beta (`72114aee`)
+- **desktop**: add native Linux/Windows GUI backends and remove agent-desktop (`b316ec46`)
+- **desktop**: native macOS AX GUI automation engine and direct switchover from agent-desktop (`ba3c39a9`)
+- **browser**: pure-Go native CDP browser automation and direct switchover from agent-browser (`af385d3c`)
+- **terminal**: support selecting target machine in stage terminal tab (`1479e6bc`)
+- **desktop**: add Windows virtual display borrow/return and Linux empty-slot auto-reap (`a977999d`)
+- **desktop**: auto-destroy ephemeral macOS virtual displays on borrow return (`a07d4543`)
+- **vault**: implement post-quantum credential vault across Go, CLI/MCP, Web, Apple, and Android (`3afe6042`)
+- **desktop**: add macOS CGVirtualDisplay virtual slots, window borrow/return, and unified computer-use architecture (`e559fe10`)
+
+### Bug Fixes
+- **apple**: keep collapsed wide Stage tabs inline in toolbar to remove empty top gap (`972a6e1c`)
+- clarify bot IM replies and refine Markdown typography (`215a95c1`)
+- **harness**: skip sandboxed agy auto mode when skip-permissions is active (`e426e84d`)
+- **ui**: restore custom Stage tabs, split sidebar toolbar buttons, and use avatar-only bot switcher (`1d660a83`)
+- **cachewindow**: refine agy model priors and guard manual ttl uncertain zone (`3f294377`)
+- **ui**: audit and polish selection boxes, pickers, contrast, truncation, and English plurals across all clients (`4e20b25e`)
+- **sync**: sync bot pinned state across hub, clients, and cluster (`a31d5434`)
+- **harness**: settle post-NO_REPLY ACP hangs and capture timeout forensics before cleanup (`2e483458`)
+- **projects**: aggregate mesh peer project mounts and proxy mesh mirror sync (`02e84ef9`)
+- **apple**: prevent duplicated Stage toolbar items on collapse, move sidebar toggle to sidebar, and align toolbar tabs to Liquid Glass capsules (`b190710a`)
+- **apple**: prevent duplicate back buttons and fix project detail navigation in Settings (`41665756`)
+- **hub**: fall back to routine_runs when looking up routine task and events (`14714a16`)
+- **vault**: adopt native sub-tabs and clean grouped settings UI across Apple, Android, and Web (`ab84d450`)
+- **runnerd**: flush in-flight steer responses before FrameDone and remove test sleeps (`effcef2e`)
+- **scheduler**: surface remaining silent routine/dream/webhook errors and fix CI flakes (`8f694117`)
+- **ci**: enable purego auto-fallback for Linux make vet/test, expand race coverage, and upgrade workflow actions (`45f8722f`)
+- **cache**: repair and ignore unmeasured zero cache_hit_rate rows from legacy sync (`204234dc`)
+
+### Maintenance
+- bump version to (`b9f714c3`)
+- bump version to 0.2.126 (build 128) (`f19d4a2a`)
+- bump version to 0.2.125 (build 127) (`f20aa7c8`)
+- bump version to 0.2.124 (build 126) (`e68b77b3`)
+- bump version to 0.2.122 (build 124) (`dcb81e7e`)
+- bump version to 0.2.121 (build 123) (`fdebb0f0`)
+- bump version to 0.2.120 (build 122) (`6599ac93`)
+- bump version to 0.2.119 (build 121) (`b75c9a69`)
+- bump version to 0.2.118 (build 120) (`8102e03f`)
+- bump version to (`3e5ac6e4`)
+- bump version to 0.2.116 (build 118) (`92e1b657`)
+- bump version to 0.2.115 (build 117) (`62a4dba8`)
+- **build**: stop tracking internal/web/dist build artifacts (`9b258cca`)
+- ignore worktrees directories and track Xcode Cloud manifest (`c59b445d`)
+- bump version to 0.2.114 (build 116) (`2af8822e`)
+- run Python script tests in verify-go-core where bin/pebble is built (`361d0d1c`)
+- parallelize verify jobs, deduplicate race runs, and reuse prebuilt pebble binary in tests (`2ee3fbc6`)
+- bump version to 0.2.113 (`2719ca16`)
+- **apple**: set ITSAppUsesNonExemptEncryption to false for automated TestFlight uploads (`18668055`)
+- bump version to 0.2.111 (build 113) (`b61092c5`)
+- **apple**: add Xcode Cloud ci_post_clone script for Go tunnel and signing (`9c395c1d`)
+
 ## [v0.2.109] - 2026-12-14
 
 ### Features
