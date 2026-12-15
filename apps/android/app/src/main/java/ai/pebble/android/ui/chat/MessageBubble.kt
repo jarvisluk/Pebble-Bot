@@ -89,6 +89,7 @@ import ai.pebble.android.data.countToolCalls
 import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatDurationMs
+import ai.pebble.android.data.formatTokenSpeed
 import ai.pebble.android.data.formatPercent
 import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.data.normalizeToolLabel
@@ -348,10 +349,12 @@ fun MessageBubble(
             val clock = formatClockTime(msg.createdAt)
             val toolCalls = countToolCalls(msg.tools)
             val dur = formatDurationMs(msg.durationMs)
+            val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs)
             val meta = buildList {
                 if (clock.isNotEmpty()) add(clock)
                 if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls)))
                 if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur)))
+                if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps)))
                 if (store.showContextStatsInChatFor(botId)) {
                     addAll(formatReplyContextMeta(store, msg))
                 }
@@ -766,8 +769,10 @@ private fun AgentReplyBubble(
 
             AnimatedVisibility(visible = expanded) {
                 val clock = formatClockTime(msg.createdAt)
+                val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs)
                 val footerMeta = buildList {
                     if (clock.isNotEmpty()) add(clock)
+                    if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps)))
                     if (store.showContextStatsInChatFor(botId)) {
                         addAll(formatReplyContextMeta(store, msg))
                     }

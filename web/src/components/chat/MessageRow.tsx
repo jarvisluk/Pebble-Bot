@@ -18,7 +18,7 @@ import {
 } from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
-import { countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
+import { countToolCalls, formatClockTime, formatDurationMs, formatStamp, formatTokenSpeed } from '../../lib/theme';
 import { formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary';
 import { taskStatusTone } from '../../lib/tasks';
 import { ActionCard } from '../ActionCard';
@@ -206,10 +206,12 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
     }
     const toolCount = countToolCalls(m.tools);
     const durText = formatDurationMs(m.durationMs);
+    const tpsText = formatTokenSpeed(m.outputTokens, m.durationMs);
     const baseFoot = [
       formatClockTime(m.createdAt),
       toolCount > 0 ? translate(lang, 'msgToolCalls', { count: toolCount }) : '',
       durText ? translate(lang, 'msgDuration', { dur: durText }) : '',
+      tpsText ? translate(lang, 'msgTps', { tps: tpsText }) : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -236,6 +238,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
     m.createdAt,
     m.tools,
     m.durationMs,
+    m.outputTokens,
     m.contextTokens,
     m.cacheHitRate,
     m.costUsd,

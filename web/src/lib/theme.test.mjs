@@ -9,6 +9,7 @@ import {
   countToolCalls,
   formatClockTime,
   formatDurationMs,
+  formatTokenSpeed,
   formatShortTime,
   formatStamp,
   getThemePref,
@@ -201,4 +202,11 @@ test('formatClockTime, countToolCalls, and formatDurationMs handle edge cases', 
   assert.equal(formatDurationMs(60000), '1m 0s');
   assert.equal(formatDurationMs(95400), '1m 35s');
   assert.equal(formatDurationMs(119600), '2m 0s');
+
+  assert.equal(formatTokenSpeed(undefined, 1000), '');
+  assert.equal(formatTokenSpeed(0, 1000), '');
+  assert.equal(formatTokenSpeed(100, 0), '');
+  assert.equal(formatTokenSpeed(1, 30000), '');
+  assert.equal(formatTokenSpeed(2529, 54128), '46.7');
+  assert.equal(formatTokenSpeed(14461, 143373), '101');
 });

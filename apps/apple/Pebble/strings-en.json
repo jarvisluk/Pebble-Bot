@@ -1057,6 +1057,7 @@
   "msgSelectText": "Select Text",
   "msgSenderYou": "You",
   "msgToolCalls": "{count} calls",
+  "msgTps": "{tps} tok/s",
   "nameRequired": "Name is required",
   "needsToken": "Token required",
   "netTimeout": "Connection timed out. Check the network or whether the device is online.",

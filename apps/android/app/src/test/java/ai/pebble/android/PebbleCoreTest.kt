@@ -53,6 +53,7 @@ import ai.pebble.android.data.formatCompactModelName
 import ai.pebble.android.data.formatCompactModelSummary
 import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatDurationMs
+import ai.pebble.android.data.formatTokenSpeed
 import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatModelDisplayName
 import ai.pebble.android.data.formatPercent
@@ -153,6 +154,12 @@ class PebbleCoreTest {
         assertEquals("", resolveDefaultModel("gemini-4-neon-medium", "opencode", "agy"))
         assertEquals(5, countToolCalls(listOf("bash×3", "read_file", "grep")))
         assertEquals("1m 5s", formatDurationMs(65_000.0))
+        assertEquals("", formatTokenSpeed(null, 1000.0))
+        assertEquals("", formatTokenSpeed(0, 1000.0))
+        assertEquals("", formatTokenSpeed(100, 0.0))
+        assertEquals("", formatTokenSpeed(1, 30_000.0))
+        assertEquals("46.7", formatTokenSpeed(2529, 54_128.0))
+        assertEquals("101", formatTokenSpeed(14_461, 143_373.0))
         assertEquals("pebble-2", normalizePebbleAvatar("cat"))
         assertEquals(pebbleHash("assistant"), pebbleHash("assistant"))
         assertEquals("#7aaa98", botColorHex("assistant", 3))

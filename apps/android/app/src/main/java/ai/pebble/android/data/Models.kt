@@ -494,6 +494,7 @@ data class ChatMessage(
     val tools: List<String>? = null,
     val durationMs: Double? = null,
     val costUsd: Double? = null,
+    val outputTokens: Int? = null,
     val contextTokens: Int? = null,
     val cacheReadTokens: Int? = null,
     val cacheWriteTokens: Int? = null,

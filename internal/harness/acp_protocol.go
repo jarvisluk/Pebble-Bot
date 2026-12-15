@@ -1913,8 +1913,9 @@ type acpClient struct {
 	availableModes     map[string]bool
 	appliedMode        string
 	bypassSession      bool
-	appliedModel       string
-	advertisesModels   bool
+	appliedModel        string
+	appliedThoughtLevel string
+	advertisesModels    bool
 	availableModels    map[string]bool
 	modelConfigID      string
 	agentConfigID      string
@@ -1970,7 +1971,59 @@ func (c *acpClient) applyModeUpdate(modeID string) {
 	}
 }
 
+func matchAvailableACPModel(available map[string]bool, candidate string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || len(available) == 0 {
+		return "", false
+	}
+	if available[candidate] {
+		return candidate, true
+	}
+	for k := range available {
+		if strings.EqualFold(k, candidate) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+func resolveACPConfigModel(currentModel, modelVal, thoughtVal string, available map[string]bool) string {
+	currentModel = strings.TrimSpace(currentModel)
+	modelVal = strings.TrimSpace(modelVal)
+	thoughtVal = strings.TrimSpace(thoughtVal)
+	if modelVal != "" {
+		if thoughtVal != "" {
+			if m, ok := matchAvailableACPModel(available, modelVal+"-"+thoughtVal); ok {
+				return m
+			}
+			if currentModel != "" && strings.HasPrefix(strings.ToLower(currentModel), strings.ToLower(modelVal)+"-") {
+				return modelVal + "-" + thoughtVal
+			}
+		}
+		if thoughtVal == "" && currentModel != "" &&
+			strings.HasPrefix(strings.ToLower(currentModel), strings.ToLower(modelVal)+"-") {
+			if m, ok := matchAvailableACPModel(available, currentModel); ok {
+				return m
+			}
+		}
+		return modelVal
+	}
+	if thoughtVal != "" && currentModel != "" {
+		if m, ok := matchAvailableACPModel(available, currentModel+"-"+thoughtVal); ok {
+			return m
+		}
+		if idx := strings.LastIndex(currentModel, "-"); idx > 0 {
+			if m, ok := matchAvailableACPModel(available, currentModel[:idx]+"-"+thoughtVal); ok {
+				return m
+			}
+		}
+	}
+	return currentModel
+}
+
 func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
+	var modelVal string
+	var thoughtVal string
 	for _, opt := range opts {
 		id := strings.TrimSpace(opt.ID)
 		cat := strings.ToLower(strings.TrimSpace(opt.Category))
@@ -1980,7 +2033,7 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 				c.modelConfigID = id
 			}
 			if val != "" {
-				c.appliedModel = val
+				modelVal = val
 			}
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(o.Value); v != "" {
@@ -1999,6 +2052,11 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 				}
 			}
 		}
+		if id == "thought_level" || cat == "thought_level" {
+			if val != "" {
+				thoughtVal = val
+			}
+		}
 		if id == "mode" || cat == "mode" {
 			if val != "" {
 				c.applyModeUpdate(val)
@@ -2011,6 +2069,19 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 			if val != "" {
 				c.appliedAgent = val
 			}
+		}
+	}
+	if thoughtVal != "" {
+		c.appliedThoughtLevel = thoughtVal
+	}
+	if modelVal != "" || thoughtVal != "" {
+		effectiveThought := thoughtVal
+		if effectiveThought == "" && modelVal != "" &&
+			!strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.appliedModel)), strings.ToLower(modelVal)+"-") {
+			effectiveThought = c.appliedThoughtLevel
+		}
+		if resolved := resolveACPConfigModel(c.appliedModel, modelVal, effectiveThought, c.availableModels); resolved != "" {
+			c.appliedModel = resolved
 		}
 	}
 }
@@ -2283,6 +2354,8 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	var modelConfigID string
 	var agentConfigID string
 	var currentAgent string
+	var configModelVal string
+	var currentThoughtLevel string
 	for _, opt := range out.ConfigOptions {
 		id := strings.TrimSpace(opt.ID)
 		cat := strings.ToLower(strings.TrimSpace(opt.Category))
@@ -2291,8 +2364,8 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			if modelConfigID == "" && id != "" {
 				modelConfigID = id
 			}
-			if currentModel == "" && val != "" {
-				currentModel = val
+			if val != "" {
+				configModelVal = val
 			}
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(o.Value); v != "" {
@@ -2311,6 +2384,11 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				}
 			}
 		}
+		if id == "thought_level" || cat == "thought_level" {
+			if val != "" {
+				currentThoughtLevel = val
+			}
+		}
 		if (id == "mode" || cat == "mode") && currentMode == "" && val != "" {
 			currentMode = val
 		}
@@ -2323,6 +2401,9 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			}
 		}
 	}
+	if currentModel == "" && configModelVal != "" {
+		currentModel = resolveACPConfigModel("", configModelVal, currentThoughtLevel, availModels)
+	}
 	c.sessionID = sid
 	c.availableModes = modes
 	if currentMode != "" {
@@ -2333,6 +2414,9 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	}
 	if currentModel != "" {
 		c.appliedModel = currentModel
+	}
+	if currentThoughtLevel != "" {
+		c.appliedThoughtLevel = currentThoughtLevel
 	}
 	c.advertisesModels = advertisesModels
 	if len(availModels) > 0 {

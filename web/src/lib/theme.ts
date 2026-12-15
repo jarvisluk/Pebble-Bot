@@ -139,3 +139,10 @@ export function formatDurationMs(ms?: number): string {
   }
   return `${mins}m ${rem}s`;
 }
+
+export function formatTokenSpeed(outputTokens?: number, durationMs?: number): string {
+  if (!outputTokens || outputTokens <= 0 || !durationMs || durationMs <= 0) return '';
+  const tps = outputTokens / (durationMs / 1000);
+  if (!Number.isFinite(tps) || tps < 0.1) return '';
+  return tps >= 100 ? String(Math.round(tps)) : tps.toFixed(1);
+}
