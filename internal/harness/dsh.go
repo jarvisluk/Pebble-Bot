@@ -23,9 +23,11 @@ type DshHarness struct {
 	reloadCh chan struct{}
 	reloadGen    uint64
 	conn         *dshConn
-	models       []string
-	sessionToBot map[string]string
-	commands     acpCommandCache
+	models            []string
+	optionDescriptors []ModelOptionDescriptor
+	thoughtConfigID   string
+	sessionToBot      map[string]string
+	commands          acpCommandCache
 }
 type dshUpdateQueue struct {
 	mu     sync.Mutex
@@ -77,12 +79,13 @@ type dshSession struct {
 	model string
 	availableModes map[string]bool
 	appliedMode    string
+	appliedOptions map[string]string
 	bypassSession  bool
 	turnLock       chan struct{}
 }
 
 func newDshSession(workspace string) *dshSession {
-	return &dshSession{workspace: workspace, availableModes: make(map[string]bool), turnLock: make(chan struct{}, 1)}
+	return &dshSession{workspace: workspace, availableModes: make(map[string]bool), appliedOptions: make(map[string]string), turnLock: make(chan struct{}, 1)}
 }
 func (s *dshSession) acquireTurn(ctx context.Context) error {
 	if s.turnLock == nil {
@@ -112,12 +115,15 @@ type acpResponse struct {
 }
 type acpConfigOption struct {
 	ID           string `json:"id"`
+	Name         string `json:"name"`
 	Category     string `json:"category"`
 	CurrentValue string `json:"currentValue"`
 	Options      []struct {
 		Value   string `json:"value"`
+		Name    string `json:"name"`
 		Options []struct {
 			Value string `json:"value"`
+			Name  string `json:"name"`
 		} `json:"options"`
 	} `json:"options"`
 }
@@ -142,6 +148,14 @@ func (h *DshHarness) Label() string       { return "DeepSeek Harness" }
 func (h *DshHarness) SupportsSteer() bool { return true }
 func (h *DshHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
+}
+func (h *DshHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.optionDescriptors) == 0 {
+		return nil
+	}
+	return append([]ModelOptionDescriptor(nil), h.optionDescriptors...)
 }
 func (h *DshHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
@@ -590,7 +604,15 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		if (id == "model" || strings.EqualFold(strings.TrimSpace(opt.Category), "model")) && s.model == "" && val != "" {
 			s.model = decodeDshModelValue(val)
 		}
+		if id != "" && val != "" {
+			s.appliedOptions[id] = val
+		}
 	}
+	entries := make([]acpConfigOptionEntry, len(res.ConfigOptions))
+	for i, o := range res.ConfigOptions {
+		entries[i] = acpConfigOptionEntry{ID: o.ID, Name: o.Name, Category: o.Category, CurrentValue: o.CurrentValue, Options: o.Options}
+	}
+	descs, thoughtID := extractACPOptionDescriptors(entries)
 	c.mu.Lock()
 	if existing := c.open[sid]; existing != nil {
 		s = existing
@@ -607,6 +629,12 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	h.sessionToBot[sid] = opts.Bot.ID
 	if m := acpModels(res.ConfigOptions); len(m) > 0 {
 		h.models = m
+	}
+	if len(descs) > 0 {
+		h.optionDescriptors = descs
+		if thoughtID != "" {
+			h.thoughtConfigID = thoughtID
+		}
 	}
 	h.mu.Unlock()
 	if len(earlyCmds) > 0 {
@@ -733,6 +761,46 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		s.mu.Lock()
 		s.model = bot.Model
 		s.mu.Unlock()
+	}
+	if len(bot.ModelOptions) > 0 {
+		h.mu.Lock()
+		descs := append([]ModelOptionDescriptor(nil), h.optionDescriptors...)
+		thoughtID := h.thoughtConfigID
+		h.mu.Unlock()
+		advertised := make(map[string]bool, len(descs))
+		for _, d := range descs {
+			advertised[d.ID] = true
+		}
+		for k, v := range bot.ModelOptions {
+			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
+			if key == "" || val == "" {
+				continue
+			}
+			targetID := ""
+			if advertised[key] {
+				targetID = key
+			} else if IsThinkingOptionID(key) && thoughtID != "" {
+				targetID = thoughtID
+			}
+			if targetID == "" {
+				continue
+			}
+			s.mu.Lock()
+			already := strings.EqualFold(s.appliedOptions[targetID], val)
+			s.mu.Unlock()
+			if already {
+				continue
+			}
+			if _, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": targetID, "value": val}); err != nil {
+				if !isACPMethodUnsupported(err) {
+					return partial, fmt.Errorf("dsh set option %s=%q: %w", targetID, val, err)
+				}
+				continue
+			}
+			s.mu.Lock()
+			s.appliedOptions[targetID] = val
+			s.mu.Unlock()
+		}
 	}
 	s.setTurn(ctx, opts)
 	defer s.clearTurn()

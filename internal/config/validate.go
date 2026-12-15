@@ -511,11 +511,44 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 			return fmt.Errorf("sessionContext harnessDefaultTtlSec[%q] must be 0 or between 30 and %d", h, MaxSessionFallbackTTLSec)
 		}
 	}
+	for h := range sc.HarnessAutoRotate {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm == "" || len(norm) > 64 {
+			return fmt.Errorf("sessionContext harnessAutoRotate key %q is invalid", h)
+		}
+		for _, r := range norm {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+				return fmt.Errorf("sessionContext harnessAutoRotate key %q contains invalid characters", h)
+			}
+		}
+	}
 	if sc.ContextWindowTokens < 0 || (sc.ContextWindowTokens > 0 && (sc.ContextWindowTokens < MinSessionContextWindowTokens || sc.ContextWindowTokens > MaxSessionContextWindowTokens)) {
 		return fmt.Errorf("sessionContext contextWindowTokens must be 0 or between %d and %d", MinSessionContextWindowTokens, MaxSessionContextWindowTokens)
 	}
 	if sc.AutoCompactThresholdPct < 0 || (sc.AutoCompactThresholdPct > 0 && (sc.AutoCompactThresholdPct < MinSessionAutoCompactThreshold || sc.AutoCompactThresholdPct > MaxSessionAutoCompactThreshold)) {
 		return fmt.Errorf("sessionContext autoCompactThresholdPct must be 0 or between %d and %d", MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold)
+	}
+	return nil
+}
+func ValidateModelOptions(opts map[string]string) error {
+	for k, v := range opts {
+		nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if nk == "" || len(nk) > 64 {
+			return fmt.Errorf("modelOptions key %q is invalid", k)
+		}
+		for _, r := range nk {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.') {
+				return fmt.Errorf("modelOptions key %q contains invalid characters", k)
+			}
+		}
+		if len(nv) > 64 {
+			return fmt.Errorf("modelOptions[%q] value is too long", k)
+		}
+		for _, r := range nv {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("modelOptions[%q] value contains control characters", k)
+			}
+		}
 	}
 	return nil
 }

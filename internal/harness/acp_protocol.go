@@ -939,12 +939,15 @@ func acpCostUSD(c *acpCostPayload) float64 {
 
 type acpConfigOptionEntry struct {
 	ID           string `json:"id"`
+	Name         string `json:"name"`
 	Category     string `json:"category"`
 	CurrentValue string `json:"currentValue"`
 	Options      []struct {
 		Value   string `json:"value"`
+		Name    string `json:"name"`
 		Options []struct {
 			Value string `json:"value"`
+			Name  string `json:"name"`
 		} `json:"options"`
 	} `json:"options"`
 }
@@ -1567,12 +1570,15 @@ type acpClient struct {
 	availableModes                                           map[string]bool
 	appliedMode                                              string
 	bypassSession                                            bool
-	appliedModel, appliedThoughtLevel                        string
-	advertisesModels                                         bool
-	availableModels                                          map[string]bool
-	modelConfigID, agentConfigID, appliedAgent, sessionTitle string
-	sessionOpenTimeout, controlRPCTimeout                    time.Duration
-	activeReqs                                               atomic.Int32
+	appliedModel, appliedThoughtLevel                                         string
+	advertisesModels                                                          bool
+	availableModels                                                           map[string]bool
+	modelConfigID, agentConfigID, thoughtConfigID, appliedAgent, sessionTitle string
+	optionDescriptors                                                         []ModelOptionDescriptor
+	appliedOptions                                                            map[string]string
+	onOptionDescriptors                                                       func([]ModelOptionDescriptor)
+	sessionOpenTimeout, controlRPCTimeout                                     time.Duration
+	activeReqs                                                                atomic.Int32
 }
 
 func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
@@ -1678,6 +1684,9 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 			}
 		}
 		if id == "thought_level" || cat == "thought_level" {
+			if c.thoughtConfigID == "" && id != "" {
+				c.thoughtConfigID = id
+			}
 			if val != "" {
 				thoughtVal = val
 			}
@@ -1694,6 +1703,21 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 			if val != "" {
 				c.appliedAgent = val
 			}
+		}
+		if id != "" && val != "" {
+			if c.appliedOptions == nil {
+				c.appliedOptions = make(map[string]string)
+			}
+			c.appliedOptions[id] = val
+		}
+	}
+	if descs, tID := extractACPOptionDescriptors(opts); len(descs) > 0 {
+		c.optionDescriptors = descs
+		if tID != "" {
+			c.thoughtConfigID = tID
+		}
+		if c.onOptionDescriptors != nil {
+			c.onOptionDescriptors(descs)
 		}
 	}
 	if thoughtVal != "" {
@@ -2011,6 +2035,23 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	if currentAgent != "" {
 		c.appliedAgent = currentAgent
 	}
+	for _, opt := range out.ConfigOptions {
+		if id, val := strings.TrimSpace(opt.ID), strings.TrimSpace(opt.CurrentValue); id != "" && val != "" {
+			if c.appliedOptions == nil {
+				c.appliedOptions = make(map[string]string)
+			}
+			c.appliedOptions[id] = val
+		}
+	}
+	if descs, tID := extractACPOptionDescriptors(out.ConfigOptions); len(descs) > 0 {
+		c.optionDescriptors = descs
+		if tID != "" {
+			c.thoughtConfigID = tID
+		}
+		if c.onOptionDescriptors != nil {
+			c.onOptionDescriptors(descs)
+		}
+	}
 	return acpSessionInfo{SessionID: sid, Resumed: resumed, AvailableModes: modes, CurrentMode: c.appliedMode, CurrentModel: c.appliedModel, AdvertisesModels: advertisesModels, AvailableModels: c.availableModels, ModelConfigID: c.modelConfigID, AgentConfigID: c.agentConfigID, CurrentAgent: c.appliedAgent}, nil
 }
 func (c *acpClient) closeSession(ctx context.Context) error {
@@ -2056,6 +2097,99 @@ func (c *acpClient) setConfigOption(ctx context.Context, configID, value string)
 			return formatACPTimeoutError(c.logPrefix, "session/set_config_option", timeout, c.stderrDetail(), err)
 		}
 		return err
+	}
+	if c.appliedOptions == nil {
+		c.appliedOptions = make(map[string]string)
+	}
+	c.appliedOptions[configID] = value
+	return nil
+}
+func extractACPOptionDescriptors(opts []acpConfigOptionEntry) ([]ModelOptionDescriptor, string) {
+	if len(opts) == 0 {
+		return nil, ""
+	}
+	var out []ModelOptionDescriptor
+	thoughtID := ""
+	for _, opt := range opts {
+		id := strings.TrimSpace(opt.ID)
+		cat := strings.ToLower(strings.TrimSpace(opt.Category))
+		idLow := strings.ToLower(id)
+		if id == "" || idLow == "model" || cat == "model" || idLow == "mode" || cat == "mode" || idLow == "agent" || cat == "agent" {
+			continue
+		}
+		isThinking := IsThinkingOptionID(id) || IsThinkingOptionID(cat)
+		if isThinking && thoughtID == "" {
+			thoughtID = id
+		}
+		seen := make(map[string]bool)
+		var choices []OptionChoice
+		addChoice := func(val, label string) {
+			val = strings.TrimSpace(val)
+			if val == "" || seen[val] {
+				return
+			}
+			seen[val] = true
+			choices = append(choices, OptionChoice{Value: val, Label: strings.TrimSpace(label)})
+		}
+		for _, o := range opt.Options {
+			addChoice(o.Value, o.Name)
+			for _, sub := range o.Options {
+				addChoice(sub.Value, sub.Name)
+			}
+		}
+		if len(choices) == 0 {
+			continue
+		}
+		if isThinking {
+			choices = SortThinkingChoices(choices)
+		}
+		label := strings.TrimSpace(opt.Name)
+		if label == "" && isThinking {
+			label = "Thinking level"
+		}
+		out = append(out, ModelOptionDescriptor{
+			ID:      id,
+			Kind:    ModelOptionKindSelect,
+			Label:   label,
+			Options: choices,
+		})
+	}
+	return out, thoughtID
+}
+func (c *acpClient) setModelOptionsBestEffort(ctx context.Context, opts map[string]string) error {
+	if len(opts) == 0 {
+		return nil
+	}
+	advertised := make(map[string]bool, len(c.optionDescriptors))
+	for _, d := range c.optionDescriptors {
+		advertised[d.ID] = true
+	}
+	for k, v := range opts {
+		key, val := strings.TrimSpace(k), strings.TrimSpace(v)
+		if key == "" || val == "" {
+			continue
+		}
+		targetID := ""
+		if advertised[key] {
+			targetID = key
+		} else if IsThinkingOptionID(key) && c.thoughtConfigID != "" {
+			targetID = c.thoughtConfigID
+		}
+		if targetID == "" {
+			continue
+		}
+		if strings.EqualFold(c.appliedOptions[targetID], val) {
+			continue
+		}
+		if err := c.setConfigOption(ctx, targetID, val); err != nil {
+			if ctx.Err() != nil || !c.alive() {
+				return err
+			}
+			if !isACPMethodUnsupported(err) {
+				return fmt.Errorf("set option %s=%q: %w", targetID, val, err)
+			}
+			log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); continuing", c.logPrefix, targetID, val, err)
+		}
 	}
 	return nil
 }

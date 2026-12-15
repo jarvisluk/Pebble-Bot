@@ -28,10 +28,10 @@ type ClaudeHarness struct {
 }
 type claudeProc struct {
 	*lineProc
-	binary, workspace, model, agent, sessionID, permissionMode string
-	hasPromptTool, workspaceSandbox                            bool
-	envDigest                                                  string
-	readOnlyPaths                                              map[string]struct{}
+	binary, workspace, model, effort, agent, sessionID, permissionMode string
+	hasPromptTool, workspaceSandbox, fastMode                          bool
+	envDigest                                                          string
+	readOnlyPaths                                                      map[string]struct{}
 }
 
 func (h *ClaudeHarness) effectiveInterruptWait() time.Duration {
@@ -235,6 +235,42 @@ func claudeCLIPermMode(mode string) string {
 		return "bypassPermissions"
 	}
 }
+var claudeAllowedEffort = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+
+func resolveClaudeModelOptions(bot config.BotConfig) (string, string, bool) {
+	baseModel, suffixEffort := splitModelEffortSuffix(bot.Model, claudeAllowedEffort)
+	effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+	if effort == "" {
+		effort = suffixEffort
+	}
+	if !claudeAllowedEffort[effort] {
+		effort = ""
+	}
+	return baseModel, effort, modelOptionBool(bot.ModelOptions, ModelOptionIDFastMode)
+}
+
+func (h *ClaudeHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	return []ModelOptionDescriptor{
+		{
+			ID:    ModelOptionIDEffort,
+			Kind:  ModelOptionKindSelect,
+			Label: "Thinking level",
+			Options: []OptionChoice{
+				{Value: "low", Label: "Low"},
+				{Value: "medium", Label: "Medium"},
+				{Value: "high", Label: "High"},
+				{Value: "xhigh", Label: "Extra High"},
+				{Value: "max", Label: "Max"},
+			},
+		},
+		{
+			ID:           ModelOptionIDFastMode,
+			Kind:         ModelOptionKindBoolean,
+			Label:        "Fast mode",
+			DefaultValue: "false",
+		},
+	}
+}
 func (h *ClaudeHarness) Models(context.Context) ([]string, error) {
 	return []string{"sonnet", "opus", "haiku"}, nil
 }
@@ -313,9 +349,10 @@ func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 }
 func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
+	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
 	agent, needPromptTool, envDigest := strings.TrimSpace(bot.Agent), mode != config.PermissionModeAuto && !opts.isTextOnly(), poolEnvDigest(opts)
 	return h.pool.acquire(bot.ID, func(p *claudeProc) bool {
-		return p.binary == bin && p.workspace == bot.Workspace && p.model == bot.Model && p.agent == agent && opts.SessionID != "" && p.sessionID == opts.SessionID && p.permissionMode == mode && p.hasPromptTool == needPromptTool && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+		return p.binary == bin && p.workspace == bot.Workspace && p.model == baseModel && p.effort == effort && p.fastMode == fastMode && p.agent == agent && opts.SessionID != "" && p.sessionID == opts.SessionID && p.permissionMode == mode && p.hasPromptTool == needPromptTool && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
 	},
 		func() (*claudeProc, error) { return h.startProc(bin, opts, false) },
 	)
@@ -365,8 +402,12 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if !textOnly {
 		args = append(args, "--include-partial-messages")
 	}
-	if bot.Model != "" {
-		args = append(args, "--model", bot.Model)
+	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
+	if baseModel != "" {
+		args = append(args, "--model", baseModel)
+	}
+	if !textOnly && effort != "" {
+		args = append(args, "--effort", effort)
 	}
 	agent := strings.TrimSpace(bot.Agent)
 	if agent != "" && !textOnly {
@@ -389,7 +430,11 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 			args = append(args, "--append-system-prompt", appendPrompt)
 		}
 	}
-	args = append(args, "--settings", `{"disableAllHooks":true}`)
+	claudeSettings := `{"disableAllHooks":true}`
+	if !textOnly && fastMode {
+		claudeSettings = `{"disableAllHooks":true,"fastMode":true}`
+	}
+	args = append(args, "--settings", claudeSettings)
 	if !textOnly && opts.ContextWindowTokens >= claudeMinAutoCompactWindowTokens && h.supportsAutoCompactFlag(bin) {
 		args = append(args, "--autocompact", strconv.Itoa(opts.ContextWindowTokens))
 	}
@@ -427,7 +472,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet}, nil
+	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet}, nil
 }
 func (h *ClaudeHarness) drop(botID string, p *claudeProc) { h.pool.drop(botID, p) }
 func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {

@@ -296,10 +296,16 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
 		}
 	}
+	p.onOptionDescriptors = h.setOptionDescriptors
+	h.setOptionDescriptors(p.optionDescriptors)
 	modelID := strings.TrimSpace(bot.Model)
 	if err := p.setModel(ctx, modelID); err != nil {
 		dropProc()
 		return nil, false, fmt.Errorf("agy set model %q: %w", modelID, err)
+	}
+	if err := p.setModelOptionsBestEffort(ctx, bot.ModelOptions); err != nil {
+		dropProc()
+		return nil, false, fmt.Errorf("agy set model options: %w", err)
 	}
 	acc := &acpTurnAccumulator{
 		opts:         opts,

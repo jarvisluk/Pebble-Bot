@@ -196,6 +196,9 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return false, code, extractOpenCodeExecutionID(raw), nil
 		}
 		promptBody := map[string]any{"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)}
+		if effort := strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel)); effort != "" {
+			promptBody["variant"] = effort
+		}
 		if len(ocFiles) > 0 {
 			promptBody["files"] = ocFiles
 		}
