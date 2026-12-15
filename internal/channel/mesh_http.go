@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -55,6 +56,118 @@ func (s *HTTPServer) cachedDirectMeshLink() string {
 	s.directMeshLinkExp = now.Add(15 * time.Second)
 	s.directMeshLinkMu.Unlock()
 	return link
+}
+func (s *HTTPServer) cachedMeshEntryLinks() []string {
+	if s == nil || s.hub == nil {
+		return nil
+	}
+	now := time.Now()
+	s.directMeshLinkMu.Lock()
+	if now.Before(s.meshEntryLinksExp) {
+		out := append([]string(nil), s.meshEntryLinksVal...)
+		s.directMeshLinkMu.Unlock()
+		return out
+	}
+	s.directMeshLinkMu.Unlock()
+
+	const maxEntries = 8
+	seenPeers := make(map[mesh.PeerID]struct{}, maxEntries)
+	out := make([]string, 0, maxEntries)
+	addPeerLink := func(pid mesh.PeerID, addrs []string, relay, tailcatAddr string) {
+		if pid.IsZero() || len(out) >= maxEntries {
+			return
+		}
+		if _, dup := seenPeers[pid]; dup {
+			return
+		}
+		primaryAddr := ""
+		var extras []string
+		if len(addrs) > 0 {
+			primaryAddr = addrs[0]
+			if len(addrs) > 1 {
+				extras = addrs[1:]
+			}
+		}
+		if primaryAddr == "" && tailcatAddr == "" && relay == "" {
+			return
+		}
+		formatted := mesh.FormatPeerLinkWithOptions(pid, primaryAddr, mesh.PeerLinkOptions{
+			Relay:       relay,
+			TailcatAddr: tailcatAddr,
+			ExtraAddrs:  extras,
+		})
+		if formatted == "" {
+			return
+		}
+		seenPeers[pid] = struct{}{}
+		out = append(out, formatted)
+	}
+
+	if mn := s.hub.MeshNode(); mn != nil {
+		addrs := s.collectLocalAdvertisableMeshAddrs()
+		relay := ""
+		if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil {
+			relay = cfg.Mesh.EffectiveRelayAddr()
+		}
+		tcAddr, _ := s.effectiveTailcatMeshAddr(mn)
+		addPeerLink(mn.PeerID(), addrs, relay, tcAddr)
+	}
+
+	s.peerMeshMu.Lock()
+	discovered := make(map[string]peerMeshEndpoint, len(s.peerMeshEndpoints))
+	for k, v := range s.peerMeshEndpoints {
+		discovered[k] = v
+	}
+	s.peerMeshMu.Unlock()
+
+	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil {
+		for _, sp := range cfg.Sync.Peers {
+			if len(out) >= maxEntries {
+				break
+			}
+			key := strings.ToLower(strings.TrimSpace(sp.ID))
+			var pid mesh.PeerID
+			var addrs []string
+			var relay, tcAddr string
+			if ep, ok := discovered[key]; ok && !ep.PeerID.IsZero() {
+				pid = ep.PeerID
+				addrs = append(addrs, ep.Addrs...)
+				tcAddr = strings.TrimSpace(ep.TailcatAddr)
+			}
+			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(sp.URL))
+			cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
+			if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+				if parsed, perr := tunnel.ParseMeshLinkFull(cleanURL); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+					if pid.IsZero() {
+						pid = *parsed.Peer
+					}
+					if pid == *parsed.Peer {
+						if len(addrs) == 0 {
+							addrs = append(addrs, parsed.AllAddrs()...)
+						}
+						if tcAddr == "" {
+							tcAddr = strings.TrimSpace(parsed.TailcatAddr)
+						}
+						relay = strings.TrimSpace(parsed.Relay)
+					}
+				}
+			}
+			addPeerLink(pid, addrs, relay, tcAddr)
+		}
+	}
+
+	for _, ep := range discovered {
+		if len(out) >= maxEntries {
+			break
+		}
+		addPeerLink(ep.PeerID, ep.Addrs, "", strings.TrimSpace(ep.TailcatAddr))
+	}
+
+	s.directMeshLinkMu.Lock()
+	s.meshEntryLinksVal = append([]string(nil), out...)
+	s.meshEntryLinksExp = now.Add(15 * time.Second)
+	s.directMeshLinkMu.Unlock()
+	return out
 }
 
 type meshHTTPServe struct {

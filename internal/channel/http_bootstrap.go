@@ -217,6 +217,11 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if directLink := s.cachedDirectMeshLink(); directLink != "" {
 		resp["directMeshLink"] = directLink
 	}
+	if p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken()) {
+		if entryLinks := s.cachedMeshEntryLinks(); len(entryLinks) > 0 {
+			resp["meshEntryLinks"] = entryLinks
+		}
+	}
 	if len(settingsRaw) > 0 {
 		resp["settings"] = settingsRaw
 	}

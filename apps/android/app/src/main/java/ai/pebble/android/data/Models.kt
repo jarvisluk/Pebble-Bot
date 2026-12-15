@@ -231,6 +231,7 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
     val server: ServerInfo? = null,
     val botPreviewsIncluded: Boolean? = null,
     val directMeshLink: String? = null,
+    val meshEntryLinks: List<String>? = null,
     val tasksByBot: Map<String, List<BotTask>>? = null,
     val ripplesByBot: Map<String, List<Ripple>>? = null,
     val settings: SettingsData? = null,
@@ -334,7 +335,9 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class ActiveTargetResp(val activeTarget: ActiveDesktopTarget? = null)
 @Serializable data class CommandsResp(val commands: List<SlashCommandItem>? = null)
 @Serializable data class MentionsResp(val items: List<MentionCandidate>? = null)
-@Serializable data class TunnelStartResp(val url: String? = null, val token: String? = null, val error: String? = null)
+@Serializable data class TunnelStartResp(val url: String? = null, val token: String? = null, val matchedLink: String? = null, val error: String? = null)
+@Serializable data class TunnelRaceCandidate(val link: String, val token: String = "")
+@Serializable data class TunnelRaceSpec(val candidates: List<TunnelRaceCandidate>, val directTimeoutMs: Int = 1500, val staggerMs: Int = 500, val directOnly: Boolean = false)
 enum class StageKind(val raw: String) {
     NEW("new"),
     FILES("files"),

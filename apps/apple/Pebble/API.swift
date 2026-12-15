@@ -224,13 +224,37 @@ enum Tunnel {
         }
     }
     static func start(link: String, token: String) async throws -> (url: String, token: String) { triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
+    static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1500, staggerMs: Int = 500, directOnly: Bool = false) async throws -> (url: String, token: String, matchedLink: String) {
+        triggerCellularProbeOnce()
+        let payload: [String: Any] = [
+            "candidates": candidates.map { ["link": $0.link, "token": $0.token] },
+            "directTimeoutMs": directTimeoutMs,
+            "staggerMs": staggerMs,
+            "directOnly": directOnly
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let spec = String(data: data, encoding: .utf8) else {
+            throw HubError(message: L.t("connFailed"))
+        }
+        let json: String = await Task.detached {
+            let l = strdup(spec), t = strdup(defaultToken)
+            defer { free(l); free(t) }
+            guard let r = BothubStartTunnel(l, t) else { return "" }
+            defer { BothubFreeString(r) }
+            return String(cString: r)
+        }.value
+        let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]
+        if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }
+        guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }
+        return (url, (obj["token"] as? String) ?? "", (obj["matchedLink"] as? String) ?? "")
+    }
     static func stop() async { await Task.detached { BothubStopTunnel() }.value }
     private static var defaultTailscaleDir: String { let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory; return base.appendingPathComponent("tsnet", isDirectory: true).path }
     static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { triggerCellularProbeOnce(); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
     static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleStatus(includePeers ? 1 : 0) else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     static func tailscaleLogout() async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleLogout() else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     #else
-    static func start(link: String, token: String) async throws -> (url: String, token: String) { throw HubError(message: L.t("connFailed")) }; static func stop() async {}; static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }; static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }
+    static func start(link: String, token: String) async throws -> (url: String, token: String) { throw HubError(message: L.t("connFailed")) }; static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1500, staggerMs: Int = 500, directOnly: Bool = false) async throws -> (url: String, token: String, matchedLink: String) { throw HubError(message: L.t("connFailed")) }; static func stop() async {}; static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }; static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }
     static func tailscaleLogout() async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }
     #endif
 }

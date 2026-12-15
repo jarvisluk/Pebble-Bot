@@ -217,3 +217,66 @@ func TestBootstrapIncludesDirectMeshLink(t *testing.T) {
 		t.Fatalf("unexpected directMeshLink: %q", payload.DirectMeshLink)
 	}
 }
+
+func TestBootstrapIncludesClusterMeshEntryLinksWithoutTokens(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-cluster-tok"
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{ID: "peer-a", URL: "mesh://1111111111111111111111111111111111111111111111111111111111111111@192.168.1.20:4789?addr=%5B2409%3A%3A20%5D%3A4789#token=secret-must-strip", Token: "secret-peer-tok"},
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d", rec.Code)
+	}
+	var payload struct {
+		MeshEntryLinks []string `json:"meshEntryLinks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(payload.MeshEntryLinks) == 0 {
+		t.Fatalf("expected non-empty meshEntryLinks")
+	}
+	for _, l := range payload.MeshEntryLinks {
+		if url.QueryEscape(l) == "" || len(l) == 0 {
+			t.Fatalf("empty entry link")
+		}
+		if contains := (len(l) >= 6 && (func() bool {
+			for i := 0; i+6 <= len(l); i++ {
+				if l[i:i+6] == "secret" || l[i:i+6] == "#token" {
+					return true
+				}
+			}
+			return false
+		}())); contains {
+			t.Fatalf("meshEntryLinks leaked secret/token: %q", l)
+		}
+	}
+}

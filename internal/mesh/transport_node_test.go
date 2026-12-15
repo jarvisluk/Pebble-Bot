@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -190,4 +191,23 @@ func TestNodeParallelDirectDialRacesPastDeadAddrs(t *testing.T) {
 	elapsed := time.Since(t0)
 	tbFailIf(t, derr != nil, "DialPeer parallel race failed: %v", derr)
 	tbFailIf(t, elapsed > 1200*time.Millisecond, "parallel direct dial should beat dead addrs quickly, took %v", elapsed)
+}
+func TestNodeDialPeerDirectAndUnderlayClassification(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	idA, idB := tbVal(GenerateIdentity())(t, "idA: %v"), tbVal(GenerateIdentity())(t, "idB: %v")
+	nodeA, err := NewNode(NodeConfig{Identity: idA, ListenAddr: "127.0.0.1:0", DirectDialTimeout: 2 * time.Second})
+	tbFailIf(t, err != nil, "nodeA: %v", err)
+	defer func() { _ = nodeA.Close() }()
+	nodeB, err := NewNode(NodeConfig{Identity: idB, ListenAddr: "127.0.0.1:0"})
+	tbFailIf(t, err != nil, "nodeB: %v", err)
+	defer func() { _ = nodeB.Close() }()
+	nodeA.AddPeer(idB.PeerID, "198.51.100.1:4433", nodeB.LocalAddr().String())
+	t0 := time.Now()
+	conn, derr := nodeA.DialPeerDirect(ctx, idB.PeerID)
+	tbFailIf(t, derr != nil || conn == nil, "DialPeerDirect failed: %v", derr)
+	tbFailIf(t, time.Since(t0) > 1200*time.Millisecond, "DialPeerDirect took too long: %v", time.Since(t0))
+	tbFailIf(t, !isIndirectMeshAddr(UnderlayAddr{Underlay: "tailcat"}), "UnderlayAddr must be classified as indirect")
+	tbFailIf(t, !isIndirectMeshAddr(RelayAddr{Peer: idB.PeerID}), "RelayAddr must be classified as indirect")
+	tbFailIf(t, isIndirectMeshAddr(&net.UDPAddr{IP: net.ParseIP("2409::1"), Port: 4789}), "Direct UDPAddr must not be indirect")
 }

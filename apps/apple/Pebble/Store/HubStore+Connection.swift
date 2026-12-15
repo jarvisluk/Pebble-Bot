@@ -1,6 +1,70 @@
 import Foundation
 extension HubStore {
     private static let directMeshHintsKey = "pebble.directMeshHints.v1"
+    private static let meshEntryHintsKey = "pebble.meshEntryHints.v1"
+    private func meshEntryHints(for key: String) -> [String] {
+        guard !ephemeralPrefs, !key.isEmpty else { return [] }
+        let map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]
+        let raw = map?[key] ?? []
+        return raw.filter { $0.lowercased().hasPrefix("mesh://") }
+    }
+    private func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
+        guard !ephemeralPrefs else { return }
+        let key = profileDirectHintKey(profile)
+        guard !key.isEmpty else { return }
+        var cleaned: [String] = []
+        for item in (links ?? []) {
+            let s = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.lowercased().hasPrefix("mesh://"), !cleaned.contains(s) {
+                cleaned.append(s)
+                if cleaned.count >= 8 { break }
+            }
+        }
+        if cleaned.isEmpty, let direct = fallbackDirect?.trimmingCharacters(in: .whitespacesAndNewlines), direct.lowercased().hasPrefix("mesh://") {
+            cleaned.append(direct)
+        }
+        guard !cleaned.isEmpty else { return }
+        var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
+        if map[key] == cleaned { return }
+        if map.count >= 16 { map.removeAll(keepingCapacity: true) }
+        map[key] = cleaned
+        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    }
+    private func clearMeshEntryHints(for profile: ServerProfile) {
+        guard !ephemeralPrefs else { return }
+        let key = profileDirectHintKey(profile)
+        guard !key.isEmpty,
+              var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]],
+              map.removeValue(forKey: key) != nil else { return }
+        UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    }
+    private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
+        var out: [(link: String, token: String)] = []
+        var seen = Set<String>()
+        func addCandidate(_ rawAddr: String, token: String) {
+            let norm = normalizeAddress(rawAddr)
+            guard !norm.cleanAddress.isEmpty, (norm.isMesh || norm.isTailcat || norm.isTailscale) else { return }
+            if seen.insert(norm.cleanAddress).inserted {
+                let effectiveTok = token.isEmpty ? (norm.token.isEmpty ? profile.token : norm.token) : token
+                out.append((norm.cleanAddress, effectiveTok))
+            }
+        }
+        let hintKey = profileDirectHintKey(profile)
+        for link in meshEntryHints(for: hintKey) {
+            addCandidate(link, token: profile.token)
+        }
+        if includeDirectHint {
+            let primaryClean = normalizeAddress(profile.address).cleanAddress
+            if let d = directMeshHint(for: primaryClean) ?? directMeshHint(for: hintKey) {
+                addCandidate(d, token: profile.token)
+            }
+        }
+        addCandidate(profile.address, token: profile.token)
+        for item in fallbackCandidates {
+            addCandidate(item.0, token: item.1.isEmpty ? profile.token : item.1)
+        }
+        return out
+    }
     private func directMeshHint(for address: String) -> String? {
         guard !ephemeralPrefs, !address.isEmpty else { return nil }
         let map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]
@@ -55,13 +119,65 @@ extension HubStore {
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
         var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
         for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
+        #if os(iOS)
+        let primaryNorm = normalizeAddress(profile.address)
+        let raceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
+        let isTunnelPrimary = primaryNorm.isMesh || primaryNorm.isTailcat || primaryNorm.isTailscale
+        if isTunnelPrimary && raceCandidates.count > 1 {
+            if await tryConnectRace(profile: profile, candidates: raceCandidates, directOnly: false, seq: seq) {
+                return
+            }
+            guard seq == connSeq else { return }
+            clearMeshEntryHints(for: profile)
+        } else if isPrivateLANHTTPAddress(primaryNorm.cleanAddress) {
+            let meshOnly = raceCandidates.filter { $0.link.lowercased().hasPrefix("mesh://") }
+            if !meshOnly.isEmpty {
+                if await tryConnectRace(profile: profile, candidates: meshOnly, directOnly: true, seq: seq) {
+                    return
+                }
+                guard seq == connSeq else { return }
+            }
+        }
+        #endif
         do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: !candidates.isEmpty, seq: seq) } catch {
             guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
+            #if os(iOS)
+            if !isTunnelPrimary && raceCandidates.count > 1 {
+                if await tryConnectRace(profile: profile, candidates: raceCandidates, directOnly: false, seq: seq) {
+                    return
+                }
+                guard seq == connSeq else { return }
+                clearMeshEntryHints(for: profile)
+            }
+            #endif
             var lastErr: Error = error
             for (idx, item) in candidates.enumerated() { do { try await connectEndpoint(profile: profile, rawAddress: item.0, rawToken: item.1, isStandby: true, hasFallback: idx + 1 < candidates.count, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
             handleConnectError(lastErr)
         }
     }
+    #if os(iOS)
+    private func tryConnectRace(profile: ServerProfile, candidates: [(link: String, token: String)], directOnly: Bool, seq: Int) async -> Bool {
+        guard !candidates.isEmpty else { return false }
+        let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        do {
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 1500, staggerMs: 500, directOnly: directOnly)
+            guard seq == connSeq else { return true }
+            let tok = r.token.isEmpty ? profile.token : r.token
+            let client = APIClient(base: r.url, token: tok)
+            let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: directOnly ? 4 : 8)
+            guard seq == connSeq else { return true }
+            let matchedNorm = normalizeAddress(r.matchedLink.isEmpty ? profile.address : r.matchedLink)
+            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: matchedNorm.cleanAddress, isPrimaryOrStandby: true)
+            }
+            saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
+            await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, nextScope: nextScope, seq: seq)
+            return true
+        } catch {
+            return false
+        }
+    }
+    #endif
     private func handleConnectError(_ error: Error) { usingStandby = false; if let e = error as? HubError, e.unauthorized { LiveActivityManager.shared.endAll(); connState = .unauthorized; connError = e.message } else { connState = .error; connError = errText(error, L.t("connFailed")) } }
     private func fetchBootstrapOrBots(client: APIClient, targetScope: String?, timeout: TimeInterval = 45) async throws -> (BotsResp, BootstrapResp?) {
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
@@ -186,25 +302,29 @@ extension HubStore {
                 let sbNorm = normalizeAddress(profile.standbyAddress ?? "").cleanAddress
                 saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: norm.cleanAddress, isPrimaryOrStandby: !isStandby || (!sbNorm.isEmpty && norm.cleanAddress == sbNorm))
             }
+            saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
             if !isStandby, tok != profile.token || norm.cleanAddress != profile.address { if ephemeralServer?.id == profile.id { ephemeralServer?.address = norm.cleanAddress; ephemeralServer?.token = tok } else if !ephemeralPrefs, let i = servers.firstIndex(where: { $0.id == profile.id }) { servers[i].address = norm.cleanAddress; servers[i].token = tok; persistServers() } }
-            isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
-            if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
-            if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
-            sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
-            if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
-            routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
-            ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
-            applyBotPreviews(from: list)
-            if let boot {
-                let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
-                if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
-            } else {
-                if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
-                refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
-            }
-            if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
-            startStream(url, tok)
+            await finishConnectedProfile(profile: profile, norm: norm, url: url, tok: tok, isStandby: isStandby, data: data, boot: boot, nextScope: nextScope, seq: seq)
         } catch { guard seq == connSeq else { throw error }; baseURL = url; authToken = tok; isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; throw error }
+    }
+    private func finishConnectedProfile(profile: ServerProfile, norm: NormalizedAddress, url: String, tok: String, isStandby: Bool, data: BotsResp, boot: BootstrapResp?, nextScope: String?, seq: Int) async {
+        isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
+        if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
+        if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
+        sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
+        if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
+        routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
+        ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
+        applyBotPreviews(from: list)
+        if let boot {
+            let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
+            if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
+        } else {
+            if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
+            refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
+        }
+        if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
+        startStream(url, tok)
     }
     private func refreshSecondaryState(bots list: [BotStatus], seq: Int, skipPreviewFor: String? = nil, previewsIncluded: Bool = false) {
         for b in list {
@@ -257,9 +377,12 @@ extension HubStore {
             let client = APIClient(base: baseURL, token: authToken)
             let (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: managedMode ? 10 : 4)
             guard seq == connSeq else { return }
-            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty, let profile = activeServer {
-                let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
-                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+            if let profile = activeServer {
+                if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                    let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
+                    saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+                }
+                saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
             }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken)
             if let boot {
@@ -285,9 +408,12 @@ extension HubStore {
                 continue
             }
             guard seq == connSeq else { break }
-            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty, let profile = activeServer {
-                let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
-                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+            if let profile = activeServer {
+                if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                    let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
+                    saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+                }
+                saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
             }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages()
             if let boot {

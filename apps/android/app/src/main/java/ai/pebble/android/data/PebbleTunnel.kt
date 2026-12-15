@@ -1,8 +1,12 @@
 package ai.pebble.android.data
-import android.content.Context; import bothub.tunnel.BothubTunnelModule; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import java.io.File
-data class TunnelEndpoint(val url: String, val token: String)
+import android.content.Context; import bothub.tunnel.BothubTunnelModule; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import kotlinx.serialization.encodeToString; import java.io.File
+data class TunnelEndpoint(val url: String, val token: String, val matchedLink: String = "")
 object PebbleTunnel {
-    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw HubException(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty()) }
+    suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw HubException(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
+    suspend fun startRace(candidates: List<TunnelRaceCandidate>, defaultToken: String, directTimeoutMs: Int = 1500, staggerMs: Int = 500, directOnly: Boolean = false): TunnelEndpoint = withContext(Dispatchers.IO) {
+        val spec = HubJson.encodeToString(TunnelRaceSpec(candidates = candidates, directTimeoutMs = directTimeoutMs, staggerMs = staggerMs, directOnly = directOnly))
+        start(spec, defaultToken)
+    }
     suspend fun stop() = withContext(Dispatchers.IO) { runCatching { BothubTunnelModule.nativeStopTunnel() } }
     private fun defaultTailscaleDir(context: Context): String { val dir = File(context.filesDir, "tsnet"); if (!dir.exists()) dir.mkdirs(); return dir.absolutePath }
     suspend fun tailscaleStart(context: Context, hostname: String = "", controlUrl: String = "", authKey: String = ""): MobileTailscaleStatus = withContext(Dispatchers.IO) {

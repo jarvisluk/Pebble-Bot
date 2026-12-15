@@ -442,6 +442,69 @@ func isDirectUDPAddr(addr net.Addr) bool {
 	ua, ok := addr.(*net.UDPAddr)
 	return ok && ua != nil
 }
+func isDirectLANUDPAddr(addr net.Addr) bool {
+	ua, ok := addr.(*net.UDPAddr)
+	return ok && ua != nil && ua.IP != nil && IsPrivateOrLoopbackIP(ua.IP)
+}
+func isIndirectMeshAddr(addr net.Addr) bool {
+	if addr == nil {
+		return true
+	}
+	switch addr.(type) {
+	case RelayAddr, *RelayAddr, UnderlayAddr, *UnderlayAddr:
+		return true
+	default:
+		return false
+	}
+}
+func (n *Node) DialPeerDirect(ctx context.Context, peer PeerID) (*quic.Conn, error) {
+	if n == nil || peer.IsZero() {
+		return nil, ErrInvalidPeerID
+	}
+	if n.isPeerRevoked(peer) {
+		return nil, fmt.Errorf("%w: %s", ErrPeerRevoked, peer.ShortString())
+	}
+	n.mu.RLock()
+	if n.closed {
+		n.mu.RUnlock()
+		return nil, ErrNodeClosed
+	}
+	if existing := n.conns[peer]; existing != nil && existing.Context().Err() == nil && isDirectUDPAddr(existing.RemoteAddr()) {
+		n.mu.RUnlock()
+		return existing, nil
+	}
+	addrs := append([]string(nil), n.peerAddrs[peer]...)
+	n.mu.RUnlock()
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
+	}
+	clientTLS, err := ClientTLSConfig(TLSOptions{Identity: n.id, ExpectedPeer: &peer, IsRevoked: n.isPeerRevoked, ALPN: n.alpn})
+	if err != nil {
+		return nil, err
+	}
+	udpAddrs := make([]*net.UDPAddr, 0, len(addrs))
+	var resolveErr error
+	for _, rawAddr := range addrs {
+		udpAddr, rerr := net.ResolveUDPAddr("udp", strings.TrimSpace(rawAddr))
+		if rerr != nil || udpAddr == nil || udpAddr.IP == nil {
+			resolveErr = rerr
+			continue
+		}
+		udpAddrs = append(udpAddrs, udpAddr)
+	}
+	if len(udpAddrs) == 0 {
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
+	}
+	conn, derr := n.raceDirectUDPAddrs(ctx, peer, udpAddrs, clientTLS)
+	if derr != nil {
+		return nil, derr
+	}
+	n.registerConn(peer, conn)
+	return conn, nil
+}
 func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 	if n == nil || peer.IsZero() || n.isPeerRevoked(peer) {
 		return false
@@ -452,7 +515,7 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 		return false
 	}
 	cur := n.conns[peer]
-	if cur != nil && cur.Context().Err() == nil && isDirectUDPAddr(cur.RemoteAddr()) {
+	if cur != nil && cur.Context().Err() == nil && isDirectLANUDPAddr(cur.RemoteAddr()) {
 		n.mu.RUnlock()
 		return true
 	}
@@ -469,13 +532,7 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 	if baseCtx == nil {
 		baseCtx = n.ctx
 	}
-	curIsRelay := false
-	if cur != nil && cur.Context().Err() == nil {
-		switch cur.RemoteAddr().(type) {
-		case RelayAddr, *RelayAddr:
-			curIsRelay = true
-		}
-	}
+	curIsIndirect := cur == nil || cur.Context().Err() != nil || isIndirectMeshAddr(cur.RemoteAddr())
 	privateAddrs := make([]*net.UDPAddr, 0, len(addrs))
 	publicAddrs := make([]*net.UDPAddr, 0, len(addrs))
 	for _, rawAddr := range addrs {
@@ -485,7 +542,7 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 		}
 		if IsPrivateOrLoopbackIP(udpAddr.IP) {
 			privateAddrs = append(privateAddrs, udpAddr)
-		} else if curIsRelay {
+		} else if curIsIndirect {
 			publicAddrs = append(publicAddrs, udpAddr)
 		}
 	}

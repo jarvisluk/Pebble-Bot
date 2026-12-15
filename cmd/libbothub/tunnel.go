@@ -21,9 +21,10 @@ import (
 )
 
 type tunnelResp struct {
-	URL   string `json:"url,omitempty"`
-	Token string `json:"token,omitempty"`
-	Error string `json:"error,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Token       string `json:"token,omitempty"`
+	MatchedLink string `json:"matchedLink,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 var (
@@ -186,6 +187,19 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 	return handler, tr
 }
 func startTunnelJSON(rawLink, explicitToken string) string {
+	if spec, isRace, perr := parseTunnelRaceSpec(rawLink); isRace {
+		if perr != nil {
+			b, _ := json.Marshal(tunnelResp{Error: perr.Error()})
+			return string(b)
+		}
+		localURL, tok, matched, err := startTunnelRaceInternal(spec, explicitToken)
+		if err != nil {
+			b, _ := json.Marshal(tunnelResp{Error: err.Error()})
+			return string(b)
+		}
+		b, _ := json.Marshal(tunnelResp{URL: localURL, Token: tok, MatchedLink: matched})
+		return string(b)
+	}
 	url, tok, err := startTunnelInternal(rawLink, explicitToken)
 	if err != nil {
 		b, _ := json.Marshal(tunnelResp{Error: err.Error()})

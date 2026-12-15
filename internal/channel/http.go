@@ -143,6 +143,8 @@ type HTTPServer struct {
 	directMeshLinkMu                                    sync.Mutex
 	directMeshLinkVal                                   string
 	directMeshLinkExp                                   time.Time
+	meshEntryLinksVal                                   []string
+	meshEntryLinksExp                                   time.Time
 }
 type botMsgHTTPCacheKey struct {
 	botID string
