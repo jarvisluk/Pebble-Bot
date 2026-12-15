@@ -24,9 +24,8 @@ test('pebbleParams is deterministic, cached, and satisfies geometry invariants a
   for (const seed of seeds) {
     const p = pebbleParams(seed);
     assert.ok([4, 5, 6].includes(p.n), `unexpected vertex count ${p.n} for ${seed}`);
-    assert.equal(p.verts.length, p.n);
-    assert.ok(p.sx >= 0.95 && p.sx <= 1.08, `sx out of bounds for ${seed}`);
-    assert.ok(p.corner >= 0.36 && p.corner <= 0.44, `corner out of bounds for ${seed}`);
+    assert.equal(p.outline.length, p.n);
+    assert.ok(p.corner >= 0.34 && p.corner <= 0.5, `corner out of bounds for ${seed}`);
     assert.ok(p.side === -1 || p.side === 1);
     assert.equal(p.side, -Math.sign(p.tilt));
     assert.ok(Math.abs(p.tilt * 57.3) >= 6 && Math.abs(p.tilt * 57.3) <= 12);

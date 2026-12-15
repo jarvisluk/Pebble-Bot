@@ -38,6 +38,8 @@ internal val zhStrings: Map<String, String> = mapOf(
     "attachFile" to "上传附件",
     "attachments" to "附件",
     "avBlob" to "默认",
+    "avGenerated" to "随机造型",
+    "avShuffle" to "换一批",
     "avatarShape" to "头像造型",
     "back" to "返回",
     "backBtn" to "返回",

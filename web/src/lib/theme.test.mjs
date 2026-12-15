@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { translate } from './i18n.ts';
 import {
-  BOT_AVATARS,
   BOT_COLORS,
   applyThemePref,
   botColor,
@@ -49,7 +48,7 @@ function createMemoryStorage(initial = {}) {
 }
 
 test('normalizeBotAvatar maps canonical kinds, legacy aliases, and unknown fallbacks', () => {
-  for (const kind of BOT_AVATARS) {
+  for (const kind of ['pebble-1', 'pebble-7', 'pebble:k3f9a2qz']) {
     assert.equal(normalizeBotAvatar(kind), kind);
     assert.equal(normalizeBotAvatar(`  ${kind.toUpperCase()}  `), kind);
   }
@@ -62,9 +61,11 @@ test('normalizeBotAvatar maps canonical kinds, legacy aliases, and unknown fallb
   assert.equal(normalizeBotAvatar('star'), 'pebble-6');
   assert.equal(normalizeBotAvatar('sprout'), 'pebble-7');
 
-  assert.equal(normalizeBotAvatar(undefined), 'blob');
-  assert.equal(normalizeBotAvatar(''), 'blob');
-  assert.equal(normalizeBotAvatar('unknown-avatar'), 'blob');
+  assert.equal(normalizeBotAvatar(undefined), '');
+  assert.equal(normalizeBotAvatar(''), '');
+  assert.equal(normalizeBotAvatar('blob'), '');
+  assert.equal(normalizeBotAvatar('unknown-avatar'), '');
+  assert.equal(normalizeBotAvatar('pebble:ab'), '');
 });
 
 test('hashStr returns deterministic unsigned 32-bit FNV-1a hashes', () => {

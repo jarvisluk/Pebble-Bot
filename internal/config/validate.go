@@ -3,6 +3,7 @@ package config
 import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/url"
@@ -188,6 +189,10 @@ var legacyBotAvatarAliases = map[string]string{
 	"sprout":   "pebble-7",
 }
 
+var generatedBotAvatarRe = regexp.MustCompile(`^pebble:[a-z0-9]{4,24}$`)
+
+const generatedBotAvatarChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
 func NormalizeBotAvatar(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	if s == "" || s == "blob" {
@@ -196,12 +201,24 @@ func NormalizeBotAvatar(v string) (string, error) {
 	if mapped, ok := legacyBotAvatarAliases[s]; ok {
 		return mapped, nil
 	}
+	if generatedBotAvatarRe.MatchString(s) {
+		return s, nil
+	}
 	for _, valid := range ValidBotAvatars {
 		if s == valid {
 			return s, nil
 		}
 	}
-	return "", fmt.Errorf("invalid bot avatar %q (expected one of %s)", v, strings.Join(ValidBotAvatars, ", "))
+	return "", fmt.Errorf("invalid bot avatar %q (expected blob, pebble:<4-24 lowercase letters or digits>, or one of %s)", v, strings.Join(ValidBotAvatars[1:], ", "))
+}
+
+func RandomBotAvatar() string {
+	buf := make([]byte, 8)
+	rand.Read(buf)
+	for i, b := range buf {
+		buf[i] = generatedBotAvatarChars[int(b)%len(generatedBotAvatarChars)]
+	}
+	return "pebble:" + string(buf)
 }
 
 const MaxBotTagRunes = 16

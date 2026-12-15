@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { BotStatus, ResolvedLang } from '../types';
 import { translate } from '../lib/i18n';
-import { BOT_AVATARS, BOT_COLORS, botColor, normalizeBotAvatar, normalizeBotHex } from '../lib/theme';
+import { BOT_COLORS, botColor, normalizeBotAvatar, normalizeBotHex, randomPebbleAvatar } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
 
 interface BotAppearancePickerProps {
@@ -14,16 +14,13 @@ interface BotAppearancePickerProps {
   onColorChange: (next: string) => void;
 }
 
-const AVATAR_LABEL_KEY: Record<(typeof BOT_AVATARS)[number], string> = {
-  blob: 'avBlob',
-  'pebble-1': 'avPebble1',
-  'pebble-2': 'avPebble2',
-  'pebble-3': 'avPebble3',
-  'pebble-4': 'avPebble4',
-  'pebble-5': 'avPebble5',
-  'pebble-6': 'avPebble6',
-  'pebble-7': 'avPebble7',
-};
+const CANDIDATE_COUNT = 7;
+
+function freshCandidates(keep: string): string[] {
+  const list = keep ? [keep] : [];
+  while (list.length < CANDIDATE_COUNT) list.push(randomPebbleAvatar());
+  return list;
+}
 
 export const BotAppearancePicker: React.FC<BotAppearancePickerProps> = ({
   botId,
@@ -37,41 +34,52 @@ export const BotAppearancePicker: React.FC<BotAppearancePickerProps> = ({
   const t = (k: string) => translate(lang, k);
   const effectiveAvatar = normalizeBotAvatar(avatar);
   const effectiveColor = botColor(botId, bots, color);
-  const hasCustom = Boolean(effectiveAvatar !== 'blob' || normalizeBotHex(color));
+  const hasCustom = Boolean(effectiveAvatar || normalizeBotHex(color));
+  const [candidates, setCandidates] = useState(() => freshCandidates(effectiveAvatar));
+  const shown =
+    effectiveAvatar && !candidates.includes(effectiveAvatar)
+      ? [effectiveAvatar, ...candidates.slice(0, CANDIDATE_COUNT - 1)]
+      : candidates;
+  const options = ['', ...shown];
 
   return (
     <div className="bot-appear">
       <div className="row-between">
         <span className="bot-appear-lbl">{t('avatarShape')}</span>
-        {hasCustom && (
-          <button
-            type="button"
-            className="link-btn"
-            onClick={() => {
-              onAvatarChange('');
-              onColorChange('');
-            }}
-          >
-            {t('restoreDefault')}
+        <span className="bot-appear-acts">
+          <button type="button" className="link-btn" onClick={() => setCandidates(freshCandidates(effectiveAvatar))}>
+            {t('avShuffle')}
           </button>
-        )}
+          {hasCustom && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                onAvatarChange('');
+                onColorChange('');
+              }}
+            >
+              {t('restoreDefault')}
+            </button>
+          )}
+        </span>
       </div>
       <div className="av-grid" role="radiogroup" aria-label={t('avatarShape')}>
-        {BOT_AVATARS.map((kind) => {
-          const active = effectiveAvatar === kind;
-          const label = t(AVATAR_LABEL_KEY[kind]);
+        {options.map((value) => {
+          const active = effectiveAvatar === value;
+          const label = t(value ? 'avGenerated' : 'avBlob');
           return (
             <button
-              key={kind}
+              key={value || 'auto'}
               type="button"
               role="radio"
               aria-checked={active}
               aria-label={label}
               title={label}
               className={`av-opt${active ? ' on' : ''}`}
-              onClick={() => onAvatarChange(kind === 'blob' ? '' : kind)}
+              onClick={() => onAvatarChange(value)}
             >
-              <BotAvatar id={botId} bots={bots} avatar={kind} color={effectiveColor} />
+              <BotAvatar id={botId} bots={bots} avatar={value || 'blob'} color={effectiveColor} />
             </button>
           );
         })}

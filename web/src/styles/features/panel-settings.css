@@ -40,6 +40,7 @@
 .accent-pick::-webkit-color-swatch { border: 0; border-radius: 999px; }
 .bot-appear { width: 100%; background: var(--s1); border-radius: var(--r-row); padding: 12px; display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .p-hero .bot-appear { margin-bottom: 8px; }
+.bot-appear-acts { display: inline-flex; gap: 14px; }
 .bot-appear-lbl { font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
 .av-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .av-opt { height: 48px; border-radius: var(--r-row); background: var(--card); border: 2px solid transparent; display: grid; place-items: center; padding: 6px; transition: border-color var(--dur-fast), transform var(--dur-fast); }

@@ -490,6 +490,20 @@ func TestBotAvatarAndColorValidation(t *testing.T) {
 	if _, err := NormalizeBotAvatar("robot"); err == nil {
 		t.Fatal("expected invalid avatar to fail")
 	}
+	if got, err := NormalizeBotAvatar(" Pebble:K3F9A2QZ "); err != nil || got != "pebble:k3f9a2qz" {
+		t.Fatalf("generated avatar = %q, %v", got, err)
+	}
+	for _, bad := range []string{"pebble:abc", "pebble:abc!def", "pebble:" + strings.Repeat("a", 25)} {
+		if _, err := NormalizeBotAvatar(bad); err == nil {
+			t.Fatalf("expected %q to fail", bad)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		av := RandomBotAvatar()
+		if got, err := NormalizeBotAvatar(av); err != nil || got != av {
+			t.Fatalf("RandomBotAvatar() = %q is not valid: %q, %v", av, got, err)
+		}
+	}
 
 	for _, c := range []string{"", " #D9774B ", "#10b981"} {
 		got, err := NormalizeBotColor(c)

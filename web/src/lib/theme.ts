@@ -2,34 +2,9 @@ import type { BotStatus, ResolvedLang, ThemePref } from '../types';
 import { translate } from './i18n.ts';
 
 export const BOT_COLORS = ['#d9774b', '#e0a23a', '#7fa14a', '#7aaa98', '#5b8bb5', '#9a7bc0', '#c4605e'];
-export const BOT_AVATARS = ['blob', 'pebble-1', 'pebble-2', 'pebble-3', 'pebble-4', 'pebble-5', 'pebble-6', 'pebble-7'] as const;
-export type BotAvatarKind = (typeof BOT_AVATARS)[number];
-
-const LEGACY_AVATAR_MAP: Record<string, BotAvatarKind> = {
-  squircle: 'pebble-1',
-  cat: 'pebble-2',
-  bear: 'pebble-3',
-  cloud: 'pebble-4',
-  ghost: 'pebble-5',
-  star: 'pebble-6',
-  sprout: 'pebble-7',
-};
-
-export function normalizeBotAvatar(avatar?: string): BotAvatarKind {
-  const s = String(avatar || '').trim().toLowerCase();
-  if (!s || s === 'blob') return 'blob';
-  if (s in LEGACY_AVATAR_MAP) return LEGACY_AVATAR_MAP[s];
-  if ((BOT_AVATARS as readonly string[]).includes(s)) return s as BotAvatarKind;
-  return 'blob';
-}
-
-export function hashStr(s: string): number {
-  let h = 2166136261;
-  for (const c of String(s)) {
-    h = Math.imul(h ^ (c.codePointAt(0) || 0), 16777619);
-  }
-  return h >>> 0;
-}
+export { normalizePebbleAvatar as normalizeBotAvatar, randomPebbleAvatar } from './pebbleCore.js';
+import { pebbleHash as hashStr } from './pebbleCore.js';
+export { hashStr };
 
 export function contrastText(hex: string): string {
   const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim());

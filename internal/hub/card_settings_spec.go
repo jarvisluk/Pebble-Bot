@@ -44,14 +44,8 @@ var (
 		{Value: "attach", LabelKey: "browserModeAttach"},
 	}
 	botAvatarChoices = []state.ChatCardChoice{
-		{Value: "blob", Label: "blob"},
-		{Value: "pebble-1", Label: "pebble-1"},
-		{Value: "pebble-2", Label: "pebble-2"},
-		{Value: "pebble-3", Label: "pebble-3"},
-		{Value: "pebble-4", Label: "pebble-4"},
-		{Value: "pebble-5", Label: "pebble-5"},
-		{Value: "pebble-6", Label: "pebble-6"},
-		{Value: "pebble-7", Label: "pebble-7"},
+		{Value: "blob", LabelKey: "avBlob"},
+		{Value: "shuffle", LabelKey: "avShuffle"},
 	}
 	memoryCoexistenceChoices = []state.ChatCardChoice{
 		{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"},
@@ -404,6 +398,9 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 			return "auto", nil
 		}
 		if key == "bot.avatar" {
+			if strings.EqualFold(strings.TrimSpace(s), "shuffle") {
+				return config.RandomBotAvatar(), nil
+			}
 			norm, err := config.NormalizeBotAvatar(s)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
