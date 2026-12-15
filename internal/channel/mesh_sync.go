@@ -174,6 +174,13 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		if mn := s.hub.MeshNode(); mn != nil && pid != mn.PeerID() {
 			if len(addrs) > 0 {
 				mn.AddPeer(pid, addrs...)
+				if curAddr := mn.PeerRemoteAddr(pid); curAddr != nil && tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLAN && tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLoopback {
+					go func(nodeRef *mesh.Node, targetPeer mesh.PeerID) {
+						uctx, ucancel := context.WithTimeout(s.serverBaseContext(), 2*time.Second)
+						defer ucancel()
+						nodeRef.UpgradePeerToDirectLAN(uctx, targetPeer)
+					}(mn, pid)
+				}
 			}
 			if tailcatAddr != "" {
 				mn.AddPeerUnderlay(pid, tunnel.TailcatUnderlayKind, tailcatAddr)

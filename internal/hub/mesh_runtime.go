@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -460,7 +461,19 @@ func (h *Hub) MeshStatus() MeshStatus {
 	st.TailcatAddr = mn.AdvertisedTailcatAddr()
 	st.Security = &MeshSecurityStatus{KEX: mesh.CurveIDName(tls.X25519MLKEM768), PostQuantumKEX: true, IdentityAuth: "Ed25519+" + strings.ToUpper(mesh.PQSignatureAlgorithm), PQPubKeyFingerprint: mn.Identity().PQPublicKeyFingerprint()}
 	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
-		st.ListenAddrs = []string{la.String()}
+		raw := strings.TrimSpace(la.String())
+		if host, port, err := net.SplitHostPort(raw); err == nil && port != "" {
+			h := strings.Trim(strings.TrimSpace(host), "[]")
+			ip := net.ParseIP(h)
+			if h == "" || h == "0.0.0.0" || h == "::" || (ip != nil && ip.IsUnspecified()) {
+				for _, lanIP := range mesh.CollectLANIPv4s() {
+					st.ListenAddrs = append(st.ListenAddrs, net.JoinHostPort(lanIP.String(), port))
+				}
+			}
+		}
+		if len(st.ListenAddrs) == 0 {
+			st.ListenAddrs = []string{raw}
+		}
 	}
 	if peers := mn.ConnectedPeers(); len(peers) > 0 {
 		st.ConnectedPeers = make([]string, 0, len(peers))

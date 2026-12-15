@@ -1,0 +1,729 @@
+package channel
+
+import (
+	"bot-hub/internal/desktop"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/tunnel"
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"github.com/coder/websocket"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	meshVideoStreamMsgJSON   byte = 0x01
+	meshVideoStreamMsgBinary byte = 0x02
+
+	meshVideoStreamHeaderLen       = 5
+	meshVideoStreamMaxJSON         = 64 << 10
+	meshVideoStreamMaxBinary       = 16 << 20
+	meshVideoStreamHandshakeWindow = 5 * time.Second
+	meshVideoStreamMaxDeltas       = 8
+)
+
+type meshStreamDeadliner interface {
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+type meshStreamWriter struct {
+	w            io.Writer
+	dl           meshStreamDeadliner
+	writeTimeout time.Duration
+	writeMu      sync.Mutex
+	ctrlPending  atomic.Int32
+	ctrlDone     chan struct{}
+	ctrlMu       sync.Mutex
+}
+
+func newMeshStreamWriter(w io.Writer, writeTimeout time.Duration) *meshStreamWriter {
+	if writeTimeout <= 0 {
+		writeTimeout = v2VideoWriteTimeout
+	}
+	dl, _ := w.(meshStreamDeadliner)
+	return &meshStreamWriter{w: w, dl: dl, writeTimeout: writeTimeout}
+}
+
+func writeMeshVideoFrameRaw(w io.Writer, dl meshStreamDeadliner, timeout time.Duration, kind byte, payload []byte) error {
+	var hdr [meshVideoStreamHeaderLen]byte
+	hdr[0] = kind
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
+	if dl != nil && timeout > 0 {
+		_ = dl.SetWriteDeadline(time.Now().Add(timeout))
+		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
+	}
+	if _, err := w.Write(hdr[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readMeshVideoFrameRaw(r io.Reader, dl meshStreamDeadliner, timeout time.Duration) (byte, []byte, error) {
+	if dl != nil && timeout > 0 {
+		_ = dl.SetReadDeadline(time.Now().Add(timeout))
+		defer func() { _ = dl.SetReadDeadline(time.Time{}) }()
+	}
+	var hdr [meshVideoStreamHeaderLen]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	kind := hdr[0]
+	n := binary.BigEndian.Uint32(hdr[1:5])
+	switch kind {
+	case meshVideoStreamMsgJSON:
+		if n > meshVideoStreamMaxJSON {
+			return 0, nil, fmt.Errorf("mesh video json frame too large: %d", n)
+		}
+	case meshVideoStreamMsgBinary:
+		if n > meshVideoStreamMaxBinary {
+			return 0, nil, fmt.Errorf("mesh video binary frame too large: %d", n)
+		}
+	default:
+		return 0, nil, fmt.Errorf("unknown mesh video stream frame kind 0x%02x", kind)
+	}
+	payload := make([]byte, n)
+	if n > 0 {
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return 0, nil, err
+		}
+	}
+	return kind, payload, nil
+}
+
+func (mw *meshStreamWriter) writeJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return mw.writeRawJSON(b)
+}
+
+func (mw *meshStreamWriter) writeRawJSON(b []byte) error {
+	mw.ctrlMu.Lock()
+	if mw.ctrlPending.Add(1) == 1 {
+		mw.ctrlDone = make(chan struct{})
+	}
+	mw.ctrlMu.Unlock()
+	defer func() {
+		mw.ctrlMu.Lock()
+		if mw.ctrlPending.Add(-1) == 0 && mw.ctrlDone != nil {
+			close(mw.ctrlDone)
+			mw.ctrlDone = nil
+		}
+		mw.ctrlMu.Unlock()
+	}()
+	mw.writeMu.Lock()
+	defer mw.writeMu.Unlock()
+	return writeMeshVideoFrameRaw(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgJSON, b)
+}
+
+func (mw *meshStreamWriter) writeBinary(ctx context.Context, payload []byte) (time.Duration, error) {
+	for mw.ctrlPending.Load() > 0 {
+		mw.ctrlMu.Lock()
+		ch := mw.ctrlDone
+		mw.ctrlMu.Unlock()
+		if ch == nil {
+			break
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	t0 := time.Now()
+	mw.writeMu.Lock()
+	defer mw.writeMu.Unlock()
+	err := writeMeshVideoFrameRaw(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgBinary, payload)
+	return time.Since(t0), err
+}
+
+func desktopTransportFromMeshStream(stream io.ReadWriteCloser) desktop.TransportClass {
+	nc, ok := stream.(net.Conn)
+	if !ok || nc == nil {
+		return desktop.TransportWAN
+	}
+	switch tunnel.ClassifyMeshRemoteAddr(nc.RemoteAddr()) {
+	case tunnel.ClassLoopback, tunnel.ClassLAN:
+		return desktop.TransportLAN
+	case tunnel.ClassRelay:
+		return desktop.TransportTailcat
+	default:
+		return desktop.TransportWAN
+	}
+}
+
+func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
+	if b == nil || b.srv == nil || peer.IsZero() || stream == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.wg.Add(1)
+	b.mu.Unlock()
+	defer b.wg.Done()
+
+	ctx, cancel := context.WithCancel(b.ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-connCtx.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	reader := bufio.NewReaderSize(stream, 64<<10)
+	dl, _ := stream.(meshStreamDeadliner)
+	mw := newMeshStreamWriter(stream, b.srv.v2VideoWriteDeadline())
+
+	kind, rawReq, err := readMeshVideoFrameRaw(reader, dl, meshVideoStreamHandshakeWindow)
+	if err != nil || kind != meshVideoStreamMsgJSON {
+		return
+	}
+	var req peerDesktopMeshStartReq
+	if err := json.Unmarshal(rawReq, &req); err != nil {
+		_ = mw.writeJSON(NewV2ErrorMsg("invalid_request", "invalid mesh video start request"))
+		return
+	}
+
+	slot := strings.TrimSpace(req.Slot)
+	target, canonical, _ := b.targetForSlot(slot)
+	if !b.srv.peerDesktopViewAllowed() {
+		_ = mw.writeJSON(V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: ErrCodePeerViewDisabled, Error: V2ErrorMessage(ErrCodePeerViewDisabled)})
+		_ = mw.writeJSON(NewV2ErrorMsg(ErrCodePeerViewDisabled, V2ErrorMessage(ErrCodePeerViewDisabled)))
+		return
+	}
+
+	eng, err := b.srv.localDeskPool().ForSlot(slot)
+	if err != nil {
+		code := cmp.Or(mapDesktopErrorCode(err), ErrCodeUnsupportedSlot)
+		_ = mw.writeJSON(NewV2ErrorMsg(code, err.Error()))
+		return
+	}
+
+	releaseViewer, ok := b.srv.acquireDesktopV2Viewer(canonical)
+	if !ok {
+		_ = mw.writeJSON(NewV2ErrorMsg(ErrCodeTooManyViewers, ""))
+		return
+	}
+	defer releaseViewer()
+
+	b.activeStreamConns.Add(1)
+	defer b.activeStreamConns.Add(-1)
+
+	reqCodec := b.srv.resolveRequestedV2VideoCodec(req.Codec)
+	if reqCodec == "jpeg" {
+		reqCodec = "h264"
+	}
+	peerTransport := desktopTransportFromMeshStream(stream)
+	effTransport := peerTransport
+	if clientTransport, ok := desktop.ParseTransportClass(req.TransportClass); ok {
+		effTransport = desktop.MinTransportClass(peerTransport, clientTransport)
+	}
+	cleanReqPreset := strings.ToLower(strings.TrimSpace(req.Preset))
+	if cleanReqPreset == "balanced" {
+		cleanReqPreset = ""
+	}
+	qos := b.srv.newV2QoSController(desktop.QoSOptions{RequestedPreset: cleanReqPreset, Transport: effTransport, MaxViewportDim: max(req.MaxW, req.MaxH)})
+
+	var mu sync.Mutex
+	var streamCtrl desktop.StreamControl
+	var streamCancel context.CancelFunc
+	var reconfigure, paused bool
+	var wireEpoch uint16
+	var lastFPS = 60
+	resumeCh := make(chan struct{}, 1)
+
+	emitQoS := func(epoch uint16, preset string, fps, kbps int) {
+		if epoch == 0 {
+			return
+		}
+		if fps <= 0 {
+			_, cfg := desktop.ResolveVideoPreset(preset)
+			fps = cfg.FPS
+		}
+		_ = mw.writeJSON(V2VideoQoSMsg{Type: "video_qos", StreamEpoch: epoch, Preset: preset, FPS: fps, BitrateKbps: kbps})
+	}
+
+	go func() {
+		defer cancel()
+		for {
+			mkind, data, rerr := readMeshVideoFrameRaw(reader, nil, 0)
+			if rerr != nil {
+				return
+			}
+			if mkind != meshVideoStreamMsgJSON {
+				continue
+			}
+			var msg V2VideoClientMsg
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
+			case "ping":
+				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: msg.TS})
+			case "keyframe":
+				b.pliRecv.Add(1)
+				mu.Lock()
+				ctrl := streamCtrl
+				mu.Unlock()
+				if ctrl != nil {
+					ctrl.ForceKeyframe()
+				}
+			case "pause":
+				var cancelFn context.CancelFunc
+				mu.Lock()
+				if !paused {
+					paused, cancelFn = true, streamCancel
+				}
+				mu.Unlock()
+				if cancelFn != nil {
+					cancelFn()
+				}
+			case "resume":
+				mu.Lock()
+				wasPaused := paused
+				paused = false
+				mu.Unlock()
+				if wasPaused {
+					select {
+					case resumeCh <- struct{}{}:
+					default:
+					}
+				}
+			case "profile":
+				maxDim := max(msg.MaxWidth, msg.MaxHeight)
+				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
+					var cancelFn context.CancelFunc
+					mu.Lock()
+					reconfigure, cancelFn = true, streamCancel
+					mu.Unlock()
+					if cancelFn != nil {
+						cancelFn()
+					}
+				} else if action.BitrateChanged {
+					mu.Lock()
+					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
+					mu.Unlock()
+					if ctrl != nil {
+						ctrl.SetBitrate(action.NewBitrateKbps)
+					}
+					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+				}
+			case "qos_feedback":
+				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
+					var cancelFn context.CancelFunc
+					mu.Lock()
+					reconfigure, cancelFn = true, streamCancel
+					mu.Unlock()
+					if cancelFn != nil {
+						cancelFn()
+					}
+				} else if action.BitrateChanged {
+					mu.Lock()
+					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
+					mu.Unlock()
+					if ctrl != nil {
+						ctrl.SetBitrate(action.NewBitrateKbps)
+					}
+					emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+				}
+			}
+		}
+	}()
+
+	subscribeV2 := func(sctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onPacket func(desktop.VideoPacketV2) error) error {
+		if hooks := b.srv.v2LocalHooks; hooks != nil && hooks.streamHub != nil {
+			return hooks.streamHub.SubscribeV2(sctx, preset, codec, onMeta, onReady, onPacket)
+		}
+		return eng.SubscribeVideoStreamV2(sctx, preset, codec, onMeta, onReady, onPacket)
+	}
+
+	for ctx.Err() == nil {
+		mu.Lock()
+		isPaused := paused
+		mu.Unlock()
+		if isPaused {
+			select {
+			case <-ctx.Done():
+				return
+			case <-resumeCh:
+				continue
+			}
+		}
+		preset := qos.CurrentPreset()
+		_, presetCfg := desktop.ResolveVideoPreset(preset)
+		sctx, scancel := context.WithCancel(ctx)
+		mu.Lock()
+		streamCancel, streamCtrl, reconfigure, lastFPS = scancel, nil, false, presetCfg.FPS
+		mu.Unlock()
+
+		var subEpochMapped bool
+		var lastSubEpoch uint16
+		var readySentThisSub bool
+		var lastMeta desktop.H264Meta
+
+		nextWireEpoch := func() uint16 {
+			mu.Lock()
+			wireEpoch++
+			if wireEpoch == 0 {
+				wireEpoch = 1
+			}
+			ep := wireEpoch
+			mu.Unlock()
+			return ep
+		}
+		currentWireEpoch := func() uint16 {
+			mu.Lock()
+			ep := wireEpoch
+			mu.Unlock()
+			return ep
+		}
+		sendVideoReady := func(ep uint16, codecName string, meta desktop.H264Meta) error {
+			c := strings.ToLower(strings.TrimSpace(codecName))
+			if c == "" {
+				c = reqCodec
+			}
+			fps := meta.FPS
+			if fps <= 0 {
+				fps = presetCfg.FPS
+			}
+			mu.Lock()
+			lastFPS = fps
+			mu.Unlock()
+			return mw.writeJSON(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: "mesh/quic-stream", TransportClass: string(effTransport)})
+		}
+
+		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			lastMeta = meta
+			if !subEpochMapped && !readySentThisSub {
+				ep := nextWireEpoch()
+				readySentThisSub = true
+				return sendVideoReady(ep, meta.Codec, meta)
+			}
+			return nil
+		},
+			func(ctrl desktop.StreamControl) {
+				mu.Lock()
+				streamCtrl = ctrl
+				mu.Unlock()
+				if ctrl != nil {
+					if kbps := qos.CurrentBitrateKbps(); kbps > 0 {
+						ctrl.SetBitrate(kbps)
+					}
+				}
+			},
+			func(pkt desktop.VideoPacketV2) error {
+				if sctx.Err() != nil {
+					return sctx.Err()
+				}
+				var ep uint16
+				if !subEpochMapped {
+					subEpochMapped, lastSubEpoch = true, pkt.Epoch
+					if !readySentThisSub {
+						ep = nextWireEpoch()
+						readySentThisSub = true
+						if err := sendVideoReady(ep, V2CodecName(pkt.Codec), lastMeta); err != nil {
+							return err
+						}
+					} else {
+						ep = currentWireEpoch()
+					}
+				} else if pkt.Epoch != lastSubEpoch {
+					lastSubEpoch = pkt.Epoch
+					ep = nextWireEpoch()
+					if err := sendVideoReady(ep, V2CodecName(pkt.Codec), lastMeta); err != nil {
+						return err
+					}
+				} else {
+					ep = currentWireEpoch()
+				}
+				wireBytes, encErr := encodeVideoPacketV2ToWire(pkt, ep, lastMeta)
+				if encErr != nil {
+					return encErr
+				}
+				writeDur, werr := mw.writeBinary(sctx, wireBytes)
+				if werr != nil {
+					return werr
+				}
+				b.framesSent.Add(1)
+				if pkt.Kind == desktop.PacketVideoFrame {
+					action := qos.OnFrameWrite(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					if action.PresetChanged {
+						mu.Lock()
+						reconfigure = true
+						mu.Unlock()
+						scancel()
+						return nil
+					}
+					if action.BitrateChanged {
+						mu.Lock()
+						ctrl, fps := streamCtrl, lastFPS
+						mu.Unlock()
+						if ctrl != nil {
+							ctrl.SetBitrate(action.NewBitrateKbps)
+						}
+						emitQoS(ep, qos.CurrentPreset(), fps, action.NewBitrateKbps)
+					}
+				}
+				return nil
+			},
+		)
+		scancel()
+		mu.Lock()
+		streamCancel = nil
+		needRestart, nowPaused := reconfigure, paused
+		mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		if needRestart || nowPaused {
+			continue
+		}
+		if subErr != nil {
+			code := mapDesktopErrorCode(subErr)
+			_ = mw.writeJSON(NewV2ErrorMsg(code, subErr.Error()))
+			return
+		}
+	}
+}
+
+func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Context, conn *websocket.Conn, bridge *DesktopMeshBridge, mn *mesh.Node, remotePeer mesh.PeerID, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
+	openCtx, openCancel := context.WithTimeout(parentCtx, 4*time.Second)
+	stream, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
+	openCancel()
+	if err != nil {
+		return false
+	}
+
+	writeTimeout := s.v2VideoWriteDeadline()
+	mw := newMeshStreamWriter(stream, writeTimeout)
+	startReq := peerDesktopMeshStartReq{
+		PeerID:         mn.PeerID().String(),
+		Slot:           spec.VirtualSlot,
+		Codec:          rawCodec,
+		Preset:         reqPreset,
+		MaxW:           reqMaxW,
+		MaxH:           reqMaxH,
+		TransportClass: string(transportClass),
+	}
+	if err := mw.writeJSON(startReq); err != nil {
+		_ = stream.Close()
+		return false
+	}
+
+	reader := bufio.NewReaderSize(stream, 256<<10)
+	dl, _ := stream.(meshStreamDeadliner)
+	firstKind, firstData, err := readMeshVideoFrameRaw(reader, dl, meshVideoStreamHandshakeWindow)
+	if err != nil {
+		_ = stream.Close()
+		return false
+	}
+
+	defer func() { _ = stream.Close() }()
+
+	sctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	var qMu sync.Mutex
+	var ctrlQueue []peerVideoFrame
+	var cfgFrame, keyFrame, stillFrame *peerVideoFrame
+	var deltaQueue []peerVideoFrame
+	var needKey, peerDone bool
+	var peerErr error
+	var lastKeyReqAt time.Time
+	qNotify := make(chan struct{}, 1)
+	notifyWriter := func() {
+		select {
+		case qNotify <- struct{}{}:
+		default:
+		}
+	}
+	requestPeerKeyframe := func() {
+		now := time.Now()
+		qMu.Lock()
+		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
+			qMu.Unlock()
+			return
+		}
+		lastKeyReqAt = now
+		qMu.Unlock()
+		go func() {
+			_ = mw.writeRawJSON([]byte(`{"type":"keyframe"}`))
+		}()
+	}
+	enqueuePeerMsg := func(kind byte, data []byte) {
+		if kind == meshVideoStreamMsgJSON {
+			qMu.Lock()
+			ctrlQueue = append(ctrlQueue, peerVideoFrame{typ: websocket.MessageText, data: data})
+			qMu.Unlock()
+			notifyWriter()
+			return
+		}
+		if bridge != nil {
+			bridge.framesRecv.Add(1)
+		}
+		f := peerVideoFrame{typ: websocket.MessageBinary, data: data}
+		hdr, perr := DecodeV2FrameHeader(data)
+		if perr != nil {
+			qMu.Lock()
+			ctrlQueue = append(ctrlQueue, f)
+			qMu.Unlock()
+			notifyWriter()
+			return
+		}
+		var wantKey bool
+		qMu.Lock()
+		switch hdr.MsgType {
+		case V2MsgCodecConfig:
+			cp := f
+			cfgFrame, deltaQueue = &cp, deltaQueue[:0]
+		case V2MsgStillJPEG:
+			cp := f
+			stillFrame = &cp
+		case V2MsgVideoFrame:
+			if hdr.Flags&V2FlagKey != 0 {
+				cp := f
+				keyFrame, deltaQueue, needKey = &cp, deltaQueue[:0], false
+			} else if !needKey {
+				if len(deltaQueue) < meshVideoStreamMaxDeltas {
+					deltaQueue = append(deltaQueue, f)
+				} else {
+					deltaQueue, needKey, wantKey = deltaQueue[:0], true, true
+				}
+			}
+		default:
+			ctrlQueue = append(ctrlQueue, f)
+		}
+		qMu.Unlock()
+		if wantKey {
+			requestPeerKeyframe()
+		}
+		notifyWriter()
+	}
+
+	popNext := func() (peerVideoFrame, bool, bool, error) {
+		qMu.Lock()
+		defer qMu.Unlock()
+		if len(ctrlQueue) > 0 {
+			f := ctrlQueue[0]
+			ctrlQueue = ctrlQueue[1:]
+			return f, true, false, nil
+		}
+		if cfgFrame != nil {
+			f := *cfgFrame
+			cfgFrame = nil
+			return f, true, false, nil
+		}
+		if keyFrame != nil {
+			f := *keyFrame
+			keyFrame = nil
+			return f, true, false, nil
+		}
+		if stillFrame != nil {
+			f := *stillFrame
+			stillFrame = nil
+			return f, true, false, nil
+		}
+		if len(deltaQueue) > 0 {
+			f := deltaQueue[0]
+			deltaQueue = deltaQueue[1:]
+			return f, true, false, nil
+		}
+		return peerVideoFrame{}, false, peerDone, peerErr
+	}
+
+	enqueuePeerMsg(firstKind, firstData)
+
+	type pumpResult struct {
+		err error
+	}
+	resCh := make(chan pumpResult, 2)
+	var readerWG sync.WaitGroup
+	readerWG.Add(1)
+	go func() {
+		defer readerWG.Done()
+		for {
+			mkind, data, rerr := readMeshVideoFrameRaw(reader, nil, 0)
+			if rerr != nil {
+				qMu.Lock()
+				peerDone, peerErr = true, rerr
+				qMu.Unlock()
+				notifyWriter()
+				return
+			}
+			enqueuePeerMsg(mkind, data)
+		}
+	}()
+
+	go func() {
+		for {
+			for {
+				f, ok, done, perr := popNext()
+				if !ok {
+					if done {
+						resCh <- pumpResult{err: perr}
+						return
+					}
+					break
+				}
+				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
+				werr := conn.Write(wctx, f.typ, f.data)
+				wcancel()
+				if werr != nil {
+					resCh <- pumpResult{err: werr}
+					return
+				}
+			}
+			select {
+			case <-sctx.Done():
+				resCh <- pumpResult{err: sctx.Err()}
+				return
+			case <-qNotify:
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			typ, data, rerr := conn.Read(sctx)
+			if rerr != nil {
+				resCh <- pumpResult{err: rerr}
+				return
+			}
+			if typ != websocket.MessageText {
+				continue
+			}
+			if werr := mw.writeRawJSON(data); werr != nil {
+				resCh <- pumpResult{err: werr}
+				return
+			}
+		}
+	}()
+
+	<-resCh
+	cancel()
+	_ = stream.Close()
+	_ = conn.CloseNow()
+	<-resCh
+	readerWG.Wait()
+	return true
+}

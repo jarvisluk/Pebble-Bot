@@ -106,9 +106,10 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		return
 	}
 	slot := strings.TrimSpace(req.Slot)
-	displaySlot, transportClass := bridge.ResolveOrAssignDisplaySlot(slot), desktop.TransportClass(strings.ToLower(strings.TrimSpace(req.TransportClass)))
-	if transportClass == "" {
-		transportClass = classifyTransportClass(r)
+	displaySlot, peerClass := bridge.ResolveOrAssignDisplaySlot(slot), classifyTransportClass(r)
+	transportClass := peerClass
+	if hinted, ok := desktop.ParseTransportClass(req.TransportClass); ok {
+		transportClass = desktop.MinTransportClass(peerClass, hinted)
 	}
 	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass}); err != nil {
 		code, status := mapDesktopErrorCode(err), http.StatusBadRequest
@@ -236,6 +237,21 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
+	if curAddr := mn.PeerRemoteAddr(remotePeer); curAddr != nil {
+		if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls != tunnel.ClassLAN && cls != tunnel.ClassLoopback {
+			uctx, ucancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+			upgraded := mn.UpgradePeerToDirectLAN(uctx, remotePeer)
+			ucancel()
+			if !upgraded {
+				pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
+				_ = s.probePeerClusterStatus(pctx, p)
+				pcancel()
+				uctx2, ucancel2 := context.WithTimeout(ctx, 1200*time.Millisecond)
+				_ = mn.UpgradePeerToDirectLAN(uctx2, remotePeer)
+				ucancel2()
+			}
+		}
+	}
 	pingCtx, pingCancel := context.WithTimeout(ctx, 3*time.Second)
 	_, perr := mn.Ping(pingCtx, remotePeer)
 	pingCancel()
@@ -251,6 +267,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	bridge, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(parentCtx, spec.HostID)
 	if !ok {
 		return false
+	}
+	if s.tryServePeerDesktopV2VideoOverStream(parentCtx, conn, bridge, mn, remotePeer, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
+		return true
 	}
 	preSlot := uint16(0)
 	if spec.VirtualSlot != "" {

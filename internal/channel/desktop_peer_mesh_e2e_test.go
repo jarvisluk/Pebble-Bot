@@ -111,7 +111,7 @@ func TestPeerDesktopV2VideoOverQUICDatagramE2E(t *testing.T) {
 		tbIf(vhdr.MsgType == V2MsgCodecConfig, func() { gotConfig = true })
 		tbIf(vhdr.MsgType == V2MsgVideoFrame && vhdr.Flags&V2FlagKey != 0, func() { gotKeyframe = true })
 	}
-	tbFailIf(t, readyBackend != "mesh/quic-datagram", "expected backend mesh/quic-datagram, got %q", readyBackend)
+	tbFailIf(t, readyBackend != "mesh/quic-stream", "expected backend mesh/quic-stream, got %q", readyBackend)
 	time.Sleep(180 * time.Millisecond)
 	beforeKF, beforePLI := ctrl.keyframes.Load(), srvB.DesktopMeshBridge().Stats().PLIReceived
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"keyframe"}`)), "write keyframe request: %v")
@@ -120,7 +120,7 @@ func TestPeerDesktopV2VideoOverQUICDatagramE2E(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	if ctrl.keyframes.Load() <= beforeKF || srvB.DesktopMeshBridge().Stats().PLIReceived <= beforePLI {
-		t.Fatalf("expected keyframe -> QUIC PLI -> ForceKeyframe, kf=%d/%d pli=%d/%d", ctrl.keyframes.Load(), beforeKF, srvB.DesktopMeshBridge().Stats().PLIReceived, beforePLI)
+		t.Fatalf("expected keyframe -> QUIC stream PLI -> ForceKeyframe, kf=%d/%d pli=%d/%d", ctrl.keyframes.Load(), beforeKF, srvB.DesktopMeshBridge().Stats().PLIReceived, beforePLI)
 	}
 	_ = conn.Close(websocket.StatusNormalClosure, "done")
 	stopDeadline := time.Now().Add(4 * time.Second)
@@ -130,6 +130,103 @@ func TestPeerDesktopV2VideoOverQUICDatagramE2E(t *testing.T) {
 	if st := srvB.DesktopMeshBridge().Stats(); st.ActiveVideoStreams != 0 {
 		t.Fatalf("expected ActiveVideoStreams=0 after viewer closed WS, got %+v", st)
 	}
+}
+func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const tok = "peer-mesh-4k-tok"
+	hubB, srvB, _ := newDesktopMeshE2EServer(t, tok, true, nil)
+	const totalFrames = 90
+	const idrBytes = 280 * 1024
+	const deltaBytes = 64 * 1024
+	ctrl := &testFakeStreamCtrl{}
+	fakeHub := desktop.NewStreamHub(func(sctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+		if err := onMeta(desktop.H264Meta{Width: 3840, Height: 2160, LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 60, BitrateKbps: 35000, Preset: preset, Codec: codec, Backend: "sck/hevc"}); err != nil {
+			return err
+		}
+		tbIf(onReady != nil, func() { onReady(ctrl) })
+		for i := 0; i < totalFrames; i++ {
+			var chunk desktop.H264Chunk
+			if i%30 == 0 {
+				chunk = makeTestH264IDRChunk(byte(i+1), idrBytes)
+			} else {
+				chunk = makeTestH264DeltaChunk(byte(i+1), deltaBytes)
+			}
+			if err := onChunk(chunk); err != nil {
+				return err
+			}
+			time.Sleep(3 * time.Millisecond)
+		}
+		<-sctx.Done()
+		return sctx.Err()
+	})
+	defer fakeHub.Close()
+	srvB.v2LocalHooks = &desktopV2LocalHooks{
+		streamHub: fakeHub,
+		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
+			return desktop.DisplayMetrics{LogicalWidth: 1920, LogicalHeight: 1080, PixelWidth: 3840, PixelHeight: 2160}
+		},
+	}
+	meshURLB := peerLoopbackMeshURL(t, hubB)
+	_, _, tsA := newDesktopMeshE2EServer(t, tok, true, func(cfg *config.HubConfig) {
+		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "hostB", Label: "Host B", URL: meshURLB, Token: tok}}
+	})
+	wsURL, hdr := "ws"+strings.TrimPrefix(tsA.URL, "http")+"/api/desktop/v2/video/ws?target=host:hostB&codec=h264&preset=auto", http.Header{"Authorization": []string{"Bearer " + tok}, "Origin": []string{tsA.URL}}
+	conn, _ := tbVal2(websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr}))(t, "dial 4k peer video ws: %v")
+	conn.SetReadLimit(16 << 20)
+	defer conn.CloseNow()
+	var readyPreset, readyBackend string
+	var videoFrames int
+	var totalBytes int64
+	t0 := time.Now()
+	for videoFrames < totalFrames {
+		msgType, data, rerr := conn.Read(ctx)
+		tbFailIf(t, rerr != nil, "read 4k frame %d: %v", videoFrames, rerr)
+		if msgType == websocket.MessageText {
+			var env struct {
+				Type    string `json:"type"`
+				Preset  string `json:"preset"`
+				Backend string `json:"backend"`
+			}
+			if json.Unmarshal(data, &env) == nil && env.Type == "video_ready" {
+				readyPreset, readyBackend = env.Preset, env.Backend
+			}
+			continue
+		}
+		vhdr, payload, derr := DecodeV2Frame(data)
+		tbFailIf(t, derr != nil, "DecodeV2Frame 4k: %v", derr)
+		if vhdr.MsgType == V2MsgVideoFrame {
+			videoFrames++
+			totalBytes += int64(len(payload))
+		}
+	}
+	elapsed := time.Since(t0)
+	mbps := float64(totalBytes*8) / elapsed.Seconds() / 1_000_000.0
+	t.Logf("4K stream E2E: %d frames (%d MB) in %v = %.1f Mbps (preset=%s backend=%s)", videoFrames, totalBytes>>20, elapsed, mbps, readyPreset, readyBackend)
+	tbFailIf(t, readyBackend != "mesh/quic-stream", "expected mesh/quic-stream, got %q", readyBackend)
+	tbFailIf(t, readyPreset != "ultra", "expected LAN auto preset=ultra, got %q", readyPreset)
+	tbFailIf(t, mbps < 40.0, "expected >= 40 Mbps 4K LAN throughput, got %.1f Mbps", mbps)
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+	hubB.MeshNode().HandleStream(mesh.StreamDesktopVideo, nil)
+	connLegacy, _ := tbVal2(websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr}))(t, "dial legacy fallback ws: %v")
+	defer connLegacy.CloseNow()
+	var fallbackBackend string
+	for fallbackBackend == "" {
+		msgType, data, rerr := connLegacy.Read(ctx)
+		tbFailIf(t, rerr != nil, "read legacy fallback ws: %v", rerr)
+		if msgType == websocket.MessageText {
+			var env struct {
+				Type    string `json:"type"`
+				Backend string `json:"backend"`
+			}
+			if json.Unmarshal(data, &env) == nil && env.Type == "video_ready" {
+				fallbackBackend = env.Backend
+			}
+		}
+	}
+	tbFailIf(t, fallbackBackend != "mesh/quic-datagram", "expected legacy fallback backend mesh/quic-datagram, got %q", fallbackBackend)
 }
 func TestPeerDesktopV2ControlOverQUICDatagramAndFocusLeaseE2E(t *testing.T) {
 	t.Parallel()

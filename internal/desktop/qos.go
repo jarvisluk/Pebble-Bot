@@ -52,9 +52,9 @@ func MinTransportClass(a, b TransportClass) TransportClass {
 func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
 	case "ultra":
-		return 10000, 25000, 40000
+		return 10000, 30000, 50000
 	case "high":
-		return 5000, 12000, 20000
+		return 5000, 16000, 25000
 	case "medium":
 		return 1200, 4500, 9000
 	case "low":
@@ -78,11 +78,19 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 		}
 		return "medium", 3000, "high", 10000
 	case TransportLAN:
-		if maxViewportDim > 1920 {
-			return "medium", 6000, "ultra", 35000
+		if maxViewportDim == 0 || maxViewportDim > 2560 {
+			return "ultra", 30000, "ultra", 50000
 		}
-		return "medium", 6000, "high", 18000
-	case TransportTailscale, TransportWAN:
+		if maxViewportDim > 1920 {
+			return "high", 16000, "ultra", 40000
+		}
+		return "high", 14000, "high", 22000
+	case TransportTailscale:
+		if maxViewportDim > 0 && maxViewportDim <= 1080 {
+			return "medium", 4000, "high", 16000
+		}
+		return "high", 10000, "ultra", 35000
+	case TransportWAN:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
 			return "medium", 3200, "high", 10000
 		}
@@ -160,7 +168,6 @@ func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	floorKbps, initKbps, ceilKbps = PresetBitrateBounds(c.curPreset)
 	zzSet(c.transport == TransportCellular && c.curPreset == "low", &floorKbps, 300)
 	zzSet(c.maxCeilingKbps > 0 && ceilKbps > c.maxCeilingKbps, &ceilKbps, c.maxCeilingKbps)
-	zzSet(c.autoMode && c.transport == TransportLAN && c.curPreset == "medium" && ceilKbps > 6000, &ceilKbps, 6000)
 	initKbps, floorKbps = min(initKbps, ceilKbps), min(floorKbps, ceilKbps)
 	return floorKbps, initKbps, ceilKbps
 }

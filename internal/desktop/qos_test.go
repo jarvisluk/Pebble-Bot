@@ -62,13 +62,30 @@ func TestQoSControllerLANRampUpToHighAndUltra(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
-	lan := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportLAN, MaxViewportDim: 2560, Now: clock})
-	tbLazyF(t, lan.CurrentPreset() != "medium" || lan.CurrentBitrateKbps() != 6000, "LAN auto initial = (%s, %d), want (medium, 6000)", func() []any { return []any{lan.CurrentPreset(), lan.CurrentBitrateKbps()} })
-	_ = lan.OnFrameWrite(5*time.Millisecond, true, 60_000)
-	now = now.Add(3100 * time.Millisecond)
-	if act := lan.OnFrameWrite(4*time.Millisecond, false, 10_000); !act.PresetChanged || act.NewPreset != "high" || lan.CurrentBitrateKbps() != 12000 {
-		t.Fatalf("expected LAN step-up to high @ 12000 after 3s smooth, got act=%+v cur=(%s,%d)", act, lan.CurrentPreset(), lan.CurrentBitrateKbps())
+	lanUnconstrained := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportLAN, MaxViewportDim: 0, Now: clock})
+	tbLazyF(t, lanUnconstrained.CurrentPreset() != "ultra" || lanUnconstrained.CurrentBitrateKbps() != 30000, "LAN unconstrained auto initial = (%s, %d), want (ultra, 30000)", func() []any { return []any{lanUnconstrained.CurrentPreset(), lanUnconstrained.CurrentBitrateKbps()} })
+	_ = lanUnconstrained.OnFrameWrite(5*time.Millisecond, true, 200_000)
+	for i := 0; i < 4; i++ {
+		now = now.Add(3100 * time.Millisecond)
+		_ = lanUnconstrained.OnFrameWrite(3*time.Millisecond, false, 40_000)
 	}
+	tbLazyF(t, lanUnconstrained.CurrentPreset() != "ultra" || lanUnconstrained.CurrentBitrateKbps() != 50000, "LAN unconstrained should ramp to 50000 kbps @ ultra, got (%s, %d)", func() []any { return []any{lanUnconstrained.CurrentPreset(), lanUnconstrained.CurrentBitrateKbps()} })
+
+	now2 := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
+	lan := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportLAN, MaxViewportDim: 2560, Now: func() time.Time { return now2 }})
+	tbLazyF(t, lan.CurrentPreset() != "high" || lan.CurrentBitrateKbps() != 16000, "LAN 2560 auto initial = (%s, %d), want (high, 16000)", func() []any { return []any{lan.CurrentPreset(), lan.CurrentBitrateKbps()} })
+	_ = lan.OnFrameWrite(5*time.Millisecond, true, 80_000)
+	for i := 0; i < 4 && lan.CurrentPreset() != "ultra"; i++ {
+		now2 = now2.Add(3100 * time.Millisecond)
+		_ = lan.OnFrameWrite(4*time.Millisecond, false, 20_000)
+	}
+	if lan.CurrentPreset() != "ultra" || lan.CurrentBitrateKbps() < 25000 {
+		t.Fatalf("expected LAN 2560 to step up to ultra, got (%s, %d)", lan.CurrentPreset(), lan.CurrentBitrateKbps())
+	}
+
+	lan1080 := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportLAN, MaxViewportDim: 1920, Now: clock})
+	tbLazyF(t, lan1080.CurrentPreset() != "high" || lan1080.CurrentBitrateKbps() != 14000, "LAN 1080p auto initial = (%s, %d), want (high, 14000)", func() []any { return []any{lan1080.CurrentPreset(), lan1080.CurrentBitrateKbps()} })
+
 	tcNow := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
 	tc := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportTailcat, Now: func() time.Time { return tcNow }})
 	_ = tc.OnFrameWrite(10*time.Millisecond, true, 40_000)

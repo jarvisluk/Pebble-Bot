@@ -590,7 +590,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	var lastKeyReqAt time.Time
 	var qNotify = make(chan struct{}, 1)
 	var readerWG sync.WaitGroup
-	const maxPeerSpliceDeltas = 3
+	const maxPeerSpliceDeltas = 8
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:

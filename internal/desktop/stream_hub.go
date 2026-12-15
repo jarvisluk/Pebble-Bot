@@ -136,7 +136,7 @@ type streamHubKey struct {
 	codec, preset string
 }
 
-const subQueueDeltaCap = 4
+const subQueueDeltaCap = 8
 
 type subQueue struct {
 	mu                                 sync.Mutex

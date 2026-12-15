@@ -165,4 +165,12 @@ func TestMagicConnStatelessUDPRelayFallback(t *testing.T) {
 		t.Fatalf("remote addr network = %q, want mesh-relay", conn.RemoteAddr().Network())
 	}
 	tbMustf(t, tbDrop1(nodeA.Ping(ctx, idB.PeerID)), "Ping over relay: %v")
+	nodeA.AddPeer(idB.PeerID, "127.0.0.1:1")
+	nodeA.AddPeer(idB.PeerID, nodeB.LocalAddr().String())
+	gotAddrs := nodeA.PeerAddrs(idB.PeerID)
+	tbFailIf(t, len(gotAddrs) != 1 || gotAddrs[0] != nodeB.LocalAddr().String(), "AddPeer should replace stale port on same IP, got %v", gotAddrs)
+	tbFailIf(t, !nodeA.UpgradePeerToDirectLAN(ctx, idB.PeerID), "expected UpgradePeerToDirectLAN to switch from relay to direct UDP")
+	if raddr := nodeA.PeerRemoteAddr(idB.PeerID); raddr == nil || raddr.Network() != "udp" {
+		t.Fatalf("after UpgradePeerToDirectLAN, PeerRemoteAddr = %v, want udp", raddr)
+	}
 }

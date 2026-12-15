@@ -119,11 +119,11 @@ func TestDesktopStreamWSV1HardeningConservativeAutoAndInputErrors(t *testing.T) 
 			gotBinary = true
 		}
 	}
-	if got, _ := gotMeta["preset"].(string); got != "medium" {
-		t.Fatalf("v1 auto initial preset = %q, want medium", got)
+	if got, _ := gotMeta["preset"].(string); got != "ultra" {
+		t.Fatalf("v1 auto initial preset = %q, want ultra", got)
 	}
-	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps > 6000 {
-		t.Fatalf("v1 auto initial bitrateKbps = %v, want <= 6000", kbps)
+	if kbps, _ := gotMeta["bitrateKbps"].(float64); kbps < 25000 || kbps > 50000 {
+		t.Fatalf("v1 auto initial bitrateKbps = %v, want [25000, 50000]", kbps)
 	}
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"congestion"}`)), "write congestion: %v")
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":7,"event":{"kind":"click","x":100,"y":100}}`)), "write click input: %v")

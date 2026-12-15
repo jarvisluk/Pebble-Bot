@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultRecvQueueSize            = 1024
+	defaultRecvQueueSize            = 4096
 	maxUDPPacketSize                = 65535
 	relayTypeRegister          byte = 0x01
 	relayTypeForward           byte = 0x02
@@ -113,6 +113,25 @@ type MagicConn struct {
 	deadlineChanged chan struct{}
 }
 
+func tuneUDPSocketBuffers(pc net.PacketConn) {
+	if pc == nil {
+		return
+	}
+	if sr, ok := pc.(interface{ SetReadBuffer(int) error }); ok {
+		for _, sz := range []int{4 << 20, 2 << 20, 1 << 20} {
+			if sr.SetReadBuffer(sz) == nil {
+				break
+			}
+		}
+	}
+	if sw, ok := pc.(interface{ SetWriteBuffer(int) error }); ok {
+		for _, sz := range []int{4 << 20, 2 << 20, 1 << 20} {
+			if sw.SetWriteBuffer(sz) == nil {
+				break
+			}
+		}
+	}
+}
 func NewMagicConn(listenAddr string, udpConn net.PacketConn, relay RelayTransport) (*MagicConn, error) {
 	if udpConn == nil {
 		if strings.TrimSpace(listenAddr) == "" {
@@ -124,6 +143,7 @@ func NewMagicConn(listenAddr string, udpConn net.PacketConn, relay RelayTranspor
 		}
 		udpConn = pc
 	}
+	tuneUDPSocketBuffers(udpConn)
 	ctx, cancel := context.WithCancel(context.Background())
 	mc := &MagicConn{udp: udpConn, ctx: ctx, canc: cancel, recv: make(chan inboundPacket, defaultRecvQueueSize), underlays: make(map[string]PacketUnderlay), underlayCancels: make(map[string]context.CancelFunc), deadlineChanged: make(chan struct{})}
 	mc.wg.Add(1)

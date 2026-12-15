@@ -391,11 +391,11 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, avgNum);
         CFRelease(avgNum);
     }
-    int64_t peakBytesPerWindow = (avgBps * 3) / 64;
-    if (peakBytesPerWindow < 24576) {
-        peakBytesPerWindow = 24576;
+    int64_t peakBytesPerWindow = (avgBps * 3) / 16;
+    if (peakBytesPerWindow < 65536) {
+        peakBytesPerWindow = 65536;
     }
-    double windowSec = 0.25;
+    double windowSec = 1.0;
     CFNumberRef limitBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &peakBytesPerWindow);
     CFNumberRef limitSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &windowSec);
     if (limitBytes && limitSec) {
@@ -590,7 +590,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
         cfg.minimumFrameInterval = CMTimeMake(1, cap.fps);
         cfg.showsCursor = YES;
-        cfg.queueDepth = 2;
+        cfg.queueDepth = 4;
         if (@available(macOS 13.0, *)) {
             cfg.capturesAudio = NO;
         }

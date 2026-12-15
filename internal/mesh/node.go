@@ -17,7 +17,7 @@ import (
 
 type StreamKind byte
 
-const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding, StreamPortProxy, StreamTaskTrace StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C
+const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding, StreamPortProxy, StreamTaskTrace, StreamDesktopVideo StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D
 const streamHeaderReadTimeout = 5 * time.Second
 const errCodeNodeClosing, errCodePQCAuthFailed, errCodePeerRevoked quic.ApplicationErrorCode = 0x00, 0x401, 0x403
 const errCodeUnsupportedKind, errCodeInvalidHeader quic.StreamErrorCode = 0x404, 0x400
@@ -51,11 +51,13 @@ func (k StreamKind) String() string {
 		return "port_proxy"
 	case StreamTaskTrace:
 		return "task_trace"
+	case StreamDesktopVideo:
+		return "desktop_video"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
 }
-func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamTaskTrace }
+func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamDesktopVideo }
 
 type StreamHandler func(ctx context.Context, peer PeerID, stream io.ReadWriteCloser)
 type DatagramHandler func(peer PeerID, hdr DatagramHeader, payload []byte)
@@ -327,23 +329,108 @@ func (n *Node) AddPeer(peer PeerID, addrs ...string) {
 	if peer.IsZero() {
 		return
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	existing := n.peerAddrs[peer]
-	seen := make(map[string]struct{}, len(existing))
-	for _, a := range existing {
-		seen[a] = struct{}{}
-	}
+	fresh := make([]string, 0, len(addrs))
+	freshSeen := make(map[string]struct{}, len(addrs))
+	freshHosts := make(map[string]struct{}, len(addrs))
 	for _, raw := range addrs {
 		a := strings.TrimSpace(raw)
 		if a == "" {
 			continue
 		}
-		if _, ok := seen[a]; !ok {
-			existing, seen[a] = append(existing, a), struct{}{}
+		if _, ok := freshSeen[a]; ok {
+			continue
+		}
+		freshSeen[a] = struct{}{}
+		fresh = append(fresh, a)
+		if h, _, err := net.SplitHostPort(a); err == nil && h != "" {
+			freshHosts[strings.ToLower(strings.Trim(h, "[]"))] = struct{}{}
 		}
 	}
-	n.peerAddrs[peer] = existing
+	if len(fresh) == 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	existing := n.peerAddrs[peer]
+	merged := make([]string, 0, len(fresh)+len(existing))
+	merged = append(merged, fresh...)
+	for _, old := range existing {
+		if _, ok := freshSeen[old]; ok {
+			continue
+		}
+		if h, _, err := net.SplitHostPort(old); err == nil && h != "" {
+			if _, replaced := freshHosts[strings.ToLower(strings.Trim(h, "[]"))]; replaced {
+				continue
+			}
+		}
+		merged = append(merged, old)
+	}
+	n.peerAddrs[peer] = merged
+}
+func (n *Node) PeerRemoteAddr(peer PeerID) net.Addr {
+	if peer.IsZero() {
+		return nil
+	}
+	n.mu.RLock()
+	conn := n.conns[peer]
+	n.mu.RUnlock()
+	if conn == nil || conn.Context().Err() != nil {
+		return nil
+	}
+	return conn.RemoteAddr()
+}
+func isDirectUDPAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	ua, ok := addr.(*net.UDPAddr)
+	return ok && ua != nil
+}
+func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
+	if n == nil || peer.IsZero() || n.isPeerRevoked(peer) {
+		return false
+	}
+	n.mu.RLock()
+	if n.closed {
+		n.mu.RUnlock()
+		return false
+	}
+	cur := n.conns[peer]
+	if cur != nil && cur.Context().Err() == nil && isDirectUDPAddr(cur.RemoteAddr()) {
+		n.mu.RUnlock()
+		return true
+	}
+	addrs := append([]string(nil), n.peerAddrs[peer]...)
+	n.mu.RUnlock()
+	if len(addrs) == 0 {
+		return false
+	}
+	clientTLS, err := ClientTLSConfig(TLSOptions{Identity: n.id, ExpectedPeer: &peer, IsRevoked: n.isPeerRevoked, ALPN: n.alpn})
+	if err != nil {
+		return false
+	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = n.ctx
+	}
+	for _, rawAddr := range addrs {
+		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
+		if rerr != nil || udpAddr == nil || udpAddr.IP == nil || !IsPrivateOrLoopbackIP(udpAddr.IP) {
+			continue
+		}
+		attemptCtx, cancel := context.WithTimeout(baseCtx, 1200*time.Millisecond)
+		_, conn, derr := n.dialAndAttest(attemptCtx, udpAddr, clientTLS, &peer)
+		cancel()
+		if derr != nil {
+			if isFatalSecurityDialErr(derr) || baseCtx.Err() != nil {
+				return false
+			}
+			continue
+		}
+		n.registerConn(peer, conn)
+		return true
+	}
+	return false
 }
 func (n *Node) RemovePeer(peer PeerID) {
 	n.mu.Lock()

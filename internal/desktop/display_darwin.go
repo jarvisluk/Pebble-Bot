@@ -17,6 +17,12 @@ func displayMetricsForID(did C.CGDirectDisplayID) (nativeW, nativeH int, bounds 
 	r := C.CGDisplayBounds(did)
 	pw := int(C.CGDisplayPixelsWide(did))
 	ph := int(C.CGDisplayPixelsHigh(did))
+	if mode := C.CGDisplayCopyDisplayMode(did); mode != 0 {
+		if mpw, mph := int(C.CGDisplayModeGetPixelWidth(mode)), int(C.CGDisplayModeGetPixelHeight(mode)); mpw > 0 && mph > 0 {
+			pw, ph = mpw, mph
+		}
+		C.CGDisplayModeRelease(mode)
+	}
 	if pw <= 0 || ph <= 0 || r.size.width <= 0 || r.size.height <= 0 {
 		return 0, 0, displayBounds{}, false
 	}
