@@ -35,8 +35,7 @@ import ai.pebble.android.data.ModelOptionChoice
 import ai.pebble.android.data.ModelOptionDescriptor
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText
-import ai.pebble.android.data.findGroupedModel
-import ai.pebble.android.data.groupModelVariants
+import ai.pebble.android.data.getModelCatalogIndex
 import ai.pebble.android.data.resolveHarnessDefaultModel
 import ai.pebble.android.ui.settings.ModelPickerSheet
 import ai.pebble.android.ui.settings.installedHarnessList
@@ -163,12 +162,12 @@ internal fun ChatSettingsSheet(
 
     val supportedModes = store.supportedPermissionModes(draftHarness)
     val effectiveDraftPerm = store.clampPermissionMode(draftPermMode, draftHarness)
-    val draftGroupedModels = remember(store.models[draftHarness], store.modelsGeneration, draftHarness) {
-        groupModelVariants(store.models[draftHarness])
+    val draftCatalogIndex = remember(store.models[draftHarness], store.modelNames[draftHarness], store.modelsGeneration, draftHarness) {
+        getModelCatalogIndex(store.models[draftHarness], store.modelNames[draftHarness])
     }
     val effectiveDraftModel = draftModel.ifEmpty { resolveHarnessDefaultModel(draftHarness, store.settings) }
-    val activeThinkingMatch = remember(draftGroupedModels, effectiveDraftModel) {
-        findGroupedModel(draftGroupedModels, effectiveDraftModel)?.takeIf { it.group.hasVariants }
+    val activeThinkingMatch = remember(draftCatalogIndex, effectiveDraftModel) {
+        draftCatalogIndex.match(effectiveDraftModel)?.takeIf { it.group.hasVariants }
     }
     val draftHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == draftHarness }
     val visibleOptionDescriptors = remember(draftHarnessInfo, activeThinkingMatch) {

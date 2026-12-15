@@ -22,6 +22,15 @@ class ModelCatalogIndex(val groups: List<GroupedModel>, val rows: List<ModelCata
         if (target.isEmpty()) return null
         return byModelId[target]
     }
+    fun selectedGroupId(rawModel: String?): String? {
+        val target = rawModel.orEmpty().trim()
+        if (target.isEmpty()) return null
+        return groupIdByModelId[target] ?: target
+    }
+    fun matchesExact(lowerQuery: String): Boolean {
+        if (lowerQuery.isEmpty()) return false
+        return lowerQuery in exactLowerNames
+    }
 }
 private val modelCacheLock = Any()
 private val groupedVariantsCache = java.util.WeakHashMap<List<String>, List<GroupedModel>>()

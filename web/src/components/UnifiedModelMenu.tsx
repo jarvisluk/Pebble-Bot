@@ -223,11 +223,16 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).exactLowerNames.has(lowerQuery));
   }, [trimmedQuery, lowerQuery, harnesses, models, modelNames]);
 
+  const activeThinkingLevelRef = useRef(activeThinkingVariant?.level);
+  const trimmedQueryRef = useRef(trimmedQuery);
+  activeThinkingLevelRef.current = activeThinkingVariant?.level;
+  trimmedQueryRef.current = trimmedQuery;
+
   const handlePickModel = useCallback(
     (harnessId: string, group: GroupedModel) => {
-      updateDraft(harnessId, pickModelVariant(group, activeThinkingVariant?.level, trimmedQuery));
+      updateDraft(harnessId, pickModelVariant(group, activeThinkingLevelRef.current, trimmedQueryRef.current));
     },
-    [updateDraft, activeThinkingVariant?.level, trimmedQuery]
+    [updateDraft]
   );
 
   const showFollowRow =
