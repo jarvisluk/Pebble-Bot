@@ -1235,7 +1235,8 @@ struct RootView: View {
             let shouldResume = resumeTracker.record(phase: mapped)
             hub.setAppActive(new == .active)
             if new == .active {
-                if shouldResume && !resumingFromBackground {
+                let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
+                if (shouldResume || streamNeedsRecovery) && !resumingFromBackground {
                     resumingFromBackground = true
                     Task {
                         defer { resumingFromBackground = false }
@@ -1275,6 +1276,13 @@ struct RootView: View {
         #else
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hub.setAppActive(true)
+            if hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30)) && !resumingFromBackground {
+                resumingFromBackground = true
+                Task {
+                    defer { resumingFromBackground = false }
+                    await hub.resume()
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             hub.setAppActive(false)

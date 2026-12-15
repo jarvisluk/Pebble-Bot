@@ -81,6 +81,16 @@ type HTTPServer struct {
 	autoSyncInFlight         atomic.Bool
 	autoSyncIntervalOverride time.Duration
 
+	fastSyncMu               sync.Mutex
+	fastSyncTimer            *time.Timer
+	fastSyncRunning          bool
+	fastSyncPortable         bool
+	fastSyncMessages         bool
+	fastSyncMsgUIDs          map[string]struct{}
+	fastSyncDebounceOverride time.Duration
+
+	meshReplayMu sync.Mutex
+
 	mediaTicketsMu sync.Mutex
 	mediaTickets   map[string]mediaTicket
 
@@ -594,6 +604,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
+		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
@@ -740,6 +752,11 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 }
 
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.stopFastPeerSync()
+	if s.hub != nil {
+		s.hub.SetOnLocalSyncChange(nil)
+		s.hub.SetOnMeshEventSync(nil)
+	}
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeIntranet()

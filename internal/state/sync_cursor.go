@@ -2,6 +2,7 @@ package state
 
 import (
 	"database/sql"
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -234,15 +235,174 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	return out, next, nil
 }
 
+type ImportMessagesResult struct {
+	Affected    int
+	Inserted    []ChatMessage
+	Updated     []ChatMessage
+	TouchedBots []string
+}
+
+func (r SyncMessageRow) ToChatMessage() ChatMessage {
+	msg := ChatMessage{
+		ID:                     strings.TrimSpace(r.MsgUID),
+		BotID:                  strings.TrimSpace(r.BotID),
+		Role:                   r.Role,
+		From:                   r.Sender,
+		To:                     r.Recipient,
+		Text:                   r.Text,
+		SessionID:              r.SessionID,
+		Turn:                   r.Turn,
+		DurationMs:             r.DurationMs,
+		CostUSD:                r.CostUSD,
+		InputTokens:            r.InputTokens,
+		OutputTokens:           r.OutputTokens,
+		CacheReadTokens:        r.CacheReadTokens,
+		CacheWriteTokens:       r.CacheWriteTokens,
+		ContextTokens:          r.ContextTokens,
+		FirstStepContextTokens: r.FirstStepContextTokens,
+		ClientMsgID:            r.ClientMsgID,
+		OriginHost:             r.OriginHost,
+		CreatedAt:              NormalizeTimestampUTC(r.CreatedAt),
+	}
+	if r.CacheHitRate >= 0 && (r.CacheHitRate > 0 || r.CacheReadTokens > 0 || r.CacheWriteTokens > 0 || r.ContextTokens > 0 || r.FirstStepContextTokens > 0) {
+		v := r.CacheHitRate
+		msg.CacheHitRate = &v
+	}
+	if r.MediaJSON != "" && r.MediaJSON != "[]" {
+		var media []MessageMedia
+		if json.Unmarshal([]byte(r.MediaJSON), &media) == nil && len(media) > 0 {
+			msg.Media = media
+		}
+	}
+	if r.StageJSON != "" {
+		var stage StageRef
+		if json.Unmarshal([]byte(r.StageJSON), &stage) == nil && stage.Kind != "" {
+			msg.Stage = &stage
+		}
+	}
+	if r.CardJSON != "" {
+		var card ChatCard
+		if json.Unmarshal([]byte(r.CardJSON), &card) == nil && card.ID != "" {
+			msg.Card = &card
+		}
+	}
+	if r.ToolsJSON != "" && r.ToolsJSON != "[]" {
+		var tools []string
+		if json.Unmarshal([]byte(r.ToolsJSON), &tools) == nil && len(tools) > 0 {
+			msg.Tools = tools
+		}
+	}
+	if r.RotationJSON != "" {
+		var rot ContextRotationRecord
+		if json.Unmarshal([]byte(r.RotationJSON), &rot) == nil && (rot.ID != "" || rot.OldSessionID != "" || rot.Reason != "") {
+			msg.Rotation = &rot
+		}
+	}
+	return msg
+}
+
+func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]SyncMessageRow, error) {
+	if s == nil || s.reader() == nil || len(uids) == 0 {
+		return nil, nil
+	}
+	clean := make([]string, 0, len(uids))
+	seen := make(map[string]struct{}, len(uids))
+	for _, raw := range uids {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		clean = append(clean, u)
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(clean))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(clean)+1)
+	for _, u := range clean {
+		args = append(args, u)
+	}
+	query := `
+		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
+		       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
+		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
+		FROM messages
+		WHERE msg_uid IN (` + placeholders + `)`
+	excludeOrigin = strings.TrimSpace(excludeOrigin)
+	if excludeOrigin != "" {
+		query += ` AND LOWER(TRIM(origin_host)) != LOWER(?)`
+		args = append(args, excludeOrigin)
+	}
+	query += ` ORDER BY created_at ASC, id ASC`
+	rows, err := s.reader().Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]SyncMessageRow, 0, len(clean))
+	for rows.Next() {
+		var r SyncMessageRow
+		if err := rows.Scan(
+			&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
+			&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON,
+			&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
+			&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON,
+			&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
+	res, err := s.ImportMessagesDetailed(rows)
+	return res.Affected, err
+}
+
+func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesResult, error) {
+	var out ImportMessagesResult
 	if s == nil || s.db == nil || len(rows) == 0 {
-		return 0, nil
+		return out, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	trackDetailed := len(rows) <= 32
+	existingUIDs := make(map[string]struct{})
+	if trackDetailed {
+		validUIDs := make([]any, 0, len(rows))
+		for _, r := range rows {
+			if uid := strings.TrimSpace(r.MsgUID); uid != "" {
+				validUIDs = append(validUIDs, uid)
+			}
+		}
+		if len(validUIDs) > 0 {
+			ph := strings.Repeat("?,", len(validUIDs))
+			ph = ph[:len(ph)-1]
+			qRows, qErr := tx.Query(`SELECT msg_uid FROM messages WHERE msg_uid IN (`+ph+`)`, validUIDs...)
+			if qErr == nil {
+				for qRows.Next() {
+					var uid string
+					if qRows.Scan(&uid) == nil && uid != "" {
+						existingUIDs[uid] = struct{}{}
+					}
+				}
+				_ = qRows.Close()
+			}
+		}
+	}
 
 	stmt, err := tx.Prepare(`
 		INSERT INTO messages(
@@ -284,12 +444,12 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			(messages.rotation_json = '' AND excluded.rotation_json != '')
 	`)
 	if err != nil {
-		return 0, err
+		return out, err
 	}
 	defer stmt.Close()
 
-	inserted := 0
 	touchedBots := make(map[string]struct{})
+	var updatedUIDs []string
 	for _, r := range rows {
 		uid := strings.TrimSpace(r.MsgUID)
 		if uid == "" || strings.TrimSpace(r.BotID) == "" {
@@ -307,27 +467,60 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		if cacheHitRate == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.FirstStepContextTokens == 0 {
 			cacheHitRate = -1
 		}
+		normCreated := NormalizeTimestampUTC(r.CreatedAt)
 		res, err := stmt.Exec(
 			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
 			r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD,
 			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens,
-			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
+			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, normCreated,
 		)
 		if err != nil {
-			return 0, err
+			return out, err
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
-			inserted += int(n)
+			out.Affected += int(n)
 			touchedBots[r.BotID] = struct{}{}
+			if trackDetailed {
+				if _, existed := existingUIDs[uid]; existed {
+					updatedUIDs = append(updatedUIDs, uid)
+				} else {
+					existingUIDs[uid] = struct{}{}
+					r.MediaJSON = mediaJSON
+					r.ToolsJSON = toolsJSON
+					r.CacheHitRate = cacheHitRate
+					r.CreatedAt = normCreated
+					if r.Role != "internal" {
+						out.Inserted = append(out.Inserted, r.ToChatMessage())
+					}
+				}
+			}
+		}
+	}
+	if trackDetailed && len(updatedUIDs) > 0 {
+		for _, uid := range updatedUIDs {
+			row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, uid)
+			if m, sErr := scanMessageRow(row); sErr == nil && m.Role != "internal" {
+				out.Updated = append(out.Updated, m)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return out, err
 	}
-	for bid := range touchedBots {
-		s.bumpBotMessageVersion(bid)
+	if len(touchedBots) > 0 {
+		out.TouchedBots = make([]string, 0, len(touchedBots))
+		for bid := range touchedBots {
+			s.bumpBotMessageVersion(bid)
+			out.TouchedBots = append(out.TouchedBots, bid)
+		}
+		sort.Strings(out.TouchedBots)
 	}
-	return inserted, nil
+	if len(out.Inserted) > 1 {
+		sort.SliceStable(out.Inserted, func(i, j int) bool {
+			return out.Inserted[i].CreatedAt < out.Inserted[j].CreatedAt
+		})
+	}
+	return out, nil
 }
 
 func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]RoutineRun, string, error) {

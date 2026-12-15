@@ -43,6 +43,7 @@ private struct SSEItemsPayload<T: Decodable>: Decodable {
 
 private struct SSESyncMergedPayload: Decodable {
     var messagesSynced: Int?
+    var botIds: [String]?
 }
 
 private struct SSEResyncRequiredPayload: Decodable {
@@ -265,7 +266,7 @@ enum DecodedSSEEvent {
     case updateStatus(UpdateStatus)
     case localEmbedStatus(LocalEmbedStatus)
     case cacheProbeUpdated(CacheProbeJob)
-    case syncMerged(messagesSynced: Int)
+    case syncMerged(messagesSynced: Int, botIds: [String])
     case resyncRequired(epoch: String?, latestSeq: UInt64?)
     case ignored
 }
@@ -436,7 +437,7 @@ enum SSEEventDecoder {
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
         case "sync_merged":
             guard let env = try? decoder.decode(SSEEnvelope<SSESyncMergedPayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .syncMerged(messagesSynced: env.payload.messagesSynced ?? 0))
+            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .syncMerged(messagesSynced: env.payload.messagesSynced ?? 0, botIds: env.payload.botIds ?? []))
         case "resync_required":
             guard let env = try? decoder.decode(SSEEnvelope<SSEResyncRequiredPayload>.self, from: rawData) else { return nil }
             return DecodedSSEFrame(seq: env.seq, epoch: env.payload.epoch, latestSeq: env.payload.latestSeq, event: .resyncRequired(epoch: env.payload.epoch, latestSeq: env.payload.latestSeq))

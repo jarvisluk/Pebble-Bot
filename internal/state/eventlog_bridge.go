@@ -337,9 +337,12 @@ func (b *EventLogBridge) AppendAndRecordMessage(ctx context.Context, msg ChatMes
 
 // ReplayMessagesResult summarizes replaying msg.appended events into state.Store.
 type ReplayMessagesResult struct {
-	EventsRead int
-	Imported   int
-	LastHLC    eventlog.HLC
+	EventsRead  int
+	Imported    int
+	Inserted    []ChatMessage
+	Updated     []ChatMessage
+	TouchedBots []string
+	LastHLC     eventlog.HLC
 }
 
 // ReplayMessages reads msg.appended events in strict HLC order (for a single botID,
@@ -397,11 +400,14 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 	}
 
 	if len(rows) > 0 {
-		imported, err := b.store.ImportMessages(rows)
+		impRes, err := b.store.ImportMessagesDetailed(rows)
 		if err != nil {
 			return res, err
 		}
-		res.Imported = imported
+		res.Imported = impRes.Affected
+		res.Inserted = impRes.Inserted
+		res.Updated = impRes.Updated
+		res.TouchedBots = impRes.TouchedBots
 	}
 	return res, nil
 }

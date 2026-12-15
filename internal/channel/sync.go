@@ -382,11 +382,12 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	msgIns, err := store.ImportMessages(delta.Messages)
+	msgRes, err := store.ImportMessagesDetailed(delta.Messages)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	msgIns := msgRes.Affected
 	runIns, err := store.ImportRoutineRuns(delta.RoutineRuns)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -399,6 +400,9 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	}
 	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
+	}
+	if msgIns > 0 {
+		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, msgIns)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,

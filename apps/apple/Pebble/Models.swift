@@ -760,6 +760,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var liveTurn: LiveTurn?
     var instructions: String?
     var latestStage: StageRef?
+    var lastMessage: ChatMessage? = nil
     var routineErrorCount: Int?
 
     var displayName: String { (name ?? "").isEmpty ? id : name! }
@@ -1876,6 +1877,7 @@ struct RoutineFormDraft {
 struct BotsResp: Decodable {
     var bots: [BotStatus]?
     var server: ServerInfo?
+    var botPreviewsIncluded: Bool? = nil
 }
 struct MessagesResp: Decodable { var messages: [ChatMessage]? }
 struct NodesResp: Decodable { var nodes: [NodeInfo]? }

@@ -212,7 +212,7 @@ let hubEventSession: URLSession = {
     cfg.urlCache = nil
     cfg.urlCredentialStorage = nil
     cfg.httpMaximumConnectionsPerHost = 4
-    cfg.timeoutIntervalForRequest = 3600
+    cfg.timeoutIntervalForRequest = 50
     return URLSession(configuration: cfg)
 }()
 
@@ -867,6 +867,25 @@ final class EventStream {
     private let cursorLock = NSLock()
     private var storedBase: String = ""
     private var storedCursor = SSECursorTracker()
+    private var lastActivityAt: Date? = nil
+
+    private func touchActivity() {
+        cursorLock.lock()
+        lastActivityAt = Date()
+        cursorLock.unlock()
+    }
+
+    func secondsSinceLastActivity(now: Date = Date()) -> TimeInterval? {
+        cursorLock.lock()
+        let ts = lastActivityAt
+        cursorLock.unlock()
+        return ts.map { now.timeIntervalSince($0) }
+    }
+
+    func isStale(threshold: TimeInterval = 35, now: Date = Date()) -> Bool {
+        guard let age = secondsSinceLastActivity(now: now) else { return true }
+        return age >= threshold
+    }
 
     private func initialCursor(for base: String) -> SSECursorTracker {
         cursorLock.lock()
@@ -898,88 +917,130 @@ final class EventStream {
             var openedCount = 0
             var cursor = seedCursor
             let decoder = JSONDecoder()
+            let idleTimeoutSec: TimeInterval = 45
             while !Task.isCancelled {
+                var unauthorized = false
                 do {
                     let lastEventId = cursor.lastEventId
                     let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"
                     guard let url = URL(string: base + eventPath) else { return }
                     var req = URLRequest(url: url)
-                    req.timeoutInterval = 70
+                    req.timeoutInterval = idleTimeoutSec
                     APIClient.attachClientHeaders(&req)
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     if !lastEventId.isEmpty {
                         req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID")
                     }
                     if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-                    let (bytes, resp) = try await hubEventSession.bytes(for: req)
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    if code == 401 {
-                        if Task.isCancelled { return }
-                        await onStatus(false)
-                        if Task.isCancelled { return }
-                        await onUnauthorized()
-                        return
-                    }
-                    if code != 200 { throw HubError(message: "HTTP \(code)") }
-                    var buf: [UInt8] = []
-                    var event = "message"
-                    var eventId = ""
-                    var dataLines: [String] = []
-                    for try await byte in bytes {
-                        if Task.isCancelled { return }
-                        if byte != 10 { buf.append(byte); continue }
-                        var line = String(decoding: buf, as: UTF8.self)
-                        buf.removeAll(keepingCapacity: true)
-                        if line.hasSuffix("\r") { line.removeLast() }
-                        if line.isEmpty {
-                            if Task.isCancelled { return }
-                            if event == "ready" {
-                                delay = 1
-                                openedCount += 1
-                                await onStatus(true)
-                                if openedCount > 1 && lastEventId.isEmpty {
-                                    await onResyncNeeded?()
-                                }
-                            } else if !dataLines.isEmpty {
-                                let rawData = Data(dataLines.joined(separator: "\n").utf8)
-                                if let frame = SSEEventDecoder.decode(event: event, rawData: rawData, decoder: decoder) {
-                                    let needsResync = cursor.observe(
-                                        event: event,
-                                        eventId: eventId,
-                                        payloadSeq: frame.seq,
-                                        payloadEpoch: frame.epoch,
-                                        payloadLatestSeq: frame.latestSeq
-                                    )
-                                    self?.persistCursor(cursor, for: base)
-                                    if case .ignored = frame.event {
-                                    } else {
-                                        await onEvent(frame.event)
-                                    }
-                                    if needsResync {
+                    let readerTask = Task { () throws -> (SSECursorTracker, Int, Bool) in
+                        var localCursor = cursor
+                        var localOpened = openedCount
+                        let (bytes, resp) = try await hubEventSession.bytes(for: req)
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        if code == 401 {
+                            return (localCursor, localOpened, true)
+                        }
+                        if code != 200 { throw HubError(message: "HTTP \(code)") }
+                        self?.touchActivity()
+                        var buf: [UInt8] = []
+                        var event = "message"
+                        var eventId = ""
+                        var dataLines: [String] = []
+                        for try await byte in bytes {
+                            if Task.isCancelled { break }
+                            if byte != 10 { buf.append(byte); continue }
+                            self?.touchActivity()
+                            var line = String(decoding: buf, as: UTF8.self)
+                            buf.removeAll(keepingCapacity: true)
+                            if line.hasSuffix("\r") { line.removeLast() }
+                            if line.isEmpty {
+                                if Task.isCancelled { break }
+                                if event == "ready" {
+                                    localOpened += 1
+                                    await onStatus(true)
+                                    if localOpened > 1 && lastEventId.isEmpty {
                                         await onResyncNeeded?()
                                     }
+                                } else if !dataLines.isEmpty {
+                                    let rawData = Data(dataLines.joined(separator: "\n").utf8)
+                                    if let frame = SSEEventDecoder.decode(event: event, rawData: rawData, decoder: decoder) {
+                                        let needsResync = localCursor.observe(
+                                            event: event,
+                                            eventId: eventId,
+                                            payloadSeq: frame.seq,
+                                            payloadEpoch: frame.epoch,
+                                            payloadLatestSeq: frame.latestSeq
+                                        )
+                                        self?.persistCursor(localCursor, for: base)
+                                        if case .ignored = frame.event {
+                                        } else {
+                                            await onEvent(frame.event)
+                                        }
+                                        if needsResync {
+                                            await onResyncNeeded?()
+                                        }
+                                    } else if !eventId.isEmpty {
+                                        let needsResync = localCursor.observe(
+                                            event: event,
+                                            eventId: eventId,
+                                            payloadSeq: nil
+                                        )
+                                        self?.persistCursor(localCursor, for: base)
+                                        if needsResync {
+                                            await onResyncNeeded?()
+                                        }
+                                    }
                                 }
+                                event = "message"
+                                eventId = ""
+                                dataLines = []
+                            } else if line.hasPrefix(":") {
+                                continue
+                            } else if line.hasPrefix("id:") {
+                                let rawId = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                                if !rawId.isEmpty {
+                                    eventId = rawId
+                                }
+                            } else if line.hasPrefix("event:") {
+                                event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                            } else if line.hasPrefix("data:") {
+                                dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " })))
                             }
-                            event = "message"
-                            eventId = ""
-                            dataLines = []
-                        } else if line.hasPrefix(":") {
-                            continue
-                        } else if line.hasPrefix("id:") {
-                            let rawId = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                            if !rawId.isEmpty {
-                                eventId = rawId
+                        }
+                        return (localCursor, localOpened, false)
+                    }
+                    let watchdog = Task {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                            if Task.isCancelled { return }
+                            if let age = self?.secondsSinceLastActivity(), age >= idleTimeoutSec {
+                                readerTask.cancel()
+                                return
                             }
-                        } else if line.hasPrefix("event:") {
-                            event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " })))
                         }
                     }
+                    defer {
+                        watchdog.cancel()
+                        readerTask.cancel()
+                    }
+                    self?.touchActivity()
+                    let (nextCursor, nextOpened, got401) = try await readerTask.value
+                    cursor = nextCursor
+                    if nextOpened > openedCount {
+                        delay = 1
+                    }
+                    openedCount = nextOpened
+                    unauthorized = got401
                 } catch {
                     if Task.isCancelled { return }
                 }
                 if Task.isCancelled { return }
+                if unauthorized {
+                    await onStatus(false)
+                    if Task.isCancelled { return }
+                    await onUnauthorized()
+                    return
+                }
                 await onStatus(false)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 delay = min(delay * 1.8, 12)
@@ -990,6 +1051,9 @@ final class EventStream {
     func stop() {
         task?.cancel()
         task = nil
+        cursorLock.lock()
+        lastActivityAt = nil
+        cursorLock.unlock()
     }
 }
 

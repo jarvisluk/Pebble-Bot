@@ -507,9 +507,10 @@ export function useHubData(opts: UseHubDataOpts) {
   }, []);
 
   const loadBots = useCallback(async () => {
-    const data = await api<{ bots?: BotStatus[]; server?: ServerInfo }>('/api/bots');
+    const data = await api<{ bots?: BotStatus[]; server?: ServerInfo; botPreviewsIncluded?: boolean }>('/api/bots');
     setServerInfo(data.server ?? null);
     const list = data.bots || [];
+    const previewsIncluded = data.botPreviewsIncluded === true;
     const nextScope = resolveWebCacheScope(data.server);
     const scopeChanged = Boolean(cacheScopeRef.current && cacheScopeRef.current !== nextScope);
     if (scopeChanged) {
@@ -595,6 +596,31 @@ export function useHubData(opts: UseHubDataOpts) {
     void chatHistoryCache.pruneScope(nextScope, validBotIds);
 
     setBots(list);
+    if (previewsIncluded) {
+      const nextPreviews: Record<string, ChatMessage> = {};
+      for (const b of list) {
+        if (b.lastMessage) {
+          nextPreviews[b.id] = b.lastMessage;
+        }
+      }
+      if (Object.keys(nextPreviews).length > 0) {
+        setLastMap((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [bid, m] of Object.entries(nextPreviews)) {
+            const cur = prev[bid];
+            if (cur?.createdAt && m.createdAt && cur.createdAt > m.createdAt) continue;
+            if (cur && cur.id === m.id && cur.text === m.text && cur.createdAt === m.createdAt) continue;
+            next[bid] = m;
+            changed = true;
+          }
+          if (changed && lastMapRef) {
+            lastMapRef.current = next;
+          }
+          return changed ? next : prev;
+        });
+      }
+    }
     writeCachedBotsSnapshot(list, lastMapRef?.current || {});
     setLiveTurnMap?.((prev) => hydrateLiveTurnsFromBots(prev, list));
     setToolMap((prev) => {
@@ -653,63 +679,65 @@ export function useHubData(opts: UseHubDataOpts) {
           const preFetchLastId = lastMapRef?.current[b.id]?.id || '';
           const fetchStartUpdateSeq = msgUpdateSeqRef.current;
           await Promise.all([
-            (async () => {
-              try {
-                const d = await api<{ messages?: ChatMessage[] }>(
-                  `/api/bots/${encodeURIComponent(b.id)}/messages?limit=10`
-                );
-                if (
-                  previewLoadSeqRef.current[b.id] !== previewSeq ||
-                  (msgLoadSeqRef.current[b.id] || 0) !== activeMsgSeqAtStart
-                ) {
-                  return;
-                }
-                const items = d.messages || [];
-                items.forEach((item) => {
-                  if (item.id) seenIdsRef.current.add(item.id);
-                });
-                if (items.length < 10 && !hydratedBotsRef.current.has(b.id)) {
-                  const inMem = msgsMapRef?.current[b.id] || [];
-                  const { messages: merged } = mergeCachedWithInMemory(items, inMem);
-                  hydratedBotsRef.current.add(b.id);
-                  setMsgsMap((prev) => {
-                    const cur = prev[b.id] || [];
-                    const reconciled = mergeCachedWithInMemory(items, cur).messages;
-                    if (areMessageListsEquivalent(cur, reconciled) && b.id in prev) return prev;
-                    return { ...prev, [b.id]: reconciled };
-                  });
-                  persistBotCacheImmediate(b.id, merged, '');
-                }
-                const m = pickLastPreviewMessage(items);
-                setLastMap((prev) => {
-                  const cur = prev[b.id];
-                  if (!m) {
-                    if (!cur) return prev;
-                    if (cur.id && cur.id !== preFetchLastId) return prev;
-                    const copy = { ...prev };
-                    delete copy[b.id];
-                    return copy;
-                  }
-                  if (cur?.id && cur.id !== preFetchLastId && !items.some((item) => item.id === cur.id)) {
-                    return prev;
-                  }
-                  if (
-                    cur?.id &&
-                    cur.id === m.id &&
-                    (msgUpdatedVerRef.current.get(cur.id) ?? 0) > fetchStartUpdateSeq
-                  ) {
-                    return prev;
-                  }
-                  if (isAgentReplyShadowedByAssistant(m, { currentLast: cur })) {
-                    return prev;
-                  }
-                  if (cur && cur.id === m.id && cur.text === m.text && cur.createdAt === m.createdAt) {
-                    return prev;
-                  }
-                  return { ...prev, [b.id]: m };
-                });
-              } catch {}
-            })(),
+            previewsIncluded
+              ? Promise.resolve()
+              : (async () => {
+                  try {
+                    const d = await api<{ messages?: ChatMessage[] }>(
+                      `/api/bots/${encodeURIComponent(b.id)}/messages?limit=10`
+                    );
+                    if (
+                      previewLoadSeqRef.current[b.id] !== previewSeq ||
+                      (msgLoadSeqRef.current[b.id] || 0) !== activeMsgSeqAtStart
+                    ) {
+                      return;
+                    }
+                    const items = d.messages || [];
+                    items.forEach((item) => {
+                      if (item.id) seenIdsRef.current.add(item.id);
+                    });
+                    if (items.length < 10 && !hydratedBotsRef.current.has(b.id)) {
+                      const inMem = msgsMapRef?.current[b.id] || [];
+                      const { messages: merged } = mergeCachedWithInMemory(items, inMem);
+                      hydratedBotsRef.current.add(b.id);
+                      setMsgsMap((prev) => {
+                        const cur = prev[b.id] || [];
+                        const reconciled = mergeCachedWithInMemory(items, cur).messages;
+                        if (areMessageListsEquivalent(cur, reconciled) && b.id in prev) return prev;
+                        return { ...prev, [b.id]: reconciled };
+                      });
+                      persistBotCacheImmediate(b.id, merged, '');
+                    }
+                    const m = pickLastPreviewMessage(items);
+                    setLastMap((prev) => {
+                      const cur = prev[b.id];
+                      if (!m) {
+                        if (!cur) return prev;
+                        if (cur.id && cur.id !== preFetchLastId) return prev;
+                        const copy = { ...prev };
+                        delete copy[b.id];
+                        return copy;
+                      }
+                      if (cur?.id && cur.id !== preFetchLastId && !items.some((item) => item.id === cur.id)) {
+                        return prev;
+                      }
+                      if (
+                        cur?.id &&
+                        cur.id === m.id &&
+                        (msgUpdatedVerRef.current.get(cur.id) ?? 0) > fetchStartUpdateSeq
+                      ) {
+                        return prev;
+                      }
+                      if (isAgentReplyShadowedByAssistant(m, { currentLast: cur })) {
+                        return prev;
+                      }
+                      if (cur && cur.id === m.id && cur.text === m.text && cur.createdAt === m.createdAt) {
+                        return prev;
+                      }
+                      return { ...prev, [b.id]: m };
+                    });
+                  } catch {}
+                })(),
             loadBotTasks(b.id, { force: true }),
             loadBotRipples(b.id, { force: true }),
           ]);

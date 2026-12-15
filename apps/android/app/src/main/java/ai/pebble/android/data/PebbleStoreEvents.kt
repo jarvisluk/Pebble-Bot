@@ -514,11 +514,23 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "sync_merged" -> {
             val synced = p["messagesSynced"]?.asDisplayString()?.toIntOrNull() ?: 0
             if (synced > 0) {
-                sseGen += 1
-                invalidateSyncedMessages()
+                val targeted = p["botIds"]?.asStringList()?.filter { it.isNotBlank() }?.toSet().orEmpty()
+                if (targeted.isEmpty()) {
+                    sseGen += 1
+                    invalidateSyncedMessages()
+                } else {
+                    targeted.forEach { bid ->
+                        syncedMessageBots.remove(bid)
+                        messageEtags.remove(bid)
+                    }
+                }
                 scope.launch {
                     if (seq != connSeq) return@launch
-                    activeChat?.let { bid -> runCatching { loadMessages(bid, force = true) } }
+                    activeChat?.let { bid ->
+                        if (targeted.isEmpty() || bid in targeted) {
+                            runCatching { loadMessages(bid, force = true) }
+                        }
+                    }
                     runCatching { refreshBots() }
                 }
             }

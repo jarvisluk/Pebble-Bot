@@ -738,13 +738,25 @@ class PebbleStore(context: Context) {
         val list = msgs[botId].orEmpty()
         if (list.any { it.id == msg.id }) return
         val sid = msg.sessionId
-        val next = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
+        val inTs = msg.createdAt.orEmpty()
+        val tailTs = list.lastOrNull()?.createdAt.orEmpty()
+        val next: List<ChatMessage> = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) {
             val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }
             if (insertAt >= 0) {
                 list.toMutableList().apply { add(insertAt, msg) }
             } else {
                 list + msg
             }
+        } else if (inTs.isNotEmpty() && tailTs.isNotEmpty() && inTs < tailTs) {
+            val mutable = list.toMutableList()
+            var idx = mutable.size
+            while (idx > 0) {
+                val prevTs = mutable[idx - 1].createdAt.orEmpty()
+                if (prevTs.isNotEmpty() && prevTs <= inTs) break
+                idx -= 1
+            }
+            mutable.add(idx, msg)
+            mutable
         } else {
             list + msg
         }
@@ -759,10 +771,14 @@ class PebbleStore(context: Context) {
                 currentLast = last[botId],
                 history = list,
             )
+            val curLastTs = last[botId]?.createdAt.orEmpty()
+            val existingLastIsNewer = curLastTs.isNotEmpty() && inTs.isNotEmpty() && curLastTs > inTs
             if (!suppressed) {
-                last[botId] = msg
-                if (!isSyntheticLocalMessage(msg)) {
-                    scheduleBotSnapshotPersist()
+                if (!existingLastIsNewer) {
+                    last[botId] = msg
+                    if (!isSyntheticLocalMessage(msg)) {
+                        scheduleBotSnapshotPersist()
+                    }
                 }
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1

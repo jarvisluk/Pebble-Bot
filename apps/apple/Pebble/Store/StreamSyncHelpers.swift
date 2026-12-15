@@ -13,7 +13,7 @@ struct ForegroundResumeTracker {
     mutating func record(
         phase: AppLifecyclePhase,
         now: Date = Date(),
-        staleInactiveThreshold: TimeInterval = 15
+        staleInactiveThreshold: TimeInterval = 5
     ) -> Bool {
         switch phase {
         case .background:

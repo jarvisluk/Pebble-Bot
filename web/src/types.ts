@@ -270,6 +270,7 @@ export interface BotStatus {
   sessionContext?: SessionContextConfig;
   session?: BotSessionInfo;
   latestStage?: StageRef;
+  lastMessage?: ChatMessage;
   liveTurn?: BotLiveTurn;
   routineErrorCount?: number;
 }
