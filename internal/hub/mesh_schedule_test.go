@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/mesh"
@@ -100,4 +101,42 @@ func TestMeshDeviceScheduleLocalHarnessProbeCache(t *testing.T) {
 	h.registry.Register(&taskTestHarness{kind: "blockdep"})
 	invalidated := h.probeLocalPeerHarnesses(context.Background())
 	tbFailIf(t, len(invalidated) != 2, "expected new harness registration to invalidate TTL cache, got %+v", invalidated)
+}
+func TestMeshScheduleEventLogReconcilesNodeAndSyncPriorities(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "codex"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "predator-a0c1", Name: "predator", PriorityTier: config.PeerPriorityStandard}
+		cfg.Sync = &config.SyncConfig{Peers: []config.SyncPeerConfig{{ID: "macbook-local", Label: "MacBook", URL: "mesh://peer1@127.0.0.1:40001"}, {ID: "mac-mini-local", Label: "Mac mini", URL: "mesh://peer2@127.0.0.1:40002"}}}
+	})
+	idA := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity A: %v")
+	evLog := tbVal(h.OpenEventLog(":memory:", idA.PrivateKey))(t, "OpenEventLog: %v")
+	defer evLog.Close()
+	idB := tbVal(mesh.GenerateIdentity())(t, "GenerateIdentity B: %v")
+	logB := tbVal(eventlog.Open(":memory:", idB.PrivateKey))(t, "open logB: %v")
+	defer logB.Close()
+	selfID := h.HostID()
+	future := time.Now().UTC().Add(time.Minute).Format("2006-01-02T15:04:05.000000000Z")
+	payload, _ := json.Marshal(MeshDeviceSchedule{DeviceOrder: []string{selfID, "macbook-local", "mac-mini-local"}, UpdatedAt: future})
+	ev := tbVal(logB.AppendLocal(context.Background(), meshDeviceScheduleStreamID, meshDeviceScheduleEventKind, payload))(t, "AppendLocal B: %v")
+	tbMustf(t, tbDrop1(evLog.Append(context.Background(), ev)), "replicate ev into local log: %v")
+	snap := h.MeshDeviceScheduleSnapshot()
+	tbFailIf(t, !slices.Equal(snap.DeviceOrder, []string{selfID, "macbook-local", "mac-mini-local"}), "unexpected DeviceOrder: %v", snap.DeviceOrder)
+	ns := h.NodeSettings()
+	tbFailIf(t, ns.PriorityTier != protocol.PeerPriorityPrimary || ns.PriorityWeight != protocol.MaxPeerPriorityWeight, "expected adopted schedule to reconcile local Node priority to primary/%d, got %s/%d", protocol.MaxPeerPriorityWeight, ns.PriorityTier, ns.PriorityWeight)
+	selfPrio, peers, _, _ := h.ClusterSyncSnapshot()
+	tbFailIf(t, selfPrio != 10, "expected adopted schedule to reconcile self sync.priority=10, got %d", selfPrio)
+	tbFailIf(t, len(peers) != 2 || peers[0].Priority != 20 || peers[1].Priority != 30, "expected adopted schedule to reconcile peer priorities [20,30], got %+v", peers)
+}
+func TestMeshScheduleLeaderExcludesOfflinePeerWithStaleAddrs(t *testing.T) {
+	meshEnabled := true
+	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Mesh = &config.NodeConfig{ID: "host-a", Name: "Host A", PriorityTier: config.PeerPriorityStandard}, &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	hubB, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Mesh = &config.NodeConfig{ID: "host-b", Name: "Host B", PriorityTier: config.PeerPriorityPrimary}, &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}
+	})
+	hubA.SetLocalBatteryHook(func() bool { return false })
+	hubA.RegisterDeviceMeshPeer("host-b", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
+	hubA.SetDeviceMeshCapability("host-b", execplane.PeerCapability{PeerID: "host-b", Name: "Host B", Online: false, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+	isLeader, leaderID, reason := hubA.IsMeshScheduleLeader(context.Background())
+	tbFailIf(t, !isLeader, "offline mesh peer with stale PeerAddrs must NOT steal schedule leadership (leader=%q reason=%s)", leaderID, reason)
 }

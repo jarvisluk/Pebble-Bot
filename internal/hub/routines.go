@@ -37,6 +37,8 @@ type RoutinePatch struct {
 	Harness            *string `json:"harness,omitempty"`
 	Model              *string `json:"model,omitempty"`
 	MainDelivery       *string `json:"mainDelivery,omitempty"`
+	TargetDevice       *string `json:"targetDevice,omitempty"`
+	FailoverPolicy     *string `json:"failoverPolicy,omitempty"`
 	OnError            *string `json:"onError,omitempty"`
 	PermissionMode     *string `json:"permissionMode,omitempty"`
 	Enabled            *bool   `json:"enabled,omitempty"`
@@ -323,6 +325,12 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if patch.MainDelivery != nil {
 		base.MainDelivery = strings.TrimSpace(*patch.MainDelivery)
 	}
+	if patch.TargetDevice != nil {
+		base.TargetDevice = strings.TrimSpace(*patch.TargetDevice)
+	}
+	if patch.FailoverPolicy != nil {
+		base.FailoverPolicy = strings.TrimSpace(*patch.FailoverPolicy)
+	}
 	if patch.OnError != nil {
 		base.OnError = strings.TrimSpace(*patch.OnError)
 	}
@@ -337,6 +345,7 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 }
 func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID string, createOnly bool) (config.ScheduleConfig, error) {
 	clean := cleanScheduleInput(raw)
+	clean.TargetDevice = normalizeRoutineTargetDevice(clean.TargetDevice, h.HostID())
 	if err := clean.Validate(); err != nil {
 		return config.ScheduleConfig{}, err
 	}
@@ -528,6 +537,10 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.Harness = strings.TrimSpace(raw.Harness)
 	raw.Model = strings.TrimSpace(raw.Model)
 	raw.MainDelivery = raw.EffectiveMainDelivery()
+	raw.TargetDevice = strings.TrimSpace(raw.TargetDevice)
+	if fp := strings.TrimSpace(raw.FailoverPolicy); fp != "" {
+		raw.FailoverPolicy = strings.ToLower(fp)
+	}
 	raw.OnError = raw.EffectiveOnError()
 	if rpm, err := config.NormalizeRoutinePermissionMode(raw.PermissionMode); err == nil {
 		raw.PermissionMode = rpm
@@ -537,6 +550,25 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 		raw.Enabled = &v
 	}
 	return raw
+}
+func normalizeRoutineTargetDevice(raw, selfHostID string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "host:") {
+		s = strings.TrimSpace(s[len("host:"):])
+	} else if strings.HasPrefix(lower, "node:") {
+		s = strings.TrimSpace(s[len("node:"):])
+	}
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	if strings.EqualFold(s, "local") && strings.TrimSpace(selfHostID) != "" {
+		return strings.TrimSpace(selfHostID)
+	}
+	return s
 }
 func preserveRoutineEnvRefs(next, curDisk, curExpanded config.ScheduleConfig) config.ScheduleConfig {
 	if next.Model == curExpanded.Model && config.ContainsEnvRef(curDisk.Model) {

@@ -87,7 +87,7 @@ func (h *Hub) snapshotMeshOnlyPeerCapabilities(seen map[string]bool, requestedHa
 		if explicitCap, ok := capsCopy[lowerID]; ok {
 			zzIf(strings.TrimSpace(explicitCap.PeerID) == "", func() { explicitCap.PeerID = lowerID })
 			explicitCap.IsLocal = false
-			zzIf(!explicitCap.Online, func() { explicitCap.Online = online })
+			zzIf(!explicitCap.Online && connected[pid], func() { explicitCap.Online = true })
 			out = append(out, explicitCap)
 			continue
 		}

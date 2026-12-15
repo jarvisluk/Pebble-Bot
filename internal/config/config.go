@@ -31,6 +31,7 @@ type ScheduleConfig struct {
 	Harness         string `json:"harness,omitempty"`
 	Model           string `json:"model,omitempty"`
 	MainDelivery    string `json:"mainDelivery,omitempty"`
+	TargetDevice    string `json:"targetDevice,omitempty"`
 	FailoverPolicy  string `json:"failoverPolicy,omitempty"`
 	OfflinePolicy   string `json:"offlinePolicy,omitempty"`
 	OnError         string `json:"onError,omitempty"`

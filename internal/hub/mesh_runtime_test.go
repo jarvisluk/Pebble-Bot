@@ -79,6 +79,7 @@ func TestHubMeshStartupShutdownAndPersistence(t *testing.T) {
 	defer h2.Close()
 	st2 := h2.MeshStatus()
 	tbFailIf(t, !st2.Enabled || st2.PeerID != peerID1, "expected persisted PeerID %q after restart, got %+v", peerID1, st2)
+	tbFailIf(t, len(st2.ListenAddrs) == 0 || st2.ListenAddrs[0] != st1.ListenAddrs[0], "expected mesh restart to reuse persisted UDP port %v, got %v", st1.ListenAddrs, st2.ListenAddrs)
 	tbFailIf(t, st2.Security == nil || !st2.Security.PostQuantumKEX || st2.Security.PQPubKeyFingerprint != pqFP1, "expected persisted PQPubKeyFingerprint %q after restart, got %+v", pqFP1, st2.Security)
 }
 func TestHubMeshEventSyncAndRevocation(t *testing.T) {

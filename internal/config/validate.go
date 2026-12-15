@@ -105,6 +105,18 @@ func (s ScheduleConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid mainDelivery %q (expected receipt, notify, or none)", s.MainDelivery)
 	}
+	if td := strings.TrimSpace(s.TargetDevice); td != "" {
+		cleanTD := td
+		lowerTD := strings.ToLower(cleanTD)
+		if strings.HasPrefix(lowerTD, "host:") {
+			cleanTD = strings.TrimSpace(cleanTD[len("host:"):])
+		} else if strings.HasPrefix(lowerTD, "node:") {
+			cleanTD = strings.TrimSpace(cleanTD[len("node:"):])
+		}
+		if cleanTD == "" || (!strings.EqualFold(cleanTD, "auto") && !strings.EqualFold(cleanTD, "local") && !nodeIDRe.MatchString(cleanTD)) {
+			return fmt.Errorf("invalid targetDevice %q (use device id, local, or auto)", s.TargetDevice)
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(s.FailoverPolicy)) {
 	case "", RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual:
 	default:

@@ -54,7 +54,7 @@ Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`):
 
 ## 5. Routines, Interactive Terminals, Desktop & Self-Update
 
-- **Routines (`pebble routine`)**: Prefer zero-token `--watch-command` probes (e.g. `pebble health --only-issues`; repeated failures back off). Supports `--run-at` + `--timezone`, `--every-minutes`, `--daily-at`, `--cron`, webhooks, and per-routine `--harness`/`--model`.
+- **Routines (`pebble routine`)**: Prefer zero-token `--watch-command` probes (e.g. `pebble health --only-issues`; repeated failures back off). Supports `--run-at` + `--timezone`, `--every-minutes`, `--daily-at`, `--cron`, webhooks, per-routine `--harness`/`--model`, and optional `--target-device` + `--failover-policy` (`auto|primary_only`) for host-bound routines.
 - **Stage Terminals & Mid-Turn Steer**: Unread terminal output syncs incrementally (`pebble terminal list|read`, `open_stage(kind="terminal")`). Mid-turn steering is supported on `agy`, `claude`, `codex`, and `pi` (other harnesses fall back to queue-front via `defaults.runningSendMode`); adapt immediately when steered.
 - **Desktop & Browser**: Prefer `desktop_task(goal, mode="browser"|"desktop")` (respects host HID leases). Use `pebble desktop focus` and `pebble node list` (propose priority via `send_card`). Direct `pebble gui`/`pebble browser` only for trivial one-shot checks (`--session <bot-id>` in shared-server harnesses).
 - **Private Secrets (`request_secret` / `pebble secret`)**: Writes `0600` temp files (never chat/LLM context; `website_login` includes autofill + `takeover_requested`); consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, and always `revoke` afterward.

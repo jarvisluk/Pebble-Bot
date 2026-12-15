@@ -171,9 +171,11 @@ func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {
 	cfgSched := normalizeMeshDeviceSchedule(cfgOrder, cfgOnDemand, cfgUpdatedAt, selfHostID)
 	evSched, hasEv := h.latestEventLogMeshSchedule(selfHostID)
 	if !hasEv {
+		h.reconcileMeshScheduleConfig(cfgSched, selfHostID, false)
 		return cfgSched
 	}
 	if evEmpty := len(evSched.DeviceOrder) == 0 && len(evSched.OnDemandDevices) == 0 && evSched.UpdatedAt == ""; evEmpty {
+		h.reconcileMeshScheduleConfig(cfgSched, selfHostID, false)
 		return cfgSched
 	}
 	adopt, cfgEmpty := false, len(cfgSched.DeviceOrder) == 0 && len(cfgSched.OnDemandDevices) == 0 && cfgSched.UpdatedAt == ""
@@ -186,21 +188,159 @@ func (h *Hub) MeshDeviceScheduleSnapshot() MeshDeviceSchedule {
 			adopt = true
 		}
 	}
-	if !adopt {
+	if h.cfg == nil {
 		return cfgSched
 	}
+	effSched := cfgSched
+	if adopt {
+		effSched = evSched
+	}
+	h.reconcileMeshScheduleConfig(effSched, selfHostID, adopt)
+	return effSched
+}
+func computeLocalScheduleNodePriority(sched MeshDeviceSchedule, selfHostID string, nodeCfg *config.NodeConfig) (tier string, weight int, ok bool) {
+	selfKey := strings.ToLower(strings.TrimSpace(selfHostID))
+	if selfKey == "" || (nodeCfg != nil && nodeCfg.EffectivePriorityTier() == protocol.PeerPriorityClientOnly) {
+		return "", 0, false
+	}
+	for _, id := range sched.OnDemandDevices {
+		if strings.EqualFold(strings.TrimSpace(id), selfKey) {
+			return protocol.PeerPriorityOnDemand, protocol.DefaultWeightOnDemand, true
+		}
+	}
+	for idx, id := range sched.DeviceOrder {
+		if strings.EqualFold(strings.TrimSpace(id), selfKey) {
+			w := protocol.MaxPeerPriorityWeight - idx
+			if w < protocol.DefaultWeightPrimary {
+				w = protocol.DefaultWeightPrimary
+			}
+			return protocol.PeerPriorityPrimary, w, true
+		}
+	}
+	return "", 0, false
+}
+func buildScheduleSyncRankMap(sched MeshDeviceSchedule) map[string]int {
+	if len(sched.DeviceOrder) == 0 && len(sched.OnDemandDevices) == 0 {
+		return nil
+	}
+	rankByID := make(map[string]int, len(sched.DeviceOrder)+len(sched.OnDemandDevices))
+	for i, raw := range sched.DeviceOrder {
+		if key := strings.ToLower(strings.TrimSpace(raw)); key != "" {
+			rankByID[key] = (i + 1) * 10
+		}
+	}
+	baseOnDemand := (len(sched.DeviceOrder) + 1) * 10
+	for i, raw := range sched.OnDemandDevices {
+		if key := strings.ToLower(strings.TrimSpace(raw)); key != "" {
+			if _, exists := rankByID[key]; !exists {
+				rankByID[key] = baseOnDemand + i*10
+			}
+		}
+	}
+	return rankByID
+}
+func syncConfigNeedsScheduleUpdate(sc *config.SyncConfig, selfHostID string, rankByID map[string]int) bool {
+	if sc == nil || len(rankByID) == 0 {
+		return false
+	}
+	if selfKey := strings.ToLower(strings.TrimSpace(selfHostID)); selfKey != "" {
+		if prio, ok := rankByID[selfKey]; ok && sc.Priority != prio {
+			return true
+		}
+	}
+	for _, p := range sc.Peers {
+		id := strings.ToLower(strings.TrimSpace(p.ID))
+		if id == "" {
+			id = strings.ToLower(strings.TrimSpace(p.Label))
+		}
+		if prio, ok := rankByID[id]; ok && p.Priority != prio {
+			return true
+		}
+	}
+	return false
+}
+func applyScheduleToSyncConfig(sc *config.SyncConfig, selfHostID string, rankByID map[string]int) {
+	if sc == nil || len(rankByID) == 0 {
+		return
+	}
+	if selfKey := strings.ToLower(strings.TrimSpace(selfHostID)); selfKey != "" {
+		if prio, ok := rankByID[selfKey]; ok {
+			sc.Priority = prio
+		}
+	}
+	for i := range sc.Peers {
+		id := strings.ToLower(strings.TrimSpace(sc.Peers[i].ID))
+		if id == "" {
+			id = strings.ToLower(strings.TrimSpace(sc.Peers[i].Label))
+		}
+		if prio, ok := rankByID[id]; ok {
+			sc.Peers[i].Priority = prio
+		}
+	}
+}
+func (h *Hub) reconcileMeshScheduleConfig(sched MeshDeviceSchedule, selfHostID string, meshChanged bool) {
+	if len(sched.DeviceOrder) == 0 && len(sched.OnDemandDevices) == 0 && !meshChanged {
+		return
+	}
 	h.lanesMu.Lock()
-	if h.cfg != nil && !h.isClosed() {
+	defer h.lanesMu.Unlock()
+	if h.cfg == nil || h.isClosed() {
+		return
+	}
+	nextTier, nextWeight, wantNode := computeLocalScheduleNodePriority(sched, selfHostID, h.cfg.Node)
+	nodeNeeds := wantNode && (h.cfg.Node == nil || h.cfg.Node.PriorityTier != nextTier || h.cfg.Node.PriorityWeight != nextWeight)
+	rankByID := buildScheduleSyncRankMap(sched)
+	syncNeeds := syncConfigNeedsScheduleUpdate(h.cfg.Sync, selfHostID, rankByID)
+	if !meshChanged && !nodeNeeds && !syncNeeds {
+		return
+	}
+	if meshChanged {
 		if h.cfg.Mesh == nil {
 			h.cfg.Mesh = &config.MeshConfig{}
 		}
-		h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt = append([]string(nil), evSched.DeviceOrder...), append([]string(nil), evSched.OnDemandDevices...), evSched.UpdatedAt
-		_ = persistMeshConfigLocked(h.cfg, func(mc *config.MeshConfig) {
-			mc.DeviceOrder, mc.OnDemandDevices, mc.DeviceOrderUpdatedAt = append([]string(nil), evSched.DeviceOrder...), append([]string(nil), evSched.OnDemandDevices...), evSched.UpdatedAt
-		})
+		h.cfg.Mesh.DeviceOrder, h.cfg.Mesh.OnDemandDevices, h.cfg.Mesh.DeviceOrderUpdatedAt = append([]string(nil), sched.DeviceOrder...), append([]string(nil), sched.OnDemandDevices...), sched.UpdatedAt
 	}
-	h.lanesMu.Unlock()
-	return evSched
+	if nodeNeeds {
+		if h.cfg.Node == nil {
+			h.cfg.Node = &config.NodeConfig{}
+		}
+		h.cfg.Node.PriorityTier, h.cfg.Node.PriorityWeight = nextTier, nextWeight
+	}
+	if syncNeeds {
+		applyScheduleToSyncConfig(h.cfg.Sync, selfHostID, rankByID)
+	}
+	_ = h.persistMeshNodeAndSyncScheduleLocked(sched, meshChanged, nodeNeeds, nextTier, nextWeight, syncNeeds, selfHostID, rankByID)
+}
+func (h *Hub) persistMeshNodeAndSyncScheduleLocked(sched MeshDeviceSchedule, saveMesh, syncNode bool, tier string, weight int, syncPriorities bool, selfHostID string, rankByID map[string]int) error {
+	if h.cfg == nil || strings.TrimSpace(h.cfg.ConfigPath) == "" {
+		return nil
+	}
+	err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if saveMesh {
+			if raw.Mesh == nil {
+				raw.Mesh = &config.MeshConfig{}
+			}
+			raw.Mesh.DeviceOrder, raw.Mesh.OnDemandDevices, raw.Mesh.DeviceOrderUpdatedAt = append([]string(nil), sched.DeviceOrder...), append([]string(nil), sched.OnDemandDevices...), sched.UpdatedAt
+		}
+		if syncNode {
+			if raw.Node == nil {
+				raw.Node = &config.NodeConfig{}
+			}
+			raw.Node.PriorityTier, raw.Node.PriorityWeight = tier, weight
+		}
+		if syncPriorities && raw.Sync != nil {
+			applyScheduleToSyncConfig(raw.Sync, selfHostID, rankByID)
+		}
+		return nil
+	})
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		_, saveErr := config.SaveLocal(h.cfg)
+		return saveErr
+	}
+	return err
 }
 func (h *Hub) recordMeshScheduleToEventLog(sched MeshDeviceSchedule) {
 	if h == nil {

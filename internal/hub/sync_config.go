@@ -716,6 +716,46 @@ func persistSyncConfigLocked(cfg *config.HubConfig, mutateRaw func(sc *config.Sy
 	}
 	return err
 }
+func (h *Hub) UpdateClusterPeerURL(peerID, nextURL string) bool {
+	if h == nil || h.cfg == nil {
+		return false
+	}
+	peerID = strings.TrimSpace(peerID)
+	nextURL = strings.TrimRight(strings.TrimSpace(nextURL), "/")
+	if peerID == "" || nextURL == "" {
+		return false
+	}
+	changed := false
+	apply := func(sc *config.SyncConfig) {
+		for i := range sc.Peers {
+			if strings.EqualFold(strings.TrimSpace(sc.Peers[i].ID), peerID) {
+				if strings.TrimRight(strings.TrimSpace(sc.Peers[i].URL), "/") != nextURL {
+					sc.Peers[i].URL = nextURL
+					changed = true
+				}
+				return
+			}
+		}
+	}
+	h.lanesMu.Lock()
+	if h.cfg.Sync == nil {
+		h.lanesMu.Unlock()
+		return false
+	}
+	prevSync := cloneSyncConfig(h.cfg.Sync)
+	apply(h.cfg.Sync)
+	if !changed {
+		h.lanesMu.Unlock()
+		return false
+	}
+	if err := persistSyncConfigLocked(h.cfg, apply); err != nil {
+		h.cfg.Sync = prevSync
+		h.lanesMu.Unlock()
+		return false
+	}
+	h.lanesMu.Unlock()
+	return true
+}
 func (h *Hub) UpsertClusterPeer(peer config.SyncPeerConfig) error {
 	if h == nil || h.cfg == nil {
 		return errors.New("hub unavailable")

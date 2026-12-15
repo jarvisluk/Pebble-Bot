@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
@@ -251,4 +252,48 @@ func TestTailscaleFailoverProbeWithDialerAndFallback(t *testing.T) {
 	if run, err := s.executeWithSlot(context.Background(), "ops", sched, "schedule", "", now); err != nil || run == nil {
 		t.Fatalf("expected standby failover after tailscale primary down >60s, got run=%+v err=%v", run, err)
 	}
+}
+func TestMeshPeerScheduleLeaderAndTargetDevicePinning(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+	tmpA, tmpB := t.TempDir(), t.TempDir()
+	storeA, err := state.NewStore(filepath.Join(tmpA, "sessions.json"))
+	tbMust(t, err)
+	storeB, err := state.NewStore(filepath.Join(tmpB, "sessions.json"))
+	tbMust(t, err)
+	regA, regB := harness.NewRegistry(), harness.NewRegistry()
+	regA.Register(&fakeSchedHarness{})
+	regB.Register(&fakeSchedHarness{})
+	cfgB := &config.HubConfig{ProjectRoot: tmpB, SharedDir: filepath.Join(tmpB, "workspaces", "_shared"), StateFile: filepath.Join(tmpB, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}, Node: &config.NodeConfig{ID: "predator-a0c1", Name: "predator", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 1000}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmpB, "workspaces", "ops"), Harness: "fake"}}}
+	hubB := hub.New(cfgB, storeB, nil, regB)
+	defer hubB.Close()
+	mnB := hubB.MeshNode()
+	tbFailNowIf(t, mnB == nil, "expected hubB mesh node")
+	cfgA := &config.HubConfig{ProjectRoot: tmpA, SharedDir: filepath.Join(tmpA, "workspaces", "_shared"), StateFile: filepath.Join(tmpA, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0", DeviceOrder: []string{"predator-a0c1", "macbook-local"}}, Node: &config.NodeConfig{ID: "macbook-local", Name: "MacBook", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 999}, Sync: &config.SyncConfig{Priority: 20, FailoverTimeoutSec: 5, Peers: []config.SyncPeerConfig{{ID: "predator-a0c1", Label: "predator", URL: "mesh://" + mnB.PeerID().String() + "@" + mnB.LocalAddr().String(), Priority: 10}}}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmpA, "workspaces", "ops"), Harness: "fake"}}}
+	hubA := hub.New(cfgA, storeA, nil, regA)
+	defer hubA.Close()
+	hubA.SetLocalBatteryHook(func() bool { return false })
+	hubA.RegisterDeviceMeshPeer("predator-a0c1", mnB.PeerID(), mnB.LocalAddr().String())
+	hubA.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+	s := New(hubA)
+	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	globalSched := config.ScheduleConfig{ID: "global-check", Name: "Global Check", EveryMinutes: 10, Prompt: "check", FailoverPolicy: config.RoutineFailoverAuto}
+	run, err := s.executeWithSlot(context.Background(), "ops", globalSched, "schedule", "", now)
+	tbFailIf(t, err != nil || run != nil, "mesh:// higher peer must yield via IsMeshScheduleLeader instead of failing legacy HTTP probe, got run=%+v err=%v", run, err)
+	now = now.Add(10 * time.Minute)
+	run, err = s.executeWithSlot(context.Background(), "ops", globalSched, "schedule", "", now)
+	tbFailIf(t, err != nil || run != nil, "mesh:// online higher peer must NOT be falsely taken over after failoverTimeout, got run=%+v err=%v", run, err)
+	localPinned := config.ScheduleConfig{ID: "local-pinned", Name: "Local Pinned", EveryMinutes: 10, Prompt: "check", TargetDevice: "macbook-local", FailoverPolicy: config.RoutineFailoverPrimaryOnly}
+	run, err = s.executeWithSlot(context.Background(), "ops", localPinned, "schedule", "", now)
+	tbFailIf(t, err != nil || run == nil, "routine pinned to local device must run locally even when another mesh peer is higher leader, got run=%+v err=%v", run, err)
+	remotePinnedSkip := config.ScheduleConfig{ID: "remote-pinned-skip", Name: "Remote Pinned Skip", EveryMinutes: 10, Prompt: "check", TargetDevice: "predator-a0c1", FailoverPolicy: config.RoutineFailoverPrimaryOnly}
+	remotePinnedAuto := config.ScheduleConfig{ID: "remote-pinned-auto", Name: "Remote Pinned Auto", EveryMinutes: 10, Prompt: "check", TargetDevice: "predator-a0c1", FailoverPolicy: config.RoutineFailoverAuto}
+	run, err = s.executeWithSlot(context.Background(), "ops", remotePinnedAuto, "schedule", "", now)
+	tbFailIf(t, err != nil || run != nil, "routine pinned to online remote device must yield, got run=%+v err=%v", run, err)
+	hubA.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: false, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+	run, err = s.executeWithSlot(context.Background(), "ops", remotePinnedSkip, "schedule", "", now)
+	tbFailIf(t, err != nil || run != nil, "routine pinned to offline remote device with failoverPolicy=primary_only must skip, got run=%+v err=%v", run, err)
+	run, err = s.executeWithSlot(context.Background(), "ops", remotePinnedAuto, "schedule", "", now)
+	tbFailIf(t, err != nil || run == nil, "routine pinned to offline remote device with failoverPolicy=auto must fail over to next leader, got run=%+v err=%v", run, err)
 }

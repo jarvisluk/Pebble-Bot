@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/mesh"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -101,7 +102,7 @@ type clusterMobileView struct {
 
 const (
 	fleetHeartbeatInterval = 10 * time.Second
-	fleetPeerProbeTimeout  = 3 * time.Second
+	fleetPeerProbeTimeout  = 8 * time.Second
 	fleetYieldDuration     = 30 * time.Second
 	fleetFailoverGrace     = 25 * time.Second
 )
@@ -375,13 +376,26 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 		prevObs[k] = v
 	}
 	s.fleetObsMu.Unlock()
+	probeResults := make([]peerProbeResult, len(filtered))
+	var probeWG sync.WaitGroup
+	for i, p := range filtered {
+		if ctx.Err() != nil {
+			break
+		}
+		probeWG.Add(1)
+		go func(idx int, peer config.SyncPeerConfig) {
+			defer probeWG.Done()
+			probeResults[idx] = s.probePeerClusterStatus(ctx, peer)
+		}(i, p)
+	}
+	probeWG.Wait()
+	if ctx.Err() != nil {
+		return
+	}
 	nextObs := make(map[string]cluster.PeerObservation, len(filtered))
 	obsSlice := make([]cluster.PeerObservation, 0, len(filtered))
-	for _, p := range filtered {
-		if ctx.Err() != nil {
-			return
-		}
-		pr := s.probePeerClusterStatus(ctx, p)
+	for i, p := range filtered {
+		pr := probeResults[i]
 		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
 		if pr.online {
 			obs.LastSeenAt = now
@@ -417,6 +431,47 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				peerName = p.ID
 			}
 			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
+			cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleanURL)), "mesh://") {
+				if parsed, perr := tunnel.ParseMeshLinkFull(strings.TrimSpace(cleanURL)); perr == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+					if parsed.Addr != "" {
+						s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer, parsed.Addr)
+					} else {
+						s.hub.RegisterDeviceMeshPeer(p.ID, *parsed.Peer)
+					}
+				}
+			}
+			tier := protocol.EffectivePriorityTier(obs.PriorityTier)
+			weight := protocol.EffectivePriorityWeight(tier, obs.PriorityWeight)
+			isClientOnly := tier == protocol.PeerPriorityClientOnly
+			harnesses := make([]execplane.HarnessCap, 0, len(obs.Harnesses))
+			for _, hk := range obs.Harnesses {
+				if hk = strings.TrimSpace(hk); hk != "" {
+					harnesses = append(harnesses, execplane.HarnessCap{Kind: hk, Installed: true, AuthStatus: "ready"})
+				}
+			}
+			workspaces := make([]execplane.WorkspaceCap, 0, len(obs.Workspaces))
+			for _, ws := range obs.Workspaces {
+				syncEnabled := ws.SyncEnabled == nil || *ws.SyncEnabled
+				isGit := strings.TrimSpace(ws.DefaultBranch) != "" || strings.TrimSpace(ws.CurrentBranch) != "" || strings.TrimSpace(ws.ProjectID) != ""
+				workspaces = append(workspaces, execplane.WorkspaceCap{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: ws.ProjectID, IsGit: isGit, SyncEnabled: syncEnabled})
+			}
+			hasDesktop := !isClientOnly && (obs.AllowPeerControl == nil || *obs.AllowPeerControl)
+			s.hub.SetDeviceMeshCapability(p.ID, execplane.PeerCapability{
+				PeerID:         p.ID,
+				Name:           peerName,
+				IsLocal:        false,
+				Online:         obs.Online,
+				PriorityTier:   tier,
+				PriorityWeight: weight,
+				OnBattery:      obs.OnBattery,
+				ActiveTasks:    obs.ActiveTaskCount,
+				Harnesses:      harnesses,
+				Workspaces:     workspaces,
+				HasDesktop:     hasDesktop,
+				HasShell:       !isClientOnly,
+				HasAgent:       !isClientOnly,
+			})
 		}
 	}
 	s.fleetObsMu.Lock()

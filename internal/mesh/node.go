@@ -187,7 +187,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	dialTimeout := cfg.DialTimeout
 	zzSet(dialTimeout <= 0, &dialTimeout, 10*time.Second)
 	directTimeout := cfg.DirectDialTimeout
-	zzSet(directTimeout <= 0, &directTimeout, 3*time.Second)
+	zzSet(directTimeout <= 0, &directTimeout, 1500*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{id: id, magic: magic, quicCfg: qcfg, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), underlayDialers: make(map[string]UnderlayDialer), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
 	n.handlers[StreamControlRPC] = defaultControlPingHandler
@@ -493,6 +493,31 @@ func (n *Node) raceDirectUDPAddrs(ctx context.Context, peer PeerID, udpAddrs []*
 	}
 	return nil, lastErr
 }
+func (n *Node) PreferPeerAddr(peer PeerID, addrs ...string) {
+	if peer.IsZero() || len(addrs) == 0 {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	existing := n.peerAddrs[peer]
+	next := make([]string, 0, len(addrs)+len(existing))
+	seen := make(map[string]struct{}, len(addrs)+len(existing))
+	for _, raw := range addrs {
+		a := strings.TrimSpace(raw)
+		if a == "" {
+			continue
+		}
+		if _, ok := seen[a]; !ok {
+			next, seen[a] = append(next, a), struct{}{}
+		}
+	}
+	for _, a := range existing {
+		if _, ok := seen[a]; !ok {
+			next, seen[a] = append(next, a), struct{}{}
+		}
+	}
+	n.peerAddrs[peer] = next
+}
 func (n *Node) RemovePeer(peer PeerID) {
 	n.mu.Lock()
 	delete(n.peerAddrs, peer)
@@ -598,7 +623,7 @@ func (n *Node) DialAddr(ctx context.Context, addr string, expectedPeer *PeerID) 
 	if err != nil {
 		return ZeroPeerID, err
 	}
-	n.AddPeer(peerID, addr)
+	n.PreferPeerAddr(peerID, addr)
 	n.registerConn(peerID, conn)
 	return peerID, nil
 }
@@ -949,7 +974,7 @@ func (n *Node) admitInboundConn(peer PeerID, conn *quic.Conn) {
 		return
 	}
 	if ua, ok := conn.RemoteAddr().(*net.UDPAddr); ok && ua != nil {
-		n.AddPeer(peer, ua.String())
+		n.PreferPeerAddr(peer, ua.String())
 	}
 	admitted = true
 	n.registerConn(peer, conn)

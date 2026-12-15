@@ -117,7 +117,7 @@ extension HubStore {
         _ = try? await rawAPI("/api/desktop/viewer", method: "POST", body: body)
     }
     func fetchClusterStatus() async throws -> ClusterStatus {
-        let st: ClusterStatus = try await callAPI("/api/cluster/status"); if let m = st.mesh { meshStatus = m }; return st
+        let st: ClusterStatus = try await callAPI("/api/cluster/status"); clusterStatus = st; if let m = st.mesh { meshStatus = m }; return st
     }
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse {
         try await performAPI { try await $0.previewClusterJoin(request) }

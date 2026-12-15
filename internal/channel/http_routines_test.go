@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"bytes"
@@ -461,4 +462,44 @@ func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 			t.Fatalf("computer_use %s %s = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
+}
+func TestRoutineTargetDeviceDTOAndMergePeerURL(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), harness.NewRegistry()
+	reg.Register(&blockingTestHarness{kind: "opencode"})
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	sched := scheduler.New(h)
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+	createReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines", bytes.NewBufferString(`{"id":"pinned-rec","name":"Pinned Rec","everyMinutes":10,"targetDevice":"predator-a0c1","failoverPolicy":"primary_only","prompt":"record"}`))
+	createReq.Host = "127.0.0.1:3789"
+	createRec := httptest.NewRecorder()
+	mux.ServeHTTP(createRec, createReq)
+	tbLazyF(t, createRec.Code != http.StatusCreated, "POST routine failed: %d %s", func() []any { return []any{createRec.Code, createRec.Body.String()} })
+	var dto routineDTO
+	tbMust(t, json.Unmarshal(createRec.Body.Bytes(), &dto))
+	tbFailIf(t, dto.TargetDevice != "predator-a0c1" || dto.FailoverPolicy != "primary_only", "unexpected DTO: %+v", dto)
+	runReq := httptest.NewRequest(http.MethodPost, "/api/bots/ops/routines/pinned-rec/run?async=1", nil)
+	runReq.Host = "127.0.0.1:3789"
+	runRec := httptest.NewRecorder()
+	mux.ServeHTTP(runRec, runReq)
+	tbFailIf(t, runRec.Code != http.StatusBadGateway, "expected 502 when primary_only targetDevice is offline/unavailable, got %d %s", runRec.Code, runRec.Body.String())
+	patchReq := httptest.NewRequest(http.MethodPatch, "/api/bots/ops/routines/pinned-rec", bytes.NewBufferString(`{"targetDevice":"","failoverPolicy":"auto"}`))
+	patchReq.Host = "127.0.0.1:3789"
+	patchRec := httptest.NewRecorder()
+	mux.ServeHTTP(patchRec, patchReq)
+	tbLazyF(t, patchRec.Code != http.StatusOK, "PATCH routine failed: %d %s", func() []any { return []any{patchRec.Code, patchRec.Body.String()} })
+	var patched routineDTO
+	tbMust(t, json.Unmarshal(patchRec.Body.Bytes(), &patched))
+	tbFailIf(t, patched.TargetDevice != "" || patched.FailoverPolicy != "auto", "unexpected patched DTO: %+v", patched)
+	id, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	oldURL := "mesh://" + id.PeerID.String() + "@192.168.31.13:46167?tailcat=tc_old#token=my-tok"
+	updated := mergeDiscoveredMeshPeerURL(oldURL, id.PeerID, []string{"192.168.31.13:55894"}, "tc_new")
+	tbFailIf(t, !strings.Contains(updated, "@192.168.31.13:55894") || !strings.Contains(updated, "tailcat=tc_new") || !strings.HasSuffix(updated, "#token=my-tok"), "unexpected merged mesh URL: %q", updated)
 }

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"bytes"
@@ -855,13 +856,17 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	s.probeMu.Lock()
 	peerProbe, primaryProbe, tsDial := s.peerProbe, s.primaryProbe, s.tailscaleDial
 	s.probeMu.Unlock()
+	var meshNode *mesh.Node
+	if s.hub != nil {
+		meshNode = s.hub.MeshNode()
+	}
 	results := make([]bool, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Add(1)
 		go func(idx int, peerURL string) {
 			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			switch {
 			case peerProbe != nil && peerURL != "__primary__":
@@ -869,7 +874,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 			case primaryProbe != nil:
 				results[idx] = primaryProbe(pctx)
 			case peerURL != "__primary__":
-				results[idx] = probeHealthzWithDialer(pctx, peerURL, tsDial)
+				results[idx] = probeHealthzWithMesh(pctx, peerURL, tsDial, meshNode)
 			default:
 				results[idx] = false
 			}
@@ -911,6 +916,21 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	s.probeMu.Unlock()
 	return anyAlive, minUnreachable, true
 }
+func isMeshPeerTarget(raw string) bool {
+	clean, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(raw))
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(clean)), "mesh://")
+}
+func hasOnlyMeshTargets(targets []string) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	for _, t := range targets {
+		if !isMeshPeerTarget(t) {
+			return false
+		}
+	}
+	return true
+}
 func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.ScheduleConfig, slotKey, slotKind string) bool {
 	if slotKey != "" {
 		if s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
@@ -918,11 +938,36 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.Schedul
 			return false
 		}
 	}
+	if targetDev := strings.TrimSpace(sched.TargetDevice); targetDev != "" && !strings.EqualFold(targetDev, "auto") {
+		isLocal, isOnline, canonicalID := s.hub.ResolveRoutineTargetDevice(ctx, targetDev)
+		if isLocal {
+			if s.hub.IsLocalPeerClientOnly() {
+				log.Printf("[scheduler] skipped %s (local target device is client_only)", sched.EffectiveID())
+				return false
+			}
+			return true
+		}
+		if isOnline {
+			log.Printf("[scheduler] yielded %s to target device %s", sched.EffectiveID(), canonicalID)
+			return false
+		}
+		if sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+			log.Printf("[scheduler] skipped %s (target device %s offline, failoverPolicy=%s)", sched.EffectiveID(), canonicalID, sched.EffectiveFailoverPolicy())
+			return false
+		}
+		log.Printf("[scheduler] target device %s offline for %s; falling back via failoverPolicy=auto", canonicalID, sched.EffectiveID())
+	}
 	cfg := s.hub.Config()
 	if cfg == nil {
 		return true
 	}
-	if targets := higherPeerTargets(cfg); len(targets) == 0 {
+	targets := higherPeerTargets(cfg)
+	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
+	if useMeshLeader {
+		if strings.TrimSpace(sched.TargetDevice) == "" && !s.hub.IsHighestConfiguredScheduleDevice() && sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+			log.Printf("[scheduler] standby skipped %s (failoverPolicy=%s)", sched.EffectiveID(), sched.EffectiveFailoverPolicy())
+			return false
+		}
 		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeader(ctx); !isLeader {
 			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 			return false
@@ -948,9 +993,12 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.Schedul
 	return true
 }
 func probeHealthz(ctx context.Context, peerURL string) bool {
-	return probeHealthzWithDialer(ctx, peerURL, nil)
+	return probeHealthzWithMesh(ctx, peerURL, nil, nil)
 }
 func probeHealthzWithDialer(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error)) bool {
+	return probeHealthzWithMesh(ctx, peerURL, tsDial, nil)
+}
+func probeHealthzWithMesh(ctx context.Context, peerURL string, tsDial func(context.Context, string) (net.Conn, error), meshNode *mesh.Node) bool {
 	peerURL = strings.TrimSpace(peerURL)
 	if peerURL == "" {
 		return false
@@ -959,6 +1007,18 @@ func probeHealthzWithDialer(ctx context.Context, peerURL string, tsDial func(con
 	cleanLink = strings.TrimSpace(cleanLink)
 	lower, cli, healthURL := strings.ToLower(cleanLink), &http.Client{Timeout: 3 * time.Second}, strings.TrimRight(cleanLink, "/")+"/healthz"
 	switch {
+	case strings.HasPrefix(lower, "mesh://"):
+		if meshNode == nil {
+			return false
+		}
+		mtr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Node: meshNode, OwnsNode: false, StreamKind: mesh.StreamHTTP})
+		if err != nil {
+			return false
+		}
+		defer func() { _ = mtr.Close() }()
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return mtr.Dial(dctx, cleanLink) }}
+		defer tr.CloseIdleConnections()
+		cli, healthURL = &http.Client{Timeout: 5 * time.Second, Transport: tr}, "http://mesh.local/healthz"
 	case strings.HasPrefix(lower, "tailcat://"):
 		dial, closeClient, err := tunnel.Connect(ctx, cleanLink)
 		if err != nil {

@@ -54,7 +54,68 @@ func (h *Hub) isFullMeshPeerOnline(peerID string) bool {
 			return true
 		}
 	}
-	return len(mn.PeerAddrs(pid)) > 0
+	key := strings.ToLower(strings.TrimSpace(peerID))
+	st := h.execPlaneState()
+	st.mu.Lock()
+	cap, hasCap := st.meshDeviceCaps[key]
+	st.mu.Unlock()
+	if hasCap {
+		return cap.Online
+	}
+	return false
+}
+func (h *Hub) ResolveRoutineTargetDevice(ctx context.Context, rawTarget string) (isLocal bool, isOnline bool, canonicalID string) {
+	target := strings.TrimSpace(rawTarget)
+	lower := strings.ToLower(target)
+	if strings.HasPrefix(lower, "host:") {
+		target = strings.TrimSpace(target[len("host:"):])
+	} else if strings.HasPrefix(lower, "node:") {
+		target = strings.TrimSpace(target[len("node:"):])
+	}
+	selfID := h.selfCanonicalScheduleID()
+	if target == "" || strings.EqualFold(target, "auto") {
+		return false, false, ""
+	}
+	if strings.EqualFold(target, "local") || strings.EqualFold(target, selfID) || h.isLocalNodeTarget(target) {
+		return true, true, selfID
+	}
+	zzIf(ctx == nil, func() { ctx = context.Background() })
+	for _, p := range h.buildExecPlanePeers(ctx, "") {
+		if p.IsLocal {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(p.PeerID), target) || strings.EqualFold(strings.TrimSpace(p.Name), target) {
+			cid := strings.TrimSpace(p.PeerID)
+			if cid == "" {
+				cid = target
+			}
+			online := p.Online && !p.IsClientOnly()
+			if online && h.MeshNode() != nil {
+				if _, isMeshPeer := h.ResolveDeviceMeshPeer(cid); isMeshPeer {
+					online = h.isFullMeshPeerOnline(cid)
+				}
+			}
+			return false, online, cid
+		}
+	}
+	return false, false, target
+}
+func (h *Hub) IsHighestConfiguredScheduleDevice() bool {
+	if h == nil {
+		return true
+	}
+	sched := h.MeshDeviceScheduleSnapshot()
+	if len(sched.DeviceOrder) == 0 {
+		return true
+	}
+	selfID := h.selfCanonicalScheduleID()
+	return strings.EqualFold(strings.TrimSpace(sched.DeviceOrder[0]), strings.TrimSpace(selfID))
+}
+func (h *Hub) IsLocalPeerClientOnly() bool {
+	if h == nil {
+		return false
+	}
+	return h.NodeSettings().PriorityTier == "client_only"
 }
 func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 	if h == nil {

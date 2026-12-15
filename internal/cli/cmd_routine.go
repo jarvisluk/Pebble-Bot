@@ -21,11 +21,12 @@ type routineFlagValues struct {
 	webhookSecret                                                *string
 	clearWebhookSecret                                           *bool
 	webhookURL, prompt, harness, model, delivery, permissionMode *string
+	targetDevice, failoverPolicy, onError                        *string
 	enabled                                                      *bool
 }
 
 func registerRoutineMutationFlags(fs *flag.FlagSet, includeClearSecret bool) routineFlagValues {
-	v := routineFlagValues{botID: fs.String("bot", "", "target bot ID (defaults to current bot)"), id: fs.String("id", "", "routine ID"), name: fs.String("name", "", "routine name"), everyMin: fs.Int("every-minutes", 0, "run every N minutes"), dailyAt: fs.String("daily-at", "", "run daily at HH:MM"), cronExpr: fs.String("cron", "", "cron expression (5-field, 6-field with seconds, or @every)"), runAt: fs.String("run-at", "", "one-shot timestamp (RFC3339 or YYYY-MM-DD HH:MM)"), timezone: fs.String("timezone", "", "IANA timezone (e.g. Asia/Shanghai)"), watchCommand: fs.String("watch-command", "", "shell probe command for zero-token change detection"), watchTimeoutSec: fs.Int("watch-timeout-sec", 0, "watch probe timeout in seconds (1..300, default 30)"), webhookTrigger: fs.Bool("webhook-trigger", false, "allow inbound webhook trigger"), webhookSecret: fs.String("webhook-secret", "", "optional webhook secret"), webhookURL: fs.String("webhook-url", "", "optional outbound webhook URL"), prompt: fs.String("prompt", "", "task prompt"), harness: fs.String("harness", "", "optional harness override (empty follows bot)"), model: fs.String("model", "", "optional model override"), delivery: fs.String("main-delivery", "", "receipt|notify|none"), permissionMode: fs.String("permission-mode", "", "optional routine permission mode (auto|plan)"), enabled: fs.Bool("enabled", true, "whether routine is enabled")}
+	v := routineFlagValues{botID: fs.String("bot", "", "target bot ID (defaults to current bot)"), id: fs.String("id", "", "routine ID"), name: fs.String("name", "", "routine name"), everyMin: fs.Int("every-minutes", 0, "run every N minutes"), dailyAt: fs.String("daily-at", "", "run daily at HH:MM"), cronExpr: fs.String("cron", "", "cron expression (5-field, 6-field with seconds, or @every)"), runAt: fs.String("run-at", "", "one-shot timestamp (RFC3339 or YYYY-MM-DD HH:MM)"), timezone: fs.String("timezone", "", "IANA timezone (e.g. Asia/Shanghai)"), watchCommand: fs.String("watch-command", "", "shell probe command for zero-token change detection"), watchTimeoutSec: fs.Int("watch-timeout-sec", 0, "watch probe timeout in seconds (1..300, default 30)"), webhookTrigger: fs.Bool("webhook-trigger", false, "allow inbound webhook trigger"), webhookSecret: fs.String("webhook-secret", "", "optional webhook secret"), webhookURL: fs.String("webhook-url", "", "optional outbound webhook URL"), prompt: fs.String("prompt", "", "task prompt"), harness: fs.String("harness", "", "optional harness override (empty follows bot)"), model: fs.String("model", "", "optional model override"), delivery: fs.String("main-delivery", "", "receipt|notify|none"), permissionMode: fs.String("permission-mode", "", "optional routine permission mode (auto|plan)"), targetDevice: fs.String("target-device", "", "optional pinned target device ID (empty or auto follows mesh device order)"), failoverPolicy: fs.String("failover-policy", "", "behavior when target/primary device is offline (auto|primary_only)"), onError: fs.String("on-error", "", "failure action (notify|triage|auto_heal)"), enabled: fs.Bool("enabled", true, "whether routine is enabled")}
 	zzIf(includeClearSecret, func() { v.clearWebhookSecret = fs.Bool("clear-webhook-secret", false, "clear stored webhook secret") })
 	return v
 }
@@ -49,6 +50,9 @@ func buildRoutinePayload(v routineFlagValues, visited map[string]bool, includeID
 	zzIf(visited["model"], func() { payload["model"] = strings.TrimSpace(*v.model) })
 	zzIf(visited["main-delivery"], func() { payload["mainDelivery"] = strings.TrimSpace(*v.delivery) })
 	zzIf(visited["permission-mode"], func() { payload["permissionMode"] = strings.TrimSpace(*v.permissionMode) })
+	zzIf(visited["target-device"], func() { payload["targetDevice"] = strings.TrimSpace(*v.targetDevice) })
+	zzIf(visited["failover-policy"], func() { payload["failoverPolicy"] = strings.TrimSpace(*v.failoverPolicy) })
+	zzIf(visited["on-error"], func() { payload["onError"] = strings.TrimSpace(*v.onError) })
 	zzIf(visited["enabled"], func() { payload["enabled"] = *v.enabled })
 	return payload
 }

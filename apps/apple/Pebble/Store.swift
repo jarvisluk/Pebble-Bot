@@ -36,7 +36,7 @@ final class HubStore {
     var isAppActive = true
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
-    var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
+    var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []; var meshStatus: MeshStatus? = nil; var clusterStatus: ClusterStatus? = nil; var localEmbedStatus: LocalEmbedStatus? = nil; var cacheWindowProfiles: [CacheWindowProfile] = []; var activeCacheProbes: [CacheProbeJob] = []
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }

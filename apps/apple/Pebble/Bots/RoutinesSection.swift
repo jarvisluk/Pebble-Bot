@@ -45,12 +45,19 @@ struct RoutinesSection: View {
             .hubSheetFrame(width: 560, height: 620)
         }
     }
+    private func targetDeviceDisplay(_ raw: String?) -> String {
+        let id = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return "" }
+        if let peer = hub.clusterStatus?.peers?.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }), !peer.name.isEmpty { return peer.name }
+        if let host = hub.clusterStatus?.hosts.first(where: { $0.hostId.caseInsensitiveCompare(id) == .orderedSame }), !host.name.isEmpty { return host.name }
+        return id
+    }
     private func statusText(_ s: String?) -> String { switch s { case "ok": return hub.t("rtStatusOk"); case "silent": return hub.t("rtStatusSilent"); case "error": return hub.t("rtStatusError"); default: return "" } }
     private func row(_ rt: RoutineItem) -> some View {
         let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let trig = [(rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "", dailyAt.isEmpty ? "" : hub.t("rtDailyShort", ["time": dailyAt]), cronExpr.isEmpty ? "" : "Cron \(cronExpr)", runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]), rt.webhookTrigger == true ? hub.t("rtWebhookTag") : ""].filter { !$0.isEmpty }.joined(separator: " · "); let running = rt.running ?? false; let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""; let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""; let timingText = !nextStamp.isEmpty
             ? hub.t("rtNextAt", ["time": nextStamp])
             : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "")
-        let meta = [trig, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
+        let meta = [trig, targetDeviceDisplay(rt.targetDevice), timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let latestTaskId = onSelectTask != nil ? rt.latestTaskId : nil

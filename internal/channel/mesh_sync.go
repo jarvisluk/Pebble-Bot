@@ -173,7 +173,7 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 	if s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil && pid != mn.PeerID() {
 			if len(addrs) > 0 {
-				mn.AddPeer(pid, addrs...)
+				mn.PreferPeerAddr(pid, addrs...)
 				if curAddr := mn.PeerRemoteAddr(pid); curAddr != nil && tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLAN && tunnel.ClassifyMeshRemoteAddr(curAddr) != tunnel.ClassLoopback {
 					go func(nodeRef *mesh.Node, targetPeer mesh.PeerID) {
 						uctx, ucancel := context.WithTimeout(s.serverBaseContext(), 2*time.Second)
@@ -188,6 +188,9 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		}
 		if strings.TrimSpace(p.ID) != "" {
 			s.hub.RegisterDeviceMeshPeer(p.ID, pid, addrs...)
+			if updatedURL := mergeDiscoveredMeshPeerURL(p.URL, pid, addrs, tailcatAddr); updatedURL != "" {
+				s.hub.UpdateClusterPeerURL(p.ID, updatedURL)
+			}
 		}
 	}
 	key := strings.ToLower(strings.TrimSpace(p.ID))
@@ -200,6 +203,34 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 	}
 	s.peerMeshEndpoints[key] = peerMeshEndpoint{PeerID: pid, Addrs: addrs, TailcatAddr: tailcatAddr, Link: strings.TrimSpace(meshLink), UpdatedAt: time.Now().UTC()}
 	s.peerMeshMu.Unlock()
+}
+func mergeDiscoveredMeshPeerURL(rawURL string, pid mesh.PeerID, addrs []string, discoveredTailcat string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	cleanURL, tok := tunnel.ExtractTokenFromLink(trimmed)
+	cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
+	if !strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+		return ""
+	}
+	parsed, err := tunnel.ParseMeshLinkFull(cleanURL)
+	if err != nil || parsed.Peer == nil || *parsed.Peer != pid {
+		return ""
+	}
+	nextAddr := strings.TrimSpace(parsed.Addr)
+	if len(addrs) > 0 && strings.TrimSpace(addrs[0]) != "" {
+		nextAddr = strings.TrimSpace(addrs[0])
+	}
+	nextTailcat := strings.TrimSpace(parsed.TailcatAddr)
+	if strings.TrimSpace(discoveredTailcat) != "" {
+		nextTailcat = strings.TrimSpace(discoveredTailcat)
+	}
+	if nextAddr == strings.TrimSpace(parsed.Addr) && nextTailcat == strings.TrimSpace(parsed.TailcatAddr) {
+		return ""
+	}
+	rebuilt := tunnel.FormatMeshLinkWithOptions(pid, nextAddr, mesh.PeerLinkOptions{Relay: parsed.Relay, TailcatAddr: nextTailcat})
+	if tok != "" {
+		rebuilt += "#token=" + url.QueryEscape(tok)
+	}
+	return rebuilt
 }
 func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerConfig) (mesh.PeerID, bool) {
 	if s == nil {

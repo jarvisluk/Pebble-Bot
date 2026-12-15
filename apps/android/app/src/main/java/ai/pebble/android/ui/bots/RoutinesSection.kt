@@ -24,10 +24,11 @@ internal fun formatRoutineMeta(rt: RoutineItem, t: (String, Map<String, Any>) ->
         "plan" -> t("permMode_plan", emptyMap())
         else -> null
     }
-    val resolvedHarness = harnessLabel?.trim()?.takeIf { it.isNotEmpty() } ?: rt.harness?.trim()?.takeIf { it.isNotEmpty() }; return listOfNotNull(trig.ifEmpty { null }, rt.timezone?.trim()?.takeIf { it.isNotEmpty() }, if (!rt.watchCommand?.trim().isNullOrEmpty()) t("rtWatchTag", emptyMap()) else null, deliv, rtPermLabel, if (!rt.webhookUrl.isNullOrEmpty()) t("rtWebhookPushTag", emptyMap()) else null, resolvedHarness, rt.model?.takeIf { it.isNotEmpty() }).joinToString(" · ")
+    val resolvedHarness = harnessLabel?.trim()?.takeIf { it.isNotEmpty() } ?: rt.harness?.trim()?.takeIf { it.isNotEmpty() }; return listOfNotNull(trig.ifEmpty { null }, rt.timezone?.trim()?.takeIf { it.isNotEmpty() }, if (!rt.watchCommand?.trim().isNullOrEmpty()) t("rtWatchTag", emptyMap()) else null, rt.targetDevice?.trim()?.takeIf { it.isNotEmpty() }, deliv, rtPermLabel, if (!rt.webhookUrl.isNullOrEmpty()) t("rtWebhookPushTag", emptyMap()) else null, resolvedHarness, rt.model?.takeIf { it.isNotEmpty() }).joinToString(" · ")
 }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Unit, onEdit: (RoutineItem) -> Unit, onSelectTask: ((String, String?) -> Unit)? = null, onError: (String) -> Unit) { val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val list = store.routines[botId].orEmpty(); var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }; var historyRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
+    LaunchedEffect(store.isConnected) { if (store.isConnected && store.clusterStatus == null) { runCatching { store.refreshClusterStatus() } } }
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
     historyRoutine?.let { target ->
         ModalBottomSheet(onDismissRequest = { historyRoutine = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) { Unit;
@@ -64,7 +65,8 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
                         lastRunStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastRunStamp))
                         else -> ""
                     }
-                    val meta = listOfNotNull(trig.ifEmpty { null }, timeSummary.ifEmpty { null }).joinToString(" · "); val lastErr = rt.lastRun?.error?.trim().orEmpty(); val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""; val errLine = lastErr.ifEmpty { watchErr }; val isActiveErr = !running && rt.isErrorActive; val isAckedErr = !running && rt.isErrorAcked; val latestTaskId = rt.latestTaskId
+                    val targetDeviceLabel = formatRoutineTargetDeviceLabel(rt.targetDevice, store)
+                    val meta = listOfNotNull(trig.ifEmpty { null }, targetDeviceLabel, timeSummary.ifEmpty { null }).joinToString(" · "); val lastErr = rt.lastRun?.error?.trim().orEmpty(); val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""; val errLine = lastErr.ifEmpty { watchErr }; val isActiveErr = !running && rt.isErrorActive; val isAckedErr = !running && rt.isErrorAcked; val latestTaskId = rt.latestTaskId
                     val statusDisplay = when {
                         running -> Triple(store.t("rtStatusRunning"), p.sageInk, true); isActiveErr -> Triple(store.t("rtStatusError"), p.danger, true); isAckedErr -> Triple(store.t("rtErrorAcked"), p.mute, false); rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false); rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
                         rt.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
