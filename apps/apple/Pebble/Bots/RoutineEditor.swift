@@ -223,6 +223,15 @@ struct RoutineEditor: View {
                         )
                     }
                     HubMenuPicker(
+                        title: hub.t("rtOnErrorLabel"),
+                        selection: $draft.onError,
+                        options: [
+                            ("notify", hub.t("rtOnErrorNotify")),
+                            ("triage", hub.t("rtOnErrorTriage")),
+                            ("auto_heal", hub.t("rtOnErrorAutoHeal")),
+                        ]
+                    )
+                    HubMenuPicker(
                         title: hub.t("statHarness"),
                         selection: Binding(
                             get: { draft.harness.trimmingCharacters(in: .whitespacesAndNewlines) },

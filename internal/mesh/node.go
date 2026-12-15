@@ -39,6 +39,7 @@ const (
 	StreamPQCAuth   StreamKind = 0x09
 	StreamEmbedding StreamKind = 0x0A
 	StreamPortProxy StreamKind = 0x0B
+	StreamTaskTrace StreamKind = 0x0C
 
 	streamHeaderReadTimeout = 5 * time.Second
 
@@ -86,6 +87,8 @@ func (k StreamKind) String() string {
 		return "embedding"
 	case StreamPortProxy:
 		return "port_proxy"
+	case StreamTaskTrace:
+		return "task_trace"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
@@ -93,7 +96,7 @@ func (k StreamKind) String() string {
 
 // IsValid reports whether k is a known mesh stream kind.
 func (k StreamKind) IsValid() bool {
-	return k >= StreamControlRPC && k <= StreamPortProxy
+	return k >= StreamControlRPC && k <= StreamTaskTrace
 }
 
 // StreamHandler processes an accepted inbound QUIC stream from an authenticated PeerID.

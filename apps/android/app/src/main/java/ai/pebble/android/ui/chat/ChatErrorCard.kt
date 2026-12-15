@@ -240,6 +240,8 @@ fun ChatErrorCard(
     text: String,
     modifier: Modifier = Modifier,
     inSidebar: Boolean = false,
+    taskId: String? = null,
+    onOpenTask: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -398,13 +400,30 @@ fun ChatErrorCard(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showDetail = false }) {
-                    Text(
-                        text = store.t("close"),
-                        color = p.accent,
-                        fontSize = PebbleFont.body,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onOpenTask != null && !taskId.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                showDetail = false
+                                onOpenTask()
+                            },
+                        ) {
+                            Text(
+                                text = store.t("rtOpenTask"),
+                                color = p.accent,
+                                fontSize = PebbleFont.body,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    TextButton(onClick = { showDetail = false }) {
+                        Text(
+                            text = store.t("close"),
+                            color = p.accent,
+                            fontSize = PebbleFont.body,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             },
             dismissButton = {

@@ -188,10 +188,12 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		args = append(args, id)
 	}
 
+	acks, _ := s.ListRoutineErrorAcks(botID)
+
 	rows, err := s.reader().Query(`
-		SELECT routine_id, status
+		SELECT routine_id, id, status
 		FROM (
-			SELECT routine_id, status,
+			SELECT routine_id, id, status,
 			       ROW_NUMBER() OVER (PARTITION BY routine_id ORDER BY started_at DESC, rowid DESC) AS rn
 			FROM routine_runs
 			WHERE bot_id = ? AND routine_id IN (`+strings.Join(placeholders, ",")+`)
@@ -200,8 +202,11 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	`, args...)
 	if err == nil {
 		for rows.Next() {
-			var rid, status string
-			if scanErr := rows.Scan(&rid, &status); scanErr == nil && status == "error" {
+			var rid, runID, status string
+			if scanErr := rows.Scan(&rid, &runID, &status); scanErr == nil && status == "error" {
+				if ack, ok := acks[rid]; ok && ack.AckedRunID != "" && ack.AckedRunID == runID {
+					continue
+				}
 				failed[rid] = struct{}{}
 			}
 		}
@@ -234,14 +239,17 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 				wArgs = append(wArgs, id)
 			}
 			wRows, wErr := s.reader().Query(`
-				SELECT routine_id
+				SELECT routine_id, last_checked_at
 				FROM routine_watch_state
 				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
 			`, wArgs...)
 			if wErr == nil {
 				for wRows.Next() {
-					var rid string
-					if scanErr := wRows.Scan(&rid); scanErr == nil && rid != "" {
+					var rid, checkedAt string
+					if scanErr := wRows.Scan(&rid, &checkedAt); scanErr == nil && rid != "" {
+						if ack, ok := acks[rid]; ok && IsWatchErrorAcked(ack, checkedAt) {
+							continue
+						}
 						failed[rid] = struct{}{}
 					}
 				}
@@ -251,6 +259,116 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	}
 
 	return len(failed)
+}
+
+// RoutineErrorAck records a user- or auto-heal-acknowledged error watermark for
+// a routine so resolved errors no longer show an active red badge while
+// preserving full failure history and auto-rearming on any newer failure.
+type RoutineErrorAck struct {
+	BotID        string `json:"botId"`
+	RoutineID    string `json:"routineId"`
+	AckedRunID   string `json:"ackedRunId,omitempty"`
+	AckedWatchAt string `json:"ackedWatchAt,omitempty"`
+	AckedAt      string `json:"ackedAt,omitempty"`
+	OriginHost   string `json:"originHost,omitempty"`
+}
+
+// IsWatchErrorAcked reports whether ack covers a watch failure recorded at lastCheckedAt.
+func IsWatchErrorAcked(ack RoutineErrorAck, lastCheckedAt string) bool {
+	ackedAt := strings.TrimSpace(ack.AckedWatchAt)
+	if ackedAt == "" {
+		return false
+	}
+	checked := strings.TrimSpace(lastCheckedAt)
+	if checked == "" {
+		return true
+	}
+	return NormalizeTimestampUTC(ackedAt) >= NormalizeTimestampUTC(checked)
+}
+
+func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bool) {
+	if s == nil || s.reader() == nil {
+		return RoutineErrorAck{}, false
+	}
+	var ack RoutineErrorAck
+	err := s.reader().QueryRow(`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE bot_id = ? AND routine_id = ?
+	`, strings.TrimSpace(botID), strings.TrimSpace(routineID)).Scan(
+		&ack.BotID,
+		&ack.RoutineID,
+		&ack.AckedRunID,
+		&ack.AckedWatchAt,
+		&ack.AckedAt,
+		&ack.OriginHost,
+	)
+	if err != nil {
+		return RoutineErrorAck{}, false
+	}
+	return ack, true
+}
+
+func (s *Store) ListRoutineErrorAcks(botID string) (map[string]RoutineErrorAck, error) {
+	out := make(map[string]RoutineErrorAck)
+	if s == nil || s.reader() == nil {
+		return out, nil
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return out, nil
+	}
+	rows, err := s.reader().Query(`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE bot_id = ?
+	`, botID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ack RoutineErrorAck
+		if err := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); err != nil {
+			return out, err
+		}
+		out[ack.RoutineID] = ack
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AckRoutineError(botID, routineID, ackedRunID, ackedWatchAt string) (RoutineErrorAck, error) {
+	botID = strings.TrimSpace(botID)
+	routineID = strings.TrimSpace(routineID)
+	if botID == "" || routineID == "" {
+		return RoutineErrorAck{}, fmt.Errorf("bot_id and routine_id are required")
+	}
+	ack := RoutineErrorAck{
+		BotID:        botID,
+		RoutineID:    routineID,
+		AckedRunID:   strings.TrimSpace(ackedRunID),
+		AckedWatchAt: NormalizeTimestampUTC(ackedWatchAt),
+		AckedAt:      formatFixedUTC(time.Now()),
+		OriginHost:   s.GetOrCreateHostID(""),
+	}
+	if s == nil || s.db == nil {
+		return ack, nil
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			acked_run_id = excluded.acked_run_id,
+			acked_watch_at = excluded.acked_watch_at,
+			acked_at = excluded.acked_at,
+			origin_host = excluded.origin_host
+	`, ack.BotID, ack.RoutineID, ack.AckedRunID, ack.AckedWatchAt, ack.AckedAt, ack.OriginHost)
+	return ack, err
+}
+
+func (s *Store) ClearRoutineErrorAck(botID, routineID string) error {
+	_, err := s.AckRoutineError(botID, routineID, "", "")
+	return err
 }
 
 func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {

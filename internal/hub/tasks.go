@@ -2104,6 +2104,11 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 		return nil, err
 	}
 	if !ok {
+		if remote, ok := h.fetchRemoteMeshTaskTrace(context.Background(), MeshTaskTraceRequest{
+			TaskID: taskID,
+		}); ok && remote.Task != nil {
+			return remote.Task, nil
+		}
 		run, runOK, runErr := h.store.GetRoutineRun(taskID)
 		if runErr != nil {
 			return nil, runErr
@@ -2146,19 +2151,28 @@ func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, e
 	if _, ok, err := h.store.GetBotTask(taskID); err != nil {
 		return nil, err
 	} else if !ok {
-		run, runOK, runErr := h.store.GetRoutineRun(taskID)
-		if runErr != nil {
-			return nil, runErr
-		}
-		if !runOK {
-			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
-		}
 		evs, evErr := h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
 		if evErr != nil {
 			return nil, evErr
 		}
 		if len(evs) > 0 {
 			return evs, nil
+		}
+		if remote, ok := h.fetchRemoteMeshTaskTrace(context.Background(), MeshTaskTraceRequest{
+			TaskID:        taskID,
+			IncludeEvents: true,
+			AfterSeq:      afterSeq,
+			Limit:         limit,
+			ExcludeChunks: excludeChunks,
+		}); ok && len(remote.Events) > 0 {
+			return remote.Events, nil
+		}
+		run, runOK, runErr := h.store.GetRoutineRun(taskID)
+		if runErr != nil {
+			return nil, runErr
+		}
+		if !runOK {
+			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 		}
 		return routineRunSyntheticEvents(run, afterSeq, limit), nil
 	}

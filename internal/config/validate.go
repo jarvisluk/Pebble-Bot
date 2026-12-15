@@ -127,6 +127,11 @@ func (s ScheduleConfig) Validate() error {
 	default:
 		return fmt.Errorf("invalid failoverPolicy %q (expected auto, primary_only, or manual)", s.FailoverPolicy)
 	}
+	switch strings.ToLower(strings.TrimSpace(s.OnError)) {
+	case "", RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal:
+	default:
+		return fmt.Errorf("invalid onError %q (expected notify, triage, or auto_heal)", s.OnError)
+	}
 	if _, err := NormalizeRoutinePermissionMode(s.PermissionMode); err != nil {
 		return err
 	}

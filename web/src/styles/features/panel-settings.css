@@ -616,6 +616,9 @@
 .rt-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-meta-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .rt-set-err { font-size: var(--fs-sm); color: var(--danger); line-height: 1.45; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rt-set-err.acked { color: var(--mute); }
+.rt-err-btn { background: transparent; border: none; padding: 0; text-align: left; cursor: pointer; width: 100%; }
+.rt-err-btn:hover { text-decoration: underline; }
 .st-ind { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-2); white-space: nowrap; flex: none; }
 .st-ind.ok { color: var(--sage-ink); }
 .st-ind.warn { color: var(--busy-ink); }

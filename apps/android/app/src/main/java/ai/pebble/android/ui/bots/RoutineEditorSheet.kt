@@ -88,6 +88,7 @@ internal data class RoutineEditorInput(
     val webhookUrl: String,
     val delivery: String,
     val permMode: String,
+    val onError: String = "notify",
     val harness: String = "",
     val model: String = "",
     val prompt: String,
@@ -169,6 +170,7 @@ internal fun validateAndBuildRoutineBody(input: RoutineEditorInput): RoutineSave
         "model" to input.model.trim(),
         "mainDelivery" to input.delivery,
         "permissionMode" to input.permMode,
+        "onError" to input.onError,
         "enabled" to input.enabled,
     )
     val sec = input.secret.trim()
@@ -227,6 +229,14 @@ internal fun RoutineEditorSheet(
             when (routine?.permissionMode) {
                 "auto", "plan" -> routine.permissionMode
                 else -> ""
+            },
+        )
+    }
+    var onError by remember(routine?.id) {
+        mutableStateOf(
+            when (routine?.onError?.trim()?.lowercase()) {
+                "triage", "auto_heal" -> routine.onError.trim().lowercase()
+                else -> "notify"
             },
         )
     }
@@ -290,6 +300,7 @@ internal fun RoutineEditorSheet(
                 webhookUrl = webhookUrl,
                 delivery = delivery,
                 permMode = permMode,
+                onError = onError,
                 harness = harness,
                 model = model,
                 prompt = prompt,
@@ -618,6 +629,25 @@ internal fun RoutineEditorSheet(
                             selected = permMode == key,
                             onClick = { permMode = key },
                             shape = SegmentedButtonDefaults.itemShape(idx, rtPerms.size),
+                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(store.t("rtOnErrorLabel"), color = p.text2, fontSize = PebbleFont.secondary)
+                val rtOnErrors = listOf(
+                    "notify" to store.t("rtOnErrorNotify"),
+                    "triage" to store.t("rtOnErrorTriage"),
+                    "auto_heal" to store.t("rtOnErrorAutoHeal"),
+                )
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    rtOnErrors.forEachIndexed { idx, (key, lbl) ->
+                        SegmentedButton(
+                            selected = onError == key,
+                            onClick = { onError = key },
+                            shape = SegmentedButtonDefaults.itemShape(idx, rtOnErrors.size),
                             label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
