@@ -42,7 +42,7 @@ jobs:
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
           go test -count=1 -tags="$GO_TAGS" ./internal/web
-          go test -count=1 -tags="$GO_TAGS" -run TestWebDistFSDefaultAndOverride ./internal/channel
+          go test -count=1 -tags="$GO_TAGS" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
 
   verify-go-channel:
     runs-on: ubuntu-latest
@@ -119,6 +119,7 @@ jobs:
 
       - name: Run release and regression script unit tests
         run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
           python3 -m unittest discover -s scripts -p 'test_*.py' -v
           python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
 
@@ -171,6 +172,8 @@ jobs:
         run: cd web && npm ci && npm run build
 
       - name: Verify Wails desktop shell
+        env:
+          PEBBLE_REQUIRE_WEB_DIST: "1"
         run: make verify-wails
 
   verify-windows:

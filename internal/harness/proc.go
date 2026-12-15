@@ -111,27 +111,50 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 	if maxLineBytes <= 0 {
 		maxLineBytes = maxLineProcBytes
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	var (
+		p      *lineProc
+		stdout io.ReadCloser
+		cur    = cmd
+	)
+	for attempt := 0; ; attempt++ {
+		stdin, err := cur.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err = cur.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return nil, err
+		}
+		p = &lineProc{
+			cmd:    cur,
+			stdin:  stdin,
+			lines:  make(chan []byte, 1024),
+			done:   make(chan struct{}),
+			stop:   make(chan struct{}),
+			stderr: &tailWriter{},
+		}
+		cur.Stderr = p.stderr
+		configureProcessGroup(cur)
+		err = cur.Start()
+		if err == nil {
+			break
+		}
 		_ = stdin.Close()
-		return nil, err
-	}
-	p := &lineProc{
-		cmd:    cmd,
-		stdin:  stdin,
-		lines:  make(chan []byte, 1024),
-		done:   make(chan struct{}),
-		stop:   make(chan struct{}),
-		stderr: &tailWriter{},
-	}
-	cmd.Stderr = p.stderr
-	configureProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", cmd.Path, err)
+		_ = stdout.Close()
+		if isTextFileBusy(err) && attempt < 5 {
+			time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
+			var args []string
+			if len(cur.Args) > 1 {
+				args = append([]string(nil), cur.Args[1:]...)
+			}
+			next := exec.Command(cur.Path, args...)
+			next.Dir = cur.Dir
+			next.Env = cur.Env
+			cur = next
+			continue
+		}
+		return nil, fmt.Errorf("start %s: %w", cur.Path, err)
 	}
 	go func() {
 		r := bufio.NewReaderSize(stdout, 64*1024)

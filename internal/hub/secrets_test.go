@@ -240,7 +240,8 @@ func TestHubSecretSubBotWaitingAndInterruptIsolation(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(h.ListSecrets("ops")) == 2 {
+		cur, _ := h.GetTask(tk.ID)
+		if len(h.ListSecrets("ops")) == 2 && cur != nil && cur.Status == state.TaskStatusWaitingSecret {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)

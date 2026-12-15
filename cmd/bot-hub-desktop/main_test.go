@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"bot-hub/internal/desktophost"
 	"bot-hub/internal/update"
+	webassets "bot-hub/internal/web"
 )
 
 func TestServeSetupStatusRejectsRemoteAndSecurityHeaders(t *testing.T) {
@@ -40,6 +44,12 @@ func TestServeSetupStatusRejectsRemoteAndSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected 400 when requesting removed remote mode, got %d %s", remRec.Code, remRec.Body.String())
 	}
 
+	if _, err := fs.Stat(webassets.DistFS(), "index.html"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) && os.Getenv("PEBBLE_REQUIRE_WEB_DIST") != "1" {
+			return
+		}
+		t.Fatalf("stat embedded index.html: %v", err)
+	}
 	pageRec := httptest.NewRecorder()
 	d.serveSetup(pageRec, httptest.NewRequest(http.MethodGet, "/desktop-setup", nil))
 	if pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Header().Get("Content-Security-Policy"), "default-src 'self'") {

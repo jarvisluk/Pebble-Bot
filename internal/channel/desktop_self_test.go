@@ -140,7 +140,7 @@ func TestIsSameMachineInteractiveClientClassification(t *testing.T) {
 }
 
 func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
-	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"desktop":{"mode":"native"},"bots":[{"id":"a","name":"A"}]}`)
 	selfHostID := srv.selfHostID()
 	var inputCalls int
 	srv.v2LocalHooks = &desktopV2LocalHooks{

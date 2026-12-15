@@ -739,7 +739,7 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 
 func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	t.Parallel()
-	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-ctrl-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-ctrl-tok"},"desktop":{"mode":"native"},"bots":[{"id":"a","name":"A"}]}`)
 
 	var (
 		inMu       sync.Mutex

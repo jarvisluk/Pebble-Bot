@@ -739,6 +739,7 @@ func TestRunDesktopTaskPhysicalUserIdleGate(t *testing.T) {
 		StateFile:      filepath.Join(tmp, "sessions.json"),
 		DesktopHarness: "opencode",
 		DesktopModel:   "anthropic/claude-haiku-4-5",
+		Desktop:        config.DesktopConfig{Mode: "native"},
 		Bots: []config.BotConfig{
 			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
 		},
