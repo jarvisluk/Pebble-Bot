@@ -59,6 +59,7 @@ struct BotListView: View {
     }
 
     private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) {
+        let prevPinned = layout.pinnedIds
         var next = layout
         guard work(&next) else { return }
         withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
@@ -66,6 +67,25 @@ struct BotListView: View {
         }
         layout.save()
         hapticSelectionSeq += 1
+        if next.pinnedIds != prevPinned {
+            hub.syncPinnedBotsToServer(next.pinnedIds)
+        }
+    }
+
+    private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) {
+        guard layout.pinnedIds != nextPinned else { return }
+        var next = layout
+        next.pinnedIds = nextPinned
+        if animated {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                layout = next
+            }
+        } else {
+            layout = next
+        }
+        if !hub.ephemeralPrefs {
+            next.save()
+        }
     }
 
     private func togglePin(_ id: String) {
@@ -187,6 +207,12 @@ struct BotListView: View {
         }
         .confirmAlert($confirm)
         .sensoryFeedback(.selection, trigger: hapticSelectionSeq)
+        .onAppear {
+            syncPinnedFromHub(hub.pinnedBotIds, animated: false)
+        }
+        .onChange(of: hub.pinnedBotIds) { _, nextPinned in
+            syncPinnedFromHub(nextPinned, animated: true)
+        }
         .alert(hub.t("botGroupNew"), isPresented: $showCreateGroupAlert) {
             TextField(hub.t("botGroupNamePh"), text: $groupNameDraft)
             Button(hub.t("cancel"), role: .cancel) {

@@ -202,6 +202,10 @@ class PebbleStore(context: Context) {
     var pendingIntranetPick by mutableStateOf<PendingIntranetDevicePick?>(null)
         internal set
 
+    internal var pendingPinnedSync: List<String>? = null
+    internal var pinnedSyncJob: Job? = null
+    internal var pinnedSyncRunToken = 0L
+
     fun supports(cap: String): Boolean =
         Companion.supportsCapability(cap, serverInfo = serverInfo, unsupportedCaps = unsupportedCaps)
 
@@ -526,16 +530,26 @@ class PebbleStore(context: Context) {
         return BotListLayoutState(pinnedIds = pinned, groups = groups, entries = entries)
     }
 
-    private fun updateBotListLayout(next: BotListLayoutState) {
+    internal fun applyLocalBotListLayout(next: BotListLayoutState, persist: Boolean = !isEphemeralSession) {
         botListLayout = next
         pinnedIds = next.pinnedIds
         manualOrder = next.flattenedManualBotIds()
-        prefs.edit()
-            .putString("pebble.pinned", HubJson.encodeToString(next.pinnedIds))
-            .putString("pebble.botGroups", HubJson.encodeToString(next.groups))
-            .putString("pebble.manualEntries", HubJson.encodeToString(next.entries))
-            .putString("pebble.manualOrder", HubJson.encodeToString(manualOrder))
-            .apply()
+        if (persist) {
+            prefs.edit()
+                .putString("pebble.pinned", HubJson.encodeToString(next.pinnedIds))
+                .putString("pebble.botGroups", HubJson.encodeToString(next.groups))
+                .putString("pebble.manualEntries", HubJson.encodeToString(next.entries))
+                .putString("pebble.manualOrder", HubJson.encodeToString(manualOrder))
+                .apply()
+        }
+    }
+
+    private fun updateBotListLayout(next: BotListLayoutState) {
+        val pinnedChanged = next.pinnedIds != botListLayout.pinnedIds
+        applyLocalBotListLayout(next)
+        if (pinnedChanged) {
+            syncPinnedBotsToServer(next.pinnedIds)
+        }
     }
 
     private fun loadStringList(key: String): List<String> {

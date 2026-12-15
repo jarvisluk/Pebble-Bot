@@ -192,6 +192,20 @@ export function setSortMode(state: BotListLayoutState, sortMode: BotSortMode): B
   return state.sortMode === sortMode ? state : { ...state, sortMode };
 }
 
+export function pinnedIdsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function setPinnedIds(state: BotListLayoutState, pinnedIds: string[]): BotListLayoutState {
+  const next = dedupe(pinnedIds.filter((x) => typeof x === 'string'));
+  if (pinnedIdsEqual(state.pinnedIds, next)) return state;
+  return { ...state, pinnedIds: next };
+}
+
 export function togglePinBot(state: BotListLayoutState, botId: string): BotListLayoutState {
   const exists = state.pinnedIds.includes(botId);
   const pinnedIds = exists ? state.pinnedIds.filter((id) => id !== botId) : [botId, ...state.pinnedIds];

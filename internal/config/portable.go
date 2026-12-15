@@ -105,6 +105,8 @@ type PortableBundle struct {
 	SourceHost          string                   `json:"sourceHost,omitempty"`
 	PrimaryBotID        string                   `json:"primaryBotId,omitempty"`
 	PrimaryBotUpdatedAt string                   `json:"primaryBotUpdatedAt,omitempty"`
+	PinnedBots          []string                 `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt string                   `json:"pinnedBotsUpdatedAt,omitempty"`
 	Memory              *PortableMemoryConfig    `json:"memory,omitempty"`
 	BackgroundModel     *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	MeshSchedule        *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
@@ -248,6 +250,8 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		SourceHost:          host,
 		PrimaryBotID:        strings.TrimSpace(cfg.PrimaryBotID),
 		PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt),
+		PinnedBots:          SanitizePinnedBots(cfg.PinnedBots),
+		PinnedBotsUpdatedAt: strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
 		Memory:              exportPortableMemory(cfg.Memory),
 		BackgroundModel:     exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:        exportPortableMeshSchedule(cfg.Mesh),
@@ -405,6 +409,79 @@ func sanitizeScheduleDeviceIDs(in []string) []string {
 		return nil
 	}
 	return out
+}
+
+func SanitizePinnedBots(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func FilterPinnedBots(in []string, activeBots []BotConfig) []string {
+	sanitized := SanitizePinnedBots(in)
+	if len(sanitized) == 0 {
+		return nil
+	}
+	active := make(map[string]bool, len(activeBots))
+	for _, b := range activeBots {
+		if id := strings.TrimSpace(b.ID); id != "" {
+			active[id] = true
+		}
+	}
+	out := make([]string, 0, len(sanitized))
+	for _, id := range sanitized {
+		if active[id] {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func applyPortablePinnedBots(localIDs []string, localUpdatedAt string, remoteIDs []string, remoteUpdatedAt string, activeBots []BotConfig) ([]string, string, bool) {
+	curIDs := FilterPinnedBots(localIDs, activeBots)
+	inIDs := FilterPinnedBots(remoteIDs, activeBots)
+	curAt := strings.TrimSpace(localUpdatedAt)
+	remAt := strings.TrimSpace(remoteUpdatedAt)
+	prunedLocal := !stringSlicesEqual(localIDs, curIDs)
+
+	if remAt == "" && len(inIDs) == 0 {
+		if prunedLocal {
+			return curIDs, curAt, true
+		}
+		return localIDs, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			if prunedLocal {
+				return curIDs, curAt, true
+			}
+			return localIDs, curAt, false
+		}
+	} else if len(curIDs) > 0 && remAt == "" {
+		if prunedLocal {
+			return curIDs, curAt, true
+		}
+		return localIDs, curAt, false
+	}
+	changed := !stringSlicesEqual(localIDs, inIDs) || curAt != remAt
+	return inIDs, remAt, changed
 }
 
 func stringSlicesEqual(a, b []string) bool {
@@ -892,6 +969,13 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		res.Changed = true
 	}
 
+	nextPinned, nextPinnedAt, pinnedChanged := applyPortablePinnedBots(cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, bundle.PinnedBots, bundle.PinnedBotsUpdatedAt, cfg.Bots)
+	if pinnedChanged {
+		cfg.PinnedBots = nextPinned
+		cfg.PinnedBotsUpdatedAt = nextPinnedAt
+		res.Changed = true
+	}
+
 	if !res.Changed || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return res, nil
 	}
@@ -899,6 +983,14 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	err := UpdateRaw(cfg, func(raw *HubConfig) error {
 		if primaryChanged {
 			raw.PrimaryBotID = nextPrimary
+		}
+		if pinnedChanged {
+			if len(nextPinned) > 0 {
+				raw.PinnedBots = append([]string(nil), nextPinned...)
+			} else {
+				raw.PinnedBots = nil
+			}
+			raw.PinnedBotsUpdatedAt = nextPinnedAt
 		}
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {

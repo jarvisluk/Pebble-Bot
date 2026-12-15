@@ -4,10 +4,75 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData {
-    val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings")
+internal fun PebbleStore.applySettingsFromServer(s: SettingsData) {
     settings = s
     s.mesh?.let { meshStatus = it }
+    reconcilePinnedBotsFromSettings(s)
+}
+
+internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) {
+    if (pinnedSyncJob != null || pendingPinnedSync != null) return
+    val migratedKey = "pebble.pinnedMigrated"
+    val ts = s.pinnedBotsUpdatedAt
+    if (!ts.isNullOrEmpty()) {
+        if (!isEphemeralSession) {
+            prefs.edit().putBoolean(migratedKey, true).apply()
+        }
+        val serverPinned = s.pinnedBots ?: emptyList()
+        if (botListLayout.pinnedIds != serverPinned) {
+            applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned))
+        }
+        return
+    }
+    if (isEphemeralSession || bots.isEmpty()) return
+    if (prefs.getBoolean(migratedKey, false)) return
+    prefs.edit().putBoolean(migratedKey, true).apply()
+    val validSet = bots.mapTo(HashSet(bots.size)) { it.id }
+    val seed = botListLayout.pinnedIds.filter { it in validSet }
+    if (seed.isNotEmpty()) {
+        syncPinnedBotsToServer(seed)
+    }
+}
+
+internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) {
+    if (baseURL.isEmpty()) return
+    pendingPinnedSync = nextPinned
+    if (pinnedSyncJob != null) return
+    val seq = connSeq
+    val token = ++pinnedSyncRunToken
+    pinnedSyncJob = scope.launch {
+        try {
+            while (true) {
+                val batch = pendingPinnedSync ?: break
+                pendingPinnedSync = null
+                if (seq != connSeq || baseURL.isEmpty()) break
+                val updated = runCatching {
+                    api.call<SettingsData>(
+                        "/api/settings",
+                        method = "PATCH",
+                        body = mapOf("pinnedBots" to batch),
+                    )
+                }.getOrNull()
+                if (updated != null && seq == connSeq && pendingPinnedSync == null) {
+                    settings = updated
+                    updated.mesh?.let { meshStatus = it }
+                    val serverPinned = updated.pinnedBots ?: batch
+                    if (botListLayout.pinnedIds != serverPinned) {
+                        applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned))
+                    }
+                }
+            }
+        } finally {
+            if (pinnedSyncRunToken == token) {
+                pinnedSyncJob = null
+            }
+        }
+    }
+}
+
+internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData {
+    val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings")
+    applySettingsFromServer(s)
     return s
 }
 

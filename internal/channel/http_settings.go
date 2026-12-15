@@ -51,6 +51,7 @@ type settingsIntranetPatch struct {
 
 type settingsBody struct {
 	PrimaryBotID           *string                      `json:"primaryBotId,omitempty"`
+	PinnedBots             *[]string                    `json:"pinnedBots,omitempty"`
 	DefaultHarness         *string                      `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode  *string                      `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode *string                      `json:"defaultRunningSendMode,omitempty"`
@@ -143,8 +144,11 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	recommendedTier := s.hub.RecommendedPriorityTier(hasOtherPrimary, localCap.OnBattery)
 	nodeSnap := s.hub.NodeSettings()
 	sessionCtx := s.hub.SessionContextConfig()
+	pinnedBots, pinnedBotsUpdatedAt := s.hub.PinnedBotsSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"primaryBotId":           s.hub.PrimaryBotID(),
+		"pinnedBots":             pinnedBots,
+		"pinnedBotsUpdatedAt":    pinnedBotsUpdatedAt,
 		"desktopHarness":        deskHarness,
 		"desktopModel":          deskModel,
 		"backgroundModel":       s.hub.BackgroundModelConfig(),
@@ -441,6 +445,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	if body.PrimaryBotID != nil {
 		if err := s.hub.SetPrimaryBotID(nextPrimaryBotID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.PinnedBots != nil {
+		if _, _, err := s.hub.SetPinnedBots(*body.PinnedBots); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

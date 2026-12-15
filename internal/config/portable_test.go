@@ -678,3 +678,78 @@ func TestApplyPortableProjectTombstonesNoResurrection(t *testing.T) {
 		t.Fatalf("expected recreated gone-proj in localCfg.Projects, got %+v", localCfg.Projects)
 	}
 }
+
+func TestExportAndApplyPortableSyncsPinnedBots(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"a","name":"A","workspace":"./a"},{"id":"b","name":"B","workspace":"./b"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	localCfg := &HubConfig{
+		ConfigPath: cfgPath,
+		Bots: []BotConfig{
+			{ID: "a", Name: "A", Workspace: filepath.Join(dir, "a")},
+			{ID: "b", Name: "B", Workspace: filepath.Join(dir, "b")},
+		},
+		PinnedBots:          []string{"a"},
+		PinnedBotsUpdatedAt: "2026-12-15T01:00:00.000000000Z",
+	}
+
+	staleBundle := ExportPortable(&HubConfig{
+		Bots:                localCfg.Bots,
+		PinnedBots:          []string{"b"},
+		PinnedBotsUpdatedAt: "2026-12-15T00:30:00.000000000Z",
+	}, "peer-old")
+	resStale, err := ApplyPortableWithOptions(localCfg, staleBundle, PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions stale: %v", err)
+	}
+	if resStale.Changed {
+		t.Fatalf("expected stale pinnedBots not to overwrite local")
+	}
+	if len(localCfg.PinnedBots) != 1 || localCfg.PinnedBots[0] != "a" {
+		t.Fatalf("local PinnedBots mutated by stale bundle: %+v", localCfg.PinnedBots)
+	}
+
+	newerBundle := ExportPortable(&HubConfig{
+		Bots:                localCfg.Bots,
+		PinnedBots:          []string{"b", "missing", "a", "b"},
+		PinnedBotsUpdatedAt: "2026-12-15T02:00:00.000000000Z",
+	}, "peer-new")
+	resNewer, err := ApplyPortableWithOptions(localCfg, newerBundle, PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions newer: %v", err)
+	}
+	if !resNewer.Changed {
+		t.Fatalf("expected newer pinnedBots to apply")
+	}
+	if len(localCfg.PinnedBots) != 2 || localCfg.PinnedBots[0] != "b" || localCfg.PinnedBots[1] != "a" {
+		t.Fatalf("unexpected merged PinnedBots: %+v", localCfg.PinnedBots)
+	}
+
+	clearBundle := ExportPortable(&HubConfig{
+		Bots:                localCfg.Bots,
+		PinnedBots:          nil,
+		PinnedBotsUpdatedAt: "2026-12-15T03:00:00.000000000Z",
+	}, "peer-clear")
+	resClear, err := ApplyPortableWithOptions(localCfg, clearBundle, PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions clear: %v", err)
+	}
+	if !resClear.Changed {
+		t.Fatalf("expected newer empty pinnedBots to clear local pins")
+	}
+	if len(localCfg.PinnedBots) != 0 {
+		t.Fatalf("expected PinnedBots cleared, got %+v", localCfg.PinnedBots)
+	}
+
+	reloaded, _, err := Load(dir, cfgPath)
+	if err != nil {
+		t.Fatalf("Load after ApplyPortableWithOptions: %v", err)
+	}
+	if len(reloaded.PinnedBots) != 0 || reloaded.PinnedBotsUpdatedAt != "2026-12-15T03:00:00.000000000Z" {
+		t.Fatalf("persisted pinnedBots mismatch: %+v updatedAt=%q", reloaded.PinnedBots, reloaded.PinnedBotsUpdatedAt)
+	}
+}

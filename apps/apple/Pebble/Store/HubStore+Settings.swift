@@ -1,13 +1,87 @@
 import Foundation
 
 extension HubStore {
-    @discardableResult
-    func loadSettings(fresh: Bool = false) async throws -> SettingsData {
-        let s: SettingsData = try await callAPI(fresh ? "/api/settings?fresh=1" : "/api/settings")
+    func applySettings(_ s: SettingsData) {
         settings = s
         if let m = s.mesh {
             meshStatus = m
         }
+        reconcilePinnedBotsFromSettings(s)
+    }
+
+    func reconcilePinnedBotsFromSettings(_ s: SettingsData) {
+        if pinnedSyncTask != nil || pendingPinnedSync != nil { return }
+        let migratedKey = "bothub_pinned_bots_migrated"
+        if let ts = s.pinnedBotsUpdatedAt, !ts.isEmpty {
+            if !ephemeralPrefs {
+                UserDefaults.standard.set(true, forKey: migratedKey)
+            }
+            let serverPinned = s.pinnedBots ?? []
+            if pinnedBotIds != serverPinned {
+                pinnedBotIds = serverPinned
+                if !ephemeralPrefs {
+                    UserDefaults.standard.set(serverPinned, forKey: BotListLayoutState.pinnedDefaultsKey)
+                }
+            }
+            return
+        }
+        guard !ephemeralPrefs, !bots.isEmpty else { return }
+        if UserDefaults.standard.bool(forKey: migratedKey) { return }
+        UserDefaults.standard.set(true, forKey: migratedKey)
+        let validSet = Set(bots.map(\.id))
+        let seed = pinnedBotIds.filter { validSet.contains($0) }
+        if !seed.isEmpty {
+            syncPinnedBotsToServer(seed)
+        }
+    }
+
+    func syncPinnedBotsToServer(_ nextPinned: [String]) {
+        if pinnedBotIds != nextPinned {
+            pinnedBotIds = nextPinned
+        }
+        if !ephemeralPrefs {
+            UserDefaults.standard.set(nextPinned, forKey: BotListLayoutState.pinnedDefaultsKey)
+        }
+        guard !baseURL.isEmpty else { return }
+        pendingPinnedSync = nextPinned
+        guard pinnedSyncTask == nil else { return }
+        let seq = connSeq
+        let runID = UUID()
+        pinnedSyncTaskID = runID
+        pinnedSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.pinnedSyncTaskID == runID {
+                    self.pinnedSyncTask = nil
+                    self.pinnedSyncTaskID = nil
+                }
+            }
+            while let batch = self.pendingPinnedSync {
+                self.pendingPinnedSync = nil
+                guard seq == self.connSeq, !self.baseURL.isEmpty, !Task.isCancelled else { break }
+                if let updated: SettingsData = try? await self.callAPI("/api/settings", method: "PATCH", body: ["pinnedBots": batch]) {
+                    if seq == self.connSeq, self.pendingPinnedSync == nil {
+                        self.settings = updated
+                        if let m = updated.mesh {
+                            self.meshStatus = m
+                        }
+                        let serverPinned = updated.pinnedBots ?? batch
+                        if self.pinnedBotIds != serverPinned {
+                            self.pinnedBotIds = serverPinned
+                            if !self.ephemeralPrefs {
+                                UserDefaults.standard.set(serverPinned, forKey: BotListLayoutState.pinnedDefaultsKey)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func loadSettings(fresh: Bool = false) async throws -> SettingsData {
+        let s: SettingsData = try await callAPI(fresh ? "/api/settings?fresh=1" : "/api/settings")
+        applySettings(s)
         return s
     }
 

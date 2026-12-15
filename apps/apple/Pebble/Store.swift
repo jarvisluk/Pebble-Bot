@@ -97,6 +97,7 @@ final class HubStore {
     var isAppActive = true
     @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
+    var pinnedBotIds: [String] = UserDefaults.standard.stringArray(forKey: BotListLayoutState.pinnedDefaultsKey) ?? []
     var meshStatus: MeshStatus? = nil
     var localEmbedStatus: LocalEmbedStatus? = nil
     var cacheWindowProfiles: [CacheWindowProfile] = []
@@ -212,6 +213,9 @@ final class HubStore {
     @ObservationIgnored let stream = EventStream()
     @ObservationIgnored let desktopStream = DesktopStreamHub()
     @ObservationIgnored var modelLoadTasks: [String: (UUID, Task<[String], Error>)] = [:]
+    @ObservationIgnored var pendingPinnedSync: [String]? = nil
+    @ObservationIgnored var pinnedSyncTask: Task<Void, Never>? = nil
+    @ObservationIgnored var pinnedSyncTaskID: UUID? = nil
     @ObservationIgnored var messageLoadSeq: [String: Int] = [:]
     @ObservationIgnored var taskLoadSeq: [String: Int] = [:]
     @ObservationIgnored var rippleLoadSeq: [String: Int] = [:]

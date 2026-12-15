@@ -232,6 +232,23 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	}
 
 	rawBotSnapshot := lane.bot
+	pinnedChanged := false
+	nextPinned := make([]string, 0, len(h.cfg.PinnedBots))
+	for _, pid := range h.cfg.PinnedBots {
+		if pid == botID {
+			pinnedChanged = true
+			continue
+		}
+		nextPinned = append(nextPinned, pid)
+	}
+	nextPinnedAt := strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt)
+	if pinnedChanged {
+		now := time.Now().UTC()
+		if prevTime, ok := parseMeshScheduleTime(nextPinnedAt); ok && !now.After(prevTime) {
+			now = prevTime.Add(time.Nanosecond)
+		}
+		nextPinnedAt = now.Format(state.FixedWidthUTCFormat)
+	}
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			filtered := make([]config.BotConfig, 0, len(raw.Bots))
@@ -248,12 +265,28 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
 			}
 			raw.Bots = filtered
+			if pinnedChanged {
+				if len(nextPinned) > 0 {
+					raw.PinnedBots = append([]string(nil), nextPinned...)
+				} else {
+					raw.PinnedBots = nil
+				}
+				raw.PinnedBotsUpdatedAt = nextPinnedAt
+			}
 			return nil
 		})
 		if err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
+	}
+	if pinnedChanged {
+		if len(nextPinned) > 0 {
+			h.cfg.PinnedBots = nextPinned
+		} else {
+			h.cfg.PinnedBots = nil
+		}
+		h.cfg.PinnedBotsUpdatedAt = nextPinnedAt
 	}
 
 	deletedWorkspace := strings.TrimSpace(lane.bot.Workspace)
@@ -334,6 +367,9 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		BotID:   botID,
 		Payload: map[string]any{"id": botID, "action": "trashed"},
 	})
+	if pinnedChanged {
+		h.broadcast(Event{Type: "settings_changed"})
+	}
 	h.notifySchedulesChanged()
 	return nil
 }

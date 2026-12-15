@@ -253,6 +253,7 @@ enum DecodedSSEEvent {
     case approvals([PendingApproval])
     case routineUpdated(botId: String)
     case routineRun(botId: String, run: RoutineRun?)
+    case settingsChanged
     case taskCreated(BotTask)
     case taskUpdated(BotTask)
     case taskEvent(BotTaskEvent)
@@ -391,6 +392,9 @@ enum SSEEventDecoder {
         case "routine_run":
             guard let env = try? decoder.decode(SSEEnvelope<SSERoutineRunPayload>.self, from: rawData) else { return nil }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .routineRun(botId: env.payload.botId ?? "", run: env.payload.run))
+        case "settings_changed":
+            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
+            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .settingsChanged)
         case "task_created":
             guard let env = try? decoder.decode(SSEEnvelope<BotTask>.self, from: rawData) else { return nil }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCreated(env.payload))

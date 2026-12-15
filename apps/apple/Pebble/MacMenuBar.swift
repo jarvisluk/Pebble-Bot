@@ -248,7 +248,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
 
         guard let hub, let host, let router else { return }
 
-        let pinnedIds = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []
+        let pinnedIds = hub.pinnedBotIds
         let snap = MacMenuBarPlanner.build(
             bots: hub.bots,
             unread: hub.unread,

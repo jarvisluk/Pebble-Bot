@@ -1159,6 +1159,8 @@ type HubConfig struct {
 	ProjectRoot            string                  `json:"-"`
 	ConfigPath             string                  `json:"-"`
 	PrimaryBotID           string                  `json:"primaryBotId,omitempty"`
+	PinnedBots             []string                `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt    string                  `json:"pinnedBotsUpdatedAt,omitempty"`
 	DefaultHarness         string                  `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode  string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode string                  `json:"defaultRunningSendMode,omitempty"`

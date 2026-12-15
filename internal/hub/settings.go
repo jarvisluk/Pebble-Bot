@@ -3,12 +3,15 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"time"
 )
 
 const localSetupCompletedMetaKey = "local_setup_completed"
@@ -643,4 +646,74 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 		AllowPeerView:    nextView,
 		AllowPeerControl: nextControl,
 	}, nil
+}
+
+func (h *Hub) filterPinnedBotsLocked(botIDs []string) []string {
+	sanitized := config.SanitizePinnedBots(botIDs)
+	out := make([]string, 0, len(sanitized))
+	for _, id := range sanitized {
+		if _, ok := h.lanes[id]; ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (h *Hub) PinnedBotsSnapshot() ([]string, string) {
+	if h == nil || h.cfg == nil {
+		return []string{}, ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.filterPinnedBotsLocked(h.cfg.PinnedBots), strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt)
+}
+
+func (h *Hub) SetPinnedBots(botIDs []string) ([]string, string, error) {
+	if h == nil || h.cfg == nil {
+		return nil, "", errors.New("hub unavailable")
+	}
+
+	h.lanesMu.Lock()
+	if h.isClosed() {
+		h.lanesMu.Unlock()
+		return nil, "", ErrHubClosed
+	}
+	cur := h.filterPinnedBotsLocked(h.cfg.PinnedBots)
+	curAt := strings.TrimSpace(h.cfg.PinnedBotsUpdatedAt)
+	next := h.filterPinnedBotsLocked(botIDs)
+	if slices.Equal(cur, next) && curAt != "" {
+		h.lanesMu.Unlock()
+		return cur, curAt, nil
+	}
+
+	now := time.Now().UTC()
+	if prevTime, ok := parseMeshScheduleTime(curAt); ok && !now.After(prevTime) {
+		now = prevTime.Add(time.Nanosecond)
+	}
+	updatedAt := now.Format(state.FixedWidthUTCFormat)
+
+	var persisted []string
+	if len(next) > 0 {
+		persisted = append([]string(nil), next...)
+	}
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			if len(persisted) > 0 {
+				raw.PinnedBots = append([]string(nil), persisted...)
+			} else {
+				raw.PinnedBots = nil
+			}
+			raw.PinnedBotsUpdatedAt = updatedAt
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
+			return nil, "", fmt.Errorf("save config: %w", err)
+		}
+	}
+	h.cfg.PinnedBots = persisted
+	h.cfg.PinnedBotsUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+
+	h.broadcast(Event{Type: "settings_changed"})
+	return next, updatedAt, nil
 }

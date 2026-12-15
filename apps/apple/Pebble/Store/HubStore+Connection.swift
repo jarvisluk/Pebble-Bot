@@ -135,9 +135,20 @@ extension HubStore {
             unsupportedCaps = []
             let list = data.bots ?? []
             let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
-            let sameScope = (nextScope != nil && nextScope == activeCacheScope)
+            let prevScope = activeCacheScope
+            let sameScope = (nextScope != nil && nextScope == prevScope)
+            let switchingScope = (prevScope != nil && prevScope != nextScope)
             let validIds = Set(list.map(\.id))
             bots = list
+            if switchingScope {
+                pendingPinnedSync = nil
+                pinnedSyncTask?.cancel()
+                pinnedSyncTask = nil
+                pinnedBotIds = []
+                settings = nil
+            } else if let s = settings {
+                reconcilePinnedBotsFromSettings(s)
+            }
             if !sameScope {
                 cancelAllPersistTasks()
                 derivedCache.resetAll()
@@ -268,8 +279,7 @@ extension HubStore {
         Task {
             guard seq == self.connSeq else { return }
             if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq {
-                self.settings = s
-                if let m = s.mesh { self.meshStatus = m }
+                self.applySettings(s)
             }
         }
         Task {
@@ -502,6 +512,8 @@ extension HubStore {
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             vaultStatus = nil; vaultItems = []; vaultLoading = false
+            pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil
+            settings = nil; pinnedBotIds = []
             serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
             connError = ""
@@ -555,9 +567,20 @@ extension HubStore {
             unsupportedCaps = []
             let list = data.bots ?? []
             let nextScope: String? = ephemeralPrefs ? nil : resolveManagedCacheScope(serverInfo: data.server, baseURL: cleanURL, isRemote: isRemote)
-            let sameScope = (nextScope != nil && nextScope == activeCacheScope)
+            let prevScope = activeCacheScope
+            let sameScope = (nextScope != nil && nextScope == prevScope)
+            let switchingScope = (prevScope != nil && prevScope != nextScope)
             let validIds = Set(list.map(\.id))
             bots = list
+            if switchingScope {
+                pendingPinnedSync = nil
+                pinnedSyncTask?.cancel()
+                pinnedSyncTask = nil
+                pinnedBotIds = []
+                settings = nil
+            } else if let s = settings {
+                reconcilePinnedBotsFromSettings(s)
+            }
             if !sameScope {
                 cancelAllPersistTasks()
                 derivedCache.resetAll()
@@ -685,6 +708,9 @@ extension HubStore {
         vaultStatus = nil
         vaultItems = []
         vaultLoading = false
+        pendingPinnedSync = nil
+        pinnedSyncTask?.cancel()
+        pinnedSyncTask = nil
         settings = nil
         meshStatus = nil
         serverInfo = nil

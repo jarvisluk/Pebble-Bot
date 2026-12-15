@@ -379,6 +379,9 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		return nil, cfgPath, errors.New("config has no bots")
 	}
 
+	cfg.PinnedBots = FilterPinnedBots(cfg.PinnedBots, cfg.Bots)
+	cfg.PinnedBotsUpdatedAt = strings.TrimSpace(cfg.PinnedBotsUpdatedAt)
+
 	return &cfg, cfgPath, nil
 }
 

@@ -58,6 +58,11 @@ interface SidebarProps {
   onOpenRoutines: () => void;
   onBackToChat: () => void;
   onSwitchSettingsTab: (tab: SettingsTab) => void;
+  serverPinnedBots?: string[];
+  serverPinnedBotsUpdatedAt?: string;
+  settingsLoaded?: boolean;
+  pinnedSyncInFlight?: boolean;
+  onSyncPinnedBots?: (pinnedIds: string[]) => void;
 }
 
 const EMPTY_DESKTOP_TARGETS: DesktopTarget[] = [];
@@ -104,6 +109,11 @@ const SidebarInner: React.FC<SidebarProps> = ({
   onOpenRoutines,
   onBackToChat,
   onSwitchSettingsTab,
+  serverPinnedBots,
+  serverPinnedBotsUpdatedAt,
+  settingsLoaded,
+  pinnedSyncInFlight,
+  onSyncPinnedBots,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const safeUpdateUrl = safeHttpsUrl(updateNotice?.url);
@@ -304,6 +314,11 @@ const SidebarInner: React.FC<SidebarProps> = ({
           filterInputRef={filterInputRef}
           onFilterChange={onFilterChange}
           onSelectBot={onSelectBot}
+          serverPinnedBots={serverPinnedBots}
+          serverPinnedBotsUpdatedAt={serverPinnedBotsUpdatedAt}
+          settingsLoaded={settingsLoaded}
+          pinnedSyncInFlight={pinnedSyncInFlight}
+          onSyncPinnedBots={onSyncPinnedBots}
           banners={listBanners}
         />
       </div>

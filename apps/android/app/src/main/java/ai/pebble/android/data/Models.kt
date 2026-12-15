@@ -908,6 +908,8 @@ data class BackgroundModelTestResp(
 @Serializable
 data class SettingsData(
     val primaryBotId: String? = null,
+    val pinnedBots: List<String>? = null,
+    val pinnedBotsUpdatedAt: String? = null,
     val desktopHarness: String? = null,
     val desktopModel: String? = null,
     val backgroundModel: BackgroundModelConfig? = null,

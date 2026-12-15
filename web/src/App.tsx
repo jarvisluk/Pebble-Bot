@@ -771,6 +771,37 @@ export default function App() {
     setPanelOpen,
   });
 
+  const pendingPinnedSyncRef = useRef<string[] | null>(null);
+  const pinnedSyncLoopRef = useRef(false);
+  const [pinnedSyncInFlight, setPinnedSyncInFlight] = useState(false);
+
+  const syncPinnedBots = useCallback((pinnedIds: string[]) => {
+    pendingPinnedSyncRef.current = pinnedIds;
+    if (pinnedSyncLoopRef.current) return;
+    pinnedSyncLoopRef.current = true;
+    setPinnedSyncInFlight(true);
+    void (async () => {
+      try {
+        while (pendingPinnedSyncRef.current !== null) {
+          const batch = pendingPinnedSyncRef.current;
+          pendingPinnedSyncRef.current = null;
+          try {
+            const updated = await api<SettingsData>('/api/settings', {
+              method: 'PATCH',
+              body: JSON.stringify({ pinnedBots: batch }),
+            });
+            if (pendingPinnedSyncRef.current === null) {
+              setSettings(updated);
+            }
+          } catch {}
+        }
+      } finally {
+        pinnedSyncLoopRef.current = false;
+        setPinnedSyncInFlight(false);
+      }
+    })();
+  }, []);
+
 
   const {
     selectBot,
@@ -1804,6 +1835,11 @@ export default function App() {
           onOpenRoutines={handleSidebarOpenRoutines}
           onBackToChat={leaveSettings}
           onSwitchSettingsTab={handleSidebarSwitchSettingsTab}
+          serverPinnedBots={settings?.pinnedBots}
+          serverPinnedBotsUpdatedAt={settings?.pinnedBotsUpdatedAt}
+          settingsLoaded={settings !== null}
+          pinnedSyncInFlight={pinnedSyncInFlight}
+          onSyncPinnedBots={syncPinnedBots}
         />
 
         <div

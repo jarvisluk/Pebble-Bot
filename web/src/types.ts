@@ -710,6 +710,8 @@ export interface LANJoinRequestView {
 
 export interface SettingsData {
   primaryBotId?: string;
+  pinnedBots?: string[];
+  pinnedBotsUpdatedAt?: string;
   onboarding?: {
     completed?: boolean;
     needsSetup?: boolean;

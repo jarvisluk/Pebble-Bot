@@ -12,8 +12,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type noopHarness struct{ kind string }
@@ -468,5 +470,134 @@ func TestSettingsDefaultHarnessFallbackToInstalled(t *testing.T) {
 	}
 	if got.DefaultHarness != "claude" {
 		t.Fatalf("expected defaultHarness fallback to installed claude, got %q", got.DefaultHarness)
+	}
+}
+
+func TestSettingsPinnedBotsSyncAndDeleteCleanup(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "bots.json")
+	rawJSON := `{
+  "primaryBotId": "a",
+  "bots": [
+    {"id": "a", "name": "A", "workspace": "./workspaces/a", "harness": "opencode"},
+    {"id": "b", "name": "B", "workspace": "./workspaces/b", "harness": "opencode"}
+  ]
+}`
+	if err := os.WriteFile(cfgPath, []byte(rawJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	store, _ := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	msgStore, _ := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	initRec := doJSON(http.MethodGet, "/api/settings", "")
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("initial GET /api/settings = %d %s", initRec.Code, initRec.Body.String())
+	}
+	var initGot struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	if err := json.Unmarshal(initRec.Body.Bytes(), &initGot); err != nil {
+		t.Fatal(err)
+	}
+	if len(initGot.PinnedBots) != 0 || initGot.PinnedBotsUpdatedAt != "" {
+		t.Fatalf("expected empty initial pinnedBots, got %+v", initGot)
+	}
+
+	patchRec := doJSON(http.MethodPatch, "/api/settings", `{"pinnedBots":["b","missing","a","b"]}`)
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/settings = %d %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(patched.PinnedBots, []string{"b", "a"}) || patched.PinnedBotsUpdatedAt == "" {
+		t.Fatalf("unexpected patched pinnedBots: %+v", patched)
+	}
+
+	waitSettingsChanged := func() {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Type == "settings_changed" {
+					return
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for settings_changed event")
+			}
+		}
+	}
+	waitSettingsChanged()
+
+	delRec := doJSON(http.MethodDelete, "/api/bots/b", "")
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/bots/b = %d %s", delRec.Code, delRec.Body.String())
+	}
+	waitSettingsChanged()
+
+	afterDel := doJSON(http.MethodGet, "/api/settings", "")
+	var afterDelGot struct {
+		PinnedBots []string `json:"pinnedBots"`
+	}
+	if err := json.Unmarshal(afterDel.Body.Bytes(), &afterDelGot); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(afterDelGot.PinnedBots, []string{"a"}) {
+		t.Fatalf("expected deleted bot b pruned from pinnedBots, got %+v", afterDelGot.PinnedBots)
+	}
+
+	clearRec := doJSON(http.MethodPatch, "/api/settings", `{"pinnedBots":[]}`)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("clear PATCH /api/settings = %d %s", clearRec.Code, clearRec.Body.String())
+	}
+	var cleared struct {
+		PinnedBots          []string `json:"pinnedBots"`
+		PinnedBotsUpdatedAt string   `json:"pinnedBotsUpdatedAt"`
+	}
+	if err := json.Unmarshal(clearRec.Body.Bytes(), &cleared); err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.PinnedBots) != 0 || cleared.PinnedBotsUpdatedAt == "" {
+		t.Fatalf("expected cleared pinnedBots with timestamp preserved, got %+v", cleared)
+	}
+	waitSettingsChanged()
+
+	reloaded, _, err := config.Load(tmp, cfgPath)
+	if err != nil {
+		t.Fatalf("config.Load reload: %v", err)
+	}
+	if len(reloaded.PinnedBots) != 0 || reloaded.PinnedBotsUpdatedAt != cleared.PinnedBotsUpdatedAt {
+		t.Fatalf("reloaded config mismatch: %+v updatedAt=%q", reloaded.PinnedBots, reloaded.PinnedBotsUpdatedAt)
 	}
 }

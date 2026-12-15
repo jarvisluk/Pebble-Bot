@@ -5,11 +5,13 @@ import {
   createBotGroup,
   dissolveBotGroup,
   moveBotToGroup,
+  pinnedIdsEqual,
   renameBotGroup,
   reorderManualBot,
   reorderManualGroup,
   reorderPinnedBots,
   resolveBotList,
+  setPinnedIds,
   setSortMode,
   toggleBotGroupCollapsed,
   togglePinBot,
@@ -92,4 +94,13 @@ test('group reordering relative to other groups and ungrouped bots', () => {
     resolved.manualItems.map((it) => (it.kind === 'group' ? `group:${it.group.id}` : `bot:${it.bot.id}`)),
     ['group:g2', 'group:g1', 'bot:c', 'bot:d']
   );
+});
+
+test('setPinnedIds dedupes and preserves identity when unchanged', () => {
+  let s = setPinnedIds(createEmptyBotListLayout(), ['b', 'a', 'b', '']);
+  assert.deepEqual(s.pinnedIds, ['b', 'a']);
+  assert.equal(pinnedIdsEqual(s.pinnedIds, ['b', 'a']), true);
+  assert.equal(setPinnedIds(s, ['b', 'a']), s);
+  s = setPinnedIds(s, []);
+  assert.deepEqual(s.pinnedIds, []);
 });

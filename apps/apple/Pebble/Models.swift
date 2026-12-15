@@ -1431,6 +1431,8 @@ struct BackgroundModelTestResp: Codable {
 
 struct SettingsData: Codable {
     var primaryBotId: String?
+    var pinnedBots: [String]? = nil
+    var pinnedBotsUpdatedAt: String? = nil
     var onboarding: OnboardingInfo?
     var desktopHarness: String?
     var desktopModel: String?

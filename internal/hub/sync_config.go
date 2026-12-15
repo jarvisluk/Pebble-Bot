@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -526,6 +527,8 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 
 	prevPrimary := h.cfg.PrimaryBotID
+	prevPinned := append([]string(nil), h.cfg.PinnedBots...)
+	prevPinnedAt := h.cfg.PinnedBotsUpdatedAt
 	prevBots := cloneBotsSlice(h.cfg.Bots)
 	prevMem := cloneMemoryConfig(h.cfg.Memory)
 	prevMesh := config.CloneMeshConfig(h.cfg.Mesh)
@@ -534,6 +537,8 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
 		h.cfg.PrimaryBotID = prevPrimary
+		h.cfg.PinnedBots = prevPinned
+		h.cfg.PinnedBotsUpdatedAt = prevPinnedAt
 		h.cfg.Bots = prevBots
 		h.cfg.Memory = prevMem
 		h.cfg.Mesh = prevMesh
@@ -589,6 +594,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	h.order = nextOrder
 
+	pinnedChanged := !slices.Equal(prevPinned, h.cfg.PinnedBots) || prevPinnedAt != h.cfg.PinnedBotsUpdatedAt
 	memChanged := !reflect.DeepEqual(prevMem, h.cfg.Memory)
 	var nextMemEngineCfg *config.MemoryConfig
 	if memChanged {
@@ -815,6 +821,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	if res.Changed {
+		settingsChanged := false
 		if memChanged {
 			if h.memory != nil {
 				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", h.BackgroundModelEffectiveLabel()))
@@ -823,6 +830,12 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			if nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
 				h.recordMeshEmbeddingPolicyToEventLog(nextMemEngineCfg.Embedding)
 			}
+			settingsChanged = true
+		}
+		if pinnedChanged || h.cfg.PrimaryBotID != prevPrimary {
+			settingsChanged = true
+		}
+		if settingsChanged {
 			h.broadcast(Event{Type: "settings_changed"})
 		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {

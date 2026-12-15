@@ -14,12 +14,14 @@ import {
   groupIdForBot,
   loadBotListLayout,
   moveBotToGroup,
+  pinnedIdsEqual,
   renameBotGroup,
   reorderManualBot,
   reorderManualGroup,
   reorderPinnedBots,
   resolveBotList,
   saveBotListLayout,
+  setPinnedIds,
   setSortMode,
   toggleBotGroupCollapsed,
   togglePinBot,
@@ -31,6 +33,7 @@ import { botColor, formatShortTime, plainPreviewText } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
 
 const EMPTY_BOTS: BotStatus[] = [];
+const PINNED_MIGRATED_KEY = 'bothub.pinnedBotsMigrated';
 
 type DragPayload =
   | { kind: 'pinned'; id: string }
@@ -62,6 +65,11 @@ interface SidebarBotListProps {
   filterInputRef: React.RefObject<HTMLInputElement | null>;
   onFilterChange: (v: string) => void;
   onSelectBot: (id: string) => void;
+  serverPinnedBots?: string[];
+  serverPinnedBotsUpdatedAt?: string;
+  settingsLoaded?: boolean;
+  pinnedSyncInFlight?: boolean;
+  onSyncPinnedBots?: (pinnedIds: string[]) => void;
   banners?: React.ReactNode;
 }
 
@@ -278,10 +286,17 @@ const SidebarBotListInner: React.FC<SidebarBotListProps> = ({
   filterInputRef,
   onFilterChange,
   onSelectBot,
+  serverPinnedBots,
+  serverPinnedBotsUpdatedAt,
+  settingsLoaded = false,
+  pinnedSyncInFlight = false,
+  onSyncPinnedBots,
   banners,
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [layout, setLayout] = useState<BotListLayoutState>(() => loadBotListLayout());
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
@@ -347,15 +362,60 @@ const SidebarBotListInner: React.FC<SidebarBotListProps> = ({
 
   const mutateLayout = useCallback(
     (fn: (prev: BotListLayoutState) => BotListLayoutState, animate = true) => {
+      const prev = layoutRef.current;
+      const next = fn(prev);
+      if (next === prev) return;
       if (animate) captureRects();
-      setLayout((prev) => {
-        const next = fn(prev);
-        if (next !== prev) saveBotListLayout(next);
-        return next;
-      });
+      layoutRef.current = next;
+      saveBotListLayout(next);
+      setLayout(next);
+      if (!pinnedIdsEqual(prev.pinnedIds, next.pinnedIds)) {
+        onSyncPinnedBots?.(next.pinnedIds);
+      }
     },
-    [captureRects]
+    [captureRects, onSyncPinnedBots]
   );
+
+  useEffect(() => {
+    if (!settingsLoaded || pinnedSyncInFlight) return;
+    if (serverPinnedBotsUpdatedAt) {
+      try {
+        localStorage.setItem(PINNED_MIGRATED_KEY, '1');
+      } catch {}
+      const serverPinned = Array.isArray(serverPinnedBots) ? serverPinnedBots : [];
+      const prev = layoutRef.current;
+      const next = setPinnedIds(prev, serverPinned);
+      if (next !== prev) {
+        captureRects();
+        layoutRef.current = next;
+        saveBotListLayout(next);
+        setLayout(next);
+      }
+      return;
+    }
+    if (bots.length === 0) return;
+    let migrated = false;
+    try {
+      migrated = localStorage.getItem(PINNED_MIGRATED_KEY) === '1';
+    } catch {}
+    if (migrated) return;
+    try {
+      localStorage.setItem(PINNED_MIGRATED_KEY, '1');
+    } catch {}
+    const validSet = new Set(bots.map((b) => b.id));
+    const seed = layoutRef.current.pinnedIds.filter((id) => validSet.has(id));
+    if (seed.length > 0) {
+      onSyncPinnedBots?.(seed);
+    }
+  }, [
+    bots,
+    captureRects,
+    onSyncPinnedBots,
+    pinnedSyncInFlight,
+    serverPinnedBots,
+    serverPinnedBotsUpdatedAt,
+    settingsLoaded,
+  ]);
 
   useEffect(() => {
     if (!sortMenuOpen) return;

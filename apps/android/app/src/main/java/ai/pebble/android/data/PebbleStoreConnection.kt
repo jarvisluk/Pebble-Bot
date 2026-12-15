@@ -201,10 +201,21 @@ private suspend fun PebbleStore.connectEndpoint(
         unsupportedCaps = emptySet()
         val list = data.bots.orEmpty()
         val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
-        val sameScope = nextScope != null && nextScope == activeCacheScope
+        val prevScope = activeCacheScope
+        val sameScope = nextScope != null && nextScope == prevScope
+        val switchingScope = prevScope != null && prevScope != nextScope
         val validIds = list.mapTo(HashSet(list.size)) { it.id }
         Snapshot.withMutableSnapshot {
             bots = list
+            if (switchingScope) {
+                pendingPinnedSync = null
+                pinnedSyncJob?.cancel()
+                pinnedSyncJob = null
+                settings = null
+                applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false)
+            } else {
+                settings?.let { reconcilePinnedBotsFromSettings(it) }
+            }
             if (!sameScope) {
                 cancelAllPersistJobs()
                 msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
@@ -329,8 +340,7 @@ private suspend fun PebbleStore.connectEndpoint(
                 if (seq == connSeq) {
                     Snapshot.withMutableSnapshot {
                         if (s != null) {
-                            settings = s
-                            s.mesh?.let { m -> meshStatus = m }
+                            applySettingsFromServer(s)
                         }
                         if (n != null) nodes = n
                         if (to != null) takeovers = to
@@ -506,8 +516,7 @@ internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, se
             scope.launch {
                 runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
                     if (seq == connSeq) {
-                        settings = it
-                        it.mesh?.let { m -> meshStatus = m }
+                        applySettingsFromServer(it)
                     }
                 }
             }
@@ -668,6 +677,9 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null
         projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet()
         vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
+        pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null
+        settings = null
+        applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false)
         connState = ConnState.IDLE
         connError = ""
         syncBackgroundService()

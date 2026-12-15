@@ -994,6 +994,12 @@ extension HubStore {
             updateStatus = st
         case let .localEmbedStatus(st):
             localEmbedStatus = st
+        case .settingsChanged:
+            let seq = connSeq
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                _ = try? await self.loadSettings()
+            }
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {
