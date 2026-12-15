@@ -921,12 +921,12 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
     var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
     private var longPressWorkItem: DispatchWorkItem?
-    private var doubleTapTracker = DesktopDoubleTapTracker(); private var lastTrackpadTapAt: TimeInterval = -10; private var lastMoveSentAt: TimeInterval = 0; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil
+    private var doubleTapTracker = DesktopDoubleTapTracker(); private var lastTrackpadTapAt: TimeInterval = -10; private var lastMoveSentAt: TimeInterval = 0; private var lastTrackpadMoveAt: TimeInterval = 0; private var pendingMovePoint: DesktopMappedPoint? = nil; private var pendingMoveWorkItem: DispatchWorkItem? = nil; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow); if newWindow == nil { cancelActiveInteraction(notifyBlur: true) }
     }
     func cancelActiveInteraction(notifyBlur: Bool) {
-        cancelLongPressTimer(); releaseActiveDragIfNeeded(); pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; activeTouches.removeAll(); state = .idle; if notifyBlur { onBlur?() }
+        cancelLongPressTimer(); cancelPendingMoveFlush(); releaseActiveDragIfNeeded(); pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; lastTrackpadMoveAt = 0; activeTouches.removeAll(); state = .idle; if notifyBlur { onBlur?() }
     }
     private func currentSize() -> CGSize {
         if bounds.width > 0 && bounds.height > 0 { return bounds.size }; return boxSize
@@ -940,8 +940,31 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     private func emitPointer(_ kind: String, _ pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) {
         guard !readOnly else { return }; var body: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { body["button"] = button }; if let clickCount, clickCount > 0 { body["clickCount"] = clickCount }; onInput?(body)
     }
+    private func cancelPendingMoveFlush() {
+        pendingMoveWorkItem?.cancel(); pendingMoveWorkItem = nil; pendingMovePoint = nil
+    }
+    private func flushPendingMove(now: TimeInterval = CACurrentMediaTime()) {
+        pendingMoveWorkItem?.cancel(); pendingMoveWorkItem = nil
+        guard !readOnly, let pt = pendingMovePoint else { pendingMovePoint = nil; return }
+        pendingMovePoint = nil; lastMoveSentAt = now; onInput?(["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y])
+    }
     private func emitMoveThrottled(_ pt: DesktopMappedPoint, now: TimeInterval) {
-        guard !readOnly, now - lastMoveSentAt >= 0.016 else { return }; lastMoveSentAt = now; onInput?(["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y])
+        guard !readOnly else { return }
+        let elapsed = now - lastMoveSentAt
+        if elapsed >= 0.016 {
+            pendingMoveWorkItem?.cancel(); pendingMoveWorkItem = nil; pendingMovePoint = nil
+            lastMoveSentAt = now; onInput?(["kind": "move", "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y])
+            return
+        }
+        pendingMovePoint = pt
+        if pendingMoveWorkItem == nil {
+            let delay = max(0.002, 0.016 - elapsed)
+            let item = DispatchWorkItem { [weak self] in
+                self?.flushPendingMove()
+            }
+            pendingMoveWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
     }
     private func emitWheel(dx: CGFloat, dy: CGFloat, anchorScreenPt: CGPoint?) {
         guard !readOnly else { return }; let delta = DesktopTwoFingerGesture.wheelDelta(panDx: dx, panDy: dy); guard abs(delta.dx) > 0.5 || abs(delta.dy) > 0.5 else { return }
@@ -972,7 +995,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isActive else { return }; for t in touches where !activeTouches.contains(t) { activeTouches.append(t) }; let now = CACurrentMediaTime()
         if activeTouches.count == 1, let first = activeTouches.first { let pt = first.location(in: self); let armDrag = pointerMode == .trackpad && (now - lastTrackpadTapAt <= DesktopDoubleTapTracker.maxInterval); state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag); scheduleLongPress(screenPoint: pt) } else if activeTouches.count >= 2 {
-            cancelLongPressTimer(); releaseActiveDragIfNeeded()
+            cancelLongPressTimer(); flushPendingMove(now: now); releaseActiveDragIfNeeded()
             if let geom = twoFingerGeometry() {
                 switch state { case .pinchPan: state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist); case .twoFingerScroll: state = .twoFingerScroll(lastMid: geom.mid); default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now) }
             }
@@ -1010,14 +1033,15 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     if readOnly {
                         if viewportState.isZoomed { let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc) } else { state = .waitingAllUp }; return
                     }
-                    if armDrag, let curPt = mappedCursorPoint() { platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); emitPointer("down", curPt, button: "left", clickCount: 1); state = .trackpadDrag(lastPt: loc) } else { state = .trackpadMove(lastPt: startPt); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
+                    if armDrag, let curPt = mappedCursorPoint() { platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); emitPointer("down", curPt, button: "left", clickCount: 1); lastTrackpadMoveAt = now; state = .trackpadDrag(lastPt: loc) } else { lastTrackpadMoveAt = startTime; state = .trackpadMove(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
                 }
             } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag) }
         case .viewportPan(let lastPt): let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc); case .directDrag(let prevMapped): if let curMapped = mappedPoint(screenPoint: loc, clamp: true) { emitMoveThrottled(curMapped, now: now); state = .directDrag(lastMapped: curMapped) } else { state = .directDrag(lastMapped: prevMapped) }; case .trackpadMove(let lastPt): applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: false); state = .trackpadMove(lastPt: loc); case .trackpadDrag(let lastPt): applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: true); state = .trackpadDrag(lastPt: loc); default: break
         }
     }
     private func applyTrackpadMove(from lastPt: CGPoint, to loc: CGPoint, size: CGSize, now: TimeInterval, isDrag: Bool) {
-        let dx = loc.x - lastPt.x; let dy = loc.y - lastPt.y; var c = cursorState; let (nx, ny) = c.applyDelta(dx: dx, dy: dy, contentSize: size, viewportScale: viewportState.scale); c.dragging = isDrag; updateCursor(c)
+        let dx = loc.x - lastPt.x; let dy = loc.y - lastPt.y; let dt: TimeInterval? = lastTrackpadMoveAt > 0 ? (now - lastTrackpadMoveAt) : nil; lastTrackpadMoveAt = now
+        var c = cursorState; let (nx, ny) = c.applyDelta(dx: dx, dy: dy, boxSize: size, imageSize: imageSize, viewportScale: viewportState.scale, dt: dt); c.dragging = isDrag; updateCursor(c)
         if viewportState.isZoomed, let imgSize = imageSize, let cursorScreenPt = c.screenPoint(in: size, imageSize: imgSize, viewport: viewportState) {
             let nextVp = viewportState.ensuringVisible(screenPoint: cursorScreenPt, boxSize: size, imageSize: imgSize); if nextVp != viewportState { updateViewport(nextVp) }
         }
@@ -1055,7 +1079,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                 } else {
                     if let pt = mappedCursorPoint() { let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000); let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now); lastTrackpadTapAt = now; platformTriggerDesktopHaptic(.tap); emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false) }
                 }
-            case .directDrag(let lastMapped): let endLoc = ended.first?.location(in: self); let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped; if let pt = releasePt { emitPointer("up", pt, button: "left") }; case .trackpadDrag: if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; var c = cursorState; c.dragging = false; updateCursor(c); case .viewportPan, .trackpadMove, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll: break
+            case .directDrag(let lastMapped): flushPendingMove(now: now); let endLoc = ended.first?.location(in: self); let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped; if let pt = releasePt { emitPointer("up", pt, button: "left") }; case .trackpadDrag: flushPendingMove(now: now); if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; var c = cursorState; c.dragging = false; updateCursor(c); lastTrackpadMoveAt = 0; case .trackpadMove: flushPendingMove(now: now); lastTrackpadMoveAt = 0; case .viewportPan, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll: break
             }
             state = .idle
         }

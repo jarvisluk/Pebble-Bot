@@ -1,7 +1,7 @@
 import Foundation; @main
 enum DesktopV2ConformanceTests {
     private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ condition: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(condition, true, label, file: file, line: line) }; private static func expectThrows(_ expectedError: DesktopV2ParseError? = nil, _ label: String, file: StaticString = #file, line: UInt = #line, _ block: () throws -> Void) { do { try block(); failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected throw, but succeeded\n", stderr) } catch let err as DesktopV2ParseError { if let expectedError { expectEqual(err, expectedError, label, file: file, line: line) } else { passed += 1 } } catch { if expectedError == nil { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(String(describing: expectedError))\n  actual:   \(error)\n", stderr) } } }
-    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
+    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runTrackpadCursorMathTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
     private static func runGoldenCodecConfigTests() {
         let goldenHex =
             "02010102" +
@@ -98,5 +98,78 @@ enum DesktopV2ConformanceTests {
         expectEqual(wheelUp?.dy, -32, "discrete mouse wheel line up (+2) scales to -32px")
         let nonFinite = acc.consume(scrollingDeltaX: .nan, scrollingDeltaY: .infinity, hasPreciseDeltas: true)
         expectTrue(nonFinite == nil, "non-finite scroll deltas are ignored")
+    }
+    private static func runTrackpadCursorMathTests() {
+        let fittedW = 390.0
+        let fittedH = 243.75
+        let diag = DesktopTrackpadCursorMath.step(
+            nx: 0.5,
+            ny: 0.5,
+            dx: 40.0,
+            dy: 40.0,
+            contentWidth: fittedW,
+            contentHeight: fittedH,
+            viewportScale: 1.0,
+            dt: 1.0 / 60.0
+        )
+        let screenDx = (diag.nx - 0.5) * fittedW
+        let screenDy = (diag.ny - 0.5) * fittedH
+        expectTrue(abs(screenDx - screenDy) < 0.001, "portrait fitted dimensions keep horizontal and vertical cursor travel 1:1")
+        let slow = DesktopTrackpadCursorMath.step(
+            nx: 0.2,
+            ny: 0.2,
+            dx: 1.0,
+            dy: 0.0,
+            contentWidth: 400.0,
+            contentHeight: 250.0,
+            viewportScale: 1.0,
+            dt: 1.0 / 60.0
+        )
+        expectTrue(abs((slow.nx - 0.2) * 400.0 - 1.0) < 0.001, "slow movement tracks finger 1:1 (gain == 1.0)")
+        var c120 = (nx: 0.1, ny: 0.1)
+        for _ in 0..<2 {
+            c120 = DesktopTrackpadCursorMath.step(
+                nx: c120.nx,
+                ny: c120.ny,
+                dx: 2.0,
+                dy: 0.0,
+                contentWidth: 400.0,
+                contentHeight: 250.0,
+                viewportScale: 1.0,
+                dt: 1.0 / 120.0
+            )
+        }
+        let c60 = DesktopTrackpadCursorMath.step(
+            nx: 0.1,
+            ny: 0.1,
+            dx: 4.0,
+            dy: 0.0,
+            contentWidth: 400.0,
+            contentHeight: 250.0,
+            viewportScale: 1.0,
+            dt: 1.0 / 60.0
+        )
+        expectTrue(abs(c120.nx - c60.nx) < 0.0001, "120Hz and 60Hz produce identical cursor travel at the same physical speed")
+        let zoomed = DesktopTrackpadCursorMath.step(
+            nx: 0.5,
+            ny: 0.5,
+            dx: 20.0,
+            dy: 20.0,
+            contentWidth: fittedW,
+            contentHeight: fittedH,
+            viewportScale: 2.0,
+            dt: 1.0 / 60.0
+        )
+        let unzoomed = DesktopTrackpadCursorMath.step(
+            nx: 0.5,
+            ny: 0.5,
+            dx: 20.0,
+            dy: 20.0,
+            contentWidth: fittedW,
+            contentHeight: fittedH,
+            viewportScale: 1.0,
+            dt: 1.0 / 60.0
+        )
+        expectTrue(abs((zoomed.nx - 0.5) * 2.0 - (unzoomed.nx - 0.5)) < 0.0001, "2x zoom halves normalized step to preserve 1:1 screen movement")
     }
 }
