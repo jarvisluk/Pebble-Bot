@@ -270,16 +270,32 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 }
 
 func agyTargetACPMode(available map[string]bool, permMode string) string {
-	if target := pickACPMode(available, permMode); target != "" {
-		return target
-	}
 	switch permMode {
+	case config.PermissionModeAuto:
+		// agy acp --dangerously-skip-permissions already bypasses tool prompts at the
+		// CLI level while reporting currentModeId="default". Its ACP "auto" mode is
+		// Antigravity's feature-flagged OS-sandboxed auto mode and rejects set_mode
+		// with -32602 when unavailable. Prefer an explicit bypass mode if advertised,
+		// otherwise fall back to "default" (used only to recover from plan drift).
+		for _, c := range []string{"bypassPermissions", "bypass", "yolo"} {
+			if available[c] {
+				return c
+			}
+		}
+		if target := pickACPMode(available, config.PermissionModeAsk); target != "" {
+			return target
+		}
+		return "default"
 	case config.PermissionModeAsk:
+		if target := pickACPMode(available, permMode); target != "" {
+			return target
+		}
 		return "default"
 	case config.PermissionModePlan:
+		if target := pickACPMode(available, permMode); target != "" {
+			return target
+		}
 		return "plan"
-	case config.PermissionModeAuto:
-		return "auto"
 	default:
 		return ""
 	}
@@ -340,7 +356,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			dropProc()
 			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
 		}
-	} else if p.appliedMode != "" && !isACPBypassMode(p.appliedMode) {
+	} else if strings.EqualFold(strings.TrimSpace(p.appliedMode), config.PermissionModePlan) {
 		targetMode := agyTargetACPMode(p.availableModes, mode)
 		if err := p.setMode(ctx, targetMode); err != nil {
 			dropProc()

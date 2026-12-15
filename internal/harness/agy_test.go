@@ -1755,3 +1755,97 @@ done
 		}
 	})
 }
+
+func TestAgyACPAutoModeSkipsSandboxedAutoAndRecoversPlanDrift(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rpcLog := filepath.Join(tmp, "acp-auto.log")
+	fakeAgy := filepath.Join(tmp, "agy-auto")
+	script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+turn=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-auto-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"auto"},{"id":"plan"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_mode"'*)
+      echo "SET_MODE:$line" >> "` + rpcLog + `"
+      if printf '%s' "$line" | grep -q '"modeId":"auto"'; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      turn=$((turn + 1))
+      if [ "$turn" -eq 1 ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn-1"}}}}\n'
+      else
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn-2"}}}}\n'
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewAgyHarness()
+	h.binary = fakeAgy
+	h.acpSupported = map[string]bool{fakeAgy: true}
+	defer h.Close()
+
+	bot := config.BotConfig{
+		ID:             "forge",
+		Workspace:      ws,
+		PermissionMode: config.PermissionModeAuto,
+	}
+	res1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    bot,
+		Prompt: "first",
+	})
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	if res1.Text != "turn-1" {
+		t.Fatalf("turn 1 text = %q, want turn-1", res1.Text)
+	}
+
+	// Turn 2 should recover from mid-turn plan drift by switching back to "default", never "auto".
+	res2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       bot,
+		SessionID: res1.SessionID,
+		Prompt:    "second",
+	})
+	if err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	if res2.Text != "turn-2" {
+		t.Fatalf("turn 2 text = %q, want turn-2", res2.Text)
+	}
+
+	raw, _ := os.ReadFile(rpcLog)
+	logStr := string(raw)
+	if strings.Contains(logStr, `"modeId":"auto"`) {
+		t.Fatalf("must never call session/set_mode with modeId=auto when skipPerms is active:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, `"modeId":"default"`) {
+		t.Fatalf("expected plan drift recovery to call session/set_mode(default):\n%s", logStr)
+	}
+}
