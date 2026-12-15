@@ -222,8 +222,9 @@ internal fun buildInlineMarkdown(
                     if (ticks >= 2 && content.startsWith(" ") && content.endsWith(" ") && content.isNotBlank()) {
                         content = content.drop(1).dropLast(1)
                     }
-                    withStyle(SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = p.s2, color = baseColor)) {
-                        append("\u00A0$content\u00A0")
+                    val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
+                    withStyle(SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = codeBg, color = baseColor)) {
+                        append("\u2009$content\u2009")
                     }
                     i = end + ticks
                     continue
@@ -272,8 +273,8 @@ internal fun buildInlineMarkdown(
                         flushPlain()
                         when (tag) {
                             "code", "kbd" -> withStyle(
-                                SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = p.s2, color = baseColor)
-                            ) { append("\u00A0$inner\u00A0") }
+                                SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f), color = baseColor)
+                            ) { append("\u2009$inner\u2009") }
                             "sup", "sub" -> appendStyled(
                                 inner,
                                 SpanStyle(
