@@ -162,10 +162,10 @@ struct ChatView: View {
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         Button {
-                            router.sheet = .botInfo(botId)
+                            router.openBotInfo(botId)
                         } label: { titleView }
                         .buttonStyle(.plain)
-                        .contentShape(Capsule()).help(hub.t("botDetails")).accessibilityLabel(name).accessibilityHint(hub.t("botDetails"))
+                        .contentShape(Capsule()).help(hub.t("botFullInfo")).accessibilityLabel(name).accessibilityHint(hub.t("botFullInfo"))
                     }.hubSharedBackgroundHidden()
                     ToolbarItemGroup(placement: .hubTrailing) {
                         let hasUnread = router.hasUnreadLatestStage(botId); let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? []); let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
@@ -192,8 +192,8 @@ struct ChatView: View {
                                 }
                                 Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }
                                 Button {
-                                    router.sheet = .botInfo(botId)
-                                } label: { Label(hub.t("botDetails"), systemImage: "info.circle") }
+                                    router.openBotInfo(botId)
+                                } label: { Label(hub.t("botFullInfo"), systemImage: "info.circle") }
                             } label: { Label(hub.t("moreActions"), systemImage: "ellipsis") }
                         } else {
                             Button { toggleSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }.help(hub.t("chatSearch")).accessibilityLabel(hub.t("chatSearch")).accessibilityIdentifier("chat.toolbar.search")

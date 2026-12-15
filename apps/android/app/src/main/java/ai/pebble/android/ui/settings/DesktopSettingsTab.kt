@@ -96,17 +96,23 @@ import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("localDesktopEngine"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f)); Text(localEngineText, color = p.text, fontSize = PebbleFont.secondary) }
-            CardDivider(); var dwHarnessMenu by remember { mutableStateOf(false) }
-            Box {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
-                        .clickable { dwHarnessMenu = true }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) { Text(store.t("deskWorkerHarnessLabel"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f)); Text(text = if (deskHarness.isEmpty()) store.t("deskWorkerFollowBot") else harnessLabelForSelection(deskHarness, store), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute) }
-                DropdownMenu(expanded = dwHarnessMenu, onDismissRequest = { dwHarnessMenu = false }, containerColor = p.card) { DropdownMenuItem(text = { Text(store.t("deskWorkerFollowBot"), color = p.text, fontSize = PebbleFont.body) }, onClick = { deskHarness = ""; deskTouched = true; dwHarnessMenu = false }); harnesses.forEach { h -> DropdownMenuItem(text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) }, onClick = { deskHarness = h.id; deskTouched = true; dwHarnessMenu = false; loadCands(h.id) }) } }
-            }
-            if (deskHarness.isEmpty()) { GlobalModelInputWithMenu(value = deskModel, placeholder = store.t("deskWorkerModelPh"), harnesses = orderedGlobal, defaultHarness = defHarness, harnessLabel = { harnessDisplayLabel(it, store) }, modelsByHarness = store.models, loadingHarnesses = loadingModelsFor, onLoadHarness = { loadCands(it) }, onRefreshHarness = { loadCands(it, force = true) }, onRefreshAll = { harnesses.forEach { loadCands(it.id, force = true) } }, onValueChange = { deskModel = it; deskTouched = true; onSaved("") }, store = store, title = store.t("deskWorkerModelLabel")) } else { ModelInputWithMenu(value = deskModel, placeholder = store.t("deskWorkerModelPh"), harness = deskHarness, candidates = store.models[deskHarness].orEmpty(), loading = deskHarness in loadingModelsFor, onLoadCandidates = { loadCands(deskHarness) }, onRefreshCandidates = { loadCands(deskHarness, force = true) }, onValueChange = { deskModel = it; deskTouched = true; onSaved("") }, store = store, title = store.t("deskWorkerModelLabel")) }
+            CardDivider()
+            HarnessModelInputWithMenu(
+                harness = deskHarness,
+                model = deskModel,
+                placeholder = store.t("deskWorkerModelPh"),
+                store = store,
+                onSelect = { nextH, nextM ->
+                    deskHarness = nextH
+                    deskModel = nextM
+                    deskTouched = true
+                    onSaved("")
+                },
+                label = store.t("deskWorkerModelLabel"),
+                title = store.t("deskWorkerModelLabel"),
+                allowFollowParent = true,
+                followParentLabel = store.t("deskWorkerFollowBot"),
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Button(onClick = { scope.launch { saveWorker() } }, enabled = deskDirty && !deskSaving, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { if (deskSaving) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.onAccent) } else { Text(store.t("save"), fontSize = PebbleFont.secondary) } } }
         }
     }

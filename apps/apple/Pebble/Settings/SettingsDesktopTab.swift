@@ -79,9 +79,23 @@ struct SettingsDesktopTab: View {
         return Section { if isSelf { Toggle(hub.t("desktopAllowPeerView"), isOn: Binding(get: { curView }, set: { next in Task { await updateSharing(allowPeerView: next, allowPeerControl: next ? nil : false) } })).tint(p.sageInk).disabled(sharingBusy); Toggle(hub.t("desktopAllowPeerControl"), isOn: Binding(get: { curControl }, set: { next in Task { await updateSharing(allowPeerView: next ? true : nil, allowPeerControl: next) } })).tint(p.sageInk).disabled(sharingBusy) } else { LabeledContent(hub.t("desktopAllowPeerView")) { StatusIndicator(text: curView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), color: curView ? p.sageInk : p.mute) }; LabeledContent(hub.t("desktopAllowPeerControl")) { StatusIndicator(text: curControl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"), color: curControl ? p.sageInk : p.mute) } } } header: { Text(hub.t("desktopSharingTitle")) } footer: { if !isSelf { Text(hub.t("desktopSharingReadOnlyHint")) } }
     }
     private var desktopWorkerSection: some View {
-        let harnesses = installedHarnessList(from: hub); let defHarness = hub.settings?.defaultHarness ?? harnesses.first?.id ?? ""
-        return Section {
-            LabeledContent(hub.t("localDesktopEngine")) { Text(localEngineText).foregroundStyle(.secondary) }; HubMenuPicker(title: hub.t("deskWorkerHarnessLabel"), selection: Binding(get: { deskHarness }, set: { next in guard next != deskHarness else { return }; deskHarness = next; deskTouched = true; saved = "" }), options: [("", hub.t("deskWorkerFollowBot"))] + harnesses.map { ($0.id, $0.title) }, fallbackLabel: deskHarness.isEmpty ? hub.t("deskWorkerFollowBot") : harnessLabelForSelection(deskHarness, from: hub)); HubFormField(label: hub.t("deskWorkerModelLabel")) { if deskHarness.isEmpty { GlobalModelFieldRow(title: hub.t("deskWorkerModelLabel"), defaultHarness: defHarness, harnesses: harnesses, text: Binding(get: { deskModel }, set: { next in guard next != deskModel else { return }; deskModel = next; deskTouched = true; saved = "" }), placeholder: hub.t("deskWorkerModelPh"), onError: { error = $0 }) } else { ModelFieldRow(title: hub.t("deskWorkerModelLabel"), harness: deskHarness, text: Binding(get: { deskModel }, set: { next in guard next != deskModel else { return }; deskModel = next; deskTouched = true; saved = "" }), placeholder: hub.t("deskWorkerModelPh"), onError: { error = $0 }) } }
+        Section {
+            LabeledContent(hub.t("localDesktopEngine")) { Text(localEngineText).foregroundStyle(.secondary) }
+            HubFormField(label: hub.t("deskWorkerModelLabel")) {
+                HarnessModelFieldRow(
+                    title: hub.t("deskWorkerModelLabel"),
+                    harness: $deskHarness,
+                    model: $deskModel,
+                    placeholder: hub.t("deskWorkerModelPh"),
+                    allowFollowParent: true,
+                    followParentLabel: hub.t("deskWorkerFollowBot"),
+                    onChanged: { _, _ in
+                        deskTouched = true
+                        saved = ""
+                    },
+                    onError: { error = $0 }
+                )
+            }
             HStack {
                 Spacer()
                 Button { Task { _ = await saveWorker() } } label: { HubLoadingLabel(loading: deskSaving) { Text(hub.t("save")) } }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !deskDirty || deskSaving)

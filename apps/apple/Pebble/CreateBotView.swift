@@ -2,7 +2,6 @@ import SwiftUI
 struct CreateBotView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @State private var name = ""; @State private var botId = ""; @State private var idTouched = false; @State private var tag = ""; @State private var desc = ""; @State private var avatar = ""; @State private var color = ""; @State private var harness = ""; @State private var harnessTouched = false; @State private var permMode = "auto"; @State private var permModeTouched = false; @State private var workspaceSandbox = false; @State private var model = ""; @State private var instructions = ""; @State private var restrictProjects = false; @State private var allowedProjectIds: Set<String> = []; @State private var submitting = false; @State private var err = ""; @State private var successFeedback = 0; @State private var errorFeedback = 0; private var harnesses: [HarnessInfo] { installedHarnessList(from: hub) }; private func slug(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "[^a-z0-9_-]+", with: "-", options: .regularExpression).replacingOccurrences(of: "^-+|-+$", with: "", options: .regularExpression) }
     var body: some View {
-        let per = (hub.settings?.defaultModels?[harness] ?? "").trimmingCharacters(in: .whitespaces); let ph = per.isEmpty ? resolveDefaultModel(hub.settings?.defaultModel ?? "", harness, defaultHarness: hub.settings?.defaultHarness ?? "") : per
         let form = Form {
             if !err.isEmpty { Section { StatusText(text: err) } }
             Section {
@@ -29,22 +28,19 @@ struct CreateBotView: View {
             Section(hub.t("appearance")) { BotAppearancePicker(botId: botId.isEmpty ? (name.isEmpty ? "new" : name) : botId, avatar: $avatar, color: $color) }
             Section {
                 VStack(alignment: .leading, spacing: 3) {
-                    HubMenuPicker(
-                        title: hub.t("harnessBackend"),
-                        selection: Binding(
-                            get: { harness },
-                            set: { next in
-                                guard next != harness else { return }
-                                harness = next
+                    HubFormField(label: hub.t("statModel")) {
+                        HarnessModelFieldRow(
+                            title: hub.t("statModel"),
+                            harness: $harness,
+                            model: $model,
+                            placeholder: hub.t("inheritDefaultPh"),
+                            onChanged: { nextH, _ in
                                 harnessTouched = true
-                                model = ""
-                                if hub.harnessInfo(next) != nil && !hub.supportsNativeSandbox(for: next) { workspaceSandbox = false }
-                            }
-                        ),
-                        options: harnesses.map { ($0.id, $0.title) },
-                        fallbackLabel: harnessLabelForSelection(harness, from: hub),
-                        disabled: harnesses.isEmpty
-                    )
+                                if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) { workspaceSandbox = false }
+                            },
+                            onError: { err = $0 }
+                        )
+                    }
                     if harnesses.isEmpty { Text(hub.t("engineNoInstalled")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                 }
                 let supportedModes = hub.supportedPermissionModes(for: harness); let activePerm = hub.clampPermissionMode(permMode, harnessId: harness)
@@ -64,9 +60,6 @@ struct CreateBotView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(get: { supportsSandbox && workspaceSandbox }, set: { workspaceSandbox = $0 })).tint(p.sageInk).disabled(!supportsSandbox)
                     Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
-                }
-                HubFormField(label: hub.t("modelOptional")) {
-                    ModelFieldRow(title: hub.t("modelOptional"), harness: harness, text: $model, placeholder: hub.t("inheritDefaultPh"), resolvedDefaultModel: ph, onError: { err = $0 })
                 }
             }
             Section(hub.t("agentsCreateLbl")) { TextField(hub.t("agentsCreateLbl"), text: $instructions, prompt: Text(hub.t("agentsCreatePh")), axis: .vertical).lineLimit(4...16).labelsHidden() }

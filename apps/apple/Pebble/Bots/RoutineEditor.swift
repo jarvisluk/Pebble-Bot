@@ -85,26 +85,18 @@ struct RoutineEditor: View {
                     HubFormField(label: hub.t("rtRequiresBins")) { TextField(hub.t("rtRequiresBins"), text: $draft.requiresBinsText, prompt: Text(hub.t("rtRequiresBinsPh"))).monoInput() }
                     HubFormField(label: hub.t("rtSetupCommand")) { TextField(hub.t("rtSetupCommand"), text: $draft.setupCommand, prompt: Text(hub.t("rtSetupCommandPh"))).monoInput() }
                     HubFormField(label: hub.t("rtWorkloadKey")) { TextField(hub.t("rtWorkloadKey"), text: $draft.workloadKey, prompt: Text(hub.t("rtWorkloadKeyPh"))).monoInput() }
-                    HubMenuPicker(
-                        title: hub.t("statHarness"),
-                        selection: Binding(
-                            get: { draft.harness.trimmingCharacters(in: .whitespacesAndNewlines) },
-                            set: { next in
-                                let cur = draft.harness.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard next != cur else { return }
-                                draft.harness = next
-                                draft.model = ""
-                                let loadTarget = next.isEmpty
-                                    ? (botHarness.isEmpty ? ((hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : botHarness)
-                                    : next
-                                if !loadTarget.isEmpty { Task { _ = try? await hub.loadModels(loadTarget) } }
-                            }
-                        ),
-                        options: [("", followBotHarnessLabel)] + installedHarnesses.map { ($0.id, $0.title) },
-                        fallbackLabel: isFollowingBotHarness ? followBotHarnessLabel : harnessLabelForSelection(draft.harness, from: hub)
-                    )
                     HubFormField(label: hub.t("statModel")) {
-                        ModelFieldRow(title: hub.t("statModel"), harness: effectiveHarness, text: $draft.model, placeholder: isFollowingBotHarness ? hub.t("rtModelPh") : hub.t("rtModelHarnessPh"), resolvedDefaultModel: effectiveDefaultRawModel, accentColor: botAccentColor, onError: { err = $0 })
+                        HarnessModelFieldRow(
+                            title: hub.t("statModel"),
+                            harness: $draft.harness,
+                            model: $draft.model,
+                            placeholder: isFollowingBotHarness ? hub.t("rtModelPh") : hub.t("rtModelHarnessPh"),
+                            allowFollowParent: true,
+                            followParentLabel: followBotHarnessLabel,
+                            followParentSub: effectiveDefaultRawModel.isEmpty ? "" : formatCompactModelSummary(effectiveDefaultRawModel, catalogModels: hub.models[effectiveHarness] ?? [], displayNames: hub.modelNames[effectiveHarness]),
+                            accentColor: botAccentColor,
+                            onError: { err = $0 }
+                        )
                     }
                     HubFormField(label: hub.t("rtPromptPh")) { TextField(hub.t("rtPromptPh"), text: $draft.prompt, axis: .vertical).lineLimit(3...12) }
                     Toggle(hub.t("rtEnabled"), isOn: $draft.enabled).tint(p.sageInk)

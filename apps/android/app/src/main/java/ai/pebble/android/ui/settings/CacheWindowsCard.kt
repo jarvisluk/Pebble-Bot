@@ -15,15 +15,19 @@ internal fun CacheWindowsCard(store: PebbleStore, harnesses: List<HarnessInfo>, 
             if (store.activeCacheProbes.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("cacheProbeActiveTitle"), color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold); store.activeCacheProbes.forEach { job -> ActiveProbeRow(store = store, job = job, stopping = busyKey == "stop:${job.profileKey}", onStop = { stopProbe(job.profileKey) }) } }; CardDivider() }; if (store.cacheWindowProfiles.isEmpty()) { Text(text = store.t("cacheWindowsEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } else { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { store.cacheWindowProfiles.forEachIndexed { idx, prof -> if (idx > 0) CardDivider(); val runningJob = activeByKey[prof.profileKey]; CacheProfileRow(store = store, profile = prof, runningJob = runningJob, probing = busyKey == "probe:${prof.profileKey}", stopping = busyKey == "stop:${prof.profileKey}", deleting = busyKey == "del:${prof.profileKey}", onProbe = { startProbe(harness = prof.harness, provider = prof.provider, model = prof.model, actionKey = "probe:${prof.profileKey}") }, onStop = { stopProbe(prof.profileKey) }, onReset = { deleteProfile(prof) }) } } }; CardDivider()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(text = store.t("cacheProbeFormTitle"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium)
-                Box(modifier = Modifier.fillMaxWidth()) { Unit;
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
-                            .clickable(enabled = selectableHarnesses.isNotEmpty()) { harnessMenuOpen = true }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) { Text(text = store.t("cacheProbeHarness"), color = p.text2, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(text = harnessLabelForSelection(probeHarness, store), color = if (selectableHarnesses.isEmpty()) p.mute else p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); if (selectableHarnesses.isNotEmpty()) { Icon(painter = painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute) } }
-                    DropdownMenu(expanded = harnessMenuOpen, onDismissRequest = { harnessMenuOpen = false }, containerColor = p.card) { selectableHarnesses.forEach { h -> DropdownMenuItem(text = { Text(h.title, color = p.text, fontSize = PebbleFont.body) }, onClick = { harnessMenuOpen = false; if (h.id != probeHarness) { probeHarness = h.id; probeHarnessTouched = true; if (store.models[h.id].isNullOrEmpty() && store.isConnected) { onLoadCandidates(h.id, false) } } }) } }
-                }
+                HarnessModelInputWithMenu(
+                    harness = probeHarness,
+                    model = probeModel,
+                    placeholder = store.t("cacheProbeModelPh"),
+                    store = store,
+                    onSelect = { nextH, nextM ->
+                        if (nextH.isNotEmpty()) { probeHarness = nextH; probeHarnessTouched = true }
+                        probeModel = nextM
+                    },
+                    label = store.t("cacheProbeModel"),
+                    title = store.t("cacheProbeModel"),
+                    allowDefault = false,
+                )
                 Text(text = store.t("cacheProbeProvider"), color = p.text2, fontSize = PebbleFont.caption)
                 OutlinedTextField(
                     value = probeProvider,
@@ -40,7 +44,6 @@ internal fun CacheWindowsCard(store: PebbleStore, harnesses: List<HarnessInfo>, 
                     colors = pebbleFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(text = store.t("cacheProbeModel"), color = p.text2, fontSize = PebbleFont.caption); ModelInputWithMenu(value = probeModel, placeholder = store.t("cacheProbeModelPh"), harness = probeHarness, candidates = store.models[probeHarness].orEmpty(), loading = probeHarness in loadingModelsFor, onLoadCandidates = { onLoadCandidates(probeHarness, false) }, onRefreshCandidates = { onLoadCandidates(probeHarness, true) }, onValueChange = { probeModel = it }, store = store, title = store.t("cacheProbeModel"), allowDefault = false)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { val starting = busyKey == "form:probe"; Button(onClick = { startProbe(harness = probeHarness, provider = probeProvider, model = probeModel, actionKey = "form:probe") }, enabled = !starting && store.isConnected && probeHarness.isNotBlank() && probeModel.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { LoadingContent(loading = starting, color = p.onAccent) { Row(verticalAlignment = Alignment.CenterVertically) { Icon(painter = painterResource(PebbleIcons.PlayArrow), contentDescription = null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(store.t("cacheProbeStart"), fontSize = PebbleFont.secondary) } } } }
             }
         }
