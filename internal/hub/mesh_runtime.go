@@ -369,11 +369,14 @@ func (h *Hub) StartMesh() error {
 	turnSrv.AttachToNode(mn)
 	embedSrv := execplane.NewMeshEmbedServer(h.serveLocalMeshEmbed, h.authorizeMeshEmbedding)
 	embedSrv.AttachToNode(mn)
+	taskTraceSrv := newMeshTaskTraceServer(h)
+	taskTraceSrv.AttachToNode(mn)
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
 	if h.meshClosed || h.isClosed() || h.meshNode != nil {
 		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
+		taskTraceSrv.Close()
 		embedSrv.Close()
 		turnSrv.Close()
 		sshSrv.Close()
@@ -390,7 +393,7 @@ func (h *Hub) StartMesh() error {
 		}
 		return nil
 	}
-	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, relay, ""
+	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, relay, ""
 	if len(h.meshReadyHooks) > 0 {
 		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
 		copy(hooks, h.meshReadyHooks)
@@ -474,9 +477,12 @@ func (h *Hub) closeMesh() {
 		return
 	}
 	h.meshClosed = true
-	ms, sshSrv, turnSrv, embedSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshNode, h.meshRelay
-	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil
+	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshNode, h.meshRelay
+	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
+	if taskTraceSrv != nil {
+		taskTraceSrv.Close()
+	}
 	if embedSrv != nil {
 		embedSrv.Close()
 	}

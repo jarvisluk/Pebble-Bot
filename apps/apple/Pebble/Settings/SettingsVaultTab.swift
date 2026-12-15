@@ -1,10 +1,4 @@
-import SwiftUI; import UniformTypeIdentifiers
-private enum VaultFilterKind: String, CaseIterable, Hashable {
-    case all; case system_key; case ssh_key; case website_login
-}
-private enum VaultFormCategory: String, CaseIterable, Hashable {
-    case website_login; case ssh_key; case api_env; case os_password
-}
+import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case system_key; case ssh_key; case website_login }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case ssh_key; case api_env; case os_password }
 private enum VaultSheetRoute: Identifiable {
     case create(VaultFormCategory); case edit(VaultItemSummary); case importItems; case exportItems; var id: String { switch self { case let .create(cat): return "create-\(cat.rawValue)"; case let .edit(item): return "edit-\(item.id)"; case .importItems: return "import"; case .exportItems: return "export" } }
 }

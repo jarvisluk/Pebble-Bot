@@ -111,7 +111,17 @@ struct MessageBubble: View {
             }
         case "context_rotation": if hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact" { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
         default:
-            if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: inSidebar ? p.s1 : p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" { ChatErrorCard(text: msg.body, inSidebar: inSidebar) } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
+            if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: inSidebar ? p.s1 : p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" {
+                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let errTaskId = msg.stage?.taskId
+                ChatErrorCard(
+                    text: msg.body,
+                    inSidebar: inSidebar,
+                    taskId: errTaskId,
+                    onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
+                        if let tid = errTaskId, let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }) { router.openTask(botId: targetBotId, task: liveTask) } else if let ref = msg.stage { router.openStage(botId: targetBotId, ref: ref) } else if let tid = errTaskId { router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title) }
+                    }
+                )
+            } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
         }
     }
     @ViewBuilder private var mediaGrid: some View { MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia) }
@@ -188,10 +198,7 @@ struct UserMessageInlineText: View {
     }
     var body: some View {
         Text(attributedContent).font(AppFont.font(.body)).textSelection(.enabled).tint(linkColor).environment(\.openURL, OpenURLAction { url in
-                if url.scheme == "pebble-img", let host = url.host, let idx = Int(host), idx >= 1, idx <= images.count {
-                    onPreviewMedia?(images[idx - 1])
-                    return .handled
-                }
+                if url.scheme == "pebble-img", let host = url.host, let idx = Int(host), idx >= 1, idx <= images.count { onPreviewMedia?(images[idx - 1]); return .handled }
                 return .systemAction
             })
     }

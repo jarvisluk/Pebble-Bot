@@ -1,8 +1,4 @@
-import SwiftUI
-enum TaskFilterKind: String, CaseIterable, Hashable {
-    case all; case worker; case routine; case desktop
-}
-@MainActor func taskDeviceLabel(_ deviceId: String?, nodes: [NodeInfo]) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = nodes.first(where: { $0.id == clean }), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskRoutingDisplay(for placement: TaskPlacementView?, nodes: [NodeInfo], hub: HubStore) -> TaskRoutingInfo? { TaskRoutingInfo.resolve(placement: placement, nodes: nodes) { key, vars in hub.t(key, vars) } }
+import SwiftUI; enum TaskFilterKind: String, CaseIterable, Hashable { case all; case worker; case routine; case desktop }; @MainActor func taskDeviceLabel(_ deviceId: String?, nodes: [NodeInfo]) -> String? { let clean = (deviceId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !clean.isEmpty, clean != "local" else { return nil }; if let match = nodes.first(where: { $0.id == clean }), let name = match.name, !name.isEmpty { return name }; return clean }; @MainActor func taskRoutingDisplay(for placement: TaskPlacementView?, nodes: [NodeInfo], hub: HubStore) -> TaskRoutingInfo? { TaskRoutingInfo.resolve(placement: placement, nodes: nodes) { key, vars in hub.t(key, vars) } }
 struct TaskRoutingInlineView: View {
     @Environment(\.palette) private var p; var routing: TaskRoutingInfo; var neutralBg: Color? = nil
     var body: some View {

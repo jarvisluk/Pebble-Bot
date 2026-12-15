@@ -66,14 +66,19 @@ type Syncer struct {
 func New(cfg *config.HubConfig) *Syncer { return NewWithStore(cfg, nil) }
 func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 	host, _ := os.Hostname()
-	host = cmp.Or(strings.TrimSpace(host), "pebble")
-	zzIf(store != nil, func() { host = store.GetOrCreateHostID(host) })
+	host = strings.TrimSpace(host)
+	host = cmp.Or(host, "pebble")
+	if store != nil {
+		host = store.GetOrCreateHostID(host)
+	}
 	return &Syncer{cfg: cfg, store: store, hostID: host}
 }
 func (s *Syncer) SetStore(store *state.Store) {
 	s.mu.Lock()
 	s.store = store
-	zzIf(store != nil, func() { s.hostID = store.GetOrCreateHostID(s.hostID) })
+	if store != nil {
+		s.hostID = store.GetOrCreateHostID(s.hostID)
+	}
 	s.mu.Unlock()
 }
 func (s *Syncer) SetApplyPortableFunc(fn ApplyPortableFunc) {
@@ -137,7 +142,9 @@ func (s *Syncer) Status() SyncStatus {
 	st := SyncStatus{HostID: s.hostID, Role: s.cfg.Sync.EffectiveRole(), GitEnabled: s.cfg.Sync.GitEnabled(), WebDAVEnabled: s.cfg.Sync.WebDAVEnabled(), WebDAVReadOnly: s.cfg.Sync.WebDAVReadOnly(), LastSync: s.lastSync, LastCheckpoint: s.lastCheckpoint, LastCheckpointOK: s.lastCheckpointOK, LastError: s.lastError}
 	if s.cfg.Sync != nil {
 		st.PeerURL = sanitizePublicPeerURL(s.cfg.Sync.PeerURL)
-		zzIf(s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled, func() { st.WebDAVPrefix = s.cfg.Sync.WebDAV.EffectivePrefix() })
+		if s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled {
+			st.WebDAVPrefix = s.cfg.Sync.WebDAV.EffectivePrefix()
+		}
 	}
 	return st
 }
@@ -180,7 +187,9 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			return SyncSummary{}, fmt.Errorf("apply portable config: %w", err)
 		}
 	}
-	zzIf(cfgSnap == nil, func() { cfgSnap = s.cfg })
+	if cfgSnap == nil {
+		cfgSnap = s.cfg
+	}
 	if err := RebuildWorkspaceGlue(cfgSnap); err != nil {
 		s.recordErr(err)
 		return SyncSummary{}, err
@@ -220,8 +229,12 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			s.recordErr(err)
 			return SyncSummary{}, fmt.Errorf("apply %s: %w", rf.Path, err)
 		}
-		zzIf(applied || conflict != "", func() { synced++ })
-		zzIf(conflict != "", func() { conflicts = append(conflicts, conflict) })
+		if applied || conflict != "" {
+			synced++
+		}
+		if conflict != "" {
+			conflicts = append(conflicts, conflict)
+		}
 	}
 	msgSynced, runSynced, sessSynced, err := s.pullDelta(ctx, cli, base, tok, remoteManifest.HostID)
 	if err != nil {
@@ -293,7 +306,9 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 			return SyncSummary{}, fmt.Errorf("push %s: %w", lf.Path, err)
 		}
 		synced++
-		zzIf(conflict != "", func() { conflicts = append(conflicts, conflict) })
+		if conflict != "" {
+			conflicts = append(conflicts, conflict)
+		}
 	}
 	msgSynced, runSynced, sessSynced, err := s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
 	if err != nil {
@@ -310,22 +325,31 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		return 0, 0, 0, nil
 	}
 	peerKey := sanitizeHostTag(peerHost)
-	zzIf(peerKey == "", func() { peerKey = sanitizeHostTag(base) })
-	msgKey, runKey, sessKey := "sync_cursor:pull_msg:"+peerKey, "sync_cursor:pull_run:"+peerKey, "sync_cursor:pull_session:"+peerKey
+	if peerKey == "" {
+		peerKey = sanitizeHostTag(base)
+	}
+	msgKey, runKey, ackKey, sessKey := "sync_cursor:pull_msg:"+peerKey, "sync_cursor:pull_run:"+peerKey, "sync_cursor:pull_ack:"+peerKey, "sync_cursor:pull_session:"+peerKey
 	var afterMsgID int64
 	if raw := store.GetMeta(msgKey); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			afterMsgID = n
 		}
 	}
-	afterRunAt, afterSessionAt, totalMsgs, totalRuns, totalSessions, batchLimit := store.GetMeta(runKey), store.GetMeta(sessKey), 0, 0, 0, 500
+	afterRunAt, afterAckAt, afterSessionAt, totalMsgs, totalRuns, totalSessions, batchLimit := store.GetMeta(runKey), store.GetMeta(ackKey), store.GetMeta(sessKey), 0, 0, 0, 500
 	for round := 0; round < 200; round++ {
 		q := url.Values{}
 		q.Set("afterMsgId", strconv.FormatInt(afterMsgID, 10))
 		q.Set("limit", strconv.Itoa(batchLimit))
-		zzIf(afterRunAt != "", func() { q.Set("afterRunAt", afterRunAt) })
+		if afterRunAt != "" {
+			q.Set("afterRunAt", afterRunAt)
+		}
+		if afterAckAt != "" {
+			q.Set("afterAckAt", afterAckAt)
+		}
 		q.Set("afterSessionAt", afterSessionAt)
-		zzIf(strings.TrimSpace(hostID) != "", func() { q.Set("excludeOrigin", hostID) })
+		if strings.TrimSpace(hostID) != "" {
+			q.Set("excludeOrigin", hostID)
+		}
 		var delta state.SyncDelta
 		if err := doJSONRequest(ctx, cli, http.MethodGet, base+"/api/sync/delta?"+q.Encode(), tok, nil, &delta); err != nil {
 			if errors.Is(err, errJSONResponseTooLarge) && batchLimit > 1 {
@@ -367,10 +391,19 @@ func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			afterRunAt = delta.NextRunCursor
 			_ = store.SetMeta(runKey, afterRunAt)
 		}
-		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.Sessions) == 0 {
+		if len(delta.RoutineErrorAcks) > 0 {
+			if _, err := store.ImportRoutineErrorAcks(delta.RoutineErrorAcks); err != nil {
+				return totalMsgs, totalRuns, totalSessions, err
+			}
+		}
+		if delta.NextAckCursor != "" && delta.NextAckCursor > afterAckAt {
+			afterAckAt = delta.NextAckCursor
+			_ = store.SetMeta(ackKey, afterAckAt)
+		}
+		if len(delta.Messages) == 0 && len(delta.RoutineRuns) == 0 && len(delta.RoutineErrorAcks) == 0 && len(delta.Sessions) == 0 {
 			break
 		}
-		if len(delta.Messages) < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.Sessions) < batchLimit {
+		if len(delta.Messages) < batchLimit && len(delta.RoutineRuns) < batchLimit && len(delta.RoutineErrorAcks) < batchLimit && len(delta.Sessions) < batchLimit {
 			break
 		}
 	}
@@ -406,15 +439,17 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		return 0, 0, 0, nil
 	}
 	peerKey := sanitizeHostTag(peerHost)
-	zzIf(peerKey == "", func() { peerKey = sanitizeHostTag(base) })
-	msgKey, runKey, sessKey := "sync_cursor:push_msg:"+peerKey, "sync_cursor:push_run:"+peerKey, "sync_cursor:push_session:"+peerKey
+	if peerKey == "" {
+		peerKey = sanitizeHostTag(base)
+	}
+	msgKey, runKey, ackKey, sessKey := "sync_cursor:push_msg:"+peerKey, "sync_cursor:push_run:"+peerKey, "sync_cursor:push_ack:"+peerKey, "sync_cursor:push_session:"+peerKey
 	var afterMsgID int64
 	if raw := store.GetMeta(msgKey); raw != "" {
 		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
 			afterMsgID = n
 		}
 	}
-	afterRunAt, afterSessionAt, totalMsgs, totalRuns, totalSessions := store.GetMeta(runKey), store.GetMeta(sessKey), 0, 0, 0
+	afterRunAt, afterAckAt, afterSessionAt, totalMsgs, totalRuns, totalSessions := store.GetMeta(runKey), store.GetMeta(ackKey), store.GetMeta(sessKey), 0, 0, 0
 	for round := 0; round < 50; round++ {
 		msgs, nextMsg, err := store.ExportMessagesSinceExcludingOrigin(afterMsgID, 500, peerHost)
 		if err != nil {
@@ -424,19 +459,23 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
+		acks, nextAck, err := store.ExportRoutineErrorAcksSince(afterAckAt, 500)
+		if err != nil {
+			return totalMsgs, totalRuns, totalSessions, err
+		}
 		exportedSessions, nextSess, err := store.ExportSessionsSince(afterSessionAt, 500)
 		if err != nil {
 			return totalMsgs, totalRuns, totalSessions, err
 		}
 		sessions := mergeReferencedSessions(store, exportedSessions, msgs)
-		if len(msgs) == 0 && len(runs) == 0 && len(sessions) == 0 {
+		if len(msgs) == 0 && len(runs) == 0 && len(acks) == 0 && len(sessions) == 0 {
 			if nextMsg > afterMsgID {
 				afterMsgID = nextMsg
 				_ = store.SetMeta(msgKey, strconv.FormatInt(afterMsgID, 10))
 			}
 			break
 		}
-		delta := state.SyncDelta{Messages: msgs, NextMsgCursor: nextMsg, RoutineRuns: runs, NextRunCursor: nextRun, Sessions: sessions, NextSessionCursor: nextSess}
+		delta := state.SyncDelta{Messages: msgs, NextMsgCursor: nextMsg, RoutineRuns: runs, NextRunCursor: nextRun, RoutineErrorAcks: acks, NextAckCursor: nextAck, Sessions: sessions, NextSessionCursor: nextSess}
 		var resp struct {
 			MessagesInserted    int `json:"messagesInserted"`
 			RoutineRunsInserted int `json:"routineRunsInserted"`
@@ -456,11 +495,15 @@ func (s *Syncer) pushDelta(ctx context.Context, cli *http.Client, base, tok, pee
 			afterRunAt = nextRun
 			_ = store.SetMeta(runKey, afterRunAt)
 		}
+		if nextAck != "" && nextAck > afterAckAt {
+			afterAckAt = nextAck
+			_ = store.SetMeta(ackKey, afterAckAt)
+		}
 		if nextSess != "" && state.CompareSessionSyncCursor(nextSess, afterSessionAt) > 0 {
 			afterSessionAt = nextSess
 			_ = store.SetMeta(sessKey, afterSessionAt)
 		}
-		if len(msgs) < 500 && len(runs) < 500 && len(exportedSessions) < 500 {
+		if len(msgs) < 500 && len(runs) < 500 && len(acks) < 500 && len(exportedSessions) < 500 {
 			break
 		}
 	}
@@ -482,7 +525,9 @@ func sanitizePublicPeerURL(raw string) string {
 					removed = true
 				}
 			}
-			zzIf(removed, func() { u.RawQuery = q.Encode() })
+			if removed {
+				u.RawQuery = q.Encode()
+			}
 		}
 		clean = u.String()
 	} else if idx := strings.IndexByte(clean, '#'); idx >= 0 {
@@ -493,7 +538,7 @@ func sanitizePublicPeerURL(raw string) string {
 func normalizeOriginHost(scheme, host string) string {
 	u := &url.URL{Scheme: strings.ToLower(scheme), Host: host}
 	hostname, port := strings.ToLower(u.Hostname()), u.Port()
-	zzIf((u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443"), func() { port = "" })
+	zzSet((u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443"), &port, "")
 	if port == "" {
 		return hostname
 	}
@@ -520,10 +565,12 @@ func (s *Syncer) resolvePeer(client *http.Client, peerBaseURL, peerToken string)
 	if s.cfg != nil && s.cfg.Sync != nil {
 		cfgPeerURL := strings.TrimRight(strings.TrimSpace(s.cfg.Sync.PeerURL), "/")
 		base = cmp.Or(base, cfgPeerURL)
-		zzIf(tok == "" && (rawBase == "" || samePeerOrigin(rawBase, cfgPeerURL)), func() { tok = s.cfg.Sync.PeerToken })
+		if tok == "" && (rawBase == "" || samePeerOrigin(rawBase, cfgPeerURL)) {
+			tok = s.cfg.Sync.PeerToken
+		}
 	}
 	cli := client
-	zzIf(cli == nil, func() { cli = &http.Client{Timeout: 30 * time.Second} })
+	zzSet(cli == nil, &cli, &http.Client{Timeout: 30 * time.Second})
 	return base, tok, cli
 }
 func (s *Syncer) recordSync(summary SyncSummary) {
@@ -534,14 +581,16 @@ func (s *Syncer) recordSync(summary SyncSummary) {
 func (s *Syncer) recordErr(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	zzIf(err != nil, func() { s.lastError = err.Error() })
+	if err != nil {
+		s.lastError = err.Error()
+	}
 }
 
 const maxJSONResponseBytes = 32 * 1024 * 1024
 
 var errJSONResponseTooLarge = errors.New("json response exceeds max size")
 
-func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, token string, body, out any) error {
+func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, token string, body any, out any) error {
 	var bodyReader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -554,8 +603,12 @@ func doJSONRequest(ctx context.Context, cli *http.Client, method, targetURL, tok
 	if err != nil {
 		return err
 	}
-	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return err
@@ -582,7 +635,9 @@ func fetchPeerFile(ctx context.Context, cli *http.Client, base, token, relPath s
 	if err != nil {
 		return nil, err
 	}
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, err
@@ -606,16 +661,24 @@ func pushPeerFile(ctx context.Context, cli *http.Client, base, token, hostID str
 	q.Set("path", entry.Path)
 	q.Set("host", hostID)
 	q.Set("mtime", strconv.FormatInt(entry.ModTimeUnix, 10))
-	zzIf(entry.Deleted, func() { q.Set("deleted", "1") })
-	zzIf(entry.SHA256 != "", func() { q.Set("sha256", entry.SHA256) })
-	zzIf(len(entry.VC) > 0, func() { q.Set("vc", entry.VC.MarshalJSONString()) })
+	if entry.Deleted {
+		q.Set("deleted", "1")
+	}
+	if entry.SHA256 != "" {
+		q.Set("sha256", entry.SHA256)
+	}
+	if len(entry.VC) > 0 {
+		q.Set("vc", entry.VC.MarshalJSONString())
+	}
 	u := base + "/api/sync/file?" + q.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, u, bytes.NewReader(data))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	zzIf(token != "", func() { req.Header.Set("Authorization", "Bearer "+token) })
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return "", err

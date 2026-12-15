@@ -95,9 +95,7 @@ final class IntranetLoopbackProxy: @unchecked Sendable {
                     headerBuf.append(chunk)
                     if let range = headerBuf.range(of: marker) {
                         headerRewritten = true; let headPart = headerBuf.subdata(in: 0..<range.upperBound); let bodyRest = headerBuf.subdata(in: range.upperBound..<headerBuf.count); headerBuf.removeAll(keepingCapacity: false); var rewritten = rewriteHTTPRequestHeaders(headPart, localPort: entry.localPort, remotePort: entry.remotePort); if !bodyRest.isEmpty { rewritten.append(bodyRest) }; toSend = rewritten
-                    } else if headerBuf.count >= maxHeaderScan {
-                        headerRewritten = true; toSend = headerBuf; headerBuf.removeAll(keepingCapacity: false)
-                    } else { continue }
+                    } else if headerBuf.count >= maxHeaderScan { headerRewritten = true; toSend = headerBuf; headerBuf.removeAll(keepingCapacity: false) } else { continue }
                 } else { toSend = chunk }
                 let sem = DispatchSemaphore(value: 0)
                 var sendErr: Error?

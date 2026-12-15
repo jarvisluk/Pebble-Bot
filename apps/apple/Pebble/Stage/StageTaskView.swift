@@ -78,14 +78,10 @@ struct StageTaskView: View {
     private enum StreamItem: Identifiable {
         case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String); case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?); case steps(id: String, tools: [String], entries: [StepEntry], createdAt: String?); case error(id: String, text: String, createdAt: String?)
         var id: String {
-            switch self {
-            case let .user(id, _, _, _, _, _, _): return id; case let .assistant(id, _, _, _): return id; case let .steps(id, _, _, _): return id; case let .error(id, _, _): return id
-            }
+            switch self { case let .user(id, _, _, _, _, _, _): return id; case let .assistant(id, _, _, _): return id; case let .steps(id, _, _, _): return id; case let .error(id, _, _): return id }
         }
         var createdAt: String? {
-            switch self {
-            case let .user(_, _, _, ts, _, _, _): return ts; case let .assistant(_, _, _, ts): return ts; case let .steps(_, _, _, ts): return ts; case let .error(_, _, ts): return ts
-            }
+            switch self { case let .user(_, _, _, ts, _, _, _): return ts; case let .assistant(_, _, _, ts): return ts; case let .steps(_, _, _, ts): return ts; case let .error(_, _, ts): return ts }
         }
     }
     private var streamItems: [StreamItem] {
@@ -101,18 +97,9 @@ struct StageTaskView: View {
         for ev in events {
             if ev.eventType == "chunk" { continue }
             if ev.eventType == "message" {
-                flushSteps(); let role = eventField(ev.payload, "role") ?? "assistant"; let txt = (eventField(ev.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let media = parseEventMedia(ev.payload); guard !txt.isEmpty || !media.isEmpty else { continue }
-                if role == "user" {
-                    let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"; let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt))
-                } else {
-                    hasAssistantMsg = true; items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt))
-                }
-                continue
+                flushSteps(); let role = eventField(ev.payload, "role") ?? "assistant"; let txt = (eventField(ev.payload, "text") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let media = parseEventMedia(ev.payload); guard !txt.isEmpty || !media.isEmpty else { continue }; if role == "user" { let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"; let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines); items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt)) } else { hasAssistantMsg = true; items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt)) }; continue
             }
-            if ev.eventType == "error" {
-                flushSteps(); let msg = eventField(ev.payload, "error") ?? hub.t("opFailed"); items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt)); continue
-            }
-            let (txt, toolName) = formatStep(ev); pendingSteps.append(StepEntry(id: "\(ev.seq)", toolName: toolName, text: txt, createdAt: ev.createdAt))
+            if ev.eventType == "error" { flushSteps(); let msg = eventField(ev.payload, "error") ?? hub.t("opFailed"); items.append(.error(id: "err_\(ev.seq)", text: msg, createdAt: ev.createdAt)); continue }; let (txt, toolName) = formatStep(ev); pendingSteps.append(StepEntry(id: "\(ev.seq)", toolName: toolName, text: txt, createdAt: ev.createdAt))
         }
         flushSteps(); if !hasAssistantMsg, let out = t.output?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty { items.append(.assistant(id: "out_\(t.id)", text: out, media: [], createdAt: t.finishedAt ?? t.startedAt)) }; return items
     }
@@ -125,13 +112,7 @@ struct StageTaskView: View {
         }
         var stamps: [String?] = []; stamps.reserveCapacity(items.count - startIdx)
         for idx in startIdx..<items.count {
-            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else {
-                stamps.append(nil); continue
-            }
-            let show: Bool; if idx == 0 || prevDate == nil { show = true } else if let prevDate { show = curDate.timeIntervalSince(prevDate) > 300 } else { show = false }; prevDate = curDate
-            if show {
-                let lbl = formatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl)
-            } else { stamps.append(nil) }
+            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else { stamps.append(nil); continue }; let show: Bool; if idx == 0 || prevDate == nil { show = true } else if let prevDate { show = curDate.timeIntervalSince(prevDate) > 300 } else { show = false }; prevDate = curDate; if show { let lbl = formatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl) } else { stamps.append(nil) }
         }
         return stamps
     }
@@ -171,18 +152,12 @@ struct StageTaskView: View {
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     }
                     if hasWorktreeInfo {
-                        Button(diffCount > 0 ? hub.t("subBotChangesCount", ["n": diffCount]) : hub.t("subBotChangesBtn")) {
-                            feedbackCount += 1
-                            inspectorOpen = true
-                        }.buttonStyle(.bordered)
+                        Button(diffCount > 0 ? hub.t("subBotChangesCount", ["n": diffCount]) : hub.t("subBotChangesBtn")) { feedbackCount += 1; inspectorOpen = true }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                     }
                     if canLand {
-                        Button(hub.t("taskLandBtn")) {
-                            feedbackCount += 1; landRemoveWorktree = true
-                            mainWorktreeConfirm = .land
-                        }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
+                        Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; mainWorktreeConfirm = .land }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
                         .controlSize(platformControlSize)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false).disabled(landing)
                     }
@@ -221,7 +196,7 @@ struct StageTaskView: View {
                         ScrollView(.horizontal, showsIndicators: false) { actionPills }
                     }
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 10).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }
+            }.padding(.horizontal, 16).padding(.vertical, 10).background(p.page).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }.zIndex(1)
             ScrollViewReader { proxy in
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit); let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items; let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
@@ -366,10 +341,7 @@ struct StageTaskView: View {
                         if let t, t.status == "paused_quota" {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text((t.error ?? "").isEmpty ? hub.t("subBotQuotaPausedHint") : t.error!).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.pinkInk)
-                                Button(hub.t("subBotSwitchModelBtn")) {
-                                    feedbackCount += 1
-                                    openSettingsTrigger += 1
-                                }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(activeForeground: subPal.text)
+                                Button(hub.t("subBotSwitchModelBtn")) { feedbackCount += 1; openSettingsTrigger += 1 }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(activeForeground: subPal.text)
                                 .controlSize(platformControlSize)
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         } else if let t, let e = t.error, !e.isEmpty,
@@ -582,10 +554,7 @@ struct StageTaskView: View {
             }
             Text(reasonText.isEmpty ? hub.t("taskWaitingTakeoverTitle") : reasonText).font(AppFont.font(.body)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
             FlowLayout(spacing: 8) {
-                Button(hub.t("taskOpenTakeover")) {
-                    feedbackCount += 1; let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
-                    router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab")))
-                }.buttonStyle(.bordered)
+                Button(hub.t("taskOpenTakeover")) { feedbackCount += 1; let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task); router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab"))) }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)
                 Button(hub.t("resumeAI")) {
                     guard !resolvingTakeover else { return }; feedbackCount += 1; resolvingTakeover = true
@@ -680,24 +649,17 @@ struct StageTaskView: View {
                             }
                             FlowLayout(spacing: 8) {
                                 Button(hub.t("taskDiffRefresh")) {
-                                    feedbackCount += 1
-                                    Task { await loadDiff(clearFeedback: true) }
+                                    feedbackCount += 1; Task { await loadDiff(clearFeedback: true) }
                                 }.buttonStyle(.bordered)
                                 .controlSize(platformControlSize)
                                 .disabled(diffLoading)
                                 if canLand {
-                                    Button(hub.t("taskLandBtn")) {
-                                        feedbackCount += 1; landRemoveWorktree = true
-                                        inspectorWorktreeConfirm = .land
-                                    }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
+                                    Button(hub.t("taskLandBtn")) { feedbackCount += 1; landRemoveWorktree = true; inspectorWorktreeConfirm = .land }.buttonStyle(.borderedProminent).tint(subPal.accent).hubProminentForeground(disabled: landing, activeForeground: subPal.text)
                                     .controlSize(platformControlSize)
                                     .disabled(landing)
                                 }
                                 if canRollback {
-                                    Button(hub.t("taskRollbackBtn"), role: .destructive) {
-                                        feedbackCount += 1; rollbackRemoveWorktree = false
-                                        inspectorWorktreeConfirm = .rollback
-                                    }.buttonStyle(.bordered)
+                                    Button(hub.t("taskRollbackBtn"), role: .destructive) { feedbackCount += 1; rollbackRemoveWorktree = false; inspectorWorktreeConfirm = .rollback }.buttonStyle(.bordered)
                                     .controlSize(platformControlSize)
                                     .disabled(rollingBack)
                                 }
@@ -713,15 +675,10 @@ struct StageTaskView: View {
                         if let host = routing.agentHost { LabeledContent(hub.t("taskRoutingAgentHost"), value: host) }
                         if let target = routing.targetDevice { LabeledContent(hub.t("taskRoutingTargetDevice"), value: target) }
                     } else { LabeledContent(hub.t("taskDeviceLabel"), value: dev) }
-                    if let h = t.harness, !h.isEmpty { LabeledContent(hub.t("taskHarnessLabel"), value: h) }; if let m = t.model, !m.isEmpty { LabeledContent(hub.t("taskModelLabel"), value: m) }
-                    if let pm = t.permissionMode, !pm.isEmpty {
-                        let norm = hub.clampPermissionMode(pm, harnessId: t.harness ?? ""); LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)"))
-                    }
+                    if let h = t.harness, !h.isEmpty { LabeledContent(hub.t("taskHarnessLabel"), value: h) }; if let m = t.model, !m.isEmpty { LabeledContent(hub.t("taskModelLabel"), value: m) }; if let pm = t.permissionMode, !pm.isEmpty { let norm = hub.clampPermissionMode(pm, harnessId: t.harness ?? ""); LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)")) }
                     if let iso = t.isolation, !iso.isEmpty {
                         let isoLabel: String = {
-                            switch iso {
-                            case "worktree": return hub.t("rippleIsolationWorktree"); case "current": return hub.t("rippleIsolationShared"); default: return iso
-                            }
+                            switch iso { case "worktree": return hub.t("rippleIsolationWorktree"); case "current": return hub.t("rippleIsolationShared"); default: return iso }
                         }()
                         LabeledContent(hub.t("rippleMemberIsolationLabel"), value: isoLabel)
                     }
@@ -736,9 +693,7 @@ struct StageTaskView: View {
                     }
                     if let d = t.delivery, !d.isEmpty {
                         let deliveryLabel: String = {
-                            switch d {
-                            case "receipt": return hub.t("taskDeliveryReceipt"); case "wake": return hub.t("taskDeliveryWake"); case "silent": return hub.t("taskDeliverySilent"); default: return d
-                            }
+                            switch d { case "receipt": return hub.t("taskDeliveryReceipt"); case "wake": return hub.t("taskDeliveryWake"); case "silent": return hub.t("taskDeliverySilent"); default: return d }
                         }()
                         LabeledContent(hub.t("taskDeliveryLabel"), value: deliveryLabel)
                     }
@@ -822,16 +777,7 @@ struct StageTaskView: View {
     }
     private func formatStep(_ ev: BotTaskEvent) -> (String, String?) {
         switch ev.eventType {
-        case "status":
-            let st = eventField(ev.payload, "status") ?? ""; return ("\(hub.t("taskEvent_status")): \(taskStatusText(st, hub: hub))", nil)
-        case "tool_use":
-            let tool = eventField(ev.payload, "tool") ?? "tool"; return ("\(hub.t("taskEvent_tool_use")): \(tool)", tool)
-        case "approval":
-            let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "title") ?? ""; return ("\(hub.t("taskEvent_approval")): \(tool.isEmpty ? hub.t("approvalTitle") : tool)", nil)
-        case "question":
-            let title = eventField(ev.payload, "title") ?? hub.t("questionTitle"); return ("\(hub.t("taskEvent_question")): \(title)", nil)
-        case "takeover":
-            let target = eventField(ev.payload, "target") ?? "local"; return ("\(hub.t("taskEvent_takeover")): \(target)", nil)
+        case "status": let st = eventField(ev.payload, "status") ?? ""; return ("\(hub.t("taskEvent_status")): \(taskStatusText(st, hub: hub))", nil); case "tool_use": let tool = eventField(ev.payload, "tool") ?? "tool"; return ("\(hub.t("taskEvent_tool_use")): \(tool)", tool); case "approval": let tool = eventField(ev.payload, "toolName") ?? eventField(ev.payload, "title") ?? ""; return ("\(hub.t("taskEvent_approval")): \(tool.isEmpty ? hub.t("approvalTitle") : tool)", nil); case "question": let title = eventField(ev.payload, "title") ?? hub.t("questionTitle"); return ("\(hub.t("taskEvent_question")): \(title)", nil); case "takeover": let target = eventField(ev.payload, "target") ?? "local"; return ("\(hub.t("taskEvent_takeover")): \(target)", nil)
         case "placement":
             let pv = TaskPlacementView(mode: eventField(ev.payload, "mode") ?? "", agentHostId: eventField(ev.payload, "agentHostId"), agentHostName: eventField(ev.payload, "agentHostName"), targetDeviceId: eventField(ev.payload, "targetDeviceId"), targetDeviceName: eventField(ev.payload, "targetDeviceName"))
             if let routing = taskRoutingDisplay(for: pv, nodes: hub.nodes, hub: hub) {

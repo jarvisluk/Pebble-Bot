@@ -104,7 +104,8 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 			t.Fatalf("expected memory dir %s to exist: %v", dir, err)
 		}
 	}
-	skillRaw := tbVal(os.ReadFile(filepath.Join(cfg.Bots[0].Workspace, ".agents", "skills", PebbleSetupSkillName, "SKILL.md")))(t, "expected workspace pebble-setup SKILL.md: %v")
+	skillRaw, err := os.ReadFile(filepath.Join(cfg.Bots[0].Workspace, ".agents", "skills", PebbleSetupSkillName, "SKILL.md"))
+	tbFailIf(t, err != nil, "expected workspace pebble-setup SKILL.md: %v", err)
 	tbFailIf(t, !strings.Contains(string(skillRaw), "name: pebble-setup"), "unexpected skill content:\n%s", skillRaw)
 	agentsMD := tbVal(os.ReadFile(filepath.Join(cfg.Bots[0].Workspace, "AGENTS.md")))(t)
 	tbFailIf(t, strings.Contains(string(agentsMD), "list_nodes"), "AGENTS.md should not embed platform MCP list:\n%s", agentsMD)
@@ -113,7 +114,8 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 }
 func TestEnsureStarterConfig(t *testing.T) {
 	root := t.TempDir()
-	path, created := tbVal2(EnsureStarterConfig(root, "claude"))(t)
+	path, created, err := EnsureStarterConfig(root, "claude")
+	tbMust(t, err)
 	tbFailNowIf(t, !created, "expected created=true on first call")
 	cfg, loadedPath := tbVal2(Load(root, ""))(t)
 	tbFailIf(t, loadedPath != path, "loadedPath = %q, want %q", loadedPath, path)
@@ -168,8 +170,11 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 	if got := (ScheduleConfig{WatchTimeoutSec: 999}).EffectiveWatchTimeoutSec(); got != MaxRoutineWatchTimeoutSec {
 		t.Fatalf("clamped EffectiveWatchTimeoutSec = %d, want %d", got, MaxRoutineWatchTimeoutSec)
 	}
-	shLoc := tbVal(ResolveLocation("Asia/Shanghai"))(t)
-	tLocal, tRFC := tbVal(ParseRunAt("2026-12-13 02:30", shLoc))(t), tbVal(ParseRunAt("2026-12-13T02:30:00+08:00", shLoc))(t)
+	shLoc, err := ResolveLocation("Asia/Shanghai")
+	tbMust(t, err)
+	tLocal, err := ParseRunAt("2026-12-13 02:30", shLoc)
+	tbMust(t, err)
+	tRFC := tbVal(ParseRunAt("2026-12-13T02:30:00+08:00", shLoc))(t)
 	tbFailIf(t, !tLocal.Equal(tRFC), "ParseRunAt local (%v) != RFC3339 (%v)", tLocal, tRFC)
 	watchCfgPath, watchCfg := filepath.Join(cfgDir, "watch.json"), `{"bots":[{"id":"ops","schedules":[{"name":"Watch Env","everyMinutes":5,"watchCommand":"echo ${TEST_API_SECRET}","watchTimeoutSec":15,"timezone":"Asia/Shanghai","prompt":"check"}]}]}`
 	tbMust(t, os.WriteFile(watchCfgPath, []byte(watchCfg), 0o600))
@@ -518,6 +523,7 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	tbFailIf(t, !strings.Contains(agentsStr, "not a capability refusal wall") || !strings.Contains(agentsStr, "cross-domain requests"), "default AGENTS.md missing anti-self-limitation rule:\n%s", agentsStr)
 	plat := PlatformInstructionsText()
 	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "never forward a passive dead-end conclusion") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
+	tbFailIf(t, !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly"), "PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
 }
 func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
 	root := t.TempDir()

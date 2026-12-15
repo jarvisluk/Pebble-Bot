@@ -51,10 +51,12 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	return run, nil
 }
 func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRun, error) {
-	zzIf(limit <= 0, func() { limit = 20 })
+	zzSet(limit <= 0, &limit, 20)
 	limit = min(limit, 200)
 	where, args := []string{"bot_id = ?"}, []any{botID}
-	zzIf(strings.TrimSpace(routineID) != "", func() { where, args = append(where, "routine_id = ?"), append(args, strings.TrimSpace(routineID)) })
+	if strings.TrimSpace(routineID) != "" {
+		where, args = append(where, "routine_id = ?"), append(args, strings.TrimSpace(routineID))
+	}
 	args = append(args, limit)
 	rows, err := s.reader().Query(
 		`
@@ -85,7 +87,15 @@ func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
 	if id == "" || s == nil || s.reader() == nil {
 		return RoutineRun{}, false, nil
 	}
-	r, err := scanRoutineRunRow(s.reader().QueryRow(`SELECT `+routineRunSelectCols+` FROM routine_runs WHERE id = ?`, id))
+	row := s.reader().QueryRow(
+		`
+		SELECT `+routineRunSelectCols+`
+		FROM routine_runs
+		WHERE id = ?
+	`,
+		id,
+	)
+	r, err := scanRoutineRunRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return RoutineRun{}, false, nil
@@ -138,11 +148,12 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	for i, id := range uniqRoutines {
 		placeholders[i], args = "?", append(args, id)
 	}
+	acks, _ := s.ListRoutineErrorAcks(botID)
 	rows, err := s.reader().Query(
 		`
-		SELECT routine_id, status
+		SELECT routine_id, id, status
 		FROM (
-			SELECT routine_id, status,
+			SELECT routine_id, id, status,
 			       ROW_NUMBER() OVER (PARTITION BY routine_id ORDER BY started_at DESC, rowid DESC) AS rn
 			FROM routine_runs
 			WHERE bot_id = ? AND routine_id IN (`+strings.Join(placeholders, ",")+`)
@@ -153,8 +164,11 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	)
 	if err == nil {
 		for rows.Next() {
-			var rid, status string
-			if scanErr := rows.Scan(&rid, &status); scanErr == nil && status == "error" {
+			var rid, runID, status string
+			if scanErr := rows.Scan(&rid, &runID, &status); scanErr == nil && status == "error" {
+				if ack, ok := acks[rid]; ok && ack.AckedRunID != "" && ack.AckedRunID == runID {
+					continue
+				}
 				failed[rid] = struct{}{}
 			}
 		}
@@ -183,7 +197,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			}
 			wRows, wErr := s.reader().Query(
 				`
-				SELECT routine_id
+				SELECT routine_id, last_checked_at
 				FROM routine_watch_state
 				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
 			`,
@@ -191,8 +205,11 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			)
 			if wErr == nil {
 				for wRows.Next() {
-					var rid string
-					if scanErr := wRows.Scan(&rid); scanErr == nil && rid != "" {
+					var rid, checkedAt string
+					if scanErr := wRows.Scan(&rid, &checkedAt); scanErr == nil && rid != "" {
+						if ack, ok := acks[rid]; ok && IsWatchErrorAcked(ack, checkedAt) {
+							continue
+						}
 						failed[rid] = struct{}{}
 					}
 				}
@@ -202,11 +219,109 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	}
 	return len(failed)
 }
+
+type RoutineErrorAck struct {
+	BotID        string `json:"botId"`
+	RoutineID    string `json:"routineId"`
+	AckedRunID   string `json:"ackedRunId,omitempty"`
+	AckedWatchAt string `json:"ackedWatchAt,omitempty"`
+	AckedAt      string `json:"ackedAt,omitempty"`
+	OriginHost   string `json:"originHost,omitempty"`
+}
+
+func IsWatchErrorAcked(ack RoutineErrorAck, lastCheckedAt string) bool {
+	ackedAt := strings.TrimSpace(ack.AckedWatchAt)
+	if ackedAt == "" {
+		return false
+	}
+	checked := strings.TrimSpace(lastCheckedAt)
+	if checked == "" {
+		return true
+	}
+	return NormalizeTimestampUTC(ackedAt) >= NormalizeTimestampUTC(checked)
+}
+func (s *Store) GetRoutineErrorAck(botID, routineID string) (RoutineErrorAck, bool) {
+	if s == nil || s.reader() == nil {
+		return RoutineErrorAck{}, false
+	}
+	var ack RoutineErrorAck
+	err := s.reader().QueryRow(
+		`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE bot_id = ? AND routine_id = ?
+	`,
+		strings.TrimSpace(botID), strings.TrimSpace(routineID),
+	).Scan(
+		&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost,
+	)
+	if err != nil {
+		return RoutineErrorAck{}, false
+	}
+	return ack, true
+}
+func (s *Store) ListRoutineErrorAcks(botID string) (map[string]RoutineErrorAck, error) {
+	out := make(map[string]RoutineErrorAck)
+	if s == nil || s.reader() == nil {
+		return out, nil
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return out, nil
+	}
+	rows, err := s.reader().Query(
+		`
+		SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+		FROM routine_error_acks
+		WHERE bot_id = ?
+	`,
+		botID,
+	)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ack RoutineErrorAck
+		if err := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); err != nil {
+			return out, err
+		}
+		out[ack.RoutineID] = ack
+	}
+	return out, rows.Err()
+}
+func (s *Store) AckRoutineError(botID, routineID, ackedRunID, ackedWatchAt string) (RoutineErrorAck, error) {
+	botID, routineID = strings.TrimSpace(botID), strings.TrimSpace(routineID)
+	if botID == "" || routineID == "" {
+		return RoutineErrorAck{}, fmt.Errorf("bot_id and routine_id are required")
+	}
+	ack := RoutineErrorAck{BotID: botID, RoutineID: routineID, AckedRunID: strings.TrimSpace(ackedRunID), AckedWatchAt: NormalizeTimestampUTC(ackedWatchAt), AckedAt: formatFixedUTC(time.Now()), OriginHost: s.GetOrCreateHostID("")}
+	if s == nil || s.db == nil {
+		return ack, nil
+	}
+	_, err := s.db.Exec(
+		`
+		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			acked_run_id = excluded.acked_run_id,
+			acked_watch_at = excluded.acked_watch_at,
+			acked_at = excluded.acked_at,
+			origin_host = excluded.origin_host
+	`,
+		ack.BotID, ack.RoutineID, ack.AckedRunID, ack.AckedWatchAt, ack.AckedAt, ack.OriginHost,
+	)
+	return ack, err
+}
+func (s *Store) ClearRoutineErrorAck(botID, routineID string) error {
+	_, err := s.AckRoutineError(botID, routineID, "", "")
+	return err
+}
 func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
 }
 func (s *Store) HasDailyRunOnDateInLocation(botID, routineID, localDate string, loc *time.Location) bool {
-	zzIf(loc == nil, func() { loc = time.Local })
+	zzSet(loc == nil, &loc, time.Local)
 	rows, err := s.reader().Query(
 		`
 		SELECT started_at
@@ -322,7 +437,7 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 	return err
 }
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {
-	zzIf(limit <= 0, func() { limit = 5 })
+	zzSet(limit <= 0, &limit, 5)
 	rows, err := s.reader().Query(
 		`
 		SELECT `+routineRunSelectCols+`
@@ -372,11 +487,7 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 	if _, err := tx.Exec(`UPDATE bot_tasks SET injected_at = ? WHERE injected_at = '' AND id IN (`+inClause+`)`, args...); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.bumpTaskVersion()
-	return nil
+	return tx.Commit()
 }
 func (s *Store) DismissPendingReceipts(botID string) error {
 	tx, err := s.db.Begin()
@@ -404,9 +515,5 @@ func (s *Store) DismissPendingReceipts(botID string) error {
 	); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.bumpTaskVersion()
-	return nil
+	return tx.Commit()
 }

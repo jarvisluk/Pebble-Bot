@@ -1,4 +1,9 @@
-import SwiftUI; struct ParsedChatError: Equatable { var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool }
+import SwiftUI
+struct ParsedChatError: Equatable {
+    var source: String?
+    var code: String?
+    var summary: String; var raw: String; var hasDetails: Bool
+}
 private enum ChatErrorParser {
     static let summaryMax = 180; static let enExecPrefix = try! NSRegularExpression(pattern: #"^execution failed(?:\s*(\([^)\n]{1,120}\)))?\s*:\s*"#, options: [.caseInsensitive])
     static let zhExecPrefix = try! NSRegularExpression(pattern: #"^执行失败(?:\s*([（(][^）)\n]{1,120}[）)]))?[：:]\s*"#) // i18n:allow-cjk
@@ -45,20 +50,22 @@ func parseChatError(_ input: String) -> ParsedChatError {
               let status = ChatErrorParser.group(m, 1, in: rest) { code = "HTTP \(status)" }
     var candidate = rest; var transformed = false; if let jsonMsg = ChatErrorParser.extractJsonErrorMessage(candidate) { candidate = jsonMsg; transformed = true }
     let lines = candidate
-        .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        .components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
     if lines.count > 1 { transformed = true; if ChatErrorParser.firstMatch(ChatErrorParser.genericFirstLine, in: lines[0]) != nil { candidate = lines.dropFirst().first(where: { !$0.hasPrefix("at ") }) ?? lines[1] } else { candidate = lines[0] } } else if let only = lines.first { candidate = only }; let shortened = ChatErrorParser.shortenSingleLine(candidate); if shortened.truncated { transformed = true }; let summary = shortened.summary.isEmpty ? raw : shortened.summary; let hasDetails = transformed || raw.contains("\n") || strippedContext || hadTrailingSubcode; return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails)
 }
 struct ChatErrorCard: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
-    var text: String; var inSidebar: Bool = false
+    var text: String; var inSidebar: Bool = false; var taskId: String? = nil; var onOpenTask: (() -> Void)? = nil
     @State private var showDetail = false
     @State private var copied = false
     @State private var copyFeedbackSeq = 0
     @State private var formContentHeight: CGFloat = 0
     @State private var headerHeight: CGFloat = 52
-    private var parsed: ParsedChatError { parseChatError(text) }; private func estimatedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat { let rawLines = info.raw.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in acc + max(1, Int(ceil(Double(max(1, line.count)) / 54.0))) }; var bodyHeight = CGFloat(max(1, rawLines)) * 16 + 22; if info.hasDetails || !meta.isEmpty { var metaSection: CGFloat = 22; if !meta.isEmpty { metaSection += 26 }; if info.hasDetails { let sumLines = max(1, Int(ceil(Double(max(1, info.summary.count)) / 42.0))); metaSection += CGFloat(sumLines) * 19 + 8 }; bodyHeight += metaSection + 22 }; return min(max(headerHeight + 8 + bodyHeight + 14, 106), 460) }; private func resolvedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat { if formContentHeight > 0 { return min(max(headerHeight + formContentHeight, 106), 460) }; return estimatedPopoverHeight(info: info, meta: meta) }
+    private var parsed: ParsedChatError { parseChatError(text) }; private func estimatedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat { let rawLines = info.raw.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in acc + max(1, Int(ceil(Double(max(1, line.count)) / 54.0))) }; var bodyHeight = CGFloat(max(1, rawLines)) * 16 + 22; if info.hasDetails || !meta.isEmpty { var metaSection: CGFloat = 22; if !meta.isEmpty { metaSection += 26 }; if info.hasDetails { let sumLines = max(1, Int(ceil(Double(max(1, info.summary.count)) / 42.0))); metaSection += CGFloat(sumLines) * 19 + 8 }; bodyHeight += metaSection + 22 }; if onOpenTask != nil && !(taskId ?? "").isEmpty { bodyHeight += 64 }; return min(max(headerHeight + 8 + bodyHeight + 14, 106), 460) }; private func resolvedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat { if formContentHeight > 0 { return min(max(headerHeight + formContentHeight, 106), 460) }; return estimatedPopoverHeight(info: info, meta: meta) }
     var body: some View {
         let info = parsed
         let meta = [info.source, info.code].compactMap { $0 }.joined(separator: " · ")
@@ -94,8 +101,19 @@ struct ChatErrorCard: View {
                         }
                     }
                     Section { Text(info.raw).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+                    if let onOpenTask, !(taskId ?? "").isEmpty {
+                        Section {
+                            Button {
+                                showDetail = false
+                                onOpenTask()
+                            } label: { Label(hub.t("rtOpenTask"), systemImage: "arrow.up.right.square").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
+                            .controlSize(platformControlSize)
+                        }
+                    }
                 }.hubForm(compactBottom: true) { height in formContentHeight = height }
             }.frame(minWidth: compact ? nil : 320, idealWidth: compact ? nil : 420, maxWidth: compact ? nil : 460, minHeight: compact ? nil : popoverHeight, idealHeight: compact ? nil : popoverHeight, maxHeight: compact ? nil : 460).hubCompactFitDetents(compact, height: popoverHeight + 24).environment(\.palette, p).environment(\.colorScheme, p.dark ? .dark : .light).environment(\.hubCompact, compact)
-        }.frame(maxWidth: 440, alignment: .center).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, inSidebar ? 4 : 6).onChange(of: showDetail) { _, open in if !open { copied = false; formContentHeight = 0 } }
+        }.frame(maxWidth: 440, alignment: .center).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, inSidebar ? 4 : 6).onChange(of: showDetail) { _, open in
+            if !open { copied = false; formContentHeight = 0 }
+        }
     }
 }

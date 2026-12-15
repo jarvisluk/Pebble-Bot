@@ -561,8 +561,7 @@ final class H264StreamController {
                         ws.send(.string(ptxt)) { _ in }
                     }
                 }
-            case "video_qos":
-                var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
+            case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
             case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }; callbacks.onTargetState?(attemptId, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff) }; default: break
             }
             return
@@ -701,11 +700,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     @discardableResult private func buildV2FormatDesc(codec: DesktopV2Codec, config: DesktopV2CodecConfig, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
         let paramDatas = config.paramSets.map(\.data).filter { !$0.isEmpty }; guard !paramDatas.isEmpty else { onDecodeFailure("CodecConfig missing parameter sets"); return false }
         switch codec {
-        case .h264:
-            guard paramDatas.count >= 2 else { onDecodeFailure("H.264 CodecConfig requires SPS and PPS"); return false }; let status = createH264FormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false }; return true
-        case .hevc:
-            guard paramDatas.count >= 3 else { onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS"); return false }; let status = createHEVCFormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false }; return true
-        case .jpeg: return true
+        case .h264: guard paramDatas.count >= 2 else { onDecodeFailure("H.264 CodecConfig requires SPS and PPS"); return false }; let status = createH264FormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false }; return true; case .hevc: guard paramDatas.count >= 3 else { onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS"); return false }; let status = createHEVCFormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false }; return true; case .jpeg: return true
         }
     }
     private func createH264FormatDesc(paramSets: [Data]) -> OSStatus {
@@ -918,10 +913,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     private func mappedPoint(screenPoint: CGPoint, clamp: Bool) -> DesktopMappedPoint? { let size = currentSize(); let contentPt = viewportState.viewportToContent(screenPoint, boxSize: size); return mapPoint?(contentPt, size, clamp) }; private func mappedCursorPoint() -> DesktopMappedPoint? { mapNormalizedPoint?(cursorState.nx, cursorState.ny) }; private func updateViewport(_ next: DesktopViewportState) { viewportState = next; onViewportChange?(next) }; private func updateCursor(_ next: DesktopVirtualCursorState) { cursorState = next; onCursorChange?(next) }; private func cancelLongPressTimer() { longPressWorkItem?.cancel(); longPressWorkItem = nil }
     private func releaseActiveDragIfNeeded() {
         switch state {
-        case .directDrag(let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: "left") }
-        case .trackpadDrag:
-            if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; if cursorState.dragging { var c = cursorState; c.dragging = false; updateCursor(c) }
-        default: break
+        case .directDrag(let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: "left") }; case .trackpadDrag: if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; if cursorState.dragging { var c = cursorState; c.dragging = false; updateCursor(c) }; default: break
         }
     }
     private func emitPointer(_ kind: String, _ pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) {

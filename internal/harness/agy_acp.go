@@ -221,16 +221,27 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 	return nil
 }
 func agyTargetACPMode(available map[string]bool, permMode string) string {
-	if target := pickACPMode(available, permMode); target != "" {
-		return target
-	}
 	switch permMode {
+	case config.PermissionModeAuto:
+		for _, c := range []string{"bypassPermissions", "bypass", "yolo"} {
+			if available[c] {
+				return c
+			}
+		}
+		if target := pickACPMode(available, config.PermissionModeAsk); target != "" {
+			return target
+		}
+		return "default"
 	case config.PermissionModeAsk:
+		if target := pickACPMode(available, permMode); target != "" {
+			return target
+		}
 		return "default"
 	case config.PermissionModePlan:
+		if target := pickACPMode(available, permMode); target != "" {
+			return target
+		}
 		return "plan"
-	case config.PermissionModeAuto:
-		return "auto"
 	default:
 		return ""
 	}
@@ -281,7 +292,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			dropProc()
 			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
 		}
-	} else if p.appliedMode != "" && !isACPBypassMode(p.appliedMode) {
+	} else if strings.EqualFold(strings.TrimSpace(p.appliedMode), config.PermissionModePlan) {
 		targetMode := agyTargetACPMode(p.availableModes, mode)
 		if err := p.setMode(ctx, targetMode); err != nil {
 			dropProc()
@@ -293,7 +304,12 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		dropProc()
 		return nil, false, fmt.Errorf("agy set model %q: %w", modelID, err)
 	}
-	acc, steerCh := &acpTurnAccumulator{opts: opts, onCommands: func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) }, onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo}, opts.SteerCh
+	acc := &acpTurnAccumulator{
+		opts:         opts,
+		onCommands:   func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) },
+		onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo,
+	}
+	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	caps := h.MediaCapabilities()
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)

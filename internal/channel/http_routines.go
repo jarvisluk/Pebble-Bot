@@ -43,8 +43,12 @@ type routineDTO struct {
 	Model            string                   `json:"model,omitempty"`
 	PermissionMode   string                   `json:"permissionMode,omitempty"`
 	MainDelivery     string                   `json:"mainDelivery"`
+	OnError          string                   `json:"onError,omitempty"`
 	Enabled          bool                     `json:"enabled"`
 	Running          bool                     `json:"running"`
+	HasActiveError   bool                     `json:"hasActiveError"`
+	ErrorAcked       bool                     `json:"errorAcked,omitempty"`
+	ErrorAckedAt     string                   `json:"errorAckedAt,omitempty"`
 	NextRunAt        string                   `json:"nextRunAt,omitempty"`
 	LastRun          *state.RoutineRun        `json:"lastRun,omitempty"`
 	WatchState       *state.RoutineWatchState `json:"watchState,omitempty"`
@@ -53,10 +57,13 @@ type routineDTO struct {
 func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt map[string]scheduler.RoutineRuntimeStatus) routineDTO {
 	rid, botName := sc.EffectiveID(), ""
 	if b, ok := s.hub.GetBot(botID); ok {
-		botName = cmp.Or(strings.TrimSpace(b.Name), b.ID)
+		botName = strings.TrimSpace(b.Name)
+		botName = cmp.Or(botName, b.ID)
 	}
-	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), Enabled: sc.IsEnabled()}
-	zzIf(sc.WebhookTrigger, func() { dto.WebhookPath = fmt.Sprintf("/hooks/%s/routines/%s", botID, rid) })
+	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), OnError: sc.EffectiveOnError(), Enabled: sc.IsEnabled()}
+	if sc.WebhookTrigger {
+		dto.WebhookPath = fmt.Sprintf("/hooks/%s/routines/%s", botID, rid)
+	}
 	if st, ok := rt[rid]; ok {
 		dto.Running, dto.NextRunAt, dto.LastRun = st.Running, st.NextRunAt, st.LastRun
 	} else if last, ok := s.hub.LatestRoutineRun(botID, rid); ok {
@@ -67,6 +74,16 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		if ws, ok := s.hub.GetRoutineWatchState(botID, rid); ok {
 			copyWS := ws
 			dto.WatchState = &copyWS
+		}
+	}
+	runErr, watchErr := dto.LastRun != nil && dto.LastRun.Status == "error", dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+	if runErr || watchErr {
+		ack, hasAck := s.hub.GetRoutineErrorAck(botID, rid)
+		runUnacked, watchUnacked := runErr && (!hasAck || ack.AckedRunID == "" || ack.AckedRunID != dto.LastRun.ID), watchErr && (!hasAck || !state.IsWatchErrorAcked(ack, dto.WatchState.LastCheckedAt))
+		if runUnacked || watchUnacked {
+			dto.HasActiveError = true
+		} else {
+			dto.ErrorAcked, dto.ErrorAckedAt = true, ack.AckedAt
 		}
 	}
 	return dto
@@ -126,10 +143,7 @@ func matchesRoutineStatusFilter(dto routineDTO, filter string) bool {
 		if dto.Running {
 			return false
 		}
-		if dto.LastRun != nil && dto.LastRun.Status == "error" {
-			return true
-		}
-		return dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+		return dto.HasActiveError
 	default:
 		return true
 	}
@@ -179,7 +193,7 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	dto, status := s.buildRoutineDTO(botID, saved, s.routineStatusMap(botID)), http.StatusCreated
-	zzIf(r.URL.Query().Get("upsert") == "1", func() { status = http.StatusOK })
+	zzSet(r.URL.Query().Get("upsert") == "1", &status, http.StatusOK)
 	writeJSON(w, status, dto)
 }
 func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
@@ -212,6 +226,64 @@ func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+func (s *HTTPServer) handleAckRoutineError(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
+	routineID := r.PathValue("routineId")
+	var body struct {
+		Clear bool `json:"clear"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	}
+	if body.Clear {
+		if err := s.hub.ClearRoutineErrorAck(botID, routineID); err != nil {
+			writeHubErr(w, err)
+			return
+		}
+	} else {
+		if _, err := s.hub.AckRoutineError(botID, routineID); err != nil {
+			writeHubErr(w, err)
+			return
+		}
+	}
+	list, err := s.hub.ListRoutines(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	rt := s.routineStatusMap(botID)
+	for _, sc := range list {
+		if sc.EffectiveID() == routineID {
+			writeJSON(w, http.StatusOK, s.buildRoutineDTO(botID, sc, rt))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+func (s *HTTPServer) handleAckAllRoutineErrors(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
+	acked, err := s.hub.AckAllRoutineErrors(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	list, err := s.hub.ListRoutines(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	rt, out := s.routineStatusMap(botID), make([]routineDTO, 0, len(list))
+	for _, sc := range list {
+		out = append(out, s.buildRoutineDTO(botID, sc, rt))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"acked": acked, "routines": out})
 }
 func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -330,13 +402,17 @@ func (s *HTTPServer) handleRoutineWebhook(w http.ResponseWriter, r *http.Request
 		return
 	}
 	expectedSecret := strings.TrimSpace(target.WebhookSecret)
-	zzIf(expectedSecret == "", func() { expectedSecret = s.webhookSecret() })
+	if expectedSecret == "" {
+		expectedSecret = s.webhookSecret()
+	}
 	if expectedSecret == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "webhook secret must be configured before accepting routine webhook requests", "code": "webhook_secret_required"})
 		return
 	}
 	got := r.Header.Get("X-Webhook-Secret")
-	zzIf(got == "", func() { got = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") })
+	if got == "" {
+		got = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
 	if subtle.ConstantTimeCompare([]byte(got), []byte(expectedSecret)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid webhook secret"})
 		return

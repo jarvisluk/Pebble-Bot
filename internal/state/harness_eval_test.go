@@ -11,13 +11,9 @@ func TestHarnessCacheEvaluationsAggregationAndHealth(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
 	tbFailIf(t, err != nil, "NewStore: %v", err)
 	defer store.Close()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	claudeSess, err := store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-5")
-	tbMust(t, err)
-	r85, r90 := 0.85, 0.90
+	now, claudeSess, r85, r90 := time.Now().UTC().Format(time.RFC3339Nano), tbVal(store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-5"))(t), 0.85, 0.90
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "first msg", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
-	claudeSess2, err := store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5")
-	tbMust(t, err)
+	claudeSess2 := tbVal(store.EnsureActiveSession("coder2", "claude", "claude-sonnet-4-5"))(t)
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder2", SessionID: claudeSess2.ID, Turn: 1, Role: "assistant", From: "bot:coder2", Text: "second cold start", ContextTokens: 20000, DurationMs: 2000, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 1, Role: "agent_reply", From: "bot:coder", Text: "dup same turn", ContextTokens: 14000, DurationMs: 1800, CreatedAt: now})))
 	tbMust(t, tbDrop1(store.AppendMessage(ChatMessage{BotID: "coder", SessionID: claudeSess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "warm 1", ContextTokens: 20000, CacheReadTokens: 17000, CacheWriteTokens: 2000, CacheHitRate: &r85, CreatedAt: now})))

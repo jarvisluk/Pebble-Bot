@@ -1,0 +1,137 @@
+package scheduler
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+)
+
+const routineTriageCooldown, routineTriageDailyLimit, routineTriageTimeout, autoHealResolvedMarker, routineTriageTriggerMarker = 6 * time.Hour, 2, 180 * time.Second, "[AUTO_HEAL_RESOLVED]", "triage"
+
+type routineTriageState struct {
+	lastSig    string
+	lastAt     time.Time
+	dailyDate  string
+	dailyCount int
+}
+
+func normalizeTriageErrSig(errText string) string {
+	s := strings.TrimSpace(strings.ToLower(errText))
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
+}
+func (s *Scheduler) allowRoutineTriage(key, errSig string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.triageState == nil {
+		s.triageState = make(map[string]routineTriageState)
+	}
+	st, today := s.triageState[key], now.In(time.Local).Format("2006-01-02")
+	if st.dailyDate != today {
+		st.dailyDate, st.dailyCount = today, 0
+	}
+	if st.dailyCount >= routineTriageDailyLimit {
+		return false
+	}
+	normSig := normalizeTriageErrSig(errSig)
+	if !st.lastAt.IsZero() && st.lastSig == normSig && now.Sub(st.lastAt) < routineTriageCooldown {
+		return false
+	}
+	st.lastSig, st.lastAt = normSig, now
+	st.dailyCount++
+	s.triageState[key] = st
+	return true
+}
+func buildRoutineTriagePrompt(sched config.ScheduleConfig, run state.RoutineRun, mode string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Routine Failure %s: %s]\n", strings.ToUpper(mode), sched.Name)
+	fmt.Fprintf(&b, "Routine ID: %s\n", sched.EffectiveID())
+	if strings.TrimSpace(run.ID) != "" {
+		fmt.Fprintf(&b, "Failed Task/Run ID: %s\n", run.ID)
+	}
+	fmt.Fprintf(&b, "Error: %s\n\n", strings.TrimSpace(run.Error))
+	b.WriteString("Instructions:\n")
+	if strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_") {
+		fmt.Fprintf(&b, "1. Call task_read(taskId=%q) first to inspect the failed run trace and events.\n", run.ID)
+	} else {
+		b.WriteString("1. Inspect the routine error, relevant logs, and current system state.\n")
+	}
+	if mode == config.RoutineOnErrorAutoHeal {
+		b.WriteString("2. You are in AUTO_HEAL mode: if the root cause is a safe, reversible local operational issue (e.g. stale lock, stopped local service, transient timeout), fix it and verify.\n")
+		b.WriteString("3. Do NOT perform destructive actions, delete user data, modify credentials, or push code changes without user approval.\n")
+		b.WriteString("4. If you fully resolved the issue, include the exact token " + autoHealResolvedMarker + " on its own line in your reply so the routine alert badge is cleared automatically.\n")
+		b.WriteString("5. Report concisely to the user: root cause, evidence, what you fixed (or recommended next step if manual action is required).\n")
+	} else {
+		b.WriteString("2. You are in read-only TRIAGE mode: investigate only, do NOT mutate files, configs, or services.\n")
+		b.WriteString("3. Report concisely to the user: root cause, key evidence from the trace/logs, and recommended next step.\n")
+	}
+	return b.String()
+}
+func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string) bool {
+	if s.hub == nil || s.hub.IsDraining() {
+		return false
+	}
+	if trigger == routineTriageTriggerMarker {
+		return false
+	}
+	mode := sched.EffectiveOnError()
+	if mode != config.RoutineOnErrorTriage && mode != config.RoutineOnErrorAutoHeal {
+		return false
+	}
+	key := jobKey(botID, rid)
+	if !s.allowRoutineTriage(key, run.Error, s.currentTime()) {
+		log.Printf("[scheduler] skipping routine triage for %s/%s (cooldown or daily cap reached)", botID, rid)
+		return false
+	}
+	permMode := sched.PermissionMode
+	zzSet(mode == config.RoutineOnErrorTriage, &permMode, config.PermissionModePlan)
+	prompt, title, errTaskID := buildRoutineTriagePrompt(sched, run, mode), fmt.Sprintf("Triage: %s", sched.Name), ""
+	zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &errTaskID, strings.TrimSpace(run.ID))
+	started := s.hub.GoBackground(func() {
+		triageCtx, cancel := context.WithTimeout(s.rootCtx(), routineTriageTimeout)
+		defer cancel()
+		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, ManagedDelivery: true})
+		if err != nil {
+			log.Printf("[scheduler] routine triage spawn failed %s/%s: %v", botID, rid, err)
+			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+			return
+		}
+		finishedTask, waitErr := s.hub.WaitTask(triageCtx, task.ID)
+		if waitErr != nil || finishedTask == nil || finishedTask.Status != state.TaskStatusCompleted {
+			if waitErr != nil {
+				_, _ = s.hub.CancelTask(task.ID)
+				log.Printf("[scheduler] routine triage timed out/failed %s/%s: %v", botID, rid, waitErr)
+			} else if finishedTask != nil {
+				log.Printf("[scheduler] routine triage ended with status=%s %s/%s: %s", finishedTask.Status, botID, rid, finishedTask.Error)
+			}
+			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+			return
+		}
+		reply, resolved := strings.TrimSpace(finishedTask.Output), false
+		if mode == config.RoutineOnErrorAutoHeal && strings.Contains(reply, autoHealResolvedMarker) {
+			resolved, reply = true, strings.TrimSpace(strings.ReplaceAll(reply, autoHealResolvedMarker, ""))
+			if _, ackErr := s.hub.AckRoutineError(botID, rid); ackErr != nil {
+				log.Printf("[scheduler] auto-heal ack failed %s/%s: %v", botID, rid, ackErr)
+			}
+		}
+		if reply == "" {
+			if resolved {
+				reply = fmt.Sprintf("Auto-healed routine %q after error: %s", sched.Name, run.Error)
+			} else {
+				s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)
+				return
+			}
+		}
+		stageTaskID := finishedTask.ID
+		zzSet(errTaskID != "", &stageTaskID, errTaskID)
+		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, reply, finishedTask.DurationMs, finishedTask.CostUSD, finishedTask.InputTokens, finishedTask.OutputTokens, &state.StageRef{Kind: "task", Title: title, TaskID: stageTaskID})
+	})
+	return started
+}

@@ -1,7 +1,4 @@
-import SwiftUI
-private enum RoutineStatusFilter: String, CaseIterable, Hashable {
-    case all; case enabled; case error; case disabled
-}
+import SwiftUI; private enum RoutineStatusFilter: String, CaseIterable, Hashable { case all; case enabled; case error; case disabled }
 private struct RoutineEditTarget: Identifiable {
     let botId: String
     let routine: RoutineItem?
@@ -22,7 +19,7 @@ private struct BotRoutineGroup: Identifiable {
 struct SettingsRoutinesTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var loading = false; @State private var statusFilter: RoutineStatusFilter = .all; @State private var botFilter = ""; @State private var query = ""; @State private var editTarget: RoutineEditTarget? = nil; @State private var historyTarget: RoutineHistoryTarget? = nil; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0; private var allEntries: [BotRoutineEntry] { var out: [BotRoutineEntry] = []; var seenBots = Set<String>(); for bot in hub.bots { seenBots.insert(bot.id); for rt in hub.routines[bot.id] ?? [] { out.append(BotRoutineEntry(botId: bot.id, botName: bot.displayName, routine: rt)) } }; for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) { for rt in list { let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); out.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt)) } }; return out }; private func isFailing(_ rt: RoutineItem) -> Bool { if rt.running == true { return false }; if rt.lastRun?.status == "error" { return true }; let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0 }; private var totalCount: Int { allEntries.count }; private var enabledCount: Int { allEntries.filter { $0.routine.enabled == true }.count }; private var errorCount: Int { allEntries.filter { isFailing($0.routine) }.count }
+    @State private var loading = false; @State private var statusFilter: RoutineStatusFilter = .all; @State private var botFilter = ""; @State private var query = ""; @State private var editTarget: RoutineEditTarget? = nil; @State private var historyTarget: RoutineHistoryTarget? = nil; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0; private var allEntries: [BotRoutineEntry] { var out: [BotRoutineEntry] = []; var seenBots = Set<String>(); for bot in hub.bots { seenBots.insert(bot.id); for rt in hub.routines[bot.id] ?? [] { out.append(BotRoutineEntry(botId: bot.id, botName: bot.displayName, routine: rt)) } }; for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) { for rt in list { let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); out.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt)) } }; return out }; private func isFailing(_ rt: RoutineItem) -> Bool { rt.enabled != false && rt.isErrorActive }; private var totalCount: Int { allEntries.count }; private var enabledCount: Int { allEntries.filter { $0.routine.enabled == true }.count }; private var errorCount: Int { allEntries.filter { isFailing($0.routine) }.count }
     private var filteredEntries: [BotRoutineEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return allEntries.filter { entry in
@@ -98,6 +95,15 @@ struct SettingsRoutinesTab: View {
                         Text(group.botName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                         Text(hub.t("rtCount", ["n": group.items.count])).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                         Spacer()
+                        if group.items.contains(where: { isFailing($0) }) {
+                            Button(hub.t("rtAckAllErrors")) {
+                                selectionFeedbackSeq += 1; error = ""; saved = ""
+                                Task {
+                                    do { try await hub.ackAllRoutineErrors(group.botId) }
+                                    catch { self.error = errText(error, hub.t("opFailed")) }
+                                }
+                            }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.accent)
+                        }
                         Button { editTarget = RoutineEditTarget(botId: group.botId, routine: nil, allowBotSelection: false) } label: { Image(systemName: "plus").hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel("\(hub.t("addShort")) · \(group.botName)").help("\(hub.t("addShort")) · \(group.botName)")
                     }.textCase(nil)
                 }
@@ -112,13 +118,45 @@ struct SettingsRoutinesTab: View {
         let meta = [trig, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
-        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isErr = !running && (rt.lastRun?.status == "error" || !watchFailText.isEmpty); let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isErr { return (hub.t("rtStatusError"), p.danger, true) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }()
+        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let openLatestTask: (() -> Void)? = rt.latestTaskId.map { tid in { router.leaveSettings(); router.selected = botId; router.openTask(botId: botId, taskId: tid, title: rt.name ?? rt.id) } }
         let toggle = Toggle("", isOn: Binding(get: { rt.enabled ?? false }, set: { v in selectionFeedbackSeq += 1; Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]); error = "" } catch { self.error = errText(error, hub.t("rtStatusUpdateFailed")) } } })).labelsHidden().toggleStyle(.switch).tint(p.sageInk)
         .controlSize(platformSwitchControlSize)
         .accessibilityLabel(rt.name ?? rt.id)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) { Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); toggle }; if statusDisplay != nil || !meta.isEmpty { HStack(spacing: 5) { if let st = statusDisplay { StatusIndicator(text: st.text, color: st.color, showDot: st.showDot) }; if statusDisplay != nil && !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) } } }; if !lastErr.isEmpty { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2).textSelection(.enabled) }
-            FlowLayout(spacing: 8) { Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { selectionFeedbackSeq += 1; error = ""; saved = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { self.error = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); Button(hub.t("rtRunsBtn")) { historyTarget = RoutineHistoryTarget(botId: botId, routine: rt) }; Menu { Button(hub.t("edit"), systemImage: "pencil") { editTarget = RoutineEditTarget(botId: botId, routine: rt, allowBotSelection: false) }; if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty { Button(hub.t("rtCopyWebhook"), systemImage: "doc.on.doc") { var base = hub.baseURL; if base.hasSuffix("/") { base.removeLast() }; copyToClipboard(base + path); copyFeedbackSeq += 1; error = ""; saved = hub.t("rtWebhookCopied") } }; Divider(); Button(hub.t("delete"), systemImage: "trash", role: .destructive) { confirm = ConfirmItem(title: hub.t("rtDeleteTitle", ["name": rt.name ?? rt.id]), message: hub.t("rtDeleteDesc")) { do { try await hub.deleteRoutine(botId, rt.id) } catch { self.error = errText(error, hub.t("opFailed")) } } } } label: { Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly) }.menuIndicator(.hidden).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions")).fixedSize() }.buttonStyle(.bordered)
+            HStack(spacing: 8) { Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); toggle }; if statusDisplay != nil || !meta.isEmpty { HStack(spacing: 5) { if let st = statusDisplay { StatusIndicator(text: st.text, color: st.color, showDot: st.showDot) }; if statusDisplay != nil && !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) } } }
+            if !lastErr.isEmpty {
+                if let openLatestTask {
+                    Button { openLatestTask() } label: { HStack(alignment: .top, spacing: 4) { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 4); Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(isActiveErr ? p.danger : p.mute) }.frame(maxWidth: .infinity, alignment: .leading) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(hub.t("rtViewLatestRun"))
+                } else { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2).textSelection(.enabled) }
+            }
+            FlowLayout(spacing: 8) {
+                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { selectionFeedbackSeq += 1; error = ""; saved = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { self.error = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let openLatestTask { Button(hub.t("rtViewLatestRun")) { openLatestTask() } }; Button(hub.t("rtRunsBtn")) { historyTarget = RoutineHistoryTarget(botId: botId, routine: rt) }
+                if isActiveErr {
+                    Button(hub.t("rtAckError")) {
+                        selectionFeedbackSeq += 1; error = ""; saved = ""
+                        Task {
+                            do { try await hub.ackRoutineError(botId, rt.id) }
+                            catch { self.error = errText(error, hub.t("opFailed")) }
+                        }
+                    }
+                }
+                Menu {
+                    Button(hub.t("edit"), systemImage: "pencil") { editTarget = RoutineEditTarget(botId: botId, routine: rt, allowBotSelection: false) }
+                    if isAckedErr {
+                        Button(hub.t("rtUnackError"), systemImage: "bell.badge") {
+                            selectionFeedbackSeq += 1; error = ""; saved = ""
+                            Task {
+                                do { try await hub.ackRoutineError(botId, rt.id, clear: true) }
+                                catch { self.error = errText(error, hub.t("opFailed")) }
+                            }
+                        }
+                    }
+                    if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty { Button(hub.t("rtCopyWebhook"), systemImage: "doc.on.doc") { var base = hub.baseURL; if base.hasSuffix("/") { base.removeLast() }; copyToClipboard(base + path); copyFeedbackSeq += 1; error = ""; saved = hub.t("rtWebhookCopied") } }; Divider()
+                    Button(hub.t("delete"), systemImage: "trash", role: .destructive) { confirm = ConfirmItem(title: hub.t("rtDeleteTitle", ["name": rt.name ?? rt.id]), message: hub.t("rtDeleteDesc")) { do { try await hub.deleteRoutine(botId, rt.id) } catch { self.error = errText(error, hub.t("opFailed")) } } }
+                } label: { Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly) }.menuIndicator(.hidden).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions")).fixedSize()
+            }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }.padding(.vertical, 4)
     }

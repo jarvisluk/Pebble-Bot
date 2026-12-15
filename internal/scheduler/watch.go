@@ -339,7 +339,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		sameErr := hasPrev && prev.LastExitCode == probe.ExitCode && prev.LastHash == hash
 		latest, hasLatest := s.hub.LatestRoutineRun(bot.ID, rid)
 		if alreadyRecorded := sameErr && hasLatest && latest.Status == "error" && latest.Error == probeErrMsg; trigger != "manual" && alreadyRecorded {
-			s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+			s.notifyRoutineFailure(bot.ID, rid, sched, latest, trigger)
 			log.Printf("[scheduler] watch exec error unchanged %s/%s (exit=%d, trigger=%s)", bot.ID, rid, probe.ExitCode, trigger)
 			return watchOutcome{skip: true}, nil
 		}
@@ -348,7 +348,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
 			recRun = saved
 		}
-		s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+		s.notifyRoutineFailure(bot.ID, rid, sched, recRun, trigger)
 		s.hub.BroadcastRoutineRun(recRun)
 		log.Printf("[scheduler] watch exec error %s/%s (exit=%d, trigger=%s): %s", bot.ID, rid, probe.ExitCode, trigger, probeErrMsg)
 		return watchOutcome{skip: true, skippedRun: &recRun, fatalErr: errors.New(probeErrMsg)}, nil
@@ -364,7 +364,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 			if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
 				recRun = saved
 			}
-			s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+			s.notifyRoutineFailure(bot.ID, rid, sched, recRun, trigger)
 			s.hub.BroadcastRoutineRun(recRun)
 			log.Printf("[scheduler] watch manual error %s/%s (unchanged error exit=%d): %s", bot.ID, rid, probe.ExitCode, probeErrMsg)
 			return watchOutcome{skip: true, skippedRun: &recRun, fatalErr: errors.New(probeErrMsg)}, nil

@@ -5,12 +5,21 @@ struct RoutinesSection: View {
     @State private var historyTarget: RoutineItem?
     @State private var creating = false; @State private var err = ""
     @State private var confirm: ConfirmItem?
-    @State private var copyFeedbackSeq = 0; private var list: [RoutineItem] { hub.routines[botId] ?? [] }
+    @State private var copyFeedbackSeq = 0; private var list: [RoutineItem] { hub.routines[botId] ?? [] }; private var hasAnyActiveError: Bool { list.contains(where: { $0.enabled != false && $0.isErrorActive }) }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(hub.t("routines"))
                 Spacer()
+                if hasAnyActiveError {
+                    Button(hub.t("rtAckAllErrors")) {
+                        err = ""
+                        Task {
+                            do { try await hub.ackAllRoutineErrors(botId) }
+                            catch { err = errText(error, hub.t("opFailed")) }
+                        }
+                    }.buttonStyle(.borderless).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.accent)
+                }
                 Button { creating = true } label: { Label(hub.t("addShort"), systemImage: "plus").labelStyle(.iconOnly).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("addShort")).help(hub.t("addShort"))
             }.font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 0) {
@@ -23,9 +32,18 @@ struct RoutinesSection: View {
                 }
             }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }.sensoryFeedback(.success, trigger: copyFeedbackSeq).confirmAlert($confirm)
-        .sheet(isPresented: $creating) { RoutineEditor(botId: botId, routine: nil).hubSheetFrame(width: 520, height: 640) }
-        .sheet(item: $editing) { rt in RoutineEditor(botId: botId, routine: rt).hubSheetFrame(width: 520, height: 640) }
-        .sheet(item: $historyTarget) { rt in RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask).hubSheetFrame(width: 560, height: 620) }
+        .sheet(isPresented: $creating) {
+            RoutineEditor(botId: botId, routine: nil)
+                .hubSheetFrame(width: 520, height: 640)
+        }
+        .sheet(item: $editing) { rt in
+            RoutineEditor(botId: botId, routine: rt)
+                .hubSheetFrame(width: 520, height: 640)
+        }
+        .sheet(item: $historyTarget) { rt in
+            RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask)
+            .hubSheetFrame(width: 560, height: 620)
+        }
     }
     private func statusText(_ s: String?) -> String { switch s { case "ok": return hub.t("rtStatusOk"); case "silent": return hub.t("rtStatusSilent"); case "error": return hub.t("rtStatusError"); default: return "" } }
     private func row(_ rt: RoutineItem) -> some View {
@@ -35,21 +53,55 @@ struct RoutinesSection: View {
         let meta = [trig, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
-        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isErr = !running && (rt.lastRun?.status == "error" || !watchFailText.isEmpty); let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isErr { return (hub.t("rtStatusError"), p.danger, true) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }()
+        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let latestTaskId = onSelectTask != nil ? rt.latestTaskId : nil
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).lineLimit(1); Spacer()
-                Toggle(rt.name ?? rt.id, isOn: Binding(get: { rt.enabled ?? false }, set: { v in Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]) } catch { err = errText(error, hub.t("rtStatusUpdateFailed")) } } })).labelsHidden().toggleStyle(.switch).controlSize(platformSwitchControlSize).tint(p.sageInk).accessibilityLabel(rt.name ?? rt.id)
+                Toggle(rt.name ?? rt.id, isOn: Binding(get: { rt.enabled ?? false }, set: { v in Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]) } catch { err = errText(error, hub.t("rtStatusUpdateFailed")) } } })).labelsHidden().toggleStyle(.switch)
+                .controlSize(platformSwitchControlSize)
+                .tint(p.sageInk).accessibilityLabel(rt.name ?? rt.id)
             }
-            if statusDisplay != nil || !meta.isEmpty { HStack(spacing: 5) { if let st = statusDisplay { StatusIndicator(text: st.text, color: st.color, showDot: st.showDot) }; if statusDisplay != nil && !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) } } }; if !lastErr.isEmpty { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(p.danger).lineLimit(2) }
-            FlowLayout(spacing: 8) { Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); Button(hub.t("rtRunsBtn")) { historyTarget = rt }; Menu { Button(hub.t("edit"), systemImage: "pencil") { editing = rt }; if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty { Button(hub.t("rtCopyWebhook"), systemImage: "doc.on.doc") { var base = hub.baseURL; if base.hasSuffix("/") { base.removeLast() }; copyToClipboard(base + path); copyFeedbackSeq += 1 } }; Divider(); Button(hub.t("delete"), systemImage: "trash", role: .destructive) { confirm = ConfirmItem(title: hub.t("rtDeleteTitle", ["name": rt.name ?? rt.id]), message: hub.t("rtDeleteDesc")) { try? await hub.deleteRoutine(botId, rt.id) } } } label: { Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly) }.menuIndicator(.hidden).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions")).fixedSize() }
-            .buttonStyle(.bordered).controlSize(platformControlSize)
+            if statusDisplay != nil || !meta.isEmpty { HStack(spacing: 5) { if let st = statusDisplay { StatusIndicator(text: st.text, color: st.color, showDot: st.showDot) }; if statusDisplay != nil && !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) } } }
+            if !lastErr.isEmpty {
+                if let tid = latestTaskId {
+                    Button { onSelectTask?(tid, rt.name ?? rt.id) } label: { HStack(alignment: .top, spacing: 4) { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 4); Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(isActiveErr ? p.danger : p.mute) }.frame(maxWidth: .infinity, alignment: .leading) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(hub.t("rtViewLatestRun"))
+                } else { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2) }
+            }
+            FlowLayout(spacing: 8) {
+                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let tid = latestTaskId { Button(hub.t("rtViewLatestRun")) { onSelectTask?(tid, rt.name ?? rt.id) } }; Button(hub.t("rtRunsBtn")) { historyTarget = rt }
+                if isActiveErr {
+                    Button(hub.t("rtAckError")) {
+                        err = ""
+                        Task {
+                            do { try await hub.ackRoutineError(botId, rt.id) }
+                            catch { err = errText(error, hub.t("opFailed")) }
+                        }
+                    }
+                }
+                Menu {
+                    Button(hub.t("edit"), systemImage: "pencil") { editing = rt }
+                    if isAckedErr {
+                        Button(hub.t("rtUnackError"), systemImage: "bell.badge") {
+                            err = ""
+                            Task {
+                                do { try await hub.ackRoutineError(botId, rt.id, clear: true) }
+                                catch { err = errText(error, hub.t("opFailed")) }
+                            }
+                        }
+                    }
+                    if rt.webhookTrigger == true, let path = rt.webhookPath, !path.isEmpty { Button(hub.t("rtCopyWebhook"), systemImage: "doc.on.doc") { var base = hub.baseURL; if base.hasSuffix("/") { base.removeLast() }; copyToClipboard(base + path); copyFeedbackSeq += 1 } }; Divider()
+                    Button(hub.t("delete"), systemImage: "trash", role: .destructive) { confirm = ConfirmItem(title: hub.t("rtDeleteTitle", ["name": rt.name ?? rt.id]), message: hub.t("rtDeleteDesc")) { try? await hub.deleteRoutine(botId, rt.id) } }
+                } label: { Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly) }.menuIndicator(.hidden).accessibilityLabel(hub.t("moreActions")).help(hub.t("moreActions")).fixedSize()
+            }.buttonStyle(.bordered)
+            .controlSize(platformControlSize)
         }.padding(.vertical, 4)
     }
 }
 struct RoutineRunsSheet: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss
-    var botId: String; var routine: RoutineItem; var onSelectTask: ((String, String?) -> Void)?
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; var botId: String; var routine: RoutineItem
+    var onSelectTask: ((String, String?) -> Void)?
     @State private var runs: [RoutineRun] = []; @State private var loading = false; @State private var err = ""; private var latestRoutine: RoutineItem { hub.routines[botId]?.first(where: { $0.id == routine.id }) ?? routine }
     var body: some View {
         HubSheetScaffold(title: "\(latestRoutine.name ?? latestRoutine.id) · \(hub.t("rtRunsTitle"))", onClose: { dismiss() }) {
@@ -77,13 +129,13 @@ struct RoutineRunsSheet: View {
         let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let errText = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let canOpenTask = onSelectTask != nil && run.id.hasPrefix("tsk_")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                if !badge.text.isEmpty { Tag(text: badge.text, bg: badge.bg, fg: badge.fg) }; Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 4)
+                if !badge.text.isEmpty { Tag(text: badge.text, bg: badge.bg, fg: badge.fg) }; Spacer(minLength: 4)
                 if canOpenTask {
-                    Button(hub.t("rtOpenTask")) { dismiss(); onSelectTask?(run.id, latestRoutine.name ?? latestRoutine.id) }
-                    .buttonStyle(.bordered).controlSize(platformControlSize)
+                    Button(hub.t("rtOpenTask")) { dismiss(); onSelectTask?(run.id, latestRoutine.name ?? latestRoutine.id) }.buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
                 }
             }
-            if !errText.isEmpty { Text(errText).font(AppFont.font(.secondary)).foregroundStyle(p.danger).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(2) }; if !errText.isEmpty { Text(errText).font(AppFont.font(.secondary)).foregroundStyle(p.danger).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             if !outText.isEmpty { Text(outText).font(AppFont.font(.secondary)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }

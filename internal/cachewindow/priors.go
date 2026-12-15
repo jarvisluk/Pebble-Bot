@@ -56,7 +56,16 @@ func LookupPrior(target Target) PriorSpec {
 	case "openai":
 		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	case "google", "gemini":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		ttl := DefaultShortPriorTTLSec
+		if h == "agy" {
+			switch {
+			case strings.HasPrefix(m, "gemini-4-neon"):
+				ttl = DefaultLongPriorTTLSec
+			case strings.HasPrefix(m, "gemini-pro-orchestrator"):
+				ttl = 600
+			}
+		}
+		return PriorSpec{TTLSec: ttl, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
 	}
 	if strings.Contains(resolvedProvider, "deepseek") {
 		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
@@ -65,11 +74,13 @@ func LookupPrior(target Target) PriorSpec {
 }
 func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	prior, fallback := LookupPrior(in.Target), in.FallbackTTLSec
-	zzIf(fallback <= 0, func() { fallback = DefaultFallbackTTLSec })
+	zzSet(fallback <= 0, &fallback, DefaultFallbackTTLSec)
 	base := ResolvedTTL{ReadCostFactor: prior.ReadCostFactor, WriteCostFactor: prior.WriteCostFactor, TelemetrySupported: prior.TelemetrySupported}
 	if in.SessionCacheTTLSec >= Explicit1hCacheTTLSec {
 		base.TTLSec, base.Source = in.SessionCacheTTLSec, TTLSourceResponse1h
-		zzIf(prior.Write1hCostFactor > 0, func() { base.WriteCostFactor = prior.Write1hCostFactor })
+		if prior.Write1hCostFactor > 0 {
+			base.WriteCostFactor = prior.Write1hCostFactor
+		}
 		return base
 	}
 	if in.ManualTTLSec > 0 {
@@ -78,10 +89,17 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 		return base
 	}
 	baselineFallback, baselineSource := fallback, TTLSourceFallback
-	zzIf(prior.Known && prior.TTLSec > 0, func() { baselineFallback, baselineSource = prior.TTLSec, TTLSourcePrior })
+	if prior.Known && prior.TTLSec > 0 {
+		baselineFallback, baselineSource = prior.TTLSec, TTLSourcePrior
+	}
 	if in.Profile.Status != StatusUnsupported && in.Profile.LowerBoundSec > 0 {
 		eff := effectiveTTLForProfile(in.Profile, baselineFallback)
-		base.TTLSec, base.Source = eff, zzPick(in.Profile.Status == StatusProbed, TTLSourceProbed, TTLSourceLearned)
+		base.TTLSec = eff
+		if in.Profile.Status == StatusProbed {
+			base.Source = TTLSourceProbed
+		} else {
+			base.Source = TTLSourceLearned
+		}
 		return base
 	}
 	if in.SessionCacheTTLSec > 0 {
@@ -94,6 +112,9 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 }
 func clampMinTTL(ttl, fallback int) int {
 	minFloor := MinEffectiveTTLSec
-	zzIf(fallback > 0 && fallback < minFloor, func() { minFloor = fallback })
-	return zzPick(ttl < minFloor, minFloor, ttl)
+	zzSet(fallback > 0 && fallback < minFloor, &minFloor, fallback)
+	if ttl < minFloor {
+		return minFloor
+	}
+	return ttl
 }

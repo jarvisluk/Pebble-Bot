@@ -36,7 +36,7 @@ func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	if v == "" {
 		return time.Time{}, errors.New("runAt is empty")
 	}
-	zzIf(loc == nil, func() { loc = time.Local })
+	zzSet(loc == nil, &loc, time.Local)
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, nil
 	}
@@ -105,6 +105,11 @@ func (s ScheduleConfig) Validate() error {
 	case "", RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual:
 	default:
 		return fmt.Errorf("invalid failoverPolicy %q (expected auto, primary_only, or manual)", s.FailoverPolicy)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.OnError)) {
+	case "", RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal:
+	default:
+		return fmt.Errorf("invalid onError %q (expected notify, triage, or auto_heal)", s.OnError)
 	}
 	if _, err := NormalizeRoutinePermissionMode(s.PermissionMode); err != nil {
 		return err
@@ -273,7 +278,7 @@ func ParseProjectTarget(v string) (projectID, nodeID string) {
 		return projectID, ""
 	}
 	nodeID = strings.TrimSpace(right)
-	zzIf(strings.EqualFold(nodeID, "local"), func() { nodeID = "local" })
+	zzSet(strings.EqualFold(nodeID, "local"), &nodeID, "local")
 	return projectID, nodeID
 }
 func NormalizeProjectTarget(v string) (string, error) {
@@ -603,17 +608,21 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	}
 	b.Harness = strings.TrimSpace(b.Harness)
 	b.HarnessInherited = b.Harness == ""
-	zzIf(b.HarnessInherited, func() { b.Harness = cfg.EffectiveDefaultHarness() })
+	if b.HarnessInherited {
+		b.Harness = cfg.EffectiveDefaultHarness()
+	}
 	if expand {
 		b.Model = strings.TrimSpace(expandEnv(b.Model))
 	} else {
 		b.Model = strings.TrimSpace(b.Model)
 	}
 	b.ModelInherited = b.Model == ""
-	zzIf(b.ModelInherited, func() { b.Model = cfg.DefaultModelFor(b.Harness) })
+	if b.ModelInherited {
+		b.Model = cfg.DefaultModelFor(b.Harness)
+	}
 	b.TimeoutInherited = b.TimeoutSec <= 0
-	zzIf(b.TimeoutInherited, func() { b.TimeoutSec = DefaultBotTimeoutSec })
-	zzIf(b.Workspace == "", func() { b.Workspace = filepath.Join("./workspaces", b.ID) })
+	zzSet(b.TimeoutInherited, &b.TimeoutSec, DefaultBotTimeoutSec)
+	zzSet(b.Workspace == "", &b.Workspace, filepath.Join("./workspaces", b.ID))
 	b.Workspace = absFrom(cfg.ProjectRoot, b.Workspace)
 	if expand {
 		for k, v := range b.Env {

@@ -35,7 +35,9 @@ func newTaskTestHub(t *testing.T, th harness.Harness, mutCfg func(*config.HubCon
 	store, msgStore, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t), harness.NewRegistry()
 	reg.Register(th)
 	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), MessagesDir: filepath.Join(tmp, "messages"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: th.Kind()}}}
-	tbIf(mutCfg != nil, func() { mutCfg(cfg) })
+	if mutCfg != nil {
+		mutCfg(cfg)
+	}
 	h := New(cfg, store, msgStore, reg)
 	h.setTurnRetryBackoff(func(int) time.Duration { return time.Millisecond })
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
@@ -76,8 +78,12 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 					close(allWorkersRunning)
 				}
 			}
-			tbIf(opts.OnText != nil, func() { opts.OnText("chunk:" + opts.Prompt) })
-			tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("bash") })
+			if opts.OnText != nil {
+				opts.OnText("chunk:" + opts.Prompt)
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("bash")
+			}
 			select {
 			case <-releaseWorkers:
 			case <-ctx.Done():
@@ -106,11 +112,15 @@ func TestBotTaskParallelFanOutAndMainLaneResponsiveness(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("expected all 3 workers to run concurrently while botLane is blocked (maxConc=%d)", workerMaxConc.Load())
 	}
-	tbLazyF(t, workerMaxConc.Load() != 3, "expected workerMaxConc=3, got %d", func() []any { return []any{workerMaxConc.Load()} })
+	if workerMaxConc.Load() != 3 {
+		t.Fatalf("expected workerMaxConc=3, got %d", workerMaxConc.Load())
+	}
 	close(releaseWorkers)
 	for _, tk := range tasks {
 		doneTk, err := h.WaitTask(context.Background(), tk.ID)
-		tbLazyF(t, err != nil || doneTk.Status != state.TaskStatusCompleted, "worker %s failed: %+v err=%v", func() []any { return []any{tk.ID, doneTk, err} })
+		if err != nil || doneTk.Status != state.TaskStatusCompleted {
+			t.Fatalf("worker %s failed: %+v err=%v", tk.ID, doneTk, err)
+		}
 		if events, err := h.ListTaskEvents(tk.ID, 0, 50); err != nil || len(events) == 0 {
 			t.Fatalf("expected task events for %s, got %+v err=%v", tk.ID, events, err)
 		}
@@ -174,12 +184,14 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		},
 	}
 	h, store := newTaskTestHub(t, th, nil)
-	sTask := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "silent-job", Delivery: state.TaskDeliverySilent}))(t)
+	sTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Prompt: "silent-job", Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), sTask.ID)))
 	if msgs, _ := h.Messages("ops", 20); len(msgs) != 0 {
 		t.Fatalf("silent delivery should not append timeline messages, got %+v", msgs)
 	}
-	rTask := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Disk Audit", Prompt: "receipt-job", Delivery: state.TaskDeliveryReceipt}))(t)
+	rTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Disk Audit", Prompt: "receipt-job", Delivery: state.TaskDeliveryReceipt})
+	tbMust(t, err)
 	tbMust(t, tbDrop1(h.WaitTask(context.Background(), rTask.ID)))
 	msgs, _ := h.Messages("ops", 20)
 	tbFailIf(t, len(msgs) != 2 || msgs[0].Role != "stage" || msgs[0].Stage == nil || msgs[0].Stage.Kind != "task" || msgs[0].Stage.TaskID != rTask.ID || msgs[0].Stage.Title != "Disk Audit", "expected stage anchor before receipt on timeline, got %+v", msgs)
@@ -205,7 +217,7 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		if len(mainPrompts) >= 2 {
-			woke = strings.Contains(mainPrompts[1], "result:wake-job") && strings.Contains(mainPrompts[1], "[Coordinator action:")
+			woke = strings.Contains(mainPrompts[1], "result:wake-job") && strings.Contains(mainPrompts[1], "[Coordinator action:") && strings.Contains(mainPrompts[1], "plain-language outcomes")
 			mu.Unlock()
 			if woke {
 				break
@@ -254,7 +266,7 @@ func TestBotTaskSendFollowUpCancelAndStartupSettlement(t *testing.T) {
 			turnN++
 			seenSessions = append(seenSessions, opts.SessionID)
 			sid := opts.SessionID
-			tbIf(sid == "", func() { sid = fmt.Sprintf("rt_task_%d", turnN) })
+			zzSet(sid == "", &sid, fmt.Sprintf("rt_task_%d", turnN))
 			mu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: sid, Text: "ans:" + opts.Prompt}, nil
 		},
@@ -347,7 +359,9 @@ func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	tbLazyF(t, q.ID == "" || q.TaskID != tk.ID || q.DeviceID != "mac-mini", "expected question bound to taskId=%s deviceId=mac-mini, got %+v", func() []any { return []any{tk.ID, q} })
+	if q.ID == "" || q.TaskID != tk.ID || q.DeviceID != "mac-mini" {
+		t.Fatalf("expected question bound to taskId=%s deviceId=mac-mini, got %+v", tk.ID, q)
+	}
 	if cur, _ := h.GetTask(tk.ID); cur.Status != state.TaskStatusWaitingQuestion {
 		t.Fatalf("expected waiting_question status, got %q", cur.Status)
 	}
@@ -362,7 +376,9 @@ func TestBotTaskApprovalsQuestionsAndCoordinatorRace(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	tbLazyF(t, apr.ID == "" || apr.TaskID != tk.ID || apr.DeviceID != "mac-mini", "expected approval bound to taskId=%s deviceId=mac-mini, got %+v", func() []any { return []any{tk.ID, apr} })
+	if apr.ID == "" || apr.TaskID != tk.ID || apr.DeviceID != "mac-mini" {
+		t.Fatalf("expected approval bound to taskId=%s deviceId=mac-mini, got %+v", tk.ID, apr)
+	}
 	if cur, _ := h.GetTask(tk.ID); cur.Status != state.TaskStatusWaitingApproval {
 		t.Fatalf("expected waiting_approval status, got %q", cur.Status)
 	}
@@ -381,8 +397,12 @@ func TestBotTaskDesktopUnificationAndTakeover(t *testing.T) {
 		kind: "deskuni",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			seenTaskID, seenDeviceID = opts.ExtraEnv["PEBBLE_TASK_ID"], opts.ExtraEnv["PEBBLE_DEVICE_ID"]
-			tbIf(opts.OnText != nil, func() { opts.OnText("observing screen") })
-			tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("node_desktop") })
+			if opts.OnText != nil {
+				opts.OnText("observing screen")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("node_desktop")
+			}
 			hRef.NotifyTaskTakeoverStarted(seenTaskID, "local")
 			if tk, _ := hRef.GetTask(seenTaskID); tk == nil || tk.Status != state.TaskStatusWaitingTakeover {
 				return nil, fmt.Errorf("expected waiting_takeover, got %+v", tk)
@@ -450,7 +470,9 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 				if strings.Contains(opts.Prompt, "with-tool") {
 					toolAttempts.Add(1)
-					tbIf(opts.OnToolUse != nil, func() { opts.OnToolUse("bash") })
+					if opts.OnToolUse != nil {
+						opts.OnToolUse("bash")
+					}
 					return nil, errors.New("HTTP 429 Too Many Requests")
 				}
 				timeoutAttempts.Add(1)
@@ -476,7 +498,9 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 		th := &taskTestHarness{
 			kind: "taskretrycancel",
 			fn: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
-				tbIf(attempts.Add(1) == 1, func() { close(firstFailed) })
+				if attempts.Add(1) == 1 {
+					close(firstFailed)
+				}
 				return nil, errors.New("HTTP 502 Bad Gateway")
 			},
 		}
@@ -532,20 +556,26 @@ func TestBotTaskStageAnchorOnSpawnAndActiveTurn(t *testing.T) {
 			t.Fatalf("WaitTask(%s): %v", id, err)
 		}
 	}
-	if st := h.getBotLatestStage("ops"); st != nil {
-		t.Fatalf("SpawnTask stage anchor must not overwrite LatestStage, got %+v", st)
+	if got := h.getBotLatestStage("ops"); got != nil {
+		t.Fatalf("SpawnTask stage anchor must not overwrite LatestStage, got %+v", got)
 	}
 	msgs, stageByTask := tbVal(h.Messages("ops", 50))(t, "Messages: %v"), map[string]state.ChatMessage{}
 	for _, m := range msgs {
-		tbIf(m.Role == "stage" && m.Stage != nil && m.Stage.Kind == "task", func() { stageByTask[m.Stage.TaskID] = m })
+		if m.Role == "stage" && m.Stage != nil && m.Stage.Kind == "task" {
+			stageByTask[m.Stage.TaskID] = m
+		}
 	}
 	tbFailIf(t, len(stageByTask) != 2, "expected exactly 2 task stage anchors (worker + async desktop), got %d: %+v", len(stageByTask), stageByTask)
 	for _, want := range []struct {
 		id, title string
 	}{{workerTk.ID, "Refactor timeline"}, {deskTk.ID, "Async desktop check"}} {
 		m, ok := stageByTask[want.id]
-		tbLazyF(t, !ok, "missing stage anchor for %s", func() []any { return []any{want.id} })
-		tbLazyF(t, m.SessionID != "sess_active" || m.Turn != 7, "stage anchor for %s expected session=sess_active turn=7, got session=%q turn=%d", func() []any { return []any{want.id, m.SessionID, m.Turn} })
+		if !ok {
+			t.Fatalf("missing stage anchor for %s", want.id)
+		}
+		if m.SessionID != "sess_active" || m.Turn != 7 {
+			t.Fatalf("stage anchor for %s expected session=sess_active turn=7, got session=%q turn=%d", want.id, m.SessionID, m.Turn)
+		}
 		tbFailIf(t, m.Stage.Title != want.title || m.Stage.Subtitle != state.TaskStatusQueued, "unexpected stage ref for %s: %+v", want.id, m.Stage)
 	}
 	for _, excluded := range []string{routineTk.ID, managedDeskTk.ID, silentTk.ID, replyTk.ID, rippleMemberTk.ID} {

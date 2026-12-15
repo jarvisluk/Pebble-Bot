@@ -56,7 +56,9 @@ done
 	var tools []string
 	res1, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, Model: "gemini-4-neon-medium"}, Prompt: "hi", PlatformInstructionsPath: instPath, MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "dev"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-123"}, OnText: func(c string) { streamed.WriteString(c) }, OnToolUse: func(name string) { tools = append(tools, name) }})
 	tbMust(t, err)
-	tbLazyF(t, res1.SessionID != "conv-agy-1" || res1.Text != "Hello" || streamed.String() != "Hello", "unexpected turn 1 result: %+v streamed=%q", func() []any { return []any{res1, streamed.String()} })
+	if res1.SessionID != "conv-agy-1" || res1.Text != "Hello" || streamed.String() != "Hello" {
+		t.Fatalf("unexpected turn 1 result: %+v streamed=%q", res1, streamed.String())
+	}
 	tbFailIf(t, len(tools) != 1 || tools[0] != "run_command", "expected tool run_command once, got %+v", tools)
 	tbFailIf(t, res1.Usage.InputTokens != 100 || res1.Usage.OutputTokens != 20 || res1.Usage.CacheReadTokens != 50, "unexpected turn 1 usage: %+v", res1.Usage)
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, Model: "gemini-4-neon-medium"}, SessionID: res1.SessionID, Prompt: "next", MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "dev"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-123"}})
@@ -65,7 +67,9 @@ done
 	mcpRaw, err := os.ReadFile(filepath.Join(ws, ".agents", "mcp_config.json"))
 	tbMust(t, err)
 	info, err := os.Stat(filepath.Join(ws, ".agents", "mcp_config.json"))
-	tbLazyF(t, err != nil || info.Mode().Perm() != 0o600, "expected 0600 permissions on mcp_config.json, got %v (err=%v)", func() []any { return []any{info.Mode().Perm(), err} })
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on mcp_config.json, got %v (err=%v)", info.Mode().Perm(), err)
+	}
 	var mcpDoc map[string]map[string]any
 	tbMust(t, json.Unmarshal(mcpRaw, &mcpDoc))
 	tbFailIf(t, mcpDoc["mcpServers"]["keep"] == nil || mcpDoc["mcpServers"]["pebble"] == nil || mcpDoc["mcpServers"]["bot-hub"] != nil, "unexpected mcp_config.json: %s", mcpRaw)
@@ -113,8 +117,12 @@ done
 	raw := tbVal(os.ReadFile(pidLog))(t)
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) != 2, "expected 2 process launches (1 persistent + 1 ephemeral), got %d:\n%s", len(lines), raw)
-	tbLazyF(t, !strings.Contains(lines[0], "--conversation conv-1"), "expected persistent launch to include --conversation, got %q", func() []any { return []any{lines[0]} })
-	tbLazyF(t, strings.Contains(lines[1], "--conversation"), "expected ephemeral launch to omit --conversation, got %q", func() []any { return []any{lines[1]} })
+	if !strings.Contains(lines[0], "--conversation conv-1") {
+		t.Fatalf("expected persistent launch to include --conversation, got %q", lines[0])
+	}
+	if strings.Contains(lines[1], "--conversation") {
+		t.Fatalf("expected ephemeral launch to omit --conversation, got %q", lines[1])
+	}
 }
 func TestAgyACPPermissionModesAndApproval(t *testing.T) {
 	t.Parallel()
@@ -206,7 +214,9 @@ done
 	pidRaw := tbVal(os.ReadFile(pidLog))(t)
 	pidLines := strings.Split(strings.TrimSpace(string(pidRaw)), "\n")
 	tbFailIf(t, len(pidLines) != 1, "expected 1 pooled ACP process across legacy edit->plan->ask switches, got %d:\n%s", len(pidLines), pidRaw)
-	tbLazyF(t, strings.Contains(pidLines[0], "--dangerously-skip-permissions"), "non-auto ACP launch must not pass --dangerously-skip-permissions: %s", func() []any { return []any{pidLines[0]} })
+	if strings.Contains(pidLines[0], "--dangerously-skip-permissions") {
+		t.Fatalf("non-auto ACP launch must not pass --dangerously-skip-permissions: %s", pidLines[0])
+	}
 	evtRaw, _ := os.ReadFile(logFile)
 	evtStr := string(evtRaw)
 	for _, want := range []string{`"type":"image"`, `"modeId":"default"`, `"modeId":"plan"`, `"id":"perm-str-1"`, `"optionId":"allow"`} {
@@ -443,9 +453,8 @@ done
 	}
 	afterRaw := tbVal(os.ReadFile(mcpPath))(t)
 	tbFailIf(t, string(beforeRaw) != string(afterRaw), "Ephemeral/NoPool clobbered shared .agents/mcp_config.json:\nbefore:\n%s\nafter:\n%s", beforeRaw, afterRaw)
-	if acpRaw, _ := os.ReadFile(acpLog); !strings.Contains(string(acpRaw), "pbl_s_acp_eph") || !strings.Contains(string(acpRaw), "pbl_s_acp_wrk") {
-		t.Fatalf("expected ACP session/new mcpServers to carry per-run tokens, got:\n%s", acpRaw)
-	}
+	acpRaw, _ := os.ReadFile(acpLog)
+	tbFailIf(t, !strings.Contains(string(acpRaw), "pbl_s_acp_eph") || !strings.Contains(string(acpRaw), "pbl_s_acp_wrk"), "expected ACP session/new mcpServers to carry per-run tokens, got:\n%s", acpRaw)
 	streamRaw, _ := os.ReadFile(streamLog)
 	tbFailIf(t, !strings.Contains(string(streamRaw), "TOK=pbl_s_stream_eph ROLE=computer_use") || !strings.Contains(string(streamRaw), "TOK=pbl_s_stream_wrk ROLE=computer_use"), "expected legacy stream-json child env to carry per-run MCPEnv, got:\n%s", streamRaw)
 }
@@ -458,10 +467,14 @@ func TestAgyStreamPermissionModeMappingAndPoolKeys(t *testing.T) {
 	}{{mode: "", want: "--dangerously-skip-permissions"}, {mode: config.PermissionModeAuto, want: "--dangerously-skip-permissions"}, {mode: config.PermissionModePlan, want: "--mode plan"}, {mode: config.PermissionModeAsk, wantErr: true}, {mode: "edit", wantErr: true}} {
 		args, err := agyStreamModeArgs(tc.mode)
 		if tc.wantErr {
-			tbLazyF(t, err == nil, "agyStreamModeArgs(%q) = %v, want error", func() []any { return []any{tc.mode, args} })
+			if err == nil {
+				t.Fatalf("agyStreamModeArgs(%q) = %v, want error", tc.mode, args)
+			}
 			continue
 		}
-		tbLazyF(t, err != nil, "agyStreamModeArgs(%q) unexpected err: %v", func() []any { return []any{tc.mode, err} })
+		if err != nil {
+			t.Fatalf("agyStreamModeArgs(%q) unexpected err: %v", tc.mode, err)
+		}
 		if got := strings.Join(args, " "); got != tc.want {
 			t.Fatalf("agyStreamModeArgs(%q) = %q, want %q", tc.mode, got, tc.want)
 		}
@@ -610,14 +623,20 @@ done
 	var promptLines []string
 	var sawNewMCP, sawResumeMCP bool
 	for _, ln := range acpLines {
-		tbIf(strings.HasPrefix(ln, "NEW:") && strings.Contains(ln, "pbl_s_agy_ext_1") && strings.Contains(ln, `"PEBBLE_RIPPLE_ID"`), func() { sawNewMCP = true })
-		tbIf(strings.HasPrefix(ln, "RESUME:") && strings.Contains(ln, "pbl_s_agy_ext_2"), func() { sawResumeMCP = true })
-		tbIf(strings.HasPrefix(ln, "PROMPT:"), func() { promptLines = append(promptLines, ln) })
+		zzSet(strings.HasPrefix(ln, "NEW:") && strings.Contains(ln, "pbl_s_agy_ext_1") && strings.Contains(ln, `"PEBBLE_RIPPLE_ID"`), &sawNewMCP, true)
+		zzSet(strings.HasPrefix(ln, "RESUME:") && strings.Contains(ln, "pbl_s_agy_ext_2"), &sawResumeMCP, true)
+		if strings.HasPrefix(ln, "PROMPT:") {
+			promptLines = append(promptLines, ln)
+		}
 	}
 	tbFailIf(t, !sawNewMCP || !sawResumeMCP, "expected ACP session/new and session/resume to carry scoped mcpServers:\n%s", rawACP)
 	tbFailIf(t, len(promptLines) != 2, "expected 2 ACP prompts, got %d:\n%s", len(promptLines), rawACP)
-	tbLazyF(t, !strings.Contains(promptLines[0], "Always use ripple_post.") || !strings.Contains(promptLines[0], "implement feature"), "Turn 1 prompt missing injected platform instructions:\n%s", func() []any { return []any{promptLines[0]} })
-	tbLazyF(t, strings.Contains(promptLines[1], "Always use ripple_post."), "Turn 2 follow-up prompt should not duplicate platform instructions:\n%s", func() []any { return []any{promptLines[1]} })
+	if !strings.Contains(promptLines[0], "Always use ripple_post.") || !strings.Contains(promptLines[0], "implement feature") {
+		t.Fatalf("Turn 1 prompt missing injected platform instructions:\n%s", promptLines[0])
+	}
+	if strings.Contains(promptLines[1], "Always use ripple_post.") {
+		t.Fatalf("Turn 2 follow-up prompt should not duplicate platform instructions:\n%s", promptLines[1])
+	}
 	streamLog, fakeStream := filepath.Join(tmp, "stream-ext.log"), filepath.Join(tmp, "agy-stream-ext")
 	streamScript := `#!/bin/sh
 printf 'ENV:%s\n' "$PEBBLE_API_TOKEN" >> "` + streamLog + `"
@@ -637,9 +656,8 @@ done
 		t.Fatalf("stream-json Ephemeral polluted external workspace with .agents/ (err=%v)", err)
 	}
 	rawStream := tbVal(os.ReadFile(streamLog))(t)
-	if sStream := string(rawStream); !strings.Contains(sStream, "ENV:pbl_s_stream_ext") || !strings.Contains(sStream, "Always use ripple_post.") {
-		t.Fatalf("expected stream-json env and injected platform instructions:\n%s", sStream)
-	}
+	sStream := string(rawStream)
+	tbFailIf(t, !strings.Contains(sStream, "ENV:pbl_s_stream_ext") || !strings.Contains(sStream, "Always use ripple_post."), "expected stream-json env and injected platform instructions:\n%s", sStream)
 }
 func TestAgyACPSessionResumeErrorsAndUnsupportedFallback(t *testing.T) {
 	t.Parallel()
@@ -797,15 +815,27 @@ done
 	lines := strings.Split(strings.TrimSpace(string(rawACP)), "\n")
 	var prompts, newCalls []string
 	for _, ln := range lines {
-		tbIf(strings.HasPrefix(ln, "PROMPT:"), func() { prompts = append(prompts, ln) })
-		tbIf(strings.HasPrefix(ln, "NEW:"), func() { newCalls = append(newCalls, ln) })
+		if strings.HasPrefix(ln, "PROMPT:") {
+			prompts = append(prompts, ln)
+		}
+		if strings.HasPrefix(ln, "NEW:") {
+			newCalls = append(newCalls, ln)
+		}
 	}
 	tbFailIf(t, len(prompts) != 5, "expected 5 ACP prompts, got %d:\n%s", len(prompts), rawACP)
-	tbLazyF(t, !strings.Contains(prompts[0], "# Pebble Sub-bot Worker Guide"), "worktree turn 1 missing SystemPromptAppend:\n%s", func() []any { return []any{prompts[0]} })
-	tbLazyF(t, strings.Contains(prompts[1], "# Pebble Sub-bot Worker Guide"), "worktree turn 2 must not duplicate SystemPromptAppend:\n%s", func() []any { return []any{prompts[1]} })
-	tbLazyF(t, strings.Contains(prompts[2], "Main Bot Platform Guide"), "computer_use prompt must not inject PEBBLE.md:\n%s", func() []any { return []any{prompts[2]} })
+	if !strings.Contains(prompts[0], "# Pebble Sub-bot Worker Guide") {
+		t.Fatalf("worktree turn 1 missing SystemPromptAppend:\n%s", prompts[0])
+	}
+	if strings.Contains(prompts[1], "# Pebble Sub-bot Worker Guide") {
+		t.Fatalf("worktree turn 2 must not duplicate SystemPromptAppend:\n%s", prompts[1])
+	}
+	if strings.Contains(prompts[2], "Main Bot Platform Guide") {
+		t.Fatalf("computer_use prompt must not inject PEBBLE.md:\n%s", prompts[2])
+	}
 	for idx := 3; idx <= 4; idx++ {
-		tbLazyF(t, strings.Contains(prompts[idx], "MUST_NOT_INJECT") || strings.Contains(prompts[idx], "Main Bot Platform Guide"), "text-only/probe prompt[%d] leaked instructions:\n%s", func() []any { return []any{idx, prompts[idx]} })
+		if strings.Contains(prompts[idx], "MUST_NOT_INJECT") || strings.Contains(prompts[idx], "Main Bot Platform Guide") {
+			t.Fatalf("text-only/probe prompt[%d] leaked instructions:\n%s", idx, prompts[idx])
+		}
 	}
 	tbFailIf(t, strings.Contains(string(rawACP), "tok-must-not-leak-"), "text-only/probe leaked MCPEnv token into ACP process or session/new:\n%s", rawACP)
 	tbFailIf(t, len(newCalls) < 2, "expected session/new calls, got:\n%s", rawACP)
@@ -958,4 +988,61 @@ done
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 		tbFailIf(t, len(lines) != 2, "expected 2 stream-json spawns (reuse on PEBBLE_HOP, restart on AGENT_BROWSER_SESSION), got %d:\n%s", len(lines), raw)
 	})
+}
+func TestAgyACPAutoModeSkipsSandboxedAutoAndRecoversPlanDrift(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	rpcLog, fakeAgy := filepath.Join(tmp, "acp-auto.log"), filepath.Join(tmp, "agy-auto")
+	script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+turn=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-auto-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"auto"},{"id":"plan"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/set_mode"'*)
+      echo "SET_MODE:$line" >> "` + rpcLog + `"
+      if printf '%s' "$line" | grep -q '"modeId":"auto"'; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      turn=$((turn + 1))
+      if [ "$turn" -eq 1 ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn-1"}}}}\n'
+      else
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-auto-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn-2"}}}}\n'
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+	h := NewAgyHarness()
+	h.binary, h.acpSupported = fakeAgy, map[string]bool{fakeAgy: true}
+	defer h.Close()
+	bot := config.BotConfig{ID: "forge", Workspace: ws, PermissionMode: config.PermissionModeAuto}
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "first"}))(t, "turn 1 failed: %v")
+	tbFailIf(t, res1.Text != "turn-1", "turn 1 text = %q, want turn-1", res1.Text)
+	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "second"}))(t, "turn 2 failed: %v")
+	tbFailIf(t, res2.Text != "turn-2", "turn 2 text = %q, want turn-2", res2.Text)
+	raw, _ := os.ReadFile(rpcLog)
+	logStr := string(raw)
+	tbFailIf(t, strings.Contains(logStr, `"modeId":"auto"`), "must never call session/set_mode with modeId=auto when skipPerms is active:\n%s", logStr)
+	tbFailIf(t, !strings.Contains(logStr, `"modeId":"default"`), "expected plan drift recovery to call session/set_mode(default):\n%s", logStr)
 }

@@ -1,9 +1,7 @@
 #if os(macOS)
 import AppKit; import Observation; import SwiftUI
 private enum MacMenuBarAvatarCache {
-    private static let cache: NSCache<NSString, NSImage> = {
-        let c = NSCache<NSString, NSImage>(); c.countLimit = 64; return c
-    }()
+    private static let cache: NSCache<NSString, NSImage> = { let c = NSCache<NSString, NSImage>(); c.countLimit = 64; return c }()
     static func image(botId: String, avatar: String?, color: String?, index: Int) -> NSImage? {
         guard !botId.isEmpty else { return nil }; let key = "\(botId)|\(avatar ?? "")|\(color ?? "")|\(index)" as NSString; if let cached = cache.object(forKey: key) { return cached }; guard let cg = PebbleBotAvatarRenderer.renderTransparentCGImage(botId: botId, avatar: avatar, color: color, index: index, pixelSize: 48) else { return nil }; let rep = NSBitmapImageRep(cgImage: cg); rep.size = NSSize(width: 16, height: 16); let img = NSImage(size: NSSize(width: 16, height: 16)); img.addRepresentation(rep); img.isTemplate = false; cache.setObject(img, forKey: key); return img
     }
@@ -15,28 +13,16 @@ private enum MacMenuBarAvatarCache {
     private weak var router: Router?
     private var openMainWindow: (() -> Void)?
     private var statusItem: NSStatusItem?
-    private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false
-    private override init() {
-        super.init(); menu.delegate = self; menu.autoenablesItems = false
-    }
+    private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false; private override init() { super.init(); menu.delegate = self; menu.autoenablesItems = false }
     func configure(hub: HubStore, host: DesktopHostManager, router: Router, openMainWindow: @escaping () -> Void) {
-        self.hub = hub; self.host = host; self.router = router; self.openMainWindow = openMainWindow; updateStatusItem()
-        if !observing {
-            observing = true; startObserving()
-        }
+        self.hub = hub; self.host = host; self.router = router; self.openMainWindow = openMainWindow; updateStatusItem(); if !observing { observing = true; startObserving() }
     }
     func teardown() {
-        observing = false
-        if let item = statusItem {
-            NSStatusBar.system.removeStatusItem(item); statusItem = nil
-        }
-        actions.removeAll()
+        observing = false; if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; actions.removeAll()
     }
     private func startObserving() {
         guard observing, let hub else { return }
-        withObservationTracking {
-            _ = hub.showMenuBarIcon; _ = hub.takeovers.count; _ = hub.approvals.count; _ = hub.questions.count; _ = hub.secrets.count; _ = hub.activeIntranetForwards.count
-        } onChange: { [weak self] in
+        withObservationTracking { _ = hub.showMenuBarIcon; _ = hub.takeovers.count; _ = hub.approvals.count; _ = hub.questions.count; _ = hub.secrets.count; _ = hub.activeIntranetForwards.count } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observing else { return }; self.updateStatusItem(); self.startObserving()
             }
@@ -45,10 +31,7 @@ private enum MacMenuBarAvatarCache {
     private func updateStatusItem() {
         guard let hub else { return }
         if !hub.showMenuBarIcon {
-            if let item = statusItem {
-                NSStatusBar.system.removeStatusItem(item); statusItem = nil
-            }
-            return
+            if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; return
         }
         if statusItem == nil { let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item.menu = menu; statusItem = item }; guard let button = statusItem?.button else { return }; let attentionCount = hub.takeovers.count + hub.approvals.count + hub.questions.count + hub.secrets.count; if let icon = NSImage(named: "MenuBarIcon") { icon.isTemplate = true; button.image = icon }; button.imagePosition = attentionCount > 0 ? .imageLeading : .imageOnly; button.title = attentionCount > 0 ? " \(attentionCount)" : ""; button.setAccessibilityLabel(attentionCount > 0 ? "Pebble (\(attentionCount))" : "Pebble")
     }
@@ -64,19 +47,12 @@ private enum MacMenuBarAvatarCache {
     private func makeActionItem(title: String, image: NSImage? = nil, keyEquivalent: String = "", enabled: Bool = true, badge: NSMenuItemBadge? = nil, action: @escaping () -> Void) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: #selector(handleMenuItem(_:)), keyEquivalent: keyEquivalent); item.target = self; applyAlwaysVisibleImage(image, to: item); item.isEnabled = enabled; item.badge = badge; let tag = nextTag; nextTag += 1; item.tag = tag; actions[tag] = action; return item
     }
-    @objc private func handleMenuItem(_ sender: NSMenuItem) { actions[sender.tag]?() }
-    private func bringMainWindowFront() {
-        NSApp.activate(ignoringOtherApps: true); openMainWindow?()
-    }
+    @objc private func handleMenuItem(_ sender: NSMenuItem) { actions[sender.tag]?() }; private func bringMainWindowFront() { NSApp.activate(ignoringOtherApps: true); openMainWindow?() }
     private func attentionKindTitle(_ kind: MacMenuBarAttentionKind, hub: HubStore) -> String {
-        switch kind {
-        case .approval: return hub.t("macMenuAttnApproval"); case .question: return hub.t("macMenuAttnQuestion"); case .secret: return hub.t("macMenuAttnSecret"); case .takeover: return hub.t("macMenuAttnTakeover")
-        }
+        switch kind { case .approval: return hub.t("macMenuAttnApproval"); case .question: return hub.t("macMenuAttnQuestion"); case .secret: return hub.t("macMenuAttnSecret"); case .takeover: return hub.t("macMenuAttnTakeover") }
     }
     private func attentionKindIcon(_ kind: MacMenuBarAttentionKind) -> String {
-        switch kind {
-        case .approval: return "exclamationmark.circle"; case .question: return "questionmark.circle"; case .secret: return "key"; case .takeover: return "display"
-        }
+        switch kind { case .approval: return "exclamationmark.circle"; case .question: return "questionmark.circle"; case .secret: return "key"; case .takeover: return "display" }
     }
     private func openAttention(_ item: MacMenuBarAttentionItem) {
         guard let hub, let router else { return }; bringMainWindowFront()
@@ -181,9 +157,7 @@ private enum MacMenuBarAvatarCache {
             self?.bringMainWindowFront()
             DispatchQueue.main.async { NotificationCenter.default.post(name: .hubOpenSettings, object: nil) }
         })
-        menu.addItem(makeActionItem(title: hub.t("macQuit"), keyEquivalent: "q") {
-            host.shutdown(); NSApp.terminate(nil)
-        })
+        menu.addItem(makeActionItem(title: hub.t("macQuit"), keyEquivalent: "q") { host.shutdown(); NSApp.terminate(nil) })
     }
 }
 #endif

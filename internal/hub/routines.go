@@ -37,6 +37,7 @@ type RoutinePatch struct {
 	Harness            *string `json:"harness,omitempty"`
 	Model              *string `json:"model,omitempty"`
 	MainDelivery       *string `json:"mainDelivery,omitempty"`
+	OnError            *string `json:"onError,omitempty"`
 	PermissionMode     *string `json:"permissionMode,omitempty"`
 	Enabled            *bool   `json:"enabled,omitempty"`
 }
@@ -216,6 +217,9 @@ func (h *Hub) AppendRoutineReceiptWithStage(botID, routineName, text string, dur
 	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "routine:" + routineName, Text: text, Stage: stage, DurationMs: durMs, CostUSD: costUSD, InputTokens: inTok, OutputTokens: outTok})
 }
 func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatMessage {
+	return h.AppendRoutineErrorWithTask(botID, routineName, errText, "")
+}
+func (h *Hub) AppendRoutineErrorWithTask(botID, routineName, errText, taskID string) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
@@ -229,7 +233,11 @@ func (h *Hub) AppendRoutineError(botID, routineName, errText string) state.ChatM
 	if name != "" {
 		text = fmt.Sprintf("Routine %q failed: %s", name, detail)
 	}
-	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text})
+	var stage *state.StageRef
+	if tid := strings.TrimSpace(taskID); tid != "" {
+		stage = &state.StageRef{Kind: "task", Title: name, TaskID: tid}
+	}
+	return h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "system", From: "error", Text: text, Stage: stage})
 }
 func (h *Hub) ListRoutines(botID string) ([]config.ScheduleConfig, error) {
 	h.lanesMu.RLock()
@@ -318,6 +326,9 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if patch.MainDelivery != nil {
 		base.MainDelivery = strings.TrimSpace(*patch.MainDelivery)
 	}
+	if patch.OnError != nil {
+		base.OnError = strings.TrimSpace(*patch.OnError)
+	}
 	if patch.PermissionMode != nil {
 		base.PermissionMode = strings.TrimSpace(*patch.PermissionMode)
 	}
@@ -356,7 +367,8 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 			}
 		}
 	} else {
-		matchID := cmp.Or(strings.TrimSpace(targetID), clean.ID)
+		matchID := strings.TrimSpace(targetID)
+		matchID = cmp.Or(matchID, clean.ID)
 		if matchID != "" {
 			for i, sc := range curExpanded {
 				if sc.EffectiveID() == matchID {
@@ -525,6 +537,7 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.Harness = strings.TrimSpace(raw.Harness)
 	raw.Model = strings.TrimSpace(raw.Model)
 	raw.MainDelivery = raw.EffectiveMainDelivery()
+	raw.OnError = raw.EffectiveOnError()
 	if rpm, err := config.NormalizeRoutinePermissionMode(raw.PermissionMode); err == nil {
 		raw.PermissionMode = rpm
 	}
@@ -621,6 +634,103 @@ func (h *Hub) UpsertRoutineWatchState(st state.RoutineWatchState) error {
 	}
 	h.broadcast(Event{Type: "routine_updated", BotID: st.BotID, Payload: map[string]any{"botId": st.BotID, "routineId": st.RoutineID, "watchState": st}})
 	return nil
+}
+func (h *Hub) GetRoutineErrorAck(botID, routineID string) (state.RoutineErrorAck, bool) {
+	if h == nil || h.store == nil {
+		return state.RoutineErrorAck{}, false
+	}
+	return h.store.GetRoutineErrorAck(botID, routineID)
+}
+func (h *Hub) AckRoutineError(botID, routineID string) (state.RoutineErrorAck, error) {
+	if _, ok := h.GetBot(botID); !ok {
+		return state.RoutineErrorAck{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	list, err := h.ListRoutines(botID)
+	if err != nil {
+		return state.RoutineErrorAck{}, err
+	}
+	var target *config.ScheduleConfig
+	for i := range list {
+		if list[i].EffectiveID() == routineID {
+			sc := list[i]
+			target = &sc
+			break
+		}
+	}
+	if target == nil {
+		return state.RoutineErrorAck{}, fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
+	}
+	var ackRunID, ackWatchAt string
+	if last, ok := h.LatestRoutineRun(botID, routineID); ok && last.Status == "error" {
+		ackRunID = last.ID
+	}
+	if strings.TrimSpace(target.WatchCommand) != "" {
+		if ws, ok := h.GetRoutineWatchState(botID, routineID); ok && ws.LastExitCode != 0 {
+			ackWatchAt = ws.LastCheckedAt
+			if ackWatchAt == "" {
+				ackWatchAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
+			}
+		}
+	}
+	if h.store == nil {
+		return state.RoutineErrorAck{BotID: botID, RoutineID: routineID, AckedRunID: ackRunID, AckedWatchAt: ackWatchAt}, nil
+	}
+	ack, err := h.store.AckRoutineError(botID, routineID, ackRunID, ackWatchAt)
+	if err != nil {
+		return ack, err
+	}
+	h.InvalidateBotStatusCache(botID)
+	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routineId": routineID, "errorAck": ack}})
+	return ack, nil
+}
+func (h *Hub) ClearRoutineErrorAck(botID, routineID string) error {
+	if _, ok := h.GetBot(botID); !ok {
+		return fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	if h.store == nil {
+		return nil
+	}
+	if err := h.store.ClearRoutineErrorAck(botID, routineID); err != nil {
+		return err
+	}
+	h.InvalidateBotStatusCache(botID)
+	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routineId": routineID}})
+	return nil
+}
+func (h *Hub) AckAllRoutineErrors(botID string) (int, error) {
+	list, err := h.ListRoutines(botID)
+	if err != nil {
+		return 0, err
+	}
+	acked := 0
+	for _, sc := range list {
+		rid := sc.EffectiveID()
+		var needRunID, needWatchAt string
+		existing, hasExisting := h.GetRoutineErrorAck(botID, rid)
+		if last, ok := h.LatestRoutineRun(botID, rid); ok && last.Status == "error" {
+			if !hasExisting || existing.AckedRunID != last.ID {
+				needRunID = last.ID
+			}
+		}
+		if strings.TrimSpace(sc.WatchCommand) != "" {
+			if ws, ok := h.GetRoutineWatchState(botID, rid); ok && ws.LastExitCode != 0 {
+				if !hasExisting || !state.IsWatchErrorAcked(existing, ws.LastCheckedAt) {
+					needWatchAt = ws.LastCheckedAt
+					if needWatchAt == "" {
+						needWatchAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
+					}
+				}
+			}
+		}
+		if needRunID == "" && needWatchAt == "" {
+			continue
+		}
+		if _, err := h.AckRoutineError(botID, rid); err != nil {
+			return acked, err
+		}
+		acked++
+	}
+	return acked, nil
 }
 func (h *Hub) MarkReceiptsInjected(ids []string) error {
 	if h.store == nil {

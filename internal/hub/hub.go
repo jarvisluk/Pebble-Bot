@@ -376,6 +376,7 @@ type Hub struct {
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
 	meshEmbedSrv                                                 *execplane.MeshEmbedServer
+	meshTaskTraceSrv                                             *meshTaskTraceServer
 	meshRelay                                                    mesh.RelayTransport
 	meshDevicePeers                                              map[string]mesh.PeerID
 	meshReadyHooks                                               []func(*mesh.Node)

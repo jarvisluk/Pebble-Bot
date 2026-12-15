@@ -70,7 +70,8 @@ extension HubStore {
         }
         let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }; guard messageLoadSeq[botId] == seq, connSeq == connSeqAtStart, activeCacheScope == scopeAtStart, !Task.isCancelled else { return }
         switch res {
-        case .notModified: hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }; if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
+        case .notModified:
+            hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) { last[botId] = m }; if messageSyncSeq[botId] == nil { messageSyncSeq[botId] = 1 }
         case let .modified(list, etag):
             let cur = msgs[botId] ?? []; let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq); let (merged, hasConcurrentDurableChange) = mergeFetchedMessages(fetched: list, current: cur, preFetchIds: preFetchIds, updatedIds: updatedIds); let effectiveEtag = hasConcurrentDurableChange ? "" : etag; if !effectiveEtag.isEmpty { messageEtags[botId] = effectiveEtag } else { messageEtags.removeValue(forKey: botId) }; hydratedMessageBots.insert(botId); if sseOnlineAtStart && online && sseGen == sseGenAtStart { syncedMessageBots.insert(botId) }; if msgs[botId] != merged { msgs[botId] = merged }; prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
@@ -171,7 +172,7 @@ extension HubStore {
     func syncBotRoutineErrorCount(_ botId: String) {
         guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }; let items = routines[botId] ?? []
         let count = items.reduce(0) { acc, rt in
-            guard rt.enabled != false else { return acc }; let hasRunErr = rt.lastRun?.status == "error"; let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasWatchErr = hasWatch && (rt.watchState?.lastExitCode ?? 0) != 0; return acc + ((hasRunErr || hasWatchErr) ? 1 : 0)
+            guard rt.enabled != false else { return acc }; return acc + (rt.isErrorActive ? 1 : 0)
         }
         let next: Int? = count > 0 ? count : nil; if bots[idx].routineErrorCount != next { bots[idx].routineErrorCount = next }
     }
@@ -201,6 +202,12 @@ extension HubStore {
     }
     func runRoutine(_ botId: String, _ rid: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/run?async=1", method: "POST"); try await fetchRoutines(botId)
+    }
+    func ackRoutineError(_ botId: String, _ rid: String, clear: Bool = false) async throws {
+        let body: [String: Any] = clear ? ["clear": true] : [:]; _ = try await rawAPI("/api/bots/\(enc(botId))/routines/\(enc(rid))/ack-error", method: "POST", body: body); try await fetchRoutines(botId)
+    }
+    func ackAllRoutineErrors(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/routines/ack-errors", method: "POST", body: [:]); try await fetchRoutines(botId)
     }
     func fetchRoutineRuns(_ botId: String, _ rid: String, limit: Int = 6) async throws -> [RoutineRun] {
         let r: RunsResp = try await callAPI("/api/bots/\(enc(botId))/routine-runs?routineId=\(enc(rid))&limit=\(limit)"); return r.runs ?? []

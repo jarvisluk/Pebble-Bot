@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-const RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone, RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual, RoutineOfflineDefer, RoutineOfflineRunLocal, PermissionModeAuto, PermissionModeAsk, PermissionModePlan, PeerPriorityPrimary = "receipt", "notify", "none", "auto", "primary_only", "manual", "defer", "run_local", "auto", "ask", "plan", protocol.PeerPriorityPrimary
-const PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly, MemoryCoexistenceAuto, MemoryCoexistenceIsolated, MemoryEmbedProviderCustom, MemoryEmbedProviderLocal, BackgroundModelProviderHarness, BackgroundModelProviderOpenAI, DefaultMemorySnapshotMaxChars, DefaultMemoryDreamDailyAt, DefaultMemoryDreamMinMessages = protocol.PeerPriorityStandard, protocol.PeerPriorityOnDemand, protocol.PeerPriorityClientOnly, "auto", "isolated", "custom", "local", "harness", "openai", 12000, "03:30", 4
-const DefaultMemoryEmbedLocalModel, DefaultMemoryEmbedIdleSec, MaxMemoryEmbedIdleSec, DefaultSessionRecentMessages, MaxSessionRecentMessages, DefaultSessionMinRotateTokens, MaxSessionMinRotateTokens, DefaultSessionSeedMaxChars, MaxSessionSeedMaxChars, DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens = "embeddinggemma-300m", 300, 3600, 16, 100, 24000, 2000000, 28000, 200000, 300, 86400, 300000
-const MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec, LegacyDefaultBotTimeoutSec = 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800, 300
+const RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone, RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual, RoutineOfflineDefer, RoutineOfflineRunLocal, RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal, PermissionModeAuto = "receipt", "notify", "none", "auto", "primary_only", "manual", "defer", "run_local", "notify", "triage", "auto_heal", "auto"
+const PermissionModeAsk, PermissionModePlan, PeerPriorityPrimary, PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly, MemoryCoexistenceAuto, MemoryCoexistenceIsolated, MemoryEmbedProviderCustom, MemoryEmbedProviderLocal, BackgroundModelProviderHarness, BackgroundModelProviderOpenAI = "ask", "plan", protocol.PeerPriorityPrimary, protocol.PeerPriorityStandard, protocol.PeerPriorityOnDemand, protocol.PeerPriorityClientOnly, "auto", "isolated", "custom", "local", "harness", "openai"
+const DefaultMemorySnapshotMaxChars, DefaultMemoryDreamDailyAt, DefaultMemoryDreamMinMessages, DefaultMemoryEmbedLocalModel, DefaultMemoryEmbedIdleSec, MaxMemoryEmbedIdleSec, DefaultSessionRecentMessages, MaxSessionRecentMessages, DefaultSessionMinRotateTokens, MaxSessionMinRotateTokens, DefaultSessionSeedMaxChars, MaxSessionSeedMaxChars = 12000, "03:30", 4, "embeddinggemma-300m", 300, 3600, 16, 100, 24000, 2000000, 28000, 200000
+const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 300000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
+const LegacyDefaultBotTimeoutSec = 300
 
 type ScheduleConfig struct {
 	ID              string `json:"id,omitempty"`
@@ -32,6 +33,7 @@ type ScheduleConfig struct {
 	MainDelivery    string `json:"mainDelivery,omitempty"`
 	FailoverPolicy  string `json:"failoverPolicy,omitempty"`
 	OfflinePolicy   string `json:"offlinePolicy,omitempty"`
+	OnError         string `json:"onError,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
 	PermissionMode  string `json:"permissionMode,omitempty"`
 	Enabled         *bool  `json:"enabled,omitempty"`
@@ -86,6 +88,18 @@ func (s ScheduleConfig) EffectiveOfflinePolicy() string {
 		return RoutineOfflineRunLocal
 	default:
 		return RoutineOfflineDefer
+	}
+}
+func (s ScheduleConfig) EffectiveOnError() string {
+	switch strings.ToLower(strings.TrimSpace(s.OnError)) {
+	case "", RoutineOnErrorNotify:
+		return RoutineOnErrorNotify
+	case RoutineOnErrorTriage:
+		return RoutineOnErrorTriage
+	case RoutineOnErrorAutoHeal:
+		return RoutineOnErrorAutoHeal
+	default:
+		return strings.ToLower(strings.TrimSpace(s.OnError))
 	}
 }
 

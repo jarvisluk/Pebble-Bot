@@ -1,5 +1,6 @@
 package ai.pebble.android.data
-import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.Json; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonNull; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.contentOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; const val CLIENT_PROTOCOL = 2; val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
+import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.Json; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonNull; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.contentOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; const val CLIENT_PROTOCOL = 2
+val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
 @Serializable data class ServerInfo(val protocolVersion: Int = 1, val minClientProtocol: Int? = null, val minNodeProtocol: Int? = null, val minPeerVersion: String? = null, val minNodeVersion: String? = null, val minClientVersion: String? = null, val version: String? = null, val commit: String? = null, val hostId: String? = null, val clientSameHost: Boolean? = null, val capabilities: List<String>? = null)
 @Serializable data class SessionContextConfig(val autoRotate: Boolean? = null, val warmBloatRotate: Boolean? = null, val recentMessages: Int? = null, val minRotateTokens: Int? = null, val seedMaxChars: Int? = null, val fallbackTtlSec: Int? = null, val harnessDefaultTtlSec: Map<String, Int>? = null, val showContextStats: Boolean? = null, val contextWindowTokens: Int? = null, val autoCompact: Boolean? = null, val autoCompactThresholdPct: Int? = null, val autoCompactHarnesses: List<String>? = null)
 @Serializable data class SessionRecord(val sessionId: String? = null, val turnCount: Int? = null, val totalCostUsd: Double? = null, val lastCacheReadTokens: Int? = null, val lastCacheWriteTokens: Int? = null, val lastContextTokens: Int? = null, val lastContextWindowTokens: Int? = null, val contextWindowTokens: Int? = null, val lastCacheTouchAt: String? = null, val provider: String? = null, val effectiveTtlSec: Int? = null, val effectiveTtlSource: String? = null)
@@ -69,7 +70,11 @@ import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializab
         get() = enabled == true && !isEffectiveReady
     val remoteMeshPeers: List<MeshEmbedPeerInfo>
         get() = meshPeers.filter { !it.isLocal && it.models.isNotEmpty() }
-    fun remotePeersForModel(modelId: String): List<MeshEmbedPeerInfo> { val want = modelId.trim().lowercase(); if (want.isEmpty()) return emptyList(); return remoteMeshPeers.filter { peer -> peer.models.any { it.trim().lowercase() == want } } }; fun isBuiltinModelSelected(modelId: String): Boolean { if (enabled != true) return false; if (provider?.trim()?.lowercase() != "local") return false; return model?.trim()?.lowercase() == modelId.trim().lowercase() }; fun installedDeviceLabels(modelId: String, localReady: Boolean, thisDeviceLabel: String): List<String> { val out = mutableListOf<String>(); if (localReady && thisDeviceLabel.isNotBlank()) { out.add(thisDeviceLabel) }; for (peer in remotePeersForModel(modelId)) { val label = peer.name.ifBlank { peer.peerId }.trim(); if (label.isNotEmpty() && label !in out) { out.add(label) } }; return out }
+    fun remotePeersForModel(modelId: String): List<MeshEmbedPeerInfo> {
+        val want = modelId.trim().lowercase(); if (want.isEmpty()) return emptyList(); return remoteMeshPeers.filter { peer -> peer.models.any { it.trim().lowercase() == want } }
+    }
+    fun isBuiltinModelSelected(modelId: String): Boolean { if (enabled != true) return false; if (provider?.trim()?.lowercase() != "local") return false; return model?.trim()?.lowercase() == modelId.trim().lowercase() }
+    fun installedDeviceLabels(modelId: String, localReady: Boolean, thisDeviceLabel: String): List<String> { val out = mutableListOf<String>(); if (localReady && thisDeviceLabel.isNotBlank()) { out.add(thisDeviceLabel) }; for (peer in remotePeersForModel(modelId)) { val label = peer.name.ifBlank { peer.peerId }.trim(); if (label.isNotEmpty() && label !in out) { out.add(label) } }; return out }
 }
 @Serializable data class MemoryList(val backend: String? = null, val installed: Boolean? = null, val available: Boolean? = null, val error: String? = null, val magpie: MemoryMagpieStatus? = null, val semantic: MemorySemanticStatus? = null, val counts: MemoryCounts? = null, val items: List<MemoryItem>? = null)
 @Serializable data class MemoryIndexDoc(val ok: Boolean? = null, val path: String? = null, val content: String = "", val lines: Int = 0, val maxLines: Int = 0)
@@ -137,7 +142,16 @@ import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializab
 @Serializable data class ServerProfile(val id: String, val label: String, val address: String, val token: String = "", val standbyAddress: String? = null, val standbyToken: String? = null, val fallbackHosts: List<FallbackHost>? = null)
 @Serializable data class RoutineRun(val id: String, val routineId: String? = null, val routineName: String? = null, val trigger: String? = null, val status: String? = null, val delivery: String? = null, val harness: String? = null, val model: String? = null, val output: String? = null, val error: String? = null, val durationMs: Double? = null, val costUsd: Double? = null, val inputTokens: Int? = null, val outputTokens: Int? = null, val startedAt: String? = null, val finishedAt: String? = null)
 @Serializable data class RoutineWatchState(val botId: String? = null, val routineId: String? = null, val lastHash: String? = null, val lastExitCode: Int? = null, val lastCheckedAt: String? = null, val lastTriggeredAt: String? = null)
-@Serializable data class RoutineItem(val id: String, val botId: String? = null, val botName: String? = null, val name: String? = null, val everyMinutes: Int? = null, val dailyAt: String? = null, val cron: String? = null, val runAt: String? = null, val timezone: String? = null, val webhookTrigger: Boolean? = null, val webhookPath: String? = null, val webhookSecretSet: Boolean? = null, val webhookUrl: String? = null, val watchCommand: String? = null, val watchTimeoutSec: Int? = null, val prompt: String? = null, val harness: String? = null, val model: String? = null, val mainDelivery: String? = null, val permissionMode: String? = null, val enabled: Boolean? = null, val running: Boolean? = null, val nextRunAt: String? = null, val lastRun: RoutineRun? = null, val watchState: RoutineWatchState? = null)
+@Serializable data class RoutineItem(val id: String, val botId: String? = null, val botName: String? = null, val name: String? = null, val everyMinutes: Int? = null, val dailyAt: String? = null, val cron: String? = null, val runAt: String? = null, val timezone: String? = null, val webhookTrigger: Boolean? = null, val webhookPath: String? = null, val webhookSecretSet: Boolean? = null, val webhookUrl: String? = null, val watchCommand: String? = null, val watchTimeoutSec: Int? = null, val prompt: String? = null, val harness: String? = null, val model: String? = null, val mainDelivery: String? = null, val permissionMode: String? = null, val onError: String? = null, val enabled: Boolean? = null, val running: Boolean? = null, val nextRunAt: String? = null, val lastRun: RoutineRun? = null, val watchState: RoutineWatchState? = null, val hasActiveError: Boolean? = null, val errorAcked: Boolean? = null, val errorAckedAt: String? = null) {
+    val isRawError: Boolean
+        get() { if (running == true) return false; if (lastRun?.status == "error") return true; val hasWatch = !watchCommand.isNullOrBlank(); return hasWatch && (watchState?.lastExitCode ?: 0) != 0 }
+    val isErrorActive: Boolean
+        get() = if (running == true) false else (hasActiveError ?: isRawError)
+    val isErrorAcked: Boolean
+        get() = isRawError && !isErrorActive && (errorAcked == true)
+    val latestTaskId: String?
+        get() = lastRun?.id?.takeIf { it.startsWith("tsk_") }
+}
 @Serializable data class QuestionOption(val value: String, val label: String? = null, val description: String? = null)
 @Serializable data class QuestionField(val key: String, val title: String? = null, val description: String? = null, val type: String, val required: Boolean? = null, val placeholder: String? = null, @SerialName("default") val defaultValue: JsonElement? = null, val options: List<QuestionOption>? = null, val custom: Boolean? = null)
 @Serializable data class PendingQuestion(val id: String, val botId: String, val botName: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null, val deviceId: String? = null, val title: String? = null, val fields: List<QuestionField> = emptyList(), val createdAt: String? = null)
@@ -263,7 +277,19 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class ClusterJoinAppliedSummary(val changed: Boolean = false, val added: List<String>? = null, val updated: List<String>? = null, val deleted: List<String>? = null, val skippedBots: List<String>? = null, val projectCollisions: List<ClusterProjectCollision>? = null)
 @Serializable data class ClusterSyncSummary(val direction: String = "", val peerUrl: String? = null, val portableBots: Int = 0, val configChanged: Boolean = false, val filesChecked: Int = 0, val filesSynced: Int = 0, val messagesSynced: Int = 0, val sessionsSynced: Int = 0, val routineRunsSynced: Int = 0, val conflicts: List<JsonElement>? = null, val completedAt: String? = null)
 @Serializable data class ClusterJoinRequest(val peerUrl: String, val peerToken: String? = null, val peerId: String? = null, val peerLabel: String? = null, val priority: Int? = null, val botResolutions: Map<String, JoinResolutionChoice> = emptyMap(), val projectResolutions: Map<String, JoinResolutionChoice> = emptyMap()) {
-    fun toBodyMap(): Map<String, Any?> = buildMap { put("peerUrl", peerUrl.trim()); peerToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerToken", it) }; peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerId", it) }; peerLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerLabel", it) }; priority?.takeIf { it > 0 }?.let { put("priority", it) }; if (botResolutions.isNotEmpty()) { put("botResolutions", botResolutions.mapValues { (_, v) -> v.toBodyMap() }) }; if (projectResolutions.isNotEmpty()) { put("projectResolutions", projectResolutions.mapValues { (_, v) -> v.toBodyMap() }) } }
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("peerUrl", peerUrl.trim())
+        peerToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerToken", it) }
+        peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerId", it) }
+        peerLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { put("peerLabel", it) }
+        priority?.takeIf { it > 0 }?.let { put("priority", it) }
+        if (botResolutions.isNotEmpty()) {
+            put("botResolutions", botResolutions.mapValues { (_, v) -> v.toBodyMap() })
+        }
+        if (projectResolutions.isNotEmpty()) {
+            put("projectResolutions", projectResolutions.mapValues { (_, v) -> v.toBodyMap() })
+        }
+    }
 }
 @Serializable data class ClusterJoinResponse(val ok: Boolean = false, val peer: ClusterJoinPeerSummary? = null, val plan: JoinMergePlan = JoinMergePlan(), val applied: ClusterJoinAppliedSummary? = null, val pull: ClusterSyncSummary? = null, val push: ClusterSyncSummary? = null, val manifest: ClusterManifest? = null)
 @Serializable data class ActiveTargetResp(val activeTarget: ActiveDesktopTarget? = null)
@@ -297,7 +323,9 @@ enum class StageKind(val raw: String) {
         get() {
             val explicit = id?.trim().orEmpty(); if (explicit.isNotEmpty()) return explicit
             return when (resolvedKind) {
-                StageKind.FILES -> "files"; StageKind.FILE -> "file:${path.orEmpty()}"; StageKind.DESKTOP -> { val dest = target?.trim().orEmpty().ifEmpty { "local" }; if (dest == "local") "desktop" else "desktop:$dest" }; StageKind.DESKTOP_GRID -> "desktop_grid"; StageKind.TASK -> "task:${taskId.orEmpty().ifEmpty { "default" }}"; StageKind.RIPPLE -> "ripple:${rippleId.orEmpty().ifEmpty { "default" }}"; StageKind.TERMINAL -> "terminal:${terminalId.orEmpty().ifEmpty { "default" }}"; StageKind.NEW -> "new"
+                StageKind.FILES -> "files"; StageKind.FILE -> "file:${path.orEmpty()}"
+                StageKind.DESKTOP -> { val dest = target?.trim().orEmpty().ifEmpty { "local" }; if (dest == "local") "desktop" else "desktop:$dest" }
+                StageKind.DESKTOP_GRID -> "desktop_grid"; StageKind.TASK -> "task:${taskId.orEmpty().ifEmpty { "default" }}"; StageKind.RIPPLE -> "ripple:${rippleId.orEmpty().ifEmpty { "default" }}"; StageKind.TERMINAL -> "terminal:${terminalId.orEmpty().ifEmpty { "default" }}"; StageKind.NEW -> "new"
                 StageKind.BROWSER -> {
                     val dest = target?.trim().orEmpty().ifEmpty { "local" }; val parsed = parseLoopbackHttpLink(url.orEmpty())
                     val portFromColon = url?.trim()?.takeIf { it.startsWith(":") }
@@ -390,7 +418,13 @@ data class PendingChatInsert(val seq: Int, val text: String, val botId: String? 
     fun toBodyMap(): Map<String, Any?> = buildMap { put("nodeId", nodeId.trim().ifEmpty { "local" }); if (workspaceId.trim().isNotEmpty()) put("workspaceId", workspaceId.trim()); if (path.trim().isNotEmpty()) put("path", path.trim()) }
 }
 @Serializable data class CreateProjectRequest(val id: String, val name: String = "", val description: String = "", val defaultBranch: String = "", val relay: ProjectRelay = ProjectRelay(), val upstream: ProjectUpstream? = null, val sync: ProjectSyncPolicy = ProjectSyncPolicy(), val initialMount: ProjectInitialMountRequest? = null) {
-    fun toBodyMap(): Map<String, Any?> = buildMap { put("id", id.trim()); if (name.trim().isNotEmpty()) put("name", name.trim()); if (description.trim().isNotEmpty()) put("description", description.trim()); if (defaultBranch.trim().isNotEmpty()) put("defaultBranch", defaultBranch.trim()); put("relay", relay.toBodyMap()); upstream?.let { u -> if (u.url.trim().isNotEmpty()) { put("upstream", u.toBodyMap()) } }; put("sync", sync.toBodyMap()); initialMount?.let { put("initialMount", it.toBodyMap()) } }
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("id", id.trim()); if (name.trim().isNotEmpty()) put("name", name.trim()); if (description.trim().isNotEmpty()) put("description", description.trim()); if (defaultBranch.trim().isNotEmpty()) put("defaultBranch", defaultBranch.trim()); put("relay", relay.toBodyMap())
+        upstream?.let { u -> if (u.url.trim().isNotEmpty()) { put("upstream", u.toBodyMap()) }
+        }
+        put("sync", sync.toBodyMap())
+        initialMount?.let { put("initialMount", it.toBodyMap()) }
+    }
 }
 @Serializable data class UpdateProjectRequest(val name: String? = null, val description: String? = null, val defaultBranch: String? = null, val relay: ProjectRelay? = null, val upstream: ProjectUpstream? = null, val sync: ProjectSyncPolicy? = null) {
     fun toBodyMap(): Map<String, Any?> = buildMap { name?.let { put("name", it.trim()) }; description?.let { put("description", it.trim()) }; defaultBranch?.let { put("defaultBranch", it.trim()) }; relay?.let { put("relay", it.toBodyMap()) }; upstream?.let { put("upstream", it.toBodyMap()) }; sync?.let { put("sync", it.toBodyMap()) } }
@@ -404,7 +438,15 @@ data class PendingChatInsert(val seq: Int, val text: String, val botId: String? 
 @Serializable data class SyncProjectRequest(val nodeIds: List<String> = emptyList(), val direction: String = "both", val fetchUpstream: Boolean? = null, val autoFastForward: String = "") {
     fun toBodyMap(): Map<String, Any?> = buildMap { if (nodeIds.isNotEmpty()) put("nodeIds", nodeIds); put("direction", direction.trim().ifEmpty { "both" }); fetchUpstream?.let { put("fetchUpstream", it) }; if (autoFastForward.trim().isNotEmpty()) put("autoFastForward", autoFastForward.trim()) }
 }
-fun JsonElement?.asDisplayString(): String? { val p = this as? JsonPrimitive ?: return null; if (p is JsonNull) return null; p.booleanOrNull?.let { return if (it) "true" else "false" }; p.intOrNull?.let { return it.toString() }; p.doubleOrNull?.let { d -> return if (d % 1.0 == 0.0) d.toLong().toString() else d.toString() }; return p.contentOrNull }; fun JsonElement?.asBoolValue(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull; fun JsonElement?.asStringList(): List<String>? { val arr = this as? JsonArray ?: return null; return arr.mapNotNull { it.asDisplayString() } }
+fun JsonElement?.asDisplayString(): String? {
+    val p = this as? JsonPrimitive ?: return null; if (p is JsonNull) return null
+    p.booleanOrNull?.let { return if (it) "true" else "false" }
+    p.intOrNull?.let { return it.toString() }
+    p.doubleOrNull?.let { d -> return if (d % 1.0 == 0.0) d.toLong().toString() else d.toString() }
+    return p.contentOrNull
+}
+fun JsonElement?.asBoolValue(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+fun JsonElement?.asStringList(): List<String>? { val arr = this as? JsonArray ?: return null; return arr.mapNotNull { it.asDisplayString() } }
 fun anyToJsonElement(value: Any?): JsonElement = when (value) {
     null -> JsonNull; is JsonElement -> value; is Boolean -> JsonPrimitive(value); is Number -> JsonPrimitive(value); is String -> JsonPrimitive(value); is Map<*, *> -> JsonObject(value.entries.associate { (k, v) -> k.toString() to anyToJsonElement(v) }); is Iterable<*> -> JsonArray(value.map { anyToJsonElement(it) })
     is Array<*> -> JsonArray(value.map { anyToJsonElement(it) })
@@ -445,5 +487,7 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
         cleanHost == "127.0.0.1" ||
         cleanHost == "::1" ||
         cleanHost == "0.0.0.0"
-    if (!isLoopback) return null; val port = if (uri.port > 0) uri.port else 80; if (port !in 1..65535) return null; val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"; val normalizedPath = buildString { if (!rawPath.startsWith("/")) append("/"); append(rawPath); uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }; uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) } }; return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
+    if (!isLoopback) return null; val port = if (uri.port > 0) uri.port else 80; if (port !in 1..65535) return null; val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+    val normalizedPath = buildString { if (!rawPath.startsWith("/")) append("/"); append(rawPath); uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }; uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) } }
+    return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
 }

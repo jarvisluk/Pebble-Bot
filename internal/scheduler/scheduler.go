@@ -60,6 +60,7 @@ type Scheduler struct {
 	active                             map[string]bool
 	watchFailState                     map[string]watchFailBackoff
 	lastChatErrByJob                   map[string]string
+	triageState                        map[string]routineTriageState
 	wg                                 sync.WaitGroup
 	probeMu                            sync.Mutex
 	primaryProbe                       func(context.Context) bool
@@ -72,7 +73,7 @@ type Scheduler struct {
 }
 
 func New(h *hub.Hub) *Scheduler {
-	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
+	return &Scheduler{hub: h, jobs: make(map[string]*scheduledJob), active: make(map[string]bool), watchFailState: make(map[string]watchFailBackoff), lastChatErrByJob: make(map[string]string), triageState: make(map[string]routineTriageState), firstUnreachableAt: make(map[string]time.Time), nowFn: time.Now}
 }
 func (s *Scheduler) SetPrimaryProbe(fn func(context.Context) bool) {
 	s.probeMu.Lock()
@@ -441,11 +442,16 @@ func (s *Scheduler) tryStartRun(key string) bool {
 	s.active[key] = true
 	return true
 }
-func (s *Scheduler) notifyRoutineFailure(botID, rid, routineName, errText, trigger string) {
+func (s *Scheduler) notifyRoutineFailure(botID, rid string, sched config.ScheduleConfig, run state.RoutineRun, trigger string) {
 	if s.hub == nil {
 		return
 	}
-	sig, key, shouldPost := cmp.Or(strings.TrimSpace(errText), "execution failed"), jobKey(botID, rid), trigger == "manual"
+	sig := strings.TrimSpace(run.Error)
+	sig = cmp.Or(sig, "execution failed")
+	if s.maybeStartRoutineTriage(botID, rid, sched, run, trigger) {
+		return
+	}
+	key, shouldPost := jobKey(botID, rid), trigger == "manual"
 	s.mu.Lock()
 	if s.lastChatErrByJob == nil {
 		s.lastChatErrByJob = make(map[string]string)
@@ -454,7 +460,9 @@ func (s *Scheduler) notifyRoutineFailure(botID, rid, routineName, errText, trigg
 	s.lastChatErrByJob[key] = sig
 	s.mu.Unlock()
 	if shouldPost {
-		s.hub.AppendRoutineError(botID, routineName, sig)
+		taskID := ""
+		zzSet(strings.HasPrefix(strings.TrimSpace(run.ID), "tsk_"), &taskID, strings.TrimSpace(run.ID))
+		s.hub.AppendRoutineErrorWithTask(botID, sched.Name, sig, taskID)
 	}
 }
 func (s *Scheduler) clearRoutineFailureState(botID, rid string) {
@@ -626,7 +634,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+				s.notifyRoutineFailure(botID, rid, sched, run, trigger)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
@@ -647,7 +655,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 				if trigger == "schedule" && watchOut.probeHash != "" {
 					s.recordWatchFailure(botID, rid, watchOut.probeHash)
 				}
-				s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+				s.notifyRoutineFailure(botID, rid, sched, run, trigger)
 			}
 		}
 		s.hub.BroadcastRoutineRun(run)
@@ -675,7 +683,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			if trigger == "schedule" && watchOut.probeHash != "" {
 				s.recordWatchFailure(botID, rid, watchOut.probeHash)
 			}
-			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			s.notifyRoutineFailure(botID, rid, sched, run, trigger)
 		}
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
@@ -693,7 +701,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			saved, recErr := s.hub.RecordRoutineRun(run)
 			zzSet(recErr == nil, &run, saved)
 			s.commitWatchState(watchOut.pendingState)
-			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			s.notifyRoutineFailure(botID, rid, sched, run, trigger)
 			s.hub.BroadcastRoutineRun(run)
 			log.Printf("[scheduler] watch probe error not suppressed by silent reply %s/%s in %dms: %s", botID, rid, run.DurationMs, errText)
 			return &run, errors.New(errText)
@@ -742,7 +750,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			webhookFailed = true
 			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
 			s.clearWatchFailureBackoff(botID, rid)
-			s.notifyRoutineFailure(botID, rid, sched.Name, fmt.Sprintf("webhook delivery failed: %v", werr), trigger)
+			webhookRun := run
+			webhookRun.Error = fmt.Sprintf("webhook delivery failed: %v", werr)
+			s.notifyRoutineFailure(botID, rid, sched, webhookRun, trigger)
 		}
 	}
 	if !webhookFailed {

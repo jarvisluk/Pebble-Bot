@@ -99,9 +99,7 @@ struct ApprovalCardView: View {
             }
             if let cloneBadge = cloneAttributionBadgeText(taskAlias: approval.taskAlias, taskTitle: approval.taskTitle, taskId: approval.taskId, hub: hub) { CloneAttributionTag(text: cloneBadge) }
             if let title = approval.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title != approval.toolName { Text(title).font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text) }
-            if let summary = approval.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { Text(summary).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
-            }
+            if let summary = approval.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty { ScrollView(.horizontal, showsIndicators: false) { Text(summary).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5)) }
             if let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
                 DisclosureGroup(isExpanded: $showRaw) {
                     ScrollView([.horizontal, .vertical], showsIndicators: false) { Text(rawPretty).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 240).padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5)).padding(.top, 4)

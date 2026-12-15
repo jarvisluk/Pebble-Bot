@@ -36,8 +36,7 @@ struct StageDesktopGridView: View {
             } else { baseGrid }
         }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
         .task(id: "\(isActive)-\(windowVisible)") {
-            guard isActive, windowVisible else { client.disconnect(); return }
-            await refreshDirectory()
+            guard isActive, windowVisible else { client.disconnect(); return }; await refreshDirectory()
             reconnectStream()
         }.onChange(of: splitMode) { _, _ in
             guard isActive, windowVisible else { return }

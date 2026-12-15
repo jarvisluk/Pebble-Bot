@@ -366,6 +366,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PATCH /api/bots/{id}/routines/{routineId}", s.handleUpdateRoutineWithMeta)
 	mux.HandleFunc("DELETE /api/bots/{id}/routines/{routineId}", s.handleDeleteRoutineWithTombstone)
 	mux.HandleFunc("POST /api/bots/{id}/routines/{routineId}/run", s.handleRunRoutine)
+	mux.HandleFunc("POST /api/bots/{id}/routines/{routineId}/ack-error", s.handleAckRoutineError)
+	mux.HandleFunc("POST /api/bots/{id}/routines/ack-errors", s.handleAckAllRoutineErrors)
 	mux.HandleFunc("GET /api/bots/{id}/routine-runs", s.handleListRoutineRuns)
 	mux.HandleFunc("GET /api/bots/{id}/tasks", s.handleListBotTasks)
 	mux.HandleFunc("POST /api/bots/{id}/tasks", s.handleSpawnTask)

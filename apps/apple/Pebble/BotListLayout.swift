@@ -5,10 +5,7 @@ enum BotManualEntry: Codable, Equatable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self); let type = try c.decode(String.self, forKey: .type); let id = try c.decode(String.self, forKey: .id); switch type { case "group": self = .group(id); default: self = .bot(id) }
     }
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .bot(let id): try c.encode("bot", forKey: .type); try c.encode(id, forKey: .id); case .group(let id): try c.encode("group", forKey: .type); try c.encode(id, forKey: .id)
-        }
+        var c = encoder.container(keyedBy: CodingKeys.self); switch self { case .bot(let id): try c.encode("bot", forKey: .type); try c.encode(id, forKey: .id); case .group(let id): try c.encode("group", forKey: .type); try c.encode(id, forKey: .id) }
     }
 }
 enum BotDragPayload: Equatable {

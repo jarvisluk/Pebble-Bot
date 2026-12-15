@@ -20,6 +20,6 @@ struct StageBotSwitcherMenuContent: View {
 struct StageBotSwitcher: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var selectedBotId: String; var onSelect: (String) -> Void; private var currentIndex: Int { hub.bots.firstIndex(where: { $0.id == selectedBotId }) ?? -1 }; private var currentBot: BotStatus? { currentIndex >= 0 ? hub.bots[currentIndex] : nil }
     var body: some View {
-        if let bot = currentBot { let avatarImg = botAvatarMenuImage(id: bot.id, size: 18, index: currentIndex, avatar: bot.avatar, color: bot.color, eye: p.eye); HubToolbarImageMenu(title: bot.displayName, image: avatarImg, fallbackSystemImage: "bubble.left", helpText: hub.t("deskSwitchBot")) { StageBotSwitcherMenuContent(selectedBotId: bot.id, onSelect: onSelect) }.sensoryFeedback(.selection, trigger: selectedBotId) }
+        if let bot = currentBot { let avatarImg = botAvatarMenuImage(id: bot.id, size: 20, index: currentIndex, avatar: bot.avatar, color: bot.color, eye: p.eye); HubToolbarImageMenu(title: bot.displayName, image: avatarImg, fallbackSystemImage: "bubble.left", helpText: hub.t("deskSwitchBot")) { StageBotSwitcherMenuContent(selectedBotId: bot.id, onSelect: onSelect) }.sensoryFeedback(.selection, trigger: selectedBotId) }
     }
 }

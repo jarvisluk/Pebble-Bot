@@ -252,7 +252,7 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			afterMsgID = n
 		}
 	}
-	afterRunAt, hasSessionParam, afterSessionAt, excludeOrigin, limit := strings.TrimSpace(r.URL.Query().Get("afterRunAt")), r.URL.Query().Has("afterSessionAt"), strings.TrimSpace(r.URL.Query().Get("afterSessionAt")), strings.TrimSpace(r.URL.Query().Get("excludeOrigin")), 500
+	afterRunAt, afterAckAt, hasSessionParam, afterSessionAt, excludeOrigin, limit := strings.TrimSpace(r.URL.Query().Get("afterRunAt")), strings.TrimSpace(r.URL.Query().Get("afterAckAt")), r.URL.Query().Has("afterSessionAt"), strings.TrimSpace(r.URL.Query().Get("afterSessionAt")), strings.TrimSpace(r.URL.Query().Get("excludeOrigin")), 500
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
 		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 1000 {
 			limit = n
@@ -265,6 +265,11 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	runs, nextRun, err := store.ExportRoutineRunsSince(afterRunAt, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	acks, nextAck, err := store.ExportRoutineErrorAcksSince(afterAckAt, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -296,7 +301,7 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, state.SyncDelta{Messages: msgs, NextMsgCursor: nextMsg, RoutineRuns: runs, NextRunCursor: nextRun, Sessions: sessions, NextSessionCursor: nextSession})
+	writeJSON(w, http.StatusOK, state.SyncDelta{Messages: msgs, NextMsgCursor: nextMsg, RoutineRuns: runs, NextRunCursor: nextRun, RoutineErrorAcks: acks, NextAckCursor: nextAck, Sessions: sessions, NextSessionCursor: nextSession})
 }
 func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
@@ -327,10 +332,15 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if msgIns > 0 || runIns > 0 || sessIns > 0 {
+	ackIns, err := store.ImportRoutineErrorAcks(delta.RoutineErrorAcks)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "sessionsSynced": sessIns})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns})
 }
 func (s *HTTPServer) handleSyncPeerPull(w http.ResponseWriter, r *http.Request) {
 	s.handleSyncPeer(w, r, true)
@@ -361,14 +371,20 @@ func samePeerOrigin(a, b string) bool {
 	}
 	ua, errA := url.Parse(a)
 	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil || ua.Scheme == "" || ub.Scheme == "" || ua.Host == "" || ub.Host == "" || !strings.EqualFold(ua.Scheme, ub.Scheme) {
+	if errA != nil || errB != nil || ua.Scheme == "" || ub.Scheme == "" || ua.Host == "" || ub.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(ua.Scheme, ub.Scheme) {
 		return false
 	}
 	normPort := func(u *url.URL) string {
 		if p := u.Port(); p != "" {
 			return p
 		}
-		return zzPick(strings.EqualFold(u.Scheme, "https"), "443", "80")
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
 	}
 	return strings.EqualFold(ua.Hostname(), ub.Hostname()) && normPort(ua) == normPort(ub)
 }
@@ -499,7 +515,10 @@ func effectiveAutoSyncInterval(intervalSec int) time.Duration {
 		return defaultAutoSyncInterval
 	}
 	d := time.Duration(intervalSec) * time.Second
-	return zzPick(d < minAutoSyncInterval, minAutoSyncInterval, d)
+	if d < minAutoSyncInterval {
+		return minAutoSyncInterval
+	}
+	return d
 }
 func (s *HTTPServer) autoSyncInterval() time.Duration {
 	s.autoSyncMu.Lock()
@@ -565,7 +584,10 @@ func (s *HTTPServer) runAutoSyncLoop(ctx context.Context) {
 	}
 }
 func (s *HTTPServer) runAutoSyncCycle(ctx context.Context) int {
-	if ctx == nil || ctx.Err() != nil || !s.autoSyncInFlight.CompareAndSwap(false, true) {
+	if ctx == nil || ctx.Err() != nil {
+		return 0
+	}
+	if !s.autoSyncInFlight.CompareAndSwap(false, true) {
 		return 0
 	}
 	defer s.autoSyncInFlight.Store(false)

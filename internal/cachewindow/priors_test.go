@@ -11,15 +11,24 @@ func TestLookupPrior(t *testing.T) {
 		target    Target
 		wantTTL   int
 		wantFound bool
-	}{{name: "codex native 1h", target: NormalizeTarget("codex", "openai", "gpt-5.4", ""), wantTTL: 3600, wantFound: true}, {name: "claude default 5m", target: NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), wantTTL: 300, wantFound: true}, {name: "opencode deepseek 1h", target: NormalizeTarget("opencode", "deepseek", "deepseek-chat", ""), wantTTL: 3600, wantFound: true}, {name: "pi google gemini 5m", target: NormalizeTarget("pi", "google", "gemini-2.5-pro", ""), wantTTL: 300, wantFound: true}, {name: "unknown fallback", target: NormalizeTarget("custom", "mystery", "foo-1", ""), wantTTL: 0, wantFound: false}}
+	}{
+		{name: "codex native 1h", target: NormalizeTarget("codex", "openai", "gpt-5.4", ""), wantTTL: 3600, wantFound: true}, {name: "claude default 5m", target: NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), wantTTL: 300, wantFound: true}, {name: "opencode deepseek 1h", target: NormalizeTarget("opencode", "deepseek", "deepseek-chat", ""), wantTTL: 3600, wantFound: true}, {name: "pi google gemini 5m", target: NormalizeTarget("pi", "google", "gemini-2.5-pro", ""), wantTTL: 300, wantFound: true},
+		{name: "pi gemini-4-neon does not hit agy override", target: NormalizeTarget("pi", "google", "gemini-4-neon", ""), wantTTL: 300, wantFound: true}, {name: "opencode gemini-4-neon does not hit agy override", target: NormalizeTarget("opencode", "google", "gemini-4-neon-medium", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-4-neon-medium 1h", target: NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""), wantTTL: 3600, wantFound: true}, {name: "agy gemini-4-neon-medium inferred provider 1h", target: Target{Harness: "agy", Model: "gemini-4-neon-medium"}, wantTTL: 3600, wantFound: true},
+		{name: "agy gemini-pro-orchestrator 10m", target: NormalizeTarget("agy", "gemini", "gemini-pro-orchestrator", ""), wantTTL: 600, wantFound: true}, {name: "agy gemini-4-hydrogen-medium 5m", target: NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-flash-worker-agy 5m", target: NormalizeTarget("agy", "google", "gemini-flash-worker-agy", ""), wantTTL: 300, wantFound: true}, {name: "agy gemini-3.8-flash 5m", target: NormalizeTarget("agy", "google", "gemini-3.8-flash", ""), wantTTL: 300, wantFound: true},
+		{name: "agy deepseek keeps 1h", target: NormalizeTarget("agy", "deepseek", "deepseek-chat", ""), wantTTL: 3600, wantFound: true}, {name: "grok keeps 5m", target: NormalizeTarget("grok", "", "grok-3", ""), wantTTL: 300, wantFound: true}, {name: "unknown fallback", target: NormalizeTarget("custom", "mystery", "foo-1", ""), wantTTL: 0, wantFound: false},
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := LookupPrior(tc.target)
 			tbFailIf(t, p.Known != tc.wantFound, "Known=%v, want %v (prior=%+v)", p.Known, tc.wantFound, p)
-			tbLazyF(t, p.Known && p.TTLSec != tc.wantTTL, "TTLSec=%d, want %d", func() []any { return []any{p.TTLSec, tc.wantTTL} })
+			if p.Known && p.TTLSec != tc.wantTTL {
+				t.Fatalf("TTLSec=%d, want %d", p.TTLSec, tc.wantTTL)
+			}
 			tbFailIf(t, p.ReadCostFactor <= 0 || p.WriteCostFactor < 1.0, "invalid cost factors: %+v", p)
 		})
 	}
+	agyNeon := LookupPrior(NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""))
+	tbFailIf(t, agyNeon.ReadCostFactor != 0.25 || agyNeon.WriteCostFactor != 1.00 || agyNeon.Write1hCostFactor != 1.00 || !agyNeon.TelemetrySupported || !agyNeon.Known, "unexpected agy neon prior fields: %+v", agyNeon)
 }
 func TestResolveTTLPriorityChain(t *testing.T) {
 	codexTarget, claudeTarget, unknownTarget := NormalizeTarget("codex", "openai", "gpt-5.4", ""), NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), NormalizeTarget("custom", "unknown", "m1", "")

@@ -18,7 +18,9 @@ func TestClassifyHit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			usable, hit, ratio := ClassifyHit(tc.prevCtx, tc.totalIn, tc.cacheRead, tc.cacheWrite, tc.supported)
 			tbFailIf(t, usable != tc.wantUsable || hit != tc.wantHit, "ClassifyHit() = (usable=%v, hit=%v, ratio=%.3f), want (usable=%v, hit=%v)", usable, hit, ratio, tc.wantUsable, tc.wantHit)
-			tbLazyF(t, usable && (ratio < tc.minRatio-1e-6 || ratio > tc.maxRatio+1e-6), "ratio = %.4f, want in [%.4f, %.4f]", func() []any { return []any{ratio, tc.minRatio, tc.maxRatio} })
+			if usable && (ratio < tc.minRatio-1e-6 || ratio > tc.maxRatio+1e-6) {
+				t.Fatalf("ratio = %.4f, want in [%.4f, %.4f]", ratio, tc.minRatio, tc.maxRatio)
+			}
 		})
 	}
 }
@@ -86,6 +88,14 @@ func TestDecideRotationRules(t *testing.T) {
 		tbFailIf(t, !dHeavy.ShouldRotate || dHeavy.Reason != "cost_optimal_uncertain_zone", "heavy uncertain zone: got %+v, want rotate (cost_optimal_uncertain_zone)", dHeavy)
 		dClose := DecideRotation(RotationInput{Profile: bracketed, IdleSec: 296, CurrentContextTokens: 40000, EstSeedTokens: 24000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true})
 		tbFailIf(t, dClose.ShouldRotate || dClose.Reason != "cache_likely_warm", "cost-unfavorable uncertain zone: got %+v, want keep (cache_likely_warm)", dClose)
+	})
+	t.Run("manual ttl skips stale profile uncertain zone", func(t *testing.T) {
+		d := DecideRotation(RotationInput{Profile: bracketed, IdleSec: 296, CurrentContextTokens: 100000, EstSeedTokens: 5000, MinRotateTokens: 24000, FallbackTTLSec: 300, ManualTTLSec: 1800, AutoRotateEnabled: true})
+		tbFailIf(t, d.ShouldRotate || d.Reason != "cache_likely_warm" || d.TTLSource != TTLSourceManual || d.EffectiveTTLSec != 1800, "manual ttl inside stale uncertain zone: got %+v, want keep (cache_likely_warm, manual, 1800)", d)
+	})
+	t.Run("response 1h ttl skips stale profile uncertain zone", func(t *testing.T) {
+		d := DecideRotation(RotationInput{Profile: bracketed, IdleSec: 296, CurrentContextTokens: 100000, EstSeedTokens: 5000, MinRotateTokens: 24000, FallbackTTLSec: 300, SessionCacheTTLSec: 3600, AutoRotateEnabled: true})
+		tbFailIf(t, d.ShouldRotate || d.Reason != "cache_hot_response_ttl" || d.TTLSource != TTLSourceResponse1h || d.EffectiveTTLSec != 3600, "response 1h ttl inside stale uncertain zone: got %+v, want keep (cache_hot_response_ttl, response_1h, 3600)", d)
 	})
 	t.Run("unknown profile falls back to fallbackTTLSec", func(t *testing.T) {
 		unknown := Profile{Status: StatusUnknown}

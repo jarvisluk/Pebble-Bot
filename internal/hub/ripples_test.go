@@ -76,7 +76,7 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 	msgs, _ := h.Messages("ops", 10)
 	foundStage := false
 	for _, m := range msgs {
-		tbIf(m.Stage != nil && m.Stage.Kind == "ripple" && m.Stage.RippleID == r.ID, func() { foundStage = true })
+		zzSet(m.Stage != nil && m.Stage.Kind == "ripple" && m.Stage.RippleID == r.ID, &foundStage, true)
 	}
 	tbFailIf(t, !foundStage, "expected ripple Stage jump card in bot timeline")
 	vMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "verifier", Role: state.TaskRoleVerifier, Brief: "Stand by to verify parser work."})
@@ -92,20 +92,22 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 		defer mu.Unlock()
 		vTurns := 0
 		for _, c := range calls {
-			tbIf(strings.HasPrefix(c, "verifier:"), func() { vTurns++ })
+			if strings.HasPrefix(c, "verifier:") {
+				vTurns++
+			}
 		}
 		return vTurns >= 2 && coordWoken
 	})
 	mu.Lock()
 	reused := false
 	for _, c := range calls {
-		tbIf(c == "verifier:rt_verifier_1", func() { reused = true })
+		zzSet(c == "verifier:rt_verifier_1", &reused, true)
 	}
 	mu.Unlock()
 	tbFailIf(t, !reused, "expected verifier to reuse runtimeSessionId rt_verifier_1, calls=%v", calls)
 	mentions, hasVerifierMention := tbVal(h.ListBotMentions(ctx, "ops", "ver", 10))(t, "ListBotMentions: %v"), false
 	for _, mc := range mentions {
-		tbIf(mc.Kind == "member" && mc.Value == "verifier", func() { hasVerifierMention = true })
+		zzSet(mc.Kind == "member" && mc.Value == "verifier", &hasVerifierMention, true)
 	}
 	tbFailIf(t, !hasVerifierMention, "expected active ripple member @verifier in mentions, got %+v", mentions)
 	closedStatus := state.RippleStatusCompleted
@@ -195,7 +197,9 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 	})
 	diff, err := h.GetTaskDiff(ctx, members[0].ID)
 	tbFailIf(t, err != nil, "GetTaskDiff: %v", err)
-	tbLazyF(t, len(diff.Files) != 1 || diff.Files[0].Path != "feature.txt", "expected only feature.txt in worker incremental diff, got %+v", func() []any { return []any{diff.Files} })
+	if len(diff.Files) != 1 || diff.Files[0].Path != "feature.txt" {
+		t.Fatalf("expected only feature.txt in worker incremental diff, got %+v", diff.Files)
+	}
 	tbFailIf(t, tbDrop1(h.RetireRippleMember(ctx, r.ID, "editor", false)) == nil, "expected retire guard to block unlanded worktree edits")
 	landRes, err := h.LandRippleMember(ctx, r.ID, "editor", true)
 	tbFailIf(t, err != nil, "LandRippleMember: %v", err)
@@ -212,7 +216,9 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		kind: "cmdfake",
 		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 			mu.Lock()
-			tbIf(opts.ExtraEnv["PEBBLE_TASK_ID"] == "", func() { coordPrompts = append(coordPrompts, opts.Prompt) })
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				coordPrompts = append(coordPrompts, opts.Prompt)
+			}
 			mu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_cmd", Text: "ack"}, nil
 		},
@@ -240,7 +246,9 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		posts, _ := h.ListRipplePosts(ripples[0].ID, state.RipplePostFilter{})
 		n := 0
 		for _, p := range posts {
-			tbIf(p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Watchdog notice"), func() { n++ })
+			if p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "Watchdog notice") {
+				n++
+			}
 		}
 		return n
 	}
@@ -342,7 +350,7 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	posts, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
 	foundTargetPost := false
 	for _, p := range posts {
-		tbIf(p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "feat/ripple-int") && strings.Contains(p.Body, landRes.CommitSHA[:7]), func() { foundTargetPost = true })
+		zzSet(p.AuthorKind == state.RippleAuthorSystem && strings.Contains(p.Body, "feat/ripple-int") && strings.Contains(p.Body, landRes.CommitSHA[:7]), &foundTargetPost, true)
 	}
 	tbFailIf(t, !foundTargetPost, "expected system board post with targetBranch and commit SHA, posts=%+v", posts)
 	cMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "cleanw", Role: state.TaskRoleWorker, Brief: "Inspect without editing"})
@@ -408,9 +416,8 @@ func TestRippleAddMembersPreValidationAndNonGitFallback(t *testing.T) {
 	tbFailIf(t, err != nil, "CreateRipple non-git: %v", err)
 	postsBefore, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
 	tbFailNowIf(t, tbDrop1(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "badwt", Role: state.TaskRoleWorker, Isolation: state.TaskIsolationWorktree, Brief: "Should never appear on board"})) == nil, "expected explicit isolation=worktree in non-git dir to fail")
-	if postsAfter, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{}); len(postsAfter) != len(postsBefore) {
-		t.Fatalf("failed AddRippleMembers leaked %d board posts", len(postsAfter)-len(postsBefore))
-	}
+	postsAfter, _ := h.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	tbFailIf(t, len(postsAfter) != len(postsBefore), "failed AddRippleMembers leaked %d board posts", len(postsAfter)-len(postsBefore))
 	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "plain", Role: state.TaskRoleWorker, Brief: "Work in non-git dir"})
 	tbFailIf(t, err != nil || len(members) != 1 || members[0].Isolation != state.TaskIsolationCurrent, "expected non-git worker fallback to current, got %+v err=%v", members, err)
 }
@@ -489,7 +496,9 @@ func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
 	remoteTask := state.BotTask{ID: "tsk_remote_upd", BotID: "ops", Kind: state.TaskKindWorker, Status: state.TaskStatusWaiting, DeviceID: "remote-node-1", Harness: "claude", Model: "sonnet"}
 	tbMust(t, tbDrop1(store.CreateBotTask(remoteTask)))
 	h.tasksMu.Lock()
-	tbIf(h.remoteTasks == nil, func() { h.remoteTasks = make(map[string]*remoteTaskBridge) })
+	if h.remoteTasks == nil {
+		h.remoteTasks = make(map[string]*remoteTaskBridge)
+	}
 	h.remoteTasks[remoteTask.ID] = &remoteTaskBridge{taskID: remoteTask.ID}
 	h.tasksMu.Unlock()
 	remoteOnlyHarness, remoteNewModel := "remote-only-harness", "remote-v2"
@@ -545,7 +554,8 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	h.registry.Register(backup)
 	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Cursor Durability", Goal: "No swallowed mentions"})
 	tbMust(t, err)
-	members := tbVal(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "verifier", Role: state.TaskRoleVerifier, Brief: "Verify work"}))(t)
+	members, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "verifier", Role: state.TaskRoleVerifier, Brief: "Verify work"})
+	tbMust(t, err)
 	verifierID := members[0].ID
 	waitCondition(t, 4*time.Second, "verifier initial completed", func() bool {
 		tk, gerr := h.GetTask(verifierID)
@@ -556,7 +566,8 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	mu.Lock()
 	failNext = true
 	mu.Unlock()
-	p1 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier please inspect patch one"}))(t)
+	p1, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier please inspect patch one"})
+	tbMust(t, err)
 	waitCondition(t, 4*time.Second, "verifier paused_quota", func() bool {
 		tk, gerr := h.GetTask(verifierID)
 		return gerr == nil && tk.Status == state.TaskStatusPausedQuota
@@ -569,7 +580,8 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	}
 	pendAfterFail, _ := store.ListPendingDeliveries(state.DeliveryTargetTask, verifierID, 20)
 	tbFailIf(t, len(pendAfterFail) != 1 || pendAfterFail[0].BoardSeq != p1.Seq, "expected unconsumed ripple delivery preserved in pending, got %+v", pendAfterFail)
-	p2 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier also inspect patch two"}))(t)
+	p2, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier also inspect patch two"})
+	tbMust(t, err)
 	tbMustf(t, tbDrop1(h.SwitchRippleMemberModel(ctx, r.ID, "verifier", RippleModelSwitchRequest{Harness: "rcursorbackup", Model: "backup-1"})), "SwitchRippleMemberModel: %v")
 	waitCondition(t, 4*time.Second, "verifier completed after backup consumption", func() bool {
 		tk, gerr := h.GetTask(verifierID)
@@ -589,10 +601,13 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	blockTurn = true
 	promptsBeforeStorm := len(verifierPrompts)
 	mu.Unlock()
-	pBlock := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier start blocking turn"}))(t)
+	pBlock, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier start blocking turn"})
+	tbMust(t, err)
 	<-turnEntered
-	pStorm1 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier storm item one"}))(t)
-	tbMust(t, tbDrop1(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "intermediate context note", SuppressWake: true})))
+	pStorm1, err := h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier storm item one"})
+	tbMust(t, err)
+	_, err = h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "intermediate context note", SuppressWake: true})
+	tbMust(t, err)
 	pStorm2, pStorm3 := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier storm item two"}))(t), tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorUser, AuthorAlias: "user", Body: "@verifier storm item three"}))(t)
 	_ = pBlock
 	_ = pStorm1
@@ -611,15 +626,16 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	coalesced := stormPrompts[1]
 	for _, want := range []string{"storm item one", "intermediate context note", "storm item two", "storm item three"} {
 		tbFailIf(t, !strings.Contains(coalesced, want), "expected coalesced digest to include %q, got:\n%s", want, coalesced)
-		tbLazyF(t, strings.Count(coalesced, want) != 1, "expected %q exactly once (deduplicated), got %d in:\n%s", func() []any { return []any{want, strings.Count(coalesced, want), coalesced} })
+		if strings.Count(coalesced, want) != 1 {
+			t.Fatalf("expected %q exactly once (deduplicated), got %d in:\n%s", want, strings.Count(coalesced, want), coalesced)
+		}
 	}
 	beforeCoord, _ := h.GetRipple(r.ID)
 	bogusRipple := *beforeCoord
 	bogusRipple.BotID = "missing-bot"
 	h.wakeRippleCoordinator(bogusRipple, *pStorm3)
-	if afterFailedCoord, _ := h.GetRipple(r.ID); afterFailedCoord.CoordinatorReadSeq != beforeCoord.CoordinatorReadSeq {
-		t.Fatalf("CoordinatorReadSeq advanced despite failed SendAsync: before=%d after=%d", beforeCoord.CoordinatorReadSeq, afterFailedCoord.CoordinatorReadSeq)
-	}
+	afterFailedCoord, _ := h.GetRipple(r.ID)
+	tbFailIf(t, afterFailedCoord.CoordinatorReadSeq != beforeCoord.CoordinatorReadSeq, "CoordinatorReadSeq advanced despite failed SendAsync: before=%d after=%d", beforeCoord.CoordinatorReadSeq, afterFailedCoord.CoordinatorReadSeq)
 }
 func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T) {
 	t.Parallel()
@@ -684,7 +700,9 @@ func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T
 	mu.Unlock()
 	tbFailIf(t, c2.harness != "rhb" || c2.sessionID != "" || !strings.Contains(c2.prompt, "Continued on harness rhb"), "unexpected Turn 2 on B: %+v", c2)
 	tbFailIf(t, c3.harness != "rha" || c3.sessionID != "rt_rha_1", "expected Turn 3 back on A to resume rt_rha_1, got %+v", c3)
-	tbLazyF(t, !strings.Contains(c3.prompt, "Delta turns since your last turn") || !strings.Contains(c3.prompt, "rhb-fixed-tests"), "expected Turn 3 delta handoff with B's reply, got:\n%s", func() []any { return []any{c3.prompt} })
+	if !strings.Contains(c3.prompt, "Delta turns since your last turn") || !strings.Contains(c3.prompt, "rhb-fixed-tests") {
+		t.Fatalf("expected Turn 3 delta handoff with B's reply, got:\n%s", c3.prompt)
+	}
 }
 func TestRipplePromptsUseCLIToolsNotNonCoreMCP(t *testing.T) {
 	t.Parallel()
@@ -754,7 +772,7 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	mu.Lock()
 	gotCoordPrompt := coordPrompts[len(coordPrompts)-1]
 	mu.Unlock()
-	tbFailIf(t, !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees"), "expected Coordinator Reminder to include --remove-worktree and --cleanup-worktrees, got:\n%s", gotCoordPrompt)
+	tbFailIf(t, !strings.Contains(gotCoordPrompt, "--remove-worktree") || !strings.Contains(gotCoordPrompt, "--cleanup-worktrees") || !strings.Contains(gotCoordPrompt, "plain language"), "expected Coordinator Reminder to include --remove-worktree, --cleanup-worktrees, and plain language guidance, got:\n%s", gotCoordPrompt)
 	if res, err := h.LandRippleMember(ctx, r.ID, "landedw", false); err != nil || !res.Landed || res.RemovedWorktree {
 		t.Fatalf("LandRippleMember(removeWorktree=false): res=%+v err=%v", res, err)
 	}
@@ -848,7 +866,9 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 				shouldBlock := blockNextCoord
 				blockNextCoord = false
 				entered, release := coordEntered, releaseCoord
-				tbIf(!shouldBlock, func() { coordPrompts = append(coordPrompts, opts.Prompt) })
+				if !shouldBlock {
+					coordPrompts = append(coordPrompts, opts.Prompt)
+				}
 				mu.Unlock()
 				if shouldBlock {
 					close(entered)
@@ -879,7 +899,7 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 				return
 			}
 			seqMu.Lock()
-			tbIf(p.Seq > maxBurstSeq, func() { maxBurstSeq = p.Seq })
+			zzSet(p.Seq > maxBurstSeq, &maxBurstSeq, p.Seq)
 			seqMu.Unlock()
 		}()
 	}
@@ -903,8 +923,12 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 	tbFailIf(t, len(burstPrompts) != 1, "expected exactly 1 consolidated coordinator turn for 4 concurrent posts, got %d", len(burstPrompts))
 	for i := 1; i <= 4; i++ {
 		want := fmt.Sprintf("worker-%d finished slice #%d cleanly", i, i)
-		tbLazyF(t, !strings.Contains(burstPrompts[0], want), "consolidated coordinator digest missing %q:\n%s", func() []any { return []any{want, burstPrompts[0]} })
-		tbLazyF(t, strings.Count(burstPrompts[0], want) != 1, "expected %q once in consolidated digest, got %d:\n%s", func() []any { return []any{want, strings.Count(burstPrompts[0], want), burstPrompts[0]} })
+		if !strings.Contains(burstPrompts[0], want) {
+			t.Fatalf("consolidated coordinator digest missing %q:\n%s", want, burstPrompts[0])
+		}
+		if strings.Count(burstPrompts[0], want) != 1 {
+			t.Fatalf("expected %q once in consolidated digest, got %d:\n%s", want, strings.Count(burstPrompts[0], want), burstPrompts[0])
+		}
 	}
 	h.setRippleCoordWakeWindow(45 * time.Millisecond)
 	coordEntered, releaseCoord = make(chan struct{}), make(chan struct{})
@@ -940,7 +964,9 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 	mu.Unlock()
 	tbFailIf(t, len(busyFollowUps) != 1, "expected 1 consolidated follow-up turn after busy lane, got %d", len(busyFollowUps))
 	for _, want := range []string{"busy-wave update A", "busy-wave update B", "Member @worker-3 failed: simulated worker crash"} {
-		tbLazyF(t, !strings.Contains(busyFollowUps[0], want), "expected busy-lane follow-up digest to include %q, got:\n%s", func() []any { return []any{want, busyFollowUps[0]} })
+		if !strings.Contains(busyFollowUps[0], want) {
+			t.Fatalf("expected busy-lane follow-up digest to include %q, got:\n%s", want, busyFollowUps[0])
+		}
 	}
 	extraPost := tbVal(h.PostRippleBoard(ctx, r.ID, RipplePostRequest{AuthorKind: state.RippleAuthorWorker, AuthorID: "tsk_w4", AuthorAlias: "worker-4", Kind: state.RipplePostKindUpdate, Body: "@coordinator unread post for failed-send test", SuppressWake: true}))(t)
 	beforeFail, _ := h.GetRipple(r.ID)
@@ -948,9 +974,8 @@ func TestRippleCoordinatorWakeCoalescesConcurrentBurst(t *testing.T) {
 	badRipple.BotID = "nonexistent-bot"
 	h.wakeRippleCoordinator(badRipple, *extraPost)
 	time.Sleep(120 * time.Millisecond)
-	if afterFail, _ := h.GetRipple(r.ID); afterFail.CoordinatorReadSeq != beforeFail.CoordinatorReadSeq {
-		t.Fatalf("CoordinatorReadSeq advanced on failed coalesced SendAsync: before=%d after=%d", beforeFail.CoordinatorReadSeq, afterFail.CoordinatorReadSeq)
-	}
+	afterFail, _ := h.GetRipple(r.ID)
+	tbFailIf(t, afterFail.CoordinatorReadSeq != beforeFail.CoordinatorReadSeq, "CoordinatorReadSeq advanced on failed coalesced SendAsync: before=%d after=%d", beforeFail.CoordinatorReadSeq, afterFail.CoordinatorReadSeq)
 }
 func TestRippleCoordinatorWakeCancelledCleanlyOnHubClose(t *testing.T) {
 	t.Parallel()
@@ -959,7 +984,9 @@ func TestRippleCoordinatorWakeCancelledCleanlyOnHubClose(t *testing.T) {
 	th := &taskTestHarness{
 		kind: "rclosewake",
 		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			tbIf(opts.ExtraEnv["PEBBLE_TASK_ID"] == "", func() { coordCalls.Add(1) })
+			if opts.ExtraEnv["PEBBLE_TASK_ID"] == "" {
+				coordCalls.Add(1)
+			}
 			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_close", Text: "ok"}, nil
 		},
 	}
@@ -1021,8 +1048,11 @@ func TestRippleCoordinatorSummaryChangedFilesAndOverlapAlert(t *testing.T) {
 	}
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) { cfg.Bots[0].Workspace = repo })
 	ctx := context.Background()
-	r := tbVal(h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Auth & Billing", Goal: "Refactor auth and billing concurrently", Workdir: repo}))(t)
-	mAuth, mBill := tbVal(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "auth", Role: state.TaskRoleWorker, Brief: "Refactor auth"}))(t), tbVal(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "billing", Role: state.TaskRoleWorker, Brief: "Update billing"}))(t)
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: "ops", Title: "Auth & Billing", Goal: "Refactor auth and billing concurrently", Workdir: repo})
+	tbMust(t, err)
+	mAuth, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "auth", Role: state.TaskRoleWorker, Brief: "Refactor auth"})
+	tbMust(t, err)
+	mBill := tbVal(h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "billing", Role: state.TaskRoleWorker, Brief: "Update billing"}))(t)
 	for _, id := range []string{mAuth[0].ID, mBill[0].ID} {
 		waitCondition(t, 5*time.Second, "worker completed: "+id, func() bool {
 			tk, gErr := h.GetTask(id)

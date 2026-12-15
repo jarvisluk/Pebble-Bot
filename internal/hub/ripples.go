@@ -593,7 +593,8 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 						dirty = rl.Items[0].DirtyFiles
 					}
 					if dirty > 0 {
-						alias := cmp.Or(strings.TrimSpace(m.Alias), m.ID)
+						alias := strings.TrimSpace(m.Alias)
+						alias = cmp.Or(alias, m.ID)
 						preserved = append(preserved, preservedDirtyMember{alias: alias, taskID: m.ID, branch: m.WorktreeBranch, dirtyFiles: dirty})
 						continue
 					}
@@ -635,7 +636,8 @@ func (h *Hub) UpdateRipple(ctx context.Context, rippleID string, req RippleUpdat
 						dirty = n
 					}
 					if dirty > 0 {
-						alias := cmp.Or(strings.TrimSpace(m.Alias), m.ID)
+						alias := strings.TrimSpace(m.Alias)
+						alias = cmp.Or(alias, m.ID)
 						preserved = append(preserved, preservedDirtyMember{alias: alias, taskID: m.ID, branch: m.WorktreeBranch, dirtyFiles: dirty})
 						continue
 					}
@@ -867,7 +869,8 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 			return nil, err
 		}
 	}
-	targetHarness := cmp.Or(strings.TrimSpace(req.Harness), bot.Harness)
+	targetHarness := strings.TrimSpace(req.Harness)
+	targetHarness = cmp.Or(targetHarness, bot.Harness)
 	if !remote {
 		if _, err := h.registry.Get(targetHarness); err != nil {
 			return nil, err
@@ -1475,7 +1478,10 @@ func (h *Hub) isBotLaneBusyOrQueued(botID string) bool {
 	return lane.busy.Load() || lane.queued.Load() > 0
 }
 func (h *Hub) wakeRippleCoordinator(r state.Ripple, latest state.RipplePost) {
-	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil || strings.TrimSpace(r.ID) == "" {
+	if h == nil || h.isClosed() || h.IsDraining() || h.store == nil {
+		return
+	}
+	if strings.TrimSpace(r.ID) == "" {
 		return
 	}
 	if h.bgCtx == nil {
@@ -1600,7 +1606,7 @@ func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
 	if memberSummary != "" {
 		summaryBlock = "\n\n" + memberSummary
 	}
-	coordinatorPrompt := fmt.Sprintf("%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report concisely to the user.]", digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID)
+	coordinatorPrompt := fmt.Sprintf("%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report to the user in plain language (lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked, and use inline code sparingly).]", digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
 		return
@@ -1964,7 +1970,10 @@ func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
 		default:
 			runningCount++
 		}
-		alias, role := cmp.Or(strings.TrimSpace(m.Alias), m.ID), cmp.Or(strings.TrimSpace(m.Role), state.TaskRoleWorker)
+		alias := strings.TrimSpace(m.Alias)
+		alias = cmp.Or(alias, m.ID)
+		role := strings.TrimSpace(m.Role)
+		role = cmp.Or(role, state.TaskRoleWorker)
 		line := fmt.Sprintf("- @%s (%s · %s)", alias, role, m.Status)
 		if m.Isolation == state.TaskIsolationWorktree && (strings.TrimSpace(m.WorktreePath) != "" || strings.TrimSpace(m.CheckpointRef) != "") && m.Status != state.TaskStatusCancelled && m.Status != state.TaskStatusFailed {
 			if diff, derr := h.GetTaskDiff(diffCtx, m.ID); derr == nil && diff != nil && len(diff.Files) > 0 {
@@ -2170,7 +2179,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 	_, _ = h.pruneWorktreesInternal(ctx, WorktreePruneRequest{BotID: botID, IncludeDirty: false}, worktreePruneOpts{now: h.now().UTC(), extraRepos: extraRepos})
 }
 func buildCoordinatorDirectivePrompt(r state.Ripple, userGoal string) string {
-	return strings.Join([]string{fmt.Sprintf("[Ripple Coordinator Mode Active — %s (id=%s)]", r.Title, r.ID), "You are the Coordinator for this Ripple. Keep the main conversation responsive while scoped sub-bots execute in parallel.", "Workflow:", fmt.Sprintf("1. Scope non-overlapping slices and spawn workers via `pebble ripple add --id %s --alias <name> --role worker --brief \"...\"` (workers default to isolated git worktrees on git repos; pass `--isolation current` for read-only tasks). Each worker completes automatically and reports back to you.", r.ID), fmt.Sprintf("2. Do NOT force a reviewer/verifier upfront for simple changes. You decide whether independent review is warranted — upfront or after inspecting changed files — whenever changes touch core capabilities, security/auth/data/protocols, or overlap across workers. When needed, spawn `pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"` (optionally on another harness/model).", r.ID), fmt.Sprintf("3. To request follow-up fixes on a completed member, message it via `pebble ripple post --id %s --body \"@alias ...\"` or `pebble task send --id <taskId> --message \"...\"`.", r.ID), fmt.Sprintf("4. Once satisfied, land worktrees (`pebble ripple land --id %s --alias <name> --remove-worktree`), close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"`, and report concisely to the user.", r.ID, r.ID), "See `.agents/skills/pebble-ripple/SKILL.md` for full coordinator guidelines.", "", "User task:", userGoal}, "\n")
+	return strings.Join([]string{fmt.Sprintf("[Ripple Coordinator Mode Active — %s (id=%s)]", r.Title, r.ID), "You are the Coordinator for this Ripple. Keep the main conversation responsive while scoped sub-bots execute in parallel.", "Workflow:", fmt.Sprintf("1. Scope non-overlapping slices and spawn workers via `pebble ripple add --id %s --alias <name> --role worker --brief \"...\"` (workers default to isolated git worktrees on git repos; pass `--isolation current` for read-only tasks). Each worker completes automatically and reports back to you.", r.ID), fmt.Sprintf("2. Do NOT force a reviewer/verifier upfront for simple changes. You decide whether independent review is warranted — upfront or after inspecting changed files — whenever changes touch core capabilities, security/auth/data/protocols, or overlap across workers. When needed, spawn `pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"` (optionally on another harness/model).", r.ID), fmt.Sprintf("3. To request follow-up fixes on a completed member, message it via `pebble ripple post --id %s --body \"@alias ...\"` or `pebble task send --id <taskId> --message \"...\"`.", r.ID), fmt.Sprintf("4. Once satisfied, land worktrees (`pebble ripple land --id %s --alias <name> --remove-worktree`), close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"`, and report to the user in plain language (lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked).", r.ID, r.ID), "See `.agents/skills/pebble-ripple/SKILL.md` for full coordinator guidelines.", "", "User task:", userGoal}, "\n")
 }
 func (h *Hub) ListActiveRippleMentions(botID string) []MentionCandidate {
 	if h.store == nil {

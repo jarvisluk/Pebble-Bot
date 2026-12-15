@@ -61,7 +61,7 @@ func (e *Estimator) RecomputeProfile(obs []Observation, now time.Time) Profile {
 func (e *Estimator) RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
 	return RecomputeProfileForTarget(target, obs, now)
 }
-func (e *Estimator) HitProbability(p Profile, idleSec, fallbackTTLSec int) float64 {
+func (e *Estimator) HitProbability(p Profile, idleSec int, fallbackTTLSec int) float64 {
 	return HitProbability(p, idleSec, fallbackTTLSec)
 }
 func (e *Estimator) DecideRotation(in RotationInput) RotationDecision { return DecideRotation(in) }
@@ -176,7 +176,13 @@ func isUnsupportedObservations(items []weightedObs, now time.Time) bool {
 	if hasProbeSmokeMiss && !latestHit.After(latestProbeSmoke) {
 		return true
 	}
-	return zzPick(shortMissWeight < unsupportedMinMissWeight || hasSessionTags && len(missSessions) < unsupportedMinSessions || !now.IsZero() && !latestShortMiss.IsZero() && now.Sub(latestShortMiss) > unsupportedExpiry, false, true)
+	if shortMissWeight < unsupportedMinMissWeight {
+		return false
+	}
+	if hasSessionTags && len(missSessions) < unsupportedMinSessions {
+		return false
+	}
+	return !(!now.IsZero() && !latestShortMiss.IsZero() && now.Sub(latestShortMiss) > unsupportedExpiry)
 }
 func observationWeight(o Observation, now time.Time) float64 {
 	base, halfLife := passiveWeight, passiveHalfLife
@@ -243,7 +249,10 @@ func computeUpperBound(items []weightedObs, lowerBound int) int {
 			}
 		}
 	}
-	if len(missTimes) == 0 || totalMissAbove <= 0 || !hasProbeMissAbove && hasTaggedPassiveAbove && len(passiveSessionsAbove) < upperBoundMinSessions {
+	if len(missTimes) == 0 || totalMissAbove <= 0 {
+		return 0
+	}
+	if !hasProbeMissAbove && hasTaggedPassiveAbove && len(passiveSessionsAbove) < upperBoundMinSessions {
 		return 0
 	}
 	minReq := minSupportWeight
@@ -317,7 +326,10 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	if t50 < lowerBound {
 		return lowerBound
 	}
-	return zzPick(t50 > upperBound, upperBound, t50)
+	if t50 > upperBound {
+		return upperBound
+	}
+	return t50
 }
 func computeConfidence(items []weightedObs, totalWeight float64, lowerBound, upperBound, estimatedTTL int, hasProbe bool) float64 {
 	if len(items) == 0 || totalWeight <= 0 {
@@ -349,7 +361,7 @@ func computeConfidence(items []weightedObs, totalWeight float64, lowerBound, upp
 	}
 	return math.Round(conf*1000) / 1000
 }
-func HitProbability(p Profile, idleSec, fallbackTTLSec int) float64 {
+func HitProbability(p Profile, idleSec int, fallbackTTLSec int) float64 {
 	if idleSec <= 0 {
 		return 1.0
 	}
@@ -410,8 +422,11 @@ func effectiveTTLForProfile(p Profile, fallbackTTLSec int) int {
 }
 func DecideRotation(in RotationInput) RotationDecision {
 	resolved := ResolveTTL(ResolveTTLInput{Target: in.Target, Profile: in.Profile, SessionCacheTTLSec: in.SessionCacheTTLSec, ManualTTLSec: in.ManualTTLSec, FallbackTTLSec: in.FallbackTTLSec})
-	effTTL := resolved.TTLSec
+	effTTL, explicitTTL := resolved.TTLSec, resolved.Source == TTLSourceManual || resolved.Source == TTLSourceResponse1h
 	hitProb := HitProbability(in.Profile, in.IdleSec, effTTL)
+	if explicitTTL {
+		hitProb = HitProbability(Profile{}, in.IdleSec, effTTL)
+	}
 	zzSet(resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL, &hitProb, 0.95)
 	decision := func(rotate bool, reason string) RotationDecision {
 		return RotationDecision{ShouldRotate: rotate, Reason: reason, IdleSec: in.IdleSec, EffectiveTTLSec: effTTL, TTLSource: resolved.Source, HitProb: hitProb}
@@ -440,38 +455,40 @@ func DecideRotation(in RotationInput) RotationDecision {
 		}
 		return decision(false, "cache_hot_response_ttl")
 	}
-	if resolved.Source != TTLSourceManual && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
+	if !explicitTTL && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
 		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
 			return decision(true, "warm_bloat_cost")
 		}
 		return decision(false, "cache_hot_lower_bound")
 	}
-	if !resolved.TelemetrySupported && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceProbed {
+	if !resolved.TelemetrySupported && !explicitTTL && resolved.Source != TTLSourceProbed {
 		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
 			return decision(true, "warm_bloat_cost")
 		}
 		return decision(false, "telemetry_unsupported")
 	}
 	requiredMult := confirmedSavingsMultiplier
-	switch {
-	case in.Profile.Status == StatusUnsupported:
-		requiredMult = unsupportedSavingsMult
-	case in.Profile.UpperBoundSec == 0 && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceResponse1h:
-		requiredMult = unlearnedSavingsMultiplier
+	if !explicitTTL {
+		switch {
+		case in.Profile.Status == StatusUnsupported:
+			requiredMult = unsupportedSavingsMult
+		case in.Profile.UpperBoundSec == 0:
+			requiredMult = unlearnedSavingsMultiplier
+		}
 	}
 	zzSet((in.ShortFollowUpGuard || in.ActiveSubtasks) && in.IdleSec < effTTL*3/2 && requiredMult < guardedSavingsMultiplier, &requiredMult, guardedSavingsMultiplier)
 	if in.EstSeedTokens > 0 && in.CurrentContextTokens < int(math.Ceil(float64(in.EstSeedTokens)*requiredMult)) {
 		return decision(false, "insufficient_token_savings")
 	}
 	if in.IdleSec >= effTTL {
-		if needsExploration := in.ExplorationDue && in.Profile.Status != StatusProbed && in.Profile.Status != StatusUnsupported && in.Profile.UpperBoundSec == 0 && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceResponse1h && in.CurrentContextTokens < ExplorationMaxContextToken && in.IdleSec <= effTTL*4; needsExploration {
+		if needsExploration := in.ExplorationDue && !explicitTTL && in.Profile.Status != StatusProbed && in.Profile.Status != StatusUnsupported && in.Profile.UpperBoundSec == 0 && in.CurrentContextTokens < ExplorationMaxContextToken && in.IdleSec <= effTTL*4; needsExploration {
 			d := decision(false, "skipped_for_ttl_exploration")
 			d.UsedExploration = true
 			return d
 		}
 		return decision(true, "cache_expired")
 	}
-	inUncertainZone := in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec
+	inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec
 	if inUncertainZone && hitProb < uncertainRotateProb {
 		cCur, cSeed, readF, writeF := float64(in.CurrentContextTokens), float64(in.EstSeedTokens), resolved.ReadCostFactor, resolved.WriteCostFactor
 		zzSet(readF <= 0, &readF, keepCachedCostFactor)

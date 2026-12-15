@@ -13,7 +13,7 @@ import (
 
 const CurrentProtocol, MinClientProtocol, MinNodeProtocol = 2, 2, 2
 
-var AppVersion = "0.2.121"
+var AppVersion = "0.2.126"
 var MinPeerVersion = "0.2.0"
 var MinNodeVersion = "0.2.0"
 var MinClientVersion = "0.2.0"
