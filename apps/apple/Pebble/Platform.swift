@@ -525,6 +525,54 @@ private final class MacSeamlessTitlebarView: NSView {
 private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
     func makeNSView(context: Context) -> MacSeamlessTitlebarView { MacSeamlessTitlebarView() }; func updateNSView(_ nsView: MacSeamlessTitlebarView, context: Context) { nsView.applyIfNeeded() }
 }
+private final class MacToolbarItemWidthSyncView: NSView {
+    var targetWidth: CGFloat = 0 { didSet { if abs(oldValue - targetWidth) > 0.5 || trackedItemView == nil { scheduleSync() } } }
+    private weak var trackedItemView: NSView?
+    private var widthConstraint: NSLayoutConstraint?
+    private var pendingSync = false
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { detachConstraint() } else { scheduleSync() }
+    }
+    deinit { widthConstraint?.isActive = false }
+    private func detachConstraint() {
+        widthConstraint?.isActive = false; widthConstraint = nil; trackedItemView = nil
+    }
+    func scheduleSync() {
+        guard !pendingSync else { return }; pendingSync = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }; self.pendingSync = false; self.applySync()
+        }
+    }
+    private func applySync() {
+        guard let window, targetWidth > 1 else { return }
+        guard let itemView = window.toolbar?.items.compactMap(\.view).first(where: { self.isDescendant(of: $0) }) else { return }
+        if !itemView.clipsToBounds { itemView.clipsToBounds = true }
+        var changed = false
+        if trackedItemView !== itemView {
+            widthConstraint?.isActive = false
+            let c = itemView.widthAnchor.constraint(equalToConstant: targetWidth)
+            c.priority = .defaultHigh
+            c.isActive = true
+            widthConstraint = c
+            trackedItemView = itemView
+            changed = true
+        } else if let c = widthConstraint, abs(c.constant - targetWidth) > 0.5 {
+            c.constant = targetWidth
+            changed = true
+        }
+        guard changed else { return }
+        itemView.invalidateIntrinsicContentSize()
+        itemView.needsLayout = true
+        itemView.superview?.needsLayout = true
+        itemView.superview?.superview?.needsLayout = true
+    }
+}
+private struct MacToolbarItemWidthSync: NSViewRepresentable {
+    var targetWidth: CGFloat
+    func makeNSView(context: Context) -> MacToolbarItemWidthSyncView { let v = MacToolbarItemWidthSyncView(); v.targetWidth = targetWidth; return v }
+    func updateNSView(_ nsView: MacToolbarItemWidthSyncView, context: Context) { nsView.targetWidth = targetWidth }
+}
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
@@ -995,7 +1043,11 @@ extension View {
     @ViewBuilder func hubStageToolbarTabFrame(tabCount: Int, maxWidth: CGFloat? = nil, contentWidth: CGFloat = 0) -> some View {
         let cap = max(140, maxWidth ?? 560); let fallback = min(cap, CGFloat(max(tabCount, 1)) * 136 + 52)
         let resolved = contentWidth > 1 ? min(cap, max(contentWidth, 88)) : fallback
-        self.frame(width: resolved, alignment: .leading)
+        #if os(macOS)
+        self.frame(width: resolved, alignment: .leading).clipped().background(MacToolbarItemWidthSync(targetWidth: resolved))
+        #else
+        self.frame(width: resolved, alignment: .leading).clipped()
+        #endif
     }
     @ViewBuilder func hubBindWindowFullscreen(controller: PlatformWindowFullscreenController, onSystemChange: @escaping (Bool) -> Void) -> some View {
         #if os(macOS)

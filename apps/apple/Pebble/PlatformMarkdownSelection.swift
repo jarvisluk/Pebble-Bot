@@ -168,7 +168,7 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     }()
     static func measure(_ attributedText: NSAttributedString, proposedWidth: CGFloat?) -> CGSize {
         if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
-        if storage !== attributedText { storage.setAttributedString(attributedText) }
+        storage.setAttributedString(attributedText)
         guard let tc = layoutManager.textContainers.first else { return .zero }
         let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         tc.containerSize = NSSize(width: proposed ?? 10_000, height: CGFloat.greatestFiniteMagnitude)

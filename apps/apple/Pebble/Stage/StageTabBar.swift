@@ -40,7 +40,7 @@ struct StageTabBar<Trailing: View>: View {
             }
         }
         Group {
-            if inToolbar { strip.frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: toolbarStripContentWidth(rowHeight: rowHeight, closeWidth: closeWidth, addInset: pillVerticalInset)) } else {
+            if inToolbar { strip.frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: toolbarStripContentWidth(rowHeight: rowHeight, closeWidth: closeWidth)) } else {
                 HStack(spacing: 4) {
                     strip
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,7 +49,7 @@ struct StageTabBar<Trailing: View>: View {
             }
         }.sensoryFeedback(.selection, trigger: selectionFeedback)
     }
-    private func toolbarStripContentWidth(rowHeight: CGFloat, closeWidth: CGFloat, addInset: CGFloat) -> CGFloat {
+    private func toolbarStripContentWidth(rowHeight: CGFloat, closeWidth: CGFloat) -> CGFloat {
         let pillSpacing: CGFloat = 6; let hPad: CGFloat = inToolbar ? 2 : 12; var pills: CGFloat = 0
         for tab in tabs {
             let active = tab.id == activeTabId
@@ -61,9 +61,8 @@ struct StageTabBar<Trailing: View>: View {
             let width = leading + iconW + 6 + titleW + trailing
             pills += min(inToolbar ? 210 : 230, width)
         }
-        let addWidth = rowHeight + addInset * 2
         let gaps = CGFloat(tabs.count) * pillSpacing
-        return pills + gaps + addWidth + hPad * 2
+        return pills + gaps + rowHeight + hPad * 2
     }
 }
 private struct StageTabTriggerButtonStyle: ButtonStyle {
