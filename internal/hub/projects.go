@@ -3001,7 +3001,7 @@ func (h *Hub) ProjectMirrorDigests() map[string]string {
 	return out
 }
 
-func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[string]string, bool) {
+func fetchPeerMirrorDigests(ctx context.Context, cli *http.Client, baseURL, token string) (map[string]string, bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/api/projects/mirrors/digests", nil)
@@ -3011,7 +3011,10 @@ func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[str
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := peerMirrorDigestClient.Do(req)
+	if cli == nil {
+		cli = peerMirrorDigestClient
+	}
+	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, false
 	}
@@ -3029,6 +3032,45 @@ func fetchPeerMirrorDigests(ctx context.Context, baseURL, token string) (map[str
 }
 
 func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
+	return h.SyncProjectMirrorsFromPeerWithDigests(ctx, peerBaseURL, peerToken, nil, false)
+}
+
+func (h *Hub) ProjectMirrorsNeedSync(ctx context.Context, cli *http.Client, peerBaseURL, peerToken string) (map[string]string, bool, bool) {
+	if h == nil || h.mirrors == nil {
+		return nil, false, false
+	}
+	projects := h.snapshotProjectConfigs()
+	if len(projects) == 0 {
+		return nil, true, false
+	}
+	base := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
+	peerDigests, hasPeerDigests := fetchPeerMirrorDigests(ctx, cli, base, strings.TrimSpace(peerToken))
+	if !hasPeerDigests {
+		for _, proj := range projects {
+			if proj.Relay.EffectiveMode() == project.RelayModeHubMirror {
+				return nil, false, true
+			}
+		}
+		return nil, false, false
+	}
+	for _, proj := range projects {
+		if proj.Relay.EffectiveMode() != project.RelayModeHubMirror {
+			continue
+		}
+		peerDigest, existsOnPeer := peerDigests[proj.ID]
+		localDigest, hasLocal := h.mirrors.MirrorRefsDigest(proj.ID, proj.Relay.EffectiveRefNamespace())
+		if !existsOnPeer && (!hasLocal || localDigest == "") {
+			continue
+		}
+		if existsOnPeer && hasLocal && localDigest == peerDigest {
+			continue
+		}
+		return peerDigests, true, true
+	}
+	return peerDigests, true, false
+}
+
+func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBaseURL, peerToken string, preloadedDigests map[string]string, hasPreloadedDigests bool) (int, error) {
 	if h == nil || h.mirrors == nil {
 		return 0, errors.New("mirror manager unavailable")
 	}
@@ -3066,7 +3108,10 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 		)
 	}
 
-	peerDigests, hasPeerDigests := fetchPeerMirrorDigests(ctx, base, tok)
+	peerDigests, hasPeerDigests := preloadedDigests, hasPreloadedDigests
+	if !hasPeerDigests {
+		peerDigests, hasPeerDigests = fetchPeerMirrorDigests(ctx, nil, base, tok)
+	}
 
 	targets := make([]project.ProjectConfig, 0, len(projects))
 	for _, proj := range projects {

@@ -117,6 +117,44 @@ func (s *Store) SetMeta(key, value string) error {
 	return s.setMetaLocked(key, value)
 }
 
+func (s *Store) SetMetaBatch(pairs map[string]string) error {
+	if s == nil || s.db == nil || len(pairs) == 0 {
+		return nil
+	}
+	if len(pairs) == 1 {
+		for k, v := range pairs {
+			return s.SetMeta(k, v)
+		}
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for k, v := range pairs {
+		if _, err := stmt.Exec(k, v); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if hostVal, ok := pairs["sync_host_id"]; ok {
+		s.hostIDMu.Lock()
+		s.hostID = strings.TrimSpace(hostVal)
+		s.hostIDMu.Unlock()
+	}
+	return nil
+}
+
 func (s *Store) setMetaLocked(key, value string) error {
 	_, err := s.db.Exec(`
 		INSERT INTO meta(key, value) VALUES (?, ?)
@@ -540,8 +578,7 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 
 	var legacyMarker int
 	hasLegacyRows := s.reader().QueryRow(
-		`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != ? LIMIT 1`,
-		len(FixedWidthUTCFormat),
+		`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != 30 LIMIT 1`,
 	).Scan(&legacyMarker) == nil
 
 	if hasLegacyRows {

@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	defaultFastPeerSyncDebounce = 25 * time.Millisecond
+	defaultFastPeerSyncDebounce = 15 * time.Millisecond
 	fastPeerSyncTimeout         = 5 * time.Second
-	fastPeerSyncMaxConcurrency  = 4
+	fastPeerSyncMaxConcurrency  = 8
 	inlineSyncedMsgLimit        = 20
 )
 

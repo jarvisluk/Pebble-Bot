@@ -339,11 +339,11 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 		}
 		tr := &http.Transport{
 			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 32,
 			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
+			ReadBufferSize:      256 * 1024,
+			WriteBufferSize:     256 * 1024,
 		}
 		return &peerTunnelEntry{
 			key:       key,
@@ -360,11 +360,11 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 		}
 		tr := &http.Transport{
 			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 32,
 			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
+			ReadBufferSize:      256 * 1024,
+			WriteBufferSize:     256 * 1024,
 		}
 		return &peerTunnelEntry{
 			key:       key,
@@ -376,11 +376,11 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 
 	case "tailscale":
 		tr := &http.Transport{
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 32,
 			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
+			ReadBufferSize:      256 * 1024,
+			WriteBufferSize:     256 * 1024,
 		}
 		if p.tailscaleDial != nil {
 			targetAddr := dialTarget
@@ -398,11 +398,11 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 
 	default:
 		tr := &http.Transport{
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 32,
 			IdleConnTimeout:     90 * time.Second,
-			ReadBufferSize:      64 * 1024,
-			WriteBufferSize:     64 * 1024,
+			ReadBufferSize:      256 * 1024,
+			WriteBufferSize:     256 * 1024,
 		}
 		return &peerTunnelEntry{
 			key:       key,

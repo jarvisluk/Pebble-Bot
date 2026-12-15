@@ -10,8 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"bot-hub/internal/config"
@@ -118,7 +120,14 @@ func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cache
 		roots = append(roots, config.DefaultMediaRelDir)
 	}
 
-	var files []FileEntry
+	type hashJob struct {
+		idx int
+		abs string
+	}
+	var (
+		files []FileEntry
+		jobs  []hashJob
+	)
 	for _, r := range roots {
 		absRoot, err := rejectSymlinkComponents(projectRoot, r)
 		if err != nil {
@@ -161,23 +170,77 @@ func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cache
 					sum = rec.SHA256
 				}
 			}
-			if sum == "" {
-				sum, err = fileSHA256(p)
-				if err != nil {
-					return nil
-				}
-			}
+			idx := len(files)
 			files = append(files, FileEntry{
 				Path:        rel,
 				Size:        fi.Size(),
 				ModTimeUnix: mtimeUnix,
 				SHA256:      sum,
 			})
+			if sum == "" {
+				jobs = append(jobs, hashJob{idx: idx, abs: p})
+			}
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	if len(jobs) > 0 {
+		failed := make([]bool, len(files))
+		if len(jobs) >= 4 {
+			workers := runtime.GOMAXPROCS(0)
+			if workers < 2 {
+				workers = 2
+			}
+			if workers > 8 {
+				workers = 8
+			}
+			if workers > len(jobs) {
+				workers = len(jobs)
+			}
+			jobCh := make(chan hashJob, len(jobs))
+			for _, j := range jobs {
+				jobCh <- j
+			}
+			close(jobCh)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := range jobCh {
+						sum, err := fileSHA256(j.abs)
+						if err != nil {
+							failed[j.idx] = true
+							continue
+						}
+						files[j.idx].SHA256 = sum
+					}
+				}()
+			}
+			wg.Wait()
+		} else {
+			for _, j := range jobs {
+				sum, err := fileSHA256(j.abs)
+				if err != nil {
+					failed[j.idx] = true
+					continue
+				}
+				files[j.idx].SHA256 = sum
+			}
+		}
+
+		n := 0
+		for i, f := range files {
+			if failed[i] {
+				continue
+			}
+			files[n] = f
+			n++
+		}
+		files = files[:n]
 	}
 
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -339,9 +402,15 @@ func ApplyRemoteFileEntry(
 		if fi.Size() > MaxSyncFileSize {
 			return false, "", fmt.Errorf("local file %q exceeds max sync size (%d bytes)", remote.Path, MaxSyncFileSize)
 		}
-		diskSHA, hErr := fileSHA256(abs)
-		if hErr != nil {
-			return false, "", hErr
+		var diskSHA string
+		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix {
+			diskSHA = rec.SHA256
+		} else {
+			var hErr error
+			diskSHA, hErr = fileSHA256(abs)
+			if hErr != nil {
+				return false, "", hErr
+			}
 		}
 		if !exists || rec.Deleted || rec.SHA256 != diskSHA {
 			if localVC == nil {

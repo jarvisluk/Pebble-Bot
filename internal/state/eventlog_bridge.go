@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"bot-hub/internal/eventlog"
@@ -364,13 +366,21 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 	if err != nil {
 		return ReplayMessagesResult{}, err
 	}
+	return b.ReplayMessageEvents(events)
+}
 
+func (b *EventLogBridge) ReplayMessageEvents(events []eventlog.Event) (ReplayMessagesResult, error) {
+	if b == nil || b.store == nil {
+		return ReplayMessagesResult{}, errors.New("eventlog bridge unavailable")
+	}
 	var (
 		res  ReplayMessagesResult
 		rows []SyncMessageRow
 	)
 	for _, ev := range events {
-		res.LastHLC = ev.HLC
+		if res.LastHLC.IsZero() || ev.HLC.Compare(res.LastHLC) > 0 {
+			res.LastHLC = ev.HLC
+		}
 		if ev.Kind != EventKindMsgAppended {
 			continue
 		}
@@ -594,9 +604,28 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 	if err != nil {
 		return ReplayTaskEventsResult{}, err
 	}
+	return b.ReplayTaskEventSlice(ctx, events)
+}
 
+func (b *EventLogBridge) ReplayTaskEventSlice(ctx context.Context, events []eventlog.Event) (ReplayTaskEventsResult, error) {
+	if b == nil || b.store == nil {
+		return ReplayTaskEventsResult{}, errors.New("eventlog bridge unavailable")
+	}
 	var res ReplayTaskEventsResult
 	if len(events) == 0 {
+		return res, nil
+	}
+
+	var taskEvs []eventlog.Event
+	for _, ev := range events {
+		if res.LastHLC.IsZero() || ev.HLC.Compare(res.LastHLC) > 0 {
+			res.LastHLC = ev.HLC
+		}
+		if ev.Kind == EventKindTaskEvent {
+			taskEvs = append(taskEvs, ev)
+		}
+	}
+	if len(taskEvs) == 0 {
 		return res, nil
 	}
 
@@ -621,11 +650,7 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 	}
 	defer evStmt.Close()
 
-	for _, ev := range events {
-		res.LastHLC = ev.HLC
-		if ev.Kind != EventKindTaskEvent {
-			continue
-		}
+	for _, ev := range taskEvs {
 		res.EventsRead++
 
 		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
@@ -814,111 +839,184 @@ func (b *EventLogBridge) ReplayMediaBlobs(
 	if b == nil || b.log == nil {
 		return ReplayMediaBlobsResult{}, errors.New("eventlog bridge unavailable")
 	}
+	events, err := b.log.QueryAll(ctx, afterHLC, limit)
+	if err != nil {
+		return ReplayMediaBlobsResult{}, err
+	}
+	return b.ReplayMediaBlobEvents(ctx, mediaDir, events, fetchFn)
+}
+
+func (b *EventLogBridge) ReplayMediaBlobEvents(
+	ctx context.Context,
+	mediaDir string,
+	events []eventlog.Event,
+	fetchFn func(ctx context.Context, hash [32]byte) error,
+) (ReplayMediaBlobsResult, error) {
+	if b == nil || b.log == nil {
+		return ReplayMediaBlobsResult{}, errors.New("eventlog bridge unavailable")
+	}
 	dir := strings.TrimSpace(mediaDir)
 	if dir == "" {
 		return ReplayMediaBlobsResult{}, errors.New("mediaDir is required")
 	}
-	events, err := b.log.QueryAll(ctx, afterHLC, limit)
-	if err != nil {
-		return ReplayMediaBlobsResult{}, err
+	if len(events) == 0 {
+		return ReplayMediaBlobsResult{}, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ReplayMediaBlobsResult{}, err
 	}
 
-	var (
-		res        ReplayMediaBlobsResult
-		hadFailure bool
-	)
-	for _, ev := range events {
-		if ctx.Err() != nil {
-			return res, ctx.Err()
-		}
+	type mediaJob struct {
+		idx    int
+		ev     eventlog.Event
+		target string
+		hash   [32]byte
+	}
+	type itemOutcome struct {
+		hlc          eventlog.HLC
+		skipped      bool
+		materialized bool
+		fetched      bool
+		failed       bool
+	}
+	outcomes := make([]itemOutcome, len(events))
+	var jobs []mediaJob
+	var res ReplayMediaBlobsResult
+
+	for i, ev := range events {
+		outcomes[i].hlc = ev.HLC
 		if ev.Kind != EventKindMediaBlob {
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
 			continue
 		}
 		res.EventsRead++
 
 		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
 		if err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		var rec MediaBlobRecord
 		if err := json.Unmarshal(ep.Data, &rec); err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		if strings.TrimSpace(rec.MediaID) == "" {
 			rec.MediaID = strings.TrimSpace(ep.EntityID)
 		}
 		if !IsSafeMediaBlobID(rec.MediaID) {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
 		hash, err := eventlog.ParseBlobHash(rec.BlobHash)
 		if err != nil {
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+			outcomes[i].skipped = true
 			continue
 		}
-
 		target := filepath.Join(dir, rec.MediaID)
-		if info, lerr := os.Lstat(target); lerr == nil {
-			_ = info
-			res.Skipped++
-			if !hadFailure {
-				res.LastHLC = ev.HLC
-			}
+		if _, lerr := os.Lstat(target); lerr == nil {
+			outcomes[i].skipped = true
 			continue
 		} else if !os.IsNotExist(lerr) {
-			res.Failed++
-			hadFailure = true
+			outcomes[i].failed = true
 			continue
 		}
+		jobs = append(jobs, mediaJob{idx: i, ev: ev, target: target, hash: hash})
+	}
 
-		rc, _, err := b.log.GetBlob(ctx, hash)
-		if errors.Is(err, eventlog.ErrBlobNotFound) && fetchFn != nil {
-			if ferr := fetchFn(ctx, hash); ferr == nil {
-				res.Fetched++
-				rc, _, err = b.log.GetBlob(ctx, hash)
-			} else {
-				err = ferr
-			}
+	if len(jobs) > 0 {
+		workers := 8
+		if len(jobs) < workers {
+			workers = len(jobs)
 		}
-		if err != nil {
-			res.Failed++
-			hadFailure = true
-			continue
+		jobCh := make(chan mediaJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
 		}
+		close(jobCh)
 
-		writeErr := writeMediaBlobAtomic(dir, target, rc)
-		_ = rc.Close()
-		if writeErr != nil {
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					if ctx.Err() != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					rc, _, err := b.log.GetBlob(ctx, j.hash)
+					fetched := false
+					if errors.Is(err, eventlog.ErrBlobNotFound) && fetchFn != nil {
+						if ferr := fetchFn(ctx, j.hash); ferr == nil {
+							fetched = true
+							rc, _, err = b.log.GetBlob(ctx, j.hash)
+						} else {
+							err = ferr
+						}
+					}
+					if err != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					writeErr := writeMediaBlobAtomic(dir, j.target, rc)
+					_ = rc.Close()
+					if writeErr != nil {
+						outcomes[j.idx].failed = true
+						continue
+					}
+					outcomes[j.idx].fetched = fetched
+					outcomes[j.idx].materialized = true
+				}
+			}()
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+	}
+
+	hadFailure := false
+	for _, o := range outcomes {
+		if o.skipped {
+			res.Skipped++
+		}
+		if o.fetched {
+			res.Fetched++
+		}
+		if o.materialized {
+			res.Materialized++
+		}
+		if o.failed {
 			res.Failed++
 			hadFailure = true
 			continue
 		}
-		res.Materialized++
-		if !hadFailure {
-			res.LastHLC = ev.HLC
+		if !hadFailure && (res.LastHLC.IsZero() || o.hlc.Compare(res.LastHLC) > 0) {
+			res.LastHLC = o.hlc
 		}
 	}
 	return res, nil
+}
+
+type ReplayAllResult struct {
+	Messages ReplayMessagesResult
+	Tasks    ReplayTaskEventsResult
+	Media    ReplayMediaBlobsResult
+}
+
+func SortEventsByHLC(events []eventlog.Event) []eventlog.Event {
+	if len(events) <= 1 {
+		return events
+	}
+	sorted := make([]eventlog.Event, len(events))
+	copy(sorted, events)
+	sort.Slice(sorted, func(i, j int) bool {
+		if cmp := sorted[i].HLC.Compare(sorted[j].HLC); cmp != 0 {
+			return cmp < 0
+		}
+		return string(sorted[i].ID[:]) < string(sorted[j].ID[:])
+	})
+	return sorted
 }
 
 func writeMediaBlobAtomic(dir, target string, src io.Reader) error {

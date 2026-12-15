@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -24,13 +25,13 @@ const (
 
 	// DefaultRangeThreshold is the maximum range cardinality exchanged directly
 	// as a raw event_id list instead of splitting further.
-	DefaultRangeThreshold = 32
+	DefaultRangeThreshold = 64
 
 	// DefaultSplitFactor is the branching factor when subdividing mismatched ranges.
-	DefaultSplitFactor = 4
+	DefaultSplitFactor = 8
 
 	// DefaultEventBatchSize caps how many signed events are sent per round frame.
-	DefaultEventBatchSize = 128
+	DefaultEventBatchSize = 512
 )
 
 var (
@@ -54,6 +55,7 @@ type ReconcileStats struct {
 	SkippedRanges  int
 	Rounds         int
 	MinReceivedHLC HLC
+	ReceivedEvents []Event
 }
 
 // RangeFingerprint represents a half-open key range [LowerKey, UpperKey) over
@@ -166,17 +168,11 @@ func writeFramedCBOR(w io.Writer, v any) error {
 	if len(raw) > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, len(raw), reconcileMaxFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if len(raw) > 0 {
-		if _, err := w.Write(raw); err != nil {
-			return err
-		}
-	}
-	return nil
+	buf := make([]byte, 4+len(raw))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
+	copy(buf[4:], raw)
+	_, err = w.Write(buf)
+	return err
 }
 
 func readFramedCBOR(r io.Reader, dst any) error {
@@ -235,6 +231,9 @@ func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]by
 	if err := validateRangeBounds(lower, upper); err != nil {
 		return nil, err
 	}
+	if ids, ok := l.idIdx.listInRange(lower, upper); ok {
+		return ids, nil
+	}
 	var (
 		rows *sql.Rows
 		err  error
@@ -278,6 +277,14 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 	}
 	if err := validateRangeBounds(lower, upper); err != nil {
 		return RangeFingerprint{}, err
+	}
+	if cnt, fp, ok := l.idIdx.rangeFingerprint(lower, upper); ok {
+		return RangeFingerprint{
+			LowerKey:      cloneBound(lower),
+			UpperKey:      cloneBound(upper),
+			Count:         cnt,
+			Fingerprint16: fp,
+		}, nil
 	}
 	var (
 		rows *sql.Rows
@@ -444,15 +451,12 @@ func (s *reconcileSession) drainSendBatch(ctx context.Context) ([]wireEvent, err
 	batchIDs := s.pendingSendQueue[:n]
 	s.pendingSendQueue = s.pendingSendQueue[n:]
 
-	events := make([]wireEvent, 0, len(batchIDs))
-	for _, id := range batchIDs {
-		ev, ok, err := s.log.GetEvent(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
+	fetched, err := s.log.GetEventsBatch(ctx, batchIDs)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]wireEvent, 0, len(fetched))
+	for _, ev := range fetched {
 		events = append(events, toWireEvent(ev))
 		s.stats.Sent++
 	}
@@ -475,6 +479,7 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 			return reconcileMsg{}, false, fmt.Errorf("ingest event batch: %w", err)
 		}
 		s.stats.Received += len(newlyInserted)
+		s.stats.ReceivedEvents = append(s.stats.ReceivedEvents, newlyInserted...)
 		for _, ev := range newlyInserted {
 			if s.stats.MinReceivedHLC.IsZero() || ev.HLC.Compare(s.stats.MinReceivedHLC) < 0 {
 				s.stats.MinReceivedHLC = ev.HLC
@@ -524,17 +529,20 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		if err := validateRangeBounds(r.LowerKey, r.UpperKey); err != nil {
 			return reconcileMsg{}, false, err
 		}
+		localFPRes, err := s.log.ComputeRangeFingerprint(ctx, r.LowerKey, r.UpperKey)
+		if err != nil {
+			return reconcileMsg{}, false, err
+		}
+		if localFPRes.Count == r.Count && localFPRes.Fingerprint16 == r.Fingerprint16 {
+			s.stats.SkippedRanges++
+			continue
+		}
 		localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
 		if err != nil {
 			return reconcileMsg{}, false, err
 		}
 		localCount := uint64(len(localIDs))
-		localFP := computeFingerprint16(localIDs)
 
-		if localCount == r.Count && localFP == r.Fingerprint16 {
-			s.stats.SkippedRanges++
-			continue
-		}
 		// Peer has zero items in this range: directly enqueue all local items.
 		if r.Count == 0 && localCount > 0 {
 			for _, id := range localIDs {
@@ -606,6 +614,8 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 		return ReconcileStats{}, err
 	}
 
+	br := bufio.NewReaderSize(rw, 64*1024)
+
 	sess := &reconcileSession{
 		log:           l,
 		threshold:     DefaultRangeThreshold,
@@ -616,17 +626,21 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 	}
 
 	if initiator {
-		allIDs, err := l.listIDsInRange(ctx, nil, nil)
+		rootFP, err := l.ComputeRangeFingerprint(ctx, nil, nil)
 		if err != nil {
 			return sess.stats, err
 		}
 		var first reconcileMsg
-		if len(allIDs) <= sess.threshold {
+		if rootFP.Count <= uint64(sess.threshold) {
+			allIDs, err := l.listIDsInRange(ctx, nil, nil)
+			if err != nil {
+				return sess.stats, err
+			}
 			first.IDLists = []idListRange{{IDs: allIDs}}
 		} else {
 			first.Ranges = []RangeFingerprint{{
-				Count:         uint64(len(allIDs)),
-				Fingerprint16: computeFingerprint16(allIDs),
+				Count:         rootFP.Count,
+				Fingerprint16: rootFP.Fingerprint16,
 			}}
 		}
 		sess.stats.Rounds++
@@ -647,7 +661,7 @@ func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [
 		}
 
 		var in reconcileMsg
-		if err := readFramedCBOR(rw, &in); err != nil {
+		if err := readFramedCBOR(br, &in); err != nil {
 			if ctx.Err() != nil {
 				return sess.stats, ctx.Err()
 			}

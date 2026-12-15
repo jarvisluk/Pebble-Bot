@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -44,6 +45,11 @@ type Service struct {
 	sshSockSrv  *SSHAgentServer
 	sshSockPath string
 	agentTokPath string
+
+	signedKEMMu     sync.RWMutex
+	signedKEMPeerID string
+	signedKEMCached SignedKEMPublic
+	signedKEMValid  bool
 }
 
 type ServiceOptions struct {
@@ -1269,15 +1275,49 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 type SyncBundle struct {
 	PeerID    string          `json:"peerId,omitempty"`
 	HostID    string          `json:"hostId,omitempty"`
+	After     string          `json:"after,omitempty"`
 	KEMPublic SignedKEMPublic `json:"kemPublic"`
 	KeyIDs    []string        `json:"keyIds"`
 	Grants    []VaultKeyGrant `json:"grants,omitempty"`
 	Records   []StoredRecord  `json:"records,omitempty"`
 }
 
+type vaultAfterLister interface {
+	ListVaultRecordsUpdatedAfter(afterUpdatedAt string) ([]StoredRecord, error)
+}
+
+type vaultBatchUpserter interface {
+	UpsertVaultRecordsBatch(records []StoredRecord) error
+}
+
+func (s *Service) exportSignedKEMPublicCached(id *mesh.Identity) (SignedKEMPublic, error) {
+	peerKey := ""
+	if id != nil && !id.PeerID.IsZero() && id.PQPrivateKey != nil {
+		peerKey = id.PeerID.String()
+	}
+	s.signedKEMMu.RLock()
+	if s.signedKEMValid && s.signedKEMPeerID == peerKey {
+		cached := s.signedKEMCached
+		s.signedKEMMu.RUnlock()
+		return cached, nil
+	}
+	s.signedKEMMu.RUnlock()
+
+	signedPub, err := s.keyring.ExportSignedKEMPublic(id)
+	if err != nil {
+		return SignedKEMPublic{}, err
+	}
+	s.signedKEMMu.Lock()
+	s.signedKEMPeerID = peerKey
+	s.signedKEMCached = signedPub
+	s.signedKEMValid = true
+	s.signedKEMMu.Unlock()
+	return signedPub, nil
+}
+
 func (s *Service) BuildSyncBundle(afterUpdatedAt string, recipientPub *HybridKEMPublic, recipientPeerID string, recipientHasKeys []string) (SyncBundle, error) {
 	id := s.meshIdentity()
-	signedPub, err := s.keyring.ExportSignedKEMPublic(id)
+	signedPub, err := s.exportSignedKEMPublicCached(id)
 	if err != nil {
 		return SyncBundle{}, err
 	}
@@ -1300,11 +1340,22 @@ func (s *Service) BuildSyncBundle(afterUpdatedAt string, recipientPub *HybridKEM
 		}
 	}
 
+	after := strings.TrimSpace(afterUpdatedAt)
+	if after != "" {
+		if lister, ok := s.store.(vaultAfterLister); ok {
+			recs, err := lister.ListVaultRecordsUpdatedAfter(after)
+			if err != nil {
+				return SyncBundle{}, err
+			}
+			out.Records = recs
+			return out, nil
+		}
+	}
+
 	allRecs, err := s.store.ListVaultRecords(true)
 	if err != nil {
 		return SyncBundle{}, err
 	}
-	after := strings.TrimSpace(afterUpdatedAt)
 	for _, r := range allRecs {
 		if after != "" && r.UpdatedAt <= after {
 			continue
@@ -1330,29 +1381,117 @@ func (s *Service) ApplySyncBundle(bundle SyncBundle) (importedKeys int, mergedIt
 		}
 	}
 
-	sshChanged := false
+	if len(bundle.Records) == 0 {
+		return importedKeys, 0, nil
+	}
+
+	var localMap map[string]StoredRecord
+	if len(bundle.Records) > 8 {
+		if existing, lErr := s.store.ListVaultRecords(true); lErr == nil {
+			localMap = make(map[string]StoredRecord, len(existing))
+			for _, r := range existing {
+				localMap[r.ID] = r
+			}
+		}
+	}
+
+	candidates := make([]StoredRecord, 0, len(bundle.Records))
 	for _, remote := range bundle.Records {
 		if strings.TrimSpace(remote.ID) == "" || strings.TrimSpace(remote.UpdatedAt) == "" {
 			continue
 		}
-		recPub := s.lookupPeerPQKey(remote.OriginPeerID)
-		if err := VerifyRecordHybrid(remote, recPub); err != nil {
-			continue
-		}
-		local, exists, gErr := s.store.GetVaultRecord(remote.ID, true)
-		if gErr != nil {
-			continue
+		var (
+			local  StoredRecord
+			exists bool
+		)
+		if localMap != nil {
+			local, exists = localMap[remote.ID]
+		} else {
+			var gErr error
+			local, exists, gErr = s.store.GetVaultRecord(remote.ID, true)
+			if gErr != nil {
+				continue
+			}
 		}
 		if exists && !remoteWinsLWW(local, remote) {
 			continue
 		}
-		if err := s.store.UpsertVaultRecord(remote); err == nil {
-			mergedItems++
-			if remote.Kind == KindSSHKey {
-				sshChanged = true
+		candidates = append(candidates, remote)
+	}
+
+	if len(candidates) == 0 {
+		return importedKeys, 0, nil
+	}
+
+	validFlags := make([]bool, len(candidates))
+	if len(candidates) >= 4 {
+		workers := runtime.GOMAXPROCS(0)
+		if workers < 2 {
+			workers = 2
+		}
+		if workers > len(candidates) {
+			workers = len(candidates)
+		}
+		idxCh := make(chan int, len(candidates))
+		for i := range candidates {
+			idxCh <- i
+		}
+		close(idxCh)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range idxCh {
+					recPub := s.lookupPeerPQKey(candidates[i].OriginPeerID)
+					if VerifyRecordHybrid(candidates[i], recPub) == nil {
+						validFlags[i] = true
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	} else {
+		for i := range candidates {
+			recPub := s.lookupPeerPQKey(candidates[i].OriginPeerID)
+			if VerifyRecordHybrid(candidates[i], recPub) == nil {
+				validFlags[i] = true
 			}
 		}
 	}
+
+	toWrite := make([]StoredRecord, 0, len(candidates))
+	sshChanged := false
+	for i, remote := range candidates {
+		if !validFlags[i] {
+			continue
+		}
+		toWrite = append(toWrite, remote)
+		if remote.Kind == KindSSHKey {
+			sshChanged = true
+		}
+	}
+
+	if len(toWrite) > 0 {
+		if batcher, ok := s.store.(vaultBatchUpserter); ok {
+			if err := batcher.UpsertVaultRecordsBatch(toWrite); err == nil {
+				mergedItems = len(toWrite)
+			} else {
+				for _, r := range toWrite {
+					if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
+						mergedItems++
+					}
+				}
+			}
+		} else {
+			for _, r := range toWrite {
+				if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
+					mergedItems++
+				}
+			}
+		}
+	}
+
 	if sshChanged && s.IsSSHAgentSockEnabled() {
 		_ = s.reconcilePersistentSSHAgent()
 	}

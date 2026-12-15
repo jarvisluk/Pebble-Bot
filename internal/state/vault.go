@@ -105,6 +105,129 @@ func (s *Store) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, err
 	return out, rows.Err()
 }
 
+func (s *Store) ListVaultRecordsUpdatedAfter(afterUpdatedAt string) ([]vault.StoredRecord, error) {
+	if s == nil || s.reader() == nil {
+		return nil, nil
+	}
+	after := strings.TrimSpace(afterUpdatedAt)
+	if after == "" {
+		return s.ListVaultRecords(true)
+	}
+	rows, err := s.reader().Query(
+		`SELECT `+vaultColumns+` FROM vault_items WHERE updated_at > ? ORDER BY updated_at ASC, id ASC`,
+		NormalizeTimestampUTC(after),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []vault.StoredRecord
+	for rows.Next() {
+		r, sErr := scanVaultRow(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertVaultRecordsBatch(records []vault.StoredRecord) error {
+	if s == nil || s.db == nil || len(records) == 0 {
+		return nil
+	}
+	if len(records) == 1 {
+		return s.UpsertVaultRecord(records[0])
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO vault_items (
+			id, kind, subkind, title, subtitle, url, hosts_json, username, env_keys_json,
+			ssh_public_key, ssh_fingerprint, ssh_algorithm, ssh_host, ssh_port, target_node_id,
+			tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
+			key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
+			last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?
+		)
+		ON CONFLICT(id) DO UPDATE SET
+			kind = excluded.kind,
+			subkind = excluded.subkind,
+			title = excluded.title,
+			subtitle = excluded.subtitle,
+			url = excluded.url,
+			hosts_json = excluded.hosts_json,
+			username = excluded.username,
+			env_keys_json = excluded.env_keys_json,
+			ssh_public_key = excluded.ssh_public_key,
+			ssh_fingerprint = excluded.ssh_fingerprint,
+			ssh_algorithm = excluded.ssh_algorithm,
+			ssh_host = excluded.ssh_host,
+			ssh_port = excluded.ssh_port,
+			target_node_id = excluded.target_node_id,
+			tags_json = excluded.tags_json,
+			auto_approve = excluded.auto_approve,
+			allowed_bots_json = excluded.allowed_bots_json,
+			has_totp = excluded.has_totp,
+			has_note = excluded.has_note,
+			key_id = excluded.key_id,
+			salt_hex = excluded.salt_hex,
+			nonce_hex = excluded.nonce_hex,
+			ciphertext_b64 = excluded.ciphertext_b64,
+			origin_host = excluded.origin_host,
+			origin_peer_id = excluded.origin_peer_id,
+			pq_sig_json = excluded.pq_sig_json,
+			last_used_at = CASE WHEN excluded.last_used_at != '' THEN excluded.last_used_at ELSE vault_items.last_used_at END,
+			last_used_by = CASE WHEN excluded.last_used_by != '' THEN excluded.last_used_by ELSE vault_items.last_used_by END,
+			usage_count = CASE WHEN excluded.usage_count > vault_items.usage_count THEN excluded.usage_count ELSE vault_items.usage_count END,
+			created_at = vault_items.created_at,
+			updated_at = excluded.updated_at,
+			deleted_at = excluded.deleted_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, r := range records {
+		aa, ht, hn := 0, 0, 0
+		if r.AutoApprove {
+			aa = 1
+		}
+		if r.HasTOTP {
+			ht = 1
+		}
+		if r.HasNote {
+			hn = 1
+		}
+		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+		r.UpdatedAt = NormalizeTimestampUTC(r.UpdatedAt)
+		if r.DeletedAt != "" {
+			r.DeletedAt = NormalizeTimestampUTC(r.DeletedAt)
+		}
+		if _, err := stmt.Exec(
+			r.ID, r.Kind, r.Subkind, r.Title, r.Subtitle, r.URL, marshalStringSlice(r.Hosts), r.Username, marshalStringSlice(r.EnvKeys),
+			r.SSHPublicKey, r.SSHFingerprint, r.SSHAlgorithm, r.SSHHost, r.SSHPort, r.TargetNodeID,
+			marshalStringSlice(r.Tags), aa, marshalStringSlice(r.AllowedBots), ht, hn,
+			r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON,
+			r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) GetVaultRecord(id string, includeDeleted bool) (vault.StoredRecord, bool, error) {
 	if s == nil || s.reader() == nil {
 		return vault.StoredRecord{}, false, nil

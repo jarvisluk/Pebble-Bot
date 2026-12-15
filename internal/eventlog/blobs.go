@@ -11,10 +11,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/blake2b"
 )
+
+const blobCopyBufSize = 256 * 1024
+
+var blobCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, blobCopyBufSize)
+		return &b
+	},
+}
 
 var (
 	// ErrBlobNotFound indicates the requested content-addressed blob does not exist.
@@ -116,7 +126,10 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 		dst = io.MultiWriter(&memBuf, hasher)
 	}
 
-	buf := make([]byte, 32*1024)
+	bufPtr := blobCopyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer blobCopyBufPool.Put(bufPtr)
+
 	var written int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -151,9 +164,6 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 	}
 
 	if l.blobDir != "" {
-		if err := tmpFile.Sync(); err != nil {
-			return BlobRef{}, fmt.Errorf("sync blob temp file: %w", err)
-		}
 		if err := tmpFile.Close(); err != nil {
 			tmpFile = nil
 			return BlobRef{}, fmt.Errorf("close blob temp file: %w", err)
@@ -165,7 +175,6 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 			return BlobRef{}, fmt.Errorf("create blob shard dir: %w", err)
 		}
 		if _, statErr := os.Stat(targetPath); statErr == nil {
-			// Identical content already stored on disk; remove temp file.
 			_ = os.Remove(tmpPath)
 			tmpPath = ""
 		} else {
@@ -183,21 +192,16 @@ func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, exp
 	}
 
 	nowMs := time.Now().UTC().UnixMilli()
-	if _, err := l.db.ExecContext(ctx, `
+	ref := BlobRef{Hash: hash}
+	err = l.db.QueryRowContext(ctx, `
 		INSERT INTO blobs(hash, mime, size, created_ms)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			mime = CASE WHEN blobs.mime = '' THEN excluded.mime ELSE blobs.mime END
-	`, hash[:], mime, written, nowMs); err != nil {
-		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
-	}
-
-	ref, ok, err := l.getBlobMeta(ctx, hash)
+		RETURNING mime, size, created_ms
+	`, hash[:], mime, written, nowMs).Scan(&ref.Mime, &ref.Size, &ref.CreatedMs)
 	if err != nil {
-		return BlobRef{}, err
-	}
-	if !ok {
-		return BlobRef{Hash: hash, Mime: mime, Size: written, CreatedMs: nowMs}, nil
+		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
 	}
 	return ref, nil
 }
@@ -342,7 +346,11 @@ func (l *Log) ServeBlobStream(ctx context.Context, rw io.ReadWriteCloser) error 
 	}
 
 	if ref.Size > 0 {
-		if _, err := io.CopyN(rw, rc, ref.Size); err != nil {
+		bufPtr := blobCopyBufPool.Get().(*[]byte)
+		buf := *bufPtr
+		_, err := io.CopyBuffer(rw, io.LimitReader(rc, ref.Size), buf)
+		blobCopyBufPool.Put(bufPtr)
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

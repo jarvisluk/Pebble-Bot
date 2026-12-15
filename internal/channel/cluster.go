@@ -1824,6 +1824,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				return
 			}
 			var (
+				localMu        sync.Mutex
 				localSums      []syncer.SyncSummary
 				localMsgs      int
 				localBcastMsgs int
@@ -1831,46 +1832,71 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				localConflicts int
 				peerOK         bool
 			)
+			var peerWG sync.WaitGroup
+
 			if s.hub.MeshSync() != nil {
-				if pid, ok := s.resolvePeerMeshID(pctx, peer); ok {
-					if mres, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
+				peerWG.Add(1)
+				go func() {
+					defer peerWG.Done()
+					if pid, ok := s.resolvePeerMeshID(pctx, peer); ok {
+						if mres, merr := s.syncPeerViaMesh(pctx, peer.ID, pid); merr == nil {
+							localMu.Lock()
+							peerOK = true
+							localMsgs += mres.ReplayedMessages
+							localFiles += mres.MediaBlobsMaterialized
+							localMu.Unlock()
+						}
+					}
+				}()
+			}
+
+			peerWG.Add(1)
+			go func() {
+				defer peerWG.Done()
+				if direction == "pull" || direction == "both" {
+					if sum, serr := svc.PullFromPeer(pctx, cli, base, tok); serr == nil {
+						localMu.Lock()
 						peerOK = true
-						localMsgs += mres.ReplayedMessages
-						localFiles += mres.MediaBlobsMaterialized
+						localSums = append(localSums, sum)
+						localMsgs += sum.MessagesSynced
+						localBcastMsgs += sum.MessagesSynced
+						localFiles += sum.FilesSynced
+						localConflicts += len(sum.Conflicts)
+						localMu.Unlock()
 					}
 				}
-			}
-			if direction == "pull" || direction == "both" {
-				sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
-				if serr == nil {
-					peerOK = true
-					localSums = append(localSums, sum)
-					localMsgs += sum.MessagesSynced
-					localBcastMsgs += sum.MessagesSynced
-					localFiles += sum.FilesSynced
-					localConflicts += len(sum.Conflicts)
+				if direction == "push" || direction == "both" {
+					if sum, serr := svc.PushToPeer(pctx, cli, base, tok); serr == nil {
+						localMu.Lock()
+						peerOK = true
+						localSums = append(localSums, sum)
+						localMsgs += sum.MessagesSynced
+						localFiles += sum.FilesSynced
+						localConflicts += len(sum.Conflicts)
+						localMu.Unlock()
+					}
 				}
-			}
-			if direction == "push" || direction == "both" {
-				sum, serr := svc.PushToPeer(pctx, cli, base, tok)
-				if serr == nil {
+			}()
+
+			peerWG.Add(1)
+			go func() {
+				defer peerWG.Done()
+				if s.syncPeerVault(pctx, cli, base, tok, direction) {
+					localMu.Lock()
 					peerOK = true
-					localSums = append(localSums, sum)
-					localMsgs += sum.MessagesSynced
-					localFiles += sum.FilesSynced
-					localConflicts += len(sum.Conflicts)
+					localMu.Unlock()
 				}
-			}
-			if s.syncPeerVault(pctx, cli, base, tok, direction) {
-				peerOK = true
-			}
+			}()
+
+			peerWG.Add(1)
+			go func() {
+				defer peerWG.Done()
+				_, _ = s.syncPeerProjectMirrorsWithClient(pctx, peer, cli, base, tok)
+			}()
+
+			peerWG.Wait()
 			cleanup()
 			cancel()
-			if peerOK {
-				mctx, mcancel := context.WithTimeout(ctx, 30*time.Second)
-				_, _ = s.syncPeerProjectMirrors(mctx, peer)
-				mcancel()
-			}
 			mu.Lock()
 			if peerOK {
 				syncedPeers++

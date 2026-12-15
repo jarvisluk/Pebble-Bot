@@ -40,12 +40,16 @@ const (
 // RFC 9221 unreliable datagrams enabled for desktop video and input channels.
 func DefaultQUICConfig() *quic.Config {
 	return &quic.Config{
-		EnableDatagrams:       true,
-		KeepAlivePeriod:       15 * time.Second,
-		MaxIdleTimeout:        60 * time.Second,
-		HandshakeIdleTimeout:  10 * time.Second,
-		MaxIncomingStreams:    512,
-		MaxIncomingUniStreams: 128,
+		EnableDatagrams:                true,
+		KeepAlivePeriod:                15 * time.Second,
+		MaxIdleTimeout:                 60 * time.Second,
+		HandshakeIdleTimeout:           10 * time.Second,
+		MaxIncomingStreams:             512,
+		MaxIncomingUniStreams:          128,
+		InitialStreamReceiveWindow:     2 << 20,
+		MaxStreamReceiveWindow:         16 << 20,
+		InitialConnectionReceiveWindow: 4 << 20,
+		MaxConnectionReceiveWindow:     32 << 20,
 	}
 }
 

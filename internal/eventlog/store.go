@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -362,11 +363,12 @@ type Log struct {
 	closeMu    sync.Mutex
 	closed     bool
 	eventCount atomic.Int64
+	idIdx      idIndex
 }
 
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == "" || dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -379,7 +381,7 @@ func buildSQLiteDSN(dbPath string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slash,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)",
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(268435456)&_pragma=wal_autocheckpoint(4000)",
 	}
 	return u.String(), nil
 }
@@ -474,9 +476,14 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 	if cfg.blobDir == "" {
 		l.memBlobs = make(map[[32]byte][]byte)
 	}
-	var initialCount int64
-	if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&initialCount); err == nil {
-		l.eventCount.Store(initialCount)
+	if existingIDs, qerr := l.loadAllEventIDsFromDB(context.Background()); qerr == nil {
+		l.eventCount.Store(int64(len(existingIDs)))
+		l.idIdx.load(existingIDs)
+	} else {
+		var initialCount int64
+		if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&initialCount); err == nil {
+			l.eventCount.Store(initialCount)
+		}
 	}
 	return l, nil
 }
@@ -646,6 +653,54 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 	return len(inserted), nil
 }
 
+func verifyEventsParallel(events []Event) error {
+	if len(events) < 8 {
+		for i := range events {
+			if err := VerifyEvent(events[i]); err != nil {
+				return fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
+			}
+		}
+		return nil
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > len(events) {
+		workers = len(events)
+	}
+	var (
+		nextIdx  atomic.Int64
+		firstErr atomic.Pointer[error]
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if firstErr.Load() != nil {
+					return
+				}
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(events) {
+					return
+				}
+				if err := VerifyEvent(events[idx]); err != nil {
+					wrapped := fmt.Errorf("verify event %x: %w", events[idx].ID[:4], err)
+					firstErr.CompareAndSwap(nil, &wrapped)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if errPtr := firstErr.Load(); errPtr != nil {
+		return *errPtr
+	}
+	return nil
+}
+
 func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
@@ -653,10 +708,16 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	if len(events) == 0 {
 		return nil, nil
 	}
-	for i := range events {
-		if err := VerifyEvent(events[i]); err != nil {
-			return nil, fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
-		}
+	if err := verifyEventsParallel(events); err != nil {
+		return nil, err
+	}
+
+	candidates, usedIdx := l.idIdx.filterNew(events)
+	if usedIdx && len(candidates) == 0 {
+		return nil, nil
+	}
+	if !usedIdx {
+		candidates = events
 	}
 
 	tx, err := l.db.BeginTx(ctx, nil)
@@ -664,12 +725,6 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		return nil, fmt.Errorf("begin event batch tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
-	if err != nil {
-		return nil, fmt.Errorf("prepare duplicate check: %w", err)
-	}
-	defer checkStmt.Close()
 
 	insStmt, err := tx.PrepareContext(ctx, `
 		INSERT OR IGNORE INTO events(event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig)
@@ -681,19 +736,34 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	defer insStmt.Close()
 
 	var newEvents []Event
-	for _, ev := range events {
-		var exists int
-		err := checkStmt.QueryRowContext(ctx, ev.ID[:]).Scan(&exists)
-		if err == nil {
-			continue
+	if usedIdx {
+		newEvents = make([]Event, 0, len(candidates))
+		for _, ev := range candidates {
+			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
+				return nil, err
+			}
+			newEvents = append(newEvents, ev)
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("check duplicate event: %w", err)
+	} else {
+		checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
+		if err != nil {
+			return nil, fmt.Errorf("prepare duplicate check: %w", err)
 		}
-		if err := l.clock.ValidateDrift(ev.HLC); err != nil {
-			return nil, err
+		defer checkStmt.Close()
+		for _, ev := range candidates {
+			var exists int
+			err := checkStmt.QueryRowContext(ctx, ev.ID[:]).Scan(&exists)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("check duplicate event: %w", err)
+			}
+			if err := l.clock.ValidateDrift(ev.HLC); err != nil {
+				return nil, err
+			}
+			newEvents = append(newEvents, ev)
 		}
-		newEvents = append(newEvents, ev)
 	}
 
 	var newlyInserted []Event
@@ -731,6 +801,11 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	}
 	if len(newlyInserted) > 0 {
 		l.eventCount.Add(int64(len(newlyInserted)))
+		ids := make([][32]byte, len(newlyInserted))
+		for i := range newlyInserted {
+			ids[i] = newlyInserted[i].ID
+		}
+		l.idIdx.addBatch(ids)
 	}
 	for _, ev := range newlyInserted {
 		l.notifySubscribers(ev)
@@ -788,6 +863,7 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 		return false, fmt.Errorf("commit event tx: %w", err)
 	}
 	l.eventCount.Add(1)
+	l.idIdx.add(ev.ID)
 	return true, nil
 }
 
@@ -1014,11 +1090,59 @@ func (l *Log) CountEvents(_ context.Context) (int64, error) {
 	return l.eventCount.Load(), nil
 }
 
-// ListEventIDs returns all stored event IDs in ascending byte order.
-func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
+func (l *Log) GetEventsBatch(ctx context.Context, ids [][32]byte) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 256
+	byID := make(map[[32]byte]Event, len(ids))
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := strings.Repeat("?,", len(chunk))
+		ph = ph[:len(ph)-1]
+		args := make([]any, len(chunk))
+		for i := range chunk {
+			args[i] = chunk[i][:]
+		}
+		rows, err := l.db.QueryContext(ctx, `
+			SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig
+			FROM events
+			WHERE event_id IN (`+ph+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			ev, serr := scanEventRow(rows)
+			if serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			byID[ev.ID] = ev
+		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return nil, rerr
+		}
+		_ = rows.Close()
+	}
+	out := make([]Event, 0, len(byID))
+	for _, id := range ids {
+		if ev, ok := byID[id]; ok {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
+func (l *Log) loadAllEventIDsFromDB(ctx context.Context) ([][32]byte, error) {
 	rows, err := l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
 	if err != nil {
 		return nil, err
@@ -1039,4 +1163,15 @@ func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+// ListEventIDs returns all stored event IDs in ascending byte order.
+func (l *Log) ListEventIDs(ctx context.Context) ([][32]byte, error) {
+	if err := l.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if ids, ok := l.idIdx.listInRange(nil, nil); ok {
+		return ids, nil
+	}
+	return l.loadAllEventIDsFromDB(ctx)
 }

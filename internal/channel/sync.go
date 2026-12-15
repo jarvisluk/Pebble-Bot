@@ -100,9 +100,11 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+	if res.Changed {
+		if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	resp := map[string]any{
 		"ok":      true,
@@ -297,9 +299,9 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 	hasSessionParam := r.URL.Query().Has("afterSessionAt")
 	afterSessionAt := strings.TrimSpace(r.URL.Query().Get("afterSessionAt"))
 	excludeOrigin := strings.TrimSpace(r.URL.Query().Get("excludeOrigin"))
-	limit := 500
+	limit := 1000
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 1000 {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2000 {
 			limit = n
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -588,15 +589,21 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 		return
 	}
 	selfHostID := s.selfHostID()
+	var wg sync.WaitGroup
 	for _, peer := range peers {
 		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
 			continue
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		_, _ = s.syncPeerProjectMirrors(ctx, peer)
+		wg.Add(1)
+		go func(p config.SyncPeerConfig) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = s.syncPeerProjectMirrors(ctx, p)
+		}(peer)
 	}
+	wg.Wait()
 }
 
 func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.SyncPeerConfig) (int, error) {
@@ -608,9 +615,19 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 		return 0, err
 	}
 	defer cleanup()
+	return s.syncPeerProjectMirrorsWithClient(ctx, peer, cli, base, tok)
+}
+
+func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer config.SyncPeerConfig, cli *http.Client, base, tok string) (int, error) {
+	if s.hub == nil {
+		return 0, nil
+	}
+	peerDigests, hasDigests, needSync := s.hub.ProjectMirrorsNeedSync(ctx, cli, base, tok)
+	if !needSync {
+		return 0, nil
+	}
 
 	gitBase := base
-	var closeProxy func()
 	if needsLocalGitProxy(peer.URL, base) {
 		upstream, uerr := url.Parse(base)
 		if uerr != nil {
@@ -631,14 +648,13 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 		}
 		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
-		closeProxy = func() {
+		defer func() {
 			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = srv.Shutdown(sctx)
 			cancel()
-		}
-		defer closeProxy()
+		}()
 		gitBase = "http://" + ln.Addr().String()
 	}
 
-	return s.hub.SyncProjectMirrorsFromPeer(ctx, gitBase, tok)
+	return s.hub.SyncProjectMirrorsFromPeerWithDigests(ctx, gitBase, tok, peerDigests, hasDigests)
 }

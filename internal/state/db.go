@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_bot_active ON sessions(bot_id, last_active_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_runtime    ON sessions(runtime_session_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_sync_watermark ON sessions(MAX(created_at, last_active_at, ended_at) ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30);
 
 CREATE TABLE IF NOT EXISTS messages (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,6 +155,8 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_routine_runs_bot_routine ON routine_runs(bot_id, routine_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_routine_runs_pending     ON routine_runs(bot_id, delivery, status, injected_at);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_started_id  ON routine_runs(started_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_routine_runs_legacy_ts   ON routine_runs(id) WHERE LENGTH(started_at) != 30;
 
 CREATE TABLE IF NOT EXISTS routine_watch_state (
   bot_id            TEXT NOT NULL,

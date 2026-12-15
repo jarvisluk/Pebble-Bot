@@ -721,6 +721,73 @@ func (s *Store) ExportSessionsSince(afterCursor string, limit int) ([]SyncSessio
 	}
 	afterTS, afterID, hasID := ParseSessionSyncCursor(afterCursor)
 
+	var legacyMarker int
+	hasLegacyRows := s.reader().QueryRow(
+		`SELECT 1 FROM sessions WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30) LIMIT 1`,
+	).Scan(&legacyMarker) == nil
+
+	if !hasLegacyRows {
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		const cols = `id, bot_id, title, status, handoff_note, last_error, created_at, last_active_at, ended_at, turn_count, total_cost_usd, harness, model, MAX(created_at, last_active_at, ended_at)`
+		switch {
+		case afterTS == "":
+			rows, err = s.reader().Query(`
+				SELECT `+cols+`
+				FROM sessions
+				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+				LIMIT ?
+			`, limit)
+		case hasID:
+			rows, err = s.reader().Query(`
+				SELECT `+cols+`
+				FROM sessions
+				WHERE MAX(created_at, last_active_at, ended_at) > ?
+				   OR (MAX(created_at, last_active_at, ended_at) = ? AND id > ?)
+				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+				LIMIT ?
+			`, afterTS, afterTS, afterID, limit)
+		default:
+			rows, err = s.reader().Query(`
+				SELECT `+cols+`
+				FROM sessions
+				WHERE MAX(created_at, last_active_at, ended_at) > ?
+				ORDER BY MAX(created_at, last_active_at, ended_at) ASC, id ASC
+				LIMIT ?
+			`, afterTS, limit)
+		}
+		if err != nil {
+			return nil, afterCursor, err
+		}
+		defer rows.Close()
+
+		var out []SyncSessionRow
+		lastTS := ""
+		for rows.Next() {
+			var r SyncSessionRow
+			var wm string
+			if err := rows.Scan(
+				&r.ID, &r.BotID, &r.Title, &r.Status, &r.HandoffNote, &r.LastError,
+				&r.CreatedAt, &r.LastActiveAt, &r.EndedAt, &r.TurnCount, &r.CostUSD,
+				&r.Harness, &r.Model, &wm,
+			); err != nil {
+				return nil, afterCursor, err
+			}
+			out = append(out, r)
+			lastTS = wm
+		}
+		if err := rows.Err(); err != nil {
+			return nil, afterCursor, err
+		}
+		next := afterCursor
+		if len(out) > 0 {
+			next = FormatSessionSyncCursor(lastTS, out[len(out)-1].ID)
+		}
+		return out, next, nil
+	}
+
 	rows, err := s.reader().Query(`
 		SELECT id, bot_id, title, status, handoff_note, last_error,
 		       created_at, last_active_at, ended_at, turn_count, total_cost_usd,
