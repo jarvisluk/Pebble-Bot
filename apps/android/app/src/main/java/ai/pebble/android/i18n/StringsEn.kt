@@ -38,6 +38,8 @@ internal val enStrings: Map<String, String> = mapOf(
     "attachFile" to "Attach file",
     "attachments" to "Attachments",
     "avBlob" to "Auto",
+    "avGenerated" to "Generated",
+    "avShuffle" to "Shuffle",
     "avatarShape" to "Avatar",
     "back" to "Back",
     "backBtn" to "Back",

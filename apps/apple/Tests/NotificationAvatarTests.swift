@@ -64,8 +64,9 @@ enum NotificationAvatarTests {
             "#5b8def",
             "custom hex color overrides index and normalizes lowercase"
         )
-        expectEqual(PebbleBotAvatarRenderer.normalizeAvatar("Cat"), "pebble-2", "legacy avatar alias maps to pebble-2")
-        expectEqual(PebbleBotAvatarRenderer.normalizeAvatar("invalid"), "blob", "unknown avatar falls back to blob")
+        expectEqual(normalizePebbleAvatar("Cat"), "pebble-2", "legacy avatar alias maps to pebble-2")
+        expectEqual(normalizePebbleAvatar("invalid"), "", "unknown avatar falls back to default")
+        expectEqual(normalizePebbleAvatar("pebble:K3F9A2QZ"), "pebble:k3f9a2qz", "custom generated avatar is kept")
 
         // 3. Sender & subtitle splitting for Communication Notifications
         let msg = PebbleBotNotificationEnhancer.resolveSenderAndSubtitle(

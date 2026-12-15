@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { ResolvedLang } from '../../types';
+import type { BotStatus, ResolvedLang } from '../../types';
 import type { LiveTurnPlan, LiveTurnState } from '../../lib/liveTurn';
 import { DEFAULT_VAPORIZE_DURATION_MS, runBubbleVaporize } from '../../lib/dustVaporize';
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
+import { pebbleMoodFor } from '../../lib/pebbleAvatar';
 import { formatClockTime, formatDurationMs } from '../../lib/theme';
 import { aggregateToolChips, formatToolSummary } from '../../lib/toolSummary';
+import { BotAvatar } from '../BotAvatar';
 
 export interface InterimSnapshot {
   key: string;
@@ -17,6 +19,9 @@ export interface InterimSnapshot {
 
 interface LiveTurnCardProps {
   liveTurn: LiveTurnState;
+  botId?: string;
+  bots?: BotStatus[];
+  waiting?: boolean;
   lang: ResolvedLang;
   expanded: boolean;
   onToggle: () => void;
@@ -91,6 +96,9 @@ const ElapsedTimer: React.FC<{ turnId: string; startedAt: number }> = React.memo
 
 const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   liveTurn,
+  botId,
+  bots,
+  waiting = false,
   lang,
   expanded,
   onToggle,
@@ -201,6 +209,8 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     ? t('callingToolEllipsis', { tool: liveTurn.lastTool })
     : t('thinking');
 
+  const mood = pebbleMoodFor(liveTurn.lastTool, displayed.kind || liveTurn.interimKind, waiting);
+
   const drawerHistory = useMemo(() => {
     const items = [...liveTurn.segments];
     const active = liveTurn.interimText.trim();
@@ -287,7 +297,11 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
             >
               <path d="m9 18 6-6-6-6" />
             </svg>
-            <span className="live-turn-dot" aria-hidden="true" />
+            {botId ? (
+              <BotAvatar id={botId} bots={bots} mood={mood} className="live-turn-av" />
+            ) : (
+              <span className="live-turn-dot" aria-hidden="true" />
+            )}
             <span className="agent-reply-label">{pillLabel}</span>
             <ElapsedTimer turnId={liveTurn.turnId} startedAt={liveTurn.startedAt} />
           </summary>

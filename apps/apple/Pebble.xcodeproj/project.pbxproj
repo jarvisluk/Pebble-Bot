@@ -18,6 +18,10 @@
 		B0A000000000000000000402 /* PebbleBotNotificationAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */; };
 		B0A000000000000000000403 /* PebbleBotNotificationAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */; };
 		B0A000000000000000000404 /* PebbleNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000405 /* PebbleNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B0A000000000000000000501 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
+		B0A000000000000000000502 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
+		B0A000000000000000000503 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
+		B0A000000000000000000504 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
 		B0A000000000000000000408 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000406 /* UserNotifications.framework */; };
 		B0A000000000000000000409 /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000407 /* Intents.framework */; };
 /* End PBXBuildFile section */
@@ -68,6 +72,7 @@
 		B0A000000000000000000301 /* Pebble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pebble.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000302 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
 		B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PebbleBotNotificationAvatar.swift; path = Shared/PebbleBotNotificationAvatar.swift; sourceTree = "<group>"; };
+		B0A000000000000000000500 /* PebbleCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PebbleCore.swift; path = Shared/PebbleCore.swift; sourceTree = "<group>"; };
 		B0A000000000000000000405 /* PebbleNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PebbleNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000406 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		B0A000000000000000000407 /* Intents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
@@ -171,6 +176,7 @@
 				B0A000000000000000000091 /* Version.xcconfig */,
 				B0A000000000000000000100 /* PebbleActivityAttributes.swift */,
 				B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */,
+				B0A000000000000000000500 /* PebbleCore.swift */,
 				B0A000000000000000000003 /* Pebble */,
 				B0A000000000000000000200 /* PebbleLiveActivity */,
 				B0A000000000000000000410 /* PebbleNotificationService */,
@@ -362,6 +368,7 @@
 			files = (
 				B0A000000000000000000101 /* PebbleActivityAttributes.swift in Sources */,
 				B0A000000000000000000401 /* PebbleBotNotificationAvatar.swift in Sources */,
+				B0A000000000000000000501 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -370,6 +377,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0A000000000000000000102 /* PebbleActivityAttributes.swift in Sources */,
+				B0A000000000000000000502 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -378,6 +386,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0A000000000000000000402 /* PebbleBotNotificationAvatar.swift in Sources */,
+				B0A000000000000000000503 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -386,6 +395,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0A000000000000000000403 /* PebbleBotNotificationAvatar.swift in Sources */,
+				B0A000000000000000000504 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
