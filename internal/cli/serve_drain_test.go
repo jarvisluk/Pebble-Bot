@@ -49,11 +49,13 @@ func newServeDrainTestHub(t *testing.T, dh *drainTestHarness) (*hub.Hub, string)
 	reg := harness.NewRegistry()
 	reg.Register(dh)
 	httpEnabled := false
+	meshEnabled := false
 	cfg := &config.HubConfig{
 		ProjectRoot: tmp,
 		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
 		StateFile:   stateFile,
 		HTTP:        config.HTTPConfig{Enabled: &httpEnabled},
+		Mesh:        &config.MeshConfig{Enabled: &meshEnabled},
 		Bots: []config.BotConfig{
 			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: dh.Kind()},
 		},
