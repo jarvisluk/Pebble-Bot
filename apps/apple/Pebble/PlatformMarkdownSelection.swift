@@ -252,6 +252,7 @@ struct HubFreeSelectTextView: View {
 
 #if os(macOS)
 private let pebbleQuoteLevelAttrKey = NSAttributedString.Key("pebble.quoteLevel")
+internal let pebbleInlineBackgroundColorAttrKey = NSAttributedString.Key("pebble.inlineBackgroundColor")
 
 private struct MacSelectableRenderKey: Equatable {
     var id: String
@@ -297,7 +298,7 @@ private func convertSwiftAttributedString(
             .paragraphStyle: paragraphStyle,
         ]
         if let bg = run.backgroundColor {
-            attrs[.backgroundColor] = NSColor(bg)
+            attrs[pebbleInlineBackgroundColorAttrKey] = NSColor(bg)
         }
         if let link = run.link {
             attrs[.link] = link
@@ -316,7 +317,7 @@ private func convertSwiftAttributedString(
     return out
 }
 
-private func buildMacMarkdownAttributedString(
+internal func buildMacMarkdownAttributedString(
     blocks: [MarkdownText.Block],
     palette: Palette,
     fg: Color,
@@ -504,7 +505,7 @@ internal final class HubSelectableNSTextView: NSTextView {
         tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
         let used = lm.usedRect(for: tc)
-        let rawW = ceil(used.width) + 2
+        let rawW = ceil(used.maxX) + 2
         let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW
         return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
     }
@@ -537,6 +538,10 @@ internal final class HubSelectableNSTextView: NSTextView {
     }
 
     override func drawBackground(in rect: NSRect) {
+        for segment in inlineBackgroundSegments(in: rect) {
+            segment.color.setFill()
+            NSBezierPath(roundedRect: segment.rect, xRadius: 4, yRadius: 4).fill()
+        }
         super.drawBackground(in: rect)
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else { return }
         let fullRange = NSRange(location: 0, length: storage.length)
@@ -553,6 +558,94 @@ internal final class HubSelectableNSTextView: NSTextView {
                 NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5).fill()
             }
         }
+    }
+
+    internal func inlineBackgroundSegments(in dirtyRect: NSRect? = nil) -> [(rect: NSRect, color: NSColor)] {
+        guard let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else {
+            return []
+        }
+        lm.ensureLayout(for: tc)
+        let fullRange = NSRange(location: 0, length: storage.length)
+        let origin = textContainerOrigin
+        let maxContainerWidth = tc.containerSize.width
+        let nsString = storage.string as NSString
+        let totalGlyphs = lm.numberOfGlyphs
+        let isNewline: (unichar) -> Bool = { code in
+            guard let scalar = UnicodeScalar(code) else { return false }
+            return CharacterSet.newlines.contains(scalar)
+        }
+        let isWhitespace: (unichar) -> Bool = { code in
+            guard let scalar = UnicodeScalar(code) else { return false }
+            return CharacterSet.whitespaces.contains(scalar)
+        }
+        var segments: [(rect: NSRect, color: NSColor)] = []
+
+        storage.enumerateAttribute(pebbleInlineBackgroundColorAttrKey, in: fullRange, options: []) { value, range, _ in
+            guard let color = value as? NSColor else { return }
+            let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphRange.length > 0 else { return }
+
+            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+                var lineRunGlyphRange = NSIntersectionRange(lineGlyphRange, glyphRange)
+                while lineRunGlyphRange.length > 0 {
+                    let firstGlyph = lineRunGlyphRange.location
+                    let props = lm.propertyForGlyph(at: firstGlyph)
+                    let charIdx = lm.characterIndexForGlyph(at: firstGlyph)
+                    let ch = charIdx < nsString.length ? nsString.character(at: charIdx) : 0
+                    if props.contains(.controlCharacter) || isNewline(ch) {
+                        lineRunGlyphRange.location += 1
+                        lineRunGlyphRange.length -= 1
+                    } else {
+                        break
+                    }
+                }
+                while lineRunGlyphRange.length > 0 {
+                    let lastGlyph = NSMaxRange(lineRunGlyphRange) - 1
+                    let props = lm.propertyForGlyph(at: lastGlyph)
+                    let charIdx = lm.characterIndexForGlyph(at: lastGlyph)
+                    let ch = charIdx < nsString.length ? nsString.character(at: charIdx) : 0
+                    let isNewlineOrControl = props.contains(.controlCharacter) || isNewline(ch)
+                    let isWrappedTrailingSpace = NSMaxRange(lineRunGlyphRange) < NSMaxRange(glyphRange)
+                        && isWhitespace(ch)
+                    if isNewlineOrControl || isWrappedTrailingSpace {
+                        lineRunGlyphRange.length -= 1
+                    } else {
+                        break
+                    }
+                }
+                guard lineRunGlyphRange.length > 0 else { return }
+
+                let glyphBounds = lm.boundingRect(forGlyphRange: lineRunGlyphRange, in: tc)
+                let rawMinX = max(glyphBounds.minX, usedRect.minX)
+                let rawMaxX = min(glyphBounds.maxX, usedRect.maxX)
+                guard rawMaxX > rawMinX else { return }
+
+                let hPad: CGFloat = 1.5
+                let minX = max(0, rawMinX - hPad)
+                let maxX = min(maxContainerWidth, rawMaxX + hPad)
+                guard maxX > minX else { return }
+
+                let firstCharIdx = lm.characterIndexForGlyph(at: lineRunGlyphRange.location)
+                let paraStyle = firstCharIdx < nsString.length
+                    ? storage.attribute(.paragraphStyle, at: firstCharIdx, effectiveRange: nil) as? NSParagraphStyle
+                    : nil
+                let lastLineGlyph = NSMaxRange(lineRunGlyphRange) - 1
+                let lastLineCharIdx = lm.characterIndexForGlyph(at: lastLineGlyph)
+                let isParagraphEnd = NSMaxRange(lineGlyphRange) >= totalGlyphs
+                    || (lastLineCharIdx < nsString.length && isNewline(nsString.character(at: lastLineCharIdx)))
+                let appliedLineSpacing = isParagraphEnd ? 0 : max(0, paraStyle?.lineSpacing ?? 0)
+                let contentBottom = max(usedRect.minY + 4, usedRect.maxY - appliedLineSpacing)
+                let vInset: CGFloat = (contentBottom - usedRect.minY) > 6 ? 0.5 : 0
+                let minY = usedRect.minY + vInset
+                let maxY = contentBottom - vInset
+                guard maxY > minY else { return }
+
+                let bgRect = NSRect(x: minX + origin.x, y: minY + origin.y, width: maxX - minX, height: maxY - minY)
+                if let dirtyRect, !bgRect.intersects(dirtyRect) { return }
+                segments.append((rect: bgRect, color: color))
+            }
+        }
+        return segments
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
