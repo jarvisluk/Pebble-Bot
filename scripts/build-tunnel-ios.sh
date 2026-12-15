@@ -134,21 +134,25 @@ printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
 publish_cache() {
   local tmp_cache="$1" cache_dir="$2" force="$3"
   local lock_path="${cache_dir}.lock"
+  local -a mv_cmd=(mv)
+  case "${OSTYPE:-}" in
+    linux*) mv_cmd=(mv -T) ;;
+  esac
   if mkdir "$lock_path" 2>/dev/null; then
     LOCK_DIR="$lock_path"
     if [ "$force" = "1" ] && [ -e "$cache_dir" ]; then
       local old_cache="${cache_dir}.old.$$.$RANDOM"
       rm -rf "$old_cache"
-      if mv "$cache_dir" "$old_cache" 2>/dev/null; then
-        if mv "$tmp_cache" "$cache_dir" 2>/dev/null; then
+      if "${mv_cmd[@]}" "$cache_dir" "$old_cache" 2>/dev/null; then
+        if "${mv_cmd[@]}" "$tmp_cache" "$cache_dir" 2>/dev/null; then
           TMP_CACHE=""
           rm -rf "$old_cache"
         else
-          mv "$old_cache" "$cache_dir" 2>/dev/null || true
+          "${mv_cmd[@]}" "$old_cache" "$cache_dir" 2>/dev/null || true
         fi
       fi
     elif [ ! -e "$cache_dir" ]; then
-      if mv "$tmp_cache" "$cache_dir" 2>/dev/null; then
+      if "${mv_cmd[@]}" "$tmp_cache" "$cache_dir" 2>/dev/null; then
         TMP_CACHE=""
       fi
     fi

@@ -19,7 +19,11 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+      scripts: ${{ steps.filter.outputs.scripts }}
       wails: ${{ steps.filter.outputs.wails }}
     steps:
       - uses: actions/checkout@v7
@@ -27,6 +31,33 @@ jobs:
         id: filter
         with:
           filters: |
+            go:
+              - 'cmd/**'
+              - 'internal/**'
+              - 'go.mod'
+              - 'go.sum'
+              - 'Makefile'
+              - 'scripts/go-build-tags.txt'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'internal/web/**'
+              - 'internal/channel/**'
+              - 'VERSION'
+              - 'scripts/version.py'
+              - 'apps/apple/**/project.yml'
+              - 'apps/android/app/build.gradle.kts'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
+            scripts:
+              - 'scripts/**'
+              - 'VERSION'
+              - 'cmd/pebble/**'
+              - 'internal/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
             wails:
               - 'web/**'
               - 'cmd/bot-hub-desktop/**'
@@ -35,11 +66,14 @@ jobs:
               - 'go.mod'
               - 'go.sum'
               - 'Makefile'
-              - 'scripts/**'
+              - 'scripts/go-build-tags.txt'
               - '.github/workflows/ci.yml'
 
   verify-web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -70,7 +104,10 @@ jobs:
           go test -count=1 -tags="$GO_TAGS" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
 
   verify-scripts:
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -81,7 +118,10 @@ jobs:
           python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
 
   verify-go-channel:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -94,10 +134,13 @@ jobs:
       - name: Run channel package tests with race detector
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/channel/...
+          go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/channel/...
 
   verify-go-hub:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -110,10 +153,13 @@ jobs:
       - name: Run hub package tests with race detector
         run: |
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
-          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/hub/...
+          go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" ./internal/hub/...
 
   verify-go-core:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -147,17 +193,20 @@ jobs:
             ./internal/runnerd/...
             ./cmd/libbothub/...
           )
-          go test -race -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
+          go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
           # Test remaining non-race packages once without re-running already-tested packages
           ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
           COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... "${RACE_PKGS[@]}")
           REMAINING_PKGS=$(comm -23 <(printf '%s\n' "$ALL_PKGS" | sort -u) <(printf '%s\n' "$COVERED_PKGS" | sort -u))
           if [ -n "$REMAINING_PKGS" ]; then
-            echo "$REMAINING_PKGS" | xargs go test -count=1 -tags="$GO_TAGS"
+            echo "$REMAINING_PKGS" | xargs go test -timeout=8m -count=1 -tags="$GO_TAGS"
           fi
 
   verify-cross:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -197,6 +246,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.wails == 'true'
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -221,7 +271,10 @@ jobs:
         run: make verify-wails
 
   verify-windows:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -244,7 +297,7 @@ jobs:
           & $pebbleExe version --json
           & (Join-Path $tmp "bot-hub-desktop.exe") version --json
           $env:PEBBLE_TEST_BIN = $pebbleExe
-          go test -count=1 "-tags=$tags" `
+          go test -timeout=8m -count=1 "-tags=$tags" `
             ./internal/harness -run 'TestKillProcessGroupKillsDescendantsCrossPlatform|TestTerminateProcessGroupCrossPlatform|TestBinaryCandidateNamesAndExtraDirLookup|TestProcPool'
-          go test -count=1 "-tags=$tags" `
+          go test -timeout=8m -count=1 "-tags=$tags" `
             ./internal/update ./internal/desktop ./internal/desktophost ./internal/config ./internal/state ./internal/cli ./cmd/bot-hub-desktop
