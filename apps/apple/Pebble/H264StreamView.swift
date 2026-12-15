@@ -428,7 +428,7 @@ final class H264StreamController {
         if !code.isEmpty { lastErrorCode = code }; guard !hadFirstFrameInCurrentGen, !screenRecordingDenied, lastErrorCode != "screen_recording_denied", !reportedFailureInCurrentGen else { return }; reportedFailureInCurrentGen = true; preFirstFrameFailureSeq += 1
     }
     private func startHeartbeatLoop(ws: URLSessionWebSocketTask, gen: Int, attemptId: Int, isV2: Bool) {
-        heartbeatLoop?.cancel(); let pingIntervalNs = UInt64(DesktopSessionTiming.pingIntervalMs) * 1_000_000; let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
+        heartbeatLoop?.cancel(); let pingMs = isV2 ? min(DesktopSessionTiming.pingIntervalMs, 2_000) : DesktopSessionTiming.pingIntervalMs; let pingIntervalNs = UInt64(pingMs) * 1_000_000; let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
         heartbeatLoop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }; if self.wsOpen && Date().timeIntervalSince(self.aliveTracker.get()) >= pongTimeoutSec { self.callbacks.onPongTimeout?(attemptId); break }
@@ -579,8 +579,8 @@ final class H264StreamController {
                     let hadPrior = currentEpoch != 0; currentEpoch = epoch; if hadPrior { callbacks.onEpochChanged?(attemptId, epoch) }
                 }
                 if meta != next { meta = next }; if !error.isEmpty { error = "" }; let presetLower = ((obj["preset"] as? String) ?? "").lowercased(); let transportLower = ((obj["transportClass"] as? String) ?? "").lowercased()
-                if activeIsCellular, activeRequestedPreset == "auto", !legacyCellularLowApplied, transportLower != "cellular", (presetLower == "high" || presetLower == "ultra"), let ws = task {
-                    legacyCellularLowApplied = true; let profilePayload: [String: Any] = ["type": "profile", "preset": "medium", "maxWidth": 1920, "maxHeight": 1080]
+                if activeIsCellular, activeRequestedPreset == "auto", !legacyCellularLowApplied, transportLower != "cellular", presetLower == "ultra", let ws = task {
+                    legacyCellularLowApplied = true; let profilePayload: [String: Any] = ["type": "profile", "preset": "auto", "maxWidth": 2560, "maxHeight": 1440]
                     if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload), let ptxt = String(data: pdata, encoding: .utf8) {
                         ws.send(.string(ptxt)) { _ in }
                     }

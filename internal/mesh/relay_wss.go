@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const defaultWSSSendQueueSize, defaultWSSPingInterval, defaultWSSDialTimeout = 256, 30 * time.Second, 10 * time.Second
+const defaultWSSSendQueueSize, defaultWSSPingInterval, defaultWSSDialTimeout = 1024, 30 * time.Second, 10 * time.Second
 
 type WSSRelayConfig struct {
 	AuthToken                               string
@@ -380,8 +380,28 @@ func NewWSSRelayClient(ctx context.Context, localPeer PeerID, rawURL string, opt
 	}
 	dialTimeout := opts.DialTimeout
 	zzIf(dialTimeout <= 0, func() { dialTimeout = defaultWSSDialTimeout })
+	httpCli := opts.HTTPClient
+	if httpCli == nil {
+		baseDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.ReadBufferSize = 256 << 10
+		tr.WriteBufferSize = 256 << 10
+		tr.DialContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+			conn, derr := baseDialer.DialContext(dctx, network, addr)
+			if derr != nil {
+				return nil, derr
+			}
+			if tc, ok := conn.(*net.TCPConn); ok {
+				_ = tc.SetNoDelay(true)
+				_ = tc.SetReadBuffer(256 << 10)
+				_ = tc.SetWriteBuffer(256 << 10)
+			}
+			return conn, nil
+		}
+		httpCli = &http.Client{Transport: tr}
+	}
 	clientCtx, cancel := context.WithCancel(context.Background())
-	c, parent := &WSSRelayClient{localPeer: localPeer, relayURL: normURL, authToken: strings.TrimSpace(opts.AuthToken), dialTimeout: dialTimeout, httpClient: opts.HTTPClient, ctx: clientCtx, canc: cancel, recvCh: make(chan udpRelayInbound, defaultRecvQueueSize)}, ctx
+	c, parent := &WSSRelayClient{localPeer: localPeer, relayURL: normURL, authToken: strings.TrimSpace(opts.AuthToken), dialTimeout: dialTimeout, httpClient: httpCli, ctx: clientCtx, canc: cancel, recvCh: make(chan udpRelayInbound, defaultRecvQueueSize)}, ctx
 	zzIf(parent == nil, func() { parent = context.Background() })
 	dctx, dcancel := context.WithTimeout(parent, dialTimeout)
 	ws, derr := c.dialAndRegister(dctx)

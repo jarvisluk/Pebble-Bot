@@ -174,3 +174,20 @@ func TestMagicConnStatelessUDPRelayFallback(t *testing.T) {
 		t.Fatalf("after UpgradePeerToDirectLAN, PeerRemoteAddr = %v, want udp", raddr)
 	}
 }
+func TestNodeParallelDirectDialRacesPastDeadAddrs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	idA, idB := tbVal(GenerateIdentity())(t, "idA: %v"), tbVal(GenerateIdentity())(t, "idB: %v")
+	nodeA, err := NewNode(NodeConfig{Identity: idA, ListenAddr: "127.0.0.1:0", DirectDialTimeout: 2 * time.Second})
+	tbFailIf(t, err != nil, "nodeA: %v", err)
+	defer func() { _ = nodeA.Close() }()
+	nodeB, err := NewNode(NodeConfig{Identity: idB, ListenAddr: "127.0.0.1:0"})
+	tbFailIf(t, err != nil, "nodeB: %v", err)
+	defer func() { _ = nodeB.Close() }()
+	nodeA.AddPeer(idB.PeerID, "198.51.100.1:4433", "198.51.100.2:4433", nodeB.LocalAddr().String())
+	t0 := time.Now()
+	_, derr := nodeA.DialPeer(ctx, idB.PeerID)
+	elapsed := time.Since(t0)
+	tbFailIf(t, derr != nil, "DialPeer parallel race failed: %v", derr)
+	tbFailIf(t, elapsed > 1200*time.Millisecond, "parallel direct dial should beat dead addrs quickly, took %v", elapsed)
+}

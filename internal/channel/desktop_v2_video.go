@@ -504,7 +504,12 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 					return werr
 				}
 				if pkt.Kind == desktop.PacketVideoFrame {
-					action := qos.OnFrameWrite(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					var action desktop.QoSAction
+					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
+						action = qos.OnCongestionSignal()
+					} else {
+						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
+					}
 					if action.PresetChanged {
 						mu.Lock()
 						reconfigure = true

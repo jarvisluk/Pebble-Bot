@@ -15,7 +15,7 @@ import (
 )
 
 const MeshTailcatUDPPort uint16 = 4433
-const TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName, tailcatRecvQueueSize = "tailcat", "tailcat-in", "tailcat-out", 1024
+const TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName, tailcatRecvQueueSize = "tailcat", "tailcat-in", "tailcat-out", 4096
 
 type tailcatUnderlayPacket struct {
 	addr mesh.UnderlayAddr
@@ -318,9 +318,30 @@ func (u *tailcatClientUnderlay) DialFlow(ctx context.Context, tcAddr tailcat.Add
 	go func() {
 		defer u.wg.Done()
 		defer close(discoDone)
-		pctx, pcancel := context.WithTimeout(flowCtx, 4*time.Second)
-		defer pcancel()
-		_, _ = cli.DiscoPing(pctx)
+		nudge := func() {
+			pctx, pcancel := context.WithTimeout(flowCtx, 4*time.Second)
+			defer pcancel()
+			_, _ = cli.DiscoPing(pctx)
+		}
+		nudge()
+		retryTimer := time.NewTimer(3 * time.Second)
+		defer retryTimer.Stop()
+		select {
+		case <-flowCtx.Done():
+			return
+		case <-retryTimer.C:
+			nudge()
+		}
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-flowCtx.Done():
+				return
+			case <-ticker.C:
+				nudge()
+			}
+		}
 	}()
 	return addr, nil
 }

@@ -413,24 +413,85 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 	if baseCtx == nil {
 		baseCtx = n.ctx
 	}
+	curIsRelay := false
+	if cur != nil && cur.Context().Err() == nil {
+		switch cur.RemoteAddr().(type) {
+		case RelayAddr, *RelayAddr:
+			curIsRelay = true
+		}
+	}
+	privateAddrs := make([]*net.UDPAddr, 0, len(addrs))
+	publicAddrs := make([]*net.UDPAddr, 0, len(addrs))
 	for _, rawAddr := range addrs {
 		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
-		if rerr != nil || udpAddr == nil || udpAddr.IP == nil || !IsPrivateOrLoopbackIP(udpAddr.IP) {
+		if rerr != nil || udpAddr == nil || udpAddr.IP == nil {
 			continue
 		}
-		attemptCtx, cancel := context.WithTimeout(baseCtx, 1200*time.Millisecond)
-		_, conn, derr := n.dialAndAttest(attemptCtx, udpAddr, clientTLS, &peer)
-		cancel()
-		if derr != nil {
-			if isFatalSecurityDialErr(derr) || baseCtx.Err() != nil {
-				return false
+		if IsPrivateOrLoopbackIP(udpAddr.IP) {
+			privateAddrs = append(privateAddrs, udpAddr)
+		} else if curIsRelay {
+			publicAddrs = append(publicAddrs, udpAddr)
+		}
+	}
+	candidates := append(privateAddrs, publicAddrs...)
+	if len(candidates) == 0 {
+		return false
+	}
+	attemptCtx, cancel := context.WithTimeout(baseCtx, 1200*time.Millisecond)
+	conn, derr := n.raceDirectUDPAddrs(attemptCtx, peer, candidates, clientTLS)
+	cancel()
+	if derr != nil || conn == nil {
+		return false
+	}
+	n.registerConn(peer, conn)
+	return true
+}
+func (n *Node) raceDirectUDPAddrs(ctx context.Context, peer PeerID, udpAddrs []*net.UDPAddr, clientTLS *tls.Config) (*quic.Conn, error) {
+	if len(udpAddrs) == 0 {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownPeer, peer.ShortString())
+	}
+	if len(udpAddrs) == 1 {
+		_, conn, err := n.dialAndAttest(ctx, udpAddrs[0], clientTLS, &peer)
+		return conn, err
+	}
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+	type raceRes struct {
+		conn *quic.Conn
+		err  error
+	}
+	resCh := make(chan raceRes, len(udpAddrs))
+	for _, addr := range udpAddrs {
+		u := addr
+		go func() {
+			_, conn, err := n.dialAndAttest(raceCtx, u, clientTLS, &peer)
+			resCh <- raceRes{conn: conn, err: err}
+		}()
+	}
+	var winner *quic.Conn
+	var lastErr error
+	for i := 0; i < len(udpAddrs); i++ {
+		res := <-resCh
+		if res.err == nil && res.conn != nil {
+			if winner == nil {
+				winner = res.conn
+				raceCancel()
+			} else {
+				_ = res.conn.CloseWithError(errCodeNodeClosing, "superseded by faster direct path")
 			}
 			continue
 		}
-		n.registerConn(peer, conn)
-		return true
+		if winner == nil {
+			lastErr = res.err
+			if isFatalSecurityDialErr(res.err) {
+				raceCancel()
+			}
+		}
 	}
-	return false
+	if winner != nil {
+		return winner, nil
+	}
+	return nil, lastErr
 }
 func (n *Node) RemovePeer(peer PeerID) {
 	n.mu.Lock()
@@ -702,22 +763,30 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		defer cancel()
 	}
 	var lastErr error
+	resolvedUDP := make([]*net.UDPAddr, 0, len(addrs))
 	for _, rawAddr := range addrs {
 		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
 		if rerr != nil {
 			lastErr = rerr
 			continue
 		}
+		resolvedUDP = append(resolvedUDP, udpAddr)
+	}
+	if len(resolvedUDP) > 0 {
 		attemptCtx := dctx
 		var attemptCancel context.CancelFunc
 		if hasFallback {
-			attemptCtx, attemptCancel = context.WithTimeout(dctx, n.directDialTimeout)
+			directWindow := n.directDialTimeout
+			if directWindow > 1500*time.Millisecond {
+				directWindow = 1500 * time.Millisecond
+			}
+			attemptCtx, attemptCancel = context.WithTimeout(dctx, directWindow)
 		}
-		_, conn, derr := n.dialAndAttest(attemptCtx, udpAddr, clientTLS, &peer)
+		conn, derr := n.raceDirectUDPAddrs(attemptCtx, peer, resolvedUDP, clientTLS)
 		if attemptCancel != nil {
 			attemptCancel()
 		}
-		if derr == nil {
+		if derr == nil && conn != nil {
 			n.registerConn(peer, conn)
 			return conn, nil
 		}

@@ -54,7 +54,7 @@ func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int
 	case "ultra":
 		return 10000, 30000, 50000
 	case "high":
-		return 5000, 16000, 25000
+		return 3500, 14000, 25000
 	case "medium":
 		return 1200, 4500, 9000
 	case "low":
@@ -69,14 +69,14 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 	switch transport {
 	case TransportCellular:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "medium", 2200, "high", 10000
+			return "high", 5000, "high", 16000
 		}
-		return "medium", 2800, "high", 12000
+		return "high", 6000, "ultra", 24000
 	case TransportTailcat:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "medium", 2400, "high", 9000
+			return "high", 5500, "high", 18000
 		}
-		return "medium", 3000, "high", 10000
+		return "high", 6500, "ultra", 25000
 	case TransportLAN:
 		if maxViewportDim == 0 || maxViewportDim > 2560 {
 			return "ultra", 30000, "ultra", 50000
@@ -87,16 +87,16 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 		return "high", 14000, "high", 22000
 	case TransportTailscale:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "medium", 4000, "high", 16000
+			return "high", 8000, "high", 20000
 		}
-		return "high", 10000, "ultra", 35000
+		return "high", 12000, "ultra", 35000
 	case TransportWAN:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "medium", 3200, "high", 10000
+			return "high", 6500, "high", 18000
 		}
-		return "medium", 4000, "high", 14000
+		return "high", 8000, "ultra", 30000
 	default:
-		return "medium", 4000, "high", 14000
+		return "high", 8000, "ultra", 30000
 	}
 }
 
@@ -120,8 +120,28 @@ type QoSAction struct {
 	NewPreset      string
 }
 
-const qosBackoffMinGap, qosSevereBackoffMinGap, qosEWMAHoldDuration, qosFloorStepDownHold, qosSevereStepDownHold, qosRampInterval, qosPresetUpHoldLAN, qosPresetUpHoldWAN, qosSlowWriteThreshold, qosCatastrophicWrite, qosHealthyWriteMax, qosEWMAAlpha = 1500 * time.Millisecond, 800 * time.Millisecond, 1500 * time.Millisecond, 4 * time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 6 * time.Second, 100 * time.Millisecond, 800 * time.Millisecond, 50 * time.Millisecond, 0.25
-const qosEWMACongestedMs, qosEWMAHealthyMs, qosSlowWritesForAction, qosSevereRTTMs = 80.0, 35.0, 3, 500.0
+const (
+	qosBackoffMinGap       = 1500 * time.Millisecond
+	qosSevereBackoffMinGap = 800 * time.Millisecond
+	qosEWMAHoldDuration    = 1500 * time.Millisecond
+	qosFloorStepDownHold   = 4 * time.Second
+	qosSevereStepDownHold  = 2 * time.Second
+	qosRampInterval        = 2 * time.Second
+	qosPresetUpHoldLAN     = 2 * time.Second
+	qosPresetUpHoldWAN     = 3500 * time.Millisecond
+	qosSlowWriteThreshold  = 100 * time.Millisecond
+	qosCatastrophicWrite   = 800 * time.Millisecond
+	qosHealthyWriteMax     = 50 * time.Millisecond
+	qosIdleThreshold       = 5 * time.Second
+	qosIdleResumeGrace     = 1500 * time.Millisecond
+	qosMinRTTDecayWindow   = 60 * time.Second
+	qosEWMAAlpha           = 0.25
+	qosEWMACongestedMs     = 80.0
+	qosEWMAHealthyMs       = 35.0
+	qosSlowWritesForAction = 3
+	qosSevereRTTMs         = 500.0
+	qosActiveFrameMinBytes = 4096
+)
 
 type QoSController struct {
 	mu                                                                                                        sync.Mutex
@@ -135,6 +155,9 @@ type QoSController struct {
 	ewmaInit                                                                                                  bool
 	ewmaWriteMs                                                                                               float64
 	consecutiveSlow                                                                                           int
+	minRTTMs                                                                                                  float64
+	minRTTAt                                                                                                  time.Time
+	lastActiveWriteAt, idleResumeUntil                                                                        time.Time
 	ewmaHighSince, healthySince, atFloorSince, lastBackoffAt, lastRampAt, lastPresetChangeAt, lastClientBadAt time.Time
 }
 
@@ -162,7 +185,7 @@ func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDi
 		_, initKbps, ceilKbps := PresetBitrateBounds(resolved)
 		c.curPreset, c.maxPreset, c.curBitrateKbps, c.maxCeilingKbps = resolved, resolved, initKbps, ceilKbps
 	}
-	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince, c.atFloorSince, c.healthySince, c.lastRampAt, c.lastPresetChangeAt = false, 0, 0, time.Time{}, time.Time{}, now, now, now
+	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince, c.atFloorSince, c.healthySince, c.lastRampAt, c.lastPresetChangeAt, c.idleResumeUntil = false, 0, 0, time.Time{}, time.Time{}, now, now, now, time.Time{}
 }
 func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	floorKbps, initKbps, ceilKbps = PresetBitrateBounds(c.curPreset)
@@ -199,15 +222,46 @@ func (c *QoSController) SetProfile(requestedPreset string, maxViewportDim int) Q
 	return QoSAction{PresetChanged: c.curPreset != prevPreset, NewPreset: c.curPreset, BitrateChanged: c.curBitrateKbps != prevBitrate, NewBitrateKbps: c.curBitrateKbps}
 }
 func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBytes int) QoSAction {
-	_ = isKey
-	_ = frameBytes
+	return c.OnFrameWriteEx(writeDur, isKey, frameBytes, false)
+}
+func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frameBytes int, idleHeartbeat bool) QoSAction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	c.framesWritten++
+	activeFrame := !idleHeartbeat && (frameBytes >= qosActiveFrameMinBytes || isKey)
 	if c.framesWritten == 1 {
 		if c.healthySince.IsZero() {
 			c.healthySince = now
+		}
+		if activeFrame {
+			c.lastActiveWriteAt = now
+		}
+		return QoSAction{}
+	}
+	resumedFromIdle := activeFrame && !c.lastActiveWriteAt.IsZero() && now.Sub(c.lastActiveWriteAt) >= qosIdleThreshold
+	if activeFrame {
+		c.lastActiveWriteAt = now
+	}
+	if resumedFromIdle {
+		c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince = false, 0, 0, time.Time{}
+		c.idleResumeUntil = now.Add(qosIdleResumeGrace)
+		c.healthySince = now
+		if c.transport != TransportLAN {
+			floorKbps, _, _ := c.tierBoundsLocked()
+			_, initAutoKbps, _, _ := InitialAutoProfile(c.transport, c.maxViewportDim)
+			softCap := max(floorKbps, initAutoKbps)
+			if softTarget := (c.curBitrateKbps * 65) / 100; softTarget > softCap {
+				softCap = softTarget
+			}
+			if c.curBitrateKbps > softCap {
+				c.curBitrateKbps = softCap
+				c.lastRampAt = now
+				return QoSAction{BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+			}
+		}
+		if writeDur >= qosCatastrophicWrite {
+			return c.applyBackoffLocked(now, true)
 		}
 		return QoSAction{}
 	}
@@ -216,12 +270,15 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 	} else {
 		c.ewmaWriteMs = (1.0-qosEWMAAlpha)*c.ewmaWriteMs + qosEWMAAlpha*durMs
 	}
+	inResumeGrace := !c.idleResumeUntil.IsZero() && now.Before(c.idleResumeUntil)
 	if writeDur > qosSlowWriteThreshold {
-		c.consecutiveSlow++
+		if !inResumeGrace {
+			c.consecutiveSlow++
+		}
 	} else if writeDur <= 60*time.Millisecond {
 		c.consecutiveSlow = 0
 	}
-	if c.ewmaWriteMs > qosEWMACongestedMs {
+	if c.ewmaWriteMs > qosEWMACongestedMs && !inResumeGrace {
 		if c.ewmaHighSince.IsZero() {
 			c.ewmaHighSince = now
 		}
@@ -231,6 +288,9 @@ func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBy
 	ewmaSustained, burstSlow := !c.ewmaHighSince.IsZero() && now.Sub(c.ewmaHighSince) >= qosEWMAHoldDuration, c.consecutiveSlow >= qosSlowWritesForAction
 	if catastrophic := writeDur >= qosCatastrophicWrite; ewmaSustained || burstSlow || catastrophic {
 		return c.applyBackoffLocked(now, catastrophic)
+	}
+	if !activeFrame {
+		return QoSAction{}
 	}
 	if writeDur <= qosHealthyWriteMax && c.ewmaWriteMs < qosEWMAHealthyMs {
 		if c.lastClientBadAt.IsZero() || now.Sub(c.lastClientBadAt) >= qosRampInterval {
@@ -256,16 +316,30 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 			dropRatio = 1.0
 		}
 	}
-	congestedRTT, healthyRTT := 320.0, 160.0
-	if c.transport == TransportLAN {
-		congestedRTT, healthyRTT = 220.0, 80.0
+	if fb.RTTMs > 0 {
+		if c.minRTTMs <= 0 || fb.RTTMs < c.minRTTMs || now.Sub(c.minRTTAt) >= qosMinRTTDecayWindow {
+			c.minRTTMs, c.minRTTAt = fb.RTTMs, now
+		} else if fb.RTTMs < c.minRTTMs*1.15 {
+			c.minRTTAt = now
+		}
 	}
-	if congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || fb.RTTMs > congestedRTT; congested {
+	congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT := 350.0, 180.0, 120.0, 180.0
+	if c.transport == TransportLAN {
+		congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT = 200.0, 80.0, 60.0, 80.0
+	}
+	rttInflation := 0.0
+	if fb.RTTMs > 0 && c.minRTTMs > 0 && fb.RTTMs > c.minRTTMs {
+		rttInflation = fb.RTTMs - c.minRTTMs
+	}
+	rttCongested := fb.RTTMs > congestedRTT || (c.minRTTMs > 0 && rttInflation >= inflationThreshold && fb.RTTMs >= minCongestedRTT)
+	if congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || rttCongested; congested {
 		severe := fb.RTTMs >= qosSevereRTTMs || dropRatio >= 0.35 || fb.QueueDepth >= 6
 		c.lastClientBadAt, c.healthySince = now, now
 		return c.applyBackoffLocked(now, severe)
 	}
-	if healthy := fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && (fb.RTTMs <= 0 || fb.RTTMs < healthyRTT); healthy {
+	hasActiveContent := fb.DecodedFPS >= 5 && (c.framesWritten == 0 || (!c.lastActiveWriteAt.IsZero() && now.Sub(c.lastActiveWriteAt) <= qosIdleThreshold))
+	rttHealthy := fb.RTTMs <= 0 || fb.RTTMs < healthyRTT || (c.minRTTMs > 0 && rttInflation < 45.0 && fb.RTTMs < 280.0)
+	if healthy := hasActiveContent && fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && rttHealthy; healthy {
 		c.atFloorSince = time.Time{}
 		if c.healthySince.IsZero() {
 			c.healthySince = now

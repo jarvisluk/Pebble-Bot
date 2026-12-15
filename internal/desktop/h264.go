@@ -1080,7 +1080,8 @@ func buildFFmpegH264Args(encoder string, env []string, srcW, srcH, w, h int, cfg
 func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w, h int, cfg VideoPresetConfig) []string {
 	fpsVal := cfg.FPS
 	zzSet(fpsVal <= 0, &fpsVal, 30)
-	fps, gop, kbps, maxKbps, nvencCQ, x264CRF := strconv.Itoa(fpsVal), strconv.Itoa(fpsVal*3), strconv.Itoa(cfg.BitrateKbps), strconv.Itoa((cfg.BitrateKbps*15)/10), "22", "21"
+	bufKbpsVal := max(600, (cfg.BitrateKbps*2)/3)
+	fps, gop, kbps, maxKbps, bufKbps, nvencCQ, x264CRF := strconv.Itoa(fpsVal), strconv.Itoa(fpsVal*5), strconv.Itoa(cfg.BitrateKbps), strconv.Itoa((cfg.BitrateKbps*15)/10), strconv.Itoa(bufKbpsVal), "22", "21"
 	if cfg.BitrateKbps > 0 && cfg.BitrateKbps <= 1500 {
 		nvencCQ, x264CRF = "26", "25"
 	} else if cfg.BitrateKbps >= 8000 {
@@ -1134,14 +1135,14 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 	case "h264_mf":
 		args = append(args, "-c:v", "h264_mf", "-rate_control", "cbr", "-scenario", "display_remoting", "-pix_fmt", "nv12")
 	default:
-		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "high", "-bf", "0", "-pix_fmt", "yuv420p", "-threads", "0", "-crf", x264CRF, "-x264-params", "repeat-headers=1:aud=1:ref=1")
+		args = append(args, "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "high", "-bf", "0", "-pix_fmt", "yuv420p", "-threads", "0", "-crf", x264CRF, "-x264-params", "repeat-headers=1:aud=1:ref=1:vbv-init=0.5")
 	}
 	args = append(args, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-g", gop)
 	switch encoder {
 	case "h264_videotoolbox", "hevc_videotoolbox", "h264_vaapi", "hevc_vaapi", "h264_qsv", "hevc_qsv", "h264_mf":
-		args = append(args, "-b:v", kbps+"k", "-maxrate", maxKbps+"k", "-bufsize", kbps+"k")
+		args = append(args, "-b:v", kbps+"k", "-maxrate", maxKbps+"k", "-bufsize", bufKbps+"k")
 	default:
-		args = append(args, "-maxrate", kbps+"k", "-bufsize", kbps+"k")
+		args = append(args, "-maxrate", kbps+"k", "-bufsize", bufKbps+"k")
 	}
 	outFmt := "h264"
 	zzSet(isHEVCEncoder(encoder), &outFmt, "hevc")

@@ -391,11 +391,21 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, avgNum);
         CFRelease(avgNum);
     }
-    int64_t peakBytesPerWindow = (avgBps * 3) / 16;
-    if (peakBytesPerWindow < 65536) {
-        peakBytesPerWindow = 65536;
+    int64_t peakBytesPerWindow;
+    double windowSec;
+    if (bitrateKbps <= 12000) {
+        windowSec = 0.5;
+        peakBytesPerWindow = (avgBps * 27) / 320;
+        if (peakBytesPerWindow < 49152) {
+            peakBytesPerWindow = 49152;
+        }
+    } else {
+        windowSec = 1.0;
+        peakBytesPerWindow = (avgBps * 3) / 16;
+        if (peakBytesPerWindow < 65536) {
+            peakBytesPerWindow = 65536;
+        }
     }
-    double windowSec = 1.0;
     CFNumberRef limitBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &peakBytesPerWindow);
     CFNumberRef limitSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &windowSec);
     if (limitBytes && limitSec) {
@@ -566,13 +576,13 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         } else {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
         }
-        int gopFrames = cap.fps * 5;
+        int gopFrames = cap.fps * 30;
         CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &gopFrames);
         if (gopNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
             CFRelease(gopNum);
         }
-        double maxKeyDurSec = 5.0;
+        double maxKeyDurSec = 60.0;
         CFNumberRef maxDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKeyDurSec);
         if (maxDurNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, maxDurNum);

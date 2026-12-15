@@ -98,9 +98,38 @@ func newManagedTailcatClient(ctx context.Context, port uint16, newClient func() 
 	m := &managedTailcatClient{newClient: newClient, port: port, dialAttemptTimeout: tailcatDialAttemptTimeout, reconnectTimeout: tailcatReconnectTimeout, minReconnectGap: tailcatMinReconnectGap, recentTrafficWindow: tailcatRecentTrafficWindow, lifeCtx: lifeCtx, lifeCancel: lifeCancel, client: initial, gen: 1}
 	m.activeGen.Store(1)
 	if nudger, ok := initial.(directPathNudger); ok {
-		go nudger.NudgeDirectPath(lifeCtx)
+		go m.maintainDirectPath(lifeCtx, 1, nudger)
 	}
 	return m, nil
+}
+func (m *managedTailcatClient) maintainDirectPath(ctx context.Context, gen uint64, nudger directPathNudger) {
+	nudger.NudgeDirectPath(ctx)
+	retry := time.NewTimer(3 * time.Second)
+	defer retry.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-retry.C:
+		if m.activeGen.Load() != gen {
+			return
+		}
+		nudger.NudgeDirectPath(ctx)
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if m.activeGen.Load() != gen {
+				return
+			}
+			if m.activeConns.Load() > 0 || m.hasRecentInboundTraffic(gen) {
+				nudger.NudgeDirectPath(ctx)
+			}
+		}
+	}
 }
 func (m *managedTailcatClient) wrapConn(conn net.Conn, gen uint64) net.Conn {
 	zzIf(m.activeGen.Load() == gen, func() { m.activeConns.Add(1) })
@@ -244,7 +273,7 @@ func (m *managedTailcatClient) reconnect(dctx context.Context, failedGen uint64)
 			log.Printf("[tailcat] reconnected tunnel after dial failure (gen=%d)", newGen)
 			_ = oldCli.Close()
 			if nudger, ok := nextCli.(directPathNudger); ok {
-				go nudger.NudgeDirectPath(m.lifeCtx)
+				go m.maintainDirectPath(m.lifeCtx, newGen, nudger)
 			}
 		} else {
 			_ = nextCli.Close()

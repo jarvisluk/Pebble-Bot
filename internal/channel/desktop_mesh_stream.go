@@ -466,7 +466,12 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				}
 				b.framesSent.Add(1)
 				if pkt.Kind == desktop.PacketVideoFrame {
-					action := qos.OnFrameWrite(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					var action desktop.QoSAction
+					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
+						action = qos.OnCongestionSignal()
+					} else {
+						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
+					}
 					if action.PresetChanged {
 						mu.Lock()
 						reconfigure = true
@@ -557,7 +562,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		default:
 		}
 	}
-	requestPeerKeyframe := func() {
+	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
 		qMu.Lock()
 		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
@@ -568,6 +573,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		qMu.Unlock()
 		go func() {
 			_ = mw.writeRawJSON([]byte(`{"type":"keyframe"}`))
+			if dropped > 0 {
+				_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DroppedFrames: dropped, QueueDepth: meshVideoStreamMaxDeltas})
+			}
 		}()
 	}
 	enqueuePeerMsg := func(kind byte, data []byte) {
@@ -590,7 +598,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			notifyWriter()
 			return
 		}
-		var wantKey bool
+		var droppedCount int
 		qMu.Lock()
 		switch hdr.MsgType {
 		case V2MsgCodecConfig:
@@ -607,15 +615,16 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 				if len(deltaQueue) < meshVideoStreamMaxDeltas {
 					deltaQueue = append(deltaQueue, f)
 				} else {
-					deltaQueue, needKey, wantKey = deltaQueue[:0], true, true
+					droppedCount = len(deltaQueue) + 1
+					deltaQueue, needKey = deltaQueue[:0], true
 				}
 			}
 		default:
 			ctrlQueue = append(ctrlQueue, f)
 		}
 		qMu.Unlock()
-		if wantKey {
-			requestPeerKeyframe()
+		if droppedCount > 0 {
+			requestPeerKeyframe(droppedCount)
 		}
 		notifyWriter()
 	}

@@ -604,7 +604,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		defer wcancel()
 		return peerConn.Write(wctx, typ, data)
 	}
-	requestPeerKeyframe := func() {
+	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
 		qMu.Lock()
 		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
@@ -615,6 +615,11 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		qMu.Unlock()
 		go func() {
 			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
+			if dropped > 0 {
+				if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DroppedFrames: dropped, QueueDepth: maxPeerSpliceDeltas}); merr == nil {
+					_ = writeToPeer(websocket.MessageText, raw)
+				}
+			}
 		}()
 	}
 	popNext := func() (peerVideoFrame, bool, bool, error) {
@@ -675,7 +680,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 				notifyWriter()
 				continue
 			}
-			var wantKey bool
+			var droppedCount int
 			qMu.Lock()
 			switch hdr.MsgType {
 			case V2MsgCodecConfig:
@@ -692,14 +697,17 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 					if len(deltaQueue) < maxPeerSpliceDeltas {
 						deltaQueue = append(deltaQueue, f)
 					} else {
-						deltaQueue, needKey, wantKey = deltaQueue[:0], true, true
+						droppedCount = len(deltaQueue) + 1
+						deltaQueue, needKey = deltaQueue[:0], true
 					}
 				}
 			default:
 				ctrlQueue = append(ctrlQueue, f)
 			}
 			qMu.Unlock()
-			zzIf(wantKey, func() { requestPeerKeyframe() })
+			if droppedCount > 0 {
+				requestPeerKeyframe(droppedCount)
+			}
 			notifyWriter()
 		}
 	}()

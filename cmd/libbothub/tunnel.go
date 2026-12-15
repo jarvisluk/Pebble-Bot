@@ -80,13 +80,13 @@ func (p *proxyBufPool) Get() []byte {
 			return *b
 		}
 	}
-	return make([]byte, 64*1024)
+	return make([]byte, 128*1024)
 }
 func (p *proxyBufPool) Put(b []byte) {
-	if cap(b) < 64*1024 {
+	if cap(b) < 128*1024 {
 		return
 	}
-	buf := b[:64*1024]
+	buf := b[:128*1024]
 	p.pool.Put(&buf)
 }
 
@@ -101,14 +101,14 @@ func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
 	}
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
-		_ = tc.SetReadBuffer(256 * 1024)
-		_ = tc.SetWriteBuffer(256 * 1024)
+		_ = tc.SetReadBuffer(512 * 1024)
+		_ = tc.SetWriteBuffer(512 * 1024)
 	}
 	return c, nil
 }
 func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *http.Transport) {
 	var tokenMu sync.RWMutex
-	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024, ResponseHeaderTimeout: 0}
+	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024, ResponseHeaderTimeout: 0}
 	rp := &httputil.ReverseProxy{
 		Transport: tr, FlushInterval: -1, BufferPool: &proxyBufPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {

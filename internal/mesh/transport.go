@@ -29,7 +29,7 @@ const (
 	defaultRelayPeerTTL             = 2 * time.Minute
 	defaultRelayMaxPeers            = 4096
 	defaultRelayMaxPacketBytes      = 16384
-	defaultRelayMaxPPS              = 2000
+	defaultRelayMaxPPS              = 10000
 )
 
 func DefaultQUICConfig() *quic.Config {

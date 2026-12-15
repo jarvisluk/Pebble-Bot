@@ -74,6 +74,7 @@ func StartUDPRelayServerWithConfig(cfg UDPRelayConfig) (*UDPRelayServer, error) 
 	if err != nil {
 		return nil, fmt.Errorf("listen udp relay %q: %w", listenAddr, err)
 	}
+	tuneUDPSocketBuffers(pc)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &UDPRelayServer{pc: pc, ctx: ctx, canc: cancel, peerTTL: peerTTL, maxPeers: maxPeers, maxPacketBytes: maxPacketBytes, maxPPS: maxPPS, authKey: authKey, peers: make(map[PeerID]udpPeerEntry), limiters: make(map[string]*udpRateBucket)}
 	s.wg.Add(2)
@@ -371,6 +372,7 @@ func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (
 	if err != nil {
 		return nil, fmt.Errorf("listen relay client socket: %w", err)
 	}
+	tuneUDPSocketBuffers(pc)
 	var authKey []byte
 	if tok := strings.TrimSpace(authToken); tok != "" {
 		authKey = []byte(tok)
