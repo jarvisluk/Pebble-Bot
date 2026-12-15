@@ -27,7 +27,7 @@ const (
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
 	meshVideoStreamHandshakeWindow = 5 * time.Second
-	meshVideoStreamMaxDeltas       = 8
+	meshVideoStreamMaxDeltas       = 18
 )
 
 type meshStreamDeadliner interface {
@@ -556,6 +556,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var needKey, peerDone bool
 	var peerErr error
 	var lastKeyReqAt time.Time
+	streamStartAt := time.Now()
 	qNotify := make(chan struct{}, 1)
 	notifyWriter := func() {
 		select {
@@ -572,10 +573,11 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 		lastKeyReqAt = now
 		qMu.Unlock()
+		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond
 		go func() {
 			_ = mw.writeRawJSON([]byte(`{"type":"keyframe"}`))
-			if dropped > 0 {
-				_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DroppedFrames: dropped, QueueDepth: meshVideoStreamMaxDeltas})
+			if sendBackpressure {
+				_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
 			}
 		}()
 	}

@@ -140,7 +140,7 @@ const (
 	qosEWMAHealthyMs       = 35.0
 	qosSlowWritesForAction = 3
 	qosSevereRTTMs         = 500.0
-	qosActiveFrameMinBytes = 4096
+	qosActiveFrameMinBytes = 1536
 )
 
 type QoSController struct {
@@ -332,6 +332,13 @@ func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frame
 	}
 	return QoSAction{}
 }
+func (c *QoSController) isBelowInitialAutoPresetLocked() (string, int, bool) {
+	if !c.autoMode {
+		return "", 0, false
+	}
+	initPreset, initKbps, _, _ := InitialAutoProfile(c.transport, c.maxViewportDim)
+	return initPreset, initKbps, PresetRank(c.curPreset) < PresetRank(initPreset)
+}
 func (c *QoSController) hasSufficientLoadToRampLocked(now time.Time) bool {
 	if c.framesWritten == 0 {
 		return true
@@ -379,7 +386,8 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 		c.lastClientBadAt, c.healthySince = now, now
 		return c.applyBackoffLocked(now, severe)
 	}
-	hasActiveContent := fb.DecodedFPS >= 5 && c.hasSufficientLoadToRampLocked(now)
+	_, _, recoveringPreset := c.isBelowInitialAutoPresetLocked()
+	hasActiveContent := fb.DecodedFPS >= 5 && (recoveringPreset || c.hasSufficientLoadToRampLocked(now))
 	rttHealthy := fb.RTTMs <= 0 || fb.RTTMs < healthyRTT || (c.minRTTMs > 0 && rttInflation < 45.0 && fb.RTTMs < 280.0)
 	if healthy := hasActiveContent && fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && rttHealthy; healthy {
 		c.atFloorSince = time.Time{}
@@ -433,6 +441,22 @@ func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction
 	return QoSAction{}
 }
 func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
+	initAutoPreset, initAutoKbps, recoveringPreset := c.isBelowInitialAutoPresetLocked()
+	if recoveringPreset {
+		if hold := zzPick(c.transport == TransportLAN, qosPresetUpHoldLAN, qosPresetUpHoldWAN); now.Sub(c.healthySince) >= hold && (c.lastPresetChangeAt.IsZero() || now.Sub(c.lastPresetChangeAt) >= hold) {
+			if nextPreset, ok := StepUpPreset(c.curPreset); ok && PresetRank(nextPreset) <= PresetRank(c.maxPreset) {
+				c.curPreset = nextPreset
+				_, initKbps, nextCeil := c.tierBoundsLocked()
+				if nextPreset == initAutoPreset && initAutoKbps > 0 && initAutoKbps < initKbps {
+					initKbps = initAutoKbps
+				}
+				initKbps = min(initKbps, nextCeil)
+				c.curBitrateKbps, c.lastRampAt, c.lastPresetChangeAt, c.healthySince = initKbps, now, now, now
+				return QoSAction{PresetChanged: true, NewPreset: nextPreset, BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+			}
+		}
+		return QoSAction{}
+	}
 	if !c.hasSufficientLoadToRampLocked(now) {
 		return QoSAction{}
 	}
@@ -456,6 +480,9 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 				}
 				c.curPreset = nextPreset
 				_, initKbps, nextCeil := c.tierBoundsLocked()
+				if nextPreset == initAutoPreset && initAutoKbps > 0 && initAutoKbps < initKbps {
+					initKbps = initAutoKbps
+				}
 				initKbps = min(initKbps, nextCeil)
 				c.curBitrateKbps, c.lastRampAt, c.lastPresetChangeAt, c.healthySince = initKbps, now, now, now
 				return QoSAction{PresetChanged: true, NewPreset: nextPreset, BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}

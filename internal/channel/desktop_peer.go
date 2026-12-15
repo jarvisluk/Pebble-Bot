@@ -645,9 +645,10 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	var peerErr error
 	var peerWriteMu sync.Mutex
 	var lastKeyReqAt time.Time
+	streamStartAt := time.Now()
 	var qNotify = make(chan struct{}, 1)
 	var readerWG sync.WaitGroup
-	const maxPeerSpliceDeltas = 8
+	const maxPeerSpliceDeltas = 18
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
@@ -670,10 +671,11 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		}
 		lastKeyReqAt = now
 		qMu.Unlock()
+		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond
 		go func() {
 			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
-			if dropped > 0 {
-				if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DroppedFrames: dropped, QueueDepth: maxPeerSpliceDeltas}); merr == nil {
+			if sendBackpressure {
+				if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4}); merr == nil {
 					_ = writeToPeer(websocket.MessageText, raw)
 				}
 			}

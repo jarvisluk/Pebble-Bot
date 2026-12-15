@@ -229,3 +229,49 @@ func TestQoSControllerStatic60FPSPeriodicIDRAndNoOpPresetUpgrade(t *testing.T) {
 		t.Fatalf("active 1080p motion on 5G should ramp bitrate high while staying in high preset, got (%s, %d)", qos.CurrentPreset(), qos.CurrentBitrateKbps())
 	}
 }
+func TestQoSControllerHEVCCellularPresetRecoveryAndGentleProxyBackoff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 3, 2, 0, 0, 0, time.UTC)
+	qos := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportCellular, MaxViewportDim: 2560, Now: func() time.Time { return now }})
+	qos.SetSourceMaxDim(1920)
+	act := qos.OnClientFeedback(QoSFeedback{DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
+	if !act.BitrateChanged || act.NewBitrateKbps != 4500 || act.PresetChanged {
+		t.Fatalf("gentle proxy backpressure should trim 6000->4500 without floor crash, got %+v", act)
+	}
+	now = now.Add(2 * time.Second)
+	_ = qos.OnClientFeedback(QoSFeedback{RTTMs: 600, DecodedFPS: 15, DroppedFrames: 12, QueueDepth: 7})
+	now = now.Add(2500 * time.Millisecond)
+	down := qos.OnClientFeedback(QoSFeedback{RTTMs: 600, DecodedFPS: 15, DroppedFrames: 12, QueueDepth: 7})
+	if !down.PresetChanged || down.NewPreset != "medium" {
+		t.Fatalf("expected sustained severe congestion to step down to medium, got %+v", down)
+	}
+	var recovered QoSAction
+	for sec := 0; sec < 5 && !recovered.PresetChanged; sec++ {
+		for f := 0; f < 30; f++ {
+			now = now.Add(33 * time.Millisecond)
+			if wAct := qos.OnFrameWriteEx(4*time.Millisecond, false, 1800, false); wAct.PresetChanged {
+				recovered = wAct
+				break
+			}
+		}
+		if !recovered.PresetChanged {
+			if fbAct := qos.OnClientFeedback(QoSFeedback{RTTMs: 75, DecodedFPS: 30, DroppedFrames: 0, QueueDepth: 0}); fbAct.PresetChanged {
+				recovered = fbAct
+			}
+		}
+	}
+	if !recovered.PresetChanged || recovered.NewPreset != "high" || recovered.NewBitrateKbps != 6000 {
+		t.Fatalf("low-bitrate HEVC stream downgraded to medium must recover cleanly to (high, 6000), got %+v (cur=%s/%d)", recovered, qos.CurrentPreset(), qos.CurrentBitrateKbps())
+	}
+	for sec := 0; sec < 10; sec++ {
+		for f := 0; f < 56; f++ {
+			now = now.Add(18 * time.Millisecond)
+			if a := qos.OnFrameWriteEx(4*time.Millisecond, false, 1800, false); a.BitrateChanged || a.PresetChanged {
+				t.Fatalf("low-demand 840kbps HEVC stream at (high, 6000) should stay calm, got %+v at sec=%d", a, sec)
+			}
+		}
+		if a := qos.OnClientFeedback(QoSFeedback{RTTMs: 60, DecodedFPS: 56, DroppedFrames: 0, QueueDepth: 0}); a.BitrateChanged || a.PresetChanged {
+			t.Fatalf("low-demand HEVC feedback at (high, 6000) should not ramp blindly, got %+v at sec=%d", a, sec)
+		}
+	}
+}
