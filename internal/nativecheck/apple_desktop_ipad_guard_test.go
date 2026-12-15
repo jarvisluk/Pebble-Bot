@@ -903,11 +903,14 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 		if end := strings.Index(sub, "\n    @ToolbarContentBuilder"); end > 0 {
 			sub = sub[:end]
 		}
-		if !strings.Contains(sub, "if !isSidebarCollapsed") {
-			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must guard with `if !isSidebarCollapsed` so macOS unified NSToolbar does not duplicate back/bot-switcher items when the chat sidebar is collapsed")
+		if !strings.Contains(sub, "!isSidebarCollapsed") {
+			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must guard visibility with `!isSidebarCollapsed` so macOS unified NSToolbar does not duplicate back/bot-switcher items when the chat sidebar is collapsed")
 		}
 		if !strings.Contains(sub, "stageToggleSidebar") {
 			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must host the sidebar collapse button when expanded")
+		}
+		if strings.Contains(sub, "ToolbarItemGroup(") {
+			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must not merge back, bot-switcher, and sidebar-toggle into a single ToolbarItemGroup (iPadOS 26 merges grouped items into one pill)")
 		}
 	}
 	if !strings.Contains(desktopSrc, "hubDismissKeyboard()") {
@@ -934,6 +937,9 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	tabBarSrc := read("apps/apple/Pebble/Stage/StageTabBar.swift")
 	if strings.Contains(tabBarSrc, "if inToolbar {\n                    addButton") {
 		violations = append(violations, "apps/apple/Pebble/Stage/StageTabBar.swift: addButton must live inside the tab strip HStack immediately after the last tab")
+	}
+	if strings.Contains(tabBarSrc, "glassEffect") || strings.Contains(tabBarSrc, "hubStageTabPillBackground") || strings.Contains(tabBarSrc, "hubStageAddTabBackground") {
+		violations = append(violations, "apps/apple/Pebble/Stage/StageTabBar.swift: Stage tabs must keep unified custom RoundedRectangle tab styling across macOS, iPad, and iPhone instead of Liquid Glass capsules")
 	}
 
 	if len(violations) > 0 {

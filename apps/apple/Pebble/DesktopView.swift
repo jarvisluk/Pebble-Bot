@@ -176,11 +176,19 @@ struct DesktopView: View {
         }
     }
 
+    private var showInlineToolbarTabs: Bool {
+        platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed
+    }
+
+    private var hideWideDetailNavBar: Bool {
+        !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed
+    }
+
     private var toolbarTabMaxWidth: CGFloat {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
             : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
-        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 16
+        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 164 : 116) : 16
         let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
         return max(160, baseWidth - leadingReserve - trailingReserve)
     }
@@ -252,7 +260,7 @@ struct DesktopView: View {
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 Rectangle().fill(p.s2).frame(height: 1)
                             }
-                            .navigationSplitViewColumnWidth(min: 320, ideal: 350, max: 440)
+                            .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440)
                             .navigationTitle("")
                             .inlineNavTitle()
                             .hubStageNavigationBarBackground(p.card, visible: true)
@@ -260,26 +268,41 @@ struct DesktopView: View {
                             .toolbar { sidebarStageToolbar }
                     } detail: {
                         NavigationStack {
-                            stageBody
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .safeAreaInset(edge: .top, spacing: 0) {
-                                    if !desktopFullscreen {
-                                        Rectangle().fill(p.s2).frame(height: 1)
+                            VStack(spacing: 0) {
+                                if !desktopFullscreen && !showInlineToolbarTabs {
+                                    if hideWideDetailNavBar {
+                                        stageTabBarView(
+                                            inToolbar: false,
+                                            minBarHeight: platformStageExpandedHeaderHeight,
+                                            includeTrailingActions: true
+                                        )
+                                    } else {
+                                        stageTabBarView(inToolbar: false)
                                     }
                                 }
-                                .hubStageFullscreenEdges(desktopFullscreen)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
-                                    if abs(nextWidth - detailPaneWidth) > 1 {
-                                        detailPaneWidth = nextWidth
-                                    }
+                                stageBody
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipped()
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                if !desktopFullscreen && showInlineToolbarTabs {
+                                    Rectangle().fill(p.s2).frame(height: 1)
                                 }
-                                .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
-                                .navigationTitle("")
-                                .inlineNavTitle()
-                                .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen)
-                                .hubDesktopChromeHidden(desktopFullscreen)
-                                .hubRemoveSidebarToggle()
-                                .toolbar { detailStageToolbar }
+                            }
+                            .hubStageFullscreenEdges(desktopFullscreen)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                                if abs(nextWidth - detailPaneWidth) > 1 {
+                                    detailPaneWidth = nextWidth
+                                }
+                            }
+                            .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
+                            .navigationTitle("")
+                            .inlineNavTitle()
+                            .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen && !hideWideDetailNavBar)
+                            .hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar)
+                            .hubRemoveSidebarToggle()
+                            .toolbar { detailStageToolbar }
                         }
                     }
                     .navigationSplitViewStyle(.balanced)
@@ -304,6 +327,7 @@ struct DesktopView: View {
                             }
                             stageBody
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipped()
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                         .hubStageFullscreenEdges(desktopFullscreen)
@@ -733,30 +757,56 @@ struct DesktopView: View {
         }
     }
 
-    private func stageTabBarView(inToolbar: Bool) -> some View {
-        StageTabBar(
-            tabs: stageState.tabs,
-            activeTabId: activeTab.id,
-            inCard: false,
-            inToolbar: inToolbar,
-            maxToolbarWidth: inToolbar ? toolbarTabMaxWidth : nil,
-            onSelect: { tabId in
-                router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-            },
-            onClose: { tabId in
-                if let closing = stageState.tabs.first(where: { $0.id == tabId }),
-                   closing.kind == .terminal,
-                   let termId = closing.terminalId ?? (closing.id.hasPrefix("terminal:") ? String(closing.id.dropFirst(9)) : nil),
-                   !termId.isEmpty {
-                    hub.deleteTerminalSession(termId: termId)
-                }
-                router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
-            },
-            onNewTab: {
-                let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
-                router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+    @ViewBuilder
+    private func stageTabBarView(
+        inToolbar: Bool,
+        minBarHeight: CGFloat? = nil,
+        includeTrailingActions: Bool = false
+    ) -> some View {
+        let onSelectTab: (String) -> Void = { tabId in
+            router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+        }
+        let onCloseTab: (String) -> Void = { tabId in
+            if let closing = stageState.tabs.first(where: { $0.id == tabId }),
+               closing.kind == .terminal,
+               let termId = closing.terminalId ?? (closing.id.hasPrefix("terminal:") ? String(closing.id.dropFirst(9)) : nil),
+               !termId.isEmpty {
+                hub.deleteTerminalSession(termId: termId)
             }
-        )
+            router.closeStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
+        }
+        let onNewTab: () -> Void = {
+            let tab = StageStateOps.newTab(title: hub.t("stageNewTab"))
+            router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+        }
+        if includeTrailingActions && activeTab.kind == .files {
+            StageTabBar(
+                tabs: stageState.tabs,
+                activeTabId: activeTab.id,
+                inCard: false,
+                inToolbar: inToolbar,
+                maxToolbarWidth: inToolbar ? toolbarTabMaxWidth : nil,
+                minBarHeight: minBarHeight,
+                onSelect: onSelectTab,
+                onClose: onCloseTab,
+                onNewTab: onNewTab
+            ) {
+                stageTrailingActions
+                    .hubTouchTarget()
+            }
+        } else {
+            StageTabBar(
+                tabs: stageState.tabs,
+                activeTabId: activeTab.id,
+                inCard: false,
+                inToolbar: inToolbar,
+                maxToolbarWidth: inToolbar ? toolbarTabMaxWidth : nil,
+                minBarHeight: minBarHeight,
+                onSelect: onSelectTab,
+                onClose: onCloseTab,
+                onNewTab: onNewTab
+            )
+        }
     }
 
     @ToolbarContentBuilder
@@ -776,32 +826,31 @@ struct DesktopView: View {
 
     @ToolbarContentBuilder
     private var sidebarStageToolbar: some ToolbarContent {
-        if !isSidebarCollapsed {
-            ToolbarItemGroup(placement: .hubSidebarLeading) {
-                Button {
-                    closeStage()
-                } label: {
-                    Label(hub.t("backToChat"), systemImage: "chevron.backward")
-                        .labelStyle(.iconOnly)
-                }
-                .help(hub.t("backToChat"))
-                .accessibilityLabel(hub.t("backToChat"))
-
-                if hasBotSwitcher {
-                    StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
-                        switchBot(nextId)
-                    }
-                }
-
-                Button {
-                    setChatSidebar(false)
-                } label: {
-                    Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
-                        .labelStyle(.iconOnly)
-                }
-                .help(hub.t("stageToggleSidebar"))
-                .accessibilityLabel(hub.t("stageToggleSidebar"))
+        HubSidebarStageToolbar(
+            visible: !isSidebarCollapsed,
+            hasSwitcher: hasBotSwitcher
+        ) {
+            Button {
+                closeStage()
+            } label: {
+                Label(hub.t("backToChat"), systemImage: "chevron.backward")
+                    .labelStyle(.iconOnly)
             }
+            .help(hub.t("backToChat"))
+            .accessibilityLabel(hub.t("backToChat"))
+        } switcher: {
+            StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
+                switchBot(nextId)
+            }
+        } toggle: {
+            Button {
+                setChatSidebar(false)
+            } label: {
+                Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
+                    .labelStyle(.iconOnly)
+            }
+            .help(hub.t("stageToggleSidebar"))
+            .accessibilityLabel(hub.t("stageToggleSidebar"))
         }
     }
 
@@ -853,16 +902,16 @@ struct DesktopView: View {
                     .accessibilityLabel(hub.t("stageToggleSidebar"))
                 }
             }
-
-            HubLeadingToolbarSpacer()
         }
 
-        ToolbarItem(placement: .hubStageTabs) {
-            stageTabBarView(inToolbar: true)
+        if showInlineToolbarTabs {
+            ToolbarItem(placement: .hubStageTabs) {
+                stageTabBarView(inToolbar: true)
+            }
+            .hubSharedBackgroundHidden()
         }
-        .hubSharedBackgroundHidden()
 
-        if activeTab.kind == .files {
+        if activeTab.kind == .files && !hideWideDetailNavBar {
             ToolbarItemGroup(placement: .hubTrailing) {
                 stageTrailingActions
             }
