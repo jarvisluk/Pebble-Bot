@@ -342,3 +342,68 @@ func TestHealthEndpointFlagsMemoryDreamError(t *testing.T) {
 	_, recovReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
 	tbFailIf(t, !recovReport.Healthy || len(recovReport.Issues) != 0, "expected memory_dream_error to clear after ok run, got %+v", recovReport)
 }
+
+type blockingHealthHarness struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingHealthHarness) Kind() string  { return "opencode" }
+func (b *blockingHealthHarness) Label() string { return "OpenCode" }
+func (b *blockingHealthHarness) RunTurn(ctx context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-b.release:
+		return &harness.TurnResult{Text: "done"}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (b *blockingHealthHarness) Models(context.Context) ([]string, error) { return nil, nil }
+func (b *blockingHealthHarness) Close()                                   {}
+
+func TestHealthEndpointReportsDrainActivityAndSafeToRestart(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	bh := &blockingHealthHarness{started: make(chan struct{}, 1), release: make(chan struct{})}
+	reg := harness.NewRegistry()
+	reg.Register(bh)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	rec, idleReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || idleReport.Drain == nil || !idleReport.Drain.SafeToRestart || idleReport.Drain.ActiveTurns != 0, "expected idle drain safeToRestart=true, got %+v", idleReport.Drain)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.HandleInput(context.Background(), "ops", "hello", hub.SendOptions{Source: "test"})
+		done <- err
+	}()
+	select {
+	case <-bh.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blocking turn to start")
+	}
+
+	rec, busyReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || busyReport.Drain == nil || busyReport.Drain.SafeToRestart || busyReport.Drain.ActiveTurns != 1, "expected busy drain safeToRestart=false activeTurns=1, got %+v", busyReport.Drain)
+
+	close(bh.release)
+	select {
+	case err := <-done:
+		tbMustf(t, err, "turn failed: %v")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blocking turn to finish")
+	}
+
+	rec, afterReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || afterReport.Drain == nil || !afterReport.Drain.SafeToRestart || afterReport.Drain.ActiveTurns != 0, "expected post-turn drain safeToRestart=true, got %+v", afterReport.Drain)
+}

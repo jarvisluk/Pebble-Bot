@@ -29,8 +29,16 @@ TMP_BIN="$TMP_DIR/pebble"
 )
 BIN_DIR="$(dirname "$REMOTE_BIN")"
 BIN_NAME="$(basename "$REMOTE_BIN")"
+REMOTE_CONFIG="${REMOTE_CONFIG:-$(dirname "$BIN_DIR")/config/bots.json}"
+DEPLOY_IDLE_WAIT_SEC="${DEPLOY_IDLE_WAIT_SEC:-180}"
+FORCE_RESTART="${FORCE_RESTART:-0}"
 STAGING="${BIN_DIR}/.${BIN_NAME}.staging"; BACKUP="${BIN_DIR}/.${BIN_NAME}.prev"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" "mkdir -p $(printf '%q' "$BIN_DIR") && cat > $(printf '%q' "$STAGING") && chmod 755 $(printf '%q' "$STAGING")" < "$TMP_BIN"
+if [ "$FORCE_RESTART" != "1" ] && [ "$DEPLOY_IDLE_WAIT_SEC" != "0" ]; then
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
+    "DEPLOY_IDLE_WAIT_SEC=$(printf '%q' "$DEPLOY_IDLE_WAIT_SEC") FORCE_RESTART=$(printf '%q' "$FORCE_RESTART") python3 - --url $(printf '%q' "$HEALTH_URL") --config $(printf '%q' "$REMOTE_CONFIG")" \
+    < "$ROOT/scripts/deploy-idle-check.py"
+fi
 REMOTE_OUT="$TMP_DIR/remote.out"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_BIN" "$STAGING" "$BACKUP" "$SERVICE_NAME" "$HEALTH_URL" "$VERSION" "$GIT_COMMIT" <<'EOF' > "$REMOTE_OUT"
 set -euo pipefail

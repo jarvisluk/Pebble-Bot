@@ -35,11 +35,20 @@ type HealthSummary struct {
 	Errors           int `json:"errors"`
 	Warnings         int `json:"warnings"`
 }
+type HealthDrain struct {
+	ActiveTurns        int   `json:"activeTurns"`
+	QueuedTurns        int   `json:"queuedTurns"`
+	ActiveTasks        int   `json:"activeTasks"`
+	PendingInputs      int   `json:"pendingInputs"`
+	DetachedRunnerRuns int64 `json:"detachedRunnerRuns"`
+	SafeToRestart      bool  `json:"safeToRestart"`
+}
 type HealthReport struct {
 	Healthy   bool          `json:"healthy"`
 	CheckedAt string        `json:"checkedAt"`
 	StuckSec  int           `json:"stuckSec"`
 	Summary   HealthSummary `json:"summary"`
+	Drain     *HealthDrain  `json:"drain,omitempty"`
 	Issues    []HealthIssue `json:"issues"`
 }
 
@@ -326,6 +335,15 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	report.Healthy = len(report.Issues) == 0
+	act := s.hub.DrainActivity()
+	report.Drain = &HealthDrain{
+		ActiveTurns:        act.ActiveTurns,
+		QueuedTurns:        act.QueuedTurns,
+		ActiveTasks:        act.ActiveTasks,
+		PendingInputs:      act.PendingInputs,
+		DetachedRunnerRuns: s.hub.DetachedRunnerRuns(),
+		SafeToRestart:      act.Total() == 0 || s.hub.HasOnlyDetachedRunnerActivity(act),
+	}
 	writeJSON(w, http.StatusOK, report)
 }
 func healthSeverityRank(sev string) int {

@@ -12,10 +12,18 @@ if [ -z "$EXPECTED_VERSION" ] || [ -z "$EXPECTED_COMMIT" ]; then
   echo "ERROR: failed to read local version info from $LOCAL_APP" >&2
   exit 1
 fi
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEPLOY_IDLE_WAIT_SEC="${DEPLOY_IDLE_WAIT_SEC:-180}"
+FORCE_RESTART="${FORCE_RESTART:-0}"
 PARENT_DIR="$(dirname "$REMOTE_APP")"
 APP_NAME="$(basename "$REMOTE_APP")"
 STAGING="${PARENT_DIR}/.${APP_NAME}.staging"; BACKUP="${PARENT_DIR}/.${APP_NAME}.prev"
 rsync -a --delete -e "ssh -o BatchMode=yes -o ConnectTimeout=10" "${LOCAL_APP%/}/" "${SSH_HOST}:${STAGING}/"
+if [ "$FORCE_RESTART" != "1" ] && [ "$DEPLOY_IDLE_WAIT_SEC" != "0" ]; then
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" \
+    "DEPLOY_IDLE_WAIT_SEC=$(printf '%q' "$DEPLOY_IDLE_WAIT_SEC") FORCE_RESTART=$(printf '%q' "$FORCE_RESTART") python3 - --config '~/Library/Application Support/bot-hub/config/bots.json' --config '~/Library/Application Support/Pebble/config/bots.json'" \
+    < "$ROOT/scripts/deploy-idle-check.py"
+fi
 REMOTE_OUTPUT="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_HOST" bash -s -- "$REMOTE_APP" "$STAGING" "$BACKUP" <<'EOF'
 set -euo pipefail
 APP_PATH="$1"
