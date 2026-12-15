@@ -186,6 +186,7 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(fctx, bin, "models")
 	cmd.Env = augmentedEnv(nil)
+	configureContextCommand(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, nil
@@ -284,6 +285,7 @@ func (h *AgyHarness) supportsACP(ctx context.Context, bin string) (bool, error) 
 	defer cancel()
 	probeCmd := exec.CommandContext(pctx, bin, "acp", "--help")
 	probeCmd.Env = augmentedEnv(nil)
+	configureContextCommand(probeCmd)
 	out, err := probeCmd.CombinedOutput()
 	if ctx.Err() != nil {
 		return false, ctx.Err()

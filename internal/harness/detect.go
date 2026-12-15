@@ -30,6 +30,7 @@ func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, 
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...)
 	cmd.Env = augmentedEnv(nil)
+	configureContextCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if cctx.Err() != nil {

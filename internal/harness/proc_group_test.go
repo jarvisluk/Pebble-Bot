@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -140,4 +141,84 @@ func TestBinaryCandidateNamesAndExtraDirLookup(t *testing.T) {
 	tbFailIf(t, !ok || got != mockPath, "findBinary(mycli) = (%q, %v), want (%q, true)", got, ok, mockPath)
 	namesWithExt := binaryCandidateNames("tool.exe")
 	tbFailIf(t, len(namesWithExt) != 1 || namesWithExt[0] != "tool.exe", "binaryCandidateNames(tool.exe) = %v, want [tool.exe]", namesWithExt)
+}
+func TestProcPoolCloseWaitsForProcessAndDescendantsExit(t *testing.T) {
+	t.Parallel()
+	var pool procPool[*lineProc]
+	proc, release, err := pool.acquire("bot-1", func(*lineProc) bool { return false }, func() (*lineProc, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestProcessGroupHelperProcess$")
+		cmd.Env = append(os.Environ(), "PEBBLE_TEST_PROCTREE_MODE=spawn-child")
+		return startLineProc(cmd)
+	})
+	tbMustf(t, err, "acquire failed: %v")
+	defer release()
+	var line []byte
+	select {
+	case line = <-proc.lines:
+	case <-time.After(5 * time.Second):
+		pool.close()
+		t.Fatal("timed out waiting for CHILD_PID line")
+	}
+	pidStr, ok := strings.CutPrefix(strings.TrimSpace(string(line)), "CHILD_PID=")
+	if !ok {
+		pool.close()
+		t.Fatalf("unexpected helper output: %q", string(line))
+	}
+	childPID, err := strconv.Atoi(pidStr)
+	if err != nil || childPID <= 0 {
+		pool.close()
+		t.Fatalf("invalid child pid %q: %v", pidStr, err)
+	}
+	pool.close()
+	tbFailIf(t, proc.alive(), "expected pooled lineProc to be fully exited when procPool.close returns")
+	deadline := time.Now().Add(3 * time.Second)
+	for isProcessAlive(childPID) && time.Now().Before(deadline) {
+		time.Sleep(30 * time.Millisecond)
+	}
+	if isProcessAlive(childPID) {
+		if p, findErr := os.FindProcess(childPID); findErr == nil {
+			_ = p.Kill()
+		}
+		t.Fatalf("grandchild pid %d survived procPool.close", childPID)
+	}
+}
+func TestConfigureContextCommandKillsDescendantsOnCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessGroupHelperProcess$")
+	cmd.Env = append(os.Environ(), "PEBBLE_TEST_PROCTREE_MODE=spawn-child")
+	configureContextCommand(cmd)
+	stdout := tbVal(cmd.StdoutPipe())(t, "StdoutPipe: %v")
+	tbMustf(t, cmd.Start(), "Start helper: %v")
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		cancel()
+		_ = cmd.Wait()
+		t.Fatalf("read CHILD_PID line: %v", err)
+	}
+	pidStr, ok := strings.CutPrefix(strings.TrimSpace(line), "CHILD_PID=")
+	if !ok {
+		cancel()
+		_ = cmd.Wait()
+		t.Fatalf("unexpected helper output: %q", line)
+	}
+	childPID, err := strconv.Atoi(pidStr)
+	if err != nil || childPID <= 0 {
+		cancel()
+		_ = cmd.Wait()
+		t.Fatalf("invalid child pid %q: %v", pidStr, err)
+	}
+	cancel()
+	_ = cmd.Wait()
+	deadline := time.Now().Add(3 * time.Second)
+	for isProcessAlive(childPID) && time.Now().Before(deadline) {
+		time.Sleep(30 * time.Millisecond)
+	}
+	if isProcessAlive(childPID) {
+		if p, findErr := os.FindProcess(childPID); findErr == nil {
+			_ = p.Kill()
+		}
+		t.Fatalf("grandchild pid %d survived context cancel", childPID)
+	}
 }

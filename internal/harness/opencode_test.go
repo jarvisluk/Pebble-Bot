@@ -496,6 +496,48 @@ func TestOpenCodeModelsCLIAndMissingBinary(t *testing.T) {
 	modelsMissing := tbVal(hMissing.Models(context.Background()))(t, "expected nil error when opencode binary is missing, got %v")
 	tbFailIf(t, len(modelsMissing) != 0, "expected empty models when opencode binary is missing, got %#v", modelsMissing)
 }
+func TestOpenCodeModelsPrefersStandaloneAndFallsBack(t *testing.T) {
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "invocations.log")
+	v2Bin := filepath.Join(tmp, "opencode-v2")
+	v2Script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> " + fmt.Sprintf("%q", logFile) + "\n" +
+		"if [ \"$1\" = \"models\" ] && [ \"$2\" = \"--standalone\" ]; then\n" +
+		"  printf 'openai/gpt-5\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	tbMust(t, os.WriteFile(v2Bin, []byte(v2Script), 0o755))
+	t.Setenv("OPENCODE_BIN", v2Bin)
+	h2 := NewOpenCodeHarness("")
+	defer h2.Close()
+	models2 := tbVal(h2.Models(context.Background()))(t, "v2 Models failed: %v")
+	tbFailIf(t, len(models2) != 1 || models2[0] != "openai/gpt-5", "unexpected v2 models: %#v", models2)
+	calls2 := strings.Split(strings.TrimSpace(string(tbVal(os.ReadFile(logFile))(t))), "\n")
+	tbFailIf(t, len(calls2) != 1 || calls2[0] != "models --standalone", "expected single standalone call, got %#v", calls2)
+
+	logFileV1 := filepath.Join(tmp, "invocations-v1.log")
+	v1Bin := filepath.Join(tmp, "opencode-v1")
+	v1Script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> " + fmt.Sprintf("%q", logFileV1) + "\n" +
+		"if [ \"$1\" = \"models\" ] && [ \"$2\" = \"--standalone\" ]; then\n" +
+		"  echo 'unknown flag: --standalone' >&2\n" +
+		"  exit 2\n" +
+		"fi\n" +
+		"if [ \"$1\" = \"models\" ] && [ -z \"$2\" ]; then\n" +
+		"  printf 'anthropic/claude-sonnet-4\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	tbMust(t, os.WriteFile(v1Bin, []byte(v1Script), 0o755))
+	t.Setenv("OPENCODE_BIN", v1Bin)
+	h1 := NewOpenCodeHarness("")
+	defer h1.Close()
+	models1 := tbVal(h1.Models(context.Background()))(t, "v1 Models fallback failed: %v")
+	tbFailIf(t, len(models1) != 1 || models1[0] != "anthropic/claude-sonnet-4", "unexpected v1 models: %#v", models1)
+	calls1 := strings.Split(strings.TrimSpace(string(tbVal(os.ReadFile(logFileV1))(t))), "\n")
+	tbFailIf(t, len(calls1) != 2 || calls1[0] != "models --standalone" || calls1[1] != "models", "expected standalone then fallback calls, got %#v", calls1)
+}
 func envLookup(env []string, key string) (string, bool) {
 	prefix := key + "="
 	for _, entry := range env {

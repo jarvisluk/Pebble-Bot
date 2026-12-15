@@ -190,6 +190,7 @@ func (h *DshHarness) Close() {
 	h.mu.Unlock()
 	if c != nil {
 		c.proc.kill()
+		c.proc.waitDone(lineProcKillWait)
 	}
 }
 func (h *DshHarness) Reload() {

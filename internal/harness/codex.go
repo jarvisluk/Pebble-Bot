@@ -124,6 +124,7 @@ func (h *CodexHarness) supportsAppServer(ctx context.Context, bin string) (bool,
 	defer cancel()
 	probeCmd := exec.CommandContext(pctx, bin, "app-server", "--help")
 	probeCmd.Env = augmentedEnv(nil)
+	configureContextCommand(probeCmd)
 	out, err := probeCmd.CombinedOutput()
 	if ctx.Err() != nil {
 		return false, ctx.Err()

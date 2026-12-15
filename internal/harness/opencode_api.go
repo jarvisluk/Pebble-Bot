@@ -32,12 +32,11 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 			if !ok {
 				return nil, false
 			}
-			fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(fctx, bin, "models")
-			cmd.Env = h.opencodeEnv(nil)
-			if out, err := cmd.Output(); err == nil {
-				if list := parseSlashModelLines(string(out)); len(list) > 0 {
+			if list := h.runModelsCLI(ctx, bin, "models", "--standalone"); len(list) > 0 {
+				return list, true
+			}
+			if ctx.Err() == nil {
+				if list := h.runModelsCLI(ctx, bin, "models"); len(list) > 0 {
 					return list, true
 				}
 			}
@@ -78,6 +77,18 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 		return nil, fetchErr
 	}
 	return append([]string(nil), ids...), nil
+}
+func (h *OpenCodeHarness) runModelsCLI(ctx context.Context, bin string, args ...string) []string {
+	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(fctx, bin, args...)
+	cmd.Env = h.opencodeEnv(nil)
+	configureContextCommand(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return parseSlashModelLines(string(out))
 }
 func decodeOpenCodeDataList[T any](raw json.RawMessage) ([]T, bool) {
 	if len(raw) == 0 {

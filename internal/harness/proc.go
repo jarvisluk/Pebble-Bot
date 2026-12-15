@@ -39,6 +39,14 @@ var (
 	lineProcPostEOFWait = 5 * time.Second
 )
 
+func configureContextCommand(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	configureProcessGroup(cmd)
+	cmd.Cancel = func() error { return killProcessGroup(cmd) }
+	cmd.WaitDelay = 2 * time.Second
+}
 func waitCmdBounded(cmd *exec.Cmd, timeout time.Duration) (error, bool) {
 	if cmd == nil {
 		return nil, true
@@ -176,16 +184,16 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		if wasKilled {
 			waitBudget = lineProcKillWait
 		}
-		waitErr, reaped := waitCmdBounded(cmd, waitBudget)
+		waitErr, reaped := waitCmdBounded(p.cmd, waitBudget)
 		if !reaped {
-			if !wasKilled && cmd.Process != nil {
+			if !wasKilled && p.cmd != nil && p.cmd.Process != nil {
 				p.kill()
-				waitErr, reaped = waitCmdBounded(cmd, lineProcKillWait)
+				waitErr, reaped = waitCmdBounded(p.cmd, lineProcKillWait)
 			}
 			if !reaped {
 				pid := 0
-				if cmd.Process != nil {
-					pid = cmd.Process.Pid
+				if p.cmd != nil && p.cmd.Process != nil {
+					pid = p.cmd.Process.Pid
 				}
 				log.Printf("[harness] process pid=%d did not exit within %s after kill; abandoning wait", pid, lineProcKillWait)
 			}
@@ -231,6 +239,24 @@ func (p *lineProc) kill() {
 	p.killMu.Unlock()
 	if firstStop && p.stdin != nil {
 		_ = p.stdin.Close()
+	}
+}
+func (p *lineProc) waitDone(timeout time.Duration) {
+	if p == nil || p.done == nil {
+		return
+	}
+	if timeout <= 0 {
+		select {
+		case <-p.done:
+		default:
+		}
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+	case <-timer.C:
 	}
 }
 func (p *lineProc) exitDetail() string {
@@ -442,6 +468,9 @@ type poolProc interface {
 	alive() bool
 	kill()
 }
+type waitableProc interface {
+	waitDone(time.Duration)
+}
 type procEntry[P poolProc] struct {
 	proc     P
 	inUse    int
@@ -630,6 +659,26 @@ func (p *procPool[P]) releaseFunc(botID string, entry *procEntry[P]) func() {
 		})
 	}
 }
+func killAndWaitProcs[P poolProc](procs []P) {
+	if len(procs) == 0 {
+		return
+	}
+	for _, proc := range procs {
+		proc.kill()
+	}
+	deadline := time.Now().Add(lineProcKillWait)
+	for _, proc := range procs {
+		wp, ok := any(proc).(waitableProc)
+		if !ok {
+			continue
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		wp.waitDone(rem)
+	}
+}
 func (p *procPool[P]) reapIdle(now time.Time) {
 	ttl := p.effectiveIdleTTL()
 	if ttl <= 0 {
@@ -644,9 +693,7 @@ func (p *procPool[P]) reapIdle(now time.Time) {
 		}
 	}
 	p.mu.Unlock()
-	for _, proc := range toKill {
-		proc.kill()
-	}
+	killAndWaitProcs(toKill)
 }
 func (p *procPool[P]) popMatching(match func(P) bool) []P {
 	if match == nil {
@@ -691,9 +738,7 @@ func (p *procPool[P]) clear() {
 		}
 	}
 	p.mu.Unlock()
-	for _, proc := range toKill {
-		proc.kill()
-	}
+	killAndWaitProcs(toKill)
 }
 func (p *procPool[P]) close() {
 	var toKill []P
@@ -713,7 +758,5 @@ func (p *procPool[P]) close() {
 	if stop != nil {
 		close(stop)
 	}
-	for _, proc := range toKill {
-		proc.kill()
-	}
+	killAndWaitProcs(toKill)
 }

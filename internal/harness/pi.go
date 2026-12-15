@@ -177,6 +177,7 @@ func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...strin
 	defer cancel()
 	cmd := exec.CommandContext(fctx, bin, args...)
 	cmd.Env = augmentedEnv(nil)
+	configureContextCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil
