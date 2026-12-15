@@ -161,6 +161,41 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     }
     return doc
 }
+@MainActor private enum MacTextKitMeasurer {
+    private static let storage = NSTextStorage()
+    private static let layoutManager: NSLayoutManager = {
+        let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); return lm
+    }()
+    static func measure(_ attributedText: NSAttributedString, proposedWidth: CGFloat?) -> CGSize {
+        if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
+        storage.setAttributedString(attributedText)
+        guard let tc = layoutManager.textContainers.first else { return .zero }
+        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        tc.containerSize = NSSize(width: proposed ?? 10_000, height: CGFloat.greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: tc)
+        let used = layoutManager.usedRect(for: tc)
+        let glyphRange = layoutManager.glyphRange(for: tc)
+        var naturalMaxX: CGFloat = 0
+        var fragmentCount = 0
+        if glyphRange.length > 0 {
+            layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, lineUsed, _, _, _ in
+                fragmentCount += 1
+                naturalMaxX = max(naturalMaxX, lineUsed.maxX)
+            }
+        }
+        let naturalW = ceil(naturalMaxX) + 2
+        let width: CGFloat
+        if let proposed {
+            let plain = attributedText.string
+            let newlines = plain.utf16.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+            let expectedFragments = newlines == 0 ? 1 : (plain.hasSuffix("\n") ? newlines : newlines + 1)
+            width = fragmentCount > expectedFragments ? proposed : min(proposed, naturalW)
+        } else {
+            width = naturalW
+        }
+        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
+    }
+}
 internal final class HubSelectableNSTextView: NSTextView {
     private static weak var activeSelectionOwner: HubSelectableNSTextView?
     static func makeTextKit1() -> HubSelectableNSTextView { let storage = NSTextStorage(); let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); let tv = HubSelectableNSTextView(frame: .zero, textContainer: tc); tv.isEditable = false; tv.isSelectable = true; tv.isRichText = true; tv.drawsBackground = false; tv.isVerticallyResizable = false; tv.isHorizontallyResizable = false; tv.textContainerInset = .zero; tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]; tv.usesAdaptiveColorMappingForDarkAppearance = false; return tv }
@@ -175,34 +210,7 @@ internal final class HubSelectableNSTextView: NSTextView {
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
         return true
     }
-    func measureSize(proposedWidth: CGFloat?) -> CGSize {
-        guard let lm = layoutManager, let tc = textContainer else { return .zero }
-        if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
-        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        tc.containerSize = NSSize(width: proposed ?? 10_000, height: .greatestFiniteMagnitude)
-        lm.ensureLayout(for: tc)
-        let used = lm.usedRect(for: tc)
-        let glyphRange = lm.glyphRange(for: tc)
-        var naturalMaxX: CGFloat = 0
-        var fragmentCount = 0
-        if glyphRange.length > 0 {
-            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, lineUsed, _, _, _ in
-                fragmentCount += 1
-                naturalMaxX = max(naturalMaxX, lineUsed.maxX)
-            }
-        }
-        let naturalW = ceil(naturalMaxX) + 2
-        let width: CGFloat
-        if let proposed {
-            let plain = textStorage?.string ?? ""
-            let newlines = plain.utf16.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
-            let expectedFragments = newlines == 0 ? 1 : (plain.hasSuffix("\n") ? newlines : newlines + 1)
-            width = fragmentCount > expectedFragments ? proposed : min(proposed, naturalW)
-        } else {
-            width = naturalW
-        }
-        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
-    }
+    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let storage = textStorage else { return .zero }; return MacTextKitMeasurer.measure(storage, proposedWidth: proposedWidth) }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -266,7 +274,7 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
     func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { nsView.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return nsView.measureSize(proposedWidth: proposal.width) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { MacTextKitMeasurer.measure(attributedText, proposedWidth: proposal.width) }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     var text: String; var textColor: NSColor; @Binding var selectedText: String
