@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"context"
 	"log"
@@ -87,10 +88,13 @@ func (h *Hub) backfillPendingAutoCompact(lane *botLane, botID, sessionID, harnes
 	h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updatedMsg})
 }
 func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool) bool {
-	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || !h.HarnessSupportsCompact(bot.Harness) || !sc.ShouldAutoCompactHarness(bot.Harness) || actualContextTokens <= 0 {
+	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
 		return false
 	}
 	windowTokens, thresholdPct := effectiveContextWindowTokens(sc, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
+	if runner, err := h.registry.Get(bot.Harness); err == nil && harness.HandlesNativeAutoCompact(runner, harness.RunOptions{Bot: bot, ContextWindowTokens: windowTokens, AutoCompactThresholdPct: thresholdPct}) {
+		return false
+	}
 	if thresholdTokens := windowTokens * thresholdPct / 100; thresholdTokens <= 0 || actualContextTokens < thresholdTokens {
 		return false
 	}

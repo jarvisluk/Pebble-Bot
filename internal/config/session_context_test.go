@@ -11,14 +11,8 @@ func boolPtr(v bool) *bool { return &v }
 func intPtr(v int) *int    { return &v }
 func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	var nilSC *SessionContextConfig
-	tbFailIf(t, nilSC.IsAutoRotate() || nilSC.ShouldShowContextStats() || nilSC.IsAutoCompact() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
-	if defH := nilSC.EffectiveAutoCompactHarnesses(); len(defH) != 1 || defH[0] != "agy" {
-		t.Fatalf("expected default autoCompactHarnesses=[agy], got %v", defH)
-	}
+	tbFailIf(t, !nilSC.IsAutoRotate() || nilSC.ShouldShowContextStats() || nilSC.HasExplicitContextWindow() || nilSC.EffectiveContextWindowTokens() != DefaultSessionContextWindowTokens || nilSC.EffectiveContextWindowTokens() != 400000 || nilSC.EffectiveAutoCompactThresholdPct() != DefaultSessionAutoCompactThreshold || nilSC.EffectiveRecentMessages() != DefaultSessionRecentMessages || nilSC.EffectiveMinRotateTokens() != DefaultSessionMinRotateTokens || nilSC.EffectiveSeedMaxChars() != DefaultSessionSeedMaxChars || nilSC.EffectiveFallbackTTLSec() != DefaultSessionFallbackTTLSec, "unexpected nil SessionContextConfig defaults")
 	tbFailIf(t, !(&SessionContextConfig{AutoRotate: boolPtr(true)}).IsAutoRotate(), "expected explicit AutoRotate=true to return IsAutoRotate()==true")
-	tbFailIf(t, !(&SessionContextConfig{AutoCompact: boolPtr(true)}).ShouldAutoCompactHarness("AGY"), "expected AutoCompact=true with nil harnesses to match agy")
-	tbFailIf(t, (&SessionContextConfig{AutoCompact: boolPtr(true)}).ShouldAutoCompactHarness("claude"), "expected AutoCompact=true with default harnesses not to match claude")
-	tbFailIf(t, (&SessionContextConfig{AutoCompact: boolPtr(true), AutoCompactHarnesses: []string{}}).ShouldAutoCompactHarness("agy"), "expected explicit empty autoCompactHarnesses to disable all harnesses")
 	zeroSC := &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0)}
 	tbFailIf(t, zeroSC.IsAutoRotate(), "expected IsAutoRotate() == false")
 	tbGotEq(t, zeroSC.EffectiveRecentMessages(), 0, "EffectiveRecentMessages() = %d, want 0")
@@ -26,15 +20,13 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	if got := (&SessionContextConfig{RecentMessages: intPtr(250)}).EffectiveRecentMessages(); got != MaxSessionRecentMessages {
 		t.Fatalf("oversized recentMessages clamped to %d, want %d", got, MaxSessionRecentMessages)
 	}
-	invalidCases := []*SessionContextConfig{{RecentMessages: intPtr(-1)}, {RecentMessages: intPtr(MaxSessionRecentMessages + 1)}, {MinRotateTokens: -100}, {SeedMaxChars: -1}, {FallbackTTLSec: -10}, {ContextWindowTokens: -1}, {ContextWindowTokens: MinSessionContextWindowTokens - 1}, {ContextWindowTokens: MaxSessionContextWindowTokens + 1}, {AutoCompactThresholdPct: -1}, {AutoCompactThresholdPct: MinSessionAutoCompactThreshold - 1}, {AutoCompactThresholdPct: MaxSessionAutoCompactThreshold + 1}, {AutoCompactHarnesses: []string{"bad harness!"}}}
+	invalidCases := []*SessionContextConfig{{RecentMessages: intPtr(-1)}, {RecentMessages: intPtr(MaxSessionRecentMessages + 1)}, {MinRotateTokens: -100}, {SeedMaxChars: -1}, {FallbackTTLSec: -10}, {ContextWindowTokens: -1}, {ContextWindowTokens: MinSessionContextWindowTokens - 1}, {ContextWindowTokens: MaxSessionContextWindowTokens + 1}, {AutoCompactThresholdPct: -1}, {AutoCompactThresholdPct: MinSessionAutoCompactThreshold - 1}, {AutoCompactThresholdPct: MaxSessionAutoCompactThreshold + 1}}
 	for i, tc := range invalidCases {
 		tbFailIf(t, (ValidateSessionContextConfig(tc)) == nil, "case %d (%+v): expected validation error", i, tc)
 	}
-	mergedEmpty := (&SessionContextConfig{AutoCompact: boolPtr(true), ContextWindowTokens: 250000, AutoCompactHarnesses: []string{"agy", "codex"}}).Merge(&SessionContextConfig{AutoCompactHarnesses: []string{}})
-	tbFailIf(t, mergedEmpty.AutoCompactHarnesses == nil || len(mergedEmpty.AutoCompactHarnesses) != 0, "expected non-nil empty AutoCompactHarnesses after Merge, got %#v", mergedEmpty.AutoCompactHarnesses)
-	tbFailIf(t, mergedEmpty.ShouldAutoCompactHarness("agy"), "merged empty harnesses must not match agy")
-	tbFailIf(t, mergedEmpty.ContextWindowTokens != 250000, "expected omitted contextWindowTokens to preserve 250000, got %d", mergedEmpty.ContextWindowTokens)
-	clearedWin := mergedEmpty.Merge(&SessionContextConfig{ClearContextWindow: true})
+	mergedKeepWin := (&SessionContextConfig{ContextWindowTokens: 250000, AutoCompactThresholdPct: 80}).Merge(&SessionContextConfig{MinRotateTokens: 30000})
+	tbFailIf(t, mergedKeepWin.ContextWindowTokens != 250000 || mergedKeepWin.AutoCompactThresholdPct != 80, "expected omitted contextWindowTokens/autoCompactThresholdPct to preserve values, got %+v", mergedKeepWin)
+	clearedWin := mergedKeepWin.Merge(&SessionContextConfig{ClearContextWindow: true})
 	tbFailIf(t, clearedWin.ContextWindowTokens != 0 || clearedWin.HasExplicitContextWindow() || clearedWin.ClearContextWindow, "expected ClearContextWindow to reset ContextWindowTokens to 0, got %+v", clearedWin)
 	hubCfg, bot := &HubConfig{SessionContext: &SessionContextConfig{AutoRotate: boolPtr(true), RecentMessages: intPtr(20), MinRotateTokens: 30000, SeedMaxChars: 32000, FallbackTTLSec: 600, ShowContextStats: boolPtr(true)}}, BotConfig{ID: "dev", SessionContext: &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0), FallbackTTLSec: 900}}
 	eff := bot.EffectiveSessionContext(hubCfg)
@@ -81,7 +73,7 @@ func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 	eff := cfg.Bots[0].EffectiveSessionContext(cfg)
 	tbFailIf(t, eff.EffectiveRecentMessages() != 8 || eff.EffectiveMinRotateTokens() != 32000, "unexpected bot effective sessionContext: %+v", eff)
 	if err := UpdateRaw(cfg, func(disk *HubConfig) error {
-		disk.SessionContext = &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0), MinRotateTokens: 40000, ContextWindowTokens: 250000, AutoCompact: boolPtr(true), AutoCompactThresholdPct: 80, AutoCompactHarnesses: []string{}}
+		disk.SessionContext = &SessionContextConfig{AutoRotate: boolPtr(false), RecentMessages: intPtr(0), MinRotateTokens: 40000, ContextWindowTokens: 250000, AutoCompactThresholdPct: 80}
 		return nil
 	}); err != nil {
 		t.Fatalf("UpdateRaw failed: %v", err)
@@ -89,9 +81,9 @@ func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 	diskBytes := tbVal(os.ReadFile(cfgPath))(t)
 	diskStr := string(diskBytes)
 	tbFailIf(t, !strings.Contains(diskStr, `"${TEST_HUB_TOKEN}"`) || strings.Contains(diskStr, "secret-token-value"), "expected env ref preserved after UpdateRaw:\n%s", diskStr)
-	tbFailIf(t, !strings.Contains(diskStr, `"autoRotate": false`) || !strings.Contains(diskStr, `"recentMessages": 0`) || !strings.Contains(diskStr, `"contextWindowTokens": 250000`) || !strings.Contains(diskStr, `"autoCompactHarnesses": []`), "expected updated sessionContext persisted:\n%s", diskStr)
+	tbFailIf(t, !strings.Contains(diskStr, `"autoRotate": false`) || !strings.Contains(diskStr, `"recentMessages": 0`) || !strings.Contains(diskStr, `"contextWindowTokens": 250000`) || !strings.Contains(diskStr, `"autoCompactThresholdPct": 80`), "expected updated sessionContext persisted:\n%s", diskStr)
 	reloaded, _ := tbVal2(Load(root, cfgPath))(t, "reload failed: %v")
-	tbFailIf(t, reloaded.SessionContext == nil || reloaded.SessionContext.IsAutoRotate() || reloaded.SessionContext.EffectiveRecentMessages() != 0 || reloaded.SessionContext.EffectiveContextWindowTokens() != 250000 || !reloaded.SessionContext.IsAutoCompact() || reloaded.SessionContext.EffectiveAutoCompactThresholdPct() != 80 || reloaded.SessionContext.AutoCompactHarnesses == nil || len(reloaded.SessionContext.AutoCompactHarnesses) != 0, "unexpected reloaded sessionContext: %+v", reloaded.SessionContext)
+	tbFailIf(t, reloaded.SessionContext == nil || reloaded.SessionContext.IsAutoRotate() || reloaded.SessionContext.EffectiveRecentMessages() != 0 || reloaded.SessionContext.EffectiveContextWindowTokens() != 250000 || reloaded.SessionContext.EffectiveAutoCompactThresholdPct() != 80, "unexpected reloaded sessionContext: %+v", reloaded.SessionContext)
 }
 func TestPlatformInstructionsMentionSearchHistoryAndAutoRotate(t *testing.T) {
 	text := PlatformInstructionsText()

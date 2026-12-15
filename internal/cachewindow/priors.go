@@ -2,8 +2,8 @@ package cachewindow
 
 import "strings"
 
-const TTLSourceResponse1h, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec, WarmBloatMinStaleTokens, WarmBloatHorizonTurns = "response_1h", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600, 40000, 6
-const WarmWindowLimitPct, ExplorationMaxContextToken, ExplorationCadence = 80, 80000, 5
+const TTLSourceResponse1h, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec = "response_1h", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600
+const ExplorationMaxContextToken, ExplorationCadence = 80000, 5
 
 type PriorSpec struct {
 	TTLSec             int     `json:"ttlSec"`

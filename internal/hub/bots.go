@@ -758,11 +758,6 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 		if err := config.ValidateSessionContextConfig(upd.SessionContext); err != nil {
 			return err
 		}
-		if upd.SessionContext.AutoCompactHarnesses != nil {
-			if err := h.ValidateAutoCompactHarnesses(upd.SessionContext.AutoCompactHarnesses); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
@@ -1098,11 +1093,12 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 	if sc == nil {
 		return nil
 	}
-	if sc.AutoRotate == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.AutoCompact == nil && sc.AutoCompactHarnesses == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
+	if sc.AutoRotate == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
 		return nil
 	}
 	cp := *sc
-	if cp.ClearContextWindow = false; sc.AutoRotate != nil {
+	cp.ClearContextWindow, cp.ClearHarnessDefaultTTL = false, false
+	if sc.AutoRotate != nil {
 		v := *sc.AutoRotate
 		cp.AutoRotate = &v
 	}
@@ -1114,14 +1110,12 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 		v := *sc.ShowContextStats
 		cp.ShowContextStats = &v
 	}
-	if sc.AutoCompact != nil {
-		v := *sc.AutoCompact
-		cp.AutoCompact = &v
-	}
-	if sc.AutoCompactHarnesses != nil {
-		cloned := make([]string, len(sc.AutoCompactHarnesses))
-		copy(cloned, sc.AutoCompactHarnesses)
-		cp.AutoCompactHarnesses = cloned
+	if len(sc.HarnessDefaultTTLSec) > 0 {
+		cloned := make(map[string]int, len(sc.HarnessDefaultTTLSec))
+		for k, v := range sc.HarnessDefaultTTLSec {
+			cloned[k] = v
+		}
+		cp.HarnessDefaultTTLSec = cloned
 	}
 	return &cp
 }

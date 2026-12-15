@@ -55,7 +55,7 @@ func TestRecomputeProfileAntiNoiseAndStaleness(t *testing.T) {
 	pStale := RecomputeProfile(staleUnsupportedObs, now)
 	tbFailIf(t, pStale.Status == StatusUnsupported, "short misses older than 7d should not keep StatusUnsupported: %+v", pStale)
 }
-func TestDecideRotationWarmBloatExploreAndMidTaskGuard(t *testing.T) {
+func TestDecideRotationExploreAndMidTaskGuard(t *testing.T) {
 	claudeTarget := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
 	dec1h := DecideRotation(RotationInput{Target: claudeTarget, IdleSec: 1200, CurrentContextTokens: 80000, EstSeedTokens: 15000, MinRotateTokens: 24000, SessionCacheTTLSec: 3600, FallbackTTLSec: 300, AutoRotateEnabled: true})
 	tbFailIf(t, dec1h.ShouldRotate || dec1h.EffectiveTTLSec != 3600 || dec1h.TTLSource != TTLSourceResponse1h, "1h cache should stay warm at 1200s: %+v", dec1h)
@@ -66,8 +66,6 @@ func TestDecideRotationWarmBloatExploreAndMidTaskGuard(t *testing.T) {
 	tbFailIf(t, decMidTask.ShouldRotate || decMidTask.Reason != "insufficient_token_savings", "short follow-up within 1.5x TTL with 2.1x ratio should be guarded: %+v", decMidTask)
 	decNoGuard := DecideRotation(RotationInput{Target: claudeTarget, Profile: probed300, IdleSec: 360, CurrentContextTokens: 42000, EstSeedTokens: 20000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true, ShortFollowUpGuard: false})
 	tbFailIf(t, !decNoGuard.ShouldRotate, "same input without short-follow-up guard should rotate: %+v", decNoGuard)
-	decWarmBloat := DecideRotation(RotationInput{Target: claudeTarget, IdleSec: 30, CurrentContextTokens: 160000, ContextWindowTokens: 300000, EstSeedTokens: 15000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true, WarmBloatRotate: true, SupportsCompact: false})
-	tbFailIf(t, !decWarmBloat.ShouldRotate || decWarmBloat.Reason != "warm_bloat_cost", "expected warm_bloat_cost when compact unsupported and stale bloat high: %+v", decWarmBloat)
-	decWarmCompactHealthy := DecideRotation(RotationInput{Target: claudeTarget, IdleSec: 30, CurrentContextTokens: 160000, ContextWindowTokens: 300000, EstSeedTokens: 15000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true, WarmBloatRotate: true, SupportsCompact: true, CompactLowGain: false})
-	tbFailIf(t, decWarmCompactHealthy.ShouldRotate, "should prefer native /compact when healthy instead of warm_bloat_rotate: %+v", decWarmCompactHealthy)
+	decWarmStay := DecideRotation(RotationInput{Target: claudeTarget, IdleSec: 30, CurrentContextTokens: 160000, ContextWindowTokens: 400000, EstSeedTokens: 15000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true})
+	tbFailIf(t, decWarmStay.ShouldRotate, "warm cache should not rotate before expiry: %+v", decWarmStay)
 }

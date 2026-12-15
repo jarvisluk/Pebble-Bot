@@ -174,22 +174,6 @@ func (h *Hub) HarnessSupportsCompact(kind string) bool {
 	}
 	return harness.SupportsCompact(r)
 }
-func (h *Hub) ValidateAutoCompactHarnesses(harnesses []string) error {
-	for _, raw := range harnesses {
-		norm := strings.ToLower(strings.TrimSpace(raw))
-		if norm == "" {
-			continue
-		}
-		r, err := h.registry.Get(norm)
-		if err != nil {
-			return fmt.Errorf("autoCompactHarnesses: unknown harness %q", norm)
-		}
-		if !harness.SupportsCompact(r) {
-			return fmt.Errorf("autoCompactHarnesses: harness %q does not support /compact", norm)
-		}
-	}
-	return nil
-}
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
 	if _, err := h.registry.Get(kind); err != nil {

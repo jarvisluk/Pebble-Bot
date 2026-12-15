@@ -620,6 +620,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	args = append(args, "--json")
 	args = append(args, codexExecModeArgsWithSandbox(mode, opts.WorkspaceSandbox)...)
+	args = append(args, codexAutoCompactConfigArgs(opts)...)
 	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
 		args = append(args, "--add-dir", dir)
 	}

@@ -12,7 +12,7 @@ import (
 const RoutineDeliveryReceipt, RoutineDeliveryNotify, RoutineDeliveryNone, RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual, RoutineOfflineDefer, RoutineOfflineRunLocal, RoutineOnErrorNotify, RoutineOnErrorTriage, RoutineOnErrorAutoHeal, PermissionModeAuto = "receipt", "notify", "none", "auto", "primary_only", "manual", "defer", "run_local", "notify", "triage", "auto_heal", "auto"
 const PermissionModeAsk, PermissionModePlan, PeerPriorityPrimary, PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly, MemoryCoexistenceAuto, MemoryCoexistenceIsolated, MemoryEmbedProviderCustom, MemoryEmbedProviderLocal, BackgroundModelProviderHarness, BackgroundModelProviderOpenAI = "ask", "plan", protocol.PeerPriorityPrimary, protocol.PeerPriorityStandard, protocol.PeerPriorityOnDemand, protocol.PeerPriorityClientOnly, "auto", "isolated", "custom", "local", "harness", "openai"
 const DefaultMemorySnapshotMaxChars, DefaultMemoryDreamDailyAt, DefaultMemoryDreamMinMessages, DefaultMemoryEmbedLocalModel, DefaultMemoryEmbedIdleSec, MaxMemoryEmbedIdleSec, DefaultSessionRecentMessages, MaxSessionRecentMessages, DefaultSessionMinRotateTokens, MaxSessionMinRotateTokens, DefaultSessionSeedMaxChars, MaxSessionSeedMaxChars = 12000, "03:30", 4, "embeddinggemma-300m", 300, 3600, 16, 100, 24000, 2000000, 28000, 200000
-const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 300000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
+const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 400000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
 const LegacyDefaultBotTimeoutSec = 300
 
 type ScheduleConfig struct {
@@ -852,26 +852,17 @@ type SessionContextConfig struct {
 	FallbackTTLSec          int            `json:"fallbackTtlSec,omitempty"`
 	HarnessDefaultTTLSec    map[string]int `json:"harnessDefaultTtlSec,omitempty"`
 	ClearHarnessDefaultTTL  bool           `json:"-"`
-	WarmBloatRotate         *bool          `json:"warmBloatRotate,omitempty"`
 	ShowContextStats        *bool          `json:"showContextStats,omitempty"`
 	ContextWindowTokens     int            `json:"contextWindowTokens,omitempty"`
 	ClearContextWindow      bool           `json:"-"`
-	AutoCompact             *bool          `json:"autoCompact,omitempty"`
 	AutoCompactThresholdPct int            `json:"autoCompactThresholdPct,omitempty"`
-	AutoCompactHarnesses    []string       `json:"autoCompactHarnesses,omitzero"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
-	return s != nil && s.AutoRotate != nil && *s.AutoRotate
-}
-func (s *SessionContextConfig) IsWarmBloatRotate() bool {
-	if s == nil {
-		return false
+	if s == nil || s.AutoRotate == nil {
+		return true
 	}
-	if s.WarmBloatRotate != nil {
-		return *s.WarmBloatRotate
-	}
-	return s.IsAutoRotate()
+	return *s.AutoRotate
 }
 func (s *SessionContextConfig) EffectiveManualTTLForHarness(harnessKind string) int {
 	if s == nil || len(s.HarnessDefaultTTLSec) == 0 {
@@ -900,9 +891,6 @@ func (s *SessionContextConfig) EffectiveContextWindowTokens() int {
 	}
 	return s.ContextWindowTokens
 }
-func (s *SessionContextConfig) IsAutoCompact() bool {
-	return s != nil && s.AutoCompact != nil && *s.AutoCompact
-}
 func (s *SessionContextConfig) EffectiveAutoCompactThresholdPct() int {
 	if s == nil || s.AutoCompactThresholdPct <= 0 {
 		return DefaultSessionAutoCompactThreshold
@@ -914,35 +902,6 @@ func (s *SessionContextConfig) EffectiveAutoCompactThresholdPct() int {
 		return MaxSessionAutoCompactThreshold
 	}
 	return s.AutoCompactThresholdPct
-}
-func (s *SessionContextConfig) EffectiveAutoCompactHarnesses() []string {
-	if s == nil || s.AutoCompactHarnesses == nil {
-		return []string{"agy"}
-	}
-	seen, out := make(map[string]bool, len(s.AutoCompactHarnesses)), make([]string, 0, len(s.AutoCompactHarnesses))
-	for _, h := range s.AutoCompactHarnesses {
-		norm := strings.ToLower(strings.TrimSpace(h))
-		if norm == "" || seen[norm] {
-			continue
-		}
-		seen[norm], out = true, append(out, norm)
-	}
-	return out
-}
-func (s *SessionContextConfig) ShouldAutoCompactHarness(harnessKind string) bool {
-	if !s.IsAutoCompact() {
-		return false
-	}
-	norm := strings.ToLower(strings.TrimSpace(harnessKind))
-	if norm == "" {
-		return false
-	}
-	for _, h := range s.EffectiveAutoCompactHarnesses() {
-		if h == norm {
-			return true
-		}
-	}
-	return false
 }
 func (s *SessionContextConfig) EffectiveRecentMessages() int {
 	if s == nil || s.RecentMessages == nil {
@@ -990,19 +949,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *s.ShowContextStats
 			out.ShowContextStats = &v
 		}
-		if s.AutoCompact != nil {
-			v := *s.AutoCompact
-			out.AutoCompact = &v
-		}
-		if s.AutoCompactHarnesses != nil {
-			cloned := make([]string, len(s.AutoCompactHarnesses))
-			copy(cloned, s.AutoCompactHarnesses)
-			out.AutoCompactHarnesses = cloned
-		}
-		if s.WarmBloatRotate != nil {
-			v := *s.WarmBloatRotate
-			out.WarmBloatRotate = &v
-		}
 		if len(s.HarnessDefaultTTLSec) > 0 {
 			cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
 			for k, v := range s.HarnessDefaultTTLSec {
@@ -1019,10 +965,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		if override.AutoRotate != nil {
 			v := *override.AutoRotate
 			out.AutoRotate = &v
-		}
-		if override.WarmBloatRotate != nil {
-			v := *override.WarmBloatRotate
-			out.WarmBloatRotate = &v
 		}
 		if override.RecentMessages != nil {
 			v := *override.RecentMessages
@@ -1070,17 +1012,9 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		} else if override.ContextWindowTokens > 0 {
 			out.ContextWindowTokens = override.ContextWindowTokens
 		}
-		if out.ClearContextWindow = false; override.AutoCompact != nil {
-			v := *override.AutoCompact
-			out.AutoCompact = &v
-		}
+		out.ClearContextWindow = false
 		if override.AutoCompactThresholdPct > 0 {
 			out.AutoCompactThresholdPct = override.AutoCompactThresholdPct
-		}
-		if override.AutoCompactHarnesses != nil {
-			cloned := make([]string, len(override.AutoCompactHarnesses))
-			copy(cloned, override.AutoCompactHarnesses)
-			out.AutoCompactHarnesses = cloned
 		}
 	}
 	return out

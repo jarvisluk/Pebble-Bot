@@ -11,18 +11,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type ClaudeHarness struct {
-	binary        string
-	interruptWait time.Duration
-	mu            sync.Mutex
-	pool          procPool[*claudeProc]
-	cmdCache      map[string][]SlashCommand
-	probeSessions map[string]string
+	binary               string
+	interruptWait        time.Duration
+	mu                   sync.Mutex
+	pool                 procPool[*claudeProc]
+	cmdCache             map[string][]SlashCommand
+	probeSessions        map[string]string
+	autoCompactFlagCache map[string]bool
 }
 type claudeProc struct {
 	*lineProc
@@ -132,7 +134,40 @@ func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}
 }
 func (h *ClaudeHarness) SupportsCompact() bool { return true }
-func (h *ClaudeHarness) SupportsSteer() bool   { return true }
+
+const claudeMinAutoCompactWindowTokens = 100000
+
+func (h *ClaudeHarness) supportsAutoCompactFlag(bin string) bool {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return false
+	}
+	h.mu.Lock()
+	if cached, ok := h.autoCompactFlagCache[bin]; ok {
+		h.mu.Unlock()
+		return cached
+	}
+	h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
+	supported := err == nil && strings.Contains(string(out), "--autocompact")
+	h.mu.Lock()
+	if h.autoCompactFlagCache == nil {
+		h.autoCompactFlagCache = make(map[string]bool)
+	}
+	h.autoCompactFlagCache[bin] = supported
+	h.mu.Unlock()
+	return supported
+}
+func (h *ClaudeHarness) HandlesNativeAutoCompact(opts RunOptions) bool {
+	if opts.ContextWindowTokens < claudeMinAutoCompactWindowTokens || opts.AutoCompactThresholdPct <= 0 {
+		return false
+	}
+	bin, _ := h.resolveBinary()
+	return h.supportsAutoCompactFlag(bin)
+}
+func (h *ClaudeHarness) SupportsSteer() bool { return true }
 func (h *ClaudeHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: 4 << 20, MaxImageDimension: 1568, MaxImagesPerTurn: 20, NativeDocumentMIMEs: []string{"application/pdf"}, MaxNativeDocumentBytes: 10 << 20}
 }
@@ -355,6 +390,9 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		}
 	}
 	args = append(args, "--settings", `{"disableAllHooks":true}`)
+	if !textOnly && opts.ContextWindowTokens >= claudeMinAutoCompactWindowTokens && h.supportsAutoCompactFlag(bin) {
+		args = append(args, "--autocompact", strconv.Itoa(opts.ContextWindowTokens))
+	}
 	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
 	roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths)
 	var readOnlySet map[string]struct{}
@@ -382,6 +420,9 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		}
 	}
 	cmd.Env = procEnv(cmd, opts)
+	if !textOnly && opts.AutoCompactThresholdPct > 0 && lookupEnvMaps("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", opts.ExtraEnv, opts.Bot.Env) == "" {
+		cmd.Env = setEnvVar(cmd.Env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", strconv.Itoa(opts.AutoCompactThresholdPct))
+	}
 	lp, err := startLineProc(cmd)
 	if err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +43,20 @@ func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}
 }
 func (h *CodexHarness) SupportsCompact() bool { return true }
-func (h *CodexHarness) SupportsSteer() bool   { return true }
+func (h *CodexHarness) HandlesNativeAutoCompact(opts RunOptions) bool {
+	return EffectiveAutoCompactThresholdTokens(opts) > 0
+}
+func codexAutoCompactConfigArgs(opts RunOptions) []string {
+	if opts.isTextOnly() {
+		return nil
+	}
+	limit := EffectiveAutoCompactThresholdTokens(opts)
+	if limit <= 0 {
+		return nil
+	}
+	return []string{"-c", "model_auto_compact_token_limit=" + strconv.Itoa(limit)}
+}
+func (h *CodexHarness) SupportsSteer() bool { return true }
 func (h *CodexHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{ImageDelivery: ImageDeliveryLocalPath, MaxInlineImageBytes: 8 << 20, MaxImageDimension: 2048, MaxImagesPerTurn: 20}
 }

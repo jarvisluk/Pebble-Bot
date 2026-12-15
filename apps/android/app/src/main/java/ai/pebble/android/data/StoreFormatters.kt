@@ -112,7 +112,7 @@ fun formatCompactTokens(tokens: Int): String { if (tokens <= 0) return "0"; if (
 fun formatPercent(rate: Double): String { val pct = if (rate > 1.0) { rate.roundToInt().coerceIn(0, 100) } else { (rate.coerceIn(0.0, 1.0) * 100.0).roundToInt() }; return "$pct%" }
 fun ContextRotationRecord.effectiveNewContextTokens(): Int = if (actualFirstTurnContextTokens > 0) actualFirstTurnContextTokens else estSeedTokens
 fun ContextRotationRecord.effectiveSavedTokens(): Int { if (actualFirstTurnContextTokens <= 0) return 0; if (savedTokens != 0) return savedTokens; return if (prevContextTokens > 0) prevContextTokens - actualFirstTurnContextTokens else 0 }
-const val DEFAULT_CONTEXT_WINDOW_TOKENS = 300_000; const val MIN_CONTEXT_WINDOW_TOKENS = 16_000; const val MAX_CONTEXT_WINDOW_TOKENS = 4_000_000; const val DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75; const val MIN_AUTO_COMPACT_THRESHOLD_PCT = 50; const val MAX_AUTO_COMPACT_THRESHOLD_PCT = 95
+const val DEFAULT_CONTEXT_WINDOW_TOKENS = 400_000; const val MIN_CONTEXT_WINDOW_TOKENS = 16_000; const val MAX_CONTEXT_WINDOW_TOKENS = 4_000_000; const val DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75; const val MIN_AUTO_COMPACT_THRESHOLD_PCT = 50; const val MAX_AUTO_COMPACT_THRESHOLD_PCT = 95
 enum class ContextFillLevel { NORMAL, WARN, HIGH }
 data class ContextFillState(val usedTokens: Int, val windowTokens: Int, val pct: Int, val fillRatio: Float, val level: ContextFillLevel)
 fun computeContextFillState(session: SessionRecord?, fallbackWindowTokens: Int = DEFAULT_CONTEXT_WINDOW_TOKENS): ContextFillState? {
@@ -129,7 +129,7 @@ fun computeContextThermal(session: SessionRecord?, fallbackTtlSec: Int = 300, no
 fun localizedRotationReason(t: (String) -> String, reason: String): String {
     val clean = reason.trim().lowercase(Locale.US)
     return when (clean) {
-        "cache_expired", "ttl_expired", "cold_cache" -> t("ctxRotReason_cache_expired"); "low_hit_prob", "cost_optimal_uncertain_zone", "cost_saving" -> t("ctxRotReason_low_hit_prob"); "warm_bloat_cost" -> t("ctxReasonWarmBloat"); "warm_window_limit" -> t("ctxReasonWarmWindowLimit"); "context_limit", "context_full", "max_tokens" -> t("ctxRotReason_context_limit"); "auto_compact" -> t("ctxRotReason_auto_compact"); "manual" -> t("ctxRotReason_manual"); "auto" -> t("ctxRotReason_auto")
+        "cache_expired", "ttl_expired", "cold_cache" -> t("ctxRotReason_cache_expired"); "low_hit_prob", "cost_optimal_uncertain_zone", "cost_saving" -> t("ctxRotReason_low_hit_prob"); "warm_bloat_cost" -> t("ctxReasonWarmBloat"); "warm_window_limit" -> t("ctxReasonWarmWindowLimit"); "context_limit", "context_limit_fallback", "context_full", "max_tokens" -> t("ctxRotReason_context_limit"); "auto_compact" -> t("ctxRotReason_auto_compact"); "manual" -> t("ctxRotReason_manual"); "auto" -> t("ctxRotReason_auto")
         "" -> t("ctxRotCleanStart")
         else -> reason.trim().replace('_', ' ')
     }

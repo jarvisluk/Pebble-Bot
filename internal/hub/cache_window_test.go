@@ -24,19 +24,23 @@ type cacheTestTurnSpec struct {
 	onRun                 func(opts harness.RunOptions)
 }
 type cacheTestHarness struct {
-	kind        string
-	noCompact   bool
-	mu          sync.Mutex
-	calls       []harness.RunOptions
-	nextSpecs   []cacheTestTurnSpec
-	defaultSpec func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec
-	cleanedIDs  []string
-	sessionSeq  atomic.Int64
+	kind              string
+	noCompact         bool
+	nativeAutoCompact bool
+	mu                sync.Mutex
+	calls             []harness.RunOptions
+	nextSpecs         []cacheTestTurnSpec
+	defaultSpec       func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec
+	cleanedIDs        []string
+	sessionSeq        atomic.Int64
 }
 
-func (c *cacheTestHarness) Kind() string                             { return c.kind }
-func (c *cacheTestHarness) Label() string                            { return c.kind }
-func (c *cacheTestHarness) SupportsCompact() bool                    { return !c.noCompact }
+func (c *cacheTestHarness) Kind() string          { return c.kind }
+func (c *cacheTestHarness) Label() string         { return c.kind }
+func (c *cacheTestHarness) SupportsCompact() bool { return !c.noCompact }
+func (c *cacheTestHarness) HandlesNativeAutoCompact(opts harness.RunOptions) bool {
+	return c.nativeAutoCompact && harness.EffectiveAutoCompactThresholdTokens(opts) > 0
+}
 func (c *cacheTestHarness) Models(context.Context) ([]string, error) { return nil, nil }
 func (c *cacheTestHarness) Close()                                   {}
 func (c *cacheTestHarness) CleanupSession(_ context.Context, id string) error {
@@ -581,9 +585,10 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			t.Fatalf("deleted profile %q was resurrected! found=%v err=%v", job1.ProfileKey, found, err)
 		}
 	})
-	t.Run("default_config_disables_auto_rotation_but_keeps_passive_cache_observation", func(t *testing.T) {
+	t.Run("disabled_auto_rotation_keeps_passive_cache_observation_and_default_enables_rotation", func(t *testing.T) {
+		autoOff := false
 		mock := &cacheTestHarness{kind: "claude", nextSpecs: []cacheTestTurnSpec{{provider: "anthropic", model: "claude-sonnet-4-5", text: "warm", usage: harness.Usage{InputTokens: 4000, CacheWriteTokens: 46000}}, {provider: "anthropic", model: "claude-sonnet-4-5", text: "after idle", usage: harness.Usage{InputTokens: 50000, CacheReadTokens: 0, CacheWriteTokens: 50000}}}}
-		h, clock, clockMu := newCacheTestHub(t, mock, []config.BotConfig{{ID: "default-bot", Name: "Default", Harness: "claude", Model: "claude-sonnet-4-5"}}, nil)
+		h, clock, clockMu := newCacheTestHub(t, mock, []config.BotConfig{{ID: "default-bot", Name: "Default", Harness: "claude", Model: "claude-sonnet-4-5"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
 		tbMust(t, tbDrop1(h.Send(context.Background(), "default-bot", "first", SendOptions{Source: "web"})))
 		s1, _ := h.store.Get("default-bot")
 		clockMu.Lock()
@@ -593,14 +598,26 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		setSessionTouchAt(t, h.store, s1.ID, t0)
 		tbMust(t, tbDrop1(h.Send(context.Background(), "default-bot", "second after 15m", SendOptions{Source: "web"})))
 		s2, _ := h.store.Get("default-bot")
-		tbFailIf(t, s2.ID != s1.ID, "expected default config not to auto-rotate session, rotated %s -> %s", s1.ID, s2.ID)
+		tbFailIf(t, s2.ID != s1.ID, "expected autoRotate=false not to auto-rotate session, rotated %s -> %s", s1.ID, s2.ID)
 		target := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-5", "claude-sonnet-4-5")
 		if obs, err := h.store.ListCacheWindowObservations(target.Key(), 10); err != nil || len(obs) != 1 || obs[0].Hit {
-			t.Fatalf("expected 1 passive MISS observation in default config, got obs=%+v err=%v", obs, err)
+			t.Fatalf("expected 1 passive MISS observation with autoRotate=false, got obs=%+v err=%v", obs, err)
 		}
 		if _, found, err := h.store.GetCacheWindowProfile(target.Key()); err != nil || !found {
-			t.Fatalf("expected passive cache profile to be recorded in default config, found=%v err=%v", found, err)
+			t.Fatalf("expected passive cache profile to be recorded, found=%v err=%v", found, err)
 		}
+		mockDef := &cacheTestHarness{kind: "claude", nextSpecs: []cacheTestTurnSpec{{provider: "anthropic", model: "claude-sonnet-4-5", text: "warm", usage: harness.Usage{InputTokens: 4000, CacheWriteTokens: 46000}}, {provider: "anthropic", model: "claude-sonnet-4-5", text: "rotated", usage: harness.Usage{InputTokens: 6000}}}}
+		hDef, clockDef, clockDefMu := newCacheTestHub(t, mockDef, []config.BotConfig{{ID: "auto-bot", Name: "Auto", Harness: "claude", Model: "claude-sonnet-4-5"}}, nil)
+		tbMust(t, tbDrop1(hDef.Send(context.Background(), "auto-bot", "first", SendOptions{Source: "web"})))
+		sd1, _ := hDef.store.Get("auto-bot")
+		clockDefMu.Lock()
+		td0 := *clockDef
+		*clockDef = td0.Add(15 * time.Minute)
+		clockDefMu.Unlock()
+		setSessionTouchAt(t, hDef.store, sd1.ID, td0)
+		tbMust(t, tbDrop1(hDef.Send(context.Background(), "auto-bot", "second after 15m", SendOptions{Source: "web"})))
+		sd2, _ := hDef.store.Get("auto-bot")
+		tbFailIf(t, sd2.ID == sd1.ID, "expected nil default config to auto-rotate after cache expiry, stayed on %s", sd1.ID)
 	})
 }
 func TestMultiStepTurnPreservesFirstStepContextAndRotationBackfill(t *testing.T) {

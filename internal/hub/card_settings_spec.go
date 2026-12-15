@@ -54,12 +54,8 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 		return cardSettingSpec{control: "int", labelKey: "cardSettingFallbackTtlSec", min: intPtr(0), max: intPtr(config.MaxSessionFallbackTTLSec), unit: "s", isBotScoped: botScoped}, true
 	case "contextWindowTokens":
 		return cardSettingSpec{control: "int", labelKey: "cardSettingContextWindowTokens", min: intPtr(0), max: intPtr(config.MaxSessionContextWindowTokens), isBotScoped: botScoped}, true
-	case "autoCompact":
-		return cardSettingSpec{control: "bool", labelKey: "ctxAutoCompactLabel", isBotScoped: botScoped}, true
 	case "autoCompactThresholdPct":
 		return cardSettingSpec{control: "int", labelKey: "ctxAutoCompactThresholdLabel", min: intPtr(config.MinSessionAutoCompactThreshold), max: intPtr(config.MaxSessionAutoCompactThreshold), unit: "%", isBotScoped: botScoped}, true
-	case "autoCompactHarnesses":
-		return cardSettingSpec{control: "harnesses", labelKey: "cardSettingAutoCompactHarnesses", isBotScoped: botScoped}, true
 	default:
 		return cardSettingSpec{}, false
 	}
@@ -364,15 +360,15 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		if err := h.ValidateAutoCompactHarnesses(list); err != nil {
-			return nil, fmt.Errorf("%s: %w", key, err)
-		}
 		out := make([]string, 0, len(list))
 		seen := make(map[string]bool, len(list))
 		for _, item := range list {
 			norm := strings.ToLower(strings.TrimSpace(item))
 			if norm == "" || seen[norm] {
 				continue
+			}
+			if err := h.ValidateHarnessKey(norm); err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
 			}
 			seen[norm] = true
 			out = append(out, norm)

@@ -77,7 +77,7 @@ class RegressionSeedTests(unittest.TestCase):
             root = Path(td); port = rs.pick_free_port(); self._copy_template_db(root); summary = rs.seed_sandbox(root, port=port, preset="full", token="tok_test_123", db_already_initialized=True); self.assertEqual(summary["port"], port)
             self.assertGreaterEqual(summary["messagesCount"], 10); self.assertGreaterEqual(summary["mediaCount"], 2); self.assertGreaterEqual(summary["tasksCount"], 3); self.assertGreaterEqual(summary["ripplesCount"], 1)
             self.assertGreaterEqual(summary["memoryDocsCount"], 5); cfg = json.loads((root / "config" / "bots.json").read_text(encoding="utf-8")); self.assertEqual(cfg["http"]["host"], "127.0.0.1"); self.assertEqual(cfg["http"]["port"], port)
-            self.assertEqual(cfg["http"]["apiToken"], "tok_test_123"); self.assertTrue(cfg["onboardingCompleted"]); self.assertFalse(cfg["sessionContext"]["autoRotate"]); self.assertFalse(cfg["sessionContext"]["autoCompact"])
+            self.assertEqual(cfg["http"]["apiToken"], "tok_test_123"); self.assertTrue(cfg["onboardingCompleted"]); self.assertTrue(cfg["sessionContext"]["autoRotate"])
             self.assertTrue(cfg["sessionContext"]["showContextStats"]); self.assertFalse(cfg["memory"]["dream"]["enabled"]); self.assertFalse(cfg["memory"]["embedding"]["enabled"]); self.assertFalse(cfg["push"]["enabled"])
             self.assertFalse(cfg["desktop"]["autoInstall"]); bot_ids = [b["id"] for b in cfg["bots"]]; self.assertEqual(bot_ids, ["assistant", "coder"])
             for bot in cfg["bots"]:

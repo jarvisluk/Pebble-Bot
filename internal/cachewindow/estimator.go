@@ -38,7 +38,7 @@ type RotationInput struct {
 	Target                                                                                                                               Target
 	Profile                                                                                                                              Profile
 	IdleSec, CurrentContextTokens, ContextWindowTokens, EstSeedTokens, MinRotateTokens, FallbackTTLSec, SessionCacheTTLSec, ManualTTLSec int
-	AutoRotateEnabled, WarmBloatRotate, SupportsCompact, CompactLowGain, ExplorationDue, ShortFollowUpGuard, ActiveSubtasks              bool
+	AutoRotateEnabled, ExplorationDue, ShortFollowUpGuard, ActiveSubtasks bool
 }
 type RotationDecision struct {
 	ShouldRotate    bool    `json:"shouldRotate"`
@@ -429,37 +429,19 @@ func DecideRotation(in RotationInput) RotationDecision {
 	if !in.AutoRotateEnabled {
 		return decision(false, "auto_rotate_disabled")
 	}
-	canWarmRotate := in.WarmBloatRotate && (!in.SupportsCompact || in.CompactLowGain)
-	if canWarmRotate && in.ContextWindowTokens > 0 && in.CurrentContextTokens >= in.ContextWindowTokens*WarmWindowLimitPct/100 {
-		if in.CurrentContextTokens >= in.MinRotateTokens && (in.EstSeedTokens <= 0 || in.CurrentContextTokens >= int(math.Ceil(float64(in.EstSeedTokens)*confirmedSavingsMultiplier))) {
-			return decision(true, "warm_window_limit")
-		}
-	}
 	if in.IdleSec <= 0 {
-		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
-			return decision(true, "warm_bloat_cost")
-		}
 		return decision(false, "active_session")
 	}
 	if in.CurrentContextTokens < in.MinRotateTokens {
 		return decision(false, "below_min_rotate_tokens")
 	}
 	if resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL {
-		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
-			return decision(true, "warm_bloat_cost")
-		}
 		return decision(false, "cache_hot_response_ttl")
 	}
 	if !explicitTTL && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
-		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
-			return decision(true, "warm_bloat_cost")
-		}
 		return decision(false, "cache_hot_lower_bound")
 	}
 	if !resolved.TelemetrySupported && !explicitTTL && resolved.Source != TTLSourceProbed {
-		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
-			return decision(true, "warm_bloat_cost")
-		}
 		return decision(false, "telemetry_unsupported")
 	}
 	requiredMult := confirmedSavingsMultiplier
@@ -492,26 +474,7 @@ func DecideRotation(in RotationInput) RotationDecision {
 			return decision(true, "cost_optimal_uncertain_zone")
 		}
 	}
-	if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
-		return decision(true, "warm_bloat_cost")
-	}
 	return decision(false, "cache_likely_warm")
-}
-func warmBloatPaysOff(curCtx, estSeed, minRotate int, readFactor, writeFactor float64) bool {
-	if curCtx <= 0 || estSeed <= 0 || curCtx < minRotate {
-		return false
-	}
-	if stale := curCtx - estSeed; stale < WarmBloatMinStaleTokens {
-		return false
-	}
-	if curCtx < int(math.Ceil(float64(estSeed)*confirmedSavingsMultiplier)) {
-		return false
-	}
-	zzSet(readFactor <= 0, &readFactor, keepCachedCostFactor)
-	zzSet(writeFactor <= 0, &writeFactor, missWriteCostFactor)
-	k := float64(WarmBloatHorizonTurns)
-	keepCost, rebuildCost := k*readFactor*float64(curCtx), writeFactor*float64(estSeed)+(k-1.0)*readFactor*float64(estSeed)
-	return rebuildCost < keepCost
 }
 func sigmoid(x float64) float64 {
 	if x >= 0 {
