@@ -127,6 +127,7 @@ type HTTPServer struct {
 	meshBridge                                          *DesktopMeshBridge
 	peerMeshMu                                          sync.Mutex
 	peerMeshEndpoints                                   map[string]peerMeshEndpoint
+	peerMeshUpgradeAt                                   map[mesh.PeerID]time.Time
 	activeMeshSync                                      map[mesh.PeerID]int
 	lastMeshSync                                        *MeshSyncSnapshot
 	meshOnboard                                         meshOnboardingState
