@@ -244,3 +244,33 @@ func reconcileDuplicateActiveSessions(db *sql.DB) error {
 	}
 	return tx.Commit()
 }
+
+func (s *Store) LatestSessionWarmHost(sessionID string) (originHost string, executedAt string, ok bool) {
+	if s == nil || s.reader() == nil {
+		return "", "", false
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", "", false
+	}
+	err := s.reader().QueryRow(`
+		SELECT origin_host, created_at
+		FROM messages
+		WHERE session_id = ?
+		  AND origin_host != ''
+		  AND role IN ('assistant', 'internal')
+		  AND sender NOT LIKE 'routine:%'
+		  AND (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0 OR context_tokens > 0 OR duration_ms > 0)
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`, sessionID).Scan(&originHost, &executedAt)
+	if err != nil {
+		return "", "", false
+	}
+	originHost = strings.TrimSpace(originHost)
+	executedAt = NormalizeTimestampUTC(executedAt)
+	if originHost == "" || executedAt == "" {
+		return "", "", false
+	}
+	return originHost, executedAt, true
+}

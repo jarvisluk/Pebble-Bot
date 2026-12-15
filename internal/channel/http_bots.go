@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -375,6 +376,10 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
 		return
 	}
+	req.Source = src
+	if s.tryForwardWarmBotMessage(w, r, botID, req) {
+		return
+	}
 	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ReplyTo: req.ReplyTo}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
@@ -669,7 +674,11 @@ func (s *HTTPServer) handlePurgeTrashedBot(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": true})
 }
 func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
-	ok, err := s.hub.Interrupt(r.PathValue("id"))
+	botID := r.PathValue("id")
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, "/api/bots/"+url.PathEscape(botID)+"/interrupt", nil) {
+		return
+	}
+	ok, err := s.hub.Interrupt(botID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
@@ -691,6 +700,9 @@ func (s *HTTPServer) handleBotQueueDelete(w http.ResponseWriter, r *http.Request
 	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodDelete, fmt.Sprintf("/api/bots/%s/queue/%d", url.PathEscape(botID), itemID), nil) {
 		return
 	}
 	if err := s.hub.DeleteBotQueueItem(botID, itemID); err != nil {
@@ -720,6 +732,9 @@ func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPatch, fmt.Sprintf("/api/bots/%s/queue/%d", url.PathEscape(botID), itemID), body) {
+		return
+	}
 	item, err := s.hub.UpdateBotQueueItem(botID, itemID, body.Text)
 	if err != nil {
 		status, code := http.StatusBadRequest, ""
@@ -747,6 +762,9 @@ func (s *HTTPServer) handleBotQueueSteer(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
 		return
 	}
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, fmt.Sprintf("/api/bots/%s/queue/%d/steer", url.PathEscape(botID), itemID), nil) {
+		return
+	}
 	receipt, err := s.hub.SteerBotQueueItem(r.Context(), botID, itemID)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -768,6 +786,9 @@ func (s *HTTPServer) handleBotQueueSteer(w http.ResponseWriter, r *http.Request)
 func (s *HTTPServer) handleBotQueueResume(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	if !s.ensureBotQueueAccess(w, r, botID) {
+		return
+	}
+	if s.tryForwardRemoteLiveBotControl(w, r, botID, http.MethodPost, fmt.Sprintf("/api/bots/%s/queue/resume", url.PathEscape(botID)), nil) {
 		return
 	}
 	if err := s.hub.ResumeBotQueue(botID); err != nil {
