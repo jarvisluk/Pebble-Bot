@@ -367,12 +367,14 @@ private fun LiveTurnSlot(
     index: Int,
     waiting: Boolean,
     inSidebar: Boolean,
+    compact: Boolean = false,
 ) {
     val liveTurn = store.liveTurns[botId] ?: return
     LiveTurnCard(
         store = store,
         liveTurn = liveTurn,
         inSidebar = inSidebar,
+        compact = compact,
         expandKey = liveTurn.turnId.ifEmpty { "live_$botId" },
         botId = botId,
         avatarIndex = index,
@@ -722,6 +724,7 @@ internal fun ChatMessageList(
                             onPreviewMedia = onPreviewMedia,
                             botId = botId,
                             inSidebar = inDesktopSidebar,
+                            compact = compact,
                             suppressedTaskFooterIds = stageTaskIds,
                             onOpenStageRef = onOpenStageRef,
                         )
@@ -746,6 +749,7 @@ internal fun ChatMessageList(
                         index = index,
                         waiting = waitingHuman,
                         inSidebar = inDesktopSidebar,
+                        compact = compact,
                     )
                 }
             }
@@ -763,6 +767,7 @@ internal fun ChatMessageList(
                         store = store,
                         snapshot = snap,
                         inSidebar = inDesktopSidebar,
+                        compact = compact,
                         onSwap = {
                             heldFinalMsgId = null
                             onLayoutSettled()
@@ -883,6 +888,7 @@ internal fun ChatMessageList(
                                 onPreviewMedia = onPreviewMedia,
                                 botId = botId,
                                 inSidebar = inDesktopSidebar,
+                                compact = compact,
                                 suppressedTaskFooterIds = stageTaskIds,
                                 onOpenStageRef = onOpenStageRef,
                             )
@@ -934,6 +940,7 @@ internal fun ChatMessageList(
                             index = index,
                             waiting = waitingHuman,
                             inSidebar = inDesktopSidebar,
+                            compact = compact,
                         )
                     }
                 }
@@ -953,6 +960,7 @@ internal fun ChatMessageList(
                             store = store,
                             snapshot = snap,
                             inSidebar = inDesktopSidebar,
+                            compact = compact,
                             onSwap = {
                                 heldFinalMsgId = null
                                 onLayoutSettled()
@@ -1058,6 +1066,7 @@ internal fun ChatMessageList(
                         supportsSteer = bot?.supportsSteer == true,
                         pal = pal,
                         inSidebar = inDesktopSidebar,
+                        compact = compact,
                         onResume = { store.resumeBotQueue(botId) },
                         onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) },
                         onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) },

@@ -184,6 +184,7 @@ internal fun QueuedTray(
     supportsSteer: Boolean,
     pal: BotAccent,
     inSidebar: Boolean = false,
+    compact: Boolean = false,
     subBotStyle: Boolean = false,
     onResume: (suspend () -> Unit)?,
     onSteerItem: (suspend (Long) -> Unit)?,
@@ -477,7 +478,7 @@ internal fun QueuedTray(
                 }
             } else {
                 val corner = if (inSidebar) 16.dp else 20.dp
-                val hPad = if (inSidebar) 12.dp else 16.dp
+                val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
                 val vPad = if (inSidebar) 9.dp else 10.dp
                 val fill = if (isUser) {
                     (if (inSidebar && p.dark) p.s2 else pal.soft).copy(alpha = 0.55f)
@@ -485,7 +486,7 @@ internal fun QueuedTray(
                     (if (inSidebar) p.s1 else p.card).copy(alpha = 0.65f)
                 }
                 val stroke = if (isUser) pal.accent.copy(alpha = 0.55f) else p.s3
-                val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar)
+                val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = isUser)
                 val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar)
 
                 Column(

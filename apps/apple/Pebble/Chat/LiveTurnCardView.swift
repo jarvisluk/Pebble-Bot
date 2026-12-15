@@ -269,6 +269,7 @@ private struct InterimShimmerFooter: View {
 
 private struct InterimBubbleContentView: View {
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var hub: HubStore
     var kind: String
     var text: String
@@ -299,7 +300,7 @@ private struct InterimBubbleContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 InterimShimmerFooter(text: shimmer)
             }
-            .padding(.horizontal, inSidebar ? 12 : 16)
+            .padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16))
             .padding(.vertical, inSidebar ? 9 : 10)
             .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .modifier(SettleRevealModifier(trigger: revealToken, delay: 0))
@@ -401,6 +402,7 @@ private struct ElapsedTimerLabel: View {
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     var botId: String
     var avatarIndex: Int = -1
@@ -495,7 +497,7 @@ struct LiveTurnCardView: View {
 
             ChatBubbleRowLayout(
                 alignment: .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -655,7 +657,7 @@ struct LiveTurnCardView: View {
             let mood = pebbleMoodFor(tool: activeTool, interimKind: nil, waiting: waitingHuman)
             ChatBubbleRowLayout(
                 alignment: .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 HStack(spacing: 6) {
@@ -702,6 +704,7 @@ struct LiveTurnCardView: View {
 /// One-shot 600ms dust vaporize view played when a live turn settles into its final reply.
 struct DepartingInterimVaporView: View {
     @Environment(HubStore.self) private var hub
+    @Environment(\.hubCompact) private var compact
     var snapshot: DepartingInterimSnapshot
     var inSidebar: Bool = false
     var onSwap: () -> Void
@@ -712,7 +715,7 @@ struct DepartingInterimVaporView: View {
     var body: some View {
         ChatBubbleRowLayout(
             alignment: .leading,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             VaporizingInterimBubble(

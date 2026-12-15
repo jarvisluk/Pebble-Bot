@@ -111,8 +111,15 @@ internal val ChatBubbleMaxWidth = 540.dp
 internal fun chatHorizontalPadding(compact: Boolean, inDesktopSidebar: Boolean) =
     if (inDesktopSidebar || compact) 12.dp else 24.dp
 
-internal fun chatBubbleMaxWidthFraction(inSidebar: Boolean): Float =
-    if (inSidebar) 0.86f else 0.80f
+internal fun chatBubbleMaxWidthFraction(
+    inSidebar: Boolean,
+    compact: Boolean = false,
+    isUser: Boolean = false,
+): Float = when {
+    inSidebar -> 0.86f
+    compact -> if (isUser) 0.82f else 0.94f
+    else -> 0.80f
+}
 
 internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp =
     if (inSidebar) Dp.Unspecified else ChatBubbleMaxWidth
@@ -159,14 +166,16 @@ fun MessageBubble(
     bubbleColor: Color? = null,
     botId: String = "",
     inSidebar: Boolean = false,
+    compact: Boolean = false,
     suppressedTaskFooterIds: Set<String> = emptySet(),
     onOpenStageRef: ((StageRef) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val bubbleShape = if (inSidebar) RoundedCornerShape(16.dp) else PebbleDimens.bubbleShape
-    val hPad = if (inSidebar) 12.dp else 16.dp
+    val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
     val vPad = if (inSidebar) 9.dp else 10.dp
-    val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar)
+    val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false)
+    val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true)
     val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar)
 
     when (msg.role) {
@@ -188,7 +197,7 @@ fun MessageBubble(
                 if (userImages.isNotEmpty()) {
                     ChatBubbleRow(
                         alignEnd = true,
-                        maxWidthFraction = maxWidthFraction,
+                        maxWidthFraction = userMaxWidthFraction,
                         maxBubbleWidth = maxBubbleWidth,
                         lockWrappedWidth = false,
                     ) {
@@ -203,7 +212,7 @@ fun MessageBubble(
                 if (showBubble) {
                     ChatBubbleRow(
                         alignEnd = true,
-                        maxWidthFraction = maxWidthFraction,
+                        maxWidthFraction = userMaxWidthFraction,
                         maxBubbleWidth = maxBubbleWidth,
                     ) {
                         Surface(
@@ -406,6 +415,7 @@ fun MessageBubble(
                 msg = msg,
                 botId = botId,
                 inSidebar = inSidebar,
+                compact = compact,
                 onPreviewMedia = onPreviewMedia,
                 modifier = modifier.testTag("chat.message.agent_reply"),
             )
@@ -593,6 +603,7 @@ private fun AgentReplyBubble(
     msg: ChatMessage,
     botId: String,
     inSidebar: Boolean,
+    compact: Boolean = false,
     onPreviewMedia: (MessageMedia) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -604,7 +615,7 @@ private fun AgentReplyBubble(
 
     ChatBubbleRow(
         alignEnd = false,
-        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false),
         maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
         lockWrappedWidth = false,
         modifier = modifier,

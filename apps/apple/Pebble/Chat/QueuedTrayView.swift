@@ -77,6 +77,7 @@ final class QueuedRevealController {
 struct QueuedTrayView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
 
     var items: [QueuedItem]
     var queuedCount: Int
@@ -259,7 +260,7 @@ struct QueuedTrayView: View {
         let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued")
         let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text
         let radius: CGFloat = inSidebar ? 16 : 20
-        let hPad: CGFloat = inSidebar ? 12 : 16
+        let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16)
         let vPad: CGFloat = inSidebar ? 9 : 10
         let fill: Color = isUser
             ? (soft ?? accent.opacity(0.14)).opacity(0.55)
@@ -269,7 +270,7 @@ struct QueuedTrayView: View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
             ChatBubbleRowLayout(
                 alignment: isUser ? .trailing : .leading,
-                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: isUser),
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 VStack(alignment: .leading, spacing: 6) {
