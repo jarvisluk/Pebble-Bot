@@ -1,11 +1,22 @@
 import SwiftUI
 struct DesktopView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion; private static let chatSidebarAnimation = Animation.spring(response: 0.28, dampingFraction: 0.88); var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var vsc
+    #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion; private static let chatSidebarAnimation = Animation.spring(response: 0.28, dampingFraction: 0.88); var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
-    private var isWide: Bool { !compact }; private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
+    private var isPhoneLandscape: Bool {
+        #if os(iOS)
+        return vsc == .compact
+        #else
+        return false
+        #endif
+    }
+    private var isWide: Bool { !compact && !isPhoneLandscape }; private var isSidebarCollapsed: Bool { columnVisibility == .detailOnly }
     private var hasBotSwitcher: Bool {
         !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId })
     }
@@ -24,7 +35,7 @@ struct DesktopView: View {
         return activeTab.kind == .desktop && fsState.mode != .none
     }
     private func closeView() { hubDismissKeyboard(); if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }; if let onClose { onClose() } else { dismiss() }; hub.desktopStream.stopNowDeferred() }
-    private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, size: stageSafeSize) }
+    private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
         if animated { withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) { fsState = transition.next; if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility } } } else { fsState = transition.next; if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility } }

@@ -93,7 +93,7 @@ internal fun dispatchConnectedDeepLink(action: DeepLinkAction, store: PebbleStor
         }
     }
 }
-internal fun isCompactViewport(widthDp: Float, heightDp: Float): Boolean = widthDp < 600f || heightDp < 480f; internal fun isWideStageViewport(widthDp: Float, heightDp: Float): Boolean = widthDp >= 840f && heightDp >= 480f; internal fun isCompactLandscapeViewport(widthDp: Float, heightDp: Float): Boolean = heightDp > 0f && heightDp < 480f && widthDp > heightDp
+internal fun isCompactViewport(widthDp: Float, heightDp: Float): Boolean = widthDp < 600f; internal fun isWideStageViewport(widthDp: Float, heightDp: Float): Boolean = widthDp >= 840f && heightDp >= 480f; internal fun isCompactLandscapeViewport(widthDp: Float, heightDp: Float): Boolean = heightDp > 0f && heightDp < 480f && widthDp > heightDp
 internal fun Modifier.occluded(hidden: Boolean): Modifier =
     if (!hidden) { this } else {
         this
