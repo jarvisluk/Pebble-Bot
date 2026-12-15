@@ -89,6 +89,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: ${{ !contains(runner.labels, 'acer') }}
 
       - name: Run channel package tests with race detector
         run: |
@@ -104,6 +105,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: ${{ !contains(runner.labels, 'acer') }}
 
       - name: Run hub package tests with race detector
         run: |
@@ -119,6 +121,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: ${{ !contains(runner.labels, 'acer') }}
 
       - name: Build, vet, and test core Go packages
         run: |
