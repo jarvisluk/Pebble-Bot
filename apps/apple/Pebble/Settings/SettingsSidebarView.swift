@@ -18,11 +18,6 @@ struct SettingsSidebarView: View {
                     } header: { Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
                 }
             }.hubColumnList(compact: true, page: p.page).hubListSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent).navigationTitle(hub.t("settings")).inlineNavTitle()
-            .toolbar {
-                ToolbarItem(placement: .hubLeading) {
-                    Button { router.requestExitSettings() } label: { Label(hub.t("backToChat"), systemImage: "chevron.left").labelStyle(.iconOnly) }.disabled(router.settingsSaving).help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
-                }
-            }
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
