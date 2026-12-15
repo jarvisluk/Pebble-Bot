@@ -225,7 +225,30 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 }
 @Serializable data class BotTaskEvent(val seq: Long, val taskId: String, val botId: String, val eventType: String, val payload: JsonElement? = null, val createdAt: String? = null)
 @Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null, val botPreviewsIncluded: Boolean? = null)
-@Serializable data class MessagesResp(val messages: List<ChatMessage>? = null)
+@Serializable data class MessagesResp(val messages: List<ChatMessage>? = null, val delta: Boolean? = null, val afterId: String? = null)
+@Serializable data class BootstrapResp(
+    val bots: List<BotStatus>? = null,
+    val server: ServerInfo? = null,
+    val botPreviewsIncluded: Boolean? = null,
+    val tasksByBot: Map<String, List<BotTask>>? = null,
+    val ripplesByBot: Map<String, List<Ripple>>? = null,
+    val settings: SettingsData? = null,
+    val nodes: List<NodeInfo>? = null,
+    val takeovers: List<TakeoverRequest>? = null,
+    val desktopTargets: TargetsResp? = null,
+    val questions: List<PendingQuestion>? = null,
+    val secrets: List<PendingSecretRequest>? = null,
+    val approvals: List<PendingApproval>? = null,
+    val tailcat: TailcatStatus? = null,
+    val tailscale: HostTailscaleStatus? = null,
+    val update: UpdateStatus? = null,
+    val lanJoinRequests: List<LANJoinRequestView>? = null,
+    val activeBotId: String? = null,
+    val activeMessages: List<ChatMessage>? = null,
+    val activeMessagesEtag: String? = null,
+    val activeMessagesNotModified: Boolean? = null,
+    val activeMessagesDelta: Boolean? = null,
+)
 @Serializable data class HistoryHit(val messageId: String = "", val sessionId: String? = null, val botId: String? = null, val turn: Int? = null, val role: String = "", val from: String? = null, val to: String? = null, val excerpt: String? = null, val createdAt: String? = null)
 @Serializable data class HistorySearchResp(val query: String? = null, val total: Int? = null, val returned: Int? = null, val hasMore: Boolean? = null, val hits: List<HistoryHit>? = null)
 @Serializable data class NodesResp(val nodes: List<NodeInfo>? = null)

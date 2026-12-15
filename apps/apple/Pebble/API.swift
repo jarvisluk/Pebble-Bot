@@ -63,9 +63,23 @@ struct APIClient {
     func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await raw(path, method: method, body: body, timeout: timeout); return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
     enum MessagesFetchResult {
         case notModified(etag: String)
-        case modified(messages: [ChatMessage], etag: String)
+        case modified(messages: [ChatMessage], etag: String, delta: Bool = false)
     }
-    func fetchMessages(botId: String, limit: Int = 200, etag: String = "") async throws -> MessagesFetchResult { var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag) }
+    func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "") async throws -> BootstrapResp {
+        var params: [String] = []
+        if let activeBot, !activeBot.isEmpty {
+            params.append("activeBot=\(enc(activeBot))")
+            params.append("messagesLimit=\(messagesLimit)")
+            if !activeBotEtag.isEmpty { params.append("activeBotEtag=\(enc(activeBotEtag))") }
+            if !activeBotAfterId.isEmpty { params.append("activeBotAfterId=\(enc(activeBotAfterId))") }
+        }
+        let qs = params.isEmpty ? "" : "?" + params.joined(separator: "&")
+        return try await call("/api/bootstrap\(qs)")
+    }
+    func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
+        let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
+    }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
     func uploadAttachmentSmart(botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
         let sha256Hex = await Task.detached(priority: .userInitiated) { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }.value

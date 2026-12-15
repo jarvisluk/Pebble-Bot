@@ -406,7 +406,30 @@ struct BotsResp: Decodable {
     var bots: [BotStatus]?; var server: ServerInfo?
     var botPreviewsIncluded: Bool? = nil
 }
-struct MessagesResp: Decodable { var messages: [ChatMessage]? }
+struct MessagesResp: Decodable { var messages: [ChatMessage]?; var delta: Bool? = nil; var afterId: String? = nil }
+struct BootstrapResp: Decodable {
+    var bots: [BotStatus]? = nil
+    var server: ServerInfo? = nil
+    var botPreviewsIncluded: Bool? = nil
+    var tasksByBot: [String: [BotTask]]? = nil
+    var ripplesByBot: [String: [Ripple]]? = nil
+    var settings: SettingsData? = nil
+    var nodes: [NodeInfo]? = nil
+    var takeovers: [TakeoverRequest]? = nil
+    var desktopTargets: TargetsResp? = nil
+    var questions: [PendingQuestion]? = nil
+    var secrets: [PendingSecretRequest]? = nil
+    var approvals: [PendingApproval]? = nil
+    var tailcat: TailcatStatus? = nil
+    var tailscale: HostTailscaleStatus? = nil
+    var update: UpdateStatus? = nil
+    var lanJoinRequests: [LANJoinRequestView]? = nil
+    var activeBotId: String? = nil
+    var activeMessages: [ChatMessage]? = nil
+    var activeMessagesEtag: String? = nil
+    var activeMessagesNotModified: Bool? = nil
+    var activeMessagesDelta: Bool? = nil
+}
 struct NodesResp: Decodable { var nodes: [NodeInfo]? }
 struct TakeoversResp: Decodable { var ok: Bool?; var items: [TakeoverRequest]? }
 enum JSONValue: Codable, Hashable {
