@@ -355,6 +355,22 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
+	if runIns > 0 || ackIns > 0 {
+		seenBots := make(map[string]struct{})
+		for _, r := range delta.RoutineRuns {
+			if bid := strings.TrimSpace(r.BotID); bid != "" {
+				seenBots[bid] = struct{}{}
+			}
+		}
+		for _, a := range delta.RoutineErrorAcks {
+			if bid := strings.TrimSpace(a.BotID); bid != "" {
+				seenBots[bid] = struct{}{}
+			}
+		}
+		for bid := range seenBots {
+			s.hub.BroadcastEvent("routine_updated", bid, map[string]any{"botId": bid, "synced": true})
+		}
+	}
 	if msgIns > 0 {
 		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, msgIns)
 	}

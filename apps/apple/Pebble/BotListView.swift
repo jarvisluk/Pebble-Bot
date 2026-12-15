@@ -363,7 +363,18 @@ struct BotRow: View {
                 HStack(spacing: 6) {
                     Text(sub).font(AppFont.font(.secondary)).foregroundStyle(subColor).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
-                    if unread > 0 { Circle().fill(p.danger).frame(width: 8, height: 8).padding(.trailing, 2).accessibilityLabel(hub.t("unreadMessages")) }
+                    if unread > 0 {
+                        let badgeText = unread > 99 ? "99+" : "\(unread)"
+                        Text(badgeText)
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, unread > 9 ? 5 : 4)
+                            .frame(minWidth: 18, minHeight: 18)
+                            .background(Capsule().fill(p.danger))
+                            .accessibilityLabel("\(hub.t("unreadMessages")), \(unread)")
+                    }
                 }
             }
         }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).hubHoverEffect().onChange(of: selected) { _, isSelected in

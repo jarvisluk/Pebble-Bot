@@ -32,6 +32,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, err
 		}
 	}
+	if bot.Model != "" {
+		if cached, ok := h.modelsCache.peek(); ok && len(cached) > 0 {
+			if resolved := resolveLocalModelID(bot.Model, cached); resolved != "" && resolved != bot.Model {
+				bot.Model = resolved
+				opts.Bot.Model = resolved
+			}
+		}
+	}
 	api, model, mode, targetAgent := h.apiClient(srv.baseURL, srv.password), modelRef(bot.Model), EffectivePermissionMode(opts), strings.TrimSpace(bot.Agent)
 	zzSet(mode == config.PermissionModePlan, &targetAgent, "plan")
 	createSession := func() (string, error) {

@@ -1654,6 +1654,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 		wg            sync.WaitGroup
 		sem           = make(chan struct{}, fastPeerSyncMaxConcurrency)
 		broadcastMsgs int
+		routineDelta  int
 	)
 	for _, p := range peers {
 		if ctx.Err() != nil {
@@ -1681,6 +1682,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				localSums      []syncer.SyncSummary
 				localMsgs      int
 				localBcastMsgs int
+				localRoutines  int
 				localFiles     int
 				localConflicts int
 				peerOK         bool
@@ -1711,6 +1713,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 						localSums = append(localSums, sum)
 						localMsgs += sum.MessagesSynced
 						localBcastMsgs += sum.MessagesSynced
+						localRoutines += sum.RoutineRunsSynced + sum.RoutineAcksSynced
 						localFiles += sum.FilesSynced
 						localConflicts += len(sum.Conflicts)
 						localMu.Unlock()
@@ -1752,12 +1755,19 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 			summaries = append(summaries, localSums...)
 			totalMsgs += localMsgs
 			broadcastMsgs += localBcastMsgs
+			routineDelta += localRoutines
 			totalFiles += localFiles
 			totalConflicts += localConflicts
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
+	if routineDelta > 0 {
+		s.hub.InvalidateBotStatusCache("")
+		for _, b := range s.hub.Bots() {
+			s.hub.BroadcastLocalSSE("routine_updated", b.ID, map[string]any{"botId": b.ID, "synced": true})
+		}
+	}
 	if broadcastMsgs > 0 || totalFiles > 0 || totalConflicts > 0 {
 		s.hub.BroadcastLocalSSE("sync_merged", "", map[string]any{"messagesSynced": broadcastMsgs, "filesSynced": totalFiles, "conflicts": totalConflicts})
 	}
