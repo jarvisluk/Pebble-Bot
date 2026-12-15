@@ -519,19 +519,16 @@ func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 		}
 		return false
 	}
-	if h.nodes == nil {
-		return false
-	}
-	info, ok := h.nodes.Get(peerID)
-	if !ok {
-		return false
-	}
-	for _, ws := range info.Workspaces {
-		if strings.TrimSpace(ws.ProjectID) == pid {
-			return true
+	if h.nodes != nil {
+		if info, ok := h.nodes.Get(peerID); ok {
+			for _, ws := range info.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) == pid {
+					return true
+				}
+			}
 		}
 	}
-	return false
+	return h.meshPeerHasProjectMount(peerID, pid)
 }
 
 func putTaskPlacementCacheLocked(st *hubExecPlaneState, taskID string, entry cachedTaskPlacement) {

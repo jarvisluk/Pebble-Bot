@@ -270,6 +270,7 @@ type Hub struct {
 
 	projectsMu               sync.Mutex
 	projectMounts            map[string]*projectMountRuntime
+	meshPeerWorkspaces       map[string]meshPeerWorkspaceState
 	projectUpstreamLastFetch map[string]time.Time
 	projectStandbyLastSync   time.Time
 	projectSyncWake          chan struct{}

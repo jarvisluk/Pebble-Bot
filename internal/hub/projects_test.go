@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
@@ -728,5 +729,53 @@ func TestBuildBotProjectsContextAndTurn1Injection(t *testing.T) {
 	}
 	if !strings.Contains(bounded, "truncated") {
 		t.Fatalf("expected truncation note in bounded context:\n%s", bounded)
+	}
+}
+
+func TestMeshPeerProjectWorkspacesAggregation(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "mh"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "macbook-local", Name: "MacBook Pro"}
+	})
+
+	proj := project.ProjectConfig{
+		ID:            "copy-strategy",
+		Name:          "copy strategy",
+		DefaultBranch: "main",
+	}
+
+	syncEnabled := true
+	h.SetPeerProjectWorkspaces("mac-mini-5c08", "Junrongs-Mac-mini", true, []cluster.PeerWorkspace{
+		{
+			ID:            "ws-copy",
+			Name:          "copy-strategy",
+			Path:          "/Users/junrong/codespace/copy-strategy",
+			ProjectID:     "copy-strategy",
+			DefaultBranch: "main",
+			CurrentBranch: "main",
+			Dirty:         true,
+			SyncEnabled:   &syncEnabled,
+		},
+		{
+			ID:        "ws-other",
+			Path:      "/Users/junrong/codespace/other",
+			ProjectID: "other-proj",
+		},
+	})
+
+	mounts := h.buildProjectMounts(context.Background(), proj)
+	if len(mounts) != 1 {
+		t.Fatalf("expected 1 mesh peer mount, got %d: %+v", len(mounts), mounts)
+	}
+	if mounts[0].NodeID != "mac-mini-5c08" || mounts[0].NodeName != "Junrongs-Mac-mini" || !mounts[0].Online {
+		t.Fatalf("unexpected mount metadata: %+v", mounts[0])
+	}
+	if mounts[0].CurrentBranch != "main" || !mounts[0].Dirty || !mounts[0].SyncEnabled {
+		t.Fatalf("unexpected mount git state: %+v", mounts[0])
+	}
+	if !h.peerHasProjectMount("mac-mini-5c08", "copy-strategy") {
+		t.Fatalf("expected peerHasProjectMount to return true for mesh peer workspace")
+	}
+	if h.peerHasProjectMount("mac-mini-5c08", "missing-proj") {
+		t.Fatalf("expected peerHasProjectMount to return false for unmounted project")
 	}
 }

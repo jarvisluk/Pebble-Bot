@@ -1030,3 +1030,22 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 		t.Fatalf("expected 403 for sub-bot mutating project-focus, got %d (%s)", r.StatusCode, string(b))
 	}
 }
+
+func TestNeedsLocalGitProxyCoversMeshAndTailcat(t *testing.T) {
+	cases := []struct {
+		peerURL string
+		base    string
+		want    bool
+	}{
+		{"mesh://abc@192.168.1.2:55989?tailcat=xyz", "http://mesh.local", true},
+		{"https://peer.example.com", "http://mesh.local", true},
+		{"tailcat://connect/abc?port=3789", "http://tailcat.local", true},
+		{"https://peer.example.com", "http://tailcat.local", true},
+		{"http://192.168.1.2:3789", "http://192.168.1.2:3789", false},
+	}
+	for _, tc := range cases {
+		if got := needsLocalGitProxy(tc.peerURL, tc.base); got != tc.want {
+			t.Fatalf("needsLocalGitProxy(%q, %q) = %v, want %v", tc.peerURL, tc.base, got, tc.want)
+		}
+	}
+}
