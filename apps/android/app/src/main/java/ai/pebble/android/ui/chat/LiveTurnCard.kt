@@ -314,6 +314,7 @@ private fun InterimBubbleBody(
     shimmer: String,
     inSidebar: Boolean,
     reducedMotion: Boolean,
+    compact: Boolean = false,
     revealToken: Int = 0,
 ) {
     val p = LocalPalette.current
@@ -322,7 +323,7 @@ private fun InterimBubbleBody(
 
     if (isProse) {
         val radius = if (inSidebar) 16.dp else 20.dp
-        val hPad = if (inSidebar) 12.dp else 16.dp
+        val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp
         val vPad = if (inSidebar) 9.dp else 10.dp
         val fill = if (inSidebar) p.s1 else p.card
 
@@ -501,6 +502,7 @@ internal fun LiveTurnCard(
     store: PebbleStore,
     liveTurn: LiveTurn,
     inSidebar: Boolean,
+    compact: Boolean = false,
     expandKey: String = liveTurn.turnId,
     modifier: Modifier = Modifier,
 ) {
@@ -584,7 +586,7 @@ internal fun LiveTurnCard(
 
     ChatBubbleRow(
         alignEnd = false,
-        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false),
         maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
         lockWrappedWidth = false,
         modifier = modifier,
@@ -741,6 +743,7 @@ internal fun LiveTurnCard(
                         shimmer = shimmerLabel,
                         inSidebar = inSidebar,
                         reducedMotion = reducedMotion,
+                        compact = compact,
                         revealToken = revealToken,
                     )
                 }
@@ -754,6 +757,7 @@ internal fun DepartingInterimVapor(
     store: PebbleStore,
     snapshot: DepartingInterimSnapshot,
     inSidebar: Boolean,
+    compact: Boolean = false,
     onSwap: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
@@ -766,7 +770,7 @@ internal fun DepartingInterimVapor(
 
     ChatBubbleRow(
         alignEnd = false,
-        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar),
+        maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false),
         maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar),
         lockWrappedWidth = false,
         modifier = modifier,
@@ -785,6 +789,7 @@ internal fun DepartingInterimVapor(
                 shimmer = snapshot.shimmer,
                 inSidebar = inSidebar,
                 reducedMotion = reducedMotion,
+                compact = compact,
             )
         }
     }

@@ -8,8 +8,10 @@ enum ChatThreadMetrics {
         (inSidebar || compact) ? 12 : 24
     }
 
-    static func bubbleMaxWidthFraction(inSidebar: Bool) -> CGFloat {
-        inSidebar ? 0.86 : 0.80
+    static func bubbleMaxWidthFraction(inSidebar: Bool, compact: Bool = false, isUser: Bool = false) -> CGFloat {
+        if inSidebar { return 0.86 }
+        if compact { return isUser ? 0.82 : 0.94 }
+        return 0.80
     }
 
     static func bubbleMaxWidthCap(inSidebar: Bool) -> CGFloat? {
@@ -162,6 +164,7 @@ struct ChatBubbleRowLayout: Layout {
 }
 
 private struct ChatBubbleSurface<Content: View>: View {
+    @Environment(\.hubCompact) private var compact
     var alignment: HorizontalAlignment
     var inSidebar: Bool
     var fill: Color
@@ -173,7 +176,11 @@ private struct ChatBubbleSurface<Content: View>: View {
     var body: some View {
         ChatBubbleRowLayout(
             alignment: alignment,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(
+                inSidebar: inSidebar,
+                compact: compact,
+                isUser: alignment == .trailing
+            ),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -189,6 +196,7 @@ struct MessageBubble: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var msg: ChatMessage
     var soft: Color
     var showCollabHeader: Bool = true
@@ -199,7 +207,7 @@ struct MessageBubble: View {
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
 
     var body: some View {
-        let hPad: CGFloat = inSidebar ? 12 : 16
+        let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16)
         let vPad: CGFloat = inSidebar ? 9 : 10
         let radius: CGFloat = inSidebar ? 16 : 20
         switch msg.role {
@@ -216,7 +224,7 @@ struct MessageBubble: View {
                 if !userImages.isEmpty {
                     ChatBubbleRowLayout(
                         alignment: .trailing,
-                        maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+                        maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true),
                         maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
                     ) {
                         UserImageThumbStrip(
@@ -488,6 +496,7 @@ struct MessageBubble: View {
 struct AgentReplyBubble: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var msg: ChatMessage
     var botId: String = ""
     var inSidebar: Bool = false
@@ -540,7 +549,7 @@ struct AgentReplyBubble: View {
 
         ChatBubbleRowLayout(
             alignment: .leading,
-            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar),
+            maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false),
             maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
         ) {
             VStack(alignment: .leading, spacing: 6) {
