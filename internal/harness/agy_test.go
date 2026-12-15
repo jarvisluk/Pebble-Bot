@@ -1010,6 +1010,94 @@ done
 	})
 }
 
+func TestResolveACPConfigModel(t *testing.T) {
+	t.Parallel()
+	avail := map[string]bool{
+		"gemini-4-neon-high":   true,
+		"gemini-4-neon-medium": true,
+		"gemini-4-neon-low":    true,
+		"gemini-4-neon":        true,
+		"deepseek-r1":          true,
+	}
+
+	if got := resolveACPConfigModel("gemini-4-neon-high", "gemini-4-neon", "medium", avail); got != "gemini-4-neon-medium" {
+		t.Fatalf("composite update = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "gemini-4-neon", "", avail); got != "gemini-4-neon-medium" {
+		t.Fatalf("base-only update must not downgrade composite = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "", "low", avail); got != "gemini-4-neon-low" {
+		t.Fatalf("thought-only update = %q, want gemini-4-neon-low", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "deepseek-r1", "", avail); got != "deepseek-r1" {
+		t.Fatalf("plain model switch = %q, want deepseek-r1", got)
+	}
+
+	c := &acpClient{
+		appliedModel:        "gemini-4-neon-medium",
+		appliedThoughtLevel: "high",
+		availableModels:     avail,
+	}
+	c.applyConfigOptions([]acpConfigOptionEntry{
+		{ID: "model", Category: "model", CurrentValue: "gemini-4-neon"},
+	})
+	if c.appliedModel != "gemini-4-neon-medium" {
+		t.Fatalf("stale appliedThoughtLevel must not override appliedModel = %q, want gemini-4-neon-medium", c.appliedModel)
+	}
+}
+
+func TestAgyACPConfigOptionUpdatePreservesCompositeModel(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-agy-composite.sh")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-comp-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]},"models":{"currentModelId":"gemini-4-neon-high","availableModels":[{"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-medium"},{"modelId":"gemini-4-neon-low"}]},"configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]},{"id":"thought_level","category":"thought_level","currentValue":"high","options":[{"value":"high"},{"value":"medium"},{"value":"low"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-comp-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon"},{"id":"thought_level","category":"thought_level","currentValue":"medium"}]}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-comp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewAgyHarness()
+	h.binary = script
+	h.acpSupported = map[string]bool{script: true}
+	defer h.Close()
+
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{
+			ID:             "b-comp",
+			Workspace:      dir,
+			Model:          "gemini-4-neon-medium",
+			PermissionMode: config.PermissionModeAuto,
+		},
+		Prompt: "hello",
+	})
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res.Model != "gemini-4-neon-medium" {
+		t.Fatalf("res.Model = %q, want gemini-4-neon-medium", res.Model)
+	}
+}
+
 func TestAgyExternalAndIsolatedZeroPollutionAndWiring(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
