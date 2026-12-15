@@ -354,14 +354,8 @@ final class Router {
         }
     }
     func openSettingsTab(_ tab: SettingsTab, compact: Bool) {
-        let wasInSettings = inSettings
         openSettings(compact: compact)
-        if compact && !wasInSettings {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                guard let self, self.inSettings else { return }; self.settingsTab = tab
-            }
-        } else { settingsTab = tab }
+        settingsTab = tab
     }
     func selectSettingsTab(_ tab: SettingsTab) {
         if settingsTab == tab || settingsSaving { return }
@@ -589,6 +583,8 @@ struct RootView: View {
                 #endif
             } else if macStage, let pres = router.desktop {
                 DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).id(pres.id)
+            } else if compact && router.inSettings {
+                CompactSettingsHostView()
             } else {
                 let selectedBotId: String? = (compact || !router.inSettings)
                     ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
@@ -749,6 +745,20 @@ struct RootView: View {
         if let theme = pending.theme { hub.themePref = theme }
         if let lang = pending.lang { hub.langPref = lang }
         applyDeepLinkAction(pending.action, hub: hub, router: router, compact: compact)
+    }
+}
+private struct CompactSettingsHostView: View {
+    @Environment(Router.self) private var router
+    var body: some View {
+        NavigationStack(path: Binding<[SettingsTab]>(
+            get: { router.settingsTab.map { [$0] } ?? [] },
+            set: { next in router.settingsTab = next.last }
+        )) {
+            SettingsSidebarView(compact: true)
+                .navigationDestination(for: SettingsTab.self) { tab in
+                    SettingsView(tab: tab)
+                }
+        }
     }
 }
 private struct HubToastOverlay: View {
@@ -935,7 +945,7 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
     }
 }
 @MainActor private func applyDeepLinkAction(_ action: DeepLinkAction, hub: HubStore, router: Router, compact: Bool) {
-    router.deepLinkRouteSeq += 1; let routeSeq = router.deepLinkRouteSeq
+    router.deepLinkRouteSeq += 1
     switch action {
     case .connect, .interrupt, .appearance: break
     case let .bot(botId, panel, stageKind, taskId, rippleId, path, scroll):
@@ -969,21 +979,8 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         if mappedTab == .context, let sub, let parsed = ContextSubTab(rawValue: sub) { router.contextSubTab = parsed }
         if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) { router.memorySubTab = parsed }
         if mappedTab == .vault, let sub, let parsed = VaultSubTab(rawValue: sub) { router.vaultSubTab = parsed }
-        if compact {
-            let wasInSettings = router.inSettings
-            router.openSettings(compact: true)
-            if let mappedTab {
-                if wasInSettings { router.settingsTab = mappedTab } else {
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        guard router.deepLinkRouteSeq == routeSeq, router.inSettings else { return }; router.settingsTab = mappedTab
-                    }
-                }
-            }
-        } else {
-            router.openSettings(compact: false)
-            if let mappedTab { router.settingsTab = mappedTab }
-        }
+        router.openSettings(compact: compact)
+        if let mappedTab { router.settingsTab = mappedTab }
     case .closeSettings: router.leaveSettings()
     case .createBot:
         router.desktop = nil; router.detailOpen = false
