@@ -40,6 +40,46 @@ enum StageNavPerfTests {
         expectEqual(seeded.entryIdByMessageId["m-1"], "collab_m-0", "collab message maps to merged collab row id"); let warmIters = 50_000; let tWarm0 = CFAbsoluteTimeGetCurrent(); var warmSink = 0; for _ in 0..<warmIters { let snap = hub.cachedTimelineSnapshot(for: "bot-1"); let resolved = snap.rowsExcludingHeldAssistant(heldId: nil); warmSink &+= resolved.rows.count &+ snap.stageTaskIds.count }; let warmPerOpNs = max(1.0, ((CFAbsoluteTimeGetCurrent() - tWarm0) * 1e9) / Double(warmIters)); let timelineSpeedup = legacyPerOpNs / warmPerOpNs; expect(timelineSpeedup >= 100.0, "cachedTimelineSnapshot achieves >= 100x speedup (got \(String(format: "%.1f", timelineSpeedup))x)"); var bots: [BotStatus] = []; var lastMap: [String: ChatMessage] = [:]
         for i in 0..<40 { let bid = "bot-\(i)"; bots.append(BotStatus(id: bid, name: "Agent \(i)", description: "Worker \(i)", harness: "claude", busy: i % 7 == 0)); let ts = formatISO(Date(timeIntervalSince1970: Double(baseSec + i * 3600))); lastMap[bid] = ChatMessage(id: "last-\(i)", role: i % 2 == 0 ? "assistant" : "user", text: "Summary for **Agent \(i)**: check [PR #\(i)](https://example.com/pr/\(i)) and ```swift\nlet x = \(i)\n```", createdAt: ts) }; hub.bots = bots; hub.last = lastMap; let layout = BotListLayoutState(); let botLegacyIters = 200; let tBotLegacy0 = CFAbsoluteTimeGetCurrent(); var botLegacySink = 0; for _ in 0..<botLegacyIters { botLegacySink &+= uncachedLegacyBotListRender(hub: hub, layout: layout) }; let botLegacyPerOpNs = ((CFAbsoluteTimeGetCurrent() - tBotLegacy0) * 1e9) / Double(botLegacyIters); let seededList = hub.cachedResolvedBotList(layout: layout, sortMode: .recent, query: ""); let seededAttn = hub.cachedAttentionSnapshot()
         for item in seededList.recentUnpinned { if let m = hub.last[item.id] { _ = hub.cachedBotRowPreview(for: m); _ = fastFormatShortTime(m.createdAt) } }; expectEqual(seededList.recentUnpinned.count, 40, "resolved all 40 bots"); expectEqual(seededAttn.allAttentionBotIds.count, 0, "empty attention snapshot"); let botWarmIters = 10_000; let tBotWarm0 = CFAbsoluteTimeGetCurrent(); var botWarmSink = 0; for _ in 0..<botWarmIters { let res = hub.cachedResolvedBotList(layout: layout, sortMode: .recent, query: ""); let attn = hub.cachedAttentionSnapshot(); for item in res.recentUnpinned { let bid = item.id; if attn.allAttentionBotIds.contains(bid) { botWarmSink &+= 1 }; if let m = hub.last[bid] { botWarmSink &+= hub.cachedBotRowPreview(for: m).utf8.count; botWarmSink &+= fastFormatShortTime(m.createdAt).utf8.count } } }; let botWarmPerOpNs = max(1.0, ((CFAbsoluteTimeGetCurrent() - tBotWarm0) * 1e9) / Double(botWarmIters)); let botListSpeedup = botLegacyPerOpNs / botWarmPerOpNs
-        expect(botListSpeedup >= 15.0, "cachedResolvedBotList + row caches speedup (got \(String(format: "%.1f", botListSpeedup))x)"); if legacySink == -1 || warmSink == -1 || botLegacySink == -1 || botWarmSink == -1 { fputs("", stderr) }; if failed > 0 { fputs("StageNavPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }; print("StageNavPerfTests: \(passed) passed, 0 failed " + "(Timeline 200-msg: \(String(format: "%.0f", legacyPerOpNs))ns -> \(String(format: "%.1f", warmPerOpNs))ns = \(String(format: "%.0f", timelineSpeedup))x; " + "BotList 40-bot: \(String(format: "%.0f", botLegacyPerOpNs))ns -> \(String(format: "%.0f", botWarmPerOpNs))ns = \(String(format: "%.1f", botListSpeedup))x)")
+        expect(botListSpeedup >= 15.0, "cachedResolvedBotList + row caches speedup (got \(String(format: "%.1f", botListSpeedup))x)")
+        // Stress-test 500-model catalog switching: uncached legacy groupModelVariants + findGroupedModel + displayName vs ModelCatalogIndex O(1)
+        var rawModels: [String] = []
+        let levels = ["low", "medium", "high", "max"]
+        for i in 0..<125 {
+            let base = "openrouter/provider-\(i % 7)/model-\(i)-20260301"
+            for lvl in levels { rawModels.append("\(base)-\(lvl)") }
+        }
+        let targetModel = "openrouter/provider-1/model-120-20260301-high"
+        let legacyModelIters = 100
+        let tModelLegacy0 = CFAbsoluteTimeGetCurrent()
+        var modelLegacySink = 0
+        for _ in 0..<legacyModelIters {
+            let groups = groupModelVariants(rawModels)
+            if let m = findGroupedModel(groups, rawModel: targetModel) {
+                modelLegacySink &+= resolveGroupDisplayName(m.group, displayNames: nil).utf8.count
+            }
+            modelLegacySink &+= formatCompactModelSummary(targetModel, catalogModels: rawModels, displayNames: nil).utf8.count
+            for g in groups {
+                if g.id == targetModel || g.variants.contains(where: { $0.modelId == targetModel }) { modelLegacySink &+= 1 }
+            }
+        }
+        let modelLegacyPerOpNs = ((CFAbsoluteTimeGetCurrent() - tModelLegacy0) * 1e9) / Double(legacyModelIters)
+        let catalogIndex = buildModelCatalogIndex(rawModels, displayNames: nil)
+        expectEqual(catalogIndex.rows.count, 125, "ModelCatalogIndex groups 500 variants into 125 rows")
+        expectEqual(catalogIndex.selectedGroupId(for: targetModel), "openrouter/provider-1/model-120-20260301", "ModelCatalogIndex resolves selectedGroupId in O(1)")
+        expect(catalogIndex.matchesExact(targetModel.lowercased()), "ModelCatalogIndex matchesExact in O(1)")
+        let warmModelIters = 200_000
+        let tModelWarm0 = CFAbsoluteTimeGetCurrent()
+        var modelWarmSink = 0
+        for _ in 0..<warmModelIters {
+            if let m = catalogIndex.match(targetModel) { modelWarmSink &+= m.group.variants.count }
+            if let gid = catalogIndex.selectedGroupId(for: targetModel) { modelWarmSink &+= gid.utf8.count }
+            if catalogIndex.matchesExact("openrouter/provider-1/model-120-20260301-high") { modelWarmSink &+= 1 }
+        }
+        let modelWarmPerOpNs = max(1.0, ((CFAbsoluteTimeGetCurrent() - tModelWarm0) * 1e9) / Double(warmModelIters))
+        let modelMenuSpeedup = modelLegacyPerOpNs / modelWarmPerOpNs
+        expect(modelMenuSpeedup >= 100.0, "ModelCatalogIndex model-menu switching achieves >= 100x speedup (got \(String(format: "%.1f", modelMenuSpeedup))x)")
+        if legacySink == -1 || warmSink == -1 || botLegacySink == -1 || botWarmSink == -1 || modelLegacySink == -1 || modelWarmSink == -1 { fputs("", stderr) }
+        if failed > 0 { fputs("StageNavPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }
+        print("StageNavPerfTests: \(passed) passed, 0 failed " + "(Timeline 200-msg: \(String(format: "%.0f", legacyPerOpNs))ns -> \(String(format: "%.1f", warmPerOpNs))ns = \(String(format: "%.0f", timelineSpeedup))x; " + "BotList 40-bot: \(String(format: "%.0f", botLegacyPerOpNs))ns -> \(String(format: "%.0f", botWarmPerOpNs))ns = \(String(format: "%.1f", botListSpeedup))x; " + "ModelMenu 500-model: \(String(format: "%.0f", modelLegacyPerOpNs))ns -> \(String(format: "%.1f", modelWarmPerOpNs))ns = \(String(format: "%.0f", modelMenuSpeedup))x)")
     }
 }

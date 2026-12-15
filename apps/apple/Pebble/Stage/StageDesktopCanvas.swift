@@ -165,7 +165,11 @@ struct StageDesktopCanvas: View {
                 viewport.reset()
                 stickyMods.reset()
                 coordinator.disconnect(clearImage: false)
-                controlClient.disconnect()
+                let ctrl = controlClient
+                Task { @MainActor in
+                    await Task.yield()
+                    ctrl.disconnect()
+                }
             }
         canvasWithTasks
             .alert(hub.t("deskSelfControlTitle"), isPresented: $showViewOnlyAlert) {
