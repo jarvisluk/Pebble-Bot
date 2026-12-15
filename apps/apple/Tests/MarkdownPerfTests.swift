@@ -244,6 +244,19 @@ enum MarkdownPerfTests {
             expect(false, "last segment should be .prose")
         }
 
+        let tv = HubSelectableNSTextView.makeTextKit1()
+        expect(tv.layoutManager != nil && tv.textContainer != nil, "HubSelectableNSTextView initializes TextKit 1 layoutManager")
+        let multiLine = NSAttributedString(
+            string: "First paragraph with enough words to wrap across multiple lines inside a narrow bubble.\n\n• Item one\n• Item two\n• Item three",
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        )
+        tv.textStorage?.setAttributedString(multiLine)
+        let measured = tv.measureSize(proposedWidth: 320)
+        expect(measured.width > 100 && measured.width <= 320, "HubSelectableNSTextView measures width within proposal (\(measured.width))")
+        expect(measured.height > 70, "HubSelectableNSTextView measures multi-line height accurately (\(measured.height))")
+        tv.setSelectedRange(NSRange(location: 0, length: multiLine.length))
+        expectEqual(tv.selectedRange().length, multiLine.length, "HubSelectableNSTextView selects continuously across paragraphs and list items")
+
         if failed > 0 {
             fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

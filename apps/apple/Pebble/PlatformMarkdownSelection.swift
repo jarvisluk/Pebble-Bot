@@ -346,7 +346,7 @@ private func buildMacMarkdownAttributedString(
             let para = NSMutableParagraphStyle()
             para.lineSpacing = 3
             para.paragraphSpacingBefore = blockIdx > 0 ? 4 : 0
-            para.paragraphSpacing = isLastBlock ? 0 : 8
+            para.paragraphSpacing = isLastBlock ? 0 : 10
             let inlineAttr = MarkdownText.buildInlineAttributed(
                 t,
                 palette: palette,
@@ -361,7 +361,7 @@ private func buildMacMarkdownAttributedString(
             let bodyFont = AppFont.platformFont(.body)
             let para = NSMutableParagraphStyle()
             para.lineSpacing = 4
-            para.paragraphSpacing = isLastBlock ? 0 : 8
+            para.paragraphSpacing = isLastBlock ? 0 : 10
             let inlineAttr = MarkdownText.buildInlineAttributed(
                 t,
                 palette: palette,
@@ -429,7 +429,7 @@ private func buildMacMarkdownAttributedString(
             para.lineSpacing = 4
             para.firstLineHeadIndent = indent
             para.headIndent = indent
-            para.paragraphSpacing = isLastBlock ? 0 : 8
+            para.paragraphSpacing = isLastBlock ? 0 : 10
             let inlineAttr = MarkdownText.buildInlineAttributed(
                 t,
                 palette: palette,
@@ -471,8 +471,43 @@ private func buildMacMarkdownAttributedString(
     return doc
 }
 
-private final class HubSelectableNSTextView: NSTextView {
+internal final class HubSelectableNSTextView: NSTextView {
     private static weak var activeSelectionOwner: HubSelectableNSTextView?
+
+    static func makeTextKit1() -> HubSelectableNSTextView {
+        let storage = NSTextStorage()
+        let lm = NSLayoutManager()
+        let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        tc.widthTracksTextView = false
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        let tv = HubSelectableNSTextView(frame: .zero, textContainer: tc)
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isRichText = true
+        tv.drawsBackground = false
+        tv.isVerticallyResizable = false
+        tv.isHorizontallyResizable = false
+        tv.textContainerInset = .zero
+        tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]
+        tv.usesAdaptiveColorMappingForDarkAppearance = false
+        return tv
+    }
+
+    func measureSize(proposedWidth: CGFloat?) -> CGSize {
+        guard let lm = layoutManager, let tc = textContainer else { return .zero }
+        if let w = proposedWidth, w.isFinite, w <= 0 {
+            return CGSize(width: 1, height: 1)
+        }
+        let maxW: CGFloat = (proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 10_000
+        tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude)
+        lm.ensureLayout(for: tc)
+        let used = lm.usedRect(for: tc)
+        let rawW = ceil(used.width) + 2
+        let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW
+        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
+    }
 
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?
@@ -604,18 +639,7 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> HubSelectableNSTextView {
-        let tv = HubSelectableNSTextView(frame: .zero)
-        tv.isEditable = false
-        tv.isSelectable = true
-        tv.isRichText = true
-        tv.drawsBackground = false
-        tv.isVerticallyResizable = false
-        tv.isHorizontallyResizable = false
-        tv.textContainerInset = .zero
-        tv.textContainer?.lineFragmentPadding = 0
-        tv.textContainer?.widthTracksTextView = false
-        tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]
-        tv.usesAdaptiveColorMappingForDarkAppearance = false
+        let tv = HubSelectableNSTextView.makeTextKit1()
         tv.delegate = context.coordinator
         context.coordinator.onOpenURL = onOpenURL
         tv.quoteBarColor = quoteBarColor
@@ -642,19 +666,8 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize {
-        guard let lm = nsView.layoutManager, let tc = nsView.textContainer else { return .zero }
-        let maxW: CGFloat
-        if let w = proposal.width, w.isFinite, w > 0 {
-            maxW = w
-        } else {
-            maxW = 10_000
-        }
-        tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude)
-        lm.ensureLayout(for: tc)
-        let used = lm.usedRect(for: tc)
-        let width = proposal.width.flatMap { $0.isFinite ? min($0, ceil(used.width)) : nil } ?? ceil(used.width)
-        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? {
+        nsView.measureSize(proposedWidth: proposal.width)
     }
 }
 
