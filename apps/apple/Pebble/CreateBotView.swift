@@ -62,7 +62,7 @@ struct CreateBotView: View {
                 }
                 let supportsSandbox = hub.supportsNativeSandbox(for: harness)
                 VStack(alignment: .leading, spacing: 3) {
-                    Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(get: { supportsSandbox && workspaceSandbox }, set: { workspaceSandbox = $0 })).tint(p.accent).disabled(!supportsSandbox)
+                    Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(get: { supportsSandbox && workspaceSandbox }, set: { workspaceSandbox = $0 })).tint(p.sageInk).disabled(!supportsSandbox)
                     Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                 }
                 HubFormField(label: hub.t("modelOptional")) {

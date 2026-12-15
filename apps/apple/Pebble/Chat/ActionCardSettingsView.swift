@@ -38,7 +38,7 @@ struct ActionCardSettingsView: View {
                     onEdited?()
                 }
             )) { Text(label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(sandboxAllowed ? p.text : p.mute) }
-            .toggleStyle(.switch).controlSize(platformSwitchControlSize).disabled(!sandboxAllowed).frame(minHeight: platformIsTouch ? platformMinHitTarget : 28)
+            .toggleStyle(.switch).tint(p.sageInk).controlSize(platformSwitchControlSize).disabled(!sandboxAllowed).frame(minHeight: platformIsTouch ? platformMinHitTarget : 28)
         case "harness":
             let emptyLabel = item.key == "desktop.harness"
                 ? hub.t("deskWorkerFollowBot")

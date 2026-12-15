@@ -1,7 +1,7 @@
 package ai.pebble.android.ui.settings
 import android.graphics.BitmapFactory; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.foundation.BorderStroke; import androidx.compose.foundation.Image; import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
+import androidx.compose.foundation.clickable; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.selection.SelectionContainer; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableLongStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.FilterQuality; import androidx.compose.ui.graphics.asImageBitmap; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.HubException; import ai.pebble.android.data.MeshInviteRecord; import ai.pebble.android.data.MeshPeerItem; import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.buildPairingLink; import ai.pebble.android.data.createMeshInvite; import ai.pebble.android.data.ensureActiveMeshInvite; import ai.pebble.android.data.errText; import ai.pebble.android.data.fetchIntranetServices; import ai.pebble.android.data.fetchMeshInviteQR; import ai.pebble.android.data.maskedPairingLink; import ai.pebble.android.data.setIntranetPortHidden; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.data.updateIntranetAllowPeerAccess; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 @OptIn(ExperimentalLayoutApi::class) @Composable
@@ -229,7 +229,7 @@ fun NetworkSettingsTab(store: PebbleStore, onOpenConnect: () -> Unit, onOpenDesk
 }
 @OptIn(ExperimentalLayoutApi::class) @Composable
 private fun IntranetSettingsSection(store: PebbleStore, onOpenBrowser: ((ai.pebble.android.data.IntranetServiceItem) -> Unit)?, onError: (String) -> Unit, onSaved: (String) -> Unit) {
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var services by remember { mutableStateOf<List<ai.pebble.android.data.IntranetServiceItem>>(emptyList()) }; var hiddenPorts by remember { mutableStateOf<List<Int>>(emptyList()) }; var allowPeerAccess by remember { mutableStateOf(true) }; var loading by remember { mutableStateOf(false) }; var savingPolicy by remember { mutableStateOf(false) }; suspend fun reload(force: Boolean) { if (!store.isConnected) return; loading = true; runCatching { store.fetchIntranetServices(force = force) }.getOrNull()?.let { res -> allowPeerAccess = res.allowPeerAccess ?: store.settings?.intranet?.allowPeerAccess ?: true; services = res.services.orEmpty(); hiddenPorts = res.hiddenPorts.orEmpty() }; loading = false }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var services by remember { mutableStateOf<List<ai.pebble.android.data.IntranetServiceItem>>(emptyList()) }; var hiddenPorts by remember { mutableStateOf<List<Int>>(emptyList()) }; var allowPeerAccess by remember { mutableStateOf(true) }; var loading by remember { mutableStateOf(false) }; var savingPolicy by remember { mutableStateOf(false) }; var servicesExpanded by remember { mutableStateOf(false) }; var serviceQuery by remember { mutableStateOf("") }; suspend fun reload(force: Boolean) { if (!store.isConnected) return; loading = true; runCatching { store.fetchIntranetServices(force = force) }.getOrNull()?.let { res -> allowPeerAccess = res.allowPeerAccess ?: store.settings?.intranet?.allowPeerAccess ?: true; services = res.services.orEmpty(); hiddenPorts = res.hiddenPorts.orEmpty() }; loading = false }
     LaunchedEffect(store.isConnected, store.baseURL, store.authToken) { reload(force = false) }
     SectionHeader(
         title = store.t("stageOnlineWebServices"),
@@ -245,7 +245,68 @@ private fun IntranetSettingsSection(store: PebbleStore, onOpenBrowser: ((ai.pebb
                 }
                 CardDivider()
             }
-            if (services.isEmpty()) { Text(text = store.t("intranetNoServices"), color = p.mute, fontSize = PebbleFont.secondary) } else { services.forEachIndexed { idx, svc -> if (idx > 0) CardDivider(); val titleText = svc.title?.takeIf { it.isNotBlank() } ?: svc.process?.takeIf { it.isNotBlank() } ?: "localhost:${svc.port}"; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = "${svc.deviceName} · :${svc.port}", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) }; if (onOpenBrowser != null) { OutlinedButton(onClick = { onOpenBrowser(svc) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(text = store.t("stageOpenAction"), color = p.text, fontSize = PebbleFont.secondary) } } } } }
+            if (services.isEmpty()) {
+                Text(text = store.t("intranetNoServices"), color = p.mute, fontSize = PebbleFont.secondary)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PebbleDimens.rowShape).clickable { servicesExpanded = !servicesExpanded }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = store.t("stageOnlineWebServices"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(text = store.t("intranetServicesCount", mapOf("n" to services.size)), color = p.text2, fontSize = PebbleFont.secondary)
+                    Icon(painter = painterResource(if (servicesExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
+                }
+                AnimatedVisibility(visible = servicesExpanded) {
+                    val trimmedQ = serviceQuery.trim().lowercase()
+                    val filtered = if (trimmedQ.isEmpty()) services else services.filter { svc ->
+                        val title = svc.title.orEmpty().lowercase()
+                        val proc = svc.process.orEmpty().lowercase()
+                        val dev = svc.deviceName.lowercase()
+                        val portStr = svc.port.toString()
+                        title.contains(trimmedQ) || proc.contains(trimmedQ) || dev.contains(trimmedQ) || portStr.contains(trimmedQ) || ":$portStr".contains(trimmedQ)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = serviceQuery,
+                            onValueChange = { serviceQuery = it },
+                            placeholder = { Text(store.t("intranetServicesSearchPh"), fontSize = PebbleFont.secondary) },
+                            singleLine = true,
+                            trailingIcon = if (serviceQuery.isNotEmpty()) {
+                                { IconButton(onClick = { serviceQuery = "" }) { Icon(painter = painterResource(PebbleIcons.Close), contentDescription = store.t("clear"), tint = p.mute, modifier = Modifier.size(16.dp)) } }
+                            } else { null },
+                            shape = PebbleDimens.rowShape,
+                            colors = pebbleFieldColors(),
+                            textStyle = TextStyle(fontSize = PebbleFont.secondary, color = p.text),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (filtered.isEmpty()) {
+                            Text(text = store.t("intranetServicesNoMatch"), color = p.mute, fontSize = PebbleFont.secondary)
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                filtered.forEachIndexed { idx, svc ->
+                                    if (idx > 0) CardDivider()
+                                    val titleText = svc.title?.takeIf { it.isNotBlank() } ?: svc.process?.takeIf { it.isNotBlank() } ?: "localhost:${svc.port}"
+                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(text = titleText, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(text = "${svc.deviceName} · :${svc.port}", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (onOpenBrowser != null) {
+                                            OutlinedButton(onClick = { onOpenBrowser(svc) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                                                Text(text = store.t("stageOpenAction"), color = p.text, fontSize = PebbleFont.secondary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (hiddenPorts.isNotEmpty()) {
                 CardDivider()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
