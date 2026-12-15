@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"sort"
 	"strings"
+	"time"
 )
 
 type SyncMessageRow struct {
@@ -77,12 +78,14 @@ func CompareRoutineRunCursor(a, b string) int {
 }
 
 type SyncDelta struct {
-	Messages          []SyncMessageRow `json:"messages,omitempty"`
-	NextMsgCursor     int64            `json:"nextMsgCursor"`
-	RoutineRuns       []RoutineRun     `json:"routineRuns,omitempty"`
-	NextRunCursor     string           `json:"nextRunCursor,omitempty"`
-	Sessions          []SyncSessionRow `json:"sessions,omitempty"`
-	NextSessionCursor string           `json:"nextSessionCursor,omitempty"`
+	Messages          []SyncMessageRow  `json:"messages,omitempty"`
+	NextMsgCursor     int64             `json:"nextMsgCursor"`
+	RoutineRuns       []RoutineRun      `json:"routineRuns,omitempty"`
+	NextRunCursor     string            `json:"nextRunCursor,omitempty"`
+	RoutineErrorAcks  []RoutineErrorAck `json:"routineErrorAcks,omitempty"`
+	NextAckCursor     string            `json:"nextAckCursor,omitempty"`
+	Sessions          []SyncSessionRow  `json:"sessions,omitempty"`
+	NextSessionCursor string            `json:"nextSessionCursor,omitempty"`
 }
 
 func (s *Store) GetMeta(key string) string {
@@ -497,6 +500,112 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 		return 0, err
 	}
 	return inserted, nil
+}
+
+func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]RoutineErrorAck, string, error) {
+	if s == nil || s.reader() == nil {
+		return nil, afterAt, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	afterNorm := strings.TrimSpace(afterAt)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if afterNorm == "" {
+		rows, err = s.reader().Query(`
+			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+			FROM routine_error_acks
+			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+			LIMIT ?
+		`, limit)
+	} else {
+		rows, err = s.reader().Query(`
+			SELECT bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host
+			FROM routine_error_acks
+			WHERE acked_at > ?
+			ORDER BY acked_at ASC, bot_id ASC, routine_id ASC
+			LIMIT ?
+		`, NormalizeTimestampUTC(afterNorm), limit)
+	}
+	if err != nil {
+		return nil, afterAt, err
+	}
+	defer rows.Close()
+
+	var out []RoutineErrorAck
+	next := afterAt
+	for rows.Next() {
+		var ack RoutineErrorAck
+		if err := rows.Scan(&ack.BotID, &ack.RoutineID, &ack.AckedRunID, &ack.AckedWatchAt, &ack.AckedAt, &ack.OriginHost); err != nil {
+			return nil, afterAt, err
+		}
+		ack.AckedAt = NormalizeTimestampUTC(ack.AckedAt)
+		ack.AckedWatchAt = NormalizeTimestampUTC(ack.AckedWatchAt)
+		out = append(out, ack)
+		if ack.AckedAt > next {
+			next = ack.AckedAt
+		}
+	}
+	return out, next, rows.Err()
+}
+
+func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
+	if s == nil || s.db == nil || len(acks) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
+		INSERT INTO routine_error_acks(bot_id, routine_id, acked_run_id, acked_watch_at, acked_at, origin_host)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id, routine_id) DO UPDATE SET
+			acked_run_id = excluded.acked_run_id,
+			acked_watch_at = excluded.acked_watch_at,
+			acked_at = excluded.acked_at,
+			origin_host = excluded.origin_host
+		WHERE excluded.acked_at > routine_error_acks.acked_at
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	updated := 0
+	for _, ack := range acks {
+		botID := strings.TrimSpace(ack.BotID)
+		routineID := strings.TrimSpace(ack.RoutineID)
+		if botID == "" || routineID == "" {
+			continue
+		}
+		ackedAt := NormalizeTimestampUTC(ack.AckedAt)
+		if ackedAt == "" {
+			ackedAt = formatFixedUTC(time.Now())
+		}
+		res, err := stmt.Exec(
+			botID,
+			routineID,
+			strings.TrimSpace(ack.AckedRunID),
+			NormalizeTimestampUTC(ack.AckedWatchAt),
+			ackedAt,
+			strings.TrimSpace(ack.OriginHost),
+		)
+		if err != nil {
+			return updated, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			updated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
 }
 
 func (s *Store) HasRoutineSlotKey(slotKey string) bool {

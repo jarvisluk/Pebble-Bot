@@ -29,6 +29,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -97,10 +98,7 @@ private data class BotRoutineGroup(
 )
 
 private fun isRoutineFailing(rt: RoutineItem): Boolean {
-    if (rt.running == true) return false
-    if (rt.lastRun?.status == "error") return true
-    val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
-    return hasWatch && (rt.watchState?.lastExitCode ?: 0) != 0
+    return rt.enabled != false && rt.isErrorActive
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -496,6 +494,20 @@ fun RoutinesSettingsTab(
                     fontSize = PebbleFont.caption,
                     modifier = Modifier.weight(1f),
                 )
+                if (group.items.any { it.isErrorActive }) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                runCatching { store.ackAllRoutineErrors(group.botId) }
+                                    .onSuccess { onError("") }
+                                    .onFailure { onError(errText(it, store.t("opFailed"))) }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(store.t("rtAckAllErrors"), fontSize = PebbleFont.caption, color = p.accent)
+                    }
+                }
                 IconButton(
                     onClick = {
                         editTarget = RoutineEditTarget(botId = group.botId, routine = null, allowBotSelection = false)
@@ -535,10 +547,13 @@ fun RoutinesSettingsTab(
                         val lastErr = rt.lastRun?.error?.trim().orEmpty()
                         val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""
                         val errLine = lastErr.ifEmpty { watchErr }
-                        val isErr = !running && (rt.lastRun?.status == "error" || watchErr.isNotEmpty())
+                        val isActiveErr = !running && rt.isErrorActive
+                        val isAckedErr = !running && rt.isErrorAcked
+                        val latestTaskId = rt.latestTaskId
                         val statusDisplay = when {
                             running -> Triple(store.t("rtStatusRunning"), p.sageInk, true)
-                            isErr -> Triple(store.t("rtStatusError"), p.danger, true)
+                            isActiveErr -> Triple(store.t("rtStatusError"), p.danger, true)
+                            isAckedErr -> Triple(store.t("rtErrorAcked"), p.mute, false)
                             rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false)
                             rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
                             rt.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
@@ -601,18 +616,32 @@ fun RoutinesSettingsTab(
                             }
 
                             if (errLine.isNotEmpty()) {
+                                val errMod = if (latestTaskId != null) {
+                                    Modifier
+                                        .clip(PebbleDimens.rowShape)
+                                        .clickable {
+                                            router.leaveSettings()
+                                            router.selectedBotId = group.botId
+                                            router.openTaskById(group.botId, latestTaskId, rt.name ?: rt.id)
+                                        }
+                                        .padding(vertical = 2.dp)
+                                } else {
+                                    Modifier
+                                }
                                 Text(
                                     text = errLine,
-                                    color = p.danger,
+                                    color = if (isAckedErr) p.mute else p.danger,
                                     fontSize = PebbleFont.caption,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = errMod,
                                 )
                             }
 
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
                                 OutlinedButton(
                                     onClick = {
@@ -632,6 +661,32 @@ fun RoutinesSettingsTab(
                                         color = p.text,
                                     )
                                 }
+                                if (latestTaskId != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            router.leaveSettings()
+                                            router.selectedBotId = group.botId
+                                            router.openTaskById(group.botId, latestTaskId, rt.name ?: rt.id)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(store.t("rtViewLatestRun"), fontSize = PebbleFont.secondary, color = p.accent)
+                                    }
+                                }
+                                if (isActiveErr) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                runCatching { store.ackRoutineError(group.botId, rt.id, clear = false) }
+                                                    .onSuccess { onError("") }
+                                                    .onFailure { onError(errText(it, store.t("opFailed"))) }
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(store.t("rtAckError"), fontSize = PebbleFont.secondary, color = p.text)
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = { historyTarget = RoutineHistoryTarget(botId = group.botId, routine = rt) },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -647,6 +702,19 @@ fun RoutinesSettingsTab(
                                         onDismissRequest = { menuOpen = false },
                                         containerColor = p.card,
                                     ) {
+                                        if (isAckedErr) {
+                                            DropdownMenuItem(
+                                                text = { Text(store.t("rtUnackError"), color = p.text) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    scope.launch {
+                                                        runCatching { store.ackRoutineError(group.botId, rt.id, clear = true) }
+                                                            .onSuccess { onError("") }
+                                                            .onFailure { onError(errText(it, store.t("opFailed"))) }
+                                                    }
+                                                },
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = { Text(store.t("edit"), color = p.text) },
                                             onClick = {

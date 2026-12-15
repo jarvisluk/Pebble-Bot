@@ -43,8 +43,12 @@ type routineDTO struct {
 	Model            string                   `json:"model,omitempty"`
 	PermissionMode   string                   `json:"permissionMode,omitempty"`
 	MainDelivery     string                   `json:"mainDelivery"`
+	OnError          string                   `json:"onError,omitempty"`
 	Enabled          bool                     `json:"enabled"`
 	Running          bool                     `json:"running"`
+	HasActiveError   bool                     `json:"hasActiveError"`
+	ErrorAcked       bool                     `json:"errorAcked,omitempty"`
+	ErrorAckedAt     string                   `json:"errorAckedAt,omitempty"`
 	NextRunAt        string                   `json:"nextRunAt,omitempty"`
 	LastRun          *state.RoutineRun        `json:"lastRun,omitempty"`
 	WatchState       *state.RoutineWatchState `json:"watchState,omitempty"`
@@ -79,6 +83,7 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		Model:            sc.Model,
 		PermissionMode:   sc.PermissionMode,
 		MainDelivery:     sc.EffectiveMainDelivery(),
+		OnError:          sc.EffectiveOnError(),
 		Enabled:          sc.IsEnabled(),
 	}
 	if sc.WebhookTrigger {
@@ -96,6 +101,19 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		if ws, ok := s.hub.GetRoutineWatchState(botID, rid); ok {
 			copyWS := ws
 			dto.WatchState = &copyWS
+		}
+	}
+	runErr := dto.LastRun != nil && dto.LastRun.Status == "error"
+	watchErr := dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+	if runErr || watchErr {
+		ack, hasAck := s.hub.GetRoutineErrorAck(botID, rid)
+		runUnacked := runErr && (!hasAck || ack.AckedRunID == "" || ack.AckedRunID != dto.LastRun.ID)
+		watchUnacked := watchErr && (!hasAck || !state.IsWatchErrorAcked(ack, dto.WatchState.LastCheckedAt))
+		if runUnacked || watchUnacked {
+			dto.HasActiveError = true
+		} else {
+			dto.ErrorAcked = true
+			dto.ErrorAckedAt = ack.AckedAt
 		}
 	}
 	return dto
@@ -163,10 +181,7 @@ func matchesRoutineStatusFilter(dto routineDTO, filter string) bool {
 		if dto.Running {
 			return false
 		}
-		if dto.LastRun != nil && dto.LastRun.Status == "error" {
-			return true
-		}
-		return dto.WatchState != nil && dto.WatchState.LastExitCode != 0
+		return dto.HasActiveError
 	default:
 		return true
 	}
@@ -260,6 +275,70 @@ func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *HTTPServer) handleAckRoutineError(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
+	routineID := r.PathValue("routineId")
+	var body struct {
+		Clear bool `json:"clear"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	}
+	if body.Clear {
+		if err := s.hub.ClearRoutineErrorAck(botID, routineID); err != nil {
+			writeHubErr(w, err)
+			return
+		}
+	} else {
+		if _, err := s.hub.AckRoutineError(botID, routineID); err != nil {
+			writeHubErr(w, err)
+			return
+		}
+	}
+	list, err := s.hub.ListRoutines(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	rt := s.routineStatusMap(botID)
+	for _, sc := range list {
+		if sc.EffectiveID() == routineID {
+			writeJSON(w, http.StatusOK, s.buildRoutineDTO(botID, sc, rt))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *HTTPServer) handleAckAllRoutineErrors(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
+	acked, err := s.hub.AckAllRoutineErrors(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	list, err := s.hub.ListRoutines(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	rt := s.routineStatusMap(botID)
+	out := make([]routineDTO, 0, len(list))
+	for _, sc := range list {
+		out = append(out, s.buildRoutineDTO(botID, sc, rt))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"acked":    acked,
+		"routines": out,
+	})
 }
 
 func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {

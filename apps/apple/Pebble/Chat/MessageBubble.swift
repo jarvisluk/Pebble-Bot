@@ -452,7 +452,22 @@ struct MessageBubble: View {
                         .textSelection(.enabled)
                 }
             } else if msg.from == "error" {
-                ChatErrorCard(text: msg.body, inSidebar: inSidebar)
+                let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                let errTaskId = msg.stage?.taskId
+                ChatErrorCard(
+                    text: msg.body,
+                    inSidebar: inSidebar,
+                    taskId: errTaskId,
+                    onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
+                        if let tid = errTaskId, let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }) {
+                            router.openTask(botId: targetBotId, task: liveTask)
+                        } else if let ref = msg.stage {
+                            router.openStage(botId: targetBotId, ref: ref)
+                        } else if let tid = errTaskId {
+                            router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title)
+                        }
+                    }
+                )
             } else {
                 Text(msg.body)
                     .font(AppFont.font(.caption))

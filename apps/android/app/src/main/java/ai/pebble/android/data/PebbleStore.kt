@@ -927,6 +927,8 @@ class PebbleStore(context: Context) {
     suspend fun updateRoutine(botId: String, rid: String, body: Map<String, Any?>) = updateRoutineImpl(botId, rid, body)
     suspend fun deleteRoutine(botId: String, rid: String) = deleteRoutineImpl(botId, rid)
     suspend fun runRoutine(botId: String, rid: String) = runRoutineImpl(botId, rid)
+    suspend fun ackRoutineError(botId: String, rid: String, clear: Boolean = false) = ackRoutineErrorImpl(botId, rid, clear)
+    suspend fun ackAllRoutineErrors(botId: String) = ackAllRoutineErrorsImpl(botId)
     suspend fun fetchRoutineRuns(botId: String, rid: String, limit: Int = 6) : List<RoutineRun> = fetchRoutineRunsImpl(botId, rid, limit)
     fun upsertBotTask(task: BotTask) = upsertBotTaskImpl(task)
     suspend fun fetchBotTasks(

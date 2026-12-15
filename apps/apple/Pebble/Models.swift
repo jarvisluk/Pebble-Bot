@@ -1699,11 +1699,36 @@ struct RoutineItem: Codable, Identifiable, Hashable {
     var model: String?
     var mainDelivery: String?
     var permissionMode: String?
+    var onError: String?
     var enabled: Bool?
     var running: Bool?
     var nextRunAt: String?
     var lastRun: RoutineRun?
     var watchState: RoutineWatchState?
+    var hasActiveError: Bool?
+    var errorAcked: Bool?
+    var errorAckedAt: String?
+
+    var isRawError: Bool {
+        if running == true { return false }
+        if lastRun?.status == "error" { return true }
+        let hasWatch = !(watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasWatch && (watchState?.lastExitCode ?? 0) != 0
+    }
+
+    var isErrorActive: Bool {
+        if let hasActiveError { return hasActiveError }
+        return isRawError && errorAcked != true
+    }
+
+    var isErrorAcked: Bool {
+        errorAcked == true
+    }
+
+    var latestTaskId: String? {
+        guard let rid = lastRun?.id, rid.hasPrefix("tsk_") else { return nil }
+        return rid
+    }
 }
 
 enum RoutineTriggerMode: String, CaseIterable {
@@ -1747,6 +1772,7 @@ struct RoutineFormDraft {
     var webhookUrl = ""
     var delivery = "receipt"
     var permMode = ""
+    var onError = "notify"
     var harness = ""
     var model = ""
     var prompt = ""
@@ -1759,6 +1785,8 @@ struct RoutineFormDraft {
         let runAtTrimmed = (rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = RoutineTriggerMode.detect(from: rt)
         let perm = (rt?.permissionMode == "auto" || rt?.permissionMode == "plan") ? (rt?.permissionMode ?? "") : ""
+        let rawOnErr = (rt?.onError ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let onErr = (rawOnErr == "triage" || rawOnErr == "auto_heal") ? rawOnErr : "notify"
         let timeout = (rt?.watchTimeoutSec ?? 0) > 0 ? "\(rt!.watchTimeoutSec!)" : "30"
         return RoutineFormDraft(
             name: rt?.name ?? "",
@@ -1777,6 +1805,7 @@ struct RoutineFormDraft {
             webhookUrl: rt?.webhookUrl ?? "",
             delivery: rt?.mainDelivery ?? "receipt",
             permMode: perm,
+            onError: onErr,
             harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
             prompt: rt?.prompt ?? "",
@@ -1831,6 +1860,7 @@ struct RoutineFormDraft {
             "model": model.trimmingCharacters(in: .whitespacesAndNewlines),
             "mainDelivery": delivery,
             "permissionMode": permMode,
+            "onError": onError,
             "enabled": enabled,
         ]
         let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines)

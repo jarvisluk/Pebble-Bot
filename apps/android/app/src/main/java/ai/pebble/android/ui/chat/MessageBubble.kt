@@ -539,11 +539,17 @@ fun MessageBubble(
                     }
                 }
             } else if (msg.from == "error") {
+                val errStage = msg.stage
+                val errTaskId = errStage?.taskId?.takeIf { it.isNotBlank() }
                 ChatErrorCard(
                     store = store,
                     text = msg.body,
                     modifier = modifier,
                     inSidebar = inSidebar,
+                    taskId = errTaskId,
+                    onOpenTask = if (errStage != null && errTaskId != null && onOpenStageRef != null) {
+                        { onOpenStageRef(errStage) }
+                    } else null,
                 )
             } else {
                 SelectionContainer {

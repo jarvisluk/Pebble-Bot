@@ -7,6 +7,8 @@ import { translate } from '../../lib/i18n';
 interface ChatErrorCardProps {
   text: string;
   lang: ResolvedLang;
+  taskId?: string;
+  onOpenTask?: (taskId: string) => void;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -32,7 +34,7 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export const ChatErrorCard: React.FC<ChatErrorCardProps> = ({ text, lang }) => {
+export const ChatErrorCard: React.FC<ChatErrorCardProps> = ({ text, lang, taskId, onOpenTask }) => {
   const t = (k: string) => translate(lang, k);
   const parsed = useMemo(() => parseChatError(text), [text]);
   const [open, setOpen] = useState(false);
@@ -154,6 +156,18 @@ export const ChatErrorCard: React.FC<ChatErrorCardProps> = ({ text, lang }) => {
               </div>
 
               <div className="dlg-f">
+                {taskId && onOpenTask && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setOpen(false);
+                      onOpenTask(taskId);
+                    }}
+                  >
+                    {t('rtOpenTask')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`btn err-dlg-copy${copied ? ' is-copied' : ''}`}
