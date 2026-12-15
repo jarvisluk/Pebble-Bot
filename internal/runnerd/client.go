@@ -579,7 +579,11 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 						select {
 						case err = <-respCh:
 						case <-streamDone:
-							err = harness.ErrSteerTurnInactive
+							select {
+							case err = <-respCh:
+							default:
+								err = harness.ErrSteerTurnInactive
+							}
 						case <-time.After(8 * time.Second):
 							pendingSteerMu.Lock()
 							delete(pendingSteers, reqID)

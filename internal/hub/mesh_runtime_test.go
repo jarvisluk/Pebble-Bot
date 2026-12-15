@@ -87,7 +87,7 @@ func TestHubMeshEventSyncAndRevocation(t *testing.T) {
 	tmp, enabled := t.TempDir(), true
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)
-	h := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled}}, store, nil, harness.NewRegistry())
+	h := New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}, store, nil, harness.NewRegistry())
 	defer h.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -144,7 +144,7 @@ func TestHubMeshSSHFailClosedAndAuthorizedWorkspace(t *testing.T) {
 	enabled := true
 	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
 	tbMust(t, err)
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled}, Node: &config.NodeConfig{ID: "host-ssh", Name: "Host SSH", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermExec, node.PermFiles}}}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, Node: &config.NodeConfig{ID: "host-ssh", Name: "Host SSH", PriorityTier: protocol.PeerPriorityStandard, Permissions: []string{node.PermExec, node.PermFiles}}}
 	h := New(cfg, store, nil, harness.NewRegistry())
 	defer h.Close()
 	clientID, err := mesh.GenerateIdentity()
