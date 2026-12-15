@@ -302,3 +302,25 @@ private func appendUInt32BE(_ data: inout Data, _ value: UInt32) {
 private func appendUInt64BE(_ data: inout Data, _ value: UInt64) {
     var be = value.bigEndian; withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
 }
+struct DesktopMacScrollAccumulator: Sendable {
+    static let discreteLinePixels: Double = 16.0
+    private var remainderX: Double = 0
+    private var remainderY: Double = 0
+    mutating func reset() {
+        remainderX = 0
+        remainderY = 0
+    }
+    mutating func consume(scrollingDeltaX: Double, scrollingDeltaY: Double, hasPreciseDeltas: Bool) -> (dx: Int, dy: Int)? {
+        let scale = hasPreciseDeltas ? 1.0 : Self.discreteLinePixels
+        let deltaX = scrollingDeltaX.isFinite ? -scrollingDeltaX * scale : 0
+        let deltaY = scrollingDeltaY.isFinite ? -scrollingDeltaY * scale : 0
+        remainderX += deltaX
+        remainderY += deltaY
+        let stepX = Int(remainderX)
+        let stepY = Int(remainderY)
+        remainderX -= Double(stepX)
+        remainderY -= Double(stepY)
+        guard stepX != 0 || stepY != 0 else { return nil }
+        return (stepX, stepY)
+    }
+}

@@ -71,6 +71,7 @@ final class SampleBufferCanvasNSView: NSView {
     private var trackingAreaRef: NSTrackingArea?
     private var lastMoveSent = Date.distantPast; private var heldButtons: Set<String> = []; private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
     private var heldModifiers: NSEvent.ModifierFlags = []; private var lastMappedPoint: DesktopMappedPoint?
+    private var scrollAccumulator = DesktopMacScrollAccumulator()
     private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     var cornerRadius: CGFloat = 0 {
         didSet {
@@ -90,6 +91,7 @@ final class SampleBufferCanvasNSView: NSView {
         var ev: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { ev["button"] = button }; if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }; return ev
     }
     private func releaseHeldInputs() {
+        scrollAccumulator.reset()
         if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }; let hadButtons = !heldButtons.isEmpty; let hadKeys = !heldKeyCodes.isEmpty; let hadMods = !heldModifiers.isEmpty
         if hadButtons {
             let buttons = heldButtons; heldButtons.removeAll()
@@ -143,7 +145,31 @@ final class SampleBufferCanvasNSView: NSView {
         guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("middle") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "middle"))
     }
     override func scrollWheel(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; let dy = Int(event.scrollingDeltaY.rounded()); let dx = Int(event.scrollingDeltaX.rounded()); guard dy != 0 || dx != 0 else { return }; onInput?(["kind": "wheel", "dx": dx, "dy": dy])
+        guard isInputActive, !isHidden else {
+            scrollAccumulator.reset()
+            return
+        }
+        let delta = scrollAccumulator.consume(
+            scrollingDeltaX: Double(event.scrollingDeltaX),
+            scrollingDeltaY: Double(event.scrollingDeltaY),
+            hasPreciseDeltas: event.hasPreciseScrollingDeltas
+        )
+        if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+            scrollAccumulator.reset()
+        }
+        guard let delta else { return }
+        var payload: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]
+        let pt = mapped(event, clamp: true)
+        if let pt {
+            lastMappedPoint = pt
+        }
+        if let targetPt = pt ?? lastMappedPoint {
+            payload["nx"] = targetPt.nx
+            payload["ny"] = targetPt.ny
+            payload["x"] = targetPt.x
+            payload["y"] = targetPt.y
+        }
+        onInput?(payload)
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isInputActive, !isHidden, window?.firstResponder === self, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }; let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
