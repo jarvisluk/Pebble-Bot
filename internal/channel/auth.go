@@ -567,6 +567,37 @@ func isPrimaryBotManageRoute(method, cp string) bool {
 	}
 	return false
 }
+func isCoordinatorBotPatchOrValidateRoute(method, cp string) bool {
+	botID, rest, ok := splitBotRoute(cp)
+	if !ok || strings.EqualFold(botID, "trash") {
+		return false
+	}
+	if len(rest) == 0 && method == http.MethodPatch {
+		return true
+	}
+	return len(rest) == 1 && rest[0] == "validate" && method == http.MethodPost
+}
+func (s *HTTPServer) requireCrossBotApproval(w http.ResponseWriter, r *http.Request, p authPrincipal, targetBotID, action, title, summary string, rawInput map[string]any, allowAlways bool) bool {
+	targetID := strings.TrimSpace(targetBotID)
+	if p.Kind != principalScoped || p.BotID == "" || targetID == "" || p.BotID == targetID {
+		return true
+	}
+	if err := s.hub.RequestCrossBotApproval(r.Context(), hub.CrossBotApprovalRequest{
+		CallerBotID: p.BotID,
+		TaskID:      p.TaskID,
+		DeviceID:    p.DeviceID,
+		TargetBotID: targetID,
+		Action:      action,
+		Title:       title,
+		Summary:     summary,
+		RawInput:    rawInput,
+		AllowAlways: allowAlways,
+	}); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "cross_bot_approval_denied"})
+		return false
+	}
+	return true
+}
 func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	botID, rest, ok := splitBotRoute(cp)
 	if !ok || len(rest) < 1 || rest[0] != "routines" {
@@ -626,6 +657,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	if p.TaskID == "" {
 		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
+			return true
+		}
+		if p.BotID != "" && isCoordinatorBotPatchOrValidateRoute(method, cp) {
 			return true
 		}
 		if isCoordinatorProjectRegisterRoute(method, cp) {

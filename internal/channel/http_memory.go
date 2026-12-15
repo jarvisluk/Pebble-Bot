@@ -109,6 +109,41 @@ func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 	callerBotID := strings.TrimSpace(body.CallerBotID)
 	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+		targets := make([]string, 0, 3)
+		addTarget := func(tb string) {
+			tb = strings.TrimSpace(tb)
+			if tb == "" || tb == p.BotID {
+				return
+			}
+			for _, ex := range targets {
+				if ex == tb {
+					return
+				}
+			}
+			targets = append(targets, tb)
+		}
+		addTarget(body.BotID)
+		if id := strings.TrimSpace(body.ID); id != "" {
+			addTarget(s.hub.MemoryItemOwnerBot(r.Context(), id))
+		}
+		if sup := strings.TrimSpace(body.Supersedes); sup != "" {
+			addTarget(s.hub.MemoryItemOwnerBot(r.Context(), sup))
+		}
+		for _, targetBotID := range targets {
+			if s.hub.IsPrivateFor(targetBotID, p.BotID) {
+				writeMemoryErr(w, fmt.Errorf("%w: bot %q memory is private", hub.ErrForbidden, targetBotID))
+				return
+			}
+			if _, ok := s.hub.GetBot(targetBotID); !ok {
+				writeMemoryErr(w, fmt.Errorf("bot %q not found: %w", targetBotID, hub.ErrBotNotFound))
+				return
+			}
+			if !s.requireCrossBotApproval(w, r, p, targetBotID, "save_memory", fmt.Sprintf("Modify memory of %q", targetBotID), fmt.Sprintf("Bot %q requests permission to save memory on bot %q.", p.BotID, targetBotID), map[string]any{"title": body.Title, "id": body.ID, "supersedes": body.Supersedes}, true) {
+				return
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	res, err := s.hub.MemorySave(ctx, callerBotID, hub.MemorySaveRequest{SaveReq: memory.SaveReq{ID: body.ID, Scope: body.Scope, BotID: body.BotID, ProjectID: body.ProjectID, Kind: body.Kind, Title: body.Title, Text: body.Text, Why: body.Why, Tags: body.Tags, Pin: body.Pin, Status: body.Status, Confidence: body.Confidence, ValidFrom: body.ValidFrom, ValidUntil: body.ValidUntil, Daily: body.Daily, Date: body.Date, SourceSession: body.SourceSession, SourceAuthor: body.SourceAuthor}, Supersedes: body.Supersedes})
@@ -135,6 +170,17 @@ func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 	callerBotID := strings.TrimSpace(body.CallerBotID)
 	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+		if ownerBot := s.hub.MemoryItemOwnerBot(r.Context(), id); ownerBot != "" && ownerBot != p.BotID {
+			if s.hub.IsPrivateFor(ownerBot, p.BotID) {
+				writeMemoryErr(w, fmt.Errorf("%w: bot %q memory is private", hub.ErrForbidden, ownerBot))
+				return
+			}
+			if !s.requireCrossBotApproval(w, r, p, ownerBot, "patch_memory", fmt.Sprintf("Update memory of %q", ownerBot), fmt.Sprintf("Bot %q requests permission to update memory %q on bot %q.", p.BotID, id, ownerBot), map[string]any{"memoryId": id}, true) {
+				return
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	item, err := s.hub.MemoryPatch(ctx, callerBotID, id, body.PatchReq)
@@ -147,6 +193,17 @@ func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
 	id, q := strings.TrimSpace(r.PathValue("id")), r.URL.Query()
 	callerBotID := s.effectiveCallerBotID(r, q.Get("callerBotId"))
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+		if ownerBot := s.hub.MemoryItemOwnerBot(r.Context(), id); ownerBot != "" && ownerBot != p.BotID {
+			if s.hub.IsPrivateFor(ownerBot, p.BotID) {
+				writeMemoryErr(w, fmt.Errorf("%w: bot %q memory is private", hub.ErrForbidden, ownerBot))
+				return
+			}
+			if !s.requireCrossBotApproval(w, r, p, ownerBot, "forget_memory", fmt.Sprintf("Delete memory of %q", ownerBot), fmt.Sprintf("Bot %q requests permission to delete memory %q on bot %q.", p.BotID, id, ownerBot), map[string]any{"memoryId": id, "hard": queryBool(r, "hard")}, true) {
+				return
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	res, err := s.hub.MemoryForget(ctx, callerBotID, id, memory.ForgetOpts{HardDelete: queryBool(r, "hard"), Dismiss: queryBool(r, "dismiss"), Reason: q.Get("reason")})
@@ -182,6 +239,21 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 	callerBotID := strings.TrimSpace(body.CallerBotID)
 	zzIf(callerBotID == "", func() { callerBotID = strings.TrimSpace(r.URL.Query().Get("callerBotId")) })
 	callerBotID = s.effectiveCallerBotID(r, callerBotID)
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" {
+		if targetBot := strings.TrimSpace(body.BotID); targetBot != "" && targetBot != p.BotID {
+			if s.hub.IsPrivateFor(targetBot, p.BotID) {
+				writeMemoryErr(w, fmt.Errorf("%w: bot %q memory is private", hub.ErrForbidden, targetBot))
+				return
+			}
+			if _, ok := s.hub.GetBot(targetBot); !ok {
+				writeMemoryErr(w, fmt.Errorf("bot %q not found: %w", targetBot, hub.ErrBotNotFound))
+				return
+			}
+			if !s.requireCrossBotApproval(w, r, p, targetBot, "write_memory_index", fmt.Sprintf("Update MEMORY.md of %q", targetBot), fmt.Sprintf("Bot %q requests permission to overwrite MEMORY.md on bot %q.", p.BotID, targetBot), nil, true) {
+				return
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	doc, err := s.hub.MemoryWriteIndexFor(ctx, callerBotID, body.Scope, body.BotID, body.ProjectID, body.Content)

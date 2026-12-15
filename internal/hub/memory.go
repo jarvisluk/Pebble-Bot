@@ -308,6 +308,10 @@ func (h *Hub) MemorySave(ctx context.Context, callerBotID string, req MemorySave
 	}
 	return saved, nil
 }
+func (h *Hub) MemoryItemOwnerBot(ctx context.Context, id string) string {
+	ownerBot, _ := h.memoryItemOwner(ctx, id)
+	return ownerBot
+}
 func (h *Hub) MemoryPatch(ctx context.Context, callerBotID, id string, req memory.PatchReq) (*memory.Item, error) {
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
