@@ -100,12 +100,12 @@ struct StageDesktopCanvas: View {
                             if isExpanded, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 22) }
                         }.padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).environment(\.colorScheme, .dark).padding(.horizontal, 12).padding(.top, 8)
                     }
-                    if showAccessibilityBanner { accessibilityBanner; .padding(.horizontal, 12).padding(.top, 8) }
+                    if showAccessibilityBanner { accessibilityBanner.padding(.horizontal, 12).padding(.top, 8) }
                 }.padding(.top, fullscreenSafeInsets.top).padding(.leading, fullscreenSafeInsets.leading).padding(.trailing, fullscreenSafeInsets.trailing)
             }
             stageView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if showText && !inputReadOnly { desktopTextBar; .environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom)) }
+            if showText && !inputReadOnly { desktopTextBar.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark).padding(.leading, 12 + fullscreenSafeInsets.leading).padding(.trailing, 12 + fullscreenSafeInsets.trailing).padding(.top, 8).padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom)) }
         }.background(p.stage.ignoresSafeArea(edges: fullscreenMode != .none ? .all : .bottom)).hubIgnoreUndockedKeyboard().sensoryFeedback(.selection, trigger: feedbackCount).onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
             guard !standalone, !hasBoundTarget, activeTakeover == nil else { return }; let next = newTarget.isEmpty ? "local" : newTarget
             if target != next { target = next }

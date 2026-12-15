@@ -48,7 +48,7 @@ struct ChatSearchBarView: View {
                     HStack(spacing: platformIsTouch ? 4 : 6) {
                         searchField
                             .frame(minWidth: 200, maxWidth: .infinity)
-                        if hasQuery { statusView; .padding(.leading, 4); navButtons }
+                        if hasQuery { statusView.padding(.leading, 4); navButtons }
                         closeButton
                     }
                     VStack(alignment: .leading, spacing: 6) {

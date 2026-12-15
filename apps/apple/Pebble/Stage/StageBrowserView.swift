@@ -16,7 +16,7 @@ struct StageBrowserView: View {
             Rectangle().fill(p.s2).frame(height: 0.5)
             ZStack {
                 IntranetBrowserSurfaceView(controller: controller, isActive: isActive && reachable).frame(maxWidth: .infinity, maxHeight: .infinity).opacity(reachable ? 1 : 0).allowsHitTesting(reachable)
-                if !reachable { waitingOrDisabledState; .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card) }
+                if !reachable { waitingOrDisabledState.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card) }
             }
         }.background(p.page).hubIgnoreUndockedKeyboard()
         .sheet(isPresented: $showForwardSheet) {

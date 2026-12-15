@@ -24,7 +24,7 @@ struct BotDetailView: View {
     private var panelScrollBody: some View { ScrollView { VStack(alignment: .leading, spacing: 18) { botContextSummaryCard; desktopPreviewCard; RoutinesSection(botId: botId, onSelectTask: { taskId, title in router.openTask(botId: botId, taskId: taskId, title: title) }); BotTasksSection(botId: botId, isActive: isPresented, onSelectTask: { task in router.openTask(botId: botId, task: task) }) }.padding(.horizontal, 16).padding(.top, platformInspectorUsesWindowToolbarTitle ? 10 : 6).padding(.bottom, 24).frame(maxWidth: .infinity, alignment: .leading) }.scrollDismissesKeyboard(.interactively).hubChatTopScrollEdge(fadeColor: p.page).background(p.page.ignoresSafeArea()) }
     var body: some View {
         Group {
-            if platformInspectorUsesWindowToolbarTitle { panelScrollBody; .hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
+            if platformInspectorUsesWindowToolbarTitle { panelScrollBody.hubInspectorToolbarTitle(isPresented ? hub.t("rightPanelTitle") : nil) } else { HubSheetScaffold(title: hub.t("rightPanelTitle"), onClose: { isPresented = false }, enableCancelShortcut: false) { panelScrollBody } }
         }.onChange(of: botId) { _, _ in selectedPreviewTarget = nil }
         .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)") {
             guard isPresented, hub.isConnected else { return }

@@ -88,7 +88,7 @@ private struct CollabEntryRow: View {
             HStack(alignment: .top, spacing: 10) {
                 Capsule().fill(accentInk.opacity(0.85)).frame(width: 2.5).padding(.vertical, 2)
                 VStack(alignment: .leading, spacing: 6) {
-                    if !displayText.isEmpty { if clamped { Color.clear; .frame(height: 148).overlay(alignment: .topLeading) { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true) }.clipped().overlay(alignment: .bottom) { LinearGradient(colors: [fadeColor.opacity(0), fadeColor], startPoint: .top, endPoint: .bottom).frame(height: 48).allowsHitTesting(false) } } else { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading) } }
+                    if !displayText.isEmpty { if clamped { Color.clear.frame(height: 148).overlay(alignment: .topLeading) { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true) }.clipped().overlay(alignment: .bottom) { LinearGradient(colors: [fadeColor.opacity(0), fadeColor], startPoint: .top, endPoint: .bottom).frame(height: 48).allowsHitTesting(false) } } else { MarkdownText(text: displayText).frame(maxWidth: .infinity, alignment: .leading) } }
                     if let media = msg.media, !media.isEmpty { MessageMediaGrid(media: media, onPreviewMedia: onPreviewMedia) }
                     if collapsible {
                         Button(action: onToggleExpand) {
