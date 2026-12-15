@@ -415,6 +415,7 @@ struct ChatView: View {
                 }
                 botPendingCardsView(pal: pal)
                 QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, errText: $sendErr)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 if showSyncIndicator {
                     HStack(spacing: 6) {

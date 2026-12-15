@@ -241,7 +241,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 }
             },
         ) { innerPadding -> Row(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding()) { Unit;
-                AnimatedVisibility(visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null, enter = fadeIn(tween(150)), exit = fadeOut(tween(120))) { Unit;
+                AnimatedVisibility(visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null, enter = expandHorizontally(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Start) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(180)), exit = shrinkHorizontally(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Start) + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(140))) { Unit;
                     if (resolvedBotId != null) {
                         Row(modifier = Modifier .width(340.dp) .fillMaxHeight()) { Unit;
                             Column(modifier = Modifier .weight(1f) .fillMaxHeight() .background(p.card)) { Unit;
