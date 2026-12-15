@@ -142,7 +142,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var isPrimary: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
     var workspaceSandbox: Bool? = nil
-    var allowedProjects: [String]?; var archivedSessions: Int?; var busy: Bool?; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
+    var allowedProjects: [String]?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
     var routineErrorCount: Int?
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }

@@ -26,3 +26,9 @@
 "la.recentTools" = "最近";
 "la.multi.working" = "%d 个 Bot 工作中";
 "la.multi.more" = "另有 %d 个工作中";
+"la.status.subBotOne" = "1 个分身工作中";
+"la.status.subBotOneNamed" = "1 个分身工作中（%@）";
+"la.status.subBotMany" = "%d 个分身工作中";
+"la.status.subBotNamedTool" = "%@：正在运行 %@";
+"la.status.subBotManyNamedTool" = "%d 个分身 · %@：%@";
+"la.status.subBotManyTool" = "%d 个分身 · 正在运行 %@";

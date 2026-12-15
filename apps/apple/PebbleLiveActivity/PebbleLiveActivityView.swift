@@ -1,6 +1,30 @@
 import ActivityKit; import SwiftUI; import WidgetKit
 private enum LiveActivityL10n {
-    static func t(_ key: String) -> String { let code = PebbleSharedStore.isEnglish ? "en" : "zh-Hans"; if let path = Bundle.main.path(forResource: code, ofType: "lproj"), let bundle = Bundle(path: path) { return bundle.localizedString(forKey: key, value: nil, table: nil) }; return Bundle.main.localizedString(forKey: key, value: nil, table: nil) }; static func format(_ key: String, _ args: CVarArg...) -> String { String(format: t(key), arguments: args) }; static func localizeStatus(_ raw: String) -> String { let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return t("la.status.thinking") }; guard !PebbleSharedStore.isEnglish else { return trimmed }; switch trimmed { case "Thinking…", "Thinking...": return t("la.status.thinking"); case "Running": return t("la.status.running"); case "Approval required": return t("la.status.approval"); case "Waiting for takeover": return t("la.status.takeover"); case "Takeover completed", "Takeover resolved": return t("la.status.takeoverDone"); case "Automation resumed": return t("la.status.resumed"); case "Completed": return t("la.status.completed"); case "Task completed", "Task finished": return t("la.status.taskDone"); default: if trimmed.hasPrefix("Running ") { let tool = String(trimmed.dropFirst("Running ".count)).trimmingCharacters(in: .whitespacesAndNewlines); if !tool.isEmpty { return format("la.status.runningTool", tool) } }; return trimmed } }
+    static func t(_ key: String) -> String { let code = PebbleSharedStore.isEnglish ? "en" : "zh-Hans"; if let path = Bundle.main.path(forResource: code, ofType: "lproj"), let bundle = Bundle(path: path) { return bundle.localizedString(forKey: key, value: nil, table: nil) }; return Bundle.main.localizedString(forKey: key, value: nil, table: nil) }; static func format(_ key: String, _ args: CVarArg...) -> String { String(format: t(key), arguments: args) }
+    static func localizeStatus(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return t("la.status.thinking") }
+        guard !PebbleSharedStore.isEnglish else { return trimmed }
+        switch trimmed {
+        case "Thinking…", "Thinking...": return t("la.status.thinking")
+        case "Running": return t("la.status.running")
+        case "Approval required": return t("la.status.approval")
+        case "Waiting for takeover": return t("la.status.takeover")
+        case "Takeover completed", "Takeover resolved": return t("la.status.takeoverDone")
+        case "Automation resumed": return t("la.status.resumed")
+        case "Completed": return t("la.status.completed")
+        case "Task completed", "Task finished": return t("la.status.taskDone")
+        case "1 sub-bot working": return t("la.status.subBotOne")
+        default:
+            if trimmed.hasPrefix("Running ") { let tool = String(trimmed.dropFirst("Running ".count)).trimmingCharacters(in: .whitespacesAndNewlines); if !tool.isEmpty { return format("la.status.runningTool", tool) } }
+            if trimmed.hasPrefix("1 sub-bot working ("), trimmed.hasSuffix(")") { let s = trimmed.index(trimmed.startIndex, offsetBy: "1 sub-bot working (".count); let e = trimmed.index(before: trimmed.endIndex); let lbl = String(trimmed[s..<e]).trimmingCharacters(in: .whitespacesAndNewlines); if !lbl.isEmpty { return format("la.status.subBotOneNamed", lbl) } }
+            if trimmed.hasSuffix(" sub-bots working"), let count = Int(String(trimmed.dropLast(" sub-bots working".count)).trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 { return format("la.status.subBotMany", count) }
+            if let r = trimmed.range(of: " sub-bots · Running "), let count = Int(String(trimmed[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 { let tool = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines); if !tool.isEmpty { return format("la.status.subBotManyTool", count, tool) } }
+            if let r = trimmed.range(of: " sub-bots · "), let count = Int(String(trimmed[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 { let rest = String(trimmed[r.upperBound...]); if let c = rest.range(of: ": ") { let lbl = String(rest[..<c.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines); let tool = String(rest[c.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines); if !lbl.isEmpty, !tool.isEmpty { return format("la.status.subBotManyNamedTool", count, lbl, tool) } } }
+            if let r = trimmed.range(of: ": Running ") { let lbl = String(trimmed[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines); let tool = String(trimmed[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines); if !lbl.isEmpty, !tool.isEmpty { return format("la.status.subBotNamedTool", lbl, tool) } }
+            return trimmed
+        }
+    }
 }
 private struct ActivityModel {
     let context: ActivityViewContext<PebbleActivityAttributes>; var isDesktop: Bool { context.attributes.kind == "desktop" }; var phase: String { context.state.phase }; var isActive: Bool { phase == "running" || phase == "takeover" || phase == "approval" }; var activeBots: [PebbleActivityAttributes.BotItem] { guard !isDesktop else { return [] }; return context.state.bots ?? [] }; var activeBotCount: Int { max(context.state.totalActiveBots ?? 0, activeBots.count) }; var isMultiBot: Bool { !isDesktop && isActive && activeBotCount >= 2 && activeBots.count >= 2 }; var primaryBotId: String? { if let id = context.state.botId, !id.isEmpty { return id }; if let first = activeBots.first, !first.botId.isEmpty { return first.botId }; return context.attributes.botId }; var primaryBotName: String? { if let name = context.state.botName, !name.isEmpty { return name }; if let first = activeBots.first, !first.botName.isEmpty { return first.botName }; return context.attributes.botName }

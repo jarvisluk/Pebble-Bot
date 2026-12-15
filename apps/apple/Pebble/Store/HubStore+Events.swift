@@ -415,8 +415,25 @@ extension HubStore {
             setTaskEvents(ev.taskId, existing)
             if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) { taskFetchedMaxSeq[ev.taskId] = ev.seq }
         case let .taskCompleted(task):
-            pendingTaskChunks.removeValue(forKey: task.id); upsertBotTask(task); setTaskTool(task.id, nil)
-            setTaskStreamText(task.id, nil)
+            pendingTaskChunks.removeValue(forKey: task.id)
+            let taskLabel: String = {
+                let alias = (task.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !alias.isEmpty { return alias.hasPrefix("@") ? alias : "@\(alias)" }
+                return (task.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }()
+            let rawTaskBody = task.status == "failed" ? plainPreview(task.error ?? "") : plainPreview(task.output ?? "")
+            let finishedSummary: String? = rawTaskBody.isEmpty ? nil : (taskLabel.isEmpty ? rawTaskBody : "\(taskLabel): \(rawTaskBody)")
+            upsertBotTask(task, finishedSummary: finishedSummary); setTaskTool(task.id, nil); setTaskStreamText(task.id, nil)
+            let shouldNotifyFailed = task.status == "failed" && task.delivery != "receipt"
+            let shouldNotifySilentDone = task.status == "completed" && task.delivery == "silent"
+            if (shouldNotifyFailed || shouldNotifySilentDone), !task.botId.isEmpty {
+                let botIdx = bots.firstIndex(where: { $0.id == task.botId }) ?? -1
+                let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                let botName = botObj?.displayName ?? task.botId
+                let title = taskLabel.isEmpty ? botName : "\(botName) · \(taskLabel)"
+                let fallbackBody = shouldNotifyFailed ? L.t("taskStatus_failed") : L.t("taskStatus_completed")
+                PushManager.shared.postLocalNotification(id: "task-\(task.id)", botId: task.botId, title: title, body: rawTaskBody.isEmpty ? fallbackBody : rawTaskBody, deepLink: "pebble://bot/\(enc(task.botId))", subtitle: taskLabel.isEmpty ? nil : taskLabel, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: shouldNotifyFailed ? "task_failed" : "task_completed", badgeCount: totalBadgeCount)
+            }
         case let .taskChunk(taskId, chunk):
             pendingTaskChunks[taskId, default: ""] += chunk
             scheduleTaskChunkFlush()

@@ -495,3 +495,74 @@ func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
 		tbFailIf(t, gotTools[i] != wantTools[i], "expected recentTools[%d]=%q, got %q (all=%v)", i, wantTools[i], gotTools[i], gotTools)
 	}
 }
+
+func TestManagerCloneHandoverPushToStartAndCompletionAlerts(t *testing.T) {
+	t.Parallel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.UpsertPushDevice(state.PushDevice{DeviceID: "iphone-1", Platform: "ios", Env: "sandbox", BundleID: "local.pebble.mobile", PushToken: "push-tok", LiveActivityStartToken: "start-tok", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	sender := &mockSender{}
+	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
+	defer mgr.Close()
+	clock := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	mgr.nowFunc = func() time.Time { return clock }
+
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "status": "busy"}})
+	mgr.processEvent(rawEvent{Type: "task_created", BotID: "alpha", Payload: map[string]any{"id": "tsk_wake", "botId": "alpha", "alias": "builder", "status": state.TaskStatusRunning, "delivery": state.TaskDeliveryWake}})
+	clock = clock.Add(pushToStartCooldown + time.Second)
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "status": "idle"}})
+	reqs := sender.list()
+	tbFailIf(t, len(reqs) != 2 || reqs[1].PushType != PushTypeLiveActivity || reqs[1].Token != "start-tok", "expected handover push-to-start, got %+v", reqs)
+	handoverPl, _ := reqs[1].Payload.(APNSPayload)
+	tbFailIf(t, handoverPl.APS.Event != "start" || handoverPl.APS.ContentState.StatusText != "1 sub-bot working (@builder)", "unexpected handover payload: %+v", handoverPl.APS)
+
+	if err := store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-tok")
+	clock = clock.Add(10 * time.Second)
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "alpha", Payload: map[string]any{"id": "tsk_wake", "botId": "alpha", "alias": "builder", "status": state.TaskStatusCompleted, "delivery": state.TaskDeliveryWake, "output": "All tests passed"}})
+	reqs = sender.list()
+	tbFailIf(t, len(reqs) != 3, "expected live activity end on wake completion, got %d", len(reqs))
+	endPl, _ := reqs[2].Payload.(APNSPayload)
+	tbFailIf(t, endPl.APS.Event != "end" || endPl.APS.ContentState.Summary != "@builder: All tests passed", "expected task summary in ended Live Activity, got %+v", endPl.APS.ContentState)
+
+	clock = clock.Add(1 * time.Second)
+	mgr.processEvent(rawEvent{Type: "bot_status", BotID: "alpha", Payload: map[string]any{"id": "alpha", "name": "Alpha", "status": "busy"}})
+	clock = clock.Add(2 * time.Second)
+	mgr.processEvent(rawEvent{Type: "message", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "role": "assistant", "text": "Builder finished and tests pass."}})
+	foundWakeAlert := false
+	for _, r := range sender.list() {
+		if r.PushType == PushTypeAlert {
+			if pl, ok := r.Payload.(APNSPayload); ok && pl.Kind == "bot_message" && pl.APS.Alert != nil && pl.APS.Alert.Body == "Builder finished and tests pass." {
+				foundWakeAlert = true
+			}
+		}
+	}
+	tbFailIf(t, !foundWakeAlert, "expected fast main-bot reply after wake task completion to send push alert")
+
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "alpha", Payload: map[string]any{"id": "tsk_silent", "botId": "alpha", "alias": "scanner", "status": state.TaskStatusCompleted, "delivery": state.TaskDeliverySilent, "output": "Scan complete"}})
+	mgr.processEvent(rawEvent{Type: "task_completed", BotID: "alpha", Payload: map[string]any{"id": "tsk_fail", "botId": "alpha", "alias": "deployer", "status": state.TaskStatusFailed, "delivery": state.TaskDeliveryWake, "error": "exit status 1"}})
+	foundSilent, foundFailed := false, false
+	for _, r := range sender.list() {
+		if r.PushType != PushTypeAlert {
+			continue
+		}
+		pl, _ := r.Payload.(APNSPayload)
+		if pl.Kind == "task_completed" && pl.APS.Alert != nil && pl.APS.Alert.Title == "Alpha · @scanner" && pl.APS.Alert.Body == "Scan complete" {
+			foundSilent = true
+		}
+		if pl.Kind == "task_failed" && pl.APS.Alert != nil && pl.APS.Alert.Title == "Alpha · @deployer" && pl.APS.Alert.Body == "exit status 1" {
+			foundFailed = true
+		}
+	}
+	tbFailIf(t, !foundSilent, "expected task_completed alert for silent sub-bot")
+	tbFailIf(t, !foundFailed, "expected task_failed alert for failed sub-bot")
+}
