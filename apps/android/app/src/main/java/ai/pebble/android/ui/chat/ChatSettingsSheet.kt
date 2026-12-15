@@ -31,8 +31,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.HarnessInfo
+import ai.pebble.android.data.ModelOptionChoice
+import ai.pebble.android.data.ModelOptionDescriptor
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.findGroupedModel
+import ai.pebble.android.data.groupModelVariants
+import ai.pebble.android.data.resolveHarnessDefaultModel
 import ai.pebble.android.ui.settings.ModelPickerSheet
 import ai.pebble.android.ui.settings.installedHarnessList
 import ai.pebble.android.ui.theme.BotAccent
@@ -41,6 +46,18 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import kotlinx.coroutines.launch
+
+private val THINKING_OPTION_IDS = setOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
+private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+private fun isThinkingOptionId(id: String): Boolean = id.trim().lowercase() in THINKING_OPTION_IDS
+
+private fun normalizeModelOptions(opts: Map<String, String>?): Map<String, String> =
+    opts.orEmpty().entries.mapNotNull { (k, v) ->
+        val nk = k.trim()
+        val nv = v.trim()
+        if (nk.isNotEmpty() && nv.isNotEmpty()) nk to nv else null
+    }.toMap()
 
 internal fun buildChatSettingsPatch(
     currentHarness: String,
@@ -51,6 +68,8 @@ internal fun buildChatSettingsPatch(
     nextPermMode: String,
     currentWorkspaceSandbox: Boolean = false,
     nextWorkspaceSandbox: Boolean = currentWorkspaceSandbox,
+    currentModelOptions: Map<String, String> = emptyMap(),
+    nextModelOptions: Map<String, String> = currentModelOptions,
 ): Map<String, Any?> {
     val payload = mutableMapOf<String, Any?>()
     val hCur = currentHarness.trim()
@@ -59,8 +78,12 @@ internal fun buildChatSettingsPatch(
     val mNext = nextModel.trim()
     val pCur = currentPermMode.trim()
     val pNext = nextPermMode.trim()
-    if (hNext.isNotEmpty() && hNext != hCur) { payload["harness"] = hNext }
+    val oCur = normalizeModelOptions(currentModelOptions)
+    val oNext = normalizeModelOptions(nextModelOptions)
+    val harnessChanged = hNext.isNotEmpty() && hNext != hCur
+    if (harnessChanged) { payload["harness"] = hNext }
     if (mNext != mCur) { payload["model"] = mNext }
+    if ((harnessChanged && oNext.isNotEmpty()) || (!harnessChanged && oNext != oCur)) { payload["modelOptions"] = oNext }
     if (pNext.isNotEmpty() && pNext != pCur) { payload["permissionMode"] = pNext }
     if (nextWorkspaceSandbox != currentWorkspaceSandbox) { payload["workspaceSandbox"] = nextWorkspaceSandbox }
     return payload
@@ -77,22 +100,34 @@ internal fun ChatSettingsSheet(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
+    fun resolvedAutoRotateFor(h: String): Boolean {
+        val k = h.trim()
+        if (k.isNotEmpty()) {
+            store.settings?.sessionContext?.harnessAutoRotate?.get(k)?.let { return it }
+        }
+        return store.settings?.sessionContext?.autoRotate != false
+    }
+
     val initialHarness = remember(botId) {
         bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }
     }
     val initialExplicitModel = remember(botId) {
         if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
     }
+    val initialModelOptions = remember(botId) { normalizeModelOptions(bot?.modelOptions) }
     val initialPermMode = remember(botId) { store.clampPermissionMode(bot?.permissionMode, initialHarness) }
     val initialWorkspaceSandbox = remember(botId) { bot?.workspaceSandbox == true }
 
     var draftHarness by remember(botId) { mutableStateOf(initialHarness) }
     var draftModel by remember(botId) { mutableStateOf(initialExplicitModel) }
+    var draftModelOptions by remember(botId) { mutableStateOf(initialModelOptions) }
     var draftPermMode by remember(botId) { mutableStateOf(initialPermMode) }
     var draftWorkspaceSandbox by remember(botId) { mutableStateOf(initialWorkspaceSandbox) }
+    var draftAutoRotate by remember(botId) { mutableStateOf(resolvedAutoRotateFor(initialHarness)) }
     var saving by remember(botId) { mutableStateOf(false) }
     var err by remember(botId) { mutableStateOf("") }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
+    var openOptionMenuId by remember(botId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         if (store.settings == null) runCatching { store.loadSettings() }
@@ -105,6 +140,7 @@ internal fun ChatSettingsSheet(
             if (resolved.isNotEmpty()) {
                 draftHarness = resolved
                 draftPermMode = store.clampPermissionMode(draftPermMode, resolved)
+                draftAutoRotate = resolvedAutoRotateFor(resolved)
             }
         }
     }
@@ -127,7 +163,34 @@ internal fun ChatSettingsSheet(
 
     val supportedModes = store.supportedPermissionModes(draftHarness)
     val effectiveDraftPerm = store.clampPermissionMode(draftPermMode, draftHarness)
+    val draftGroupedModels = remember(store.models[draftHarness], store.modelsGeneration, draftHarness) {
+        groupModelVariants(store.models[draftHarness])
+    }
+    val effectiveDraftModel = draftModel.ifEmpty { resolveHarnessDefaultModel(draftHarness, store.settings) }
+    val activeThinkingMatch = remember(draftGroupedModels, effectiveDraftModel) {
+        findGroupedModel(draftGroupedModels, effectiveDraftModel)?.takeIf { it.group.hasVariants }
+    }
+    val draftHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == draftHarness }
+    val visibleOptionDescriptors = remember(draftHarnessInfo, activeThinkingMatch) {
+        draftHarnessInfo?.modelOptions.orEmpty().filter { !(activeThinkingMatch != null && isThinkingOptionId(it.id)) }
+    }
+    fun optionLabel(opt: ModelOptionDescriptor): String {
+        val key = "modelOption_${opt.id}"
+        val tr = store.t(key)
+        if (tr != key) return tr
+        if (isThinkingOptionId(opt.id)) return store.t("thinkingLevel")
+        return opt.label?.takeIf { it.isNotBlank() } ?: opt.id
+    }
+    fun optionChoiceLabel(choice: ModelOptionChoice, thinking: Boolean): String {
+        if (thinking) {
+            val low = choice.value.trim().lowercase()
+            if (low in KNOWN_THINKING_LEVELS) return store.t("thinkingLevel_$low")
+        }
+        return choice.label?.takeIf { it.isNotBlank() } ?: choice.value
+    }
+
     val showSandboxOption = onCustomSave == null
+    val showAutoRotateOption = onCustomSave == null && draftHarness.isNotEmpty()
     val sandboxSupported = store.supportsNativeSandbox(draftHarness)
     val effectiveDraftSandbox = if (sandboxSupported) draftWorkspaceSandbox else false
 
@@ -135,6 +198,7 @@ internal fun ChatSettingsSheet(
     val currentBotExplicitModel = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim()
     val currentBotPermMode = store.clampPermissionMode(bot?.permissionMode, currentBotHarness.ifEmpty { draftHarness })
     val currentBotWorkspaceSandbox = bot?.workspaceSandbox == true
+    val currentBotModelOptions = normalizeModelOptions(bot?.modelOptions)
 
     val pendingPatch = buildChatSettingsPatch(
         currentHarness = currentBotHarness,
@@ -145,20 +209,31 @@ internal fun ChatSettingsSheet(
         nextPermMode = effectiveDraftPerm,
         currentWorkspaceSandbox = currentBotWorkspaceSandbox,
         nextWorkspaceSandbox = if (showSandboxOption) effectiveDraftSandbox else currentBotWorkspaceSandbox,
+        currentModelOptions = currentBotModelOptions,
+        nextModelOptions = draftModelOptions,
     )
-    val hasChanges = pendingPatch.isNotEmpty()
+    val origAutoRotate = resolvedAutoRotateFor(draftHarness)
+    val autoRotateChanged = showAutoRotateOption && draftAutoRotate != origAutoRotate
+    val hasChanges = pendingPatch.isNotEmpty() || autoRotateChanged
 
     fun save() {
         if (saving) return
-        if (pendingPatch.isEmpty()) { onDismiss(); return }
+        if (!hasChanges) { onDismiss(); return }
         err = ""
         saving = true
         scope.launch {
             try {
-                if (onCustomSave != null) {
-                    onCustomSave(pendingPatch)
-                } else {
-                    store.updateBot(botId, pendingPatch)
+                if (pendingPatch.isNotEmpty()) {
+                    if (onCustomSave != null) {
+                        onCustomSave(pendingPatch)
+                    } else {
+                        store.updateBot(botId, pendingPatch)
+                    }
+                }
+                if (autoRotateChanged) {
+                    val nextMap = store.settings?.sessionContext?.harnessAutoRotate.orEmpty().toMutableMap()
+                    nextMap[draftHarness.trim()] = draftAutoRotate
+                    store.saveSessionContextPatch(mapOf("harnessAutoRotate" to nextMap))
                 }
                 onDismiss()
             } catch (e: Throwable) {
@@ -169,9 +244,74 @@ internal fun ChatSettingsSheet(
         }
     }
 
-    val optionsSlot: (@Composable () -> Unit)? = if (supportedModes.size > 1 || showSandboxOption) {
+    val optionsSlot: (@Composable () -> Unit)? = if (visibleOptionDescriptors.isNotEmpty() || supportedModes.size > 1 || showSandboxOption || showAutoRotateOption) {
         {
+            var hasPrevOpt = false
+            visibleOptionDescriptors.forEach { opt ->
+                if (hasPrevOpt) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
+                }
+                val lbl = optionLabel(opt)
+                if (opt.kind == "boolean") {
+                    val checked = draftModelOptions[opt.id]?.lowercase() == "true"
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(text = lbl, color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        PebbleSwitch(
+                            checked = checked,
+                            enabled = !saving,
+                            onCheckedChange = { on ->
+                                draftModelOptions = if (on) draftModelOptions + (opt.id to "true") else draftModelOptions - opt.id
+                            },
+                        )
+                    }
+                } else {
+                    val thinkingOpt = isThinkingOptionId(opt.id)
+                    val curVal = draftModelOptions[opt.id].orEmpty()
+                    val curChoice = opt.choices.orEmpty().firstOrNull { it.value == curVal }
+                    val curLabel = if (curVal.isEmpty()) store.t("defaultModelLabel") else if (curChoice != null) optionChoiceLabel(curChoice, thinkingOpt) else curVal
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = lbl, color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { openOptionMenuId = opt.id }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                Text(text = curLabel, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.width(2.dp))
+                                Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = lbl, tint = p.mute, modifier = Modifier.size(16.dp))
+                            }
+                            DropdownMenu(expanded = openOptionMenuId == opt.id, onDismissRequest = { openOptionMenuId = null }, containerColor = p.card) {
+                                DropdownMenuItem(
+                                    text = { Text(text = store.t("defaultModelLabel"), color = p.text, fontSize = PebbleFont.body, fontWeight = if (curVal.isEmpty()) FontWeight.SemiBold else FontWeight.Normal) },
+                                    trailingIcon = if (curVal.isEmpty()) {
+                                        { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp)) }
+                                    } else { null },
+                                    onClick = { draftModelOptions = draftModelOptions - opt.id; openOptionMenuId = null },
+                                )
+                                opt.choices.orEmpty().forEach { choice ->
+                                    val active = curVal == choice.value
+                                    DropdownMenuItem(
+                                        text = { Text(text = optionChoiceLabel(choice, thinkingOpt), color = p.text, fontSize = PebbleFont.body, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) },
+                                        trailingIcon = if (active) {
+                                            { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp)) }
+                                        } else { null },
+                                        onClick = { draftModelOptions = draftModelOptions + (opt.id to choice.value); openOptionMenuId = null },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                hasPrevOpt = true
+            }
             if (supportedModes.size > 1) {
+                if (hasPrevOpt) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -207,9 +347,10 @@ internal fun ChatSettingsSheet(
                         }
                     }
                 }
+                hasPrevOpt = true
             }
             if (showSandboxOption) {
-                if (supportedModes.size > 1) {
+                if (hasPrevOpt) {
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
                 }
                 Row(
@@ -219,15 +360,47 @@ internal fun ChatSettingsSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(text = store.t("botWorkspaceSandbox"), color = if (sandboxSupported) p.text else p.mute, fontSize = PebbleFont.body)
-                        Text(text = store.t(if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported"), color = p.mute, fontSize = PebbleFont.caption)
+                        Text(
+                            text = store.t(if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
                     }
-                    PebbleSwitch(checked = effectiveDraftSandbox, enabled = sandboxSupported, onCheckedChange = { draftWorkspaceSandbox = it })
+                    PebbleSwitch(
+                        checked = effectiveDraftSandbox,
+                        enabled = sandboxSupported,
+                        onCheckedChange = { draftWorkspaceSandbox = it },
+                    )
+                }
+                hasPrevOpt = true
+            }
+            if (showAutoRotateOption) {
+                if (hasPrevOpt) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), thickness = 0.5.dp, color = p.s2)
+                }
+                val hLabel = draftHarnessInfo?.title ?: draftHarness
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(text = store.t("harnessAutoRotate"), color = p.text, fontSize = PebbleFont.body)
+                        Text(
+                            text = store.t("harnessAutoRotateHint", mapOf("harness" to hLabel)),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
+                    }
+                    PebbleSwitch(
+                        checked = draftAutoRotate,
+                        enabled = !saving,
+                        onCheckedChange = { draftAutoRotate = it },
+                    )
                 }
             }
         }
-    } else {
-        null
-    }
+    } else null
 
     ModelPickerSheet(
         store = store,
@@ -246,12 +419,26 @@ internal fun ChatSettingsSheet(
         searchTestTag = "chatSettings.search",
         onDismiss = onDismiss,
         onDraftChange = { nextH, nextM ->
+            if (nextH != draftHarness) {
+                draftModelOptions = emptyMap()
+                draftAutoRotate = resolvedAutoRotateFor(nextH)
+            }
             draftHarness = nextH
             draftModel = nextM
             draftPermMode = store.clampPermissionMode(draftPermMode, nextH)
-            if (!store.supportsNativeSandbox(nextH)) draftWorkspaceSandbox = false
+            if (!store.supportsNativeSandbox(nextH)) {
+                draftWorkspaceSandbox = false
+            }
         },
-        onSelectHarnessModel = { _, _ -> save() },
+        onSelectHarnessModel = { finalH, finalM ->
+            if (finalH != draftHarness) {
+                draftModelOptions = emptyMap()
+                draftAutoRotate = resolvedAutoRotateFor(finalH)
+            }
+            draftHarness = finalH
+            draftModel = finalM
+            save()
+        },
         headerOptions = optionsSlot,
     )
 }

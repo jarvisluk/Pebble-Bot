@@ -443,6 +443,9 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 				}
 				switch p.Kind {
 				case principalAdmin:
+					if service == "git-receive-pack" && s.hub != nil {
+						_ = s.hub.EnsureKnownProjectMirror(r.Context(), projectID)
+					}
 					return project.SmartHTTPAuth{AuthorizedNodeID: "", RefNamespace: refNS, AllowWrite: true}, nil
 				case principalDevice:
 					boundNodeID := strings.TrimSpace(p.NodeID)
@@ -483,6 +486,83 @@ func needsLocalGitProxy(peerURL, base string) bool {
 		strings.HasPrefix(trimmed, "mesh://") ||
 		strings.EqualFold(base, "http://tailcat.local") ||
 		strings.EqualFold(base, "http://mesh.local")
+}
+func startLocalGitProxy(peerURL, base string, transport http.RoundTripper) (string, func(), error) {
+	if !needsLocalGitProxy(peerURL, base) {
+		return base, func() {}, nil
+	}
+	upstream, uerr := url.Parse(base)
+	if uerr != nil {
+		return "", nil, uerr
+	}
+	ln, lerr := net.Listen("tcp", "127.0.0.1:0")
+	if lerr != nil {
+		return "", nil, lerr
+	}
+	rp := &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = upstream.Scheme
+			pr.Out.URL.Host = upstream.Host
+			pr.Out.Host = upstream.Host
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	cleanup := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(sctx)
+		cancel()
+	}
+	return "http://" + ln.Addr().String(), cleanup, nil
+}
+func (s *HTTPServer) pushProjectMirrorToPeers(ctx context.Context, projectID, refNamespace, sourceNodeID string) {
+	if s.hub == nil {
+		return
+	}
+	peers := s.configuredPeerHosts()
+	if len(peers) == 0 {
+		return
+	}
+	selfHostID := s.selfHostID()
+	var wg sync.WaitGroup
+	for _, peer := range peers {
+		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
+			continue
+		}
+		wg.Add(1)
+		go func(p config.SyncPeerConfig) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			_ = s.pushPeerProjectMirror(ctx, p, projectID, refNamespace, sourceNodeID)
+		}(peer)
+	}
+	wg.Wait()
+}
+func (s *HTTPServer) pushPeerProjectMirror(ctx context.Context, peer config.SyncPeerConfig, projectID, refNamespace, sourceNodeID string) error {
+	if s.hub == nil {
+		return nil
+	}
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	gitBase, proxyCleanup, err := startLocalGitProxy(peer.URL, base, cli.Transport)
+	if err != nil {
+		return err
+	}
+	defer proxyCleanup()
+	return s.hub.PushProjectMirrorToPeer(ctx, gitBase, tok, projectID, refNamespace, sourceNodeID)
 }
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
@@ -528,39 +608,10 @@ func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer 
 	if !needSync {
 		return 0, nil
 	}
-	gitBase := base
-	if needsLocalGitProxy(peer.URL, base) {
-		upstream, uerr := url.Parse(base)
-		if uerr != nil {
-			return 0, uerr
-		}
-		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
-		if lerr != nil {
-			return 0, lerr
-		}
-		rp := &httputil.ReverseProxy{
-			Transport:     cli.Transport,
-			FlushInterval: -1,
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.Out.URL.Scheme = upstream.Scheme
-				pr.Out.URL.Host = upstream.Host
-				pr.Out.Host = upstream.Host
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
-				if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
-					return
-				}
-				w.WriteHeader(http.StatusBadGateway)
-			},
-		}
-		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
-		go func() { _ = srv.Serve(ln) }()
-		defer func() {
-			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = srv.Shutdown(sctx)
-			cancel()
-		}()
-		gitBase = "http://" + ln.Addr().String()
+	gitBase, proxyCleanup, err := startLocalGitProxy(peer.URL, base, cli.Transport)
+	if err != nil {
+		return 0, err
 	}
+	defer proxyCleanup()
 	return s.hub.SyncProjectMirrorsFromPeerWithDigests(ctx, gitBase, tok, peerDigests, hasDigests)
 }

@@ -31,6 +31,9 @@ func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
 		if _, exists := raw["harnessDefaultTtlSec"]; exists && len(p.SessionContextConfig.HarnessDefaultTTLSec) == 0 {
 			p.SessionContextConfig.ClearHarnessDefaultTTL = true
 		}
+		if _, exists := raw["harnessAutoRotate"]; exists && len(p.SessionContextConfig.HarnessAutoRotate) == 0 {
+			p.SessionContextConfig.ClearHarnessAutoRotate = true
+		}
 	}
 	return nil
 }

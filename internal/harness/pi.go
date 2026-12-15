@@ -575,6 +575,9 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		args = append(args, "--session-id", sessionID)
 	}
 	modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
+	if thinkingLevel == "" {
+		thinkingLevel = strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+	}
 	if modelArg != "" {
 		args = append(args, "--model", modelArg)
 	}
@@ -804,6 +807,9 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	if bot.Model != "" && bot.Model != p.model {
 		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
+		if thinkingLevel == "" {
+			thinkingLevel = strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+		}
 		prevModelArg, prevThinking := splitPiModelThinking(p.model)
 		if thinkingLevel == "" && prevThinking != "" {
 			thinkingLevel = piDefaultThinkingLevel

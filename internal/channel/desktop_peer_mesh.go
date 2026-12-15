@@ -219,6 +219,54 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported clipboard action"})
 	}
 }
+const peerMeshDirectUpgradeCooldown = 30 * time.Second
+
+func (s *HTTPServer) maybeUpgradePeerToDirectLANAsync(mn *mesh.Node, p config.SyncPeerConfig, remotePeer mesh.PeerID) {
+	if s == nil || mn == nil || remotePeer.IsZero() {
+		return
+	}
+	curAddr := mn.PeerRemoteAddr(remotePeer)
+	if curAddr == nil {
+		return
+	}
+	if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
+		return
+	}
+	now := time.Now()
+	s.peerMeshMu.Lock()
+	if s.peerMeshUpgradeAt == nil {
+		s.peerMeshUpgradeAt = make(map[mesh.PeerID]time.Time)
+	}
+	if last, ok := s.peerMeshUpgradeAt[remotePeer]; ok && now.Sub(last) < peerMeshDirectUpgradeCooldown {
+		s.peerMeshMu.Unlock()
+		return
+	}
+	s.peerMeshUpgradeAt[remotePeer] = now
+	s.peerMeshMu.Unlock()
+
+	baseCtx := s.serverBaseContext()
+	if baseCtx == nil || baseCtx.Err() != nil {
+		return
+	}
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		uctx, ucancel := context.WithTimeout(baseCtx, 1200*time.Millisecond)
+		upgraded := mn.UpgradePeerToDirectLAN(uctx, remotePeer)
+		ucancel()
+		if !upgraded && baseCtx.Err() == nil {
+			pctx, pcancel := context.WithTimeout(baseCtx, 2*time.Second)
+			_ = s.probePeerClusterStatus(pctx, p)
+			pcancel()
+			if baseCtx.Err() == nil {
+				uctx2, ucancel2 := context.WithTimeout(baseCtx, 1200*time.Millisecond)
+				_ = mn.UpgradePeerToDirectLAN(uctx2, remotePeer)
+				ucancel2()
+			}
+		}
+	}()
+}
+
 func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID string) (*DesktopMeshBridge, *mesh.Node, config.SyncPeerConfig, mesh.PeerID, bool) {
 	if s == nil || s.hub == nil {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
@@ -237,27 +285,7 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	if curAddr := mn.PeerRemoteAddr(remotePeer); curAddr != nil {
-		if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls != tunnel.ClassLAN && cls != tunnel.ClassLoopback {
-			uctx, ucancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-			upgraded := mn.UpgradePeerToDirectLAN(uctx, remotePeer)
-			ucancel()
-			if !upgraded {
-				pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
-				_ = s.probePeerClusterStatus(pctx, p)
-				pcancel()
-				uctx2, ucancel2 := context.WithTimeout(ctx, 1200*time.Millisecond)
-				_ = mn.UpgradePeerToDirectLAN(uctx2, remotePeer)
-				ucancel2()
-			}
-		}
-	}
-	pingCtx, pingCancel := context.WithTimeout(ctx, 3*time.Second)
-	_, perr := mn.Ping(pingCtx, remotePeer)
-	pingCancel()
-	if perr != nil {
-		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
-	}
+	s.maybeUpgradePeerToDirectLANAsync(mn, p, remotePeer)
 	return bridge, mn, p, remotePeer, true
 }
 func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/hub"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -25,7 +26,8 @@ func (s *HTTPServer) handleBotPreflight(w http.ResponseWriter, r *http.Request) 
 
 func (s *HTTPServer) handleBotBootstrap(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
-	if s.isBotPrivateForPrincipal(botID, authPrincipalFromRequest(r)) {
+	p := authPrincipalFromRequest(r)
+	if s.isBotPrivateForPrincipal(botID, p) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot is private"})
 		return
 	}
@@ -36,6 +38,13 @@ func (s *HTTPServer) handleBotBootstrap(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
+	}
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if _, ok := s.hub.GetBot(botID); ok {
+			if !s.requireCrossBotApproval(w, r, p, botID, "bootstrap_bot", fmt.Sprintf("Bootstrap runtime on %q", botID), fmt.Sprintf("Bot %q requests permission to run runtime bootstrap on bot %q.", p.BotID, botID), map[string]any{"setupCommand": strings.TrimSpace(body.SetupCommand), "force": body.Force}, true) {
+				return
+			}
+		}
 	}
 	res, err := s.hub.EnsureBotRuntimeReady(r.Context(), botID, strings.TrimSpace(body.SetupCommand), body.EnvRefs, body.Force)
 	if err != nil {

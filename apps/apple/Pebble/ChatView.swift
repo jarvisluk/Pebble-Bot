@@ -116,6 +116,11 @@ struct ChatView: View {
                 hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
                 let cachedCmds = hub.cachedCommands(for: botId)
                 if !cachedCmds.isEmpty && commands != cachedCmds { commands = cachedCmds }
+                let hasWarmMessages = hub.isConnected && !(hub.msgs[botId]?.isEmpty ?? true)
+                if hasWarmMessages {
+                    try? await Task.sleep(for: .milliseconds(280))
+                    guard !Task.isCancelled else { return }
+                }
                 await hub.loadMessagesWithRetry(botId)
                 guard hub.isConnected, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)

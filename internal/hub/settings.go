@@ -481,6 +481,13 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	if sc != nil && sc.HasExplicitContextWindow() {
 		explicitWindow = sc.ContextWindowTokens
 	}
+	var harnessAutoRotate map[string]bool
+	if sc != nil && len(sc.HarnessAutoRotate) > 0 {
+		harnessAutoRotate = make(map[string]bool, len(sc.HarnessAutoRotate))
+		for k, v := range sc.HarnessAutoRotate {
+			harnessAutoRotate[k] = v
+		}
+	}
 	var harnessTTL map[string]int
 	if sc != nil && len(sc.HarnessDefaultTTLSec) > 0 {
 		harnessTTL = make(map[string]int, len(sc.HarnessDefaultTTLSec))
@@ -490,7 +497,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 			}
 		}
 	}
-	return &config.SessionContextConfig{AutoRotate: &autoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
+	return &config.SessionContextConfig{AutoRotate: &autoRotate, HarnessAutoRotate: harnessAutoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
 }
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {

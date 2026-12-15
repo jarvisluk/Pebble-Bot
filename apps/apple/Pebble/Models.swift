@@ -7,9 +7,11 @@ struct ServerInfo: Codable, Equatable {
     var clientSameHost: Bool? = nil
     var capabilities: [String]?
 }
+struct ModelOptionChoice: Codable, Hashable { var value: String; var label: String? }
+struct ModelOptionDescriptor: Codable, Identifiable, Hashable { var id: String; var label: String?; var kind: String; var choices: [ModelOptionChoice]?; var defaultValue: String? }
 struct SessionContextConfig: Codable, Equatable, Hashable {
-    var autoRotate: Bool?; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
-    var hasAnyField: Bool { autoRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
+    var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
+    var hasAnyField: Bool { autoRotate != nil || harnessAutoRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
 }
 struct SessionRecord: Codable, Hashable { var sessionId: String?; var turnCount: Int?; var totalCostUsd: Double?; var lastCacheReadTokens: Int?; var lastCacheWriteTokens: Int?; var lastContextTokens: Int?; var lastContextWindowTokens: Int?; var contextWindowTokens: Int?; var lastCacheTouchAt: String?; var effectiveTtlSec: Int?; var effectiveTtlSource: String?; var provider: String? }
 struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
@@ -138,7 +140,7 @@ struct QueuedItem: Codable, Identifiable, Hashable {
     var isUserItem: Bool { resolvedKind == "user" }; var isEditable: Bool { editable ?? isUserItem }
 }
 struct BotStatus: Codable, Identifiable, Hashable {
-    var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?
+    var id: String; var name: String?; var tag: String?; var description: String?; var avatar: String?; var color: String?; var workspace: String?; var harness: String?; var model: String?; var modelOptions: [String: String]? = nil
     var isPrimary: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
     var workspaceSandbox: Bool? = nil
@@ -237,7 +239,7 @@ struct PermissionCapabilities: Codable, Hashable {
 struct HarnessInstallInfo: Codable, Hashable { var command: String?; var url: String? }
 struct HarnessPeerRef: Codable, Identifiable, Hashable { var id: String; var name: String; var isSelf: Bool?; var online: Bool }
 struct HarnessInfo: Codable, Identifiable, Hashable {
-    var id: String; var label: String?; var defaultModel: String?; var installed: Bool?; var binaryPath: String?; var authStatus: String?; var authDetail: String?; var requiresLogin: Bool?; var canAutoInstall: Bool?; var category: String?; var summary: String?; var supportsCompact: Bool?; var install: HarnessInstallInfo?; var permissions: PermissionCapabilities?
+    var id: String; var label: String?; var defaultModel: String?; var installed: Bool?; var binaryPath: String?; var authStatus: String?; var authDetail: String?; var requiresLogin: Bool?; var canAutoInstall: Bool?; var category: String?; var summary: String?; var supportsCompact: Bool?; var install: HarnessInstallInfo?; var permissions: PermissionCapabilities?; var modelOptions: [ModelOptionDescriptor]? = nil
     var permissionCapabilities: PermissionCapabilities? = nil; var meshReadyPeers: [HarnessPeerRef]? = nil; var meshInstalledPeers: [HarnessPeerRef]? = nil; var title: String { (label ?? "").isEmpty ? id : label! }; var isAvailableInMesh: Bool { installed == true || !(meshInstalledPeers ?? []).isEmpty }; var supportedModes: [String] { PermissionModes.sanitizeList(permissions?.modes ?? permissionCapabilities?.modes) }; var supportsNativeSandbox: Bool { (permissions?.supportsNativeSandbox ?? permissionCapabilities?.supportsNativeSandbox) == true }
 }
 struct PeerHarnessesResponse: Codable { var peerId: String?; var harnesses: [HarnessInfo]? }

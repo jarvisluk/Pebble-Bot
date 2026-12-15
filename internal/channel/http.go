@@ -127,6 +127,7 @@ type HTTPServer struct {
 	meshBridge                                          *DesktopMeshBridge
 	peerMeshMu                                          sync.Mutex
 	peerMeshEndpoints                                   map[string]peerMeshEndpoint
+	peerMeshUpgradeAt                                   map[mesh.PeerID]time.Time
 	activeMeshSync                                      map[mesh.PeerID]int
 	lastMeshSync                                        *MeshSyncSnapshot
 	meshOnboard                                         meshOnboardingState
@@ -586,6 +587,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SetPeerMirrorPushFunc(s.pushProjectMirrorToPeers)
 		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
 		h.SetPostExecutionSyncHook(s.triggerAsyncWorkspaceSync)
 		h.SetOnLocalLiveEvent(s.enqueueLiveSyncEvent)

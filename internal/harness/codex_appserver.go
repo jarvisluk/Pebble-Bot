@@ -33,8 +33,8 @@ func isCodexAppServerUnsupportedErr(err error) bool {
 type codexAppProc struct {
 	*lineProc
 	acpTurnState
-	binary, workspace, threadID, model, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
-	workspaceSandbox                                                                                             bool
+	binary, workspace, threadID, model, effort, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
+	workspaceSandbox, fastMode                                                                                           bool
 	envDigest                                                                                                    string
 	readOnlyPaths                                                                                                map[string]struct{}
 	needsInstructions, hasTotalBaseline                                                                          bool
@@ -69,24 +69,32 @@ func (p *codexAppProc) kill() {
 }
 func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), error) {
 	bot, mode, envDigest := opts.Bot, EffectivePermissionMode(opts), poolEnvDigest(opts)
+	_, effort, fastMode := resolveCodexModelOptions(bot)
 	agent, explicitDefault := strings.TrimSpace(bot.Agent), strings.EqualFold(strings.TrimSpace(bot.Model), "default")
 	return h.pool.acquire(bot.ID, func(p *codexAppProc) bool {
 		if explicitDefault && p.model != "" {
 			return false
 		}
-		return p.binary == bin && p.workspace == bot.Workspace && p.agent == agent && opts.SessionID != "" && p.threadID == opts.SessionID && p.permissionMode == mode && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+		return p.binary == bin && p.workspace == bot.Workspace && p.effort == effort && p.fastMode == fastMode && p.agent == agent && opts.SessionID != "" && p.threadID == opts.SessionID && p.permissionMode == mode && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
 	},
 		func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, false) },
 	)
 }
 func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts RunOptions, ephemeral bool) (*codexAppProc, error) {
 	bot := opts.Bot
+	baseModel, effort, fastMode := resolveCodexModelOptions(bot)
 	iso, err := prepareCodexHome(h.stateDir, opts)
 	if err != nil {
 		return nil, err
 	}
 	args, roDirs := []string{"app-server", "--stdio"}, normalizedReadOnlyPaths(opts.ReadOnlyPaths)
 	args = append(args, codexAutoCompactConfigArgs(opts)...)
+	if effort != "" {
+		args = append(args, "-c", "model_reasoning_effort="+effort)
+	}
+	if fastMode {
+		args = append(args, "-c", "service_tier=fast")
+	}
 	var readOnlySet map[string]struct{}
 	if len(roDirs) > 0 {
 		readOnlySet = make(map[string]struct{}, len(roDirs))
@@ -113,7 +121,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: normalizeCodexModel(bot.Model), agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -158,13 +166,17 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	model, agent := normalizeCodexModel(bot.Model), strings.TrimSpace(bot.Agent)
+	model, _, fastMode := resolveCodexModelOptions(bot)
+	agent := strings.TrimSpace(bot.Agent)
 	var res json.RawMessage
 	var err error
 	if !ephemeral && opts.SessionID != "" {
 		params := map[string]any{"threadId": opts.SessionID, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode}
 		if model != "" {
 			params["model"] = model
+		}
+		if fastMode {
+			params["serviceTier"] = "fast"
 		}
 		if agent != "" {
 			params["agent"] = agent
@@ -189,6 +201,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		params := map[string]any{"cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode, "ephemeral": ephemeral}
 		if model != "" {
 			params["model"] = model
+		}
+		if fastMode {
+			params["serviceTier"] = "fast"
 		}
 		if agent != "" {
 			params["agent"] = agent

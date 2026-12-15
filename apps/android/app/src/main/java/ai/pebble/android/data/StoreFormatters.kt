@@ -12,9 +12,26 @@ data class ModelVariant(val level: String, val modelId: String)
 data class GroupedModel(val id: String, val hasVariants: Boolean, val variants: List<ModelVariant>, val defaultModelId: String)
 data class MatchedModelVariant(val group: GroupedModel, val variant: ModelVariant)
 data class CompactModelDisplay(val label: String, val thinkingLevel: String?)
+data class ModelCatalogRow(val group: GroupedModel, val displayName: String, val routePrefix: String, val searchHaystack: String)
+class ModelCatalogIndex(val groups: List<GroupedModel>, val rows: List<ModelCatalogRow>, val byModelId: Map<String, MatchedModelVariant>, val groupIdByModelId: Map<String, String>, val exactLowerNames: Set<String>) {
+    companion object {
+        val EMPTY = ModelCatalogIndex(emptyList(), emptyList(), emptyMap(), emptyMap(), emptySet())
+    }
+    fun match(rawModel: String?): MatchedModelVariant? {
+        val target = rawModel.orEmpty().trim()
+        if (target.isEmpty()) return null
+        return byModelId[target]
+    }
+}
+private val modelCacheLock = Any()
+private val groupedVariantsCache = java.util.WeakHashMap<List<String>, List<GroupedModel>>()
+private val catalogIndexCache = java.util.WeakHashMap<List<String>, java.util.WeakHashMap<Map<String, String>, ModelCatalogIndex>>()
+private val emptyNamesKey: Map<String, String> = emptyMap()
 fun splitThinkingLevelSuffix(rawModel: String?): Pair<String, String>? { val s = rawModel.orEmpty().trim(); if (s.isEmpty()) return null; val sepIdx = maxOf(s.lastIndexOf('-'), s.lastIndexOf(':')); if (sepIdx <= 0 || sepIdx >= s.length - 1) return null; val base = s.substring(0, sepIdx); if (base.isEmpty() || base.endsWith('/')) return null; val suffix = s.substring(sepIdx + 1).lowercase(Locale.ROOT); if (suffix !in THINKING_LEVEL_SET) return null; return base to suffix }
 fun groupModelVariants(rawModels: List<String>?): List<GroupedModel> {
-    if (rawModels.isNullOrEmpty()) return emptyList(); val unique = ArrayList<String>(rawModels.size); val seen = HashSet<String>(rawModels.size)
+    if (rawModels.isNullOrEmpty()) return emptyList()
+    synchronized(modelCacheLock) { groupedVariantsCache[rawModels]?.let { return it } }
+    val unique = ArrayList<String>(rawModels.size); val seen = HashSet<String>(rawModels.size)
     for (raw in rawModels) { val id = raw.trim(); if (id.isNotEmpty() && seen.add(id)) { unique.add(id) } }
     if (unique.isEmpty()) return emptyList(); val suffixedByBase = HashMap<String, MutableMap<String, String>>(); val firstRawByBase = HashMap<String, String>()
     for (id in unique) { val split = splitThinkingLevelSuffix(id) ?: continue; val levelMap = suffixedByBase.getOrPut(split.first) { firstRawByBase[split.first] = id; LinkedHashMap() }; levelMap.putIfAbsent(split.second, id) }
@@ -29,14 +46,49 @@ fun groupModelVariants(rawModels: List<String>?): List<GroupedModel> {
         if (mergedBase != null) { if (!emittedBases.add(mergedBase)) continue; val levelMap = suffixedByBase[mergedBase].orEmpty(); val variants = ArrayList<ModelVariant>(levelMap.size + 1); if (mergedBase in seen) { variants.add(ModelVariant(level = "", modelId = mergedBase)) }; for (lvl in THINKING_LEVEL_ORDER) { val modelId = levelMap[lvl]; if (modelId != null) { variants.add(ModelVariant(level = lvl, modelId = modelId)) } }; var defaultId = firstRawByBase[mergedBase] ?: variants.firstOrNull()?.modelId ?: mergedBase; for (pref in THINKING_LEVEL_DEFAULT_PREFERENCE) { val hit = levelMap[pref]; if (hit != null) { defaultId = hit; break } }; out.add(GroupedModel(id = mergedBase, hasVariants = true, variants = variants, defaultModelId = defaultId)); continue }
         out.add(GroupedModel(id = id, hasVariants = false, variants = listOf(ModelVariant(level = "", modelId = id)), defaultModelId = id))
     }
+    synchronized(modelCacheLock) { groupedVariantsCache[rawModels] = out }
     return out
+}
+fun getModelCatalogIndex(rawModels: List<String>?, displayNames: Map<String, String>? = null): ModelCatalogIndex {
+    if (rawModels.isNullOrEmpty()) return ModelCatalogIndex.EMPTY
+    val namesKey = displayNames ?: emptyNamesKey
+    synchronized(modelCacheLock) { catalogIndexCache[rawModels]?.get(namesKey)?.let { return it } }
+    val groups = groupModelVariants(rawModels)
+    if (groups.isEmpty()) return ModelCatalogIndex.EMPTY
+    val rows = ArrayList<ModelCatalogRow>(groups.size)
+    val byModelId = HashMap<String, MatchedModelVariant>(groups.size * 2)
+    val groupIdByModelId = HashMap<String, String>(groups.size * 2)
+    val exactLowerNames = HashSet<String>(groups.size * 3)
+    for (group in groups) {
+        val displayName = resolveGroupDisplayName(group, displayNames)
+        val routePrefix = splitModelRoutePrefix(group.id).first
+        val parts = ArrayList<String>(group.variants.size + 2)
+        parts.add(group.id); parts.add(displayName)
+        exactLowerNames.add(group.id.lowercase(Locale.ROOT))
+        if (displayName.isNotEmpty()) exactLowerNames.add(displayName.lowercase(Locale.ROOT))
+        for (v in group.variants) {
+            if (v.modelId != group.id) parts.add(v.modelId)
+            exactLowerNames.add(v.modelId.lowercase(Locale.ROOT))
+            byModelId.putIfAbsent(v.modelId, MatchedModelVariant(group, v))
+            groupIdByModelId.putIfAbsent(v.modelId, group.id)
+        }
+        if (!byModelId.containsKey(group.id)) {
+            val def = group.variants.firstOrNull { it.modelId == group.defaultModelId } ?: group.variants.first()
+            byModelId[group.id] = MatchedModelVariant(group, def)
+        }
+        groupIdByModelId.putIfAbsent(group.id, group.id)
+        rows.add(ModelCatalogRow(group, displayName, routePrefix, parts.joinToString("\n").lowercase(Locale.ROOT)))
+    }
+    val idx = ModelCatalogIndex(groups, rows, byModelId, groupIdByModelId, exactLowerNames)
+    synchronized(modelCacheLock) { catalogIndexCache.getOrPut(rawModels) { java.util.WeakHashMap() }[namesKey] = idx }
+    return idx
 }
 fun findGroupedModel(groups: List<GroupedModel>, rawModel: String?): MatchedModelVariant? { val target = rawModel.orEmpty().trim(); if (target.isEmpty()) return null; for (group in groups) { val variant = group.variants.firstOrNull { it.modelId == target }; if (variant != null) return MatchedModelVariant(group, variant) }; for (group in groups) { if (group.id == target) { val def = group.variants.firstOrNull { it.modelId == group.defaultModelId } ?: group.variants.first(); return MatchedModelVariant(group, def) } }; return null }
 fun pickModelVariant(group: GroupedModel, preferredLevel: String?, query: String = ""): String { if (!group.hasVariants) return group.defaultModelId; val q = query.trim().lowercase(Locale.ROOT); if (q.isNotEmpty()) { val exactMatches = group.variants.filter { it.modelId.lowercase(Locale.ROOT).contains(q) && !group.id.lowercase(Locale.ROOT).contains(q) }; if (exactMatches.size == 1) return exactMatches[0].modelId }; if (!preferredLevel.isNullOrEmpty()) { val matched = group.variants.firstOrNull { it.level == preferredLevel }; if (matched != null) return matched.modelId }; return group.defaultModelId }
-fun splitCompactModelDisplay(rawModel: String?, catalogModels: List<String>?, fallback: String, displayNames: Map<String, String>? = null): CompactModelDisplay { val trimmed = rawModel.orEmpty().trim(); if (trimmed.isEmpty()) return CompactModelDisplay(fallback, null); if (!catalogModels.isNullOrEmpty()) { val groups = groupModelVariants(catalogModels); val matched = findGroupedModel(groups, trimmed); if (matched != null && matched.group.hasVariants && matched.variant.level.isNotEmpty()) { val label = resolveGroupDisplayName(matched.group, displayNames).ifEmpty { fallback }; return CompactModelDisplay(label = label, thinkingLevel = matched.variant.level) } }; val label = formatModelDisplayName(trimmed, displayNames, stripThinking = false).ifEmpty { fallback }; return CompactModelDisplay(label, null) }
+fun splitCompactModelDisplay(rawModel: String?, catalogModels: List<String>?, fallback: String, displayNames: Map<String, String>? = null): CompactModelDisplay { val trimmed = rawModel.orEmpty().trim(); if (trimmed.isEmpty()) return CompactModelDisplay(fallback, null); if (!catalogModels.isNullOrEmpty()) { val matched = getModelCatalogIndex(catalogModels, displayNames).match(trimmed); if (matched != null && matched.group.hasVariants && matched.variant.level.isNotEmpty()) { val label = resolveGroupDisplayName(matched.group, displayNames).ifEmpty { fallback }; return CompactModelDisplay(label = label, thinkingLevel = matched.variant.level) } }; val label = formatModelDisplayName(trimmed, displayNames, stripThinking = false).ifEmpty { fallback }; return CompactModelDisplay(label, null) }
 fun formatCompactModelSummary(rawModel: String?, catalogModels: List<String>?, displayNames: Map<String, String>? = null, fallback: String = "", t: (String) -> String = { L.t(it) }): String { val split = splitCompactModelDisplay(rawModel, catalogModels, fallback, displayNames); val lvl = split.thinkingLevel; return if (!lvl.isNullOrEmpty()) { "${split.label} · ${t("thinkingLevel_$lvl")}" } else { split.label } }
 data class ResolvedModelCatalog(val catalog: List<String>, val displayNames: Map<String, String>?, val matchedHarnessId: String?)
-fun resolveCatalogForModel(rawModel: String?, harness: String?, harnesses: List<HarnessInfo>, models: Map<String, List<String>>, modelNames: Map<String, Map<String, String>>): ResolvedModelCatalog { val h = harness.orEmpty().trim(); if (h.isNotEmpty()) { return ResolvedModelCatalog(catalog = models[h].orEmpty(), displayNames = modelNames[h], matchedHarnessId = h) }; val trimmed = rawModel.orEmpty().trim(); if (trimmed.isNotEmpty()) { for (info in harnesses) { val cat = models[info.id].orEmpty(); if (cat.isNotEmpty() && findGroupedModel(groupModelVariants(cat), trimmed) != null) { return ResolvedModelCatalog(catalog = cat, displayNames = modelNames[info.id], matchedHarnessId = info.id) } } }; val first = harnesses.firstOrNull(); return if (first != null) { ResolvedModelCatalog(catalog = models[first.id].orEmpty(), displayNames = modelNames[first.id], matchedHarnessId = first.id) } else { ResolvedModelCatalog(emptyList(), null, null) } }
+fun resolveCatalogForModel(rawModel: String?, harness: String?, harnesses: List<HarnessInfo>, models: Map<String, List<String>>, modelNames: Map<String, Map<String, String>>): ResolvedModelCatalog { val h = harness.orEmpty().trim(); if (h.isNotEmpty()) { return ResolvedModelCatalog(catalog = models[h].orEmpty(), displayNames = modelNames[h], matchedHarnessId = h) }; val trimmed = rawModel.orEmpty().trim(); if (trimmed.isNotEmpty()) { for (info in harnesses) { val cat = models[info.id].orEmpty(); if (cat.isNotEmpty() && getModelCatalogIndex(cat, modelNames[info.id]).match(trimmed) != null) { return ResolvedModelCatalog(catalog = cat, displayNames = modelNames[info.id], matchedHarnessId = info.id) } } }; val first = harnesses.firstOrNull(); return if (first != null) { ResolvedModelCatalog(catalog = models[first.id].orEmpty(), displayNames = modelNames[first.id], matchedHarnessId = first.id) } else { ResolvedModelCatalog(emptyList(), null, null) } }
 private val parenThinkingRegex = Regex("\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$", RegexOption.IGNORE_CASE); private val sizeTokenRegex = Regex("^\\d+(?:\\.\\d+)?[bkmt]$", RegexOption.IGNORE_CASE); private val versionPrefixTokenRegex = Regex("^[vmrk]\\d+(?:\\.\\d+)*$", RegexOption.IGNORE_CASE); private val shortIntTokenRegex = Regex("^\\d{1,2}$"); private val modelBrandTokens = mapOf("gpt" to "GPT", "oss" to "OSS", "glm" to "GLM", "deepseek" to "DeepSeek", "minimax" to "MiniMax", "chatgpt" to "ChatGPT", "openai" to "OpenAI", "ai" to "AI", "it" to "IT", "vl" to "VL", "o1" to "o1", "o3" to "o3", "o4" to "o4", "xhigh" to "Extra")
 fun stripParenthesizedThinkingLevel(label: String): String { val s = label.trim(); val stripped = s.replace(parenThinkingRegex, "").trim(); return stripped.ifEmpty { s } }
 fun splitModelRoutePrefix(rawModel: String?): Pair<String, String> { val s = rawModel.orEmpty().trim(); val slashIdx = s.lastIndexOf('/'); if (slashIdx <= 0 || slashIdx >= s.length - 1) return "" to s; return s.substring(0, slashIdx).trim() to s.substring(slashIdx + 1).trim() }

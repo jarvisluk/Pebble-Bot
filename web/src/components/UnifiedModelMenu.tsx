@@ -1,18 +1,20 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { HarnessInfo, ResolvedLang, SettingsData } from '../types';
 import {
-  findGroupedModel,
   formatCompactModelSummary,
   formatModelDisplayName,
-  groupModelVariants,
+  getModelCatalogIndex,
   pickModelVariant,
-  resolveGroupDisplayName,
   resolveHarnessDefaultModel,
   splitModelRoutePrefix,
   type GroupedModel,
+  type ModelCatalogRow,
 } from '../lib/composerModel';
 import { translate } from '../lib/i18n';
 import { HarnessIcon } from './HarnessIcon';
+
+const INITIAL_VISIBLE_ROWS = 60;
+const VISIBLE_ROWS_STEP = 60;
 
 export interface UnifiedModelMenuProps {
   title: string;
@@ -41,15 +43,47 @@ export interface UnifiedModelMenuProps {
   testIdPrefix?: string;
 }
 
+const CheckmarkIcon = (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3.5 8.5L6.5 11.5L12.5 4.8" />
+  </svg>
+);
+
 const renderCheckmark = (checked: boolean) => (
   <span className="cset-check" aria-hidden="true">
-    {checked ? (
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3.5 8.5L6.5 11.5L12.5 4.8" />
-      </svg>
-    ) : null}
+    {checked ? CheckmarkIcon : null}
   </span>
 );
+
+interface ModelOptionRowProps {
+  harnessId: string;
+  group: GroupedModel;
+  displayName: string;
+  routePrefix: string;
+  selected: boolean;
+  onPick: (harnessId: string, group: GroupedModel) => void;
+}
+
+export const ModelOptionRow = memo<ModelOptionRowProps>(({ harnessId, group, displayName, routePrefix, selected, onPick }) => (
+  <button
+    type="button"
+    role="option"
+    aria-selected={selected}
+    className={`cset-row${selected ? ' sel' : ''}`}
+    title={group.id}
+    onClick={() => onPick(harnessId, group)}
+  >
+    {routePrefix ? (
+      <span className="cset-row-stack">
+        <span className="cset-row-name">{displayName}</span>
+        <span className="cset-row-route">{routePrefix}</span>
+      </span>
+    ) : (
+      <span className="cset-row-name">{displayName}</span>
+    )}
+    {renderCheckmark(selected)}
+  </button>
+));
 
 export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   title,
@@ -90,6 +124,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     return new Set(initial ? [initial] : []);
   });
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -149,6 +184,13 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     }
   };
 
+  const handleBodyScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+      setVisibleLimit((prev) => prev + VISIBLE_ROWS_STEP);
+    }
+  }, []);
+
   const activeThinkingMatch = useMemo(() => {
     const effectiveH = draftHarness || primaryEntry?.id || '';
     const target =
@@ -162,33 +204,31 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
       ...harnesses.map((h) => h.id).filter((hid) => hid !== effectiveH),
     ];
     for (const hid of order) {
-      const groups = groupModelVariants(models[hid] || []);
-      const match = findGroupedModel(groups, target);
+      const match = getModelCatalogIndex(models[hid], modelNames[hid]).byModelId.get(target);
       if (match && match.group.hasVariants) return match;
     }
     return null;
-  }, [draftHarness, draftModel, primaryEntry, allowDefault, defaultRowModel, settings, harnesses, models]);
+  }, [draftHarness, draftModel, primaryEntry, allowDefault, defaultRowModel, settings, harnesses, models, modelNames]);
 
   const thinkingGroup = activeThinkingMatch?.group || null;
   const activeThinkingVariant = activeThinkingMatch?.variant || null;
 
   const inAnyCatalog = useMemo(() => {
     if (!draftModel) return false;
-    return harnesses.some((h) => Boolean(findGroupedModel(groupModelVariants(models[h.id] || []), draftModel)));
-  }, [draftModel, harnesses, models]);
+    return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).byModelId.has(draftModel));
+  }, [draftModel, harnesses, models, modelNames]);
 
   const matchesAnyExactCatalog = useMemo(() => {
     if (!trimmedQuery) return true;
-    return harnesses.some((h) => {
-      const hNames = modelNames[h.id];
-      return groupModelVariants(models[h.id] || []).some(
-        (g) =>
-          g.id.toLowerCase() === lowerQuery ||
-          resolveGroupDisplayName(g, hNames).toLowerCase() === lowerQuery ||
-          g.variants.some((v) => v.modelId.toLowerCase() === lowerQuery)
-      );
-    });
+    return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).exactLowerNames.has(lowerQuery));
   }, [trimmedQuery, lowerQuery, harnesses, models, modelNames]);
+
+  const handlePickModel = useCallback(
+    (harnessId: string, group: GroupedModel) => {
+      updateDraft(harnessId, pickModelVariant(group, activeThinkingVariant?.level, trimmedQuery));
+    },
+    [updateDraft, activeThinkingVariant?.level, trimmedQuery]
+  );
 
   const showFollowRow =
     allowFollowParent &&
@@ -205,23 +245,22 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   const renderModelList = (h: HarnessInfo, isPrimary: boolean) => {
     const rawCatalog = models[h.id] || [];
     const hNames = modelNames[h.id];
-    const groupedBase = groupModelVariants(rawCatalog);
+    const index = getModelCatalogIndex(rawCatalog, hNames);
     const shouldIncludeSavedCustom =
       Boolean(draftModel) &&
-      (unifiedHarnessMode ? draftHarness === h.id && !findGroupedModel(groupedBase, draftModel) : isPrimary && !inAnyCatalog);
-    const groupedWithSelected: GroupedModel[] = shouldIncludeSavedCustom
-      ? [{ id: draftModel, hasVariants: false, variants: [{ level: '', modelId: draftModel }], defaultModelId: draftModel }, ...groupedBase]
-      : groupedBase;
-    const filteredGroups = !lowerQuery
-      ? groupedWithSelected
-      : groupedWithSelected.filter((g) => {
-          const display = resolveGroupDisplayName(g, hNames).toLowerCase();
-          return (
-            g.id.toLowerCase().includes(lowerQuery) ||
-            display.includes(lowerQuery) ||
-            g.variants.some((v) => v.modelId.toLowerCase().includes(lowerQuery))
-          );
-        });
+      (unifiedHarnessMode ? draftHarness === h.id && !index.byModelId.has(draftModel) : isPrimary && !inAnyCatalog);
+    const baseRows: ModelCatalogRow[] = shouldIncludeSavedCustom
+      ? [
+          {
+            group: { id: draftModel, hasVariants: false, variants: [{ level: '', modelId: draftModel }], defaultModelId: draftModel },
+            displayName: formatModelDisplayName(draftModel, hNames),
+            routePrefix: splitModelRoutePrefix(draftModel).prefix,
+            searchHaystack: `${draftModel}\n${formatModelDisplayName(draftModel, hNames)}`.toLowerCase(),
+          },
+          ...index.rows,
+        ]
+      : index.rows;
+    const filteredRows = !lowerQuery ? baseRows : baseRows.filter((r) => r.searchHaystack.includes(lowerQuery));
 
     const resolvedDefRaw =
       defaultRowModel !== undefined && !unifiedHarnessMode
@@ -240,6 +279,17 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     const isLoading = Boolean(loadingMap[h.id]) || (isPrimary && loading);
     const isDefaultSelected = unifiedHarnessMode ? draftHarness === h.id && draftModel === '' : draftModel === '';
     const showCustomRow = showCustomModelOption && targetCustomHarness === h.id && draftModel !== trimmedQuery;
+    const selectedGroupId =
+      (!unifiedHarnessMode || harnesses.length === 1 || draftHarness === h.id) && draftModel
+        ? (index.groupIdByModelId.get(draftModel) ?? draftModel)
+        : '';
+
+    let effectiveLimit = visibleLimit;
+    if (selectedGroupId && filteredRows.length > effectiveLimit) {
+      const selIdx = filteredRows.findIndex((r) => r.group.id === selectedGroupId);
+      if (selIdx >= effectiveLimit) effectiveLimit = selIdx + 20;
+    }
+    const visibleRows = filteredRows.length > effectiveLimit ? filteredRows.slice(0, effectiveLimit) : filteredRows;
 
     return (
       <div className="cset-list" role="listbox" aria-label={h.label || h.id}>
@@ -261,37 +311,21 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
           </button>
         )}
 
-        {filteredGroups.map((group) => {
-          const matchesGroup = Boolean(draftModel) && (draftModel === group.id || group.variants.some((v) => v.modelId === draftModel));
-          const selected = matchesGroup && (!unifiedHarnessMode || harnesses.length === 1 || draftHarness === h.id);
-          const displayName = resolveGroupDisplayName(group, hNames);
-          const { prefix: routePrefix } = splitModelRoutePrefix(group.id);
-          return (
-            <button
-              key={group.id}
-              type="button"
-              role="option"
-              aria-selected={selected}
-              className={`cset-row${selected ? ' sel' : ''}`}
-              title={group.id}
-              onClick={() => updateDraft(h.id, pickModelVariant(group, activeThinkingVariant?.level, trimmedQuery))}
-            >
-              {routePrefix ? (
-                <span className="cset-row-stack">
-                  <span className="cset-row-name">{displayName}</span>
-                  <span className="cset-row-route">{routePrefix}</span>
-                </span>
-              ) : (
-                <span className="cset-row-name">{displayName}</span>
-              )}
-              {renderCheckmark(selected)}
-            </button>
-          );
-        })}
+        {visibleRows.map((row) => (
+          <ModelOptionRow
+            key={row.group.id}
+            harnessId={h.id}
+            group={row.group}
+            displayName={row.displayName}
+            routePrefix={row.routePrefix}
+            selected={Boolean(selectedGroupId) && selectedGroupId === row.group.id}
+            onPick={handlePickModel}
+          />
+        ))}
 
-        {isLoading && filteredGroups.length === 0 && <div className="cset-hint">{t('ubLoadingModels')}</div>}
+        {isLoading && filteredRows.length === 0 && <div className="cset-hint">{t('ubLoadingModels')}</div>}
 
-        {!isLoading && !showDefaultRow && filteredGroups.length === 0 && !showCustomRow && (
+        {!isLoading && !showDefaultRow && filteredRows.length === 0 && !showCustomRow && (
           <div className="cset-hint">{trimmedQuery ? t('noMatchingModels') : t('ubNoModelsFound')}</div>
         )}
 
@@ -347,7 +381,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
         </button>
       </div>
 
-      <div className="cset-body">
+      <div className="cset-body" onScroll={handleBodyScroll}>
         {(Boolean(thinkingGroup) || Boolean(headerOptions)) && (
           <div className="cset-opt-sec">
             {thinkingGroup && activeThinkingVariant && (
@@ -397,7 +431,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                 <HarnessIcon id={primaryEntry.id} />
                 <span className="cset-group-name">{primaryEntry.label || primaryEntry.id}</span>
                 {models[primaryEntry.id] !== undefined && (
-                  <span className="cset-group-count">{groupModelVariants(models[primaryEntry.id]).length}</span>
+                  <span className="cset-group-count">{getModelCatalogIndex(models[primaryEntry.id], modelNames[primaryEntry.id]).rows.length}</span>
                 )}
               </div>
               {onLoadModels && (
@@ -464,19 +498,10 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
         {otherEntries.length > 0 && (
           <div className="cset-others">
             {otherEntries.map((h) => {
-              const hModels = models[h.id] || [];
-              const hNames = modelNames[h.id];
-              const hGrouped = groupModelVariants(hModels);
-              const hasSearchHit =
-                Boolean(lowerQuery) &&
-                hGrouped.some(
-                  (g) =>
-                    g.id.toLowerCase().includes(lowerQuery) ||
-                    resolveGroupDisplayName(g, hNames).toLowerCase().includes(lowerQuery) ||
-                    g.variants.some((v) => v.modelId.toLowerCase().includes(lowerQuery))
-                );
+              const hIndex = getModelCatalogIndex(models[h.id], modelNames[h.id]);
+              const hasSearchHit = Boolean(lowerQuery) && hIndex.rows.some((r) => r.searchHaystack.includes(lowerQuery));
               const isExpanded = expandedHarnesses.has(h.id) || hasSearchHit;
-              const knownCount = models[h.id] !== undefined ? hGrouped.length : undefined;
+              const knownCount = models[h.id] !== undefined ? hIndex.rows.length : undefined;
               const isSelectedHarness = draftHarness === h.id && (unifiedHarnessMode || Boolean(draftModel));
               return (
                 <div key={h.id} className="cset-group cset-group-other">

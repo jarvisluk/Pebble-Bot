@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -565,6 +566,10 @@ func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botID, strict := r.PathValue("id"), queryBool(r, "strict")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot validate a private bot"})
+		return
+	}
 	vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer vcancel()
 	preview, err := s.hub.ValidateBotUpdate(vctx, botID, upd, strict)
@@ -578,6 +583,22 @@ func (s *HTTPServer) handleValidateBot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, preview)
 }
+func summarizeBotUpdateFields(upd hub.BotUpdate) []string {
+	raw, err := json.Marshal(upd)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
 func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 	var upd hub.BotUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&upd); err != nil {
@@ -585,9 +606,10 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
-		if !p.CanManageBots || p.TaskID != "" {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "updating bots is restricted to the primary bot during direct user turns"})
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped {
+		if p.TaskID != "" || p.BotID == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "updating bots is restricted to coordinator sessions"})
 			return
 		}
 		if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
@@ -639,6 +661,19 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			fields := summarizeBotUpdateFields(upd)
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			summary := fmt.Sprintf("Bot %q requests permission to update settings on bot %q.", p.BotID, targetName)
+			if len(fields) > 0 {
+				summary = fmt.Sprintf("Bot %q requests permission to update settings (%s) on bot %q.", p.BotID, strings.Join(fields, ", "), targetName)
+			}
+			if !s.requireCrossBotApproval(w, r, p, botID, "update_bot", fmt.Sprintf("Update bot %q", targetName), summary, map[string]any{"fields": fields}, true) {
+				return
+			}
+		}
+	}
 	st, err := s.hub.UpdateBot(botID, upd)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -657,9 +692,17 @@ func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "deleting bots is restricted to the primary bot during direct user turns"})
 			return
 		}
-		if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot delete a private bot"})
-			return
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			if targetBot.PrivateSessions && botID != p.BotID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot delete a private bot"})
+				return
+			}
+			if botID != p.BotID && !s.hub.IsPrimaryBot(botID) {
+				targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+				if !s.requireCrossBotApproval(w, r, p, botID, "delete_bot", fmt.Sprintf("Delete bot %q", targetName), fmt.Sprintf("Bot %q requests permission to move bot %q to trash.", p.BotID, targetName), nil, false) {
+					return
+				}
+			}
 		}
 		if p.BotID != "" {
 			actor = "bot:" + p.BotID
@@ -711,9 +754,17 @@ func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "restoring trashed bots is restricted to the primary bot during direct user turns"})
 			return
 		}
-		if sum, _, ok, err := s.hub.GetTrashedBot(botID); err == nil && ok && sum.PrivateSessions && botID != p.BotID {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot restore a private bot"})
-			return
+		if sum, _, ok, err := s.hub.GetTrashedBot(botID); err == nil && ok {
+			if sum.PrivateSessions && botID != p.BotID {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot restore a private bot"})
+				return
+			}
+			if botID != p.BotID {
+				targetName := cmp.Or(strings.TrimSpace(sum.Name), botID)
+				if !s.requireCrossBotApproval(w, r, p, botID, "restore_bot", fmt.Sprintf("Restore bot %q", targetName), fmt.Sprintf("Bot %q requests permission to restore bot %q from trash.", p.BotID, targetName), nil, false) {
+					return
+				}
+			}
 		}
 	}
 	st, err := s.hub.RestoreTrashedBot(botID)

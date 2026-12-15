@@ -243,3 +243,22 @@ func TestProjectSyncFetchPreservesCachedShadowWIP(t *testing.T) {
 	meta = agent.relayMetaFor("wip-proj")
 	tbFailIf(t, meta.ShadowWIP == nil || !*meta.ShadowWIP, "expected cached ShadowWIP=true preserved after fetch with nil ShadowWIP, got %+v", meta.ShadowWIP)
 }
+func TestNodeRelayMetaEffectiveAutoFastForwardDefaultsToCleanCurrent(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", project.AutoFFCleanCurrent},
+		{"  ", project.AutoFFCleanCurrent},
+		{"unknown", project.AutoFFCleanCurrent},
+		{project.AutoFFOff, project.AutoFFOff},
+		{project.AutoFFNonCurrent, project.AutoFFNonCurrent},
+		{project.AutoFFCleanCurrent, project.AutoFFCleanCurrent},
+	}
+	for _, tc := range cases {
+		m := nodeProjectRelayMeta{AutoFastForward: tc.in}
+		if got := m.effectiveAutoFastForward(); got != tc.want {
+			t.Fatalf("effectiveAutoFastForward(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

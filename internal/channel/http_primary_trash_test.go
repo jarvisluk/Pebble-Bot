@@ -10,8 +10,28 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+func waitAndReplyCrossBotApproval(t *testing.T, h *hub.Hub, callerBotID, wantToolPrefix, decision string) hub.PendingApproval {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, item := range h.ListApprovals(callerBotID) {
+			if strings.HasPrefix(item.ToolName, wantToolPrefix) {
+				if _, err := h.ReplyApproval(item.ID, decision, "", ""); err != nil {
+					t.Fatalf("ReplyApproval(%s, %s): %v", item.ID, decision, err)
+				}
+				return item
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for approval %q on bot %q (current=%+v)", wantToolPrefix, callerBotID, h.ListApprovals(callerBotID))
+	return hub.PendingApproval{}
+}
 
 func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	t.Parallel()
@@ -54,8 +74,27 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	if rec := doReq(http.MethodPost, "/api/bots", activePrimaryTok, `{"id":"esc","name":"Esc","harness":"opencode","coordinatorCanApprove":true}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("primary bot escalating coordinatorCanApprove = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPatch, "/api/bots/forge", activePrimaryTok, `{"description":"Builds Pebble"}`); rec.Code != http.StatusOK {
-		t.Fatalf("primary bot PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
+	// Cross-bot PATCH by primary bot requires human approval; reject -> 403, allow_once -> 200.
+	doReqWithApproval := func(method, path, tok, body, callerBotID, wantPrefix, decision string) (*httptest.ResponseRecorder, hub.PendingApproval) {
+		aprCh := make(chan hub.PendingApproval, 1)
+		go func() {
+			aprCh <- waitAndReplyCrossBotApproval(t, h, callerBotID, wantPrefix, decision)
+		}()
+		rec := doReq(method, path, tok, body)
+		return rec, <-aprCh
+	}
+	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", activePrimaryTok, `{"description":"Denied"}`, "assistant", "cross_bot:update_bot:forge", "reject"); rec.Code != http.StatusForbidden {
+		t.Fatalf("rejected primary bot PATCH /api/bots/forge = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", activePrimaryTok, `{"description":"Builds Pebble"}`, "assistant", "cross_bot:update_bot:forge", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved primary bot PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	// Non-primary bot can update itself without approval, and can request approval to update another non-private bot.
+	if rec := doReq(http.MethodPatch, "/api/bots/worker", nonPrimaryTok, `{"description":"Self updated"}`); rec.Code != http.StatusOK {
+		t.Fatalf("non-primary self PATCH /api/bots/worker = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if rec, _ := doReqWithApproval(http.MethodPatch, "/api/bots/forge", nonPrimaryTok, `{"description":"Worker approved"}`, "worker", "cross_bot:update_bot:forge", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved non-primary PATCH /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(http.MethodPatch, "/api/bots/secret", activePrimaryTok, `{"privateSessions":false}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("primary bot PATCH private bot = %d %s, want 403", rec.Code, rec.Body.String())
@@ -66,8 +105,14 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/bots/assistant", activePrimaryTok, ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("primary bot DELETE self = %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/forge", activePrimaryTok, ""); rec.Code != http.StatusOK {
-		t.Fatalf("primary bot DELETE /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
+	if rec, apr := doReqWithApproval(http.MethodDelete, "/api/bots/forge", activePrimaryTok, "", "assistant", "cross_bot:delete_bot:forge", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved primary bot DELETE /api/bots/forge = %d %s, want 200", rec.Code, rec.Body.String())
+	} else {
+		for _, opt := range apr.Options {
+			if opt.Kind == "allow_always" {
+				t.Fatalf("delete_bot approval should not offer allow_always, got options=%+v", apr.Options)
+			}
+		}
 	}
 	if rec := doReq(http.MethodDelete, "/api/bots/secret", adminTok, ""); rec.Code != http.StatusOK {
 		t.Fatalf("admin DELETE /api/bots/secret = %d %s, want 200", rec.Code, rec.Body.String())
@@ -85,8 +130,8 @@ func TestPrimaryBotScopedManagementAndTrashRoutes(t *testing.T) {
 	if rec := doReq(http.MethodDelete, "/api/bots/trash/forge", activePrimaryTok, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("primary permanent purge = %d %s, want 403", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/bots/trash/forge/restore", activePrimaryTok, ""); rec.Code != http.StatusOK {
-		t.Fatalf("primary restore forge = %d %s, want 200", rec.Code, rec.Body.String())
+	if rec, _ := doReqWithApproval(http.MethodPost, "/api/bots/trash/forge/restore", activePrimaryTok, "", "assistant", "cross_bot:restore_bot:forge", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved primary restore forge = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	recTrashAdmin := doReq(http.MethodGet, "/api/bots/trash", adminTok, "")
 	tbLazyF(t, recTrashAdmin.Code != http.StatusOK, "admin GET /api/bots/trash = %d %s", func() []any { return []any{recTrashAdmin.Code, recTrashAdmin.Body.String()} })

@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/hub"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,9 +69,17 @@ func (s *HTTPServer) handleDeleteStagedAttachment(w http.ResponseWriter, r *http
 }
 func (s *HTTPServer) handleMaterializeAttachment(w http.ResponseWriter, r *http.Request) {
 	botID, attID := r.PathValue("id"), r.PathValue("attId")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot attachments are private"})
 		return
+	}
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if _, ok := s.hub.GetBot(botID); ok {
+			if !s.requireCrossBotApproval(w, r, p, botID, "materialize_attachment", fmt.Sprintf("Materialize attachment on %q", botID), fmt.Sprintf("Bot %q requests permission to materialize attachment %q into bot %q workspace.", p.BotID, attID, botID), map[string]any{"attachmentId": attID}, true) {
+				return
+			}
+		}
 	}
 	res, err := s.hub.MaterializeAttachmentByID(r.Context(), botID, attID)
 	if err != nil {

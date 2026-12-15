@@ -69,6 +69,7 @@ final class HubStore {
     @ObservationIgnored var draftChannels: [String: DraftChannel] = [:]
     @ObservationIgnored var groupedModelsCache: [String: [GroupedModel]] = [:]
     @ObservationIgnored var modelCatalogRowsCache: [String: [ModelCatalogRow]] = [:]
+    @ObservationIgnored var modelCatalogIndexCache: [String: ModelCatalogIndex] = [:]
     @ObservationIgnored var compactModelDisplayCache: [String: (label: String, thinkingLevel: String?)] = [:]
     @ObservationIgnored var botsRevision: UInt64 = 0
     @ObservationIgnored var lastRevision: UInt64 = 0

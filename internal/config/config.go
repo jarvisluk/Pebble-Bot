@@ -118,6 +118,7 @@ type BotConfig struct {
 	Workspace                        string                `json:"workspace"`
 	Harness                          string                `json:"harness,omitempty"`
 	Model                            string                `json:"model,omitempty"`
+	ModelOptions                     map[string]string     `json:"modelOptions,omitempty"`
 	HarnessInherited, ModelInherited bool                  `json:"-"`
 	Agent                            string                `json:"agent,omitempty"`
 	AutoApprove                      *bool                 `json:"autoApprove,omitempty"`
@@ -137,6 +138,24 @@ type BotConfig struct {
 	SessionContext                   *SessionContextConfig `json:"sessionContext,omitempty"`
 	Env                              map[string]string     `json:"env,omitempty"`
 	Schedules                        []ScheduleConfig      `json:"schedules,omitempty"`
+}
+
+func CloneModelOptions(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if nk == "" || nv == "" {
+			continue
+		}
+		out[nk] = nv
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func NormalizeAllowedProjects(in []string) ([]string, error) {
@@ -845,17 +864,19 @@ func (m *MemoryConfig) EffectiveEmbedding() MemoryEmbedConfig {
 }
 
 type SessionContextConfig struct {
-	AutoRotate              *bool          `json:"autoRotate,omitempty"`
-	RecentMessages          *int           `json:"recentMessages,omitempty"`
-	MinRotateTokens         int            `json:"minRotateTokens,omitempty"`
-	SeedMaxChars            int            `json:"seedMaxChars,omitempty"`
-	FallbackTTLSec          int            `json:"fallbackTtlSec,omitempty"`
-	HarnessDefaultTTLSec    map[string]int `json:"harnessDefaultTtlSec,omitempty"`
-	ClearHarnessDefaultTTL  bool           `json:"-"`
-	ShowContextStats        *bool          `json:"showContextStats,omitempty"`
-	ContextWindowTokens     int            `json:"contextWindowTokens,omitempty"`
-	ClearContextWindow      bool           `json:"-"`
-	AutoCompactThresholdPct int            `json:"autoCompactThresholdPct,omitempty"`
+	AutoRotate              *bool           `json:"autoRotate,omitempty"`
+	HarnessAutoRotate       map[string]bool `json:"harnessAutoRotate,omitempty"`
+	ClearHarnessAutoRotate  bool            `json:"-"`
+	RecentMessages          *int            `json:"recentMessages,omitempty"`
+	MinRotateTokens         int             `json:"minRotateTokens,omitempty"`
+	SeedMaxChars            int             `json:"seedMaxChars,omitempty"`
+	FallbackTTLSec          int             `json:"fallbackTtlSec,omitempty"`
+	HarnessDefaultTTLSec    map[string]int  `json:"harnessDefaultTtlSec,omitempty"`
+	ClearHarnessDefaultTTL  bool            `json:"-"`
+	ShowContextStats        *bool           `json:"showContextStats,omitempty"`
+	ContextWindowTokens     int             `json:"contextWindowTokens,omitempty"`
+	ClearContextWindow      bool            `json:"-"`
+	AutoCompactThresholdPct int             `json:"autoCompactThresholdPct,omitempty"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
@@ -863,6 +884,19 @@ func (s *SessionContextConfig) IsAutoRotate() bool {
 		return true
 	}
 	return *s.AutoRotate
+}
+func (s *SessionContextConfig) IsAutoRotateForHarness(harnessKind string) bool {
+	if s != nil && len(s.HarnessAutoRotate) > 0 {
+		norm := strings.ToLower(strings.TrimSpace(harnessKind))
+		if norm != "" {
+			for k, v := range s.HarnessAutoRotate {
+				if strings.ToLower(strings.TrimSpace(k)) == norm {
+					return v
+				}
+			}
+		}
+	}
+	return s.IsAutoRotate()
 }
 func (s *SessionContextConfig) EffectiveManualTTLForHarness(harnessKind string) int {
 	if s == nil || len(s.HarnessDefaultTTLSec) == 0 {
@@ -949,6 +983,17 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *s.ShowContextStats
 			out.ShowContextStats = &v
 		}
+		if len(s.HarnessAutoRotate) > 0 {
+			cloned := make(map[string]bool, len(s.HarnessAutoRotate))
+			for k, v := range s.HarnessAutoRotate {
+				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" {
+					cloned[nk] = v
+				}
+			}
+			if len(cloned) > 0 {
+				out.HarnessAutoRotate = cloned
+			}
+		}
 		if len(s.HarnessDefaultTTLSec) > 0 {
 			cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
 			for k, v := range s.HarnessDefaultTTLSec {
@@ -966,6 +1011,25 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *override.AutoRotate
 			out.AutoRotate = &v
 		}
+		if override.ClearHarnessAutoRotate {
+			out.HarnessAutoRotate = nil
+		} else if len(override.HarnessAutoRotate) > 0 {
+			next := make(map[string]bool, len(out.HarnessAutoRotate)+len(override.HarnessAutoRotate))
+			for k, v := range out.HarnessAutoRotate {
+				next[k] = v
+			}
+			for k, v := range override.HarnessAutoRotate {
+				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" {
+					next[nk] = v
+				}
+			}
+			if len(next) == 0 {
+				out.HarnessAutoRotate = nil
+			} else {
+				out.HarnessAutoRotate = next
+			}
+		}
+		out.ClearHarnessAutoRotate = false
 		if override.RecentMessages != nil {
 			v := *override.RecentMessages
 			out.RecentMessages = &v

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -379,4 +380,79 @@ func TestMeshPeerProjectWorkspacesAggregation(t *testing.T) {
 	tbFailIf(t, mounts[0].CurrentBranch != "main" || !mounts[0].Dirty || !mounts[0].SyncEnabled, "unexpected mount git state: %+v", mounts[0])
 	tbFailIf(t, !h.peerHasProjectMount("mac-mini-5c08", "copy-strategy"), "expected peerHasProjectMount to return true for mesh peer workspace")
 	tbFailIf(t, h.peerHasProjectMount("mac-mini-5c08", "missing-proj"), "expected peerHasProjectMount to return false for unmounted project")
+}
+func TestHubLocalPushFansOutToPeerMirrorAndAutoFetchesWithoutLoop(t *testing.T) {
+	tmp := t.TempDir()
+	h1, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-a", Name: "Hub A"} })
+	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) { cfg.Node = &config.NodeConfig{ID: "hub-b", Name: "Hub B"} })
+	h1.SetProjectSyncIntervals(40*time.Millisecond, 40*time.Millisecond, time.Hour)
+	h2.SetProjectSyncIntervals(40*time.Millisecond, 40*time.Millisecond, time.Hour)
+
+	repoA := filepath.Join(tmp, "repo-a")
+	initHubTestRepo(t, repoA, "readme.txt", "v1\n")
+	repoB := filepath.Join(tmp, "repo-b")
+	runHubTestGit(t, tmp, "clone", repoA, repoB)
+
+	const peerTok = "mesh-peer-token"
+	var h2RebroadcastHubA atomic.Int32
+	h2.SetPeerMirrorPushFunc(func(ctx context.Context, projectID, refNamespace, sourceNodeID string) {
+		if sourceNodeID != "hub-b" {
+			h2RebroadcastHubA.Add(1)
+		}
+	})
+	h2GitHandler := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors: h2.Mirrors(), PathPrefix: "/api/git/",
+		Authorize: func(r *http.Request, projectID, service string) (project.SmartHTTPAuth, error) {
+			if r.Header.Get("Authorization") != "Bearer "+peerTok {
+				return project.SmartHTTPAuth{}, &project.Error{Code: project.ErrCodeWriteForbidden, Message: "bad token"}
+			}
+			if service == "git-receive-pack" {
+				_ = h2.EnsureKnownProjectMirror(r.Context(), projectID)
+			}
+			return project.SmartHTTPAuth{RefNamespace: h2.ProjectRefNamespace(projectID), AllowWrite: true}, nil
+		},
+		OnPush: func(projectID, nodeID string, updatedRefs []project.RefUpdate) {
+			h2.OnMirrorPush(projectID, nodeID, updatedRefs)
+		},
+	})
+	h2Srv := httptest.NewServer(h2GitHandler)
+	defer h2Srv.Close()
+
+	// Configure both peers with default SyncPolicy (no upstream required).
+	tbMustf(t, tbDrop1(h2.AddProject(context.Background(), ProjectCreateRequest{ID: "mesh-proj", Name: "Mesh Project", InitialMount: &ProjectInitialMount{NodeID: "local", Path: repoB}})), "h2.AddProject failed: %v")
+
+	pushErrCh := make(chan error, 8)
+	h1.SetPeerMirrorPushFunc(func(ctx context.Context, projectID, refNamespace, sourceNodeID string) {
+		pushErrCh <- h1.PushProjectMirrorToPeer(ctx, h2Srv.URL, peerTok, projectID, refNamespace, sourceNodeID)
+	})
+	tbMustf(t, tbDrop1(h1.AddProject(context.Background(), ProjectCreateRequest{ID: "mesh-proj", Name: "Mesh Project", InitialMount: &ProjectInitialMount{NodeID: "local", Path: repoA}})), "h1.AddProject failed: %v")
+
+	// Drain initial attach fan-out push from h1.
+	select {
+	case err := <-pushErrCh:
+		tbFailIf(t, err != nil, "initial peer mirror push failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial peer mirror push")
+	}
+
+	// Commit locally on Hub A (with zero upstream remote) and expect Hub B to fast-forward automatically.
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "readme.txt"), []byte("v2 from hub-a\n"), 0o644))
+	runHubTestGit(t, repoA, "add", "readme.txt")
+	runHubTestGit(t, repoA, "commit", "-m", "v2 local mesh commit")
+	v2SHA := runHubTestGit(t, repoA, "rev-parse", "HEAD")
+
+	select {
+	case err := <-pushErrCh:
+		tbFailIf(t, err != nil, "peer mirror push on commit failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for peer mirror push after local commit")
+	}
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		return runHubTestGit(t, repoB, "rev-parse", "HEAD") == v2SHA
+	}, "hub-b auto-fetch and clean_current fast-forward after mesh peer push")
+
+	if got := h2RebroadcastHubA.Load(); got != 0 {
+		t.Fatalf("expected receiving peer h2 not to re-fan-out foreign sourceNodeID pushes, got %d", got)
+	}
 }

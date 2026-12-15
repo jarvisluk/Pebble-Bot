@@ -153,8 +153,15 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		sandboxPolicy["readableRoots"] = roDirs
 	}
 	turnStartParams := map[string]any{"threadId": p.threadID, "input": inputItems, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandboxPolicy": sandboxPolicy}
-	if m := normalizeCodexModel(bot.Model); m != "" {
-		turnStartParams["model"] = m
+	codexModel, codexEffort, codexFast := resolveCodexModelOptions(bot)
+	if codexModel != "" {
+		turnStartParams["model"] = codexModel
+	}
+	if codexEffort != "" {
+		turnStartParams["effort"] = codexEffort
+	}
+	if codexFast {
+		turnStartParams["serviceTier"] = "fast"
 	}
 	if agent := strings.TrimSpace(bot.Agent); agent != "" {
 		turnStartParams["agent"] = agent
@@ -475,8 +482,8 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			return partial, false, fmt.Errorf("codex failed for bot %q: %w", bot.ID, err)
 		}
 	}
-	if m := normalizeCodexModel(bot.Model); m != "" {
-		p.model, p.appliedModel = m, m
+	if codexModel != "" {
+		p.model, p.appliedModel = codexModel, codexModel
 	}
 	var startOut struct {
 		Turn *struct {
@@ -626,8 +633,15 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
 	args = append(args, mcpArgs...)
-	if m := normalizeCodexModel(bot.Model); m != "" {
-		args = append(args, "--model", m)
+	execModel, execEffort, execFast := resolveCodexModelOptions(bot)
+	if execModel != "" {
+		args = append(args, "--model", execModel)
+	}
+	if execEffort != "" {
+		args = append(args, "-c", "model_reasoning_effort="+execEffort)
+	}
+	if execFast {
+		args = append(args, "-c", "service_tier=fast")
 	}
 	if agent := strings.TrimSpace(bot.Agent); agent != "" {
 		args = append(args, "-c", "agent="+strconv.Quote(agent))
