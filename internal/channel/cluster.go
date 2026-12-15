@@ -56,9 +56,10 @@ type clusterHostView struct {
 	PriorityTier        string            `json:"priorityTier,omitempty"`
 	PriorityWeight      int               `json:"priorityWeight,omitempty"`
 	OnBattery           bool              `json:"onBattery,omitempty"`
-	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
-	Harnesses           []string          `json:"harnesses,omitempty"`
-	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
+	ActiveTaskCount     int                     `json:"activeTaskCount,omitempty"`
+	Harnesses           []string                `json:"harnesses,omitempty"`
+	Workspaces          []cluster.PeerWorkspace `json:"workspaces,omitempty"`
+	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
 
 type clusterBotBadge struct {
@@ -160,6 +161,7 @@ type peerProbeResult struct {
 	onBattery           bool
 	activeTaskCount     int
 	harnesses           []string
+	workspaces          []cluster.PeerWorkspace
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -213,8 +215,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			PriorityTier        string   `json:"priorityTier"`
 			PriorityWeight      int      `json:"priorityWeight"`
 			OnBattery           bool     `json:"onBattery"`
-			ActiveTaskCount     int      `json:"activeTaskCount"`
-			Harnesses           []string `json:"harnesses"`
+			ActiveTaskCount     int                     `json:"activeTaskCount"`
+			Harnesses           []string                `json:"harnesses"`
+			Workspaces          []cluster.PeerWorkspace `json:"workspaces"`
 		} `json:"hosts"`
 		Peers []struct {
 			ID               string   `json:"id"`
@@ -303,6 +306,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			res.activeTaskCount = h.ActiveTaskCount
 			if len(h.Harnesses) > 0 {
 				res.harnesses = append([]string(nil), h.Harnesses...)
+			}
+			if len(h.Workspaces) > 0 {
+				res.workspaces = append([]cluster.PeerWorkspace(nil), h.Workspaces...)
 			}
 		}
 	}
@@ -417,6 +423,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			OnBattery:           pr.onBattery,
 			ActiveTaskCount:     pr.activeTaskCount,
 			Harnesses:           append([]string(nil), pr.harnesses...),
+			Workspaces:          append([]cluster.PeerWorkspace(nil), pr.workspaces...),
 		}
 		if pr.online {
 			obs.LastSeenAt = now
@@ -443,9 +450,17 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.PriorityTier = prev.PriorityTier
 			obs.PriorityWeight = prev.PriorityWeight
 			obs.Harnesses = append([]string(nil), prev.Harnesses...)
+			obs.Workspaces = append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
 		}
 		nextObs[p.ID] = obs
 		obsSlice = append(obsSlice, obs)
+		if s.hub != nil {
+			peerName := strings.TrimSpace(p.Label)
+			if peerName == "" {
+				peerName = p.ID
+			}
+			s.hub.SetPeerProjectWorkspaces(p.ID, peerName, obs.Online, obs.Workspaces)
+		}
 	}
 
 	s.fleetObsMu.Lock()
@@ -620,6 +635,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			OnBattery:           localCap.OnBattery,
 			ActiveTaskCount:     localCap.ActiveTasks,
 			Harnesses:           localCap.ReadyHarnesses(),
+			Workspaces:          s.hub.SnapshotLocalProjectWorkspaces(r.Context()),
 			ActiveBots:          botsByDevice[selfHostID],
 		},
 	}
@@ -685,6 +701,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			OnBattery:           obs.OnBattery,
 			ActiveTaskCount:     obs.ActiveTaskCount,
 			Harnesses:           append([]string(nil), obs.Harnesses...),
+			Workspaces:          append([]cluster.PeerWorkspace(nil), obs.Workspaces...),
 			ActiveBots:          botsByDevice["host:"+p.ID],
 		})
 	}

@@ -1103,6 +1103,7 @@ struct RootView: View {
                         NavigationStack {
                             detailBody
                         }
+                        .id(router.inSettings)
                     }
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {

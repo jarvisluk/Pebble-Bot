@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var alertLeaveRequested = false
     @State private var saveErrorMessage: String? = nil
     @State private var saveFeedbackSeq = 0
+    @State private var selectedProjectId: String? = nil
+    @State private var activeProjectSheet: ProjectSheetRoute? = nil
 
     private var hasSubTabs: Bool {
         tab == .context || tab == .memory || tab == .vault
@@ -89,7 +91,13 @@ struct SettingsView: View {
             case .remote:
                 SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
             case .projects:
-                SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm)
+                SettingsProjectsTab(
+                    error: $error,
+                    saved: $saved,
+                    confirm: $confirm,
+                    selectedProjectId: $selectedProjectId,
+                    activeSheet: $activeProjectSheet
+                )
             case .vault:
                 SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm)
             }
@@ -111,6 +119,25 @@ struct SettingsView: View {
         }
         .navigationTitle(hub.t(tab.titleKey))
         .inlineNavTitle()
+        .navigationDestination(item: $selectedProjectId) { id in
+            ProjectDetailDestinationView(
+                projectId: id,
+                selectedProjectId: $selectedProjectId,
+                activeSheet: $activeProjectSheet,
+                error: $error,
+                saved: $saved
+            )
+        }
+        .sheet(item: $activeProjectSheet) { route in
+            ProjectSheetContentView(
+                route: route,
+                selectedProjectId: $selectedProjectId,
+                activeSheet: $activeProjectSheet,
+                error: $error,
+                saved: $saved
+            )
+            .hubSheetFrame(width: route.sheetSize.width, height: route.sheetSize.height)
+        }
         .navigationBarBackButtonHidden(compact && router.settingsDirty)
         .toolbar {
             if compact && router.settingsDirty {
@@ -200,6 +227,8 @@ struct SettingsView: View {
             error = ""
             saved = ""
             saveErrorMessage = nil
+            selectedProjectId = nil
+            activeProjectSheet = nil
         }
         .onChange(of: router.requestLeaveSettings) { _, req in
             if req {

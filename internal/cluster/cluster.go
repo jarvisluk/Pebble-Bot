@@ -243,10 +243,26 @@ type PeerObservation struct {
 	AllowPeerIntranet   *bool     `json:"allowPeerIntranet,omitempty"`
 	PriorityTier        string    `json:"priorityTier,omitempty"`
 	PriorityWeight      int       `json:"priorityWeight,omitempty"`
-	OnBattery           bool      `json:"onBattery,omitempty"`
-	ActiveTaskCount     int       `json:"activeTaskCount,omitempty"`
-	Harnesses           []string  `json:"harnesses,omitempty"`
-	LastSeenAt          time.Time `json:"lastSeenAt"`
+	OnBattery           bool            `json:"onBattery,omitempty"`
+	ActiveTaskCount     int             `json:"activeTaskCount,omitempty"`
+	Harnesses           []string        `json:"harnesses,omitempty"`
+	Workspaces          []PeerWorkspace `json:"workspaces,omitempty"`
+	LastSeenAt          time.Time       `json:"lastSeenAt"`
+}
+
+type PeerWorkspace struct {
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	Path            string `json:"path"`
+	ProjectID       string `json:"projectId,omitempty"`
+	DefaultBranch   string `json:"defaultBranch,omitempty"`
+	CurrentBranch   string `json:"currentBranch,omitempty"`
+	Dirty           bool   `json:"dirty,omitempty"`
+	SyncEnabled     *bool  `json:"syncEnabled,omitempty"`
+	AutoFastForward string `json:"autoFastForward,omitempty"`
+	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
+	LastSyncAt      string `json:"lastSyncAt,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
 }
 
 type OwnershipDecision struct {

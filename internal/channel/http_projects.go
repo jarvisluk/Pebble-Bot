@@ -1,7 +1,6 @@
 package channel
 
 import (
-	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/project"
@@ -572,6 +571,14 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 	s.gitSmartHTTPHandler().ServeHTTP(w, r)
 }
 
+func needsLocalGitProxy(peerURL, base string) bool {
+	trimmed := strings.TrimSpace(peerURL)
+	return strings.HasPrefix(trimmed, "tailcat://") ||
+		strings.HasPrefix(trimmed, "mesh://") ||
+		strings.EqualFold(base, "http://tailcat.local") ||
+		strings.EqualFold(base, "http://mesh.local")
+}
+
 func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if s.hub == nil {
 		return
@@ -580,17 +587,16 @@ func (s *HTTPServer) syncStandbyProjectMirrors(ctx context.Context) {
 	if len(peers) == 0 {
 		return
 	}
-	rt := s.fleetRuntime()
-	roleState, activeHostID, _, _ := rt.Snapshot()
 	selfHostID := s.selfHostID()
-	if roleState != cluster.RoleStandby || activeHostID == "" || activeHostID == selfHostID {
-		return
+	for _, peer := range peers {
+		if strings.TrimSpace(peer.ID) == "" || peer.ID == selfHostID {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = s.syncPeerProjectMirrors(ctx, peer)
 	}
-	peer, ok := s.findPeerHost(activeHostID)
-	if !ok {
-		return
-	}
-	_, _ = s.syncPeerProjectMirrors(ctx, peer)
 }
 
 func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.SyncPeerConfig) (int, error) {
@@ -605,7 +611,7 @@ func (s *HTTPServer) syncPeerProjectMirrors(ctx context.Context, peer config.Syn
 
 	gitBase := base
 	var closeProxy func()
-	if strings.HasPrefix(strings.TrimSpace(peer.URL), "tailcat://") || strings.EqualFold(base, "http://tailcat.local") {
+	if needsLocalGitProxy(peer.URL, base) {
 		upstream, uerr := url.Parse(base)
 		if uerr != nil {
 			return 0, uerr

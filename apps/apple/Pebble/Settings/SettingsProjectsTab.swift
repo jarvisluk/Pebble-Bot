@@ -18,6 +18,17 @@ enum ProjectSheetRoute: Identifiable {
         case let .remove(item): return "remove-\(item.id)"
         }
     }
+
+    var sheetSize: (width: CGFloat, height: CGFloat) {
+        switch self {
+        case .add: return (560, 640)
+        case .edit: return (540, 620)
+        case .attach: return (500, 420)
+        case .checkout: return (520, 500)
+        case .history: return (680, 620)
+        case .remove: return (460, 300)
+        }
+    }
 }
 
 @MainActor
@@ -122,15 +133,8 @@ struct SettingsProjectsTab: View {
     @Binding var error: String
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-
-    @State private var selectedProjectId: String? = nil
-    @State private var activeSheet: ProjectSheetRoute? = nil
-    @State private var fetchingUpstreamId: String? = nil
-
-    private var selectedProject: ProjectItem? {
-        guard let id = selectedProjectId else { return nil }
-        return hub.projectItem(for: id)
-    }
+    @Binding var selectedProjectId: String?
+    @Binding var activeSheet: ProjectSheetRoute?
 
     var body: some View {
         Group {
@@ -149,82 +153,14 @@ struct SettingsProjectsTab: View {
                 listContentSection
             }
         }
-        .navigationDestination(item: $selectedProjectId) { id in
-            if let item = hub.projectItem(for: id) {
-                Form {
-                    ProjectDetailSection(
-                        item: item,
-                        status: hub.projectStatus(for: item.id),
-                        isSyncing: hub.projectsSyncingIds.contains(item.id),
-                        isFetchingUpstream: fetchingUpstreamId == item.id,
-                        pushedInNav: true,
-                        onBack: {
-                            selectedProjectId = nil
-                            error = ""
-                            saved = ""
-                        },
-                        onRefresh: {
-                            Task { await refreshDetail(item.id) }
-                        },
-                        onSync: { direction in
-                            Task { await runSync(item: item, direction: direction, fetchUpstream: item.config.hasUpstream) }
-                        },
-                        onFetchUpstream: {
-                            Task { await runFetchUpstream(item: item) }
-                        },
-                        onAttach: {
-                            activeSheet = .attach(item)
-                        },
-                        onCheckout: {
-                            activeSheet = .checkout(item)
-                        },
-                        onHistory: {
-                            activeSheet = .history(item)
-                        },
-                        onEdit: {
-                            activeSheet = .edit(item)
-                        },
-                        onRemove: {
-                            activeSheet = .remove(item)
-                        },
-                        onCopyText: { value, toastKey in
-                            copyToClipboard(value)
-                            error = ""
-                            saved = hub.t(toastKey)
-                        }
-                    )
-                }
-                .hubSettingsForm()
-                .navigationTitle(item.config.displayName)
-                .inlineNavTitle()
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            Task { await refreshDetail(item.id) }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .accessibilityLabel(hub.t("refresh"))
-                .help(hub.t("refresh"))
-                    }
-                }
-            }
-        }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)") {
             guard hub.isConnected else { return }
             await loadAll()
-        }
-        .onChange(of: selectedProjectId) { _, newId in
-            guard let id = newId, hub.isConnected else { return }
-            Task { await refreshDetail(id) }
         }
         .onChange(of: hub.projects) { _, list in
             if let id = selectedProjectId, !list.contains(where: { $0.id == id }) {
                 selectedProjectId = nil
             }
-        }
-        .sheet(item: $activeSheet) { route in
-            sheetView(for: route)
         }
     }
 
@@ -402,78 +338,6 @@ struct SettingsProjectsTab: View {
         .padding(.vertical, 2)
     }
 
-    @ViewBuilder
-    private func sheetView(for route: ProjectSheetRoute) -> some View {
-        switch route {
-        case .add:
-            ProjectAddSheet(
-                onCreated: { created in
-                    activeSheet = nil
-                    error = ""
-                    saved = hub.t("projectCreatedToast", ["name": created.config.displayName])
-                    selectedProjectId = created.id
-                },
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 560, height: 640)
-        case let .edit(item):
-            ProjectEditSheet(
-                item: item,
-                onSaved: { _ in
-                    activeSheet = nil
-                    error = ""
-                    saved = hub.t("projectUpdatedToast")
-                },
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 540, height: 620)
-        case let .attach(item):
-            ProjectAttachSheet(
-                item: item,
-                onAttached: { _ in
-                    activeSheet = nil
-                    error = ""
-                    saved = hub.t("projectAttachedToast")
-                },
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 500, height: 420)
-        case let .checkout(item):
-            ProjectCheckoutSheet(
-                item: item,
-                status: hub.projectStatus(for: item.id),
-                onCheckedOut: { nodeLabel in
-                    activeSheet = nil
-                    error = ""
-                    saved = hub.t("projectCheckedOutToast", ["node": nodeLabel])
-                },
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 520, height: 500)
-        case let .history(item):
-            ProjectHistoryDiffSheet(
-                item: item,
-                status: hub.projectStatus(for: item.id),
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 680, height: 620)
-        case let .remove(item):
-            ProjectRemoveSheet(
-                item: item,
-                onRemoved: {
-                    activeSheet = nil
-                    if selectedProjectId == item.id {
-                        selectedProjectId = nil
-                    }
-                    error = ""
-                    saved = hub.t("projectRemovedToast")
-                },
-                onClose: { activeSheet = nil }
-            )
-            .hubSheetFrame(width: 460, height: 300)
-        }
-    }
-
     private func loadAll() async {
         error = ""
         async let n: Void? = try? hub.refreshNodes()
@@ -484,6 +348,116 @@ struct SettingsProjectsTab: View {
             self.error = hub.projectErrorMessage(error)
         }
         _ = await n
+    }
+
+    private func runSync(item: ProjectItem, direction: String, fetchUpstream: Bool) async {
+        error = ""
+        saved = ""
+        do {
+            let req = ProjectSyncRequest(direction: direction, fetchUpstream: fetchUpstream)
+            let resp = try await hub.syncProject(id: item.id, req)
+            let fb = ProjectUI.syncFeedback(resp, upstreamOnly: false, hub: hub)
+            saved = fb.saved
+            error = fb.error
+        } catch {
+            self.error = hub.projectErrorMessage(error)
+        }
+    }
+
+    private func runSyncAll() async {
+        error = ""
+        saved = ""
+        let res = await hub.syncAllProjects()
+        if res.failed > 0 {
+            let summary = hub.t("projectSyncPartialToast", ["failed": res.failed])
+            if let lastErr = res.lastError {
+                error = "\(summary): \(hub.projectErrorMessage(lastErr))"
+            } else {
+                error = summary
+            }
+        } else {
+            saved = hub.t("projectSyncAllDoneToast", ["n": res.synced])
+        }
+    }
+}
+
+struct ProjectDetailDestinationView: View {
+    @Environment(HubStore.self) private var hub
+
+    var projectId: String
+    @Binding var selectedProjectId: String?
+    @Binding var activeSheet: ProjectSheetRoute?
+    @Binding var error: String
+    @Binding var saved: String
+
+    @State private var fetchingUpstreamId: String? = nil
+
+    var body: some View {
+        Group {
+            if let item = hub.projectItem(for: projectId) {
+                Form {
+                    ProjectDetailSection(
+                        item: item,
+                        status: hub.projectStatus(for: item.id),
+                        isSyncing: hub.projectsSyncingIds.contains(item.id),
+                        isFetchingUpstream: fetchingUpstreamId == item.id,
+                        pushedInNav: true,
+                        onBack: {
+                            selectedProjectId = nil
+                            error = ""
+                            saved = ""
+                        },
+                        onRefresh: {
+                            Task { await refreshDetail(item.id) }
+                        },
+                        onSync: { direction in
+                            Task { await runSync(item: item, direction: direction, fetchUpstream: item.config.hasUpstream) }
+                        },
+                        onFetchUpstream: {
+                            Task { await runFetchUpstream(item: item) }
+                        },
+                        onAttach: {
+                            activeSheet = .attach(item)
+                        },
+                        onCheckout: {
+                            activeSheet = .checkout(item)
+                        },
+                        onHistory: {
+                            activeSheet = .history(item)
+                        },
+                        onEdit: {
+                            activeSheet = .edit(item)
+                        },
+                        onRemove: {
+                            activeSheet = .remove(item)
+                        },
+                        onCopyText: { value, toastKey in
+                            copyToClipboard(value)
+                            error = ""
+                            saved = hub.t(toastKey)
+                        }
+                    )
+                }
+                .hubSettingsForm()
+                .navigationTitle(item.config.displayName)
+                .inlineNavTitle()
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await refreshDetail(item.id) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel(hub.t("refresh"))
+                        .help(hub.t("refresh"))
+                    }
+                }
+            }
+        }
+        .task(id: projectId) {
+            guard hub.isConnected else { return }
+            await refreshDetail(projectId)
+        }
     }
 
     private func refreshDetail(_ id: String) async {
@@ -522,20 +496,79 @@ struct SettingsProjectsTab: View {
             self.error = hub.projectErrorMessage(error)
         }
     }
+}
 
-    private func runSyncAll() async {
-        error = ""
-        saved = ""
-        let res = await hub.syncAllProjects()
-        if res.failed > 0 {
-            let summary = hub.t("projectSyncPartialToast", ["failed": res.failed])
-            if let lastErr = res.lastError {
-                error = "\(summary): \(hub.projectErrorMessage(lastErr))"
-            } else {
-                error = summary
-            }
-        } else {
-            saved = hub.t("projectSyncAllDoneToast", ["n": res.synced])
+struct ProjectSheetContentView: View {
+    @Environment(HubStore.self) private var hub
+
+    var route: ProjectSheetRoute
+    @Binding var selectedProjectId: String?
+    @Binding var activeSheet: ProjectSheetRoute?
+    @Binding var error: String
+    @Binding var saved: String
+
+    var body: some View {
+        switch route {
+        case .add:
+            ProjectAddSheet(
+                onCreated: { created in
+                    activeSheet = nil
+                    error = ""
+                    saved = hub.t("projectCreatedToast", ["name": created.config.displayName])
+                    selectedProjectId = created.id
+                },
+                onClose: { activeSheet = nil }
+            )
+        case let .edit(item):
+            ProjectEditSheet(
+                item: item,
+                onSaved: { _ in
+                    activeSheet = nil
+                    error = ""
+                    saved = hub.t("projectUpdatedToast")
+                },
+                onClose: { activeSheet = nil }
+            )
+        case let .attach(item):
+            ProjectAttachSheet(
+                item: item,
+                onAttached: { _ in
+                    activeSheet = nil
+                    error = ""
+                    saved = hub.t("projectAttachedToast")
+                },
+                onClose: { activeSheet = nil }
+            )
+        case let .checkout(item):
+            ProjectCheckoutSheet(
+                item: item,
+                status: hub.projectStatus(for: item.id),
+                onCheckedOut: { nodeLabel in
+                    activeSheet = nil
+                    error = ""
+                    saved = hub.t("projectCheckedOutToast", ["node": nodeLabel])
+                },
+                onClose: { activeSheet = nil }
+            )
+        case let .history(item):
+            ProjectHistoryDiffSheet(
+                item: item,
+                status: hub.projectStatus(for: item.id),
+                onClose: { activeSheet = nil }
+            )
+        case let .remove(item):
+            ProjectRemoveSheet(
+                item: item,
+                onRemoved: {
+                    activeSheet = nil
+                    if selectedProjectId == item.id {
+                        selectedProjectId = nil
+                    }
+                    error = ""
+                    saved = hub.t("projectRemovedToast")
+                },
+                onClose: { activeSheet = nil }
+            )
         }
     }
 }
