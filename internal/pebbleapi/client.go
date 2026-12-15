@@ -201,8 +201,41 @@ func isLongRunningEndpoint(method, path string) bool {
 		return false
 	}
 }
+func isCrossBotApprovalEndpoint(method, path, selfBotID string) bool {
+	selfBotID = strings.TrimSpace(selfBotID)
+	if selfBotID == "" {
+		return false
+	}
+	switch method {
+	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
+	default:
+		return false
+	}
+	cleanPath, _, _ := strings.Cut(path, "?")
+	cleanPath = strings.TrimRight(cleanPath, "/")
+	if cleanPath == "/api/memory" || strings.HasPrefix(cleanPath, "/api/memory/") {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/api/bots/trash/") && strings.HasSuffix(cleanPath, "/restore") && method == http.MethodPost {
+		return true
+	}
+	if strings.HasPrefix(cleanPath, "/api/bots/") {
+		rest := strings.TrimPrefix(cleanPath, "/api/bots/")
+		targetBotID, tail, _ := strings.Cut(rest, "/")
+		if targetBotID == "" || targetBotID == selfBotID || strings.EqualFold(targetBotID, "trash") {
+			return false
+		}
+		if tail == "" && (method == http.MethodPatch || method == http.MethodDelete) {
+			return true
+		}
+		if tail == "bootstrap" || tail == "routines" || strings.HasPrefix(tail, "routines/") || (strings.HasPrefix(tail, "attachments/") && strings.HasSuffix(tail, "/materialize")) {
+			return true
+		}
+	}
+	return false
+}
 func (c *Client) clientForRequest(method, path string) *http.Client {
-	if isLongRunningEndpoint(method, path) && c.longHTTPClient != nil {
+	if (isLongRunningEndpoint(method, path) || isCrossBotApprovalEndpoint(method, path, c.selfBotID)) && c.longHTTPClient != nil {
 		return c.longHTTPClient
 	}
 	return c.httpClient

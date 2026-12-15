@@ -427,22 +427,35 @@ func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
 	defer h.RevokeScopedToken(taskTok)
 	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu_1", Role: "computer_use", DeviceID: "local"})
 	defer h.RevokeScopedToken(cuTok)
-	if rec := doReq(http.MethodPost, "/api/bots/beta/routines", coordTok, `{"id":"beta-created","name":"Beta Created","everyMinutes":15,"prompt":"run beta"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("coordinator POST /api/bots/beta/routines = %d %s, want 201", rec.Code, rec.Body.String())
+	doReqWithApproval := func(method, path, token, body, wantPrefix, decision string) *httptest.ResponseRecorder {
+		done := make(chan struct{})
+		go func() {
+			waitAndReplyCrossBotApproval(t, h, "alpha", wantPrefix, decision)
+			close(done)
+		}()
+		rec := doReq(method, path, token, body)
+		<-done
+		return rec
 	}
-	if rec := doReq(http.MethodPatch, "/api/bots/beta/routines/beta-created", coordTok, `{"name":"Beta Renamed"}`); rec.Code != http.StatusOK {
-		t.Fatalf("coordinator PATCH /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
+	if rec := doReqWithApproval(http.MethodPost, "/api/bots/beta/routines", coordTok, `{"id":"beta-denied","name":"Beta Denied","everyMinutes":15,"prompt":"run beta"}`, "cross_bot:create_routine:beta", "reject"); rec.Code != http.StatusForbidden {
+		t.Fatalf("rejected coordinator POST /api/bots/beta/routines = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	if rec := doReqWithApproval(http.MethodPost, "/api/bots/beta/routines", coordTok, `{"id":"beta-created","name":"Beta Created","everyMinutes":15,"prompt":"run beta"}`, "cross_bot:create_routine:beta", "allow_once"); rec.Code != http.StatusCreated {
+		t.Fatalf("approved coordinator POST /api/bots/beta/routines = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+	if rec := doReqWithApproval(http.MethodPatch, "/api/bots/beta/routines/beta-created", coordTok, `{"name":"Beta Renamed"}`, "cross_bot:update_routine:beta", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved coordinator PATCH /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
 	} else {
 		var dto routineDTO
 		if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil || dto.Name != "Beta Renamed" {
 			t.Fatalf("expected renamed routine Beta Renamed, got err=%v body=%s", err, rec.Body.String())
 		}
 	}
-	if rec := doReq(http.MethodPost, "/api/bots/beta/routines/beta-created/run?async=1", coordTok, `{}`); rec.Code != http.StatusAccepted {
-		t.Fatalf("coordinator POST /api/bots/beta/routines/beta-created/run?async=1 = %d %s, want 202", rec.Code, rec.Body.String())
+	if rec := doReqWithApproval(http.MethodPost, "/api/bots/beta/routines/beta-created/run?async=1", coordTok, `{}`, "cross_bot:run_routine:beta", "allow_once"); rec.Code != http.StatusAccepted {
+		t.Fatalf("approved coordinator POST /api/bots/beta/routines/beta-created/run?async=1 = %d %s, want 202", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodDelete, "/api/bots/beta/routines/beta-created", coordTok, ""); rec.Code != http.StatusOK {
-		t.Fatalf("coordinator DELETE /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
+	if rec := doReqWithApproval(http.MethodDelete, "/api/bots/beta/routines/beta-created", coordTok, "", "cross_bot:delete_routine:beta", "allow_once"); rec.Code != http.StatusOK {
+		t.Fatalf("approved coordinator DELETE /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	for _, tc := range []struct{ method, path, body string }{{http.MethodPost, "/api/bots/secret/routines", `{"name":"Blocked","everyMinutes":15,"prompt":"no"}`}, {http.MethodPatch, "/api/bots/secret/routines/secret-watch", `{"name":"Renamed"}`}, {http.MethodPost, "/api/bots/secret/routines/secret-watch/run?async=1", `{}`}, {http.MethodDelete, "/api/bots/secret/routines/secret-watch", ""}} {
 		if rec := doReq(tc.method, tc.path, coordTok, tc.body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "private") {

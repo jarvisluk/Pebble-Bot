@@ -196,6 +196,15 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			rLabel := cmp.Or(strings.TrimSpace(req.Name), strings.TrimSpace(req.ID), "routine")
+			if !s.requireCrossBotApproval(w, r, p, botID, "create_routine", fmt.Sprintf("Create routine on %q", targetName), fmt.Sprintf("Bot %q requests permission to create routine %q on bot %q.", p.BotID, rLabel, targetName), map[string]any{"routineId": req.ID, "name": req.Name}, true) {
+				return
+			}
+		}
+	}
 	var saved config.ScheduleConfig
 	var err error
 	if r.URL.Query().Get("upsert") == "1" {
@@ -222,6 +231,14 @@ func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			if !s.requireCrossBotApproval(w, r, p, botID, "update_routine", fmt.Sprintf("Update routine on %q", targetName), fmt.Sprintf("Bot %q requests permission to update routine %q on bot %q.", p.BotID, routineID, targetName), map[string]any{"routineId": routineID}, true) {
+				return
+			}
+		}
+	}
 	saved, err := s.hub.UpdateRoutine(botID, routineID, patch)
 	if err != nil {
 		writeHubErr(w, err)
@@ -236,6 +253,14 @@ func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	routineID := r.PathValue("routineId")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			if !s.requireCrossBotApproval(w, r, p, botID, "delete_routine", fmt.Sprintf("Delete routine on %q", targetName), fmt.Sprintf("Bot %q requests permission to delete routine %q on bot %q.", p.BotID, routineID, targetName), map[string]any{"routineId": routineID}, false) {
+				return
+			}
+		}
+	}
 	if err := s.hub.DeleteRoutine(botID, routineID); err != nil {
 		writeHubErr(w, err)
 		return
@@ -248,6 +273,14 @@ func (s *HTTPServer) handleAckRoutineError(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	routineID := r.PathValue("routineId")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			if !s.requireCrossBotApproval(w, r, p, botID, "ack_routine_error", fmt.Sprintf("Acknowledge routine error on %q", targetName), fmt.Sprintf("Bot %q requests permission to update routine error state for %q on bot %q.", p.BotID, routineID, targetName), map[string]any{"routineId": routineID}, true) {
+				return
+			}
+		}
+	}
 	var body struct {
 		Clear bool `json:"clear"`
 	}
@@ -284,6 +317,14 @@ func (s *HTTPServer) handleAckAllRoutineErrors(w http.ResponseWriter, r *http.Re
 	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
 	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			if !s.requireCrossBotApproval(w, r, p, botID, "ack_routine_error", fmt.Sprintf("Acknowledge routine errors on %q", targetName), fmt.Sprintf("Bot %q requests permission to acknowledge routine errors on bot %q.", p.BotID, targetName), nil, true) {
+				return
+			}
+		}
+	}
 	acked, err := s.hub.AckAllRoutineErrors(botID)
 	if err != nil {
 		writeHubErr(w, err)
@@ -311,6 +352,14 @@ func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routineID := r.PathValue("routineId")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		if targetBot, ok := s.hub.GetBot(botID); ok {
+			targetName := cmp.Or(strings.TrimSpace(targetBot.Name), botID)
+			if !s.requireCrossBotApproval(w, r, p, botID, "run_routine", fmt.Sprintf("Run routine on %q", targetName), fmt.Sprintf("Bot %q requests permission to trigger routine %q on bot %q.", p.BotID, routineID, targetName), map[string]any{"routineId": routineID}, true) {
+				return
+			}
+		}
+	}
 	if s.maybeForwardRoutineRun(w, r, botID, routineID) {
 		return
 	}

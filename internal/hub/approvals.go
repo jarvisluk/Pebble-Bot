@@ -539,6 +539,9 @@ func (h *Hub) ReplyApprovalAsCoordinator(callerBotID, id, decision, optionID, re
 	if item.TaskID == "" {
 		return nil, fmt.Errorf("%w: coordinator cannot approve non-task prompts", ErrForbidden)
 	}
+	if isCrossBotApproval(item) {
+		return nil, fmt.Errorf("%w: cross-bot modification requires human approval", ErrForbidden)
+	}
 	authorizedOwner := item.BotID == callerBotID
 	if !authorizedOwner && h.store != nil {
 		if t, found, _ := h.store.GetBotTask(item.TaskID); found && t.ParentTaskID != "" {
@@ -577,4 +580,80 @@ func (h *Hub) ReplyApproval(id, decision, optionID, reason string) ([]PendingApp
 	}
 	h.broadcastApprovals(items)
 	return items, nil
+}
+
+const CrossBotApprovalToolPrefix = "cross_bot:"
+
+type CrossBotApprovalRequest struct {
+	CallerBotID string
+	TaskID      string
+	DeviceID    string
+	TargetBotID string
+	Action      string
+	Title       string
+	Summary     string
+	RawInput    map[string]any
+	AllowAlways bool
+}
+
+func isCrossBotApproval(item PendingApproval) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(item.ToolName)), CrossBotApprovalToolPrefix)
+}
+
+func (h *Hub) RequestCrossBotApproval(ctx context.Context, req CrossBotApprovalRequest) error {
+	if h == nil {
+		return nil
+	}
+	callerID := strings.TrimSpace(req.CallerBotID)
+	targetID := strings.TrimSpace(req.TargetBotID)
+	if callerID == "" || targetID == "" || callerID == targetID {
+		return nil
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	zzIf(action == "", func() { action = "modify" })
+	callerBot, ok := h.GetBot(callerID)
+	if !ok {
+		callerBot = config.BotConfig{ID: callerID, Name: callerID}
+	}
+	callerName := cmp.Or(strings.TrimSpace(callerBot.Name), callerID)
+	targetName := targetID
+	if tb, ok := h.GetBot(targetID); ok && strings.TrimSpace(tb.Name) != "" {
+		targetName = strings.TrimSpace(tb.Name)
+	}
+	title := strings.TrimSpace(req.Title)
+	zzIf(title == "", func() { title = fmt.Sprintf("Modify bot %q", targetName) })
+	summary := strings.TrimSpace(req.Summary)
+	zzIf(summary == "", func() {
+		summary = fmt.Sprintf("Bot %q requests permission to run %s on bot %q.", callerName, action, targetName)
+	})
+	rawInput := make(map[string]any, len(req.RawInput)+3)
+	for k, v := range req.RawInput {
+		rawInput[k] = v
+	}
+	rawInput["callerBotId"] = callerID
+	rawInput["targetBotId"] = targetID
+	rawInput["action"] = action
+	permReq := harness.PermissionRequest{
+		ToolName: CrossBotApprovalToolPrefix + action + ":" + targetID,
+		Kind:     "write",
+		Title:    title,
+		Summary:  summary,
+		RawInput: rawInput,
+		Options:  harness.StandardPermissionOptions(req.AllowAlways),
+	}
+	resumeLaneTimeout := h.pauseBotLaneTurnTimeout(callerID)
+	defer resumeLaneTimeout()
+	resp, err := h.RequestApprovalForTask(ctx, callerBot, req.TaskID, req.DeviceID, config.PermissionModeAsk, permReq)
+	if err != nil {
+		return fmt.Errorf("%w: cross-bot modification of bot %q cancelled: %v", ErrForbidden, targetID, err)
+	}
+	switch resp.Decision {
+	case "allow_once", "allow_always":
+		return nil
+	default:
+		if reason := strings.TrimSpace(resp.Reason); reason != "" {
+			return fmt.Errorf("%w: cross-bot modification of bot %q denied by user: %s", ErrForbidden, targetID, reason)
+		}
+		return fmt.Errorf("%w: cross-bot modification of bot %q denied by user", ErrForbidden, targetID)
+	}
 }
