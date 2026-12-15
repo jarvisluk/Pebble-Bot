@@ -97,6 +97,7 @@ type inboundPacket struct {
 }
 type MagicConn struct {
 	udp             net.PacketConn
+	pktInfo         *udpPktInfoTracker
 	ctx             context.Context
 	canc            context.CancelFunc
 	recv            chan inboundPacket
@@ -145,7 +146,7 @@ func NewMagicConn(listenAddr string, udpConn net.PacketConn, relay RelayTranspor
 	}
 	tuneUDPSocketBuffers(udpConn)
 	ctx, cancel := context.WithCancel(context.Background())
-	mc := &MagicConn{udp: udpConn, ctx: ctx, canc: cancel, recv: make(chan inboundPacket, defaultRecvQueueSize), underlays: make(map[string]PacketUnderlay), underlayCancels: make(map[string]context.CancelFunc), deadlineChanged: make(chan struct{})}
+	mc := &MagicConn{udp: udpConn, pktInfo: newUDPPktInfoTracker(udpConn), ctx: ctx, canc: cancel, recv: make(chan inboundPacket, defaultRecvQueueSize), underlays: make(map[string]PacketUnderlay), underlayCancels: make(map[string]context.CancelFunc), deadlineChanged: make(chan struct{})}
 	mc.wg.Add(1)
 	go mc.readUDPLoop()
 	if relay != nil {
@@ -295,8 +296,31 @@ func (m *MagicConn) ReleaseUnderlayAddr(addr UnderlayAddr) {
 func (m *MagicConn) readUDPLoop() {
 	defer m.wg.Done()
 	buf := make([]byte, maxUDPPacketSize)
+	uc, hasUDPConn := m.udp.(*net.UDPConn)
+	useOOB := hasUDPConn && m.pktInfo != nil && m.pktInfo.enabled
+	var oob []byte
+	if useOOB {
+		oob = make([]byte, udpPktInfoOOBSize)
+	}
 	for {
-		n, addr, err := m.udp.ReadFrom(buf)
+		var (
+			n    int
+			addr net.Addr
+			err  error
+		)
+		if useOOB {
+			var oobn int
+			var raddr *net.UDPAddr
+			n, oobn, _, raddr, err = uc.ReadMsgUDP(buf, oob)
+			if err == nil && raddr != nil {
+				addr = raddr
+				if oobn > 0 {
+					m.pktInfo.record(raddr, oob[:oobn])
+				}
+			}
+		} else {
+			n, addr, err = m.udp.ReadFrom(buf)
+		}
 		if err != nil {
 			if m.isClosed() || errors.Is(err, net.ErrClosed) {
 				return
@@ -536,6 +560,17 @@ func (m *MagicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 			_ = m.udp.SetWriteDeadline(wdl)
 		} else {
 			_ = m.udp.SetWriteDeadline(time.Time{})
+		}
+		if uc, ok := m.udp.(*net.UDPConn); ok && m.pktInfo != nil && m.pktInfo.enabled {
+			if ua, ok := addr.(*net.UDPAddr); ok {
+				if oob, ap, found := m.pktInfo.lookupOOB(ua); found {
+					n, _, err := uc.WriteMsgUDP(p, oob, ua)
+					if err == nil {
+						return n, nil
+					}
+					m.pktInfo.delete(ap)
+				}
+			}
 		}
 		return m.udp.WriteTo(p, addr)
 	}
