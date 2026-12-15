@@ -341,6 +341,7 @@ func (h *Hub) runLane(lane *botLane) {
 		if isAutoCompact {
 			lane.compacting.Store(true)
 		}
+		h.ClearRemoteLiveBot(bot.ID)
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()

@@ -1556,6 +1556,9 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 		return nil, err
 	}
 	if !ok {
+		if remoteTask, ok := h.lookupRemoteLiveTask(taskID); ok {
+			return &remoteTask, nil
+		}
 		if remote, ok := h.fetchRemoteMeshTaskTrace(context.Background(), MeshTaskTraceRequest{TaskID: taskID}); ok && remote.Task != nil {
 			return remote.Task, nil
 		}
@@ -1586,6 +1589,7 @@ func (h *Hub) ListTasks(botID string, filter state.TaskListFilter) ([]state.BotT
 		return nil, err
 	}
 	h.hydrateTasksLiveState(tasks)
+	tasks = h.mergeRemoteLiveTasks(tasks, botID, filter)
 	return tasks, nil
 }
 func (h *Hub) ListTaskEvents(taskID string, afterSeq int64, limit int) ([]state.BotTaskEvent, error) {

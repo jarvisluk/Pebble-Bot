@@ -431,7 +431,19 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			sessPtr = &recCopy
 		}
 	}
-	return BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
+		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
+			st.Busy = remote.Busy
+			st.Compacting = remote.Compacting
+			st.SupportsSteer = remote.SupportsSteer
+			st.Queued = remote.Queued
+			st.QueueHeld = remote.QueueHeld
+			st.QueuedItems = remote.QueuedItems
+			st.LiveTurn = remote.LiveTurn
+		}
+	}
+	return st
 }
 func (h *Hub) Status(botID string) ([]BotStatus, error) {
 	h.lanesMu.RLock()

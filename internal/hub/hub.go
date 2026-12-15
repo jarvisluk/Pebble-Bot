@@ -262,6 +262,10 @@ type Hub struct {
 	syncHookMu                                                   sync.RWMutex
 	onLocalSyncChange                                            func(kind, msgID string)
 	onMeshEventSync                                              func(peer mesh.PeerID, stats eventlog.ReconcileStats)
+	onLocalLiveEvent                                             func(evt Event)
+	remoteLiveMu                                                 sync.RWMutex
+	remoteLiveBots                                               map[string]*remoteLiveBotEntry
+	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry
 	subsMu                                                       sync.Mutex
 	subs                                                         map[uint64]chan Event
 	subList                                                      []chan Event
@@ -990,8 +994,11 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 		}
 	}
 	h.subsMu.Unlock()
-	if !skipPush && h.push != nil {
-		h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
+	if !skipPush {
+		h.notifyLocalLiveEvent(evt)
+		if h.push != nil {
+			h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
+		}
 	}
 }
 func (h *Hub) BroadcastLocalSSE(eventType, botID string, payload any) {

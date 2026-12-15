@@ -83,6 +83,17 @@ type HTTPServer struct {
 	fastSyncRunning, fastSyncPortable, fastSyncMessages bool
 	fastSyncMsgUIDs                                     map[string]struct{}
 	fastSyncDebounceOverride                            time.Duration
+	liveSyncMu                                          sync.Mutex
+	liveSyncTimer                                       *time.Timer
+	liveSyncHeartbeatTimer                              *time.Timer
+	liveSyncRunning, liveReaperRunning                  bool
+	liveSyncNeedReconcile                               bool
+	liveSyncQueue                                       []liveSyncEvent
+	liveSyncActiveBots                                  map[string]bool
+	liveSyncPeerBackoff                                 map[string]time.Time
+	liveSyncDebounceOverride                            time.Duration
+	liveSyncHeartbeatOverride                           time.Duration
+	liveSyncReapOverride                                time.Duration
 	meshReplayMu, mediaTicketsMu                        sync.Mutex
 	mediaTickets                                        map[string]mediaTicket
 	fileTicketsMu                                       sync.Mutex
@@ -546,6 +557,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PUT /api/sync/file", s.handleSyncFilePut)
 	mux.HandleFunc("GET /api/sync/delta", s.handleSyncDeltaGet)
 	mux.HandleFunc("POST /api/sync/delta", s.handleSyncDeltaPost)
+	mux.HandleFunc("POST /api/sync/live", s.handleSyncLivePost)
 	mux.HandleFunc("POST /api/sync/peer/pull", s.handleSyncPeerPull)
 	mux.HandleFunc("POST /api/sync/peer/push", s.handleSyncPeerPush)
 	mux.HandleFunc("POST /api/sync/git/checkpoint", s.handleSyncGitCheckpoint)
@@ -557,6 +569,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
+		h.SetOnLocalLiveEvent(s.enqueueLiveSyncEvent)
 		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
@@ -699,8 +712,10 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 }
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.stopFastPeerSync()
+	s.stopLivePeerSync()
 	if s.hub != nil {
 		s.hub.SetOnLocalSyncChange(nil)
+		s.hub.SetOnLocalLiveEvent(nil)
 		s.hub.SetOnMeshEventSync(nil)
 	}
 	s.stopLANDiscoveryAdvertiser()
