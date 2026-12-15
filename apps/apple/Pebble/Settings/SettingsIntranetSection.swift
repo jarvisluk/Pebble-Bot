@@ -1,6 +1,17 @@
 import SwiftUI
 struct SettingsIntranetSection: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var peers: [MeshPeerItem]; @Binding var saved: String; @Binding var error: String; @State private var allowPeerAccess = true; @State private var services: [IntranetServiceItem] = []; @State private var forwards: [IntranetForwardView] = []; @State private var hiddenPorts: [Int] = []; @State private var selfHostId = ""; @State private var selfDeviceName = ""; @State private var loading = false; @State private var busyId = ""; @State private var showAddSheet = false; @State private var draftTarget = ""; @State private var draftRemotePort = ""; @State private var draftLocalPort = ""; @State private var draftName = ""; @State private var draftErr = ""; @State private var savingDraft = false; private var canManageLocalForwards: Bool { platformCanHostLocalDesktop && hub.effectiveClientSameHost == true }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var peers: [MeshPeerItem]; @Binding var saved: String; @Binding var error: String; @State private var allowPeerAccess = true; @State private var services: [IntranetServiceItem] = []; @State private var forwards: [IntranetForwardView] = []; @State private var hiddenPorts: [Int] = []; @State private var selfHostId = ""; @State private var selfDeviceName = ""; @State private var loading = false; @State private var busyId = ""; @State private var servicesExpanded = false; @State private var serviceQuery = ""; @State private var showAddSheet = false; @State private var draftTarget = ""; @State private var draftRemotePort = ""; @State private var draftLocalPort = ""; @State private var draftName = ""; @State private var draftErr = ""; @State private var savingDraft = false; private var canManageLocalForwards: Bool { platformCanHostLocalDesktop && hub.effectiveClientSameHost == true }
+    private var filteredServices: [IntranetServiceItem] {
+        let q = serviceQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return services }
+        return services.filter { svc in
+            let title = (svc.title ?? "").lowercased()
+            let proc = (svc.process ?? "").lowercased()
+            let dev = svc.deviceName.lowercased()
+            let portStr = "\(svc.port)"
+            return title.contains(q) || proc.contains(q) || dev.contains(q) || portStr.contains(q) || ":\(portStr)".contains(q)
+        }
+    }
     private struct RemoteDeviceChoice: Identifiable, Hashable {
         var target: String; var name: String; var id: String { target }
     }
@@ -22,7 +33,34 @@ struct SettingsIntranetSection: View {
                     .controlSize(platformSwitchControlSize)
                     .disabled(busyId == "policy")
                 }
-                if services.isEmpty { Text(hub.t("intranetNoServices")).font(AppFont.font(.secondary)).foregroundStyle(p.mute) } else { ForEach(services) { svc in serviceRow(svc) } }
+                if services.isEmpty {
+                    Text(hub.t("intranetNoServices")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
+                } else {
+                    DisclosureGroup(isExpanded: $servicesExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HubSearchBar(text: $serviceQuery, placeholder: hub.t("intranetServicesSearchPh"))
+                            let list = filteredServices
+                            if list.isEmpty {
+                                Text(hub.t("intranetServicesNoMatch")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.vertical, 4)
+                            } else {
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 8) {
+                                        ForEach(Array(list.enumerated()), id: \.element.id) { idx, svc in
+                                            if idx > 0 { Rectangle().fill(p.s2).frame(height: 0.5) }
+                                            serviceRow(svc)
+                                        }
+                                    }
+                                }
+                                .frame(maxHeight: 280)
+                            }
+                        }
+                        .padding(.top, 8)
+                    } label: {
+                        LabeledContent(hub.t("stageOnlineWebServices")) {
+                            Text(hub.t("intranetServicesCount", ["n": services.count])).foregroundStyle(p.text2).lineLimit(1)
+                        }
+                    }
+                }
                 if !hiddenPorts.isEmpty {
                     FlowLayout(spacing: 6) {
                         ForEach(hiddenPorts, id: \.self) { port in

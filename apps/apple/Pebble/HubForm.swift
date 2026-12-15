@@ -58,7 +58,7 @@ struct HubSwitchToggleStyle: ToggleStyle {
             configuration.label
                 .foregroundStyle(p.text)
             Spacer(minLength: 12)
-            Toggle("", isOn: configuration.$isOn).labelsHidden().toggleStyle(.switch).controlSize(platformSwitchControlSize)
+            Toggle("", isOn: configuration.$isOn).labelsHidden().toggleStyle(.switch).tint(p.sageInk).controlSize(platformSwitchControlSize)
         }.frame(minHeight: platformIsTouch ? 44 : 0)
     }
 }
