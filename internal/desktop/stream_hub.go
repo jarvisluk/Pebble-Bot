@@ -169,6 +169,20 @@ func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
 	q.markDiscontinuity = liveAhead
 	q.signalLocked()
 }
+func (q *subQueue) SeedColdReplay(cfg, idr VideoPacketV2) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return
+	}
+	c, k := cfg, idr
+	q.pendingConfig = &c
+	q.pendingKey = &k
+	q.deltas = q.deltas[:0]
+	q.needIDR = true
+	q.markDiscontinuity = false
+	q.signalLocked()
+}
 func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -376,16 +390,93 @@ type sharedVideoStream struct {
 	lastV1IDR           *H264Chunk
 	lastV1IDRSeq        uint32
 }
+type coldStreamSnapshot struct {
+	meta       H264Meta
+	config     VideoPacketV2
+	idr        VideoPacketV2
+	v1IDR      *H264Chunk
+	epoch      uint16
+	capturedAt time.Time
+}
+
 type StreamHub struct {
 	mu                       sync.Mutex
 	nextID                   uint64
 	streams                  map[streamHubKey]*sharedVideoStream
+	coldSnapshots            map[streamHubKey]coldStreamSnapshot
 	startFn                  func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error
 	grace, firstFrameTimeout time.Duration
+	coldSnapshotTTL          time.Duration
 }
 
 func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error) *StreamHub {
-	return &StreamHub{streams: make(map[streamHubKey]*sharedVideoStream), startFn: startFn, grace: 0, firstFrameTimeout: DefaultFirstFrameWatchdog}
+	return &StreamHub{
+		streams:           make(map[streamHubKey]*sharedVideoStream),
+		coldSnapshots:     make(map[streamHubKey]coldStreamSnapshot),
+		startFn:           startFn,
+		grace:             0,
+		firstFrameTimeout: DefaultFirstFrameWatchdog,
+	}
+}
+func (h *StreamHub) SetColdSnapshotTTL(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.coldSnapshotTTL = d
+	if d <= 0 {
+		clear(h.coldSnapshots)
+	}
+	h.mu.Unlock()
+}
+func (h *StreamHub) saveColdSnapshotLocked(key streamHubKey, st *sharedVideoStream) {
+	if h.coldSnapshotTTL <= 0 || st == nil || st.meta == nil || st.lastConfig == nil || st.lastIDR == nil {
+		return
+	}
+	cfgCopy := *st.lastConfig
+	cfgCopy.Payload = append([]byte(nil), st.lastConfig.Payload...)
+	idrCopy := *st.lastIDR
+	idrCopy.Payload = append([]byte(nil), st.lastIDR.Payload...)
+	var v1Copy *H264Chunk
+	if st.lastV1IDR != nil {
+		c := *st.lastV1IDR
+		if len(c.Data) > 0 {
+			c.Data = append([]byte(nil), c.Data...)
+		}
+		if len(c.AVCCData) > 0 {
+			c.AVCCData = append([]byte(nil), c.AVCCData...)
+		}
+		v1Copy = &c
+	}
+	ep := st.streamEpoch
+	if ep == 0 {
+		ep = 1
+	}
+	if h.coldSnapshots == nil {
+		h.coldSnapshots = make(map[streamHubKey]coldStreamSnapshot)
+	}
+	h.coldSnapshots[key] = coldStreamSnapshot{
+		meta:       *st.meta,
+		config:     cfgCopy,
+		idr:        idrCopy,
+		v1IDR:      v1Copy,
+		epoch:      ep,
+		capturedAt: time.Now(),
+	}
+}
+func (h *StreamHub) validColdSnapshotLocked(key streamHubKey) (coldStreamSnapshot, bool) {
+	if h.coldSnapshotTTL <= 0 || len(h.coldSnapshots) == 0 {
+		return coldStreamSnapshot{}, false
+	}
+	snap, ok := h.coldSnapshots[key]
+	if !ok {
+		return coldStreamSnapshot{}, false
+	}
+	if time.Since(snap.capturedAt) > h.coldSnapshotTTL {
+		delete(h.coldSnapshots, key)
+		return coldStreamSnapshot{}, false
+	}
+	return snap, true
 }
 func (h *StreamHub) SetFirstFrameTimeout(d time.Duration) {
 	if h == nil {
@@ -421,6 +512,7 @@ func (h *StreamHub) Close() {
 		list = append(list, st)
 		delete(h.streams, k)
 	}
+	clear(h.coldSnapshots)
 	h.mu.Unlock()
 	for _, st := range list {
 		st.mu.Lock()
@@ -471,6 +563,19 @@ func (h *StreamHub) Subscribe(ctx context.Context, preset, codec string, onMeta 
 		liveAhead := st.lastSeq > st.lastV1IDRSeq
 		sub.queue.SeedReplay(replayChunk, liveAhead)
 		needLiveIDR = liveAhead
+	} else if snap, ok := h.validColdSnapshotLocked(key); ok && snap.v1IDR != nil {
+		if st.streamEpoch < snap.epoch {
+			st.streamEpoch = snap.epoch
+		}
+		if cachedMeta == nil {
+			m := snap.meta
+			cachedMeta = &m
+		}
+		replayChunk := *snap.v1IDR
+		if len(replayChunk.Data) == 0 && len(replayChunk.AVCCData) > 0 {
+			replayChunk.Data = avccToAnnexB(replayChunk.AVCCData, replayChunk.ParamSets)
+		}
+		sub.queue.SeedReplay(replayChunk, true)
 	} else if !created && cachedCtrl != nil {
 		needLiveIDR = true
 	}
@@ -593,6 +698,17 @@ func (h *StreamHub) SubscribeV2(ctx context.Context, preset, codec string, onMet
 		liveAhead := st.lastSeq > st.lastIDRSeq
 		sub.queue.SeedReplay(*st.lastConfig, replayIDR, liveAhead)
 		needLiveIDR = liveAhead
+	} else if snap, ok := h.validColdSnapshotLocked(key); ok {
+		if st.streamEpoch < snap.epoch {
+			st.streamEpoch = snap.epoch
+		}
+		if cachedMeta == nil {
+			m := snap.meta
+			cachedMeta = &m
+		}
+		replayIDR := snap.idr
+		replayIDR.Flags |= FlagIdleHeartbeat
+		sub.queue.SeedColdReplay(snap.config, replayIDR)
 	} else if !created && hasBackendCtrl {
 		needLiveIDR = true
 	}
@@ -1058,6 +1174,15 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	st.mu.Lock()
 	st.err = err
 	st.mu.Unlock()
+	h.mu.Lock()
+	st.mu.Lock()
+	if err == nil || errors.Is(err, context.Canceled) {
+		h.saveColdSnapshotLocked(st.key, st)
+	} else {
+		delete(h.coldSnapshots, st.key)
+	}
+	st.mu.Unlock()
+	h.mu.Unlock()
 }
 func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID uint64) {
 	h.mu.Lock()
@@ -1074,6 +1199,7 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 		recompCtrl, recompKbps, applyRecomp = st.computeTargetBitrateLocked()
 	} else {
 		if h.grace <= 0 {
+			h.saveColdSnapshotLocked(key, st)
 			if h.streams[key] == st {
 				delete(h.streams, key)
 			}
@@ -1085,6 +1211,7 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 				stillEmpty := len(st.subs) == 0 && len(st.subsV2) == 0
 				var c context.CancelFunc
 				if stillEmpty {
+					h.saveColdSnapshotLocked(key, st)
 					if h.streams[key] == st {
 						delete(h.streams, key)
 					}
@@ -1120,7 +1247,10 @@ func (e *Engine) SubscribeVideoStreamV2(ctx context.Context, preset, codec strin
 	}
 	return e.ensureStreamHub().SubscribeV2(ctx, preset, codec, onMeta, onReady, onPacket)
 }
-const defaultStreamHubGrace = 15 * time.Second
+const (
+	defaultStreamHubGrace  = 15 * time.Second
+	defaultColdSnapshotTTL = 10 * time.Minute
+)
 
 func (e *Engine) ensureStreamHub() *StreamHub {
 	e.hubMu.Lock()
@@ -1128,6 +1258,7 @@ func (e *Engine) ensureStreamHub() *StreamHub {
 	if e.streamHub == nil {
 		e.streamHub = NewStreamHub(e.StartVideoStream)
 		e.streamHub.SetGracePeriod(defaultStreamHubGrace)
+		e.streamHub.SetColdSnapshotTTL(defaultColdSnapshotTTL)
 	}
 	return e.streamHub
 }
