@@ -142,7 +142,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var isPrimary: Bool? = nil
     var modelInherited: Bool?; var privateSessions: Bool?; var desktopTarget: String?; var projectTarget: String?; var browserMode: String?; var permissionMode: String?
     var workspaceSandbox: Bool? = nil
-    var allowedProjects: [String]?; var envRefs: [String]?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
+    var allowedProjects: [String]?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var archivedSessions: Int?; var busy: Bool?; var activeTaskCount: Int? = nil; var compacting: Bool?; var supportsSteer: Bool?; var queued: Int?; var queueHeld: Bool?; var queuedItems: [QueuedItem]?; var session: SessionRecord?; var sessionContext: SessionContextConfig?; var liveTurn: LiveTurn?; var instructions: String?; var latestStage: StageRef?
     var lastMessage: ChatMessage? = nil
     var routineErrorCount: Int?
     var displayName: String { (name ?? "").isEmpty ? id : name! }; var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; var isPrimaryBot: Bool { isPrimary == true }; var isBusy: Bool { busy ?? false }; var isCompacting: Bool { compacting == true }; var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }; var failingRoutineCount: Int { routineErrorCount ?? 0 }
@@ -309,9 +309,41 @@ struct FallbackHost: Codable, Hashable { var label: String?; var address: String
 struct ServerProfile: Codable, Identifiable, Hashable { var id: String; var label: String; var address: String; var token: String; var standbyAddress: String?; var standbyToken: String?; var fallbackHosts: [FallbackHost]? }
 struct RoutineRun: Codable, Identifiable, Hashable { var id: String; var routineId: String?; var routineName: String?; var trigger: String?; var status: String?; var delivery: String?; var harness: String?; var model: String?; var output: String?; var liveText: String?; var error: String?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var startedAt: String?; var finishedAt: String? }
 struct RoutineWatchState: Codable, Hashable { var botId: String?; var routineId: String?; var lastHash: String?; var lastExitCode: Int?; var lastCheckedAt: String?; var lastTriggeredAt: String? }
+struct WorkloadLeaseView: Codable, Hashable {
+    var key: String
+    var botId: String?
+    var ownerHostId: String
+    var ownerHostName: String?
+    var pid: Int?
+    var summary: String?
+    var state: String
+    var updatedAt: String?
+    var expiresAt: String?
+    var displayHost: String { let n = (ownerHostName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? ownerHostId : n }
+}
+struct RuntimePreflightResult: Codable, Hashable {
+    var ready: Bool
+    var missingBins: [String]?
+    var missingEnvRefs: [String]?
+    var bootstrapPending: Bool?
+    var effectiveSetupCommand: String?
+    var workspaceBinDirs: [String]?
+    var checkedAt: String?
+}
+struct RuntimeBootstrapResult: Codable, Hashable {
+    var botId: String?
+    var ran: Bool
+    var cached: Bool
+    var skipped: Bool?
+    var command: String?
+    var fingerprint: String?
+    var output: String?
+    var durationMs: Int64?
+    var completedAt: String?
+}
 struct RoutineItem: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var botName: String?; var name: String?; var everyMinutes: Int?; var dailyAt: String?; var cron: String?; var runAt: String?; var timezone: String?; var webhookTrigger: Bool?; var webhookPath: String?; var webhookSecretSet: Bool?; var webhookUrl: String?; var watchCommand: String?; var watchTimeoutSec: Int?; var prompt: String?; var harness: String?; var model: String?; var mainDelivery: String?
-    var permissionMode: String?; var targetDevice: String?; var failoverPolicy: String?; var envRefs: [String]?; var onError: String?; var enabled: Bool?; var running: Bool?; var nextRunAt: String?; var lastRun: RoutineRun?; var watchState: RoutineWatchState?; var hasActiveError: Bool?; var errorAcked: Bool?; var errorAckedAt: String?
+    var permissionMode: String?; var targetDevice: String?; var failoverPolicy: String?; var envRefs: [String]?; var requiresBins: [String]?; var setupCommand: String?; var workloadKey: String?; var activeWorkload: WorkloadLeaseView?; var onError: String?; var enabled: Bool?; var running: Bool?; var nextRunAt: String?; var lastRun: RoutineRun?; var watchState: RoutineWatchState?; var hasActiveError: Bool?; var errorAcked: Bool?; var errorAckedAt: String?
     var isRawError: Bool { if running == true { return false }; if lastRun?.status == "error" { return true }; let hasWatch = !(watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; return hasWatch && (watchState?.lastExitCode ?? 0) != 0 }
     var isErrorActive: Bool { if let hasActiveError { return hasActiveError }; return isRawError && errorAcked != true }
     var isErrorAcked: Bool { errorAcked == true }
@@ -323,10 +355,10 @@ enum RoutineTriggerMode: String, CaseIterable {
     static func detect(from rt: RoutineItem?) -> RoutineTriggerMode { let hasEvery = (rt?.everyMinutes ?? 0) > 0; let hasDaily = !(rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasCron = !(rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasRunAt = !(rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; if hasCron { return .cron }; if hasDaily && !hasEvery { return .daily }; if hasRunAt && !hasEvery { return .once }; if !hasEvery && !hasDaily && !hasRunAt && rt?.webhookTrigger == true { return .webhook }; return .interval }
 }
 struct RoutineFormDraft {
-    var name = ""; var mode: RoutineTriggerMode = .interval; var every = "60"; var daily = "09:00"; var cron = "0 9 * * 1-5"; var runAt = ""; var timezone = ""; var watchCommand = ""; var watchTimeoutSec = "30"; var webhookTrigger = false; var secret = ""; var secretSet = false; var clearSecret = false; var webhookUrl = ""; var delivery = "receipt"; var permMode = ""; var targetDevice = ""; var failoverPolicy = "auto"; var envRefs: [String] = []; var onError = "notify"; var harness = ""; var model = ""; var prompt = ""; var enabled = true
+    var name = ""; var mode: RoutineTriggerMode = .interval; var every = "60"; var daily = "09:00"; var cron = "0 9 * * 1-5"; var runAt = ""; var timezone = ""; var watchCommand = ""; var watchTimeoutSec = "30"; var webhookTrigger = false; var secret = ""; var secretSet = false; var clearSecret = false; var webhookUrl = ""; var delivery = "receipt"; var permMode = ""; var targetDevice = ""; var failoverPolicy = "auto"; var envRefs: [String] = []; var requiresBinsText = ""; var setupCommand = ""; var workloadKey = ""; var onError = "notify"; var harness = ""; var model = ""; var prompt = ""; var enabled = true
     static func from(_ rt: RoutineItem?) -> RoutineFormDraft {
         let hasEvery = (rt?.everyMinutes ?? 0) > 0; let dailyTrimmed = (rt?.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronTrimmed = (rt?.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAtTrimmed = (rt?.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let mode = RoutineTriggerMode.detect(from: rt); let perm = (rt?.permissionMode == "auto" || rt?.permissionMode == "plan") ? (rt?.permissionMode ?? "") : ""; let rawTargetDev = (rt?.targetDevice ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let rawFailover = (rt?.failoverPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); let failover = rawFailover == "primary_only" ? "primary_only" : "auto"; let rawOnErr = (rt?.onError ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let onErr = (rawOnErr == "triage" || rawOnErr == "auto_heal") ? rawOnErr : "notify"; let timeout = (rt?.watchTimeoutSec ?? 0) > 0 ? "\(rt!.watchTimeoutSec!)" : "30"
-        return RoutineFormDraft(name: rt?.name ?? "", mode: mode, every: hasEvery ? "\(rt!.everyMinutes!)" : "60", daily: dailyTrimmed.isEmpty ? "09:00" : dailyTrimmed, cron: cronTrimmed.isEmpty ? "0 9 * * 1-5" : cronTrimmed, runAt: runAtTrimmed, timezone: (rt?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines), watchCommand: rt?.watchCommand ?? "", watchTimeoutSec: timeout, webhookTrigger: rt?.webhookTrigger == true || mode == .webhook, secret: "", secretSet: rt?.webhookSecretSet ?? false, clearSecret: false, webhookUrl: rt?.webhookUrl ?? "", delivery: rt?.mainDelivery ?? "receipt", permMode: perm, targetDevice: rawTargetDev, failoverPolicy: failover, envRefs: normalizeVaultEnvRefs(rt?.envRefs ?? []), onError: onErr, harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines), model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines), prompt: rt?.prompt ?? "", enabled: rt?.enabled ?? true)
+        return RoutineFormDraft(name: rt?.name ?? "", mode: mode, every: hasEvery ? "\(rt!.everyMinutes!)" : "60", daily: dailyTrimmed.isEmpty ? "09:00" : dailyTrimmed, cron: cronTrimmed.isEmpty ? "0 9 * * 1-5" : cronTrimmed, runAt: runAtTrimmed, timezone: (rt?.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines), watchCommand: rt?.watchCommand ?? "", watchTimeoutSec: timeout, webhookTrigger: rt?.webhookTrigger == true || mode == .webhook, secret: "", secretSet: rt?.webhookSecretSet ?? false, clearSecret: false, webhookUrl: rt?.webhookUrl ?? "", delivery: rt?.mainDelivery ?? "receipt", permMode: perm, targetDevice: rawTargetDev, failoverPolicy: failover, envRefs: normalizeVaultEnvRefs(rt?.envRefs ?? []), requiresBinsText: formatRequiredBinsCSV(rt?.requiresBins ?? []), setupCommand: (rt?.setupCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines), workloadKey: (rt?.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines), onError: onErr, harness: (rt?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines), model: (rt?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines), prompt: rt?.prompt ?? "", enabled: rt?.enabled ?? true)
     }
     func buildPayload() -> (body: [String: Any]?, errorKey: String?) {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines); let pr = prompt.trimmingCharacters(in: .whitespacesAndNewlines); if n.isEmpty { return (nil, "rtNameRequired") }; if pr.isEmpty { return (nil, "rtPromptRequired") }; let everyMinutes = mode == .interval ? (Int(every.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) : 0; let dailyAt = mode == .daily ? daily.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let cronExpr = mode == .cron ? cron.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let runAtVal = mode == .once ? runAt.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let timezoneVal = mode.supportsTimezone ? timezone.trimmingCharacters(in: .whitespacesAndNewlines) : ""; let watchCmdVal = mode.supportsWatch ? watchCommand.trimmingCharacters(in: .whitespacesAndNewlines) : ""; if mode == .interval && everyMinutes <= 0 { return (nil, "rtEveryPositive") }
@@ -340,8 +372,25 @@ struct RoutineFormDraft {
                 watchTimeoutVal = parsed
             }
         }
-        var body: [String: Any] = ["name": n, "everyMinutes": everyMinutes, "dailyAt": dailyAt, "cron": cronExpr, "runAt": runAtVal, "timezone": timezoneVal, "webhookTrigger": mode == .webhook ? true : webhookTrigger, "webhookUrl": webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines), "watchCommand": watchCmdVal, "watchTimeoutSec": watchTimeoutVal, "prompt": pr, "harness": harness.trimmingCharacters(in: .whitespacesAndNewlines), "model": model.trimmingCharacters(in: .whitespacesAndNewlines), "mainDelivery": delivery, "permissionMode": permMode, "targetDevice": targetDevice.trimmingCharacters(in: .whitespacesAndNewlines), "failoverPolicy": failoverPolicy, "envRefs": normalizeVaultEnvRefs(envRefs), "onError": onError, "enabled": enabled]; let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines); if clearSecret { body["clearWebhookSecret"] = true } else if !sec.isEmpty { body["webhookSecret"] = sec }; return (body, nil)
+        var body: [String: Any] = ["name": n, "everyMinutes": everyMinutes, "dailyAt": dailyAt, "cron": cronExpr, "runAt": runAtVal, "timezone": timezoneVal, "webhookTrigger": mode == .webhook ? true : webhookTrigger, "webhookUrl": webhookUrl.trimmingCharacters(in: .whitespacesAndNewlines), "watchCommand": watchCmdVal, "watchTimeoutSec": watchTimeoutVal, "prompt": pr, "harness": harness.trimmingCharacters(in: .whitespacesAndNewlines), "model": model.trimmingCharacters(in: .whitespacesAndNewlines), "mainDelivery": delivery, "permissionMode": permMode, "targetDevice": targetDevice.trimmingCharacters(in: .whitespacesAndNewlines), "failoverPolicy": failoverPolicy, "envRefs": normalizeVaultEnvRefs(envRefs), "requiresBins": parseRequiredBinsCSV(requiresBinsText), "setupCommand": setupCommand.trimmingCharacters(in: .whitespacesAndNewlines), "workloadKey": workloadKey.trimmingCharacters(in: .whitespacesAndNewlines), "onError": onError, "enabled": enabled]; let sec = secret.trimmingCharacters(in: .whitespacesAndNewlines); if clearSecret { body["clearWebhookSecret"] = true } else if !sec.isEmpty { body["webhookSecret"] = sec }; return (body, nil)
     }
+}
+func normalizeRequiredBins(_ bins: [String]) -> [String] {
+    var out: [String] = []
+    var seen = Set<String>()
+    for raw in bins {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+        out.append(trimmed)
+    }
+    return out
+}
+func parseRequiredBinsCSV(_ raw: String) -> [String] {
+    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+    return normalizeRequiredBins(raw.split(separator: ",").map(String.init))
+}
+func formatRequiredBinsCSV(_ bins: [String]) -> String {
+    normalizeRequiredBins(bins).joined(separator: ", ")
 }
 func normalizeVaultEnvRefs(_ refs: [String]) -> [String] {
     var out: [String] = []

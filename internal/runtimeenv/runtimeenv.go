@@ -1,0 +1,639 @@
+package runtimeenv
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultBootstrapTimeout = 5 * time.Minute
+	maxBootstrapOutputBytes = 16 * 1024
+	binDetectCacheTTL       = 30 * time.Second
+)
+
+var defaultProbeBins = []string{
+	"python3", "python", "uv", "pip3",
+	"node", "npm", "pnpm", "bun",
+	"ffmpeg", "ffprobe", "sox", "yt-dlp", "whisper",
+	"git", "jq", "curl", "rg", "gh", "sqlite3",
+	"docker", "go", "cargo", "rustc", "ruby",
+}
+
+var manifestFiles = []string{
+	"pyproject.toml",
+	"uv.lock",
+	"requirements.txt",
+	"requirements-dev.txt",
+	"package.json",
+	"package-lock.json",
+	"pnpm-lock.yaml",
+	"bun.lock",
+	"bun.lockb",
+	"Cargo.toml",
+	"go.mod",
+}
+
+type BootstrapRequest struct {
+	BotID         string
+	Workdir       string
+	SetupCommand  string
+	ExtraEnv      map[string]string
+	RedactSecrets []string
+	Force         bool
+	Timeout       time.Duration
+}
+
+type BootstrapResult struct {
+	BotID       string `json:"botId,omitempty"`
+	Ran         bool   `json:"ran"`
+	Cached      bool   `json:"cached"`
+	Skipped     bool   `json:"skipped,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Output      string `json:"output,omitempty"`
+	DurationMs  int64  `json:"durationMs,omitempty"`
+	CompletedAt string `json:"completedAt,omitempty"`
+}
+
+type PreflightRequest struct {
+	BotID            string
+	Workdir          string
+	RequiresBins     []string
+	SetupCommand     string
+	EnvRefs          []string
+	MissingEnvRefsFn func(refs []string) []string
+}
+
+type PreflightResult struct {
+	Ready                 bool     `json:"ready"`
+	MissingBins           []string `json:"missingBins,omitempty"`
+	MissingEnvRefs        []string `json:"missingEnvRefs,omitempty"`
+	BootstrapPending      bool     `json:"bootstrapPending,omitempty"`
+	EffectiveSetupCommand string   `json:"effectiveSetupCommand,omitempty"`
+	WorkspaceBinDirs      []string `json:"workspaceBinDirs,omitempty"`
+	CheckedAt             string   `json:"checkedAt"`
+}
+
+type bootstrapStamp struct {
+	BotID       string `json:"botId"`
+	Workdir     string `json:"workdir"`
+	Command     string `json:"command"`
+	Fingerprint string `json:"fingerprint"`
+	OS          string `json:"os"`
+	Arch        string `json:"arch"`
+	CompletedAt string `json:"completedAt"`
+}
+
+type BootstrapManager struct {
+	stateDir string
+	locksMu  sync.Mutex
+	locks    map[string]*sync.Mutex
+}
+
+func NewBootstrapManager(stateDir string) *BootstrapManager {
+	return &BootstrapManager{
+		stateDir: strings.TrimSpace(stateDir),
+		locks:    make(map[string]*sync.Mutex),
+	}
+}
+
+func (m *BootstrapManager) lockFor(key string) *sync.Mutex {
+	m.locksMu.Lock()
+	defer m.locksMu.Unlock()
+	if m.locks == nil {
+		m.locks = make(map[string]*sync.Mutex)
+	}
+	mu := m.locks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.locks[key] = mu
+	}
+	return mu
+}
+
+func WorkspaceBinDirs(workdir string) []string {
+	wd := strings.TrimSpace(workdir)
+	if wd == "" {
+		return nil
+	}
+	var candidates []string
+	if runtime.GOOS == "windows" {
+		candidates = []string{
+			filepath.Join(wd, ".venv", "Scripts"),
+			filepath.Join(wd, "venv", "Scripts"),
+			filepath.Join(wd, "node_modules", ".bin"),
+		}
+	} else {
+		candidates = []string{
+			filepath.Join(wd, ".venv", "bin"),
+			filepath.Join(wd, "venv", "bin"),
+			filepath.Join(wd, "node_modules", ".bin"),
+		}
+	}
+	out := make([]string, 0, len(candidates))
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			out = append(out, dir)
+		}
+	}
+	return out
+}
+
+func PrependPathEnv(env []string, dirs []string) []string {
+	if len(dirs) == 0 {
+		return env
+	}
+	cleanDirs := make([]string, 0, len(dirs))
+	seen := make(map[string]struct{}, len(dirs))
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if _, dup := seen[d]; dup {
+			continue
+		}
+		seen[d] = struct{}{}
+		cleanDirs = append(cleanDirs, d)
+	}
+	if len(cleanDirs) == 0 {
+		return env
+	}
+	sep := string(os.PathListSeparator)
+	pathIdx := -1
+	curPath := ""
+	for i, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			pathIdx = i
+			curPath = entry[len("PATH="):]
+			break
+		}
+		if runtime.GOOS == "windows" && len(entry) > 5 && strings.EqualFold(entry[:5], "PATH=") {
+			pathIdx = i
+			curPath = entry[5:]
+			break
+		}
+	}
+	if curPath != "" {
+		for _, part := range strings.Split(curPath, sep) {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if _, dup := seen[part]; dup {
+				continue
+			}
+			seen[part] = struct{}{}
+			cleanDirs = append(cleanDirs, part)
+		}
+	}
+	nextVal := "PATH=" + strings.Join(cleanDirs, sep)
+	if pathIdx >= 0 {
+		out := append([]string(nil), env...)
+		out[pathIdx] = nextVal
+		return out
+	}
+	return append(append([]string(nil), env...), nextVal)
+}
+
+func LookPathWithWorkspace(bin, workdir string) (string, bool) {
+	name := strings.TrimSpace(bin)
+	if name == "" {
+		return "", false
+	}
+	for _, dir := range WorkspaceBinDirs(workdir) {
+		cand := filepath.Join(dir, name)
+		if isExecutableFile(cand) {
+			return cand, true
+		}
+		if runtime.GOOS == "windows" {
+			for _, ext := range []string{".exe", ".cmd", ".bat"} {
+				if isExecutableFile(cand + ext) {
+					return cand + ext, true
+				}
+			}
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p, true
+	}
+	return "", false
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode()&0o111 != 0
+}
+
+var (
+	binCacheMu    sync.Mutex
+	binCacheAt    time.Time
+	binCacheKey   string
+	binCacheFound []string
+)
+
+func DetectInstalledBins(extraCandidates []string, workdir string) []string {
+	cands := make([]string, 0, len(defaultProbeBins)+len(extraCandidates))
+	seen := make(map[string]struct{}, len(defaultProbeBins)+len(extraCandidates))
+	for _, b := range defaultProbeBins {
+		if _, dup := seen[b]; !dup {
+			seen[b] = struct{}{}
+			cands = append(cands, b)
+		}
+	}
+	for _, b := range extraCandidates {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			continue
+		}
+		if _, dup := seen[b]; !dup {
+			seen[b] = struct{}{}
+			cands = append(cands, b)
+		}
+	}
+	sort.Strings(cands)
+	cacheKey := strings.TrimSpace(workdir) + "|" + strings.Join(cands, ",")
+	binCacheMu.Lock()
+	if cacheKey == binCacheKey && time.Since(binCacheAt) < binDetectCacheTTL {
+		out := append([]string(nil), binCacheFound...)
+		binCacheMu.Unlock()
+		return out
+	}
+	binCacheMu.Unlock()
+
+	found := make([]string, 0, len(cands))
+	for _, b := range cands {
+		if _, ok := LookPathWithWorkspace(b, workdir); ok {
+			found = append(found, b)
+		}
+	}
+	binCacheMu.Lock()
+	binCacheAt = time.Now()
+	binCacheKey = cacheKey
+	binCacheFound = append([]string(nil), found...)
+	binCacheMu.Unlock()
+	return found
+}
+
+func ResolveEffectiveSetupCommand(workdir, rawCmd string) string {
+	cmd := strings.TrimSpace(rawCmd)
+	if cmd == "" {
+		return ""
+	}
+	if !strings.EqualFold(cmd, "auto") {
+		return cmd
+	}
+	return ResolveAutoSetupCommand(workdir)
+}
+
+func ResolveAutoSetupCommand(workdir string) string {
+	wd := strings.TrimSpace(workdir)
+	if wd == "" {
+		return ""
+	}
+	has := func(name string) bool {
+		info, err := os.Stat(filepath.Join(wd, name))
+		return err == nil && !info.IsDir()
+	}
+	_, hasUV := LookPathWithWorkspace("uv", wd)
+	if has("uv.lock") && hasUV {
+		return "uv sync --frozen"
+	}
+	if has("pyproject.toml") {
+		if hasUV {
+			return "uv sync"
+		}
+		if runtime.GOOS == "windows" {
+			return "python -m venv .venv && .venv\\Scripts\\pip install -q -e ."
+		}
+		return "python3 -m venv .venv && .venv/bin/pip install -q -e ."
+	}
+	if has("requirements.txt") {
+		if hasUV {
+			return "uv venv .venv && uv pip install --python .venv -r requirements.txt"
+		}
+		if runtime.GOOS == "windows" {
+			return "python -m venv .venv && .venv\\Scripts\\pip install -q -r requirements.txt"
+		}
+		return "python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
+	}
+	if has("pnpm-lock.yaml") {
+		return "pnpm install --frozen-lockfile"
+	}
+	if has("package-lock.json") {
+		return "npm ci"
+	}
+	if has("package.json") {
+		return "npm install"
+	}
+	return ""
+}
+
+func ComputeBootstrapFingerprint(workdir, effectiveCmd string) string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, runtime.GOOS+"/"+runtime.GOARCH+"\n")
+	_, _ = io.WriteString(h, "cmd:"+strings.TrimSpace(effectiveCmd)+"\n")
+	wd := strings.TrimSpace(workdir)
+	if wd != "" {
+		for _, name := range manifestFiles {
+			data, err := os.ReadFile(filepath.Join(wd, name))
+			if err != nil {
+				continue
+			}
+			sum := sha256.Sum256(data)
+			_, _ = io.WriteString(h, name+":"+hex.EncodeToString(sum[:])+"\n")
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (m *BootstrapManager) stampPath(botID, workdir string) string {
+	if m == nil || m.stateDir == "" {
+		return ""
+	}
+	key := strings.TrimSpace(botID)
+	if key == "" {
+		sum := sha256.Sum256([]byte(strings.TrimSpace(workdir)))
+		key = hex.EncodeToString(sum[:8])
+	}
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, key)
+	return filepath.Join(m.stateDir, "runtime_bootstrap", safe+".json")
+}
+
+func (m *BootstrapManager) readStamp(botID, workdir string) (*bootstrapStamp, bool) {
+	path := m.stampPath(botID, workdir)
+	if path == "" {
+		return nil, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var st bootstrapStamp
+	if json.Unmarshal(raw, &st) != nil {
+		return nil, false
+	}
+	return &st, true
+}
+
+func (m *BootstrapManager) writeStamp(st bootstrapStamp) error {
+	path := m.stampPath(st.BotID, st.Workdir)
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func expectedEnvDirMissing(workdir, effectiveCmd string) bool {
+	wd := strings.TrimSpace(workdir)
+	if wd == "" {
+		return false
+	}
+	lower := strings.ToLower(effectiveCmd)
+	if strings.Contains(lower, ".venv") || strings.Contains(lower, "uv sync") {
+		if _, err := os.Stat(filepath.Join(wd, ".venv")); err != nil {
+			return true
+		}
+	}
+	if strings.Contains(lower, "npm ci") || strings.Contains(lower, "npm install") || strings.Contains(lower, "pnpm install") {
+		if _, err := os.Stat(filepath.Join(wd, "node_modules")); err != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *BootstrapManager) IsPending(botID, workdir, rawSetupCmd string) bool {
+	effective := ResolveEffectiveSetupCommand(workdir, rawSetupCmd)
+	if effective == "" {
+		return false
+	}
+	fp := ComputeBootstrapFingerprint(workdir, effective)
+	st, ok := m.readStamp(botID, workdir)
+	if !ok || st.Fingerprint != fp || st.OS != runtime.GOOS || st.Arch != runtime.GOARCH {
+		return true
+	}
+	return expectedEnvDirMissing(workdir, effective)
+}
+
+func (m *BootstrapManager) EnsureReady(ctx context.Context, req BootstrapRequest) (BootstrapResult, error) {
+	effective := ResolveEffectiveSetupCommand(req.Workdir, req.SetupCommand)
+	if effective == "" {
+		return BootstrapResult{BotID: req.BotID, Skipped: true}, nil
+	}
+	wd := strings.TrimSpace(req.Workdir)
+	if wd == "" {
+		return BootstrapResult{BotID: req.BotID}, errors.New("workspace directory is required for runtime bootstrap")
+	}
+	lockKey := strings.TrimSpace(req.BotID) + "|" + wd
+	mu := m.lockFor(lockKey)
+	mu.Lock()
+	defer mu.Unlock()
+
+	fp := ComputeBootstrapFingerprint(wd, effective)
+	if !req.Force {
+		if st, ok := m.readStamp(req.BotID, wd); ok && st.Fingerprint == fp && st.OS == runtime.GOOS && st.Arch == runtime.GOARCH && !expectedEnvDirMissing(wd, effective) {
+			return BootstrapResult{
+				BotID:       req.BotID,
+				Cached:      true,
+				Command:     effective,
+				Fingerprint: fp,
+				CompletedAt: st.CompletedAt,
+			}, nil
+		}
+	}
+
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = defaultBootstrapTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(runCtx, "cmd", "/C", effective)
+	} else {
+		cmd = exec.CommandContext(runCtx, "sh", "-c", effective)
+	}
+	cmd.Dir = wd
+	env := PrependPathEnv(os.Environ(), WorkspaceBinDirs(wd))
+	for k, v := range req.ExtraEnv {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		env = setOrReplaceEnv(env, k, v)
+	}
+	cmd.Env = env
+
+	var outBuf bytes.Buffer
+	limited := &boundedBuffer{buf: &outBuf, limit: maxBootstrapOutputBytes}
+	cmd.Stdout = limited
+	cmd.Stderr = limited
+
+	started := time.Now()
+	err := cmd.Run()
+	durMs := time.Since(started).Milliseconds()
+	output := RedactSecrets(strings.TrimSpace(outBuf.String()), req.RedactSecrets)
+	res := BootstrapResult{
+		BotID:       req.BotID,
+		Ran:         true,
+		Command:     effective,
+		Fingerprint: fp,
+		Output:      output,
+		DurationMs:  durMs,
+	}
+	if err != nil {
+		if output != "" {
+			return res, fmt.Errorf("runtime bootstrap failed (%v): %s", err, truncateTail(output, 600))
+		}
+		return res, fmt.Errorf("runtime bootstrap failed: %w", err)
+	}
+
+	completedAt := time.Now().UTC().Format(time.RFC3339)
+	res.CompletedAt = completedAt
+	_ = m.writeStamp(bootstrapStamp{
+		BotID:       req.BotID,
+		Workdir:     wd,
+		Command:     effective,
+		Fingerprint: fp,
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		CompletedAt: completedAt,
+	})
+	InvalidateBinDetectCache()
+	return res, nil
+}
+
+func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
+	wd := strings.TrimSpace(req.Workdir)
+	effective := ResolveEffectiveSetupCommand(wd, req.SetupCommand)
+	var missingBins []string
+	seen := make(map[string]struct{}, len(req.RequiresBins))
+	for _, b := range req.RequiresBins {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			continue
+		}
+		if _, dup := seen[b]; dup {
+			continue
+		}
+		seen[b] = struct{}{}
+		if _, ok := LookPathWithWorkspace(b, wd); !ok {
+			missingBins = append(missingBins, b)
+		}
+	}
+	var missingEnv []string
+	if len(req.EnvRefs) > 0 && req.MissingEnvRefsFn != nil {
+		missingEnv = req.MissingEnvRefsFn(req.EnvRefs)
+	}
+	pending := false
+	if effective != "" {
+		pending = m.IsPending(req.BotID, wd, req.SetupCommand)
+	}
+	return PreflightResult{
+		Ready:                 len(missingBins) == 0 && len(missingEnv) == 0 && !pending,
+		MissingBins:           missingBins,
+		MissingEnvRefs:        missingEnv,
+		BootstrapPending:      pending,
+		EffectiveSetupCommand: effective,
+		WorkspaceBinDirs:      WorkspaceBinDirs(wd),
+		CheckedAt:             time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func InvalidateBinDetectCache() {
+	binCacheMu.Lock()
+	binCacheAt = time.Time{}
+	binCacheKey = ""
+	binCacheFound = nil
+	binCacheMu.Unlock()
+}
+
+func RedactSecrets(text string, secrets []string) string {
+	if text == "" || len(secrets) == 0 {
+		return text
+	}
+	out := text
+	for _, s := range secrets {
+		if len(s) >= 4 {
+			out = strings.ReplaceAll(out, s, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+func setOrReplaceEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func truncateTail(s string, maxChars int) string {
+	if len(s) <= maxChars {
+		return s
+	}
+	return "..." + s[len(s)-maxChars:]
+}
+
+type boundedBuffer struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len() < b.limit {
+		rem := b.limit - b.buf.Len()
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}

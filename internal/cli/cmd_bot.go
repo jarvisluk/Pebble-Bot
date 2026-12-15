@@ -7,13 +7,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
 
 func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble bot <list|get|create|update|delete|trash|restore|message|send> [flags]")
+		return errors.New("usage: pebble bot <list|get|create|update|delete|trash|restore|preflight|bootstrap|message|send> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -48,6 +50,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		fs := newSubFlagSet("bot create", stderr, &co)
 		id, name, tag, desc, avatar, color, instr, instrFile := fs.String("id", "", "unique bot ID"), fs.String("name", "", "display name"), fs.String("tag", "", "short display tag (e.g. Chief, Infra)"), fs.String("description", "", "bot description"), fs.String("avatar", "", "avatar shape (blob, pebble:<token>, or legacy pebble-1..pebble-7)"), fs.String("color", "", "avatar hex color (#rrggbb)"), fs.String("instructions", "", "AGENTS.md markdown content"), fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
 		model, harnessName, priv, deskTarget, projTarget, browserMode, permMode, workspaceSandbox := fs.String("model", "", "model override"), fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)"), fs.Bool("private-sessions", false, "enable private sessions"), fs.String("desktop-target", "", "bound desktop screen target (e.g. local, virtual:<slot>, <nodeId>, <nodeId>:virtual:<slot>)"), fs.String("project-target", "", "focused project target (e.g. <projectId> or <projectId>@<nodeId>)"), fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)"), fs.String("permission-mode", "", "permission mode (auto|ask|plan)"), fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)")
+		envRefs, requiresBins, setupCommand := fs.String("env-refs", "", "comma-separated Vault item IDs (vlt_...) or env var names injected at runtime"), fs.String("requires-bins", "", "comma-separated required executables (e.g. python3,ffmpeg)"), fs.String("setup-cmd", "", "setup command or 'auto' to bootstrap workspace dependencies")
 		force := fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -105,6 +108,15 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["workspace-sandbox"] {
 			payload["workspaceSandbox"] = *workspaceSandbox
 		}
+		if visited["env-refs"] {
+			payload["envRefs"] = splitCSVFlag(*envRefs)
+		}
+		if visited["requires-bins"] {
+			payload["requiresBins"] = splitCSVFlag(*requiresBins)
+		}
+		if visited["setup-cmd"] {
+			payload["setupCommand"] = strings.TrimSpace(*setupCommand)
+		}
 		body, err := c.CreateBot(ctx, payload, !*force)
 		if err != nil {
 			return err
@@ -115,6 +127,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		id, name, tag, desc, avatar, color, instr, instrFile := fs.String("id", "", "bot ID (defaults to current bot)"), fs.String("name", "", "new display name"), fs.String("tag", "", "new short display tag (empty string clears)"), fs.String("description", "", "new description"), fs.String("avatar", "", "avatar shape (blob, pebble:<token>, or legacy pebble-1..pebble-7)"), fs.String("color", "", "avatar hex color (#rrggbb; empty string restores default)"), fs.String("instructions", "", "new AGENTS.md markdown content"), fs.String("instructions-file", "", "path to markdown file for AGENTS.md")
 		model, inheritModel, harnessName, priv, deskTarget, projTarget, clearProjTarget, browserMode := fs.String("model", "", "model override (empty string inherits hub default)"), fs.Bool("inherit-model", false, "inherit hub default model (clears explicit model override)"), fs.String("harness", "", "agent runtime (opencode|codebuddy|qoder|codex|claude|grok|trae|pi|dsh|agy)"), fs.Bool("private-sessions", false, "enable private sessions"), fs.String("desktop-target", "", "bound desktop screen target (empty string follows default)"), fs.String("project-target", "", "focused project target (<projectId> or <projectId>@<nodeId>; empty string clears)"), fs.Bool("clear-project-target", false, "clear focused project target"), fs.String("browser-mode", "", "browser isolation mode (auto|isolated|attach)")
 		permMode, workspaceSandbox, dryRun, force := fs.String("permission-mode", "", "permission mode (auto|ask|plan)"), fs.Bool("workspace-sandbox", false, "opt into native CLI OS workspace sandbox (codex, claude)"), fs.Bool("dry-run", false, "validate and preview update without applying changes"), fs.Bool("force", false, "skip strict harness/model validation")
+		envRefs, requiresBins, setupCommand := fs.String("env-refs", "", "comma-separated Vault item IDs (vlt_...) or env var names injected at runtime"), fs.String("requires-bins", "", "comma-separated required executables (e.g. python3,ffmpeg)"), fs.String("setup-cmd", "", "setup command or 'auto' to bootstrap workspace dependencies")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -181,8 +194,17 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		if visited["workspace-sandbox"] {
 			payload["workspaceSandbox"] = *workspaceSandbox
 		}
+		if visited["env-refs"] {
+			payload["envRefs"] = splitCSVFlag(*envRefs)
+		}
+		if visited["requires-bins"] {
+			payload["requiresBins"] = splitCSVFlag(*requiresBins)
+		}
+		if visited["setup-cmd"] {
+			payload["setupCommand"] = strings.TrimSpace(*setupCommand)
+		}
 		if len(payload) == 0 {
-			return errors.New("specify at least one field to update (--name, --tag, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode, --workspace-sandbox)")
+			return errors.New("specify at least one field to update (--name, --tag, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode, --workspace-sandbox, --env-refs, --requires-bins, --setup-cmd)")
 		}
 		body, err := c.UpdateBot(ctx, *id, payload, !*force, *dryRun)
 		if err != nil {
@@ -339,7 +361,55 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "preflight":
+		fs := newSubFlagSet("bot preflight", stderr, &co)
+		id := fs.String("id", "", "bot ID (defaults to current bot)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapBotRead, "bot preflight"); err != nil {
+			return err
+		}
+		target := c.ResolveBotID(*id)
+		if target == "" {
+			return errors.New("bot ID is required (--id or PEBBLE_BOT_ID)")
+		}
+		body, err := c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/preflight", nil)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+	case "bootstrap":
+		fs := newSubFlagSet("bot bootstrap", stderr, &co)
+		id, force, setupCmd := fs.String("id", "", "bot ID (defaults to current bot)"), fs.Bool("force", false, "force re-run bootstrap even if fingerprint matches"), fs.String("setup-cmd", "", "optional override setup command")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapBotRead, "bot bootstrap"); err != nil {
+			return err
+		}
+		target := c.ResolveBotID(*id)
+		if target == "" {
+			return errors.New("bot ID is required (--id or PEBBLE_BOT_ID)")
+		}
+		payload := map[string]any{"force": *force}
+		if s := strings.TrimSpace(*setupCmd); s != "" {
+			payload["setupCommand"] = s
+		}
+		body, err := c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/bootstrap", payload)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
 	default:
-		return fmt.Errorf("unknown bot action %q (expected list|get|create|update|delete|message|send)", action)
+		return fmt.Errorf("unknown bot action %q (expected list|get|create|update|delete|trash|restore|preflight|bootstrap|message|send)", action)
 	}
 }

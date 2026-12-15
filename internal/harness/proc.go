@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/runtimeenv"
 	"bufio"
 	"bytes"
 	"cmp"
@@ -335,6 +336,13 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 	}
 	for k, v := range opts.ExtraEnv {
 		env = setEnvVar(env, k, v)
+	}
+	wd := strings.TrimSpace(opts.Bot.Workspace)
+	if wd == "" && cmd != nil {
+		wd = strings.TrimSpace(cmd.Dir)
+	}
+	if dirs := runtimeenv.WorkspaceBinDirs(wd); len(dirs) > 0 {
+		env = runtimeenv.PrependPathEnv(env, dirs)
 	}
 	return env
 }

@@ -102,6 +102,15 @@ fun BotDetailScreen(store: PebbleStore, botId: String, desktopStream: DesktopStr
                     },
                 )
             }
+            if (store.isConnected) {
+                BotRuntimeEnvSection(
+                    store = store,
+                    botId = botId,
+                    serverBins = detailBotForProjects?.requiresBins.orEmpty(),
+                    serverSetupCommand = detailBotForProjects?.setupCommand.orEmpty(),
+                    onError = { err = it },
+                )
+            }
             Spacer(Modifier.height(16.dp))
         }
     }

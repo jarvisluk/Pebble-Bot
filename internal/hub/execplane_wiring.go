@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
@@ -306,7 +307,11 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	if !isClientOnly && h.memory != nil {
 		embedModels, embedWarm = h.memory.LocalEmbedCapabilities()
 	}
-	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm}
+	var installedBins []string
+	if !isClientOnly {
+		installedBins = runtimeenv.DetectInstalledBins(h.allDeclaredRequiredBins(), "")
+	}
+	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins}
 }
 func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) []execplane.PeerCapability {
 	peers, seen, want := []execplane.PeerCapability{h.inspectLocalPeerCapability(ctx)}, map[string]bool{"local": true}, strings.TrimSpace(requestedHarness)

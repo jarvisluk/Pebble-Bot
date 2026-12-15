@@ -117,7 +117,15 @@ func (h *Hub) IsLocalPeerClientOnly() bool {
 	}
 	return h.NodeSettings().PriorityTier == "client_only"
 }
+type ScheduleLeaderOptions struct {
+	RequiresBins []string
+}
+
 func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
+	return h.IsMeshScheduleLeaderFor(ctx, ScheduleLeaderOptions{})
+}
+
+func (h *Hub) IsMeshScheduleLeaderFor(ctx context.Context, opts ScheduleLeaderOptions) (bool, string, string) {
 	if h == nil {
 		return true, "local", "standalone"
 	}
@@ -127,6 +135,19 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 		peer        execplane.PeerCapability
 		canonicalID string
 		isOnDemand  bool
+		binRank     int
+	}
+	binRankFor := func(p execplane.PeerCapability) int {
+		if len(opts.RequiresBins) == 0 {
+			return 0
+		}
+		if p.HasAllBins(opts.RequiresBins) {
+			return 0
+		}
+		if !p.BinsKnown() {
+			return 1
+		}
+		return 2
 	}
 	var localPeer *execplane.PeerCapability
 	cands, remoteMeshCount := make([]leaderCandidate, 0, len(allPeers)), 0
@@ -134,7 +155,7 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 		if p.IsLocal {
 			cp := p
 			if localPeer = &cp; !p.IsClientOnly() && p.Online {
-				cands = append(cands, leaderCandidate{peer: p, canonicalID: selfID, isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand})
+				cands = append(cands, leaderCandidate{peer: p, canonicalID: selfID, isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand, binRank: binRankFor(p)})
 			}
 			continue
 		}
@@ -145,13 +166,22 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 			continue
 		}
 		remoteMeshCount++
-		cands = append(cands, leaderCandidate{peer: p, canonicalID: strings.TrimSpace(p.PeerID), isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand})
+		cands = append(cands, leaderCandidate{peer: p, canonicalID: strings.TrimSpace(p.PeerID), isOnDemand: p.EffectiveTier() == execplane.PriorityOnDemand, binRank: binRankFor(p)})
+	}
+	sortCands := func() {
+		slices.SortFunc(cands, func(a, b leaderCandidate) int {
+			if a.binRank != b.binRank {
+				if a.binRank < b.binRank {
+					return -1
+				}
+				return 1
+			}
+			return compareScheduleLeaderCandidates(a.peer, a.canonicalID, a.isOnDemand, b.peer, b.canonicalID, b.isOnDemand)
+		})
 	}
 	if localPeer != nil && localPeer.IsClientOnly() {
 		if len(cands) > 0 {
-			slices.SortFunc(cands, func(a, b leaderCandidate) int {
-				return compareScheduleLeaderCandidates(a.peer, a.canonicalID, a.isOnDemand, b.peer, b.canonicalID, b.isOnDemand)
-			})
+			sortCands()
 			return false, cands[0].canonicalID, "local peer is client_only"
 		}
 		return false, "", "local peer is client_only"
@@ -159,12 +189,13 @@ func (h *Hub) IsMeshScheduleLeader(ctx context.Context) (bool, string, string) {
 	if remoteMeshCount == 0 || len(cands) <= 1 {
 		return true, selfID, "standalone"
 	}
-	slices.SortFunc(cands, func(a, b leaderCandidate) int {
-		return compareScheduleLeaderCandidates(a.peer, a.canonicalID, a.isOnDemand, b.peer, b.canonicalID, b.isOnDemand)
-	})
+	sortCands()
 	winner := cands[0]
 	if winner.peer.IsLocal {
 		return true, winner.canonicalID, fmt.Sprintf("mesh leader (%s, weight=%d)", winner.peer.EffectiveTier(), winner.peer.EffectiveWeight())
+	}
+	if len(opts.RequiresBins) > 0 && localPeer != nil && binRankFor(*localPeer) > winner.binRank {
+		return false, winner.canonicalID, fmt.Sprintf("capable mesh peer %s satisfies required binaries", winner.canonicalID)
 	}
 	return false, winner.canonicalID, fmt.Sprintf("higher-priority mesh peer %s (%s, weight=%d)", winner.canonicalID, winner.peer.EffectiveTier(), winner.peer.EffectiveWeight())
 }

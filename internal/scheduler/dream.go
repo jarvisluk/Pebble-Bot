@@ -112,7 +112,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		slotAt = s.currentTime()
 	}
 	slotKey, dreamSched := fmt.Sprintf("%s:%s:daily:%s", memoryDreamBotID, memoryDreamRoutineID, slotAt.UTC().Format("2006-01-02T15:04")), config.ScheduleConfig{ID: memoryDreamRoutineID, Name: "Memory Dream", DailyAt: memCfg.Dream.DailyAt, FailoverPolicy: config.RoutineFailoverAuto}
-	if !s.shouldRunScheduled(ctx, dreamSched, slotKey, "daily") {
+	if !s.shouldRunScheduled(ctx, config.BotConfig{}, dreamSched, slotKey, "daily") {
 		return false, nil
 	}
 	log.Printf("[scheduler] firing system memory dream")

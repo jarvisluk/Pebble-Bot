@@ -49,6 +49,10 @@ type routineDTO struct {
 	FailoverPolicy   string                   `json:"failoverPolicy,omitempty"`
 	OnError          string                   `json:"onError,omitempty"`
 	EnvRefs          []string                 `json:"envRefs,omitempty"`
+	RequiresBins     []string                 `json:"requiresBins,omitempty"`
+	SetupCommand     string                   `json:"setupCommand,omitempty"`
+	WorkloadKey      string                   `json:"workloadKey,omitempty"`
+	ActiveWorkload   *hub.WorkloadLease       `json:"activeWorkload,omitempty"`
 	Enabled          bool                     `json:"enabled"`
 	Running          bool                     `json:"running"`
 	HasActiveError   bool                     `json:"hasActiveError"`
@@ -65,7 +69,13 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		botName = strings.TrimSpace(b.Name)
 		botName = cmp.Or(botName, b.ID)
 	}
-	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), EnvRefs: config.CloneEnvRefs(sc.EnvRefs), Enabled: sc.IsEnabled()}
+	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), EnvRefs: config.CloneEnvRefs(sc.EnvRefs), RequiresBins: config.CloneStringSlice(sc.RequiresBins), SetupCommand: strings.TrimSpace(sc.SetupCommand), WorkloadKey: strings.TrimSpace(sc.WorkloadKey), Enabled: sc.IsEnabled()}
+	if dto.WorkloadKey != "" && s.hub != nil {
+		if lease, _, ok := s.hub.ResolveWorkloadOwner(context.Background(), dto.WorkloadKey); ok && lease != nil {
+			copyLease := *lease
+			dto.ActiveWorkload = &copyLease
+		}
+	}
 	if sc.WebhookTrigger {
 		dto.WebhookPath = fmt.Sprintf("/hooks/%s/routines/%s", botID, rid)
 	}
@@ -481,6 +491,19 @@ func (s *HTTPServer) handleRoutineWebhook(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, run)
 }
+func (s *HTTPServer) handleRoutinePreflight(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
+	routineID := r.PathValue("routineId")
+	res, err := s.hub.PreflightRoutine(botID, routineID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
 func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Request, botID, routineID string) bool {
 	if s == nil || s.hub == nil || isPeerForwardedRequest(r) {
 		return false
@@ -499,6 +522,17 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 	}
 	if spec == nil {
 		return false
+	}
+	if wk := strings.TrimSpace(spec.WorkloadKey); wk != "" {
+		if lease, isLocal, ok := s.hub.ResolveWorkloadOwner(r.Context(), wk); ok {
+			if isLocal {
+				return false
+			}
+			if peer, found := s.findPeerHost(lease.OwnerHostID); found {
+				return s.forwardRoutineRunToPeer(w, r, peer, lease.OwnerHostID, botID, routineID, config.RoutineFailoverAuto)
+			}
+			return false
+		}
 	}
 	targetDev := strings.TrimSpace(spec.TargetDevice)
 	if targetDev == "" || strings.EqualFold(targetDev, "auto") {
@@ -519,6 +553,9 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 		}
 		return false
 	}
+	return s.forwardRoutineRunToPeer(w, r, peer, canonicalID, botID, routineID, spec.EffectiveFailoverPolicy())
+}
+func (s *HTTPServer) forwardRoutineRunToPeer(w http.ResponseWriter, r *http.Request, peer config.SyncPeerConfig, canonicalID, botID, routineID, failoverPolicy string) bool {
 	asyncMode := r.URL.Query().Get("async") == "1"
 	timeout := 10 * time.Minute
 	if asyncMode {
@@ -528,7 +565,7 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(fctx, peer, timeout)
 	if err != nil {
-		if spec.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+		if failoverPolicy != config.RoutineFailoverAuto {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target device %q is offline: %v", canonicalID, err)})
 			return true
 		}
@@ -549,7 +586,7 @@ func (s *HTTPServer) maybeForwardRoutineRun(w http.ResponseWriter, r *http.Reque
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		if spec.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+		if failoverPolicy != config.RoutineFailoverAuto {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("target device %q unreachable: %v", canonicalID, err)})
 			return true
 		}

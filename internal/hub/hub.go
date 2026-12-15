@@ -15,6 +15,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/runnerd"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
@@ -263,6 +264,12 @@ type Hub struct {
 	onLocalSyncChange                                            func(kind, msgID string)
 	onMeshEventSync                                              func(peer mesh.PeerID, stats eventlog.ReconcileStats)
 	onLocalLiveEvent                                             func(evt Event)
+	postExecSyncMu                                               sync.RWMutex
+	onPostExecSync                                               func(botID string)
+	runtimeBootstrapOnce                                         sync.Once
+	runtimeBootstrapMgr                                          *runtimeenv.BootstrapManager
+	workloadMu                                                   sync.RWMutex
+	workloadLeases                                               map[string]WorkloadLease
 	remoteLiveMu                                                 sync.RWMutex
 	remoteLiveBots                                               map[string]*remoteLiveBotEntry
 	remoteLiveTasks                                              map[string]*remoteLiveTaskEntry

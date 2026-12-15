@@ -43,6 +43,9 @@ type RoutinePatch struct {
 	OnError            *string `json:"onError,omitempty"`
 	PermissionMode     *string   `json:"permissionMode,omitempty"`
 	EnvRefs            *[]string `json:"envRefs,omitempty"`
+	RequiresBins       *[]string `json:"requiresBins,omitempty"`
+	SetupCommand       *string   `json:"setupCommand,omitempty"`
+	WorkloadKey        *string   `json:"workloadKey,omitempty"`
 	Enabled            *bool     `json:"enabled,omitempty"`
 }
 
@@ -343,6 +346,15 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if patch.EnvRefs != nil {
 		base.EnvRefs = config.CloneEnvRefs(*patch.EnvRefs)
 	}
+	if patch.RequiresBins != nil {
+		base.RequiresBins = config.CloneStringSlice(*patch.RequiresBins)
+	}
+	if patch.SetupCommand != nil {
+		base.SetupCommand = strings.TrimSpace(*patch.SetupCommand)
+	}
+	if patch.WorkloadKey != nil {
+		base.WorkloadKey = strings.TrimSpace(*patch.WorkloadKey)
+	}
 	if patch.Enabled != nil {
 		v := *patch.Enabled
 		base.Enabled = &v
@@ -554,6 +566,11 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	if normRefs, err := config.NormalizeEnvRefs(raw.EnvRefs); err == nil {
 		raw.EnvRefs = normRefs
 	}
+	if normBins, err := config.NormalizeBinList(raw.RequiresBins); err == nil {
+		raw.RequiresBins = normBins
+	}
+	raw.SetupCommand = strings.TrimSpace(raw.SetupCommand)
+	raw.WorkloadKey = strings.TrimSpace(raw.WorkloadKey)
 	if raw.Enabled == nil {
 		v := true
 		raw.Enabled = &v

@@ -3043,6 +3043,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 	}
 	h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
+	if task.Kind != state.TaskKindRoutine && strings.TrimSpace(bot.SetupCommand) != "" {
+		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", req.EnvRefs, false); bErr != nil {
+			log.Printf("[hub] runtime bootstrap warning for task %s (bot %s): %v", task.ID, bot.ID, bErr)
+		}
+	}
 	if (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {
 		if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) == "" {
 			extraEnv["AGENT_BROWSER_SESSION"] = "task-" + sanitizeTaskPathSegment(task.ID)

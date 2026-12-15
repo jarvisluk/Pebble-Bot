@@ -82,6 +82,9 @@ struct RoutineEditor: View {
                         HubMenuPicker(title: hub.t("rtFailoverPolicy"), selection: $draft.failoverPolicy, options: [("auto", hub.t("rtFailoverAuto")), ("primary_only", hub.t("rtFailoverPrimaryOnly"))])
                     }
                     HubMenuPicker(title: hub.t("rtOnErrorLabel"), selection: $draft.onError, options: [("notify", hub.t("rtOnErrorNotify")), ("triage", hub.t("rtOnErrorTriage")), ("auto_heal", hub.t("rtOnErrorAutoHeal"))])
+                    HubFormField(label: hub.t("rtRequiresBins")) { TextField(hub.t("rtRequiresBins"), text: $draft.requiresBinsText, prompt: Text(hub.t("rtRequiresBinsPh"))).monoInput() }
+                    HubFormField(label: hub.t("rtSetupCommand")) { TextField(hub.t("rtSetupCommand"), text: $draft.setupCommand, prompt: Text(hub.t("rtSetupCommandPh"))).monoInput() }
+                    HubFormField(label: hub.t("rtWorkloadKey")) { TextField(hub.t("rtWorkloadKey"), text: $draft.workloadKey, prompt: Text(hub.t("rtWorkloadKeyPh"))).monoInput() }
                     HubMenuPicker(
                         title: hub.t("statHarness"),
                         selection: Binding(

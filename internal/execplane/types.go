@@ -76,6 +76,7 @@ type PeerCapability struct {
 	HasEmbedding    bool           `json:"hasEmbedding,omitempty"`
 	EmbeddingModels []string       `json:"embeddingModels,omitempty"`
 	EmbeddingWarm   bool           `json:"embeddingWarm,omitempty"`
+	InstalledBins   []string       `json:"installedBins,omitempty"`
 }
 
 func (p PeerCapability) EffectiveTier() string { return protocol.EffectivePriorityTier(p.PriorityTier) }
@@ -83,6 +84,30 @@ func (p PeerCapability) EffectiveWeight() int {
 	return protocol.EffectivePriorityWeight(p.PriorityTier, p.PriorityWeight)
 }
 func (p PeerCapability) IsClientOnly() bool { return p.EffectiveTier() == PriorityClientOnly }
+func (p PeerCapability) BinsKnown() bool    { return len(p.InstalledBins) > 0 }
+func (p PeerCapability) HasAllBins(required []string) bool {
+	if len(required) == 0 {
+		return true
+	}
+	if len(p.InstalledBins) == 0 {
+		return false
+	}
+	have := make(map[string]struct{}, len(p.InstalledBins))
+	for _, b := range p.InstalledBins {
+		if b = strings.TrimSpace(b); b != "" {
+			have[b] = struct{}{}
+		}
+	}
+	for _, req := range required {
+		if req = strings.TrimSpace(req); req == "" {
+			continue
+		}
+		if _, ok := have[req]; !ok {
+			return false
+		}
+	}
+	return true
+}
 func (p PeerCapability) DisplayName() string {
 	if n := strings.TrimSpace(p.Name); n != "" {
 		return n

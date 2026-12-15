@@ -35,6 +35,8 @@ type BotStatus struct {
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string                     `json:"allowedProjects,omitempty"`
 	EnvRefs               []string                     `json:"envRefs,omitempty"`
+	RequiresBins          []string                     `json:"requiresBins,omitempty"`
+	SetupCommand          string                       `json:"setupCommand,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ArchivedSessions      int                          `json:"archivedSessions,omitempty"`
 	Busy                  bool                         `json:"busy"`
@@ -72,6 +74,8 @@ type CreateBotRequest struct {
 	CoordinatorCanApprove *bool    `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string `json:"allowedProjects,omitempty"`
 	EnvRefs               []string `json:"envRefs,omitempty"`
+	RequiresBins          []string `json:"requiresBins,omitempty"`
+	SetupCommand          string   `json:"setupCommand,omitempty"`
 }
 type BotUpdate struct {
 	Name                  *string                      `json:"name,omitempty"`
@@ -91,6 +95,8 @@ type BotUpdate struct {
 	CoordinatorCanApprove *bool                        `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects       []string                     `json:"allowedProjects,omitzero"`
 	EnvRefs               []string                     `json:"envRefs,omitzero"`
+	RequiresBins          []string                     `json:"requiresBins,omitzero"`
+	SetupCommand          *string                      `json:"setupCommand,omitempty"`
 	SessionContext        *config.SessionContextConfig `json:"sessionContext,omitempty"`
 	ClearSessionContext   bool                         `json:"clearSessionContext,omitempty"`
 }
@@ -131,6 +137,7 @@ func (h *Hub) Bots() []config.BotConfig {
 		cp := h.lanes[id].bot
 		cp.AllowedProjects = config.CloneAllowedProjects(cp.AllowedProjects)
 		cp.EnvRefs = config.CloneEnvRefs(cp.EnvRefs)
+		cp.RequiresBins = config.CloneStringSlice(cp.RequiresBins)
 		out = append(out, cp)
 	}
 	return out
@@ -145,6 +152,7 @@ func (h *Hub) GetBot(botID string) (config.BotConfig, bool) {
 	cp := lane.bot
 	cp.AllowedProjects = config.CloneAllowedProjects(cp.AllowedProjects)
 	cp.EnvRefs = config.CloneEnvRefs(cp.EnvRefs)
+	cp.RequiresBins = config.CloneStringSlice(cp.RequiresBins)
 	return cp, true
 }
 
@@ -413,6 +421,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 	}
 	botCopy.AllowedProjects = config.CloneAllowedProjects(lane.bot.AllowedProjects)
 	botCopy.EnvRefs = config.CloneEnvRefs(lane.bot.EnvRefs)
+	botCopy.RequiresBins = config.CloneStringSlice(lane.bot.RequiresBins)
 	botCopy.SessionContext = cloneSessionContextConfig(lane.bot.SessionContext)
 	var enabledRoutines []botRoutineRef
 	for _, sc := range lane.bot.Schedules {
@@ -452,7 +461,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			sessPtr = &recCopy
 		}
 	}
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), EnvRefs: config.CloneEnvRefs(snap.bot.EnvRefs), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: h.activeTaskCountForBot(snap.bot.ID), Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), EnvRefs: config.CloneEnvRefs(snap.bot.EnvRefs), RequiresBins: config.CloneStringSlice(snap.bot.RequiresBins), SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: h.activeTaskCountForBot(snap.bot.ID), Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy
@@ -566,7 +575,15 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.AllowedProjects, req.EnvRefs, req.Instructions = allowedProjects, envRefs, strings.TrimSpace(req.Instructions)
+	reqBins, err := config.NormalizeBinList(req.RequiresBins)
+	if err != nil {
+		return nil, err
+	}
+	setupCmd, err := config.NormalizeSetupCommand(req.SetupCommand)
+	if err != nil {
+		return nil, err
+	}
+	req.AllowedProjects, req.EnvRefs, req.RequiresBins, req.SetupCommand, req.Instructions = allowedProjects, envRefs, reqBins, setupCmd, strings.TrimSpace(req.Instructions)
 	if err := config.ValidateBotID(req.ID); err != nil {
 		return nil, err
 	}
@@ -579,7 +596,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		h.lanesMu.Unlock()
 		return nil, fmt.Errorf("bot %q already exists", req.ID)
 	}
-	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs)}
+	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
 	config.NormalizeBot(&bot, h.cfg)
 	if !harness.CapabilitiesOf(runner).SupportsMode(bot.EffectivePermissionMode()) {
 		bot.PermissionMode = config.PermissionModeAuto
@@ -719,6 +736,24 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 			upd.EnvRefs = norm
 		}
 	}
+	if upd.RequiresBins != nil {
+		norm, err := config.NormalizeBinList(upd.RequiresBins)
+		if err != nil {
+			return err
+		}
+		if norm == nil {
+			upd.RequiresBins = []string{}
+		} else {
+			upd.RequiresBins = norm
+		}
+	}
+	if upd.SetupCommand != nil {
+		norm, err := config.NormalizeSetupCommand(*upd.SetupCommand)
+		if err != nil {
+			return err
+		}
+		upd.SetupCommand = &norm
+	}
 	if upd.SessionContext != nil {
 		if err := config.ValidateSessionContextConfig(upd.SessionContext); err != nil {
 			return err
@@ -746,6 +781,12 @@ func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, stric
 		return err
 	}
 	if _, err := config.NormalizeEnvRefs(req.EnvRefs); err != nil {
+		return err
+	}
+	if _, err := config.NormalizeBinList(req.RequiresBins); err != nil {
+		return err
+	}
+	if _, err := config.NormalizeSetupCommand(req.SetupCommand); err != nil {
 		return err
 	}
 	targetHarness := strings.TrimSpace(req.Harness)
@@ -889,6 +930,16 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 			bot.EnvRefs = config.CloneEnvRefs(upd.EnvRefs)
 		}
 	}
+	if upd.RequiresBins != nil {
+		if len(upd.RequiresBins) == 0 {
+			bot.RequiresBins = nil
+		} else {
+			bot.RequiresBins = config.CloneStringSlice(upd.RequiresBins)
+		}
+	}
+	if upd.SetupCommand != nil {
+		bot.SetupCommand = strings.TrimSpace(*upd.SetupCommand)
+	}
 	if upd.ClearSessionContext {
 		bot.SessionContext = nil
 	} else if upd.SessionContext != nil {
@@ -945,6 +996,12 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 					}
 					if upd.EnvRefs != nil {
 						rb.EnvRefs = config.CloneEnvRefs(bot.EnvRefs)
+					}
+					if upd.RequiresBins != nil {
+						rb.RequiresBins = config.CloneStringSlice(bot.RequiresBins)
+					}
+					if upd.SetupCommand != nil {
+						rb.SetupCommand = strings.TrimSpace(bot.SetupCommand)
 					}
 					if upd.ClearSessionContext || upd.SessionContext != nil {
 						rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)

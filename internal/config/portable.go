@@ -26,6 +26,8 @@ type PortableBotConfig struct {
 	ProjectTarget    string           `json:"projectTarget,omitempty"`
 	AllowedProjects  []string         `json:"allowedProjects,omitempty"`
 	EnvRefs          []string         `json:"envRefs,omitempty"`
+	RequiresBins     []string         `json:"requiresBins,omitempty"`
+	SetupCommand     string           `json:"setupCommand,omitempty"`
 	Schedules        []ScheduleConfig `json:"schedules,omitempty"`
 	Deleted          bool             `json:"deleted,omitempty"`
 	DeletedSchedules []string         `json:"deletedSchedules,omitempty"`
@@ -173,6 +175,42 @@ func mergePortableEnvRefs(local, remote []string) []string {
 	combined = append(combined, remote...)
 	return SanitizePortableEnvRefs(combined)
 }
+func SanitizePortableBins(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out, err := NormalizeBinList(in)
+	if err == nil {
+		return out
+	}
+	seen, clean := make(map[string]struct{}, len(in)), make([]string, 0, len(in))
+	for _, raw := range in {
+		b := strings.TrimSpace(raw)
+		if !IsValidBinName(b) {
+			continue
+		}
+		if _, dup := seen[b]; dup {
+			continue
+		}
+		seen[b], clean = struct{}{}, append(clean, b)
+		if len(clean) >= 32 {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	return clean
+}
+func mergePortableBins(local, remote []string) []string {
+	if len(local) == 0 && len(remote) == 0 {
+		return nil
+	}
+	combined := make([]string, 0, len(local)+len(remote))
+	combined = append(combined, local...)
+	combined = append(combined, remote...)
+	return SanitizePortableBins(combined)
+}
 func PortableScheduleDigest(sc ScheduleConfig) string {
 	sc.WebhookSecret, sc.WebhookURL = "", ""
 	raw, _ := json.Marshal(sc)
@@ -180,7 +218,7 @@ func PortableScheduleDigest(sc ScheduleConfig) string {
 	return hex.EncodeToString(sum[:12])
 }
 func PortableBotDigest(b BotConfig) string {
-	snap := PortableBotConfig{ID: strings.TrimSpace(b.ID), Name: strings.TrimSpace(b.Name), Tag: strings.TrimSpace(b.Tag), Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), Schedules: SanitizePortableSchedules(b.Schedules)}
+	snap := PortableBotConfig{ID: strings.TrimSpace(b.ID), Name: strings.TrimSpace(b.Name), Tag: strings.TrimSpace(b.Tag), Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), RequiresBins: SanitizePortableBins(b.RequiresBins), SetupCommand: strings.TrimSpace(b.SetupCommand), Schedules: SanitizePortableSchedules(b.Schedules)}
 	raw, _ := json.Marshal(snap)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
@@ -256,7 +294,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			}
 			sort.Strings(delScheds)
 		}
-		out.Bots = append(out.Bots, PortableBotConfig{ID: b.ID, Name: b.Name, Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), Schedules: scheds, DeletedSchedules: delScheds, UpdatedAt: updatedAt, UpdatedBy: updatedBy})
+		out.Bots = append(out.Bots, PortableBotConfig{ID: b.ID, Name: b.Name, Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), RequiresBins: SanitizePortableBins(b.RequiresBins), SetupCommand: strings.TrimSpace(b.SetupCommand), Schedules: scheds, DeletedSchedules: delScheds, UpdatedAt: updatedAt, UpdatedBy: updatedBy})
 	}
 	if len(opts.BotMeta) > 0 {
 		tombstoneIDs := make([]string, 0, len(opts.BotMeta))
@@ -633,15 +671,17 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		zzSet(ptErr != nil, &projTarget, "")
 		remoteAllowed := SanitizePortableAllowedProjects(pb.AllowedProjects)
 		remoteEnvRefs := SanitizePortableEnvRefs(pb.EnvRefs)
+		remoteBins := SanitizePortableBins(pb.RequiresBins)
+		remoteSetupCmd := strings.TrimSpace(pb.SetupCommand)
 		if idx, exists := byID[id]; exists {
 			if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
 				skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
 				continue
 			}
 			cur := cfg.Bots[idx]
-			mergedScheds, curAllowed, curEnvRefs, nextName := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), SanitizePortableAllowedProjects(cur.AllowedProjects), SanitizePortableEnvRefs(cur.EnvRefs), name
+			mergedScheds, curAllowed, curEnvRefs, curBins, curSetupCmd, nextName := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), SanitizePortableAllowedProjects(cur.AllowedProjects), SanitizePortableEnvRefs(cur.EnvRefs), SanitizePortableBins(cur.RequiresBins), strings.TrimSpace(cur.SetupCommand), name
 			nextTag, _ := NormalizeBotTag(pb.Tag)
-			nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs
+			nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteBins, remoteSetupCmd
 			if mergeMode {
 				zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
 				zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
@@ -652,11 +692,15 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				zzSet(strings.TrimSpace(cur.ProjectTarget) != "", &nextProjTarget, cur.ProjectTarget)
 				nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
 				nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
+				nextBins = mergePortableBins(curBins, remoteBins)
+				zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
 			}
-			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
+			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget
 				cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 				cur.EnvRefs = CloneEnvRefs(nextEnvRefs)
+				cur.RequiresBins = CloneStringSlice(nextBins)
+				cur.SetupCommand = nextSetupCmd
 				cur.Schedules = mergedScheds
 				cfg.Bots[idx] = cur
 				resolvedBots[id] = cur
@@ -674,7 +718,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		zzSet(cfg.ProjectRoot != "", &ws, filepath.Join(cfg.ProjectRoot, "workspaces", id))
 		defModel := cfg.DefaultModelFor(defHarness)
 		nbTag, _ := NormalizeBotTag(pb.Tag)
-		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), Schedules: scheds}
+		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, Schedules: scheds}
 		byID[id] = len(cfg.Bots)
 		cfg.Bots = append(cfg.Bots, nb)
 		resolvedBots[id] = nb
@@ -775,11 +819,13 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = resolved.Name, resolved.Tag, resolved.Description, resolved.Avatar, resolved.Color, resolved.PrivateSessions, resolved.WorkspaceSandbox, resolved.ProjectTarget
 				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 				cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
+				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
+				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
 				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
 				raw.Bots[idx] = cur
 			} else {
 				rawIdx[id] = len(raw.Bots)
-				raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+				raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
 			}
 		}
 		return nil

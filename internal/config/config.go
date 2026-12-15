@@ -38,6 +38,9 @@ type ScheduleConfig struct {
 	Timezone        string `json:"timezone,omitempty"`
 	PermissionMode  string   `json:"permissionMode,omitempty"`
 	EnvRefs         []string `json:"envRefs,omitempty"`
+	RequiresBins    []string `json:"requiresBins,omitempty"`
+	SetupCommand    string   `json:"setupCommand,omitempty"`
+	WorkloadKey     string   `json:"workloadKey,omitempty"`
 	Enabled         *bool    `json:"enabled,omitempty"`
 }
 
@@ -129,6 +132,8 @@ type BotConfig struct {
 	CoordinatorCanApprove            *bool                 `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects                  []string              `json:"allowedProjects,omitempty"`
 	EnvRefs                          []string              `json:"envRefs,omitempty"`
+	RequiresBins                     []string              `json:"requiresBins,omitempty"`
+	SetupCommand                     string                `json:"setupCommand,omitempty"`
 	SessionContext                   *SessionContextConfig `json:"sessionContext,omitempty"`
 	Env                              map[string]string     `json:"env,omitempty"`
 	Schedules                        []ScheduleConfig      `json:"schedules,omitempty"`
@@ -242,6 +247,85 @@ func CloneEnvRefs(in []string) []string {
 	out := make([]string, len(in))
 	copy(out, in)
 	return out
+}
+func IsValidBinName(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+'
+		if !ok {
+			return false
+		}
+	}
+	return s != "." && s != ".."
+}
+func NormalizeBinList(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	seen, out := make(map[string]struct{}, len(in)), make([]string, 0, len(in))
+	for _, raw := range in {
+		b := strings.TrimSpace(raw)
+		if b == "" {
+			continue
+		}
+		if !IsValidBinName(b) {
+			return nil, fmt.Errorf("invalid binary name %q", raw)
+		}
+		if _, dup := seen[b]; dup {
+			continue
+		}
+		seen[b], out = struct{}{}, append(out, b)
+		if len(out) > 32 {
+			return nil, fmt.Errorf("too many required binaries (max 32)")
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+func CloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+func IsValidWorkloadKey(key string) bool {
+	s := strings.TrimSpace(key)
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+func NormalizeWorkloadKey(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !IsValidWorkloadKey(s) {
+		return "", fmt.Errorf("invalid workloadKey %q (use letters, digits, ., _, -, :)", raw)
+	}
+	return s, nil
+}
+func NormalizeSetupCommand(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) > 2048 {
+		return "", fmt.Errorf("setupCommand exceeds 2048 characters")
+	}
+	return s, nil
 }
 func AllowedProjectsPermit(allowlist []string, projectID string) bool {
 	if len(allowlist) == 0 {

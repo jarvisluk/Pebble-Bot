@@ -120,6 +120,15 @@ func (s ScheduleConfig) Validate() error {
 	if _, err := NormalizeEnvRefs(s.EnvRefs); err != nil {
 		return err
 	}
+	if _, err := NormalizeBinList(s.RequiresBins); err != nil {
+		return err
+	}
+	if _, err := NormalizeSetupCommand(s.SetupCommand); err != nil {
+		return err
+	}
+	if _, err := NormalizeWorkloadKey(s.WorkloadKey); err != nil {
+		return err
+	}
 	switch strings.ToLower(strings.TrimSpace(s.FailoverPolicy)) {
 	case "", RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual:
 	default:
@@ -629,6 +638,12 @@ func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) {
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	if normRefs, err := NormalizeEnvRefs(b.EnvRefs); err == nil {
 		b.EnvRefs = normRefs
+	}
+	if normBins, err := NormalizeBinList(b.RequiresBins); err == nil {
+		b.RequiresBins = normBins
+	}
+	if normSetup, err := NormalizeSetupCommand(b.SetupCommand); err == nil {
+		b.SetupCommand = normSetup
 	}
 	b.Name = cmp.Or(b.Name, b.ID)
 	if tag, err := NormalizeBotTag(b.Tag); err == nil {

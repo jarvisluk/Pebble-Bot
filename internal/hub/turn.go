@@ -1267,6 +1267,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 	}
 	h.injectVaultEnv(bot, nil, "", extraEnv)
+	if strings.TrimSpace(bot.SetupCommand) != "" {
+		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", nil, false); bErr != nil {
+			log.Printf("[hub] runtime bootstrap warning for bot %s: %v", bot.ID, bErr)
+		}
+	}
 	h.hopsMu.Lock()
 	h.hops[bot.ID] = opts.Hop
 	h.hopsMu.Unlock()

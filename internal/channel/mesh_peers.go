@@ -47,6 +47,7 @@ type meshPeerView struct {
 	CanRemove           bool              `json:"canRemove,omitempty"`
 	Workspaces          []any             `json:"workspaces,omitempty"`
 	Harnesses           []string          `json:"harnesses,omitempty"`
+	InstalledBins       []string          `json:"installedBins,omitempty"`
 	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
 	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 	Permissions         []string          `json:"permissions,omitempty"`
@@ -143,6 +144,7 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 				view.Harnesses = localCap.ReadyHarnesses()
 			}
 			view.EmbeddingModels, view.EmbeddingWarm, view.OnBattery, view.ActiveTaskCount = append([]string(nil), localCap.EmbeddingModels...), localCap.EmbeddingWarm, localCap.OnBattery, localCap.ActiveTasks
+			view.InstalledBins = append([]string(nil), localCap.InstalledBins...)
 		} else {
 			view.DesktopTarget = "host:" + id
 			if cap, ok := capsByPeerID[key]; ok {
@@ -151,6 +153,9 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 				}
 				if len(view.EmbeddingModels) == 0 {
 					view.EmbeddingModels = append([]string(nil), cap.EmbeddingModels...)
+				}
+				if len(view.InstalledBins) == 0 {
+					view.InstalledBins = append([]string(nil), cap.InstalledBins...)
 				}
 				if cap.EmbeddingWarm {
 					view.EmbeddingWarm = true
@@ -193,7 +198,7 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 			continue
 		}
 		seenKeys[key] = true
-		peers = append(peers, meshPeerView{ID: id, Name: c.DisplayName(), IsSelf: false, Online: c.Online, PriorityTier: c.PriorityTier, PriorityWeight: c.PriorityWeight, OnBattery: c.OnBattery, ActiveTaskCount: c.ActiveTasks, RTTMs: c.RTTMs, AllowPeerView: c.HasDesktop, AllowPeerControl: c.HasDesktop, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "mesh", CanRemove: false, Workspaces: workspaceCapsToAny(c.Workspaces), Harnesses: c.ReadyHarnesses(), EmbeddingModels: append([]string(nil), c.EmbeddingModels...), EmbeddingWarm: c.EmbeddingWarm, Permissions: permissionsForCap(c), ActiveBots: botsByDevice[id]})
+		peers = append(peers, meshPeerView{ID: id, Name: c.DisplayName(), IsSelf: false, Online: c.Online, PriorityTier: c.PriorityTier, PriorityWeight: c.PriorityWeight, OnBattery: c.OnBattery, ActiveTaskCount: c.ActiveTasks, RTTMs: c.RTTMs, AllowPeerView: c.HasDesktop, AllowPeerControl: c.HasDesktop, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "mesh", CanRemove: false, Workspaces: workspaceCapsToAny(c.Workspaces), Harnesses: c.ReadyHarnesses(), InstalledBins: append([]string(nil), c.InstalledBins...), EmbeddingModels: append([]string(nil), c.EmbeddingModels...), EmbeddingWarm: c.EmbeddingWarm, Permissions: permissionsForCap(c), ActiveBots: botsByDevice[id]})
 	}
 	orderRank := make(map[string]int, len(sched.DeviceOrder))
 	for i, id := range sched.DeviceOrder {

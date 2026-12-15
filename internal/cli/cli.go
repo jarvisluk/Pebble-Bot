@@ -107,7 +107,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return runGUIMain(ctx, args[1:], stdout, stderr)
 	}
 	switch sub {
-	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 	default:
@@ -180,7 +180,7 @@ func usageText() string {
   pebble connect [-listen addr] [-node] <tailcat-link>           Reach a remote Pebble hub over Tailcat (optionally register as a node)
   pebble mesh     <id|listen|ping|relay> [flags]                 Inspect mesh peer identity, run a listener/relay, or ping a peer
   pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
-  pebble bot      <list|get|create|update|delete|message|send> [flags] Manage bots or send messages via running Hub API
+  pebble bot      <list|get|create|update|delete|preflight|bootstrap|message|send> [flags] Manage bots or send messages via running Hub API
   pebble stage    <open> [flags]                                 Submit a Stage side tab and chat jump card
   pebble terminal <list|read> [flags]                            Inspect read-only Stage terminal sessions and output
   pebble card     <send> [flags]                                 Post a persistent interactive confirmation card in chat
@@ -189,7 +189,8 @@ func usageText() string {
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
-  pebble routine  <list|create|upsert|update|delete|run> [flags] Manage and trigger scheduled routines
+  pebble routine  <list|create|upsert|update|delete|run|preflight> [flags] Manage and trigger scheduled routines
+  pebble workload <list|claim|heartbeat|release> [flags]         Manage Mesh-replicated stateful workload leases
   pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
   pebble ripple   <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags] Coordinate parallel named sub-sessions over a shared board
   pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees

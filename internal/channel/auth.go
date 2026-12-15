@@ -334,11 +334,11 @@ func isMCPRoute(method, reqPath string) bool {
 			return method == http.MethodGet
 		case 1:
 			switch rest[0] {
-			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs":
+			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight":
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
-			case "outbound", "message", "stage", "cards", "rotate", "secrets":
+			case "outbound", "message", "stage", "cards", "rotate", "secrets", "bootstrap":
 				return method == http.MethodPost
 			default:
 				return false
@@ -365,6 +365,9 @@ func isMCPRoute(method, reqPath string) bool {
 			if rest[0] == "attachments" && isSingleSegment(rest[1]) && rest[2] == "materialize" {
 				return method == http.MethodPost
 			}
+			if rest[0] == "routines" && isSingleSegment(rest[1]) && rest[2] == "preflight" {
+				return method == http.MethodGet
+			}
 			return false
 		default:
 			return false
@@ -387,8 +390,11 @@ func isMCPRoute(method, reqPath string) bool {
 		}
 		return false
 	}
-	if p == "/api/ripples" || p == "/api/routines" {
+	if p == "/api/ripples" || p == "/api/routines" || p == "/api/workloads" {
 		return method == http.MethodGet
+	}
+	if p == "/api/workloads/claim" || p == "/api/workloads/heartbeat" || p == "/api/workloads/release" {
+		return method == http.MethodPost
 	}
 	if strings.HasPrefix(p, "/api/ripples/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/api/ripples/"), "/")

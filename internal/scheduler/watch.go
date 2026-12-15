@@ -3,6 +3,7 @@ package scheduler
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/runtimeenv"
 	"bot-hub/internal/state"
 	"bytes"
 	"cmp"
@@ -196,6 +197,9 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, k+"="+merged[k])
+	}
+	if dirs := runtimeenv.WorkspaceBinDirs(bot.Workspace); len(dirs) > 0 {
+		out = runtimeenv.PrependPathEnv(out, dirs)
 	}
 	return out
 }

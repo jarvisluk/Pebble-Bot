@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/runtimeenv"
 	"bufio"
 	"cmp"
 	"context"
@@ -703,6 +704,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		cmd.Dir = opts.Bot.Workspace
 	}
 	cmd.Env = h.opencodeEnv(extra)
+	if dirs := runtimeenv.WorkspaceBinDirs(opts.Bot.Workspace); len(dirs) > 0 {
+		cmd.Env = runtimeenv.PrependPathEnv(cmd.Env, dirs)
+	}
 	configureProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		if removeTmpDir {

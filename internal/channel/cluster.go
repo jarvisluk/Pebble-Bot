@@ -60,6 +60,7 @@ type clusterHostView struct {
 	OnBattery           bool                    `json:"onBattery,omitempty"`
 	ActiveTaskCount     int                     `json:"activeTaskCount,omitempty"`
 	Harnesses           []string                `json:"harnesses,omitempty"`
+	InstalledBins       []string                `json:"installedBins,omitempty"`
 	Workspaces          []cluster.PeerWorkspace `json:"workspaces,omitempty"`
 	ActiveBots          []clusterBotBadge       `json:"activeBots,omitempty"`
 }
@@ -295,6 +296,7 @@ type peerProbeResult struct {
 	onBattery       bool
 	activeTaskCount int
 	harnesses       []string
+	installedBins   []string
 	workspaces      []cluster.PeerWorkspace
 }
 
@@ -351,6 +353,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			OnBattery           bool                    `json:"onBattery"`
 			ActiveTaskCount     int                     `json:"activeTaskCount"`
 			Harnesses           []string                `json:"harnesses"`
+			InstalledBins       []string                `json:"installedBins"`
 			Workspaces          []cluster.PeerWorkspace `json:"workspaces"`
 		} `json:"hosts"`
 		Peers []struct {
@@ -364,6 +367,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			OnBattery         bool     `json:"onBattery"`
 			ActiveTaskCount   int      `json:"activeTaskCount"`
 			Harnesses         []string `json:"harnesses"`
+			InstalledBins     []string `json:"installedBins"`
 		} `json:"peers"`
 		Mesh struct {
 			Enabled     bool     `json:"enabled"`
@@ -434,6 +438,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			if res.activeTaskCount = h.ActiveTaskCount; len(h.Harnesses) > 0 {
 				res.harnesses = append([]string(nil), h.Harnesses...)
 			}
+			if len(h.InstalledBins) > 0 {
+				res.installedBins = append([]string(nil), h.InstalledBins...)
+			}
 			if len(h.Workspaces) > 0 {
 				res.workspaces = append([]cluster.PeerWorkspace(nil), h.Workspaces...)
 			}
@@ -463,6 +470,9 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 		}
 		if len(res.harnesses) == 0 && len(peer.Harnesses) > 0 {
 			res.harnesses = append([]string(nil), peer.Harnesses...)
+		}
+		if len(res.installedBins) == 0 && len(peer.InstalledBins) > 0 {
+			res.installedBins = append([]string(nil), peer.InstalledBins...)
 		}
 		if !res.onBattery {
 			res.onBattery = peer.OnBattery
@@ -533,7 +543,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	obsSlice := make([]cluster.PeerObservation, 0, len(filtered))
 	for i, p := range filtered {
 		pr := probeResults[i]
-		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
+		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
 		if pr.online {
 			obs.LastSeenAt = now
 			compat := protocol.EvaluatePeerCompat(pr.version, pr.minPeerVersion, selfVersion, protocol.MinPeerVersion)
@@ -559,6 +569,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.PriorityTier = prev.PriorityTier
 			obs.PriorityWeight = prev.PriorityWeight
 			obs.Harnesses = append([]string(nil), prev.Harnesses...)
+			obs.InstalledBins = append([]string(nil), prev.InstalledBins...)
 			obs.Workspaces = append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
 		}
 		nextObs[p.ID] = obs
@@ -605,6 +616,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 				OnBattery:      obs.OnBattery,
 				ActiveTasks:    obs.ActiveTaskCount,
 				Harnesses:      harnesses,
+				InstalledBins:  append([]string(nil), obs.InstalledBins...),
 				Workspaces:     workspaces,
 				HasDesktop:     hasDesktop,
 				HasShell:       !isClientOnly,
@@ -734,7 +746,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		selfNodeSettings.PriorityWeight = ns.PriorityWeight
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(r.Context())
-	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: selfVersion, Commit: protocol.BuildCommit, InstallKind: updStatus.InstallKind, MinPeerVersion: protocol.MinPeerVersion, UpdateState: updStatus.State, SelfBundleSupported: updStatus.SelfUpdateSupported, CompatStatus: protocol.CompatCompatible, Priority: selfPriority, IsSelf: true, RoleState: roleState, Online: true, LastSyncAt: lastSyncAt, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), AllowPeerIntranet: s.peerIntranetAllowed(), PriorityTier: selfNodeSettings.PriorityTier, PriorityWeight: selfNodeSettings.PriorityWeight, OnBattery: localCap.OnBattery, ActiveTaskCount: localCap.ActiveTasks, Harnesses: localCap.ReadyHarnesses(), Workspaces: s.hub.SnapshotLocalProjectWorkspaces(r.Context()), ActiveBots: botsByDevice[selfHostID]}}
+	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: selfVersion, Commit: protocol.BuildCommit, InstallKind: updStatus.InstallKind, MinPeerVersion: protocol.MinPeerVersion, UpdateState: updStatus.State, SelfBundleSupported: updStatus.SelfUpdateSupported, CompatStatus: protocol.CompatCompatible, Priority: selfPriority, IsSelf: true, RoleState: roleState, Online: true, LastSyncAt: lastSyncAt, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), AllowPeerIntranet: s.peerIntranetAllowed(), PriorityTier: selfNodeSettings.PriorityTier, PriorityWeight: selfNodeSettings.PriorityWeight, OnBattery: localCap.OnBattery, ActiveTaskCount: localCap.ActiveTasks, Harnesses: localCap.ReadyHarnesses(), InstalledBins: append([]string(nil), localCap.InstalledBins...), Workspaces: s.hub.SnapshotLocalProjectWorkspaces(r.Context()), ActiveBots: botsByDevice[selfHostID]}}
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
 	for k, v := range s.fleetPeerObs {
@@ -768,7 +780,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		if obs.AllowPeerIntranet != nil {
 			peerAllowIntranet = *obs.AllowPeerIntranet
 		}
-		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: label, OS: obs.OS, Arch: obs.Arch, Version: obs.Version, Commit: obs.Commit, InstallKind: obs.InstallKind, MinPeerVersion: obs.MinPeerVersion, UpdateState: obs.UpdateState, SelfBundleSupported: obs.SelfBundleSupported, CompatStatus: obs.CompatStatus, CompatReason: obs.CompatReason, RequiredVersion: obs.RequiredVersion, Priority: p.Priority, IsSelf: false, RoleState: pState, Online: obs.Online, LastSyncAt: lastSyncAt, AllowPeerView: peerAllowView, AllowPeerControl: peerAllowControl, AllowPeerIntranet: peerAllowIntranet, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, OnBattery: obs.OnBattery, ActiveTaskCount: obs.ActiveTaskCount, Harnesses: append([]string(nil), obs.Harnesses...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), ActiveBots: botsByDevice["host:"+p.ID]})
+		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: label, OS: obs.OS, Arch: obs.Arch, Version: obs.Version, Commit: obs.Commit, InstallKind: obs.InstallKind, MinPeerVersion: obs.MinPeerVersion, UpdateState: obs.UpdateState, SelfBundleSupported: obs.SelfBundleSupported, CompatStatus: obs.CompatStatus, CompatReason: obs.CompatReason, RequiredVersion: obs.RequiredVersion, Priority: p.Priority, IsSelf: false, RoleState: pState, Online: obs.Online, LastSyncAt: lastSyncAt, AllowPeerView: peerAllowView, AllowPeerControl: peerAllowControl, AllowPeerIntranet: peerAllowIntranet, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, OnBattery: obs.OnBattery, ActiveTaskCount: obs.ActiveTaskCount, Harnesses: append([]string(nil), obs.Harnesses...), InstalledBins: append([]string(nil), obs.InstalledBins...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), ActiveBots: botsByDevice["host:"+p.ID]})
 	}
 	sort.Slice(hosts, func(i, j int) bool {
 		if hosts[i].Priority != hosts[j].Priority {

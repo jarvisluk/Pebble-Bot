@@ -22,11 +22,12 @@ type routineFlagValues struct {
 	clearWebhookSecret                                           *bool
 	webhookURL, prompt, harness, model, delivery, permissionMode *string
 	targetDevice, failoverPolicy, onError, envRefs               *string
+	requiresBins, setupCommand, workloadKey                      *string
 	enabled                                                      *bool
 }
 
 func registerRoutineMutationFlags(fs *flag.FlagSet, includeClearSecret bool) routineFlagValues {
-	v := routineFlagValues{botID: fs.String("bot", "", "target bot ID (defaults to current bot)"), id: fs.String("id", "", "routine ID"), name: fs.String("name", "", "routine name"), everyMin: fs.Int("every-minutes", 0, "run every N minutes"), dailyAt: fs.String("daily-at", "", "run daily at HH:MM"), cronExpr: fs.String("cron", "", "cron expression (5-field, 6-field with seconds, or @every)"), runAt: fs.String("run-at", "", "one-shot timestamp (RFC3339 or YYYY-MM-DD HH:MM)"), timezone: fs.String("timezone", "", "IANA timezone (e.g. Asia/Shanghai)"), watchCommand: fs.String("watch-command", "", "shell probe command for zero-token change detection"), watchTimeoutSec: fs.Int("watch-timeout-sec", 0, "watch probe timeout in seconds (1..300, default 30)"), webhookTrigger: fs.Bool("webhook-trigger", false, "allow inbound webhook trigger"), webhookSecret: fs.String("webhook-secret", "", "optional webhook secret"), webhookURL: fs.String("webhook-url", "", "optional outbound webhook URL"), prompt: fs.String("prompt", "", "task prompt"), harness: fs.String("harness", "", "optional harness override (empty follows bot)"), model: fs.String("model", "", "optional model override"), delivery: fs.String("main-delivery", "", "receipt|notify|none"), permissionMode: fs.String("permission-mode", "", "optional routine permission mode (auto|plan)"), targetDevice: fs.String("target-device", "", "optional pinned target device ID (empty or auto follows mesh device order)"), failoverPolicy: fs.String("failover-policy", "", "behavior when target/primary device is offline (auto|primary_only)"), onError: fs.String("on-error", "", "failure action (notify|triage|auto_heal)"), envRefs: fs.String("env-refs", "", "comma-separated Vault item IDs (vlt_...) or env var names injected at runtime"), enabled: fs.Bool("enabled", true, "whether routine is enabled")}
+	v := routineFlagValues{botID: fs.String("bot", "", "target bot ID (defaults to current bot)"), id: fs.String("id", "", "routine ID"), name: fs.String("name", "", "routine name"), everyMin: fs.Int("every-minutes", 0, "run every N minutes"), dailyAt: fs.String("daily-at", "", "run daily at HH:MM"), cronExpr: fs.String("cron", "", "cron expression (5-field, 6-field with seconds, or @every)"), runAt: fs.String("run-at", "", "one-shot timestamp (RFC3339 or YYYY-MM-DD HH:MM)"), timezone: fs.String("timezone", "", "IANA timezone (e.g. Asia/Shanghai)"), watchCommand: fs.String("watch-command", "", "shell probe command for zero-token change detection"), watchTimeoutSec: fs.Int("watch-timeout-sec", 0, "watch probe timeout in seconds (1..300, default 30)"), webhookTrigger: fs.Bool("webhook-trigger", false, "allow inbound webhook trigger"), webhookSecret: fs.String("webhook-secret", "", "optional webhook secret"), webhookURL: fs.String("webhook-url", "", "optional outbound webhook URL"), prompt: fs.String("prompt", "", "task prompt"), harness: fs.String("harness", "", "optional harness override (empty follows bot)"), model: fs.String("model", "", "optional model override"), delivery: fs.String("main-delivery", "", "receipt|notify|none"), permissionMode: fs.String("permission-mode", "", "optional routine permission mode (auto|plan)"), targetDevice: fs.String("target-device", "", "optional pinned target device ID (empty or auto follows mesh device order)"), failoverPolicy: fs.String("failover-policy", "", "behavior when target/primary device is offline (auto|primary_only)"), onError: fs.String("on-error", "", "failure action (notify|triage|auto_heal)"), envRefs: fs.String("env-refs", "", "comma-separated Vault item IDs (vlt_...) or env var names injected at runtime"), requiresBins: fs.String("requires-bins", "", "comma-separated required executables (e.g. python3,ffmpeg)"), setupCommand: fs.String("setup-cmd", "", "setup command or 'auto' to bootstrap workspace dependencies"), workloadKey: fs.String("workload-key", "", "stateful workload lease key for sticky host routing"), enabled: fs.Bool("enabled", true, "whether routine is enabled")}
 	zzIf(includeClearSecret, func() { v.clearWebhookSecret = fs.Bool("clear-webhook-secret", false, "clear stored webhook secret") })
 	return v
 }
@@ -54,26 +55,33 @@ func buildRoutinePayload(v routineFlagValues, visited map[string]bool, includeID
 	zzIf(visited["failover-policy"], func() { payload["failoverPolicy"] = strings.TrimSpace(*v.failoverPolicy) })
 	zzIf(visited["on-error"], func() { payload["onError"] = strings.TrimSpace(*v.onError) })
 	zzIf(visited["env-refs"], func() {
-		raw := strings.TrimSpace(*v.envRefs)
-		if raw == "" {
-			payload["envRefs"] = []string{}
-			return
-		}
-		parts := strings.Split(raw, ",")
-		refs := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if p := strings.TrimSpace(part); p != "" {
-				refs = append(refs, p)
-			}
-		}
-		payload["envRefs"] = refs
+		payload["envRefs"] = splitCSVFlag(*v.envRefs)
 	})
+	zzIf(visited["requires-bins"], func() {
+		payload["requiresBins"] = splitCSVFlag(*v.requiresBins)
+	})
+	zzIf(visited["setup-cmd"], func() { payload["setupCommand"] = strings.TrimSpace(*v.setupCommand) })
+	zzIf(visited["workload-key"], func() { payload["workloadKey"] = strings.TrimSpace(*v.workloadKey) })
 	zzIf(visited["enabled"], func() { payload["enabled"] = *v.enabled })
 	return payload
 }
+func splitCSVFlag(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return []string{}
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 func runRoutineCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble routine <list|create|upsert|update|delete|run> [flags]")
+		return errors.New("usage: pebble routine <list|create|upsert|update|delete|run|preflight> [flags]")
 	}
 	action, rest := args[0], args[1:]
 	var co connOpts
@@ -204,7 +212,31 @@ func runRoutineCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		return writeJSONOut(stdout, body)
+	case "preflight":
+		fs := newSubFlagSet("routine preflight", stderr, &co)
+		botID, id := fs.String("bot", "", "target bot ID (defaults to current bot)"), fs.String("id", "", "routine ID")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		if err := c.Check(pebbleapi.CapRoutineRead, "routine preflight"); err != nil {
+			return err
+		}
+		zzIf(*id == "" && fs.NArg() > 0, func() { *id = fs.Arg(0) })
+		rid := strings.TrimSpace(*id)
+		if rid == "" {
+			return errors.New("--id is required")
+		}
+		target := c.ResolveBotID(*botID)
+		if target == "" {
+			return errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+		}
+		body, err := c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/routines/"+url.PathEscape(rid)+"/preflight", nil)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
 	default:
-		return fmt.Errorf("unknown routine action %q (expected list|create|upsert|update|delete|run)", action)
+		return fmt.Errorf("unknown routine action %q (expected list|create|upsert|update|delete|run|preflight)", action)
 	}
 }

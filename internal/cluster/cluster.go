@@ -211,6 +211,7 @@ type PeerObservation struct {
 	OnBattery           bool            `json:"onBattery,omitempty"`
 	ActiveTaskCount     int             `json:"activeTaskCount,omitempty"`
 	Harnesses           []string        `json:"harnesses,omitempty"`
+	InstalledBins       []string        `json:"installedBins,omitempty"`
 	Workspaces          []PeerWorkspace `json:"workspaces,omitempty"`
 	LastSeenAt          time.Time       `json:"lastSeenAt"`
 }

@@ -23,7 +23,7 @@ func registerConnFlags(fs *flag.FlagSet, o *connOpts) {
 	fs.StringVar(&o.token, "token", "", "pebble API token")
 }
 func APICommandGroups() []string {
-	return []string{"bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health"}
+	return []string{"bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health"}
 }
 func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -53,6 +53,8 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = runCacheCmd(ctx, rest, cwd, stdout, stderr)
 	case "routine":
 		err = runRoutineCmd(ctx, rest, cwd, stdout, stderr)
+	case "workload":
+		err = runWorkloadCmd(ctx, rest, cwd, stdout, stderr)
 	case "task":
 		err = runTaskCmd(ctx, rest, cwd, stdout, stderr)
 	case "ripple":

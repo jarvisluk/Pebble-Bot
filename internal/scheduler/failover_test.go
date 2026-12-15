@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/state"
 	"bot-hub/internal/vault"
 	"context"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -344,4 +346,75 @@ func TestVaultEnvRefsInjectedIntoWatchCommandAndRoutineTask(t *testing.T) {
 	tbFailIf(t, watchProbeRes.Stdout != "secret=sk-sf-secret-9999", "expected watchCommand to see vault env, got %q", watchProbeRes.Stdout)
 	redacted := redactVaultValues(watchProbeRes.Stdout, map[string]string{"SILICONFLOW_API_KEY": "sk-sf-secret-9999"})
 	tbFailIf(t, redacted != "secret=[REDACTED]", "expected watch output secret redaction, got %q", redacted)
+}
+func TestRoutineAutoBootstrapPreflightAndWorkloadAffinity(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "echo")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+
+	capH := &envCaptureHarness{}
+	reg := harness.NewRegistry()
+	reg.Register(capH)
+
+	meshEnabled := true
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Node:        &config.NodeConfig{ID: "macbook-01", Name: "MacBook"},
+		Mesh:        &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"},
+		Bots: []config.BotConfig{{
+			ID:        "echo",
+			Name:      "Echo",
+			Workspace: ws,
+			Harness:   "envcap",
+			Schedules: []config.ScheduleConfig{
+				{
+					ID:           "boot-ok",
+					Name:         "Boot OK",
+					EveryMinutes: 15,
+					SetupCommand: `mkdir -p .venv/bin && printf '#!/bin/sh\necho ready\n' > .venv/bin/demo-rt-bin && chmod +x .venv/bin/demo-rt-bin`,
+					RequiresBins: []string{"demo-rt-bin"},
+					Prompt:       "Run summary",
+				},
+				{
+					ID:           "missing-bin",
+					Name:         "Missing Bin",
+					EveryMinutes: 15,
+					RequiresBins: []string{"definitely-not-installed-bin-xyz"},
+					Prompt:       "Should fail preflight",
+				},
+			},
+		}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	var syncFlushed bool
+	h.SetPostExecutionSyncHook(func(botID string) {
+		if botID == "echo" {
+			syncFlushed = true
+		}
+	})
+
+	sched := New(h)
+	runOK, err := sched.RunNow(context.Background(), "echo", "boot-ok")
+	tbMust(t, err)
+	tbFailIf(t, runOK == nil || runOK.Status != "ok", "expected boot-ok routine to succeed after bootstrap, got %+v", runOK)
+	tbFailIf(t, !syncFlushed, "expected post-execution sync flush after routine completion")
+
+	_, err = sched.RunNow(context.Background(), "echo", "missing-bin")
+	tbFailIf(t, err == nil || !strings.Contains(err.Error(), "definitely-not-installed-bin-xyz"), "expected missing-bin preflight failure, got %v", err)
+
+	idB, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	h.RegisterDeviceMeshPeer("predator-a0c1", idB.PeerID)
+	h.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "Predator", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+
+	_, err = h.ClaimWorkload(context.Background(), hub.ClaimWorkloadRequest{Key: "live-audio", BotID: "echo", TTLSec: 120})
+	tbMust(t, err)
+	wkSched := config.ScheduleConfig{ID: "audio-digest", Name: "Audio Digest", EveryMinutes: 15, WorkloadKey: "live-audio", Prompt: "Digest"}
+	tbFailIf(t, !sched.shouldRunScheduled(context.Background(), cfg.Bots[0], wkSched, "", "interval"), "expected local workload owner to run scheduled routine even when higher-priority peer exists")
 }

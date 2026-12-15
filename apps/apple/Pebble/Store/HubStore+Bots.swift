@@ -414,6 +414,16 @@ extension HubStore {
     func downloadWorkspaceFileToTemp(botId: String, path: String, fileName: String) async throws -> URL {
         try await performAPI { try await $0.downloadWorkspaceFileToTemp(botId: botId, path: path, fileName: fileName) }
     }
+    func fetchBotPreflight(_ botId: String) async throws -> RuntimePreflightResult {
+        try await callAPI("/api/bots/\(enc(botId))/preflight")
+    }
+    @discardableResult func runBotBootstrap(_ botId: String, setupCommand: String? = nil, force: Bool = true) async throws -> RuntimeBootstrapResult {
+        var body: [String: Any] = ["force": force]
+        if let cmd = setupCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !cmd.isEmpty {
+            body["setupCommand"] = cmd
+        }
+        return try await callAPI("/api/bots/\(enc(botId))/bootstrap", method: "POST", body: body)
+    }
     func insertIntoChat(_ text: String, botId: String? = nil) { let nextSeq = (pendingChatInsert?.seq ?? 0) + 1; pendingChatInsert = PendingChatInsert(seq: nextSeq, text: text, botId: botId) }
     func consumePendingChatInsert(seq: Int) {
         if pendingChatInsert?.seq == seq { pendingChatInsert = nil }

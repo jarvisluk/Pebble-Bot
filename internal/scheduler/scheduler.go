@@ -586,12 +586,42 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	slotKey := ""
 	if trigger == "schedule" {
 		slotKey = buildRoutineSlotKey(botID, rid, sched, slotAt, effectiveSlotKind)
-		if !s.shouldRunScheduled(ctx, sched, slotKey, effectiveSlotKind) {
+		if !s.shouldRunScheduled(ctx, bot, sched, slotKey, effectiveSlotKind) {
 			return nil, nil
 		}
 	}
 	finishRoutine := s.hub.BeginRoutineExecution()
 	defer finishRoutine()
+	delivery, taskDelivery := sched.EffectiveMainDelivery(), state.TaskDeliveryReceipt
+	switch delivery {
+	case config.RoutineDeliveryNotify:
+		taskDelivery = state.TaskDeliveryWake
+	case config.RoutineDeliveryNone:
+		taskDelivery = state.TaskDeliverySilent
+	}
+	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
+	if strings.TrimSpace(sched.SetupCommand) != "" || strings.TrimSpace(bot.SetupCommand) != "" {
+		bootStart := s.currentTime()
+		if _, bErr := s.hub.EnsureBotRuntimeReady(ctx, botID, sched.SetupCommand, sched.EnvRefs, false); bErr != nil {
+			finished := s.currentTime()
+			run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: bErr.Error(), DurationMs: finished.Sub(bootStart).Milliseconds(), StartedAt: bootStart.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat)}
+			saved, recErr := s.hub.RecordRoutineRun(run)
+			zzSet(recErr == nil, &run, saved)
+			s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+			s.hub.BroadcastRoutineRun(run)
+			return &run, bErr
+		}
+	}
+	if pf := s.hub.PreflightSchedule(bot, sched); len(pf.MissingBins) > 0 {
+		pfErr := fmt.Errorf("missing required binaries: %s", strings.Join(pf.MissingBins, ", "))
+		now := s.currentTime()
+		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: pfErr.Error(), StartedAt: now.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: now.UTC().Format(state.FixedWidthUTCFormat)}
+		saved, recErr := s.hub.RecordRoutineRun(run)
+		zzSet(recErr == nil, &run, saved)
+		s.notifyRoutineFailure(botID, rid, sched, run, trigger)
+		s.hub.BroadcastRoutineRun(run)
+		return &run, pfErr
+	}
 	watchOut, watchErr := s.prepareWatchProbe(ctx, bot, sched, trigger)
 	if watchErr != nil {
 		return nil, watchErr
@@ -613,14 +643,6 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	if watchOut.promptSuffix != "" {
 		prompt += watchOut.promptSuffix
 	}
-	delivery, taskDelivery := sched.EffectiveMainDelivery(), state.TaskDeliveryReceipt
-	switch delivery {
-	case config.RoutineDeliveryNotify:
-		taskDelivery = state.TaskDeliveryWake
-	case config.RoutineDeliveryNone:
-		taskDelivery = state.TaskDeliverySilent
-	}
-	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
 	started := s.currentTime()
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 	if err != nil {
@@ -722,6 +744,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			s.disableOneShotRoutine(botID, rid, sched)
 		}
 		s.hub.BroadcastRoutineRun(run)
+		s.hub.TriggerPostExecutionSync(botID)
 		log.Printf("[scheduler] silent %s/%s in %dms", botID, rid, run.DurationMs)
 		return &run, nil
 	}
@@ -750,6 +773,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.disableOneShotRoutine(botID, rid, sched)
 	}
 	s.hub.BroadcastRoutineRun(run)
+	s.hub.TriggerPostExecutionSync(botID)
 	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
 	webhookFailed := false
 	if strings.TrimSpace(sched.WebhookURL) != "" {
@@ -940,11 +964,48 @@ func hasOnlyMeshTargets(targets []string) bool {
 	}
 	return true
 }
-func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.ScheduleConfig, slotKey, slotKind string) bool {
+func combinedRoutineRequiresBins(bot config.BotConfig, sched config.ScheduleConfig) []string {
+	if len(bot.RequiresBins) == 0 && len(sched.RequiresBins) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(bot.RequiresBins)+len(sched.RequiresBins))
+	out := make([]string, 0, len(bot.RequiresBins)+len(sched.RequiresBins))
+	for _, list := range [][]string{bot.RequiresBins, sched.RequiresBins} {
+		for _, raw := range list {
+			b := strings.TrimSpace(raw)
+			if b == "" {
+				continue
+			}
+			if _, dup := seen[b]; dup {
+				continue
+			}
+			seen[b] = struct{}{}
+			out = append(out, b)
+		}
+	}
+	return out
+}
+func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig, sched config.ScheduleConfig, slotKey, slotKind string) bool {
 	if slotKey != "" {
 		if s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
 			log.Printf("[scheduler] skipped %s (slotKey=%s already recorded)", sched.EffectiveID(), slotKey)
 			return false
+		}
+	}
+	if wk := strings.TrimSpace(sched.WorkloadKey); wk != "" {
+		if lease, isLocal, isOnline := s.hub.ResolveWorkloadOwner(ctx, wk); lease != nil {
+			if isLocal {
+				if s.hub.IsLocalPeerClientOnly() {
+					log.Printf("[scheduler] skipped %s (local workload %s owner is client_only)", sched.EffectiveID(), wk)
+					return false
+				}
+				return true
+			}
+			if isOnline {
+				log.Printf("[scheduler] yielded %s to active workload %s owner %s", sched.EffectiveID(), wk, lease.OwnerHostID)
+				return false
+			}
+			log.Printf("[scheduler] workload %s owner %s offline for %s; falling back", wk, lease.OwnerHostID, sched.EffectiveID())
 		}
 	}
 	if targetDev := strings.TrimSpace(sched.TargetDevice); targetDev != "" && !strings.EqualFold(targetDev, "auto") {
@@ -977,7 +1038,8 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.Schedul
 			log.Printf("[scheduler] standby skipped %s (failoverPolicy=%s)", sched.EffectiveID(), sched.EffectiveFailoverPolicy())
 			return false
 		}
-		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeader(ctx); !isLeader {
+		reqBins := combinedRoutineRequiresBins(bot, sched)
+		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
 			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 			return false
 		}
