@@ -132,8 +132,17 @@ func LookupPrior(target Target) PriorSpec {
 			Known:              true,
 		}
 	case "google", "gemini":
+		ttl := DefaultShortPriorTTLSec
+		if h == "agy" {
+			switch {
+			case strings.HasPrefix(m, "gemini-4-neon"):
+				ttl = DefaultLongPriorTTLSec
+			case strings.HasPrefix(m, "gemini-pro-orchestrator"):
+				ttl = 600
+			}
+		}
 		return PriorSpec{
-			TTLSec:             DefaultShortPriorTTLSec,
+			TTLSec:             ttl,
 			ReadCostFactor:     0.25,
 			WriteCostFactor:    1.00,
 			Write1hCostFactor:  1.00,

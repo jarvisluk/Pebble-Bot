@@ -346,6 +346,38 @@ func TestDecideRotationRules(t *testing.T) {
 		}
 	})
 
+	t.Run("manual ttl skips stale profile uncertain zone", func(t *testing.T) {
+		d := DecideRotation(RotationInput{
+			Profile:              bracketed,
+			IdleSec:              296,
+			CurrentContextTokens: 100000,
+			EstSeedTokens:        5000,
+			MinRotateTokens:      24000,
+			FallbackTTLSec:       300,
+			ManualTTLSec:         1800,
+			AutoRotateEnabled:    true,
+		})
+		if d.ShouldRotate || d.Reason != "cache_likely_warm" || d.TTLSource != TTLSourceManual || d.EffectiveTTLSec != 1800 {
+			t.Fatalf("manual ttl inside stale uncertain zone: got %+v, want keep (cache_likely_warm, manual, 1800)", d)
+		}
+	})
+
+	t.Run("response 1h ttl skips stale profile uncertain zone", func(t *testing.T) {
+		d := DecideRotation(RotationInput{
+			Profile:              bracketed,
+			IdleSec:              296,
+			CurrentContextTokens: 100000,
+			EstSeedTokens:        5000,
+			MinRotateTokens:      24000,
+			FallbackTTLSec:       300,
+			SessionCacheTTLSec:   3600,
+			AutoRotateEnabled:    true,
+		})
+		if d.ShouldRotate || d.Reason != "cache_hot_response_ttl" || d.TTLSource != TTLSourceResponse1h || d.EffectiveTTLSec != 3600 {
+			t.Fatalf("response 1h ttl inside stale uncertain zone: got %+v, want keep (cache_hot_response_ttl, response_1h, 3600)", d)
+		}
+	})
+
 	t.Run("unknown profile falls back to fallbackTTLSec", func(t *testing.T) {
 		unknown := Profile{Status: StatusUnknown}
 		dKeep := DecideRotation(RotationInput{

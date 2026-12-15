@@ -604,7 +604,11 @@ func DecideRotation(in RotationInput) RotationDecision {
 		FallbackTTLSec:     in.FallbackTTLSec,
 	})
 	effTTL := resolved.TTLSec
+	explicitTTL := resolved.Source == TTLSourceManual || resolved.Source == TTLSourceResponse1h
 	hitProb := HitProbability(in.Profile, in.IdleSec, effTTL)
+	if explicitTTL {
+		hitProb = HitProbability(Profile{}, in.IdleSec, effTTL)
+	}
 	if resolved.Source == TTLSourceResponse1h && in.IdleSec < effTTL {
 		hitProb = 0.95
 	}
@@ -648,14 +652,14 @@ func DecideRotation(in RotationInput) RotationDecision {
 		return decision(false, "cache_hot_response_ttl")
 	}
 
-	if resolved.Source != TTLSourceManual && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
+	if !explicitTTL && in.Profile.LowerBoundSec > 0 && in.IdleSec < in.Profile.LowerBoundSec {
 		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
 			return decision(true, "warm_bloat_cost")
 		}
 		return decision(false, "cache_hot_lower_bound")
 	}
 
-	if !resolved.TelemetrySupported && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceProbed {
+	if !resolved.TelemetrySupported && !explicitTTL && resolved.Source != TTLSourceProbed {
 		if canWarmRotate && warmBloatPaysOff(in.CurrentContextTokens, in.EstSeedTokens, in.MinRotateTokens, resolved.ReadCostFactor, resolved.WriteCostFactor) {
 			return decision(true, "warm_bloat_cost")
 		}
@@ -663,11 +667,13 @@ func DecideRotation(in RotationInput) RotationDecision {
 	}
 
 	requiredMult := confirmedSavingsMultiplier
-	switch {
-	case in.Profile.Status == StatusUnsupported:
-		requiredMult = unsupportedSavingsMult
-	case in.Profile.UpperBoundSec == 0 && resolved.Source != TTLSourceManual && resolved.Source != TTLSourceResponse1h:
-		requiredMult = unlearnedSavingsMultiplier
+	if !explicitTTL {
+		switch {
+		case in.Profile.Status == StatusUnsupported:
+			requiredMult = unsupportedSavingsMult
+		case in.Profile.UpperBoundSec == 0:
+			requiredMult = unlearnedSavingsMultiplier
+		}
 	}
 	if (in.ShortFollowUpGuard || in.ActiveSubtasks) && in.IdleSec < effTTL*3/2 && requiredMult < guardedSavingsMultiplier {
 		requiredMult = guardedSavingsMultiplier
@@ -678,11 +684,10 @@ func DecideRotation(in RotationInput) RotationDecision {
 
 	if in.IdleSec >= effTTL {
 		needsExploration := in.ExplorationDue &&
+			!explicitTTL &&
 			in.Profile.Status != StatusProbed &&
 			in.Profile.Status != StatusUnsupported &&
 			in.Profile.UpperBoundSec == 0 &&
-			resolved.Source != TTLSourceManual &&
-			resolved.Source != TTLSourceResponse1h &&
 			in.CurrentContextTokens < ExplorationMaxContextToken &&
 			in.IdleSec <= effTTL*4
 		if needsExploration {
@@ -693,7 +698,8 @@ func DecideRotation(in RotationInput) RotationDecision {
 		return decision(true, "cache_expired")
 	}
 
-	inUncertainZone := in.Profile.LowerBoundSec > 0 &&
+	inUncertainZone := !explicitTTL &&
+		in.Profile.LowerBoundSec > 0 &&
 		in.Profile.UpperBoundSec > in.Profile.LowerBoundSec &&
 		in.IdleSec >= in.Profile.LowerBoundSec &&
 		in.IdleSec < in.Profile.UpperBoundSec

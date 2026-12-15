@@ -37,6 +37,66 @@ func TestLookupPrior(t *testing.T) {
 			wantFound: true,
 		},
 		{
+			name:      "pi gemini-4-neon does not hit agy override",
+			target:    NormalizeTarget("pi", "google", "gemini-4-neon", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
+			name:      "opencode gemini-4-neon does not hit agy override",
+			target:    NormalizeTarget("opencode", "google", "gemini-4-neon-medium", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-4-neon-medium 1h",
+			target:    NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""),
+			wantTTL:   3600,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-4-neon-medium inferred provider 1h",
+			target:    Target{Harness: "agy", Model: "gemini-4-neon-medium"},
+			wantTTL:   3600,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-pro-orchestrator 10m",
+			target:    NormalizeTarget("agy", "gemini", "gemini-pro-orchestrator", ""),
+			wantTTL:   600,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-4-hydrogen-medium 5m",
+			target:    NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-flash-worker-agy 5m",
+			target:    NormalizeTarget("agy", "google", "gemini-flash-worker-agy", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
+			name:      "agy gemini-3.8-flash 5m",
+			target:    NormalizeTarget("agy", "google", "gemini-3.8-flash", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
+			name:      "agy deepseek keeps 1h",
+			target:    NormalizeTarget("agy", "deepseek", "deepseek-chat", ""),
+			wantTTL:   3600,
+			wantFound: true,
+		},
+		{
+			name:      "grok keeps 5m",
+			target:    NormalizeTarget("grok", "", "grok-3", ""),
+			wantTTL:   300,
+			wantFound: true,
+		},
+		{
 			name:      "unknown fallback",
 			target:    NormalizeTarget("custom", "mystery", "foo-1", ""),
 			wantTTL:   0,
@@ -56,6 +116,11 @@ func TestLookupPrior(t *testing.T) {
 				t.Fatalf("invalid cost factors: %+v", p)
 			}
 		})
+	}
+
+	agyNeon := LookupPrior(NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""))
+	if agyNeon.ReadCostFactor != 0.25 || agyNeon.WriteCostFactor != 1.00 || agyNeon.Write1hCostFactor != 1.00 || !agyNeon.TelemetrySupported || !agyNeon.Known {
+		t.Fatalf("unexpected agy neon prior fields: %+v", agyNeon)
 	}
 }
 
