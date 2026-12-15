@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const meshEmbedRPCTimeout = 30 * time.Second
+const meshEmbedRPCTimeout = 45 * time.Second
 
 type hubMeshEmbedRouter struct {
 	hub *Hub
@@ -42,7 +42,7 @@ func (r *hubMeshEmbedRouter) Embed(ctx context.Context, model string, inputs []s
 		return nil, memory.ErrLocalEmbedNotReady
 	}
 	var lastErr error
-	for _, cand := range candidates {
+	for i, cand := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -50,8 +50,18 @@ func (r *hubMeshEmbedRouter) Embed(ctx context.Context, model string, inputs []s
 		if err == nil {
 			return vecs, nil
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lastErr = fmt.Errorf("embed peer %s: %w", cand.PeerID, err)
-		log.Printf("[mesh-embed] peer=%s model=%s failed, failing over: %v", cand.PeerID, model, err)
+		if errors.Is(err, memory.ErrLocalEmbedColdStartBudget) {
+			continue
+		}
+		if i+1 < len(candidates) {
+			log.Printf("[mesh-embed] peer=%s model=%s failed, failing over: %v", cand.PeerID, model, err)
+		} else {
+			log.Printf("[mesh-embed] peer=%s model=%s failed: %v", cand.PeerID, model, err)
+		}
 	}
 	if lastErr != nil {
 		return nil, lastErr

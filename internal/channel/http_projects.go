@@ -546,6 +546,12 @@ func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer 
 				pr.Out.URL.Host = upstream.Host
 				pr.Out.Host = upstream.Host
 			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+				if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+			},
 		}
 		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = srv.Serve(ln) }()

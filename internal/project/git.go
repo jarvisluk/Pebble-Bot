@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,42 @@ import (
 )
 
 type gitAuthConfig struct {
-	BearerToken, CredEnvVar string
+	BearerToken, CredEnvVar, ForceHTTPURL string
+}
+
+func httpInsteadOfOverride(rawURL string) (string, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return "", "", false
+	}
+	prefix := scheme + "://" + u.Host + "/"
+	return "url." + prefix + ".insteadOf", prefix, true
+}
+
+func isLikelySSHRewriteError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"port 22",
+		"permission denied (publickey)",
+		"host key verification failed",
+		"ssh:",
+		"kex_exchange_identification",
+		"ssh_exchange_identification",
+		"banner exchange",
+		"closed by remote host",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 type gitExecEnv struct {
 	extraEnv, secrets []string
@@ -60,6 +96,9 @@ func prepareGitAuth(auth gitAuthConfig) (*gitExecEnv, error) {
 			cfgPairs, env.extraEnv = append(cfgPairs, [2]string{"credential.helper", ""}), append(env.extraEnv, "GIT_ASKPASS="+askpassEnvPath, "PEBBLE_GIT_ASKPASS_USER="+user, "PEBBLE_GIT_ASKPASS_PASS="+pass)
 			env.cleanup = func() { _ = os.RemoveAll(tmpDir) }
 		}
+	}
+	if k, v, ok := httpInsteadOfOverride(auth.ForceHTTPURL); ok {
+		cfgPairs = append(cfgPairs, [2]string{k, v})
 	}
 	if len(cfgPairs) > 0 {
 		env.extraEnv = append(env.extraEnv, "GIT_CONFIG_COUNT="+strconv.Itoa(len(cfgPairs)))

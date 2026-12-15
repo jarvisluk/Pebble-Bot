@@ -191,12 +191,35 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 		}
 	}
 	beforeDigest := mirrorPrefixDigest(ctx, mirrorPath, UpstreamRefsPrefix)
-	authEnv, err := prepareGitAuth(gitAuthConfig{CredEnvVar: credEnvVar})
+	authCfg := gitAuthConfig{CredEnvVar: credEnvVar}
+	if strings.TrimSpace(credEnvVar) != "" {
+		authCfg.ForceHTTPURL = effectiveURL
+	}
+	authEnv, err := prepareGitAuth(authCfg)
 	if err != nil {
 		return nil, err
 	}
-	defer authEnv.cleanup()
+	defer func() {
+		if authEnv != nil {
+			authEnv.cleanup()
+		}
+	}()
 	if _, err = runGit(ctx, mirrorPath, authEnv.extraEnv, authEnv.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*"); err != nil {
+		if authCfg.ForceHTTPURL == "" && isLikelySSHRewriteError(err) {
+			if _, _, isHTTP := httpInsteadOfOverride(effectiveURL); isHTTP {
+				if retryAuth, rerr := prepareGitAuth(gitAuthConfig{CredEnvVar: credEnvVar, ForceHTTPURL: effectiveURL}); rerr == nil {
+					if _, retryErr := runGit(ctx, mirrorPath, retryAuth.extraEnv, retryAuth.secrets, "fetch", "--prune", "--no-tags", UpstreamRemoteName, "+refs/heads/*:refs/upstream/heads/*", "+refs/tags/*:refs/upstream/tags/*"); retryErr == nil {
+						authEnv.cleanup()
+						authEnv = retryAuth
+						err = nil
+					} else {
+						retryAuth.cleanup()
+					}
+				}
+			}
+		}
+	}
+	if err != nil {
 		return nil, newError(ErrCodeUpstreamSyncFailed, fmt.Sprintf("fetch upstream for project %q failed: %s", projectID, err.Error()), err)
 	}
 	defaultBranch := detectUpstreamDefaultBranch(ctx, mirrorPath, authEnv, effectiveURL)

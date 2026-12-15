@@ -871,11 +871,9 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 				if proj.DefaultBranch == "" && upRes.DefaultBranch != "" {
 					proj.DefaultBranch = upRes.DefaultBranch
 				}
-				h.projectsMu.Lock()
-				h.projectUpstreamLastFetch[proj.ID] = time.Now()
-				h.projectsMu.Unlock()
+				h.recordProjectUpstreamSuccess(proj.ID, proj.Upstream, time.Now())
 			} else if upErr != nil {
-				log.Printf("[projects] initial upstream mirror fetch for %q deferred: %v", proj.ID, upErr)
+				log.Printf("[projects] initial upstream mirror fetch for %q deferred: %s", proj.ID, compactLogError(upErr))
 			}
 		}
 	}
@@ -1135,7 +1133,7 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 			delete(h.projectMounts, k)
 		}
 	}
-	delete(h.projectUpstreamLastFetch, pid)
+	delete(h.projectUpstreamState, pid)
 	h.projectsMu.Unlock()
 	h.RecordProjectDeletionTombstone(pid)
 	h.SyncPortableMetaSnapshot()
@@ -1658,9 +1656,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 			return nil, upErr
 		}
 		resp.Upstream = upRes
-		h.projectsMu.Lock()
-		h.projectUpstreamLastFetch[proj.ID] = time.Now()
-		h.projectsMu.Unlock()
+		h.recordProjectUpstreamSuccess(proj.ID, proj.Upstream, time.Now())
 		if upRes != nil && (upRes.RootCommit != "" || upRes.DefaultBranch != "") {
 			_ = h.updateProjectMetadataFromProbe(proj.ID, &project.RepoProbe{IsGit: true, RootCommit: upRes.RootCommit, DefaultBranch: upRes.DefaultBranch})
 			if updated, ok := h.findProjectConfig(proj.ID); ok {
@@ -2188,16 +2184,28 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 				continue
 			}
 			interval := time.Duration(proj.Upstream.EffectiveIntervalSec()) * time.Second
+			fp := projectUpstreamFingerprint(proj.Upstream)
 			h.projectsMu.Lock()
-			lastFetch, seen := h.projectUpstreamLastFetch[proj.ID]
+			if h.projectUpstreamState == nil {
+				h.projectUpstreamState = make(map[string]*projectUpstreamSyncState)
+			}
+			ust, seen := h.projectUpstreamState[proj.ID]
 			if !seen {
-				h.projectUpstreamLastFetch[proj.ID] = now
+				h.projectUpstreamState[proj.ID] = &projectUpstreamSyncState{lastFetch: now, fingerprint: fp}
 				h.projectsMu.Unlock()
 				continue
 			}
-			due := now.Sub(lastFetch) >= interval
+			if ust.fingerprint != fp {
+				ust.fingerprint, ust.consecFailures, ust.nextRetryAt, ust.lastErr, ust.lastLogAt, ust.suppressedLogs = fp, 0, time.Time{}, "", time.Time{}, 0
+			}
+			var due bool
+			if ust.consecFailures > 0 {
+				due = !now.Before(ust.nextRetryAt)
+			} else {
+				due = now.Sub(ust.lastFetch) >= interval
+			}
 			if due {
-				h.projectUpstreamLastFetch[proj.ID] = now
+				ust.lastFetch = now
 			}
 			h.projectsMu.Unlock()
 			if !due {
@@ -2207,8 +2215,11 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			upRes, upErr := h.mirrors.FetchUpstream(uctx, proj.ID, proj.Upstream.URL, proj.Upstream.CredEnvVar)
 			ucancel()
 			if upErr != nil {
-				log.Printf("[projects] periodic upstream fetch failed for %q: %v", proj.ID, upErr)
+				h.recordProjectUpstreamFailure(proj.ID, fp, interval, now, upErr)
 				continue
+			}
+			if recoveredFrom := h.recordProjectUpstreamSuccess(proj.ID, proj.Upstream, now); recoveredFrom > 0 {
+				log.Printf("[projects] periodic upstream fetch recovered for %q after %d failure(s)", proj.ID, recoveredFrom)
 			}
 			if upRes != nil && upRes.Changed {
 				if upRes.RootCommit != "" || upRes.DefaultBranch != "" {
@@ -2240,7 +2251,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 	}
 }
 
-var peerMirrorDigestClient = &http.Client{Timeout: 5 * time.Second}
+var peerMirrorDigestClient = &http.Client{}
 
 func (h *Hub) ProjectMirrorDigests() map[string]string {
 	out := make(map[string]string)
@@ -2257,12 +2268,12 @@ func (h *Hub) ProjectMirrorDigests() map[string]string {
 	}
 	return out
 }
-func fetchPeerMirrorDigests(ctx context.Context, cli *http.Client, baseURL, token string) (map[string]string, bool) {
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+func fetchPeerMirrorDigests(ctx context.Context, cli *http.Client, baseURL, token string) (map[string]string, bool, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/api/projects/mirrors/digests", nil)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -2272,19 +2283,22 @@ func fetchPeerMirrorDigests(ctx context.Context, cli *http.Client, baseURL, toke
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return nil, false, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, false
+		return nil, false, fmt.Errorf("peer mirror digests returned HTTP %d", resp.StatusCode)
 	}
 	var payload struct {
 		Digests map[string]string `json:"digests"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || payload.Digests == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	return payload.Digests, true
+	return payload.Digests, true, nil
 }
 func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerToken string) (int, error) {
 	return h.SyncProjectMirrorsFromPeerWithDigests(ctx, peerBaseURL, peerToken, nil, false)
@@ -2297,7 +2311,10 @@ func (h *Hub) ProjectMirrorsNeedSync(ctx context.Context, cli *http.Client, peer
 	if len(projects) == 0 {
 		return nil, true, false
 	}
-	peerDigests, hasPeerDigests := fetchPeerMirrorDigests(ctx, cli, strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), strings.TrimSpace(peerToken))
+	peerDigests, hasPeerDigests, digestErr := fetchPeerMirrorDigests(ctx, cli, strings.TrimRight(strings.TrimSpace(peerBaseURL), "/"), strings.TrimSpace(peerToken))
+	if digestErr != nil {
+		return nil, false, false
+	}
 	if !hasPeerDigests {
 		for _, proj := range projects {
 			if proj.Relay.EffectiveMode() == project.RelayModeHubMirror {
@@ -2346,7 +2363,11 @@ func (h *Hub) SyncProjectMirrorsFromPeerWithDigests(ctx context.Context, peerBas
 	}
 	peerDigests, hasPeerDigests := preloadedDigests, hasPreloadedDigests
 	if !hasPeerDigests {
-		peerDigests, hasPeerDigests = fetchPeerMirrorDigests(ctx, nil, base, tok)
+		var digestErr error
+		peerDigests, hasPeerDigests, digestErr = fetchPeerMirrorDigests(ctx, nil, base, tok)
+		if digestErr != nil {
+			return 0, fmt.Errorf("fetch peer mirror digests: %w", digestErr)
+		}
 	}
 	targets := make([]project.ProjectConfig, 0, len(projects))
 	for _, proj := range projects {

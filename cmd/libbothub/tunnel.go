@@ -108,11 +108,17 @@ func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
 }
 func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *http.Transport) {
 	var tokenMu sync.RWMutex
-	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024, ResponseHeaderTimeout: 0}
+	activeToken, tr := strings.TrimSpace(expectedToken), &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 64 * 1024, WriteBufferSize: 64 * 1024, ResponseHeaderTimeout: 0}
 	rp := &httputil.ReverseProxy{
 		Transport: tr, FlushInterval: -1, BufferPool: &proxyBufPool{},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "127.0.0.1:3789", "127.0.0.1:3789"
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp == nil || resp.Request == nil || resp.StatusCode != http.StatusOK || resp.Request.Method != http.MethodPost {

@@ -3,6 +3,7 @@
 package runnerd
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func resolveSocketAddress(stateDir string) (network string, addr string) {
@@ -27,6 +29,14 @@ func isProcessAlive(pid int) bool {
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
+}
+func systemdRunnerScopeUnit(stateDir string) string {
+	sum := sha256.Sum256([]byte(stateDir))
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Sprintf("pebble-runner-%s-%x", hex.EncodeToString(sum[:6]), time.Now().UnixNano())
+	}
+	return fmt.Sprintf("pebble-runner-%s-%s", hex.EncodeToString(sum[:6]), hex.EncodeToString(suffix[:]))
 }
 func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 	logPath := filepath.Join(stateDir, "runner-daemon.log")
@@ -59,8 +69,7 @@ func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 	}()
 	if runtime.GOOS == "linux" && (os.Getenv("INVOCATION_ID") != "" || os.Getenv("XDG_RUNTIME_DIR") != "") {
 		if sdRun, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
-			sum := sha256.Sum256([]byte(stateDir))
-			unit := fmt.Sprintf("pebble-runner-%s", hex.EncodeToString(sum[:6]))
+			unit := systemdRunnerScopeUnit(stateDir)
 			sdArgs := append([]string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit, "--", binaryPath}, args...)
 			if err := startCmd(sdRun, sdArgs); err == nil {
 				return nil

@@ -342,3 +342,43 @@ func TestLocalLlamaUninstallLockPreventsConcurrentInstallAndLaunchTOCTOU(t *test
 	}
 	tbFailNowIf(t, mgr.Status(modelID).Running, "expected server not running after Uninstall")
 }
+
+func TestLocalLlamaAcquireEndpointSkipsColdStartOnShortDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh shebang fake llama-server test is unix-only")
+	}
+	t.Setenv("GO_WANT_FAKE_LLAMA_HELPER", "1")
+
+	const modelID = "qwen3-embedding-0.6b"
+	mgr := seedFakeInstalledLocalLlama(t, modelID)
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, rel, err := mgr.AcquireEndpoint(shortCtx, modelID)
+	if rel != nil {
+		rel()
+	}
+	if !errors.Is(err, ErrLocalEmbedColdStartBudget) {
+		t.Fatalf("expected ErrLocalEmbedColdStartBudget on cold short deadline, got %v", err)
+	}
+	if mgr.Status(modelID).Running {
+		t.Fatal("expected llama-server not to be spawned when cold-start budget is insufficient")
+	}
+
+	ep, rel2, err := mgr.AcquireEndpoint(context.Background(), modelID)
+	if err != nil {
+		t.Fatalf("warm AcquireEndpoint failed: %v", err)
+	}
+	rel2()
+
+	shortWarmCtx, cancelWarm := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelWarm()
+	ep2, rel3, err := mgr.AcquireEndpoint(shortWarmCtx, modelID)
+	if err != nil {
+		t.Fatalf("expected warm AcquireEndpoint to succeed on short deadline, got %v", err)
+	}
+	rel3()
+	if ep2 != ep {
+		t.Fatalf("expected reused warm endpoint %q, got %q", ep, ep2)
+	}
+}

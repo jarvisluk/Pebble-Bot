@@ -243,14 +243,14 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
 			return nil, err
 		}
-		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
+		tr := &http.Transport{DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) }, MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
 		return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: closeFn, lastUsed: p.now()}, nil
 	case "tailscale":
 		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}

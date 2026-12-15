@@ -299,6 +299,12 @@ func newConnectProxyHandler(tr http.RoundTripper) http.Handler {
 			pr.Out.URL.Host = pr.In.Host
 			pr.Out.Host = pr.In.Host
 		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, proxyErr error) {
+			if errors.Is(proxyErr, context.Canceled) || r.Context().Err() != nil {
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		},
 	}
 	return requireLoopbackHost(rp)
 }

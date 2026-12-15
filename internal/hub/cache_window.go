@@ -544,7 +544,7 @@ func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
 	h.closeMu.Unlock()
 	go func() {
 		defer h.bgWG.Done()
-		idxCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		idxCtx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
 		defer cancel()
 		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
 	}()

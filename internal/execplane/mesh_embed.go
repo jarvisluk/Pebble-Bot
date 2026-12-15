@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const maxMeshEmbedFrameBytes, maxMeshEmbedInputs, defaultMeshEmbedTimeout, meshEmbedAuthGraceReadTO = 8 << 20, 128, 30 * time.Second, 10 * time.Second
+const maxMeshEmbedFrameBytes, maxMeshEmbedInputs, defaultMeshEmbedTimeout, meshEmbedAuthGraceReadTO = 8 << 20, 128, 45 * time.Second, 10 * time.Second
 
 var meshEmbedCBOREnc, _ = cbor.CanonicalEncOptions().EncMode()
 var meshEmbedCBORDec, _ = cbor.DecOptions{MaxArrayElements: 65536, MaxMapPairs: 256}.DecMode()

@@ -21,9 +21,9 @@ import (
 	"time"
 )
 
-const EmbedProviderCustom, EmbedProviderLocal, DefaultLocalEmbedModelID, DefaultLocalEmbedIdleSec, LlamaCppReleaseTag, llamaServerStartupTimeout, llamaServerStopGraceTimeout, localEmbedProgressThrottle, maxLocalEmbedArchiveFileBytes, maxLocalEmbedDownloadBytes, defaultLocalEmbedDownloadCap, localEmbedDownloadTimeout = "custom", "local", "embeddinggemma-300m", 300, "b12859", 45 * time.Second, 3 * time.Second, 250 * time.Millisecond, 256 << 20, 2 << 30, 1 << 30, 30 * time.Minute
+const EmbedProviderCustom, EmbedProviderLocal, DefaultLocalEmbedModelID, DefaultLocalEmbedIdleSec, LlamaCppReleaseTag, llamaServerStartupTimeout, llamaServerStopGraceTimeout, minLocalEmbedColdStartBudget, localEmbedProgressThrottle, maxLocalEmbedArchiveFileBytes, maxLocalEmbedDownloadBytes, defaultLocalEmbedDownloadCap, localEmbedDownloadTimeout = "custom", "local", "embeddinggemma-300m", 300, "b12859", 45 * time.Second, 3 * time.Second, 2 * time.Second, 250 * time.Millisecond, 256 << 20, 2 << 30, 1 << 30, 30 * time.Minute
 
-var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed")
+var ErrLocalEmbedBusy, ErrLocalEmbedUnsupported, ErrLocalEmbedUnknown, ErrLocalEmbedNotReady, ErrLocalEmbedColdStartBudget = errors.New("local embedding install already in progress"), errors.New("managed local llama-server is not supported on this platform"), errors.New("unknown local embedding model preset"), errors.New("local embedding model or runtime is not installed"), errors.New("local embedding cold start exceeds remaining deadline")
 
 type LocalEmbedPreset struct {
 	ID, Name, Repo, Filename    string
@@ -596,6 +596,10 @@ func (m *LocalLlamaManager) AcquireEndpoint(ctx context.Context, modelID string)
 	}
 	afterHealth := m.afterHealthHook
 	m.mu.Unlock()
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < minLocalEmbedColdStartBudget {
+		m.procMu.Unlock()
+		return "", nil, ErrLocalEmbedColdStartBudget
+	}
 	m.stopServerLocked()
 	port, err := reserveLoopbackPort()
 	if err != nil {
