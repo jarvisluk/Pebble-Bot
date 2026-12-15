@@ -163,6 +163,98 @@ printf 'openai    gpt-5.4\n'
 		tbFailIf(t, len(models) != 1 || models[0] != "openai/gpt-5.4", "unexpected fallback models: %#v", models)
 	})
 }
+func TestPiModelsFromRPCAvailableModels(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-pi-rpc-models.sh")
+	sh := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_available_models"'*)
+      printf '{"type":"response","id":"%s","command":"get_available_models","success":true,"data":{"models":[{"provider":"google-ai-ultra","id":"gemini-4-carbon","reasoning":true,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":null,"max":null}},{"provider":"magpie","id":"acer/auto/hy4free","reasoning":false},{"provider":"custom","id":"single-level","reasoning":true,"thinkingLevelMap":{"high":"high"}}]}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
+	h := &PiHarness{binary: script}
+	models := tbVal(h.Models(context.Background()))(t)
+	want := []string{
+		"google-ai-ultra/gemini-4-carbon",
+		"google-ai-ultra/gemini-4-carbon:low",
+		"google-ai-ultra/gemini-4-carbon:medium",
+		"google-ai-ultra/gemini-4-carbon:high",
+		"magpie/acer/auto/hy4free",
+		"custom/single-level",
+	}
+	tbFailIf(t, len(models) != len(want), "unexpected models: %#v", models)
+	for i := range want {
+		tbFailIf(t, models[i] != want[i], "models[%d]=%q want %q (all=%#v)", i, models[i], want[i], models)
+	}
+}
+
+func TestPiModelThinkingWiring(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	argsLog, stdinLog := filepath.Join(dir, "args.log"), filepath.Join(dir, "stdin.log")
+	script := filepath.Join(dir, "fake-pi-thinking.sh")
+	sh := fmt.Sprintf(
+		`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+while IFS= read -r line; do
+  printf '%%s\n' "$line" >> %q
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%%s","command":"get_state","success":true,"data":{"model":{"contextWindow":200000}}}\n' "$id"
+      ;;
+    *'"type":"set_model"'*)
+      printf '{"type":"response","id":"%%s","command":"set_model","success":true,"data":{"contextWindow":1000000}}\n' "$id"
+      ;;
+    *'"type":"set_thinking_level"'*)
+      printf '{"type":"response","id":"%%s","command":"set_thinking_level","success":true}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","provider":"google-ai-ultra","model":"gemini-4-carbon","content":[{"type":"text","text":"ok"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`,
+		argsLog, stdinLog,
+	)
+	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
+	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bot := config.BotConfig{ID: "pi-think", Workspace: dir, Model: "google-ai-ultra/gemini-4-carbon:high"}
+	res1 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "first"}))(t, "turn 1 failed: %v")
+	tbFailIf(t, res1.Text != "ok", "unexpected turn 1 text: %q", res1.Text)
+	bot.Model = "google-ai-ultra/gemini-4-carbon:low"
+	res2 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "second"}))(t, "turn 2 failed: %v")
+	tbFailIf(t, res2.Text != "ok" || res2.Usage.ContextWindowTokens != 1000000, "unexpected turn 2 result: %+v", res2)
+	bot.Model = "google-ai-ultra/gemini-4-carbon"
+	res3 := tbVal(h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: "sess-think", Prompt: "third"}))(t, "turn 3 failed: %v")
+	tbFailIf(t, res3.Text != "ok", "unexpected turn 3 text: %q", res3.Text)
+	argsRaw := tbVal(os.ReadFile(argsLog))(t)
+	argsLines := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
+	tbFailIf(t, len(argsLines) != 1, "expected one spawned process, got %d:\n%s", len(argsLines), argsRaw)
+	tbFailIf(t, !strings.Contains(argsLines[0], "--model google-ai-ultra/gemini-4-carbon --thinking high") || strings.Contains(argsLines[0], "gemini-4-carbon:high"), "expected base --model with --thinking high, got args: %s", argsLines[0])
+	stdinRaw := tbVal(os.ReadFile(stdinLog))(t)
+	log := string(stdinRaw)
+	tbFailIf(t, !strings.Contains(log, `"type":"set_model"`) || !strings.Contains(log, `"modelId":"gemini-4-carbon"`) || strings.Contains(log, `"modelId":"gemini-4-carbon:low"`), "expected base modelId in set_model, got:\n%s", log)
+	tbFailIf(t, !strings.Contains(log, `"type":"set_thinking_level"`) || !strings.Contains(log, `"level":"low"`), "expected set_thinking_level low, got:\n%s", log)
+	tbFailIf(t, !strings.Contains(log, `"level":"medium"`), "expected reset to default thinking medium when switching back to base, got:\n%s", log)
+}
+
 func TestPiPreservesUpstreamErrorWhenInterruptedDuringRetry(t *testing.T) {
 	dir := t.TempDir()
 	readyFile, script := filepath.Join(dir, "retry-started"), filepath.Join(dir, "fake-pi-retry.sh")

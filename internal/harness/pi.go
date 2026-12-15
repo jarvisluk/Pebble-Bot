@@ -163,7 +163,13 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
-	list := h.runListModels(ctx, bin, "--list-models", "--offline")
+	list := h.runRPCModels(ctx, bin, true)
+	if len(list) == 0 {
+		list = h.runRPCModels(ctx, bin, false)
+	}
+	if len(list) == 0 {
+		list = h.runListModels(ctx, bin, "--list-models", "--offline")
+	}
 	if len(list) == 0 {
 		list = h.runListModels(ctx, bin, "--list-models")
 	}
@@ -171,6 +177,93 @@ func (h *PiHarness) Models(ctx context.Context) ([]string, error) {
 		h.models = list
 	}
 	return append([]string(nil), h.models...), nil
+}
+func (h *PiHarness) runRPCModels(ctx context.Context, bin string, offline bool) []string {
+	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := []string{"--mode", "rpc", "--no-session", "--no-tools", "--no-mcp"}
+	if offline {
+		args = append(args, "--offline")
+	}
+	cmd := exec.CommandContext(fctx, bin, args...)
+	cmd.Env = augmentedEnv(nil)
+	configureContextCommand(cmd)
+	lp, err := startLineProc(cmd)
+	if err != nil {
+		return nil
+	}
+	p := &piProc{lineProc: lp}
+	defer p.kill()
+	evt, err := h.call(fctx, p, map[string]any{"type": "get_available_models"})
+	if err != nil {
+		return nil
+	}
+	return parsePiAvailableModels(evt.Data.Raw)
+}
+
+var piThinkingLevelOrder = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+const piDefaultThinkingLevel = "medium"
+
+type piAvailableModel struct {
+	Provider         string                     `json:"provider"`
+	ID               string                     `json:"id"`
+	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
+}
+
+func parsePiAvailableModels(raw []byte) []string {
+	var resp struct {
+		Models []piAvailableModel `json:"models"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var list []string
+	add := func(id string) {
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		list = append(list, id)
+	}
+	for _, m := range resp.Models {
+		prov, id := strings.TrimSpace(m.Provider), strings.TrimSpace(m.ID)
+		if prov == "" || id == "" {
+			continue
+		}
+		base := prov + "/" + id
+		add(base)
+		var levels []string
+		for _, level := range piThinkingLevelOrder {
+			v, ok := m.ThinkingLevelMap[level]
+			if !ok || len(v) == 0 || string(v) == "null" {
+				continue
+			}
+			levels = append(levels, level)
+		}
+		if len(levels) < 2 {
+			continue
+		}
+		for _, level := range levels {
+			add(base + ":" + level)
+		}
+	}
+	return list
+}
+func splitPiModelThinking(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	i := strings.LastIndexByte(raw, ':')
+	if i <= 0 || i == len(raw)-1 {
+		return raw, ""
+	}
+	level := raw[i+1:]
+	for _, known := range piThinkingLevelOrder {
+		if level == known {
+			return raw[:i], level
+		}
+	}
+	return raw, ""
 }
 func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...string) []string {
 	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -316,8 +409,12 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		args = append(args, "--session-id", sessionID)
 	}
-	if bot.Model != "" {
-		args = append(args, "--model", bot.Model)
+	modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
+	if modelArg != "" {
+		args = append(args, "--model", modelArg)
+	}
+	if thinkingLevel != "" {
+		args = append(args, "--thinking", thinkingLevel)
 	}
 	reqAgent := strings.TrimSpace(bot.Agent)
 	if !textOnly && reqAgent != "" {
@@ -536,7 +633,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	initProv, initModel := splitProviderModel(bot.Model)
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	if bot.Model != "" && bot.Model != p.model {
-		provider, id := splitModel(bot.Model)
+		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
+		if _, prevThinking := splitPiModelThinking(p.model); thinkingLevel == "" && prevThinking != "" {
+			thinkingLevel = piDefaultThinkingLevel
+		}
+		provider, id := splitModel(modelArg)
 		setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
 		if err != nil {
 			dropProc()
@@ -544,6 +645,15 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
 			return partial, fmt.Errorf("pi set_model %q: %w", bot.Model, err)
+		}
+		if thinkingLevel != "" {
+			if _, err := h.call(ctx, p, map[string]any{"type": "set_thinking_level", "level": thinkingLevel}); err != nil {
+				dropProc()
+				if ctx.Err() != nil {
+					return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				}
+				return partial, fmt.Errorf("pi set_thinking_level %q for model %q: %w", thinkingLevel, bot.Model, err)
+			}
 		}
 		p.model, p.contextWindow, p.stateChecked = bot.Model, 0, false
 		if setEvt != nil {
