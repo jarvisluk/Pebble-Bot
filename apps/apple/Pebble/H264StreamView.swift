@@ -824,7 +824,8 @@ final class DesktopStreamHub {
     var cachedFallbackImage: PlatformImage?; var cachedFallbackMeta: H264StreamMeta?
     private struct Lease: Equatable { var target: String; var codec: String; var preset: String; var isV2: Bool; var viewOnly: Bool = false; var trackFPS: Bool; var reconnectGen: Int = 0 }; @ObservationIgnored private var leases: [DesktopStreamOwner: Lease] = [:]; @ObservationIgnored private var activeTarget = ""; @ObservationIgnored private var activeCodec = ""; @ObservationIgnored private var activePreset = ""; @ObservationIgnored private var activeIsV2 = false; @ObservationIgnored private var activeViewOnly = false; @ObservationIgnored private var activeBaseURL = ""; @ObservationIgnored private var activeAuthToken = ""; @ObservationIgnored private var activeReconnectGen = 0
     @ObservationIgnored private var stopGraceTask: Task<Void, Never>?
-    func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) { stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks) }
+    @ObservationIgnored private var leaseEpoch: Int = 0
+    func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) { leaseEpoch &+= 1; stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks) }
     func release(owner: DesktopStreamOwner, hub: HubStore? = nil, immediate: Bool = false, clearImage: Bool = false) {
         leases.removeValue(forKey: owner)
         if !leases.isEmpty {
@@ -836,6 +837,14 @@ final class DesktopStreamHub {
         }
     }
     func stopVideoOnly(clearImage: Bool = false) { stopGraceTask?.cancel(); stopGraceTask = nil; leases.removeAll(); activeTarget = ""; activeCodec = ""; activePreset = ""; activeIsV2 = false; activeViewOnly = false; activeBaseURL = ""; activeAuthToken = ""; activeReconnectGen = 0; controller.stop(clearDisplayedImage: clearImage) }; func stopNow() { stopVideoOnly(clearImage: true); controlClient.disconnect() }
+    func stopNowDeferred() {
+        let epoch = leaseEpoch; stopGraceTask?.cancel(); stopGraceTask = nil
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, self.leaseEpoch == epoch else { return }
+            self.stopNow()
+        }
+    }
     func cacheFallbackFrame(target: String, image: PlatformImage, meta: H264StreamMeta?) {
         cachedFallbackTarget = target; cachedFallbackImage = image; if let meta { cachedFallbackMeta = meta }
     }
