@@ -127,6 +127,7 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 			Payload: st,
 		})
 	}
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 
@@ -371,6 +372,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	h.notifySchedulesChanged()
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 

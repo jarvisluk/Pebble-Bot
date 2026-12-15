@@ -300,6 +300,34 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	res.SkippedRanges = stats.SkippedRanges
 	res.Rounds = stats.Rounds
 
+	replayed, err := s.replayMeshEventLog(ctx, peerID, stats)
+	if err != nil {
+		res.Error = err.Error()
+		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
+		return res, err
+	}
+	res.ReplayedMessages = replayed.ReplayedMessages
+	res.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+	res.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
+	res.MediaBlobsFetched = replayed.MediaBlobsFetched
+
+	s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, "")
+	return res, nil
+}
+
+func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID, stats eventlog.ReconcileStats) (MeshSyncPeerResult, error) {
+	var res MeshSyncPeerResult
+	if s == nil || s.hub == nil {
+		return res, errors.New("hub unavailable")
+	}
+	bridge := s.hub.EventLogBridge()
+	if bridge == nil {
+		return res, errors.New("eventlog bridge unavailable")
+	}
+
+	s.meshReplayMu.Lock()
+	defer s.meshReplayMu.Unlock()
+
 	store := s.hub.Store()
 	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
 	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
@@ -311,8 +339,6 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 
 	msgRes, err := bridge.ReplayMessages(ctx, "", msgCursor, 0)
 	if err != nil {
-		res.Error = err.Error()
-		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
 		return res, err
 	}
 	res.ReplayedMessages = msgRes.Imported
@@ -322,8 +348,6 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 
 	taskRes, err := bridge.ReplayTaskEvents(ctx, "", taskCursor, 0)
 	if err != nil {
-		res.Error = err.Error()
-		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
 		return res, err
 	}
 	res.ReplayedTaskEvents = taskRes.Imported
@@ -331,20 +355,20 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		saveHLCMeta(store, metaKeyEventLogTaskHLC, taskRes.LastHLC)
 	}
 
-	if mediaDir := s.hub.MediaDir(); strings.TrimSpace(mediaDir) != "" {
-		mediaRes, merr := bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
-			_, ferr := ms.FetchBlob(fctx, peerID, hash)
-			return ferr
-		})
-		if merr != nil {
-			res.Error = merr.Error()
-			s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, merr.Error())
-			return res, merr
-		}
-		res.MediaBlobsMaterialized = mediaRes.Materialized
-		res.MediaBlobsFetched = mediaRes.Fetched
-		if !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
-			saveHLCMeta(store, metaKeyEventLogMediaHLC, mediaRes.LastHLC)
+	if ms := s.hub.MeshSync(); ms != nil && !peerID.IsZero() {
+		if mediaDir := s.hub.MediaDir(); strings.TrimSpace(mediaDir) != "" {
+			mediaRes, merr := bridge.ReplayMediaBlobs(ctx, mediaDir, mediaCursor, 0, func(fctx context.Context, hash [32]byte) error {
+				_, ferr := ms.FetchBlob(fctx, peerID, hash)
+				return ferr
+			})
+			if merr != nil {
+				return res, merr
+			}
+			res.MediaBlobsMaterialized = mediaRes.Materialized
+			res.MediaBlobsFetched = mediaRes.Fetched
+			if !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
+				saveHLCMeta(store, metaKeyEventLogMediaHLC, mediaRes.LastHLC)
+			}
 		}
 	}
 
@@ -354,7 +378,9 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	if res.ReplayedMessages > 0 || res.ReplayedTaskEvents > 0 || res.MediaBlobsMaterialized > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
-	s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, "")
+	if res.ReplayedMessages > 0 {
+		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, res.ReplayedMessages)
+	}
 	return res, nil
 }
 
@@ -528,15 +554,14 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 		s.recordMeshSyncSnapshot(results, firstErr)
 	}
 
-	var totalMsgs, totalTasks, totalFiles int
+	var totalTasks, totalFiles int
 	for _, r := range results {
-		totalMsgs += r.ReplayedMessages
 		totalTasks += r.ReplayedTaskEvents
 		totalFiles += r.MediaBlobsMaterialized
 	}
-	if totalMsgs > 0 || totalTasks > 0 || totalFiles > 0 {
-		s.hub.BroadcastEvent("sync_merged", "", map[string]any{
-			"messagesSynced": totalMsgs,
+	if totalTasks > 0 || totalFiles > 0 {
+		s.hub.BroadcastLocalSSE("sync_merged", "", map[string]any{
+			"messagesSynced": 0,
 			"filesSynced":    totalFiles,
 			"conflicts":      0,
 		})

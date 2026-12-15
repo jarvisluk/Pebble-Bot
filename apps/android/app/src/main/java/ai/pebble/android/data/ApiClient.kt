@@ -365,7 +365,7 @@ object SharedHttp {
 
     val sseClient: OkHttpClient = baseBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(75, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 

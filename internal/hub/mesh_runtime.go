@@ -403,9 +403,10 @@ func (h *Hub) StartMesh() error {
 		mn,
 		evLog,
 		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
-		eventlog.WithEventSyncHook(func(_ mesh.PeerID, stats eventlog.ReconcileStats) {
+		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				h.ReconcileMeshEmbeddingPolicy()
+				h.notifyMeshEventSync(peer, stats)
 			}
 		}),
 	)

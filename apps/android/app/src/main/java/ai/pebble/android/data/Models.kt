@@ -220,6 +220,7 @@ data class BotStatus(
     val sessionContext: SessionContextConfig? = null,
     val instructions: String? = null,
     val latestStage: StageRef? = null,
+    val lastMessage: ChatMessage? = null,
     val liveTurn: LiveTurn? = null,
     val routineErrorCount: Int = 0,
 ) {
@@ -1588,7 +1589,7 @@ data class BotTaskEvent(
     val createdAt: String? = null,
 )
 
-@Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null)
+@Serializable data class BotsResp(val bots: List<BotStatus>? = null, val server: ServerInfo? = null, val botPreviewsIncluded: Boolean? = null)
 @Serializable data class MessagesResp(val messages: List<ChatMessage>? = null)
 
 @Serializable
