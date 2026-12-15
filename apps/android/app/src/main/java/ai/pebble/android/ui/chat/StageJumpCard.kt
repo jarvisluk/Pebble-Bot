@@ -94,7 +94,7 @@ internal fun StageJumpCard(
             }
 
             Column(
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
@@ -113,8 +113,6 @@ internal fun StageJumpCard(
                     overflow = TextOverflow.MiddleEllipsis,
                 )
             }
-
-            Spacer(Modifier.weight(1f))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

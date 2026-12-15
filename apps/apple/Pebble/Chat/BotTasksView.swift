@@ -641,8 +641,8 @@ struct BotTasksSection: View {
                                 .padding(.leading, 16)
                         }
                         taskRow(task)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
                     }
                     if matchingTasks.count > 6 {
                         Rectangle()
@@ -719,6 +719,8 @@ struct BotTasksSection: View {
                         .lineLimit(2)
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -733,6 +735,7 @@ struct BotTasksSection: View {
             _ = try await hub.fetchBotTasks(botId, limit: 30)
             err = ""
         } catch {
+            guard !isCancellationError(error) else { return }
             err = errText(error, hub.t("connFailed"))
         }
     }

@@ -938,15 +938,11 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                         <span className="st-dot" />
                         {t(`projectStatus_${overallStatus}`)}
                       </span>
-                      <span className="st-sep">·</span>
                       <span className="prj-meta-sub">
                         {t('projectMountsCount', { n: mounts.length })} · {lastSyncText}
                       </span>
                       {hasProjectDirtyMount(proj) && (
-                        <>
-                          <span className="st-sep">·</span>
-                          <span className="st-txt warn">{t('projectBadgeDirty')}</span>
-                        </>
+                        <span className="st-txt warn">{t('projectBadgeDirty')}</span>
                       )}
                     </div>
                   </button>

@@ -312,11 +312,14 @@ struct SettingsProjectsTab: View {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
+            .padding(.leading, -10)
+            .padding(.vertical, -2)
 
             Button {
                 Task { await runSync(item: item, direction: "both", fetchUpstream: item.config.hasUpstream) }
@@ -345,6 +348,7 @@ struct SettingsProjectsTab: View {
             _ = try await hub.refreshProjects()
         } catch let err as HubError where err.isUnsupportedCapability {
         } catch {
+            guard !isCancellationError(error) else { return }
             self.error = hub.projectErrorMessage(error)
         }
         _ = await n

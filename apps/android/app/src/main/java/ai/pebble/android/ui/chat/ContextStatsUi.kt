@@ -56,6 +56,7 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebblePalette
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
 import java.util.Locale
 
@@ -196,9 +197,9 @@ fun ContextUsageDetailBlock(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                ContextThermalPill(
+                StatusIndicator(
                     text = store.t(if (thermal.isHot) "ctxThermalHot" else "ctxThermalCold"),
-                    hot = thermal.isHot,
+                    color = if (thermal.isHot) p.sageInk else p.mute,
                 )
             }
         }

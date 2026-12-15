@@ -428,6 +428,7 @@ struct SettingsDesktopTab: View {
                 permBannerMsg = hubErr.message
             }
         } catch {
+            guard !isCancellationError(error) else { return }
             deskPerms = []
             permBannerMsg = errText(error, hub.t("opFailed"))
         }

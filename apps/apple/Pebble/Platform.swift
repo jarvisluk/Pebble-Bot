@@ -1302,7 +1302,7 @@ extension View {
         #if os(macOS)
         self.menuStyle(.borderlessButton)
         #else
-        self
+        self.buttonStyle(.borderless)
         #endif
     }
 

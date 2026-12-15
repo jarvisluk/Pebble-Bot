@@ -619,7 +619,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
                           {isThisDevicePeer(peer) && (
-                            <span className="st-txt">· {t('meshThisDeviceBadge')}</span>
+                            <span className="st-txt">{t('meshThisDeviceBadge')}</span>
                           )}
                         </div>
                         <span className={`dev-chip-sub${isBadCompat ? ' bad' : ''}`}>
@@ -670,9 +670,9 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
                           {isThisDevicePeer(peer) && (
-                            <span className="st-txt">· {t('meshThisDeviceBadge')}</span>
+                            <span className="st-txt">{t('meshThisDeviceBadge')}</span>
                           )}
-                          <span className="st-txt">· {t('meshScheduleOnDemand')}</span>
+                          <span className="st-txt">{t('meshScheduleOnDemand')}</span>
                         </div>
                         <span className="dev-chip-sub">{peerSubtitle(peer)}</span>
                       </div>

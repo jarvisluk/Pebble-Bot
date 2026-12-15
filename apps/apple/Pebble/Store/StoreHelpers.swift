@@ -7,8 +7,48 @@ enum L {
 
     static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
         var s = (lang == "en" ? enStrings[key] : zhStrings[key]) ?? zhStrings[key] ?? key
-        for (k, v) in vars { s = s.replacingOccurrences(of: "{\(k)}", with: "\(v)") }
+        if !vars.isEmpty {
+            s = resolvePlurals(s, vars: vars)
+            for (k, v) in vars { s = s.replacingOccurrences(of: "{\(k)}", with: "\(v)") }
+        }
         return s
+    }
+
+    static func resolvePlurals(_ text: String, vars: [String: Any]) -> String {
+        guard text.contains("|") else { return text }
+        var result = ""
+        var i = text.startIndex
+        while i < text.endIndex {
+            if text[i] == "{",
+               let close = text[i...].firstIndex(of: "}") {
+                let inner = text[text.index(after: i)..<close]
+                let parts = inner.split(separator: "|", omittingEmptySubsequences: false)
+                if parts.count == 3 {
+                    let varName = String(parts[0])
+                    if let raw = vars[varName] {
+                        let isOne = numericCount(raw) == 1
+                        result.append(contentsOf: isOne ? parts[1] : parts[2])
+                        i = text.index(after: close)
+                        continue
+                    }
+                }
+            }
+            result.append(text[i])
+            i = text.index(after: i)
+        }
+        return result
+    }
+
+    private static func numericCount(_ value: Any) -> Double? {
+        switch value {
+        case let v as Int: return Double(v)
+        case let v as Int64: return Double(v)
+        case let v as UInt: return Double(v)
+        case let v as Double: return v
+        case let v as Float: return Double(v)
+        case let v as String: return Double(v)
+        default: return Double("\(value)")
+        }
     }
 }
 

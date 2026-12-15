@@ -37,6 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.HarnessInfo
@@ -145,7 +146,9 @@ internal fun BackgroundModelCard(
                             Text(
                                 text = label,
                                 fontSize = PebbleFont.secondary,
-                                maxLines = 1,
+                                lineHeight = PebbleFont.secondary * 1.15f,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         },

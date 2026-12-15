@@ -175,7 +175,7 @@ struct WorkspaceFilesView: View {
                             .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+                    .buttonStyle(HubListRowButtonStyle(cornerRadius: 8, fullWidth: false))
 
                     ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
                         Image(systemName: "chevron.right")
@@ -193,7 +193,7 @@ struct WorkspaceFilesView: View {
                                 .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+                        .buttonStyle(HubListRowButtonStyle(cornerRadius: 8, fullWidth: false))
                         .id(idx == segments.count - 1 ? "crumb-tail" : "crumb-\(idx)")
                     }
                 }

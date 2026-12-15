@@ -66,6 +66,13 @@ struct HubError: LocalizedError, Equatable {
     }
 }
 
+func isCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let u = error as? URLError, u.code == .cancelled { return true }
+    let ns = error as NSError
+    return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+}
+
 func errText(_ error: Error, _ fallback: String) -> String {
     if let e = error as? HubError {
         if e.code == "control_held" {

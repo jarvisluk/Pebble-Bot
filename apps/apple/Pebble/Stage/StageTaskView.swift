@@ -396,7 +396,7 @@ struct StageTaskView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(subPal.accent)
-                        .foregroundStyle(subPal.text)
+                        .hubProminentForeground(disabled: landing, activeForeground: subPal.text)
                         .controlSize(platformControlSize)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -757,7 +757,7 @@ struct StageTaskView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(subPal.accent)
-                                .foregroundStyle(subPal.text)
+                                .hubProminentForeground(activeForeground: subPal.text)
                                 .controlSize(platformControlSize)
                             }
                             .padding(12)
@@ -1358,7 +1358,7 @@ struct StageTaskView: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(subPal.accent)
-                                    .foregroundStyle(subPal.text)
+                                    .hubProminentForeground(disabled: landing, activeForeground: subPal.text)
                                     .controlSize(platformControlSize)
                                     .disabled(landing)
                                 }

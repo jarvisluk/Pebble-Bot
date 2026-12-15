@@ -1420,4 +1420,24 @@ class PebbleCoreTest {
             ai.pebble.android.data.plainPreview("See [2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-11.md) now"),
         )
     }
+
+    @Test
+    fun i18nResolvesEnglishPlurals() {
+        val prev = ai.pebble.android.i18n.L.lang
+        try {
+            ai.pebble.android.i18n.L.lang = "en"
+            assertEquals("0 projects", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 0)))
+            assertEquals("1 project", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 1)))
+            assertEquals("2 projects", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 2)))
+            assertEquals("1 mount", ai.pebble.android.i18n.L.t("projectMountsCount", mapOf("n" to 1)))
+            assertEquals("3 mounts", ai.pebble.android.i18n.L.t("projectMountsCount", mapOf("n" to 3)))
+            assertEquals("1 routine", ai.pebble.android.i18n.L.t("rtCount", mapOf("n" to 1)))
+            assertEquals("1 peer", ai.pebble.android.i18n.L.t("lanPeerCount", mapOf("n" to 1)))
+            assertEquals("4 peers", ai.pebble.android.i18n.L.t("lanPeerCount", mapOf("n" to 4)))
+            ai.pebble.android.i18n.L.lang = "zh-CN"
+            assertEquals("1 个项目", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 1)))
+        } finally {
+            ai.pebble.android.i18n.L.lang = prev
+        }
+    }
 }
