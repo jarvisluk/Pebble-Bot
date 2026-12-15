@@ -136,6 +136,11 @@ func poolEnvDigest(opts RunOptions) string {
 	} else {
 		_, _ = io.WriteString(h, "0\x00")
 	}
+	_, _ = io.WriteString(h, "context_window\x00")
+	_, _ = io.WriteString(h, strconv.Itoa(opts.ContextWindowTokens))
+	_, _ = io.WriteString(h, "\x00compact_pct\x00")
+	_, _ = io.WriteString(h, strconv.Itoa(opts.AutoCompactThresholdPct))
+	_, _ = io.WriteString(h, "\x00")
 	return hex.EncodeToString(h.Sum(nil))
 }
 func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req PermissionRequest) PermissionResponse {

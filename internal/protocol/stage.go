@@ -19,7 +19,7 @@ func IsValidStageKind(kind string) bool {
 	return false
 }
 
-var sessionContextSettingFields = []string{"autoRotate", "showContextStats", "recentMessages", "minRotateTokens", "seedMaxChars", "fallbackTtlSec", "contextWindowTokens", "autoCompact", "autoCompactThresholdPct", "autoCompactHarnesses"}
+var sessionContextSettingFields = []string{"autoRotate", "showContextStats", "recentMessages", "minRotateTokens", "seedMaxChars", "fallbackTtlSec", "contextWindowTokens", "autoCompactThresholdPct"}
 var cardSettingKeys = []string{"desktop.harness", "desktop.model", "defaults.harness", "defaults.model", "defaults.models.<harness>", "defaults.permissionMode", "defaults.runningSendMode", "bot.harness", "bot.model", "bot.permissionMode", "bot.browserMode", "bot.desktopTarget", "bot.projectTarget", "bot.workspaceSandbox", "bot.privateSessions", "bot.coordinatorCanApprove", "bot.name", "bot.description", "bot.instructions", "bot.avatar", "bot.color", "bot.allowedProjects", "memory.enabled", "memory.coexistence", "memory.snapshotMaxChars", "memory.disableClaudeAutoMemory", "memory.dream.enabled", "memory.dream.dailyAt", "memory.dream.model", "memory.dream.minNewMessages", "memory.embedding.mode", "memory.embedding.enabled", "memory.embedding.provider", "memory.embedding.localModel", "memory.embedding.idleTimeoutSec", "memory.embedding.mirrorUrl", "memory.embedding.baseUrl", "memory.embedding.model", "node.priorityTier", "node.priorityWeight", "general.sharedUserMd", "update.autoCheck", "update.autoFollowPeers", "update.interval", "update.channel", "update.proxy"}
 
 func SessionContextSettingFields() []string {

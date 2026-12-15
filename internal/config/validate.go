@@ -517,20 +517,6 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc.AutoCompactThresholdPct < 0 || (sc.AutoCompactThresholdPct > 0 && (sc.AutoCompactThresholdPct < MinSessionAutoCompactThreshold || sc.AutoCompactThresholdPct > MaxSessionAutoCompactThreshold)) {
 		return fmt.Errorf("sessionContext autoCompactThresholdPct must be 0 or between %d and %d", MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold)
 	}
-	for _, h := range sc.AutoCompactHarnesses {
-		norm := strings.ToLower(strings.TrimSpace(h))
-		if norm == "" {
-			continue
-		}
-		if len(norm) > 64 {
-			return fmt.Errorf("sessionContext autoCompactHarnesses entry %q is too long", h)
-		}
-		for _, r := range norm {
-			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-				return fmt.Errorf("sessionContext autoCompactHarnesses entry %q contains invalid characters", h)
-			}
-		}
-	}
 	return nil
 }
 func ValidateProjectConfig(p project.ProjectConfig) error {

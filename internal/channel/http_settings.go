@@ -281,12 +281,6 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		if scPatch.AutoCompactHarnesses != nil {
-			if err := s.hub.ValidateAutoCompactHarnesses(scPatch.AutoCompactHarnesses); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-				return
-			}
-		}
 	}
 	if body.Node != nil {
 		if body.Node.PriorityTier != nil {

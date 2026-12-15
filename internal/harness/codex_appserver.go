@@ -86,6 +86,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		return nil, err
 	}
 	args, roDirs := []string{"app-server", "--stdio"}, normalizedReadOnlyPaths(opts.ReadOnlyPaths)
+	args = append(args, codexAutoCompactConfigArgs(opts)...)
 	var readOnlySet map[string]struct{}
 	if len(roDirs) > 0 {
 		readOnlySet = make(map[string]struct{}, len(roDirs))

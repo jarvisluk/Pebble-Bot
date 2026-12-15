@@ -1272,12 +1272,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if !harness.SupportsCompact(runner) {
 			return nil, fmt.Errorf("auto-compact skipped: harness %s does not support /compact", bot.Harness)
 		}
-		h.lanesMu.RLock()
-		scCheck := bot.EffectiveSessionContext(h.cfg)
-		h.lanesMu.RUnlock()
-		if !scCheck.ShouldAutoCompactHarness(bot.Harness) {
-			return nil, fmt.Errorf("auto-compact skipped: disabled for harness %s", bot.Harness)
-		}
 	}
 	h.lanesMu.RLock()
 	hubURL, cfgPath, mcpCmd, cfgCopy := h.cfg.HTTP.BaseURL(), h.cfg.ConfigPath, config.MCPCommand(h.cfg, bot.ID), *h.cfg
@@ -1412,54 +1406,73 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			prevContextWindowForSwitch = binding.LastContextWindowTokens
 		}
 		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc, bot.Env)
-		if sc.IsAutoRotate() && !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && sess.RuntimeSessionID != "" && sess.LastCacheTouchAt != "" {
-			if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
-				idleSec, target := int(turnStart.Sub(lastTouch).Seconds()), cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
-				var prof cachewindow.Profile
-				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
-					prof = stateProfileToCacheWindow(sp)
+		effCtxWindow := effectiveContextWindowTokens(sc, prevContextWindowForSwitch)
+		compactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
+		compactRunOpts := harness.RunOptions{Bot: bot, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct}
+		if !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && sess.RuntimeSessionID != "" {
+			curCtx := sess.LastContextTokens
+			target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+			compactThresholdTokens := effCtxWindow * compactThresholdPct / 100
+			sameHarnessSession := sess.Harness == "" || sess.Harness == bot.Harness
+			hasCrossHarnessUnseen := false
+			if hasBinding && effectiveRuntimeSessionID != "" {
+				if unseen, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(unseen) > 0 {
+					hasCrossHarnessUnseen = true
 				}
-				curCtx := sess.LastContextTokens
-				if curCtx >= sc.EffectiveMinRotateTokens() {
-					prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
-					hasPrebuiltMemSnapshot = true
-				}
-				estSeedTokens, seedMsgs, seedChars, memChars := h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
-				sessionTTL := sess.LastCacheTTLSec
-				if sessionTTL <= 0 && hasBinding {
-					sessionTTL = binding.LastCacheTTLSec
-				}
-				lane.compactMu.Lock()
-				laneCompactLowGain := lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == bot.Harness && (lane.compactLowGain || lane.compactFailures > 0)
-				lane.compactMu.Unlock()
-				supportsCompact := h.HarnessSupportsCompact(bot.Harness) && sc.ShouldAutoCompactHarness(bot.Harness)
-				if dec := cachewindow.DecideRotation(cachewindow.RotationInput{
-					Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effectiveContextWindowTokens(sc, prevContextWindowForSwitch), EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true, WarmBloatRotate: sc.IsWarmBloatRotate(), SupportsCompact: supportsCompact, CompactLowGain: laneCompactLowGain,
-					ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
-				}); dec.ShouldRotate {
-					prevSess := sess
-					if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
-						h.InvalidateBotStatusCache(bot.ID)
-						rotatedPrevSessionID, rotatedPrevTurns = prevSess.ID, prevSess.TurnCount
-						h.clearSessionAllow(bot.ID)
-						newSess, sErr := h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
-						if sErr != nil {
-							return nil, sErr
-						}
-						h.InvalidateBotStatusCache(bot.ID)
-						sess, binding, hasBinding, effectiveRuntimeSessionID, hasPrevExecuted = newSess, state.HarnessBinding{}, false, "", false
-						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model, bot.Env)}
-						if userMsgID != "" {
-							targetTurn := sess.TurnCount + 1
-							h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
-							queuedSessionID, queuedTurn = sess.ID, targetTurn
-						}
-						rotRec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: prevSess.ID, NewSessionID: newSess.ID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Reason: dec.Reason, TTLSource: dec.TTLSource, IdleSec: dec.IdleSec, EffectiveTTLSec: dec.EffectiveTTLSec, HitProb: dec.HitProb, PrevContextTokens: curCtx, SeedMessages: seedMsgs, SeedChars: seedChars, MemorySnapshotChars: memChars, EstSeedTokens: estSeedTokens, CreatedAt: turnStart.UTC().Format(time.RFC3339Nano)}
-						rotCopy := rotRec
-						dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
-						rotRec.DividerMsgUID = dividerMsg.ID
-						_, _ = h.store.InsertContextRotation(rotRec)
+			}
+			needsContextLimitFallback := sameHarnessSession && !hasCrossHarnessUnseen && !harness.HandlesNativeAutoCompact(runner, compactRunOpts) && !harness.SupportsCompact(runner) && compactThresholdTokens > 0 && curCtx >= compactThresholdTokens
+			var dec cachewindow.RotationDecision
+			var seedMsgs, seedChars, memChars, estSeedTokens int
+			if needsContextLimitFallback {
+				prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
+				hasPrebuiltMemSnapshot = true
+				estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
+				dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: "context_limit_fallback"}
+			} else if sc.IsAutoRotate() && sess.LastCacheTouchAt != "" {
+				if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
+					idleSec := int(turnStart.Sub(lastTouch).Seconds())
+					var prof cachewindow.Profile
+					if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+						prof = stateProfileToCacheWindow(sp)
 					}
+					if curCtx >= sc.EffectiveMinRotateTokens() {
+						prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
+						hasPrebuiltMemSnapshot = true
+					}
+					estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
+					sessionTTL := sess.LastCacheTTLSec
+					if sessionTTL <= 0 && hasBinding {
+						sessionTTL = binding.LastCacheTTLSec
+					}
+					dec = cachewindow.DecideRotation(cachewindow.RotationInput{
+						Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effCtxWindow, EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true,
+						ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
+					})
+				}
+			}
+			if dec.ShouldRotate {
+				prevSess := sess
+				if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
+					h.InvalidateBotStatusCache(bot.ID)
+					rotatedPrevSessionID, rotatedPrevTurns = prevSess.ID, prevSess.TurnCount
+					h.clearSessionAllow(bot.ID)
+					newSess, sErr := h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
+					if sErr != nil {
+						return nil, sErr
+					}
+					h.InvalidateBotStatusCache(bot.ID)
+					sess, binding, hasBinding, effectiveRuntimeSessionID, hasPrevExecuted = newSess, state.HarnessBinding{}, false, "", false
+					modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model, bot.Env)}
+					if userMsgID != "" {
+						targetTurn := sess.TurnCount + 1
+						h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
+						queuedSessionID, queuedTurn = sess.ID, targetTurn
+					}
+					rotRec := state.ContextRotationRecord{ID: state.NewContextRotationID(), BotID: bot.ID, OldSessionID: prevSess.ID, NewSessionID: newSess.ID, Harness: target.Harness, Provider: target.Provider, Model: target.Model, Reason: dec.Reason, TTLSource: dec.TTLSource, IdleSec: dec.IdleSec, EffectiveTTLSec: dec.EffectiveTTLSec, HitProb: dec.HitProb, PrevContextTokens: curCtx, SeedMessages: seedMsgs, SeedChars: seedChars, MemorySnapshotChars: memChars, EstSeedTokens: estSeedTokens, CreatedAt: turnStart.UTC().Format(time.RFC3339Nano)}
+					rotCopy := rotRec
+					dividerMsg := h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: newSess.ID, Turn: 0, Role: "context_rotation", From: "system", Text: "", Rotation: &rotCopy})
+					rotRec.DividerMsgUID = dividerMsg.ID
+					_, _ = h.store.InsertContextRotation(rotRec)
 				}
 			}
 		}
@@ -1673,7 +1686,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
 		}
 		runOpts := harness.RunOptions{
-			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: steerCh,
+			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					h.markLaneInitialRead(lane)

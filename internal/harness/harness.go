@@ -202,6 +202,7 @@ type RunOptions struct {
 	PermissionMode, PlatformInstructionsPath, ConfigWorkspace, SystemPromptAppend string
 	MCPCommand                                                                    []string
 	MCPEnv, ExtraEnv                                                              map[string]string
+	ContextWindowTokens, AutoCompactThresholdPct                                  int
 	OnText                                                                        func(chunk string)
 	OnTextBreak                                                                   func()
 	OnThought                                                                     func(chunk string)
@@ -237,6 +238,23 @@ func SupportsCompact(h Harness) bool {
 		return cc.SupportsCompact()
 	}
 	return false
+}
+
+type NativeAutoCompactCapable interface {
+	HandlesNativeAutoCompact(opts RunOptions) bool
+}
+
+func HandlesNativeAutoCompact(h Harness, opts RunOptions) bool {
+	if nc, ok := h.(NativeAutoCompactCapable); ok {
+		return nc.HandlesNativeAutoCompact(opts)
+	}
+	return false
+}
+func EffectiveAutoCompactThresholdTokens(opts RunOptions) int {
+	if opts.ContextWindowTokens <= 0 || opts.AutoCompactThresholdPct <= 0 {
+		return 0
+	}
+	return opts.ContextWindowTokens * opts.AutoCompactThresholdPct / 100
 }
 
 type SteerCapable interface {

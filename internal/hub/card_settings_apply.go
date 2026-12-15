@@ -68,16 +68,8 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 		n := val.(int)
 		sc.ContextWindowTokens = n
 		zzIf(n == 0, func() { sc.ClearContextWindow = true })
-	case "autoCompact":
-		b := val.(bool)
-		sc.AutoCompact = &b
 	case "autoCompactThresholdPct":
 		sc.AutoCompactThresholdPct = val.(int)
-	case "autoCompactHarnesses":
-		list := val.([]string)
-		cp := make([]string, len(list))
-		copy(cp, list)
-		sc.AutoCompactHarnesses = cp
 	}
 }
 func formatSettingValueSummary(val any) string {
@@ -377,11 +369,6 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	if globalSC != nil {
 		if err := config.ValidateSessionContextConfig(globalSC); err != nil {
 			return nil, "", err
-		}
-		if globalSC.AutoCompactHarnesses != nil {
-			if err := h.ValidateAutoCompactHarnesses(globalSC.AutoCompactHarnesses); err != nil {
-				return nil, "", err
-			}
 		}
 	}
 	if memPatch != nil {

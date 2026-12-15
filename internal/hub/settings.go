@@ -477,11 +477,20 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext
 	h.lanesMu.RUnlock()
-	autoRotate, recent, showStats, autoCompact, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), sc.IsAutoCompact(), 0
+	autoRotate, recent, showStats, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), 0
 	if sc != nil && sc.HasExplicitContextWindow() {
 		explicitWindow = sc.ContextWindowTokens
 	}
-	return &config.SessionContextConfig{AutoRotate: &autoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompact: &autoCompact, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct(), AutoCompactHarnesses: sc.EffectiveAutoCompactHarnesses()}
+	var harnessTTL map[string]int
+	if sc != nil && len(sc.HarnessDefaultTTLSec) > 0 {
+		harnessTTL = make(map[string]int, len(sc.HarnessDefaultTTLSec))
+		for k, v := range sc.HarnessDefaultTTLSec {
+			if v > 0 {
+				harnessTTL[k] = v
+			}
+		}
+	}
+	return &config.SessionContextConfig{AutoRotate: &autoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
 }
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {
@@ -489,11 +498,6 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	}
 	if err := config.ValidateSessionContextConfig(patch); err != nil {
 		return err
-	}
-	if patch.AutoCompactHarnesses != nil {
-		if err := h.ValidateAutoCompactHarnesses(patch.AutoCompactHarnesses); err != nil {
-			return err
-		}
 	}
 	h.lanesMu.Lock()
 	merged := h.cfg.SessionContext.Merge(patch)

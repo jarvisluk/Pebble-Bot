@@ -49,9 +49,9 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		fs.Var(&harnessModels, "harness-model", "per-harness default model override in <harness>=<model> form (repeatable)")
 		fs.Var(&clearHarnessModels, "clear-harness-model", "clear per-harness default model override for <harness> (repeatable)")
 		deskHarness, clearDeskHarness, deskModel, clearDeskModel, bgProvider, bgHarness, bgModel, clearBgModel := fs.String("desktop-harness", "", "desktop worker harness"), fs.Bool("clear-desktop-harness", false, "clear desktop worker harness"), fs.String("desktop-model", "", "desktop worker model"), fs.Bool("clear-desktop-model", false, "clear desktop worker model"), fs.String("background-provider", "", "background task model provider (harness|openai)"), fs.String("background-harness", "", "background task model harness"), fs.String("background-model", "", "background task model ID"), fs.Bool("clear-background-model", false, "clear background task model configuration")
-		bgBaseURL, bgAPIKey, clearBgAPIKey, sharedUserMD, sharedUserMDFile, autoRotate, recentMessages, minRotateTokens := fs.String("background-base-url", "", "background task OpenAI-compatible API base URL"), fs.String("background-api-key", "", "background task OpenAI-compatible API key"), fs.Bool("clear-background-api-key", false, "clear background task OpenAI-compatible API key"), fs.String("shared-user-md", "", "shared _shared/USER.md markdown content"), fs.String("shared-user-md-file", "", "path to markdown file for _shared/USER.md"), fs.Bool("auto-rotate", false, "enable cache-aware automatic session rotation"), fs.Int("recent-messages", 16, "number of recent messages seeded into new sessions (0-100)"), fs.Int("min-rotate-tokens", 24000, "minimum context tokens before auto-rotation triggers")
-		seedMaxChars, fallbackTTLSec, showContextStats, contextWindow, autoCompact, autoCompactThreshold, autoCompactHarnesses := fs.Int("seed-max-chars", 28000, "maximum seed characters carried into rotated sessions"), fs.Int("fallback-ttl-sec", 300, "fallback cache TTL in seconds before a profile is learned"), fs.Bool("show-context-stats", false, "show context cache hit rate and rotation stats in chat"), fs.Int("context-window", 0, "working context window ceiling in tokens for fill-level and auto-compact (0 = auto/default 300K, or 16000-4000000)"), fs.Bool("auto-compact", false, "automatically queue /compact after a turn when context usage crosses threshold"), fs.Int("auto-compact-threshold", 75, "auto-compact trigger threshold percentage (50-95)"), fs.String("auto-compact-harnesses", "", "comma-separated target harnesses for auto-compact (e.g. agy,codex; empty disables all)")
-		warmBloatRotate, harnessTTL, dryRun, force := fs.Bool("warm-bloat-rotate", false, "enable warm bloat rotation when /compact is unavailable or low-gain"), fs.String("harness-ttl", "", "comma-separated per-harness TTL overrides in seconds (e.g. claude=300,codex=3600; empty clears overrides)"), fs.Bool("dry-run", false, "validate and preview impact without applying changes"), fs.Bool("force", false, "skip strict harness/model validation")
+		bgBaseURL, bgAPIKey, clearBgAPIKey, sharedUserMD, sharedUserMDFile, autoRotate, recentMessages, minRotateTokens := fs.String("background-base-url", "", "background task OpenAI-compatible API base URL"), fs.String("background-api-key", "", "background task OpenAI-compatible API key"), fs.Bool("clear-background-api-key", false, "clear background task OpenAI-compatible API key"), fs.String("shared-user-md", "", "shared _shared/USER.md markdown content"), fs.String("shared-user-md-file", "", "path to markdown file for _shared/USER.md"), fs.Bool("auto-rotate", true, "enable cache-aware automatic session rotation on cache expiry"), fs.Int("recent-messages", 16, "number of recent messages seeded into new sessions (0-100)"), fs.Int("min-rotate-tokens", 24000, "minimum context tokens before auto-rotation triggers")
+		seedMaxChars, fallbackTTLSec, showContextStats, contextWindow, autoCompactThreshold := fs.Int("seed-max-chars", 28000, "maximum seed characters carried into rotated sessions"), fs.Int("fallback-ttl-sec", 300, "fallback cache TTL in seconds before a profile is learned"), fs.Bool("show-context-stats", false, "show context cache hit rate and rotation stats in chat"), fs.Int("context-window", 0, "working context window ceiling in tokens for fill-level and auto-compact (0 = auto/default 400K, or 16000-4000000)"), fs.Int("auto-compact-threshold", 75, "auto-compact trigger threshold percentage (50-95)")
+		harnessTTL, dryRun, force := fs.String("harness-ttl", "", "comma-separated per-harness TTL overrides in seconds (e.g. claude=300,codex=3600; empty clears overrides)"), fs.Bool("dry-run", false, "validate and preview impact without applying changes"), fs.Bool("force", false, "skip strict harness/model validation")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -198,25 +198,8 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		if visited["context-window"] {
 			scPayload["contextWindowTokens"] = *contextWindow
 		}
-		if visited["auto-compact"] {
-			scPayload["autoCompact"] = *autoCompact
-		}
 		if visited["auto-compact-threshold"] {
 			scPayload["autoCompactThresholdPct"] = *autoCompactThreshold
-		}
-		if visited["auto-compact-harnesses"] {
-			raw, list := strings.TrimSpace(*autoCompactHarnesses), []string{}
-			if raw != "" {
-				for _, part := range strings.Split(raw, ",") {
-					if item := strings.TrimSpace(part); item != "" {
-						list = append(list, item)
-					}
-				}
-			}
-			scPayload["autoCompactHarnesses"] = list
-		}
-		if visited["warm-bloat-rotate"] {
-			scPayload["warmBloatRotate"] = *warmBloatRotate
 		}
 		if visited["harness-ttl"] {
 			raw, ttlMap := strings.TrimSpace(*harnessTTL), map[string]int{}

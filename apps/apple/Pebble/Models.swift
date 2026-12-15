@@ -8,8 +8,8 @@ struct ServerInfo: Codable, Equatable {
     var capabilities: [String]?
 }
 struct SessionContextConfig: Codable, Equatable, Hashable {
-    var autoRotate: Bool?; var warmBloatRotate: Bool?; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompact: Bool?; var autoCompactThresholdPct: Int?; var autoCompactHarnesses: [String]?
-    var hasAnyField: Bool { autoRotate != nil || warmBloatRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompact != nil || autoCompactThresholdPct != nil || autoCompactHarnesses != nil }
+    var autoRotate: Bool?; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
+    var hasAnyField: Bool { autoRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
 }
 struct SessionRecord: Codable, Hashable { var sessionId: String?; var turnCount: Int?; var totalCostUsd: Double?; var lastCacheReadTokens: Int?; var lastCacheWriteTokens: Int?; var lastContextTokens: Int?; var lastContextWindowTokens: Int?; var contextWindowTokens: Int?; var lastCacheTouchAt: String?; var effectiveTtlSec: Int?; var effectiveTtlSource: String?; var provider: String? }
 struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
