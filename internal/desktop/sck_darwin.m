@@ -465,6 +465,8 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         __block SCShareableContent *content = nil;
         __block NSError *scErr = nil;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        // Kick off WindowServer display enumeration asynchronously while we
+        // allocate and prepare the VideoToolbox encoder in parallel.
         [SCShareableContent getShareableContentExcludingDesktopWindows:NO
                                                   onScreenWindowsOnly:YES
                                                     completionHandler:^(SCShareableContent *shareableContent, NSError *error) {
@@ -472,23 +474,6 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
             scErr = error;
             dispatch_semaphore_signal(sem);
         }];
-        dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-        if (waitRes != 0) {
-            bh_set_err(errOut, @"timed out listing ScreenCaptureKit displays");
-            return NULL;
-        }
-        if (scErr || !content || content.displays.count == 0) {
-            bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
-            return NULL;
-        }
-        CGDirectDisplayID wantedID = displayID != 0 ? (CGDirectDisplayID)displayID : CGMainDisplayID();
-        SCDisplay *targetDisplay = content.displays.firstObject;
-        for (SCDisplay *d in content.displays) {
-            if (d.displayID == wantedID) {
-                targetDisplay = d;
-                break;
-            }
-        }
         BHScreenCapturer *cap = [[BHScreenCapturer alloc] init];
         atomic_init(&cap->_goHandle, handle);
         atomic_init(&cap->_forceKey, true);
@@ -591,6 +576,26 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         bh_apply_vt_bitrate(vt, bitrateKbps);
         VTCompressionSessionPrepareToEncodeFrames(vt);
         cap.vtSession = vt;
+
+        dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        if (waitRes != 0) {
+            bh_sck_teardown(cap);
+            bh_set_err(errOut, @"timed out listing ScreenCaptureKit displays");
+            return NULL;
+        }
+        if (scErr || !content || content.displays.count == 0) {
+            bh_sck_teardown(cap);
+            bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
+            return NULL;
+        }
+        CGDirectDisplayID wantedID = displayID != 0 ? (CGDirectDisplayID)displayID : CGMainDisplayID();
+        SCDisplay *targetDisplay = content.displays.firstObject;
+        for (SCDisplay *d in content.displays) {
+            if (d.displayID == wantedID) {
+                targetDisplay = d;
+                break;
+            }
+        }
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
         SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
         cfg.width = (size_t)width;
@@ -627,7 +632,9 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
             return NULL;
         }
         __weak BHScreenCapturer *weakCap = cap;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), cap.sampleQueue, ^{
+        // Wait just one 60Hz frame interval (16ms) before seeding a static-screen
+        // first IDR via SCScreenshotManager so idle displays render immediately.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), cap.sampleQueue, ^{
             BHScreenCapturer *strongCap = weakCap;
             if (!strongCap || atomic_load(&strongCap->_stopped) || strongCap->_receivedAnyFrame) {
                 return;

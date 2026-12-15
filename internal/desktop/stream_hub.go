@@ -1120,11 +1120,14 @@ func (e *Engine) SubscribeVideoStreamV2(ctx context.Context, preset, codec strin
 	}
 	return e.ensureStreamHub().SubscribeV2(ctx, preset, codec, onMeta, onReady, onPacket)
 }
+const defaultStreamHubGrace = 15 * time.Second
+
 func (e *Engine) ensureStreamHub() *StreamHub {
 	e.hubMu.Lock()
 	defer e.hubMu.Unlock()
 	if e.streamHub == nil {
 		e.streamHub = NewStreamHub(e.StartVideoStream)
+		e.streamHub.SetGracePeriod(defaultStreamHubGrace)
 	}
 	return e.streamHub
 }

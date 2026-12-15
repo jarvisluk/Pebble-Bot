@@ -148,6 +148,7 @@ type Node struct {
 	peerAddrs                      map[PeerID][]string
 	peerUnderlays                  map[PeerID][]peerUnderlayRef
 	underlayDialers                map[string]UnderlayDialer
+	lastPathIndirect               map[PeerID]time.Time
 	advertisedTailcatAddr          string
 	peerPQKeys                     map[PeerID]*mldsa.PublicKey
 	connSecurity                   map[PeerID]ConnSecurityInfo
@@ -190,7 +191,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	directTimeout := cfg.DirectDialTimeout
 	zzSet(directTimeout <= 0, &directTimeout, 1500*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{id: id, magic: magic, quicCfg: qcfg, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), underlayDialers: make(map[string]UnderlayDialer), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
+	n := &Node{id: id, magic: magic, quicCfg: qcfg, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), underlayDialers: make(map[string]UnderlayDialer), lastPathIndirect: make(map[PeerID]time.Time), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
 	n.handlers[StreamControlRPC] = defaultControlPingHandler
 	serverTLS, err := ServerTLSConfig(TLSOptions{Identity: id, IsRevoked: n.isPeerRevoked, ALPN: n.alpn})
 	if err != nil {
@@ -556,8 +557,40 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 	if derr != nil || conn == nil {
 		return false
 	}
+	n.recordPeerPath(peer, false)
 	n.registerConn(peer, conn)
 	return true
+}
+
+const (
+	directDialStagger           = 25 * time.Millisecond
+	fallbackDelayLAN            = 150 * time.Millisecond
+	fallbackDelayWAN            = 300 * time.Millisecond
+	fallbackDelayRecentIndirect = 25 * time.Millisecond
+	recentIndirectPathTTL       = 5 * time.Minute
+)
+
+func (n *Node) recordPeerPath(peer PeerID, indirect bool) {
+	if n == nil || peer.IsZero() {
+		return
+	}
+	n.mu.Lock()
+	if indirect {
+		n.lastPathIndirect[peer] = time.Now()
+	} else {
+		delete(n.lastPathIndirect, peer)
+	}
+	n.mu.Unlock()
+}
+
+func (n *Node) recentIndirectPath(peer PeerID) bool {
+	if n == nil || peer.IsZero() {
+		return false
+	}
+	n.mu.RLock()
+	ts, ok := n.lastPathIndirect[peer]
+	n.mu.RUnlock()
+	return ok && time.Since(ts) < recentIndirectPathTTL
 }
 func (n *Node) raceDirectUDPAddrs(ctx context.Context, peer PeerID, udpAddrs []*net.UDPAddr, clientTLS *tls.Config) (*quic.Conn, error) {
 	if len(udpAddrs) == 0 {
@@ -960,7 +993,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			go func() {
 				defer directRem.Done()
 				if idx > 0 {
-					stagger := time.Duration(idx) * 50 * time.Millisecond
+					stagger := time.Duration(idx) * directDialStagger
 					if n.directDialTimeout > 0 && stagger > n.directDialTimeout/2 {
 						stagger = n.directDialTimeout / 2
 					}
@@ -1009,9 +1042,11 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 	if hasFallback {
 		go func() {
 			if len(directTargets) > 0 {
-				delay := 450 * time.Millisecond
-				if !allDirectLAN {
-					delay = 800 * time.Millisecond
+				delay := fallbackDelayLAN
+				if n.recentIndirectPath(peer) {
+					delay = fallbackDelayRecentIndirect
+				} else if !allDirectLAN {
+					delay = fallbackDelayWAN
 				}
 				if n.directDialTimeout > 0 && delay > n.directDialTimeout/2 {
 					delay = n.directDialTimeout / 2
@@ -1097,6 +1132,9 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			raceCancel()
 			if out.directAddr != "" {
 				n.AddPeer(peer, out.directAddr)
+				n.recordPeerPath(peer, false)
+			} else {
+				n.recordPeerPath(peer, true)
 			}
 			n.registerConn(peer, out.conn)
 			remaining := totalWorkers - completed - 1

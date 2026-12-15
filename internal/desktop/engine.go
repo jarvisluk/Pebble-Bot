@@ -266,7 +266,10 @@ func (e *Engine) wakeMacDisplay(wait bool) bool {
 	}
 	go func() { _ = cmd.Wait() }()
 	if wait {
-		time.Sleep(450 * time.Millisecond)
+		deadline := time.Now().Add(450 * time.Millisecond)
+		for macDisplayIsAsleep() && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 	return true
 }
