@@ -177,7 +177,7 @@ struct DesktopView: View {
     }
 
     private var showInlineToolbarTabs: Bool {
-        platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed
+        platformStageWideUsesInlineToolbarTabs || isSidebarCollapsed
     }
 
     private var hideWideDetailNavBar: Bool {
@@ -188,7 +188,13 @@ struct DesktopView: View {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
             : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
-        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 164 : 116) : 16
+        let leadingReserve: CGFloat = if isSidebarCollapsed {
+            platformIsTouch
+                ? (hasBotSwitcher ? 216 : 156)
+                : (hasBotSwitcher ? 184 : 132)
+        } else {
+            16
+        }
         let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
         return max(160, baseWidth - leadingReserve - trailingReserve)
     }
@@ -902,6 +908,8 @@ struct DesktopView: View {
                     .accessibilityLabel(hub.t("stageToggleSidebar"))
                 }
             }
+
+            HubLeadingToolbarSpacer()
         }
 
         if showInlineToolbarTabs {
