@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.177] - 2026-12-15
+
+### Features
+- add server-driven harness model options passthrough and per-harness auto-rotate toggle (`4ac13c08`)
+- **projects**: push-on-commit fan-out across Mesh peers and default node clean_current fast-forward (`e8d8a22b`)
+- **context**: default auto-compact passthrough, 400K window, and cache-expiry rotation (`d2adc803`)
+- **mesh**: race all mesh cluster nodes in parallel and upgrade underlay links (`6dea9028`)
+- **runtime,scheduler**: add portable runtime auto-bootstrap, capability-aware failover, and Mesh workload leases (`cba454b2`)
+- **vault**: add declarative envRefs injection and fix multi-peer mesh vault sync (`6e9eefaf`)
+
+### Bug Fixes
+- **apple**: sync macOS NSToolbarItem width and clip Stage tab bar overflow (`a78626a0`)
+- **ui**: collapse & search intranet services list and fix dark-mode Toggle tint (`4e75f763`)
+- **harness,sync,ui**: resolve cross-node model prefix, broadcast synced routine acks, and show unread counts (`72621f90`)
+- **pi,apple**: complete Pi thinking/permission parity and fix model picker expand & lag (`1e441d87`)
+- **apple**: decouple markdown sizing from text view state and size stage tabs explicitly (`052af933`)
+- **harness**: expose Pi thinking levels and wire model thinking (`8fa5d966`)
+- **apple**: hug message bubble width to content on macOS (`43aa727a`)
+- **hub,runnerd**: isolate parallel mesh test ports and drain steer response before streamDone (`73758a5a`)
+- **mesh**: preserve UDP destination IP and interface via PKTINFO for cellular IPv6 replies (`f14babc9`)
+- **sync,apple**: recover failed history loads and bound bootstrap sub-handlers (`89df6782`)
+- **steer**: checkpoint pre-steer tool calls and prevent premature read receipts (`8270eb55`)
+- resolve Git 2.43 merge-tree, systemd-run fallback, and scheduler test race on acer runner (`1c4d1a52`)
+- **apple**: use dedicated NavigationStack for compact Settings to prevent iOS hang (`3a0f70df`)
+- **apple**: adapt collab popover to sheet on compact iOS (`aaae22e2`)
+- **hub**: pause turn timeout before publishing pending secret request (`fa6fc3d0`)
+- **channel**: eliminate active/passive mesh replay race and align WAN auto profile test (`fad0fa09`)
+- **desktop**: report downstream proxy write stalls as upstream QoS backpressure (`780a1329`)
+- **desktop**: prevent multi-hop proxy floor crash and unblock HEVC preset recovery (`e4955745`)
+
+### Performance
+- **desktop**: cut LAN and WAN remote desktop first-connection latency (`9829c0de`)
+- 100x+ speedup for Stage return animations and model menu switching (`9bada213`)
+- **mobile**: eliminate cold-open and resume server connection stalls (`62bbe861`)
+- **clients**: adopt single-RTT bootstrap, incremental message delta, and OkHttp concurrency tuning (`ff1ccfb0`)
+- **sync**: speed up WAN sync via direct IPv6 Mesh upgrade, h2c, compression, bootstrap, and delta messages (`cf91ab58`)
+
+### Maintenance
+- require user approval for all cross-bot mutations (`b4a1e387`)
+- harden publish_cache, add job/test timeouts, expand path filters, and document anti-flaky rules (`34fe9933`)
+- **hub**: widen WaitIdle quiet window in TestHubWaitIdleAcceptsTrafficAndResetsQuietTimer (`639b6223`)
+- use runner.environment != 'self-hosted' for setup-go cache (`644f90fe`)
+- skip remote setup-go cache on acer self-hosted runner (`035036be`)
+- bump version to 0.2.159 (build 161) (`264f1380`)
+- route main race jobs to acer runner, split python tests, and cache cross builds (`f8fd7129`)
+- bump version to 0.2.158 (build 160) (`48cf159c`)
+- bump version to 0.2.157 (build 159) (`28550296`)
+- bump version to 0.2.156 (build 158) (`0ab9f6ad`)
+- bump version to 0.2.155 (build 157) (`d4af7dd9`)
+
 ## [v0.2.154] - 2026-12-15
 
 ### Features
