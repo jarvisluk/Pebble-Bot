@@ -995,11 +995,7 @@ extension View {
     @ViewBuilder func hubStageToolbarTabFrame(tabCount: Int, maxWidth: CGFloat? = nil, contentWidth: CGFloat = 0) -> some View {
         let cap = max(140, maxWidth ?? 560); let fallback = min(cap, CGFloat(max(tabCount, 1)) * 136 + 52)
         let resolved = contentWidth > 1 ? min(cap, max(contentWidth, 88)) : fallback
-        #if os(iOS)
         self.frame(width: resolved, alignment: .leading)
-        #else
-        self.frame(minWidth: min(88, cap), idealWidth: resolved, maxWidth: cap, alignment: .leading)
-        #endif
     }
     @ViewBuilder func hubBindWindowFullscreen(controller: PlatformWindowFullscreenController, onSystemChange: @escaping (Bool) -> Void) -> some View {
         #if os(macOS)

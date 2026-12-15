@@ -1,6 +1,6 @@
 import SwiftUI
 struct StageTabBar<Trailing: View>: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var tabs: [StageTab]; var activeTabId: String; var inCard: Bool = false; var inToolbar: Bool = false; var maxToolbarWidth: CGFloat? = nil; var minBarHeight: CGFloat? = nil; var onSelect: (String) -> Void; var onClose: (String) -> Void; var onNewTab: () -> Void; @ViewBuilder var trailing: () -> Trailing; @State private var hoveredTabId: String? = nil; @State private var selectionFeedback = 0; @State private var measuredStripWidth: CGFloat = 0
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var tabs: [StageTab]; var activeTabId: String; var inCard: Bool = false; var inToolbar: Bool = false; var maxToolbarWidth: CGFloat? = nil; var minBarHeight: CGFloat? = nil; var onSelect: (String) -> Void; var onClose: (String) -> Void; var onNewTab: () -> Void; @ViewBuilder var trailing: () -> Trailing; @State private var hoveredTabId: String? = nil; @State private var selectionFeedback = 0;
     init(tabs: [StageTab], activeTabId: String, inCard: Bool = false, inToolbar: Bool = false, maxToolbarWidth: CGFloat? = nil, minBarHeight: CGFloat? = nil, onSelect: @escaping (String) -> Void, onClose: @escaping (String) -> Void, onNewTab: @escaping () -> Void, @ViewBuilder trailing: @escaping () -> Trailing) { self.tabs = tabs; self.activeTabId = activeTabId; self.inCard = inCard; self.inToolbar = inToolbar; self.maxToolbarWidth = maxToolbarWidth; self.minBarHeight = minBarHeight; self.onSelect = onSelect; self.onClose = onClose; self.onNewTab = onNewTab; self.trailing = trailing }
     init(tabs: [StageTab], activeTabId: String, inCard: Bool = false, inToolbar: Bool = false, maxToolbarWidth: CGFloat? = nil, minBarHeight: CGFloat? = nil, onSelect: @escaping (String) -> Void, onClose: @escaping (String) -> Void, onNewTab: @escaping () -> Void) where Trailing == EmptyView { self.init(tabs: tabs, activeTabId: activeTabId, inCard: inCard, inToolbar: inToolbar, maxToolbarWidth: maxToolbarWidth, minBarHeight: minBarHeight, onSelect: onSelect, onClose: onClose, onNewTab: onNewTab, trailing: { EmptyView() }) }
     var body: some View {
@@ -33,14 +33,14 @@ struct StageTabBar<Trailing: View>: View {
                         }.frame(maxWidth: inToolbar ? 210 : 230).background(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .fill(tabFill) .overlay(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .strokeBorder(tabStroke, lineWidth: tabStrokeWidth)) .padding(.vertical, pillVerticalInset)).hubHoverEffect().animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active).animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered).onHover { over in hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId) }.id(tab.id)
                     }
                     addButton
-                }.padding(.horizontal, inToolbar ? 2 : 12).padding(.vertical, inToolbar ? 0 : (platformIsTouch ? 2 : 6)).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in if abs(nextWidth - measuredStripWidth) > 1 { measuredStripWidth = nextWidth } }
+                }.padding(.horizontal, inToolbar ? 2 : 12).padding(.vertical, inToolbar ? 0 : (platformIsTouch ? 2 : 6))
             }.onChange(of: activeTabId) { _, nextId in
                 guard !nextId.isEmpty else { return }
                 if reduceMotion { proxy.scrollTo(nextId, anchor: .center) } else { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(nextId, anchor: .center) } }
             }
         }
         Group {
-            if inToolbar { strip.frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: measuredStripWidth) } else {
+            if inToolbar { strip.frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: toolbarStripContentWidth(rowHeight: rowHeight, closeWidth: closeWidth, addInset: pillVerticalInset)) } else {
                 HStack(spacing: 4) {
                     strip
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,6 +48,22 @@ struct StageTabBar<Trailing: View>: View {
                 }.frame(minHeight: minBarHeight ?? rowHeight).frame(maxWidth: .infinity, alignment: .leading).background(inCard ? p.card : p.page).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 1) }
             }
         }.sensoryFeedback(.selection, trigger: selectionFeedback)
+    }
+    private func toolbarStripContentWidth(rowHeight: CGFloat, closeWidth: CGFloat, addInset: CGFloat) -> CGFloat {
+        let pillSpacing: CGFloat = 6; let hPad: CGFloat = inToolbar ? 2 : 12; var pills: CGFloat = 0
+        for tab in tabs {
+            let active = tab.id == activeTabId
+            let font = AppFont.platformFont(.secondary, weight: active ? .semibold : .medium, for: dynamicTypeSize)
+            let titleW = ceil((tab.title as NSString).size(withAttributes: [.font: font]).width) + 2
+            let leading: CGFloat = inToolbar ? 11 : 12
+            let trailing: CGFloat = tab.closable ? 2 + closeWidth : (inToolbar ? 11 : 12)
+            let iconW: CGFloat = ceil(AppFont.platformFont(.caption, weight: active ? .semibold : .medium, for: dynamicTypeSize).pointSize * 1.5)
+            let width = leading + iconW + 6 + titleW + trailing
+            pills += min(inToolbar ? 210 : 230, width)
+        }
+        let addWidth = rowHeight + addInset * 2
+        let gaps = CGFloat(tabs.count) * pillSpacing
+        return pills + gaps + addWidth + hPad * 2
     }
 }
 private struct StageTabTriggerButtonStyle: ButtonStyle {
