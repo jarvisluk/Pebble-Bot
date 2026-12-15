@@ -331,6 +331,86 @@ func splitPiModelThinking(raw string) (string, string) {
 	}
 	return raw, ""
 }
+func readPiModelsJSON(agentDir string) []string {
+	if agentDir = strings.TrimSpace(agentDir); agentDir == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Providers map[string]struct {
+			Models []struct {
+				ID string `json:"id"`
+			} `json:"models"`
+		} `json:"providers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Providers) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for prov, cfg := range doc.Providers {
+		prov = strings.TrimSpace(prov)
+		if prov == "" {
+			continue
+		}
+		for _, m := range cfg.Models {
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				continue
+			}
+			full := prov + "/" + id
+			if _, dup := seen[full]; !dup {
+				seen[full] = struct{}{}
+				out = append(out, full)
+			}
+		}
+	}
+	return out
+}
+func (h *PiHarness) resolveLocalModel(opts RunOptions, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	modelArg, thinking := splitPiModelThinking(trimmed)
+	if modelArg == "" || !strings.Contains(modelArg, "/") {
+		return trimmed
+	}
+	var avail []string
+	seen := make(map[string]struct{})
+	addBase := func(m string) {
+		base, _ := splitPiModelThinking(m)
+		if base == "" {
+			return
+		}
+		if _, dup := seen[base]; !dup {
+			seen[base] = struct{}{}
+			avail = append(avail, base)
+		}
+	}
+	h.modelsMu.Lock()
+	for _, m := range h.models {
+		addBase(m)
+	}
+	h.modelsMu.Unlock()
+	for _, m := range readPiModelsJSON(piAgentDir(opts)) {
+		addBase(m)
+	}
+	if len(avail) == 0 {
+		return trimmed
+	}
+	resolved := resolveLocalModelID(modelArg, avail)
+	if resolved == modelArg {
+		return trimmed
+	}
+	if thinking != "" {
+		return resolved + ":" + thinking
+	}
+	return resolved
+}
 func (h *PiHarness) runListModels(ctx context.Context, bin string, args ...string) []string {
 	fctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -679,6 +759,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
+	if resolved := h.resolveLocalModel(opts, bot.Model); resolved != "" && resolved != bot.Model {
+		bot.Model = resolved
+		opts.Bot.Model = resolved
+	}
 	var sessionID string
 	var p *piProc
 	var release func()

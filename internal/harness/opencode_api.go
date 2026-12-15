@@ -320,6 +320,15 @@ func (c *ttlCache[T]) get(load func() (T, bool)) T {
 	}
 	return fresh
 }
+func (c *ttlCache[T]) peek() (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fetched.IsZero() {
+		var zero T
+		return zero, false
+	}
+	return c.val, true
+}
 func (c *ttlCache[T]) invalidate() {
 	c.mu.Lock()
 	c.fetched = time.Time{}

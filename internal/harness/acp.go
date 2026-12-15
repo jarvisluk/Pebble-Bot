@@ -191,7 +191,13 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 		return nil
 	}
 	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
-		if _, bare := splitProviderModel(modelID); bare != "" && p.availableModels[bare] {
+		keys := make([]string, 0, len(p.availableModels))
+		for k := range p.availableModels {
+			keys = append(keys, k)
+		}
+		if resolved := resolveLocalModelID(modelID, keys); resolved != "" && p.availableModels[resolved] {
+			modelID = resolved
+		} else if _, bare := splitProviderModel(modelID); bare != "" && p.availableModels[bare] {
 			modelID = bare
 		}
 	}

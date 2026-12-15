@@ -806,3 +806,50 @@ done
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) != 3, "expected 3 pi spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
 }
+
+func TestResolveLocalModelIDAndPiCrossNodeAlias(t *testing.T) {
+	t.Parallel()
+	localCatalog := []string{
+		"magpie/auto/deepseek-v4.1-flash",
+		"magpie/auto/glm-5.3-flash",
+		"google-ai-ultra/gemini-4-carbon",
+	}
+	proxyCatalog := []string{
+		"magpie/acer/auto/deepseek-v4.1-flash",
+		"magpie/acer/auto/glm-5.3-flash",
+	}
+	ambiguousCatalog := []string{
+		"magpie/acer/auto/deepseek-v4.1-flash",
+		"magpie/mini/auto/deepseek-v4.1-flash",
+	}
+	cases := []struct {
+		name  string
+		req   string
+		avail []string
+		want  string
+	}{
+		{name: "exact match", req: "magpie/auto/deepseek-v4.1-flash", avail: localCatalog, want: "magpie/auto/deepseek-v4.1-flash"},
+		{name: "strip remote host prefix", req: "magpie/acer/auto/deepseek-v4.1-flash", avail: localCatalog, want: "magpie/auto/deepseek-v4.1-flash"},
+		{name: "insert unique host prefix", req: "magpie/auto/deepseek-v4.1-flash", avail: proxyCatalog, want: "magpie/acer/auto/deepseek-v4.1-flash"},
+		{name: "do not guess ambiguous host prefix", req: "magpie/auto/deepseek-v4.1-flash", avail: ambiguousCatalog, want: "magpie/auto/deepseek-v4.1-flash"},
+		{name: "never cross providers", req: "other/acer/auto/deepseek-v4.1-flash", avail: localCatalog, want: "other/acer/auto/deepseek-v4.1-flash"},
+	}
+	for _, tc := range cases {
+		if got := resolveLocalModelID(tc.req, tc.avail); got != tc.want {
+			t.Errorf("%s: resolveLocalModelID(%q) = %q, want %q", tc.name, tc.req, got, tc.want)
+		}
+	}
+
+	dir := t.TempDir()
+	agentDir := filepath.Join(dir, "pi-agent")
+	tbMust(t, os.MkdirAll(agentDir, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(agentDir, "models.json"), []byte(`{"providers":{"magpie":{"models":[{"id":"auto/deepseek-v4.1-flash"}]}}}`), 0o644))
+	h := &PiHarness{}
+	opts := RunOptions{Bot: config.BotConfig{Env: map[string]string{"PI_CODING_AGENT_DIR": agentDir}}}
+	if got := h.resolveLocalModel(opts, "magpie/acer/auto/deepseek-v4.1-flash"); got != "magpie/auto/deepseek-v4.1-flash" {
+		t.Fatalf("resolveLocalModel without thinking = %q, want magpie/auto/deepseek-v4.1-flash", got)
+	}
+	if got := h.resolveLocalModel(opts, "magpie/acer/auto/deepseek-v4.1-flash:high"); got != "magpie/auto/deepseek-v4.1-flash:high" {
+		t.Fatalf("resolveLocalModel with thinking = %q, want magpie/auto/deepseek-v4.1-flash:high", got)
+	}
+}

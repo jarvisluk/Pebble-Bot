@@ -392,6 +392,64 @@ func splitProviderModel(raw string) (provider, model string) {
 	}
 	return "", s
 }
+
+// resolveLocalModelID reconciles cross-node federated model prefixes (for example
+// "magpie/acer/auto/deepseek-v4.1-flash" on a proxy node vs
+// "magpie/auto/deepseek-v4.1-flash" on the host node) against a harness's local
+// available model catalog without ever crossing providers or guessing across
+// ambiguous candidates.
+func resolveLocalModelID(requested string, available []string) string {
+	req := strings.TrimSpace(requested)
+	if req == "" || len(available) == 0 {
+		return req
+	}
+	for _, m := range available {
+		if m == req {
+			return req
+		}
+	}
+	for _, m := range available {
+		if strings.EqualFold(m, req) {
+			return m
+		}
+	}
+	prov, rest := splitProviderModel(req)
+	if prov == "" || rest == "" {
+		return req
+	}
+	// Remote-prefixed -> local: strip one leading host/namespace segment after provider/.
+	if slash := strings.IndexByte(rest, '/'); slash > 0 && slash+1 < len(rest) {
+		candidate := prov + "/" + rest[slash+1:]
+		for _, m := range available {
+			if strings.EqualFold(m, candidate) {
+				return m
+			}
+		}
+	}
+	// Local -> remote-prefixed: insert one leading segment after provider/ only when unique.
+	provPrefix := strings.ToLower(prov) + "/"
+	tailSuffix := "/" + strings.ToLower(rest)
+	var uniqueMatch string
+	matches := 0
+	for _, m := range available {
+		lm := strings.ToLower(m)
+		if !strings.HasPrefix(lm, provPrefix) || !strings.HasSuffix(lm, tailSuffix) {
+			continue
+		}
+		mid := lm[len(provPrefix) : len(lm)-len(tailSuffix)]
+		if mid != "" && !strings.Contains(mid, "/") {
+			uniqueMatch = m
+			matches++
+			if matches > 1 {
+				return req
+			}
+		}
+	}
+	if matches == 1 {
+		return uniqueMatch
+	}
+	return req
+}
 func providerFromBaseURL(envKey, defaultProvider, defaultDomain string, envMaps ...map[string]string) string {
 	return providerFromURLValue(lookupEnvMaps(envKey, envMaps...), defaultProvider, defaultDomain)
 }
