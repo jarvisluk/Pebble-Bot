@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -127,18 +126,31 @@ internal fun StageBotSwitcher(
     val switchLabel = store.t("deskSwitchBot")
     Box(modifier = modifier) {
         if (avatarOnly) {
-            IconButton(
-                onClick = { expanded = true },
-                modifier = Modifier.semantics { contentDescription = "$switchLabel: ${currentBot.displayName}" },
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (expanded) p.s1 else Color.Transparent)
+                    .semantics { contentDescription = "$switchLabel: ${currentBot.displayName}" }
+                    .clickable(role = Role.DropdownList) { expanded = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 BotAvatar(
                     id = currentBot.id,
-                    size = 24.dp,
+                    size = 22.dp,
                     index = currentIndex,
                     avatar = currentBot.avatar,
                     color = currentBot.color,
                     busy = currentBot.isBusy,
                     interactive = false,
+                )
+                Icon(
+                    painter = painterResource(PebbleIcons.KeyboardArrowDown),
+                    contentDescription = null,
+                    tint = p.mute,
+                    modifier = Modifier.size(14.dp),
                 )
             }
         } else {

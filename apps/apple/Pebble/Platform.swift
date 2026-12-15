@@ -1049,21 +1049,36 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
             }
         }
         #elseif os(macOS)
-        ToolbarItem(placement: .navigation) {
-            first()
-        }
         if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .navigation)
-        }
-        ToolbarItem(placement: .navigation) {
-            second()
-        }
-        if Third.self != EmptyView.self {
-            if #available(macOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .navigation)
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 8) {
+                    first()
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                    second()
+                        .menuStyle(.borderlessButton)
+                        .padding(.horizontal, 6)
+                        .frame(height: 28)
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                    if Third.self != EmptyView.self {
+                        third()
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                    }
+                }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) {
+                first()
             }
             ToolbarItem(placement: .navigation) {
-                third()
+                second()
+            }
+            if Third.self != EmptyView.self {
+                ToolbarItem(placement: .navigation) {
+                    third()
+                }
             }
         }
         #endif
@@ -1115,7 +1130,7 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
             }
             .labelStyle(.iconOnly)
         }
-        .menuIndicator(.hidden)
+        .menuIndicator(.visible)
         .help("\(helpText): \(title)")
         .accessibilityLabel(helpText)
         .accessibilityValue(title)
@@ -1123,17 +1138,18 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
         Menu {
             content()
         } label: {
-            Label {
-                Text(title)
-            } icon: {
+            HStack(spacing: 3) {
                 if let image {
                     Image(platform: image)
                         .renderingMode(.original)
                 } else {
                     Image(systemName: fallbackSystemImage)
                 }
+                Image(systemName: "chevron.down")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.large)
+                    .foregroundStyle(.secondary)
             }
-            .labelStyle(.iconOnly)
         }
         .accessibilityLabel(helpText)
         .accessibilityValue(title)
