@@ -170,3 +170,50 @@ func TestCaptureSubHandlerJSONTimeoutDoesNotBlock(t *testing.T) {
 		t.Fatalf("expected valid JSON from fast sub-handler")
 	}
 }
+
+func TestBootstrapIncludesDirectMeshLink(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-mesh-tok"
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+	srv.directMeshLinkMu.Lock()
+	srv.directMeshLinkVal = "mesh://testpeer@192.168.1.10:4789?addr=%5B2409%3A%3A1%5D%3A4789"
+	srv.directMeshLinkExp = time.Now().Add(time.Minute)
+	srv.directMeshLinkMu.Unlock()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bootstrap status = %d", rec.Code)
+	}
+	var payload struct {
+		DirectMeshLink string `json:"directMeshLink"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if payload.DirectMeshLink != "mesh://testpeer@192.168.1.10:4789?addr=%5B2409%3A%3A1%5D%3A4789" {
+		t.Fatalf("unexpected directMeshLink: %q", payload.DirectMeshLink)
+	}
+}

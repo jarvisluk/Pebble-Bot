@@ -395,3 +395,56 @@ func TestStartTunnelInternalMeshLinkAndValidation(t *testing.T) {
 		t.Fatalf("unexpected response status=%d body=%q", okHTTPResp.StatusCode, string(body))
 	}
 }
+
+func TestExtractMeshDirectTimeoutAndFastCancel(t *testing.T) {
+	clean, d := extractMeshDirectTimeout("mesh://peer@192.168.1.2:4789?addr=%5B2409%3A%3A1%5D%3A4789&directTimeoutMs=1500")
+	if d != 1500*time.Millisecond {
+		t.Fatalf("expected 1500ms, got %v", d)
+	}
+	if strings.Contains(clean, "directTimeoutMs") || !strings.Contains(clean, "addr=") {
+		t.Fatalf("unexpected cleaned link: %q", clean)
+	}
+	_, dLow := extractMeshDirectTimeout("mesh://peer@192.168.1.2:4789?directTimeoutMs=50")
+	if dLow != 300*time.Millisecond {
+		t.Fatalf("expected lower clamp 300ms, got %v", dLow)
+	}
+	_, dHigh := extractMeshDirectTimeout("mesh://peer@192.168.1.2:4789?directTimeoutMs=99999")
+	if dHigh != 15*time.Second {
+		t.Fatalf("expected upper clamp 15s, got %v", dHigh)
+	}
+	origLink := "mesh://peer@192.168.1.2:4789"
+	cleanNoQ, dNone := extractMeshDirectTimeout(origLink)
+	if cleanNoQ != origLink || dNone != 0 {
+		t.Fatalf("expected untouched link without param, got %q %v", cleanNoQ, dNone)
+	}
+
+	origMeshFn := meshConnectFn
+	t.Cleanup(func() {
+		meshConnectFn = origMeshFn
+		stopTunnelInternal()
+	})
+	var seenDeadline bool
+	meshConnectFn = func(ctx context.Context, rawLink string) (func(context.Context) (net.Conn, error), func() error, error) {
+		if strings.Contains(rawLink, "directTimeoutMs") {
+			t.Errorf("directTimeoutMs was not stripped: %q", rawLink)
+		}
+		_, seenDeadline = ctx.Deadline()
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	id, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	link := mesh.FormatPeerLink(id.PeerID, "192.0.2.1:4789") + "?directTimeoutMs=300"
+	start := time.Now()
+	_, _, err = startTunnelInternal(link, "tok")
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if !seenDeadline {
+		t.Fatalf("expected deadline on meshConnectFn context")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("fast timeout took too long: %v", elapsed)
+	}
+}

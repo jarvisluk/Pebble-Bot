@@ -230,6 +230,7 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
     val bots: List<BotStatus>? = null,
     val server: ServerInfo? = null,
     val botPreviewsIncluded: Boolean? = null,
+    val directMeshLink: String? = null,
     val tasksByBot: Map<String, List<BotTask>>? = null,
     val ripplesByBot: Map<String, List<Ripple>>? = null,
     val settings: SettingsData? = null,

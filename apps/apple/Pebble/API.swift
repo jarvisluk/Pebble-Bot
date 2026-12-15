@@ -65,7 +65,7 @@ struct APIClient {
         case notModified(etag: String)
         case modified(messages: [ChatMessage], etag: String, delta: Bool = false)
     }
-    func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "") async throws -> BootstrapResp {
+    func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", timeout: TimeInterval = 45) async throws -> BootstrapResp {
         var params: [String] = []
         if let activeBot, !activeBot.isEmpty {
             params.append("activeBot=\(enc(activeBot))")
@@ -74,7 +74,7 @@ struct APIClient {
             if !activeBotAfterId.isEmpty { params.append("activeBotAfterId=\(enc(activeBotAfterId))") }
         }
         let qs = params.isEmpty ? "" : "?" + params.joined(separator: "&")
-        return try await call("/api/bootstrap\(qs)")
+        return try await call("/api/bootstrap\(qs)", timeout: timeout)
     }
     func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
         let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
@@ -208,10 +208,25 @@ final class EventStream {
 }
 enum Tunnel {
     #if os(iOS)
-    static func start(link: String, token: String) async throws -> (url: String, token: String) { var probe = URLRequest(url: URL(string: "https://captive.apple.com/hotspot-detect.html")!); probe.httpMethod = "HEAD"; probe.timeoutInterval = 5; _ = try? await URLSession.shared.data(for: probe); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
+    private static let cellularProbeLock = NSLock()
+    private static var cellularProbeFired = false
+    private static func triggerCellularProbeOnce() {
+        cellularProbeLock.lock()
+        let already = cellularProbeFired
+        cellularProbeFired = true
+        cellularProbeLock.unlock()
+        guard !already else { return }
+        Task.detached(priority: .utility) {
+            var probe = URLRequest(url: URL(string: "https://captive.apple.com/hotspot-detect.html")!)
+            probe.httpMethod = "HEAD"
+            probe.timeoutInterval = 3
+            _ = try? await URLSession.shared.data(for: probe)
+        }
+    }
+    static func start(link: String, token: String) async throws -> (url: String, token: String) { triggerCellularProbeOnce(); let json: String = await Task.detached { let l = strdup(link), t = strdup(token); defer { free(l); free(t) }; guard let r = BothubStartTunnel(l, t) else { return "" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]; if let err = obj["error"] as? String, !err.isEmpty { throw HubError(message: err) }; guard let url = obj["url"] as? String, !url.isEmpty else { throw HubError(message: L.t("connFailed")) }; return (url, (obj["token"] as? String) ?? "") }
     static func stop() async { await Task.detached { BothubStopTunnel() }.value }
     private static var defaultTailscaleDir: String { let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory; return base.appendingPathComponent("tsnet", isDirectory: true).path }
-    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { var probe = URLRequest(url: URL(string: "https://captive.apple.com/hotspot-detect.html")!); probe.httpMethod = "HEAD"; probe.timeoutInterval = 5; _ = try? await URLSession.shared.data(for: probe); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
+    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { triggerCellularProbeOnce(); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
     static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleStatus(includePeers ? 1 : 0) else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     static func tailscaleLogout() async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleLogout() else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     #else

@@ -429,6 +429,7 @@ struct BootstrapResp: Decodable {
     var activeMessagesEtag: String? = nil
     var activeMessagesNotModified: Bool? = nil
     var activeMessagesDelta: Bool? = nil
+    var directMeshLink: String? = nil
 }
 struct NodesResp: Decodable { var nodes: [NodeInfo]? }
 struct TakeoversResp: Decodable { var ok: Bool?; var items: [TakeoverRequest]? }

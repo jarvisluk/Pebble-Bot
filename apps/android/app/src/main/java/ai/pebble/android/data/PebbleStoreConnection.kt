@@ -1,5 +1,57 @@
 package ai.pebble.android.data
-import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; internal const val EPHEMERAL_SERVER_ID = "__ephemeral__"; internal fun resolveActiveServer(ephemeralServer: ServerProfile?, servers: List<ServerProfile>, activeServerId: String?): ServerProfile? = ephemeralServer ?: servers.firstOrNull { it.id == activeServerId }
+import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; internal const val EPHEMERAL_SERVER_ID = "__ephemeral__"; private const val DIRECT_MESH_HINTS_KEY = "pebble.directMeshHints.v1"; internal fun resolveActiveServer(ephemeralServer: ServerProfile?, servers: List<ServerProfile>, activeServerId: String?): ServerProfile? = ephemeralServer ?: servers.firstOrNull { it.id == activeServerId }
+private fun PebbleStore.loadDirectMeshHints(): MutableMap<String, String> {
+    if (isEphemeralSession) return mutableMapOf()
+    val raw = prefs.getString(DIRECT_MESH_HINTS_KEY, null) ?: return mutableMapOf()
+    return runCatching { HubJson.decodeFromString<Map<String, String>>(raw).toMutableMap() }.getOrDefault(mutableMapOf())
+}
+private fun PebbleStore.directMeshHint(address: String): String? {
+    if (isEphemeralSession || address.isBlank()) return null
+    val v = loadDirectMeshHints()[address] ?: return null
+    return v.takeIf { it.lowercase().startsWith("mesh://") }
+}
+private fun PebbleStore.saveDirectMeshHint(directLink: String?, key: String) {
+    if (isEphemeralSession || key.isBlank()) return
+    val clean = directLink.orEmpty().trim()
+    if (!clean.lowercase().startsWith("mesh://")) return
+    val map = loadDirectMeshHints()
+    if (map[key] == clean) return
+    if (map.size >= 16) map.clear()
+    map[key] = clean
+    prefs.edit().putString(DIRECT_MESH_HINTS_KEY, HubJson.encodeToString<Map<String, String>>(map)).apply()
+}
+private fun PebbleStore.clearDirectMeshHint(key: String) {
+    if (isEphemeralSession || key.isBlank()) return
+    val map = loadDirectMeshHints()
+    if (map.remove(key) != null) {
+        prefs.edit().putString(DIRECT_MESH_HINTS_KEY, HubJson.encodeToString<Map<String, String>>(map)).apply()
+    }
+}
+private fun profileDirectHintKey(profile: ServerProfile): String {
+    val primary = normalizeAddress(profile.address).cleanAddress
+    if (profile.id.isBlank() || primary.isBlank()) return ""
+    return "profile:${profile.id}|$primary"
+}
+private fun PebbleStore.saveDirectMeshHintForProfile(directLink: String?, profile: ServerProfile, endpointAddress: String, isPrimaryOrStandby: Boolean) {
+    saveDirectMeshHint(directLink, endpointAddress)
+    if (isPrimaryOrStandby) {
+        saveDirectMeshHint(directLink, profileDirectHintKey(profile))
+    }
+}
+private fun isPrivateLANHTTPAddress(cleanAddress: String): Boolean {
+    val u = cleanAddress.toHttpUrlOrNull() ?: return false
+    if (!u.scheme.equals("http", ignoreCase = true)) return false
+    val host = u.host.lowercase()
+    if (host.endsWith(".local") || host.startsWith("192.168.") || host.startsWith("10.")) return true
+    if (host.startsWith("172.")) {
+        val parts = host.split('.')
+        val b1 = parts.getOrNull(1)?.toIntOrNull()
+        if (parts.size == 4 && b1 != null && b1 in 16..31) return true
+    }
+    return false
+}
+private fun appendDirectTimeout(meshLink: String, ms: Int): String =
+    if (meshLink.contains('?')) "$meshLink&directTimeoutMs=$ms" else "$meshLink?directTimeoutMs=$ms"
 internal fun buildEphemeralProfile(label: String, address: String, token: String, fallbackLabel: String): ServerProfile {
     val norm = normalizeAddress(address); if (norm.cleanAddress.isEmpty()) throw HubException(L.t("enterValidAddr")); val tok = token.ifEmpty { norm.token }.trim(); val lbl = label.trim()
     val def = if (norm.isTailcat || norm.isMesh) { fallbackLabel } else {
@@ -13,10 +65,11 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
     connSeq += 1; val seq = connSeq; stream.stop(); online = false; usingStandby = false; val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; if (targetScope != null) { prehydrateCachedScope(targetScope) } }
     connState = ConnState.CONNECTING; connError = ""; serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; meshStatus = null; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
-    try { connectEndpoint(profile, profile.address, profile.token, isStandby = false, seq = seq) } catch (err: Throwable) { if (seq != connSeq) return; if ((err as? HubException)?.unauthorized == true) { handleConnectError(err); return }; val candidates = mutableListOf<Pair<String, String>>(); val sbAddr = profile.standbyAddress.orEmpty().trim(); if (sbAddr.isNotEmpty()) candidates.add(sbAddr to profile.standbyToken.orEmpty()); for (fb in profile.fallbackHosts.orEmpty()) { val addr = fb.address.trim(); if (addr.isNotEmpty() && addr != sbAddr) { candidates.add(addr to fb.token.orEmpty()) } }; var lastErr = err; for ((addr, tok) in candidates) { try { connectEndpoint(profile, addr, tok, isStandby = true, seq = seq); return } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2; if ((e2 as? HubException)?.unauthorized == true) break } }; handleConnectError(lastErr) }
+    val candidates = mutableListOf<Pair<String, String>>(); val sbAddr = profile.standbyAddress.orEmpty().trim(); if (sbAddr.isNotEmpty()) candidates.add(sbAddr to profile.standbyToken.orEmpty()); for (fb in profile.fallbackHosts.orEmpty()) { val addr = fb.address.trim(); if (addr.isNotEmpty() && addr != sbAddr) { candidates.add(addr to fb.token.orEmpty()) } }
+    try { connectEndpoint(profile, profile.address, profile.token, isStandby = false, hasFallback = candidates.isNotEmpty(), seq = seq) } catch (err: Throwable) { if (seq != connSeq) return; if ((err as? HubException)?.unauthorized == true) { handleConnectError(err); return }; var lastErr = err; for ((idx, item) in candidates.withIndex()) { val (addr, tok) = item; try { connectEndpoint(profile, addr, tok, isStandby = true, hasFallback = idx + 1 < candidates.size, seq = seq); return } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2; if ((e2 as? HubException)?.unauthorized == true) break } }; handleConnectError(lastErr) }
 }
 private fun PebbleStore.handleConnectError(error: Throwable) { usingStandby = false; if (error is HubException && error.unauthorized) { connState = ConnState.UNAUTHORIZED; connError = error.message; clearActiveNotificationsAndService() } else { connState = ConnState.ERROR; connError = errText(error, L.t("connFailed")); syncBackgroundService() } }
-private suspend fun PebbleStore.fetchBootstrapOrBots(client: ApiClient, targetScope: String?): Pair<BotsResp, BootstrapResp?> {
+private suspend fun PebbleStore.fetchBootstrapOrBots(client: ApiClient, targetScope: String?, fastTimeout: Boolean = false): Pair<BotsResp, BootstrapResp?> {
     val activeBot = activeChat?.takeIf { it.isNotBlank() }
     val sameCachedScope = targetScope != null && targetScope == activeCacheScope
     val etag = if (activeBot != null && sameCachedScope) messageEtags[activeBot].orEmpty() else ""
@@ -24,11 +77,11 @@ private suspend fun PebbleStore.fetchBootstrapOrBots(client: ApiClient, targetSc
         msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
     } else ""
     return try {
-        val boot = client.fetchBootstrap(activeBot = activeBot, messagesLimit = 200, activeBotEtag = etag, activeBotAfterId = afterId)
+        val boot = client.fetchBootstrap(activeBot = activeBot, messagesLimit = 200, activeBotEtag = etag, activeBotAfterId = afterId, fastTimeout = fastTimeout)
         BotsResp(bots = boot.bots, server = boot.server, botPreviewsIncluded = boot.botPreviewsIncluded) to boot
     } catch (e: HubException) {
         if (!e.isUnsupportedCapability) throw e
-        client.call<BotsResp>("/api/bots") to null
+        client.call<BotsResp>("/api/bots", fastTimeout = fastTimeout) to null
     }
 }
 private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: Set<String>, seq: Int): Boolean {
@@ -89,16 +142,63 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
         }
     }
     persistActivePair?.let { (bid, pair) -> persistBotCacheImmediate(bid, pair.first, pair.second) }
+    val bgClient = api
+    if (boot.settings == null) scope.launch { runCatching { bgClient.call<SettingsData>("/api/settings") }.getOrNull()?.let { s -> if (seq == connSeq) Snapshot.withMutableSnapshot { applySettingsFromServer(s) } } }
+    if (boot.nodes == null) scope.launch { runCatching { bgClient.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
+    if (boot.takeovers == null) scope.launch { runCatching { bgClient.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
+    if (boot.desktopTargets == null) scope.launch { runCatching { bgClient.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { tg -> if (seq == connSeq) { desktopTargets = tg.targets.orEmpty(); tg.activeTarget?.let { activeDesktopTarget = it } } } }
+    if (boot.questions == null) scope.launch { runCatching { bgClient.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
+    if (boot.secrets == null) scope.launch { runCatching { bgClient.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
+    if (boot.approvals == null) scope.launch { runCatching { bgClient.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
+    if (boot.tailcat == null) scope.launch { runCatching { bgClient.call<TailcatStatus>("/api/tailcat") }.getOrNull()?.let { if (seq == connSeq) tailcat = it } }
+    if (boot.tailscale == null) scope.launch { runCatching { bgClient.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) hostTailscale = it } }
+    if (boot.update == null) scope.launch { runCatching { bgClient.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
+    if (boot.lanJoinRequests == null) scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
     syncBackgroundService()
     return activeHandled
 }
-private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Boolean, seq: Int) {
+private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Boolean, hasFallback: Boolean = false, seq: Int) {
     val norm = normalizeAddress(rawAddress); var tok = rawToken.ifEmpty { norm.token }; var url = norm.cleanAddress
+    val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     try {
-        if (norm.isTailscale) { if (mobileTailscale?.state != "running") { val st = PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); mobileTailscale = st; if (st.state == "needs_login" && !st.authUrl.isNullOrBlank()) { onOpenExternalUrl?.invoke(st.authUrl) } }; val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else if (norm.isTailcat || norm.isMesh) { val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else { PebbleTunnel.stop() }
+        var fetchedPair: Pair<BotsResp, BootstrapResp?>? = null
+        val profileHintKey = profileDirectHintKey(profile)
+        val cachedDirect = directMeshHint(norm.cleanAddress) ?: if (!isStandby) directMeshHint(profileHintKey) else null
+        if (cachedDirect != null &&
+            cachedDirect != norm.cleanAddress &&
+            (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress))) {
+            try {
+                val fastLink = appendDirectTimeout(cachedDirect, 1500)
+                val r = PebbleTunnel.start(fastLink, tok)
+                if (seq != connSeq) return
+                val fastTok = if (tok.isEmpty() && r.token.isNotEmpty()) r.token else tok
+                val fastClient = ApiClient(r.url, fastTok)
+                fetchedPair = fetchBootstrapOrBots(fastClient, nextScope, fastTimeout = true)
+                url = r.url
+                tok = fastTok
+            } catch (fastErr: Throwable) {
+                if (seq != connSeq) return
+                if ((fastErr as? HubException)?.unauthorized == true) throw fastErr
+                clearDirectMeshHint(norm.cleanAddress)
+                if (!isStandby) clearDirectMeshHint(profileHintKey)
+            }
+        }
+        if (fetchedPair == null) {
+            if (norm.isTailscale) { if (mobileTailscale?.state != "running") { val st = PebbleTunnel.tailscaleStart(appContext, controlUrl = tsControlUrl); mobileTailscale = st; if (st.state == "needs_login" && !st.authUrl.isNullOrBlank()) { onOpenExternalUrl?.invoke(st.authUrl) } }; val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else if (norm.isTailcat || norm.isMesh) { val r = PebbleTunnel.start(norm.cleanAddress, tok); if (seq != connSeq) return; url = r.url; if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token } else { PebbleTunnel.stop() }
+            if (seq != connSeq) return
+            val client = ApiClient(url, tok)
+            val useFast = hasFallback && isPrivateLANHTTPAddress(norm.cleanAddress)
+            fetchedPair = fetchBootstrapOrBots(client, nextScope, fastTimeout = useFast)
+        }
         if (seq != connSeq) return
+        val (data, boot) = fetchedPair
+        val learnedDirect = boot?.directMeshLink.orEmpty().trim()
+        if (learnedDirect.isNotEmpty()) {
+            val sbNorm = normalizeAddress(profile.standbyAddress.orEmpty()).cleanAddress
+            saveDirectMeshHintForProfile(learnedDirect, profile, norm.cleanAddress, !isStandby || (sbNorm.isNotEmpty() && norm.cleanAddress == sbNorm))
+        }
         if (!isStandby && (tok != profile.token || norm.cleanAddress != profile.address)) { if (profile.id == EPHEMERAL_SERVER_ID || ephemeralServer?.id == profile.id) { ephemeralServer = profile.copy(address = norm.cleanAddress, token = tok) } else { val list = servers.toMutableList(); val idx = list.indexOfFirst { it.id == profile.id }; if (idx >= 0) { list[idx] = list[idx].copy(address = norm.cleanAddress, token = tok); servers = list; persistServers() } } }
-        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; val client = ApiClient(url, tok); val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"; val (data, boot) = fetchBootstrapOrBots(client, nextScope); if (seq != connSeq) return; serverInfo = data.server; unsupportedCaps = emptySet(); val list = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val validIds = list.mapTo(HashSet(list.size)) { it.id }
+        isTailcat = norm.isTailcat || norm.isMesh; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; val client = ApiClient(url, tok); serverInfo = data.server; unsupportedCaps = emptySet(); val list = data.bots.orEmpty(); val prevScope = activeCacheScope; val sameScope = nextScope != null && nextScope == prevScope; val switchingScope = prevScope != null && prevScope != nextScope; val validIds = list.mapTo(HashSet(list.size)) { it.id }
         Snapshot.withMutableSnapshot {
             bots = list
             if (switchingScope) { pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false) } else { settings?.let { reconcilePinnedBotsFromSettings(it) } }
@@ -141,7 +241,13 @@ private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddre
 internal suspend fun PebbleStore.resumeImpl() {
     val cur = activeServer ?: return; if (baseURL.isEmpty()) return; val url = baseURL; val tok = authToken; val seq = connSeq
     try {
-        val client = ApiClient(url, tok); val (d, boot) = fetchBootstrapOrBots(client, activeCacheScope); if (seq != connSeq) return; serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+        val client = ApiClient(url, tok); val (d, boot) = fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true); if (seq != connSeq) return
+        val learnedDirect = boot?.directMeshLink.orEmpty().trim()
+        if (learnedDirect.isNotEmpty()) {
+            val addr = normalizeAddress(if (usingStandby) cur.standbyAddress.orEmpty().ifBlank { cur.address } else cur.address).cleanAddress
+            saveDirectMeshHintForProfile(learnedDirect, cur, addr, true)
+        }
+        serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
         botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
         syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages(); startStream(url, tok)
         if (boot != null) {
@@ -176,7 +282,15 @@ internal suspend fun PebbleStore.resumeImpl() {
 internal fun PebbleStore.requestResyncSnapshot(url: String, tok: String, seq: Int) { if (url.isEmpty() || seq != connSeq) return; sseGen += 1; invalidateSyncedMessages(clearEtags = true); scope.launch { if (seq == connSeq) { resyncSnapshotImpl(url, tok, seq) } } }
 internal suspend fun PebbleStore.resyncSnapshotImpl(url: String, tok: String, seq: Int) { if (url.isEmpty() || seq != connSeq) return; if (resyncInFlight) { resyncPending = true; return }; resyncInFlight = true; try { do { resyncPending = false; if (url.isEmpty() || seq != connSeq) break; resyncSnapshotPass(url, tok, seq) } while (resyncPending && seq == connSeq && url.isNotEmpty()) } finally { resyncInFlight = false; resyncPending = false } }
 private suspend fun PebbleStore.resyncSnapshotPass(url: String, tok: String, seq: Int) {
-    val client = ApiClient(url, tok); val (d, boot) = runCatching { fetchBootstrapOrBots(client, activeCacheScope) }.getOrNull() ?: return; if (seq != connSeq) return; serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
+    val client = ApiClient(url, tok); val (d, boot) = runCatching { fetchBootstrapOrBots(client, activeCacheScope) }.getOrNull() ?: return; if (seq != connSeq) return
+    val learnedDirect = boot?.directMeshLink.orEmpty().trim()
+    if (learnedDirect.isNotEmpty()) {
+        activeServer?.let { cur ->
+            val addr = normalizeAddress(if (usingStandby) cur.standbyAddress.orEmpty().ifBlank { cur.address } else cur.address).cleanAddress
+            saveDirectMeshHintForProfile(learnedDirect, cur, addr, true)
+        }
+    }
+    serverInfo = d.server; val botList = d.bots.orEmpty(); val previewsIncluded = d.botPreviewsIncluded == true; val validIds = botList.mapTo(HashSet(botList.size)) { it.id }; bots = botList; if (applyBotPreviews(botList)) scheduleBotSnapshotPersist()
     botList.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(botList); syncBackgroundService(); sseGen += 1; invalidateSyncedMessages()
     if (boot != null) {

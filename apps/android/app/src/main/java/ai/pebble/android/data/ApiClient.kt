@@ -55,7 +55,7 @@ internal object CleartextHostPolicyInterceptor : Interceptor {
 object SharedHttp {
     private val sharedDispatcher = Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 }
     private val sharedPool = ConnectionPool(16, 60, TimeUnit.SECONDS)
-    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
+    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
 }
 internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): String {
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').trim()
@@ -88,23 +88,24 @@ class ApiClient(val base: String, val token: String) {
         }
         return builder.build()
     }
-    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
+    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
             val request = buildRequest(path, method = method, body = body, requireSameOrigin = requireSameOrigin)
             val httpClient = when {
+                fastTimeout -> SharedHttp.fastClient
                 framePollTimeout -> SharedHttp.framePollClient
                 longTimeout -> SharedHttp.longApiClient
                 else -> SharedHttp.apiClient
             }
             httpClient.newCall(request).execute().use { resp -> val code = resp.code; val bytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(bytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName) }; bytes }
         }
-    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout), Charsets.UTF_8) }
-    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
+    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout), Charsets.UTF_8) }
+    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
     sealed class MessagesFetchResult {
         data class NotModified(val etag: String) : MessagesFetchResult()
         data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()
     }
-    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = ""): BootstrapResp {
+    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", fastTimeout: Boolean = false): BootstrapResp {
         val params = mutableListOf<String>()
         if (!activeBot.isNullOrBlank()) {
             params.add("activeBot=${encodeURIComponent(activeBot)}")
@@ -113,7 +114,7 @@ class ApiClient(val base: String, val token: String) {
             if (activeBotAfterId.isNotEmpty()) params.add("activeBotAfterId=${encodeURIComponent(activeBotAfterId)}")
         }
         val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
-        return call("/api/bootstrap$qs")
+        return call("/api/bootstrap$qs", fastTimeout = fastTimeout)
     }
     suspend fun fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = ""): MessagesFetchResult = withContext(Dispatchers.IO) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""

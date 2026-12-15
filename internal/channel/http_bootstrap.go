@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var bootstrapSubHandlerTimeout = 2 * time.Second
+var bootstrapSubHandlerTimeout = 300 * time.Millisecond
 
 type rawJSONCapture struct {
 	header http.Header
@@ -213,6 +213,9 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"botPreviewsIncluded": true,
 		"tasksByBot":          tasksByBot,
 		"ripplesByBot":        ripplesByBot,
+	}
+	if directLink := s.cachedDirectMeshLink(); directLink != "" {
+		resp["directMeshLink"] = directLink
 	}
 	if len(settingsRaw) > 0 {
 		resp["settings"] = settingsRaw

@@ -1,19 +1,69 @@
 import Foundation
 extension HubStore {
+    private static let directMeshHintsKey = "pebble.directMeshHints.v1"
+    private func directMeshHint(for address: String) -> String? {
+        guard !ephemeralPrefs, !address.isEmpty else { return nil }
+        let map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]
+        guard let v = map?[address], v.lowercased().hasPrefix("mesh://") else { return nil }
+        return v
+    }
+    private func saveDirectMeshHint(_ directLink: String?, for address: String) {
+        guard !ephemeralPrefs, !address.isEmpty else { return }
+        let clean = (directLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.lowercased().hasPrefix("mesh://") else { return }
+        var map = (UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String]) ?? [:]
+        if map[address] == clean { return }
+        if map.count >= 16 { map.removeAll(keepingCapacity: true) }
+        map[address] = clean
+        UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
+    }
+    private func clearDirectMeshHint(for address: String) {
+        guard !ephemeralPrefs, !address.isEmpty else { return }
+        guard var map = UserDefaults.standard.dictionary(forKey: Self.directMeshHintsKey) as? [String: String],
+              map.removeValue(forKey: address) != nil else { return }
+        UserDefaults.standard.set(map, forKey: Self.directMeshHintsKey)
+    }
+    private func isPrivateLANHTTPAddress(_ cleanAddress: String) -> Bool {
+        guard let u = URL(string: cleanAddress),
+              let scheme = u.scheme?.lowercased(), scheme == "http",
+              let host = u.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasSuffix(".local") { return true }
+        if host.hasPrefix("192.168.") || host.hasPrefix("10.") { return true }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let b1 = Int(parts[1]), (16...31).contains(b1) { return true }
+        }
+        return false
+    }
+    private func profileDirectHintKey(_ profile: ServerProfile) -> String {
+        let primary = normalizeAddress(profile.address).cleanAddress
+        guard !profile.id.isEmpty, !primary.isEmpty else { return "" }
+        return "profile:\(profile.id)|\(primary)"
+    }
+    private func saveDirectMeshHint(_ directLink: String?, for profile: ServerProfile, endpointAddress: String, isPrimaryOrStandby: Bool) {
+        saveDirectMeshHint(directLink, for: endpointAddress)
+        if isPrimaryOrStandby {
+            saveDirectMeshHint(directLink, for: profileDirectHintKey(profile))
+        }
+    }
+    private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
+        meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
+    }
     func connectProfile(_ profile: ServerProfile) async {
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
-        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, seq: seq) } catch {
-            guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }; var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
-            for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
+        var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
+        for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
+        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: !candidates.isEmpty, seq: seq) } catch {
+            guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
             var lastErr: Error = error
-            for (addr, tok) in candidates { do { try await connectEndpoint(profile: profile, rawAddress: addr, rawToken: tok, isStandby: true, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
+            for (idx, item) in candidates.enumerated() { do { try await connectEndpoint(profile: profile, rawAddress: item.0, rawToken: item.1, isStandby: true, hasFallback: idx + 1 < candidates.count, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
             handleConnectError(lastErr)
         }
     }
     private func handleConnectError(_ error: Error) { usingStandby = false; if let e = error as? HubError, e.unauthorized { LiveActivityManager.shared.endAll(); connState = .unauthorized; connError = e.message } else { connState = .error; connError = errText(error, L.t("connFailed")) } }
-    private func fetchBootstrapOrBots(client: APIClient, targetScope: String?) async throws -> (BotsResp, BootstrapResp?) {
+    private func fetchBootstrapOrBots(client: APIClient, targetScope: String?, timeout: TimeInterval = 45) async throws -> (BotsResp, BootstrapResp?) {
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
         let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
         let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
@@ -24,10 +74,10 @@ extension HubStore {
                 : ""
         } ?? ""
         do {
-            let boot = try await client.fetchBootstrap(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId)
+            let boot = try await client.fetchBootstrap(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId, timeout: timeout)
             return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
         } catch let e as HubError where e.isUnsupportedCapability {
-            let d: BotsResp = try await client.call("/api/bots")
+            let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
             return (d, nil)
         }
     }
@@ -47,22 +97,24 @@ extension HubStore {
                 ripples[bid] = rippleList
             }
         }
-        if let s = boot.settings { applySettings(s) }
-        if let n = boot.nodes { nodes = n }
-        if let t = boot.tailcat { tailcat = t }
-        if let ts = boot.tailscale { hostTailscale = ts }
-        if let items = boot.takeovers { takeovers = items; LiveActivityManager.shared.handleTakeovers(items) }
+        if let s = boot.settings { applySettings(s) } else { Task { guard seq == self.connSeq else { return }; if let s: SettingsData = try? await self.callAPI("/api/settings"), seq == self.connSeq { self.applySettings(s) } } }
+        if let n = boot.nodes { nodes = n } else { Task { guard seq == self.connSeq else { return }; if let n: NodesResp = try? await self.callAPI("/api/nodes"), seq == self.connSeq { self.nodes = n.nodes ?? [] } } }
+        if let t = boot.tailcat { tailcat = t } else { Task { guard seq == self.connSeq else { return }; if let t: TailcatStatus = try? await self.callAPI("/api/tailcat"), seq == self.connSeq { self.tailcat = t } } }
+        if let ts = boot.tailscale { hostTailscale = ts } else { Task { guard seq == self.connSeq else { return }; if let ts: HostTailscaleStatus = try? await self.callAPI("/api/tailscale"), seq == self.connSeq { self.hostTailscale = ts } } }
+        if let items = boot.takeovers { takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } else { Task { guard seq == self.connSeq else { return }; if let t: TakeoversResp = try? await self.callAPI("/api/desktop/takeovers"), seq == self.connSeq { let items = t.items ?? []; self.takeovers = items; LiveActivityManager.shared.handleTakeovers(items) } } }
         if let d = boot.desktopTargets {
             desktopTargets = d.targets ?? []
             if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
             if let same = d.clientSameHost { desktopClientSameHost = same }
             if let at = d.activeTarget { activeDesktopTarget = at }
+        } else {
+            Task { guard seq == self.connSeq else { return }; if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq { self.desktopTargets = d.targets ?? []; if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }; if let same = d.clientSameHost { self.desktopClientSameHost = same }; if let at = d.activeTarget { self.activeDesktopTarget = at } } }
         }
-        if let q = boot.questions { questions = q }
-        if let s = boot.secrets { secrets = s }
-        if let items = boot.approvals { approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: list) }
-        if let u = boot.update { updateStatus = u }
-        if let jr = boot.lanJoinRequests { lanJoinRequests = jr }
+        if let q = boot.questions { questions = q } else { Task { guard seq == self.connSeq else { return }; if let q: QuestionsResp = try? await self.callAPI("/api/questions"), seq == self.connSeq { self.questions = q.items ?? [] } } }
+        if let s = boot.secrets { secrets = s } else { Task { guard seq == self.connSeq else { return }; if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] } } }
+        if let items = boot.approvals { approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: list) } else { Task { guard seq == self.connSeq else { return }; if let a: ApprovalsResp = try? await self.callAPI("/api/approvals"), seq == self.connSeq { let items = a.items ?? []; self.approvals = items; LiveActivityManager.shared.handleApprovals(items, bots: self.bots) } } }
+        if let u = boot.update { updateStatus = u } else { Task { guard seq == self.connSeq else { return }; if let u: UpdateStatus = try? await self.callAPI("/api/update"), seq == self.connSeq { self.updateStatus = u } } }
+        if let jr = boot.lanJoinRequests { lanJoinRequests = jr } else { Task { guard seq == self.connSeq else { return }; await self.refreshLANJoinRequests() } }
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
             let etag = boot.activeMessagesEtag ?? ""
             if boot.activeMessagesNotModified == true {
@@ -94,13 +146,48 @@ extension HubStore {
         }
         return false
     }
-    private func connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Bool, seq: Int) async throws {
+    private func connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Bool, hasFallback: Bool = false, seq: Int) async throws {
         let norm = normalizeAddress(rawAddress); var tok = rawToken.isEmpty ? norm.token : rawToken; var url = norm.cleanAddress
+        let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
-            guard seq == connSeq else { return }
+            var fetchedPair: (BotsResp, BootstrapResp?)? = nil
+            #if os(iOS)
+            let profileHintKey = profileDirectHintKey(profile)
+            let cachedDirect = directMeshHint(for: norm.cleanAddress) ?? (!isStandby ? directMeshHint(for: profileHintKey) : nil)
+            if let cachedDirect,
+               cachedDirect != norm.cleanAddress,
+               (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress)) {
+                do {
+                    let fastLink = appendDirectTimeout(cachedDirect, ms: 1500)
+                    let r = try await Tunnel.start(link: fastLink, token: tok)
+                    guard seq == connSeq else { return }
+                    let fastTok = tok.isEmpty && !r.token.isEmpty ? r.token : tok
+                    let fastClient = APIClient(base: r.url, token: fastTok)
+                    fetchedPair = try await fetchBootstrapOrBots(client: fastClient, targetScope: nextScope, timeout: 4)
+                    url = r.url
+                    tok = fastTok
+                } catch {
+                    guard seq == connSeq else { return }
+                    if (error as? HubError)?.unauthorized == true { throw error }
+                    clearDirectMeshHint(for: norm.cleanAddress)
+                    if !isStandby { clearDirectMeshHint(for: profileHintKey) }
+                }
+            }
+            #endif
+            if fetchedPair == nil {
+                if norm.isTailscale { if mobileTailscale?.state != "running" { let st = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); mobileTailscale = st; if st.state == "needs_login", let auth = st.authUrl, let u = validatedExternalWebURL(auth) { openExternalURL(u) } }; let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else if norm.isMesh || norm.isTailcat { let r = try await Tunnel.start(link: norm.cleanAddress, token: tok); guard seq == connSeq else { return }; url = r.url; if tok.isEmpty, !r.token.isEmpty { tok = r.token } } else { await Tunnel.stop() }
+                guard seq == connSeq else { return }
+                let client = APIClient(base: url, token: tok)
+                let bootTimeout: TimeInterval = (hasFallback && isPrivateLANHTTPAddress(norm.cleanAddress)) ? 2.5 : 45
+                fetchedPair = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: bootTimeout)
+            }
+            guard seq == connSeq, let (data, boot) = fetchedPair else { return }
+            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                let sbNorm = normalizeAddress(profile.standbyAddress ?? "").cleanAddress
+                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: norm.cleanAddress, isPrimaryOrStandby: !isStandby || (!sbNorm.isEmpty && norm.cleanAddress == sbNorm))
+            }
             if !isStandby, tok != profile.token || norm.cleanAddress != profile.address { if ephemeralServer?.id == profile.id { ephemeralServer?.address = norm.cleanAddress; ephemeralServer?.token = tok } else if !ephemeralPrefs, let i = servers.firstIndex(where: { $0.id == profile.id }) { servers[i].address = norm.cleanAddress; servers[i].token = tok; persistServers() } }
-            isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; let client = APIClient(base: url, token: tok); let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"; let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope); guard seq == connSeq else { return }; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
+            isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
             if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
             if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
             sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
@@ -168,8 +255,12 @@ extension HubStore {
         let seq = connSeq
         do {
             let client = APIClient(base: baseURL, token: authToken)
-            let (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope)
+            let (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: managedMode ? 10 : 4)
             guard seq == connSeq else { return }
+            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty, let profile = activeServer {
+                let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
+                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+            }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages(); startStream(baseURL, authToken)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
@@ -194,6 +285,10 @@ extension HubStore {
                 continue
             }
             guard seq == connSeq else { break }
+            if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty, let profile = activeServer {
+                let addr = normalizeAddress(usingStandby ? (profile.standbyAddress ?? profile.address) : profile.address).cleanAddress
+                saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: addr, isPrimaryOrStandby: true)
+            }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages()
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)

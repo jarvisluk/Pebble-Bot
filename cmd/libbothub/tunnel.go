@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -192,13 +194,39 @@ func startTunnelJSON(rawLink, explicitToken string) string {
 	b, _ := json.Marshal(tunnelResp{URL: url, Token: tok})
 	return string(b)
 }
+func extractMeshDirectTimeout(rawMeshLink string) (string, time.Duration) {
+	u, err := url.Parse(rawMeshLink)
+	if err != nil || u.RawQuery == "" {
+		return rawMeshLink, 0
+	}
+	q := u.Query()
+	rawMs := strings.TrimSpace(q.Get("directTimeoutMs"))
+	if rawMs == "" {
+		return rawMeshLink, 0
+	}
+	q.Del("directTimeoutMs")
+	u.RawQuery = q.Encode()
+	ms, perr := strconv.Atoi(rawMs)
+	if perr != nil || ms <= 0 {
+		return u.String(), 0
+	}
+	if ms < 300 {
+		ms = 300
+	}
+	if ms > 15000 {
+		ms = 15000
+	}
+	return u.String(), time.Duration(ms) * time.Millisecond
+}
 func startTunnelInternal(rawLink, explicitToken string) (string, string, error) {
 	cleanLink, fragTok := tunnel.ExtractTokenFromLink(rawLink)
 	lowerLink := strings.ToLower(strings.TrimSpace(cleanLink))
 	isMesh, isTailscale := strings.HasPrefix(lowerLink, "mesh://"), strings.HasPrefix(lowerLink, "tailscale://")
 	var tsTarget string
+	var meshDialTimeout time.Duration
 	if isMesh {
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
+		cleanLink, meshDialTimeout = extractMeshDirectTimeout(cleanLink)
 		if _, _, err := tunnel.ParseMeshLink(cleanLink); err != nil {
 			return "", "", err
 		}
@@ -232,7 +260,15 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 	var closeClient func() error
 	var err error
 	if isMesh {
-		dial, closeClient, err = meshConnectFn(ctx, cleanLink)
+		dialCtx := ctx
+		var dialCancel context.CancelFunc
+		if meshDialTimeout > 0 {
+			dialCtx, dialCancel = context.WithTimeout(ctx, meshDialTimeout)
+		}
+		dial, closeClient, err = meshConnectFn(dialCtx, cleanLink)
+		if dialCancel != nil {
+			dialCancel()
+		}
 	} else if isTailscale {
 		waitCtx, waitCancel := context.WithTimeout(ctx, 25*time.Second)
 		_, err = dialTailscaleCheck(waitCtx)
@@ -310,7 +346,7 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 			_ = closeClient()
 		}()
 		<-ctx.Done()
-		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sctx, scancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		err := srv.Shutdown(sctx)
 		scancel()
 		zzIf(err != nil, func() { _ = srv.Close() })
@@ -344,7 +380,7 @@ func stopTunnelInternalLocked() {
 	inst.cancel()
 	select {
 	case <-inst.done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 func stopTailscaleTunnelIfActive() {
