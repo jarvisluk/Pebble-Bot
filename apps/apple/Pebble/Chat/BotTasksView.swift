@@ -72,7 +72,7 @@ struct SubBotTimelineCard: View {
                 HStack(spacing: 10) {
                     if !avatarMembers.isEmpty {
                         HStack(spacing: 2) {
-                            ForEach(avatarMembers) { m in BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status), subBot: true) }
+                            ForEach(avatarMembers) { m in BotAvatar(id: subBotAvatarSeed(m), size: 20, color: colorHex, busy: isSubBotRunning(m.status), subBot: true, mood: isSubBotBlocked(m.status) ? .wait : (isSubBotRunning(m.status) ? pebbleMoodFor(tool: hub.taskLiveChannel(m.id).activeTool, interimKind: nil, waiting: false) : nil)) }
                         }
                     } else { Image(systemName: StageStateOps.symbolName(for: .ripple)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).frame(width: 28, height: 28).background(p.s1, in: Circle()) }
                     VStack(alignment: .leading, spacing: 2) {
@@ -120,7 +120,7 @@ struct SubBotTimelineCard: View {
             if let liveTask { router.openTask(botId: botId, task: liveTask) } else if let ref = stageRef { router.openStage(botId: botId, ref: ref) }
         } label: {
             HStack(spacing: 10) {
-                BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(botId):\(taskId)", size: 22, color: parentBotColorHex(botId, bots: hub.bots), busy: running, subBot: true)
+                BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(botId):\(taskId)", size: 22, color: parentBotColorHex(botId, bots: hub.bots), busy: running, subBot: true, mood: blocked ? .wait : (running ? pebbleMoodFor(tool: liveTool, interimKind: nil, waiting: false) : nil))
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)

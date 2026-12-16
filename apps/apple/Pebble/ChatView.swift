@@ -271,16 +271,28 @@ struct ChatView: View {
         if let target = hub.takeovers.first(where: { $0.botId == botId })?.target { toTarget = target } else if let dt = bot?.desktopTarget, !dt.isEmpty { toTarget = dt } else if let target = hub.takeovers.first?.target { toTarget = target } else { let active = hub.activeDesktopTarget.target; toTarget = active.isEmpty ? "local" : active }
         router.openDesktop(toTarget, botId: botId)
     }
+    private var headerAvatarState: (busy: Bool, mood: PebbleMood?, subBusy: Int, subWait: Bool) {
+        let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? [])
+        let subBusy = subSummary.runningCount + subSummary.blockedCount
+        let subWait = subSummary.blockedCount > 0
+        let busy = (bot?.isBusy ?? false) || (bot?.isCompacting ?? false)
+        let liveCh = hub.botLiveChannel(botId)
+        let activeTool = liveCh.activeTool.isEmpty ? (bot?.liveTurn?.lastTool ?? "") : liveCh.activeTool
+        let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveTurn?.interimKind, waiting: false) : nil))
+        return (busy, mood, subBusy, subWait)
+    }
     private var titleView: some View {
-        HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
+        let av = headerAvatarState
+        return HStack(spacing: 6) {
+            BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
             Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
             if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
         }.dynamicTypeSize(...DynamicTypeSize.xLarge).hubNavPrincipalPill()
     }
     private var sidebarTitleView: some View {
-        HStack(spacing: 6) {
-            BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
+        let av = headerAvatarState
+        return HStack(spacing: 6) {
+            BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: av.busy, mood: av.mood, subBotBusyCount: av.subBusy, subBotWaiting: av.subWait)
             Text(name).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
             if let tag = bot?.trimmedTag, !tag.isEmpty { BotTagBadge(tag: tag) }
         }

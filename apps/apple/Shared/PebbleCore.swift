@@ -89,22 +89,33 @@ private let pebbleMoodToolWords: [(PebbleMood, [String])] = [(.write, ["edit", "
 func pebbleMoodFor(tool: String?, interimKind: String?, waiting: Bool) -> PebbleMood {
     if waiting { return .wait }; if interimKind == "prose" { return .reply }; let name = (tool ?? "").lowercased(); if name.isEmpty { return .think }; for (mood, words) in pebbleMoodToolWords where words.contains(where: { name.contains($0) }) { return mood }; return .run
 }
-private struct PebblePose { var lx: Double; var ly: Double; var bob: Double; var rot: Double; var eye: Double }
+private struct PebblePose { var lx: Double; var ly: Double; var bob: Double; var rot: Double; var eye: Double; var sx: Double; var sy: Double }
 private func moodPose(_ p: PebbleParams, _ t: Double, _ mood: PebbleMood) -> PebblePose {
     switch mood {
-    case .think: return PebblePose(lx: p.side * 5 + sin(t * 0.8) * 1.5, ly: -4.5 + sin(t * 1.1) * 0.6, bob: sin(t * 1.2 + p.bob) * 0.6, rot: sin(t * 0.7) * 4, eye: 0.92)
+    case .think:
+        let w = sin(t * 1.6)
+        return PebblePose(lx: p.side * 6 + sin(t * 0.9) * 1.8, ly: -5.5 + sin(t * 1.2) * 0.8, bob: sin(t * 1.4 + p.bob) * 1.6, rot: sin(t * 0.8) * 6.0, eye: 0.9, sx: 1 + 0.025 * w, sy: 1 - 0.025 * w)
     case .read:
-        let ph = (t / 1.6).truncatingRemainder(dividingBy: 1); let line = Int(floor(t / 1.6)) % 3; let lx = ph < 0.82 ? pebbleLerp(-6, 6, ph / 0.82) : pebbleLerp(6, -6, (ph - 0.82) / 0.18)
-        return PebblePose(lx: lx, ly: 1 + Double(line) * 1.4, bob: sin(t * 1.2 + p.bob) * 0.4, rot: sin(t * 0.6 + p.bob) * 1.5, eye: 0.95)
-    case .write: return PebblePose(lx: sin(t * 2.4) * 2.5, ly: 4.2, bob: -abs(sin(t * 6.5)) * 0.9, rot: sin(t * 6.5) * 1.2, eye: 0.82)
-    case .run: return PebblePose(lx: sin(t * 2.2) * 3, ly: -1.5, bob: -abs(sin(t * 5.2)) * 2.6, rot: sin(t * 5.2) * 2.5, eye: 0.78)
-    case .reply: return PebblePose(lx: sin(t * 1.3) * 1.5, ly: sin(t * 3.2) * 1.2 - 0.5, bob: sin(t * 3.2) * 0.8, rot: sin(t * 1.6) * 2, eye: 1)
-    case .wait: let ph = (t / 2.2).truncatingRemainder(dividingBy: 1); let hop = ph < 0.22 ? sin((ph / 0.22) * Double.pi) : 0; return PebblePose(lx: 0, ly: -1 - hop * 1.5, bob: -hop * 3.2, rot: sin(t * 0.6 + p.bob) * 1.5, eye: 1.08)
+        let ph = (t / 1.5).truncatingRemainder(dividingBy: 1); let line = Int(floor(t / 1.5)) % 3; let lx = ph < 0.82 ? pebbleLerp(-7.5, 7.5, ph / 0.82) : pebbleLerp(7.5, -7.5, (ph - 0.82) / 0.18)
+        return PebblePose(lx: lx, ly: 0.8 + Double(line) * 1.6, bob: sin(t * 1.6 + p.bob) * 0.9, rot: sin(t * 1.1 + p.bob) * 2.8, eye: 0.94, sx: 1.02, sy: 0.98)
+    case .write:
+        let b = abs(sin(t * 6.8))
+        return PebblePose(lx: sin(t * 2.8) * 3.2, ly: 4.8, bob: -b * 2.0, rot: sin(t * 6.8) * 3.0, eye: 0.8, sx: 1 + 0.035 * b, sy: 1 - 0.035 * b)
+    case .run:
+        let b = abs(sin(t * 5.6))
+        return PebblePose(lx: sin(t * 2.6) * 3.8, ly: -1.8, bob: -b * 3.2, rot: sin(t * 5.6) * 4.5, eye: 0.76, sx: 1.02 - 0.04 * b, sy: 0.985 + 0.04 * b)
+    case .reply:
+        let w = sin(t * 3.6)
+        return PebblePose(lx: sin(t * 1.5) * 2.0, ly: w * 1.8 - 0.6, bob: w * 1.5, rot: sin(t * 1.8) * 3.2, eye: 1.02, sx: 1 + 0.025 * w, sy: 1 - 0.025 * w)
+    case .wait:
+        let ph = (t / 1.9).truncatingRemainder(dividingBy: 1)
+        let hop: Double = ph < 0.2 ? sin((ph / 0.2) * Double.pi) : ((ph >= 0.24 && ph < 0.44) ? sin(((ph - 0.24) / 0.2) * Double.pi) * 0.72 : 0)
+        return PebblePose(lx: 0, ly: -1.2 - hop * 2.0, bob: -hop * 3.4, rot: sin(t * 0.9 + p.bob) * 2.2, eye: 1.12, sx: 1 - 0.04 * hop, sy: 1 + 0.04 * hop)
     }
 }
 private func lookTarget(_ p: PebbleParams, _ i: Int) -> (Double, Double) { var q = PebbleRandom(seed: p.lookSeed ^ (UInt32(truncatingIfNeeded: i &+ 1) &* 2654435761)); let r1 = q.next(); let r2 = q.next(); let r3 = q.next(); return (p.side * (3 + r1 * 6) - (r2 < 0.2 ? p.side * 8 : 0), -2 + r3 * 4) }
 func pebbleFrame(_ p: PebbleParams, t: Double, busy: Bool, gaze g: PebbleGaze = PebbleGaze(), subBot: Bool = false, mood: PebbleMood? = nil) -> PebbleFrame {
-    let pose = mood.map { moodPose(p, t, $0) }; let breathe = 1 + 0.018 * sin(t * p.breath * Double.pi * (busy || pose != nil ? 2.6 : 1)); let bobY = pose?.bob ?? sin(t * 1.2 + p.bob) * (busy ? 1.2 : 0.6); let scale = (subBot ? 0.84 : 1) * breathe; let v = p.outline.map { PebblePoint(x: 50 + $0.x * scale, y: 50 + bobY + $0.y * scale) }; let c = subBot ? min(0.5, max(0.4, p.corner)) : p.corner; let bp = (t + p.blinkOff).truncatingRemainder(dividingBy: p.blinkEvery) / p.blinkEvery; let blink = t > 0 && bp > 0.965 ? max(0.12, abs(cos(((bp - 0.965) / 0.035) * Double.pi))) : 1; var lx: Double; var ly: Double
+    let pose = mood.map { moodPose(p, t, $0) }; let breathe = 1 + 0.022 * sin(t * p.breath * Double.pi * (busy || pose != nil ? 2.6 : 1)); let bobY = pose?.bob ?? sin(t * (busy ? 2.2 : 1.2) + p.bob) * (busy ? 2.0 : 0.6); let baseScale = (subBot ? 0.84 : 1) * breathe; let scaleX = baseScale * (pose?.sx ?? 1); let scaleY = baseScale * (pose?.sy ?? 1); let v = p.outline.map { PebblePoint(x: 50 + $0.x * scaleX, y: 50 + bobY + $0.y * scaleY) }; let c = subBot ? min(0.5, max(0.4, p.corner)) : p.corner; let bp = (t + p.blinkOff).truncatingRemainder(dividingBy: p.blinkEvery) / p.blinkEvery; let blink = t > 0 && bp > 0.965 ? max(0.12, abs(cos(((bp - 0.965) / 0.035) * Double.pi))) : 1; var lx: Double; var ly: Double
     if let pose {
         lx = pose.lx
         ly = pose.ly
@@ -114,7 +125,7 @@ func pebbleFrame(_ p: PebbleParams, t: Double, busy: Bool, gaze g: PebbleGaze = 
     } else {
         let seg = (t + p.lookOff) / p.lookEvery; let k = floor(seg); let f = seg - k; let a = lookTarget(p, Int(k)); let b = lookTarget(p, Int(k) + 1); let e = f < 0.85 ? 0 : (1 - cos(((f - 0.85) / 0.15) * Double.pi)) / 2; lx = pebbleLerp(a.0, b.0, e); ly = pebbleLerp(a.1, b.1, e)
     }
-    lx = pebbleLerp(lx, g.gx, g.k) * (subBot ? 0.85 : 1); ly = pebbleLerp(ly, g.gy, g.k) * (subBot ? 0.85 : 1); let w = subBot ? 4.4 : 5; let h = (subBot ? 7.6 : 9.5) * max(0.12, blink * g.eye * (pose?.eye ?? 1)) * (1 + 0.08 * g.k); let gap = subBot ? 17.6 : 19; let lean = -p.side * (subBot ? 10 : 14) * (1 - g.k); let ex = 50 + lx; let ey = (subBot ? 48.5 : 47) + bobY + ly; func eye(_ cx: Double) -> PebbleEye { PebbleEye(x: cx - w, y: ey - h, width: w * 2, height: h * 2, rx: min(w, h), cx: cx, cy: ey, lean: lean) }; return PebbleFrame(corners: cornersOf(v, c), bodyRotDeg: p.tilt * 57.3 + (pose?.rot ?? sin(t * 0.6 + p.bob) * (busy ? 3 : 1.5)), eyes: [eye(ex - gap / 2), eye(ex + gap / 2)])
+    lx = pebbleLerp(lx, g.gx, g.k) * (subBot ? 0.85 : 1); ly = pebbleLerp(ly, g.gy, g.k) * (subBot ? 0.85 : 1); let w = subBot ? 4.4 : 5; let h = (subBot ? 7.6 : 9.5) * max(0.12, blink * g.eye * (pose?.eye ?? 1)) * (1 + 0.08 * g.k); let gap = subBot ? 17.6 : 19; let lean = -p.side * (subBot ? 10 : 14) * (1 - g.k); let ex = 50 + lx; let ey = (subBot ? 48.5 : 47) + bobY + ly; func eye(_ cx: Double) -> PebbleEye { PebbleEye(x: cx - w, y: ey - h, width: w * 2, height: h * 2, rx: min(w, h), cx: cx, cy: ey, lean: lean) }; return PebbleFrame(corners: cornersOf(v, c), bodyRotDeg: p.tilt * 57.3 + (pose?.rot ?? sin(t * (busy ? 1.2 : 0.6) + p.bob) * (busy ? 4.5 : 1.5)), eyes: [eye(ex - gap / 2), eye(ex + gap / 2)])
 }
 func pebblePath(_ corners: [PebbleCorner], transform: CGAffineTransform = .identity) -> CGPath {
     let path = CGMutablePath()
