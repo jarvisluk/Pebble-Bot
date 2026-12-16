@@ -78,3 +78,33 @@ func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+func (s *HTTPServer) handleMessageNextStep(w http.ResponseWriter, r *http.Request) {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot select next-step options"})
+		return
+	}
+	msgID := r.PathValue("id")
+	var req struct {
+		OptionID string `json:"optionId"`
+		Source   string `json:"source"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	updated, woke, err := s.hub.SelectNextStep(r.Context(), msgID, req.OptionID, req.Source)
+	if err != nil {
+		status := http.StatusBadRequest
+		switch {
+		case errors.Is(err, hub.ErrNextStepNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, hub.ErrNextStepAlreadySelected):
+			status = http.StatusConflict
+		case errors.Is(err, hub.ErrNextStepInvalidOption):
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": updated, "wokeBot": woke})
+}

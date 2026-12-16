@@ -109,7 +109,7 @@ private struct ChatBubbleSurface<Content: View>: View {
     }
 }
 struct MessageBubble: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
         return hub.bots.first { $0.id == botId }?.displayName ?? botId
@@ -144,33 +144,41 @@ struct MessageBubble: View {
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
-            ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
-                    if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
-                    if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
-                    mediaGrid
-                    if !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-                    if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
-                        let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
-                        Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
-                        Button {
-                            if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, bots: hub.bots), busy: isSubBotRunning(statusRaw), subBot: true)
-                                Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-                                Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                Spacer(minLength: 4)
-                                HStack(spacing: 2) {
-                                    Text(hub.t("stageOpenAction"))
-                                    Image(systemName: "chevron.right")
-                                }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
-                            }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
-                        }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+            VStack(alignment: .leading, spacing: 6) {
+                ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
+                        if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
+                        if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
+                        mediaGrid
+                        if !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                        if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
+                            let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
+                            Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
+                            Button {
+                                if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, bots: hub.bots), busy: isSubBotRunning(statusRaw), subBot: true)
+                                    Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
+                                    Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                    HStack(spacing: 2) {
+                                        Text(hub.t("stageOpenAction"))
+                                        Image(systemName: "chevron.right")
+                                    }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
+                                }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading).hubCompactPillHitTarget()
+                            }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.message.taskFooter")
+                        }
+                    }.environment(\.messageActionCallbacks, actions)
+                }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                if let nextSteps = msg.nextSteps {
+                    let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                    ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+                        NextStepCardView(card: nextSteps, botId: targetBotId, messageId: msg.id, inSidebar: inSidebar, hasLaterTurn: hasLaterTurn, isBotBusy: isBotBusy)
                     }
-                }.environment(\.messageActionCallbacks, actions)
-            }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.assistant")
+                }
+            }
         case "agent_reply":
             let actions = makeActionCallbacks()
             AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")

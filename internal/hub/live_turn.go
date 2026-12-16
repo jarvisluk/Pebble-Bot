@@ -59,6 +59,71 @@ type LiveTurnStatus struct {
 	lastSentInterimKind, lastSentInterimText                                         string
 	hadSteerCheckpoint                                                               bool
 	steerEpoch                                                                       int
+	fenceHoldBuf                                                                     strings.Builder
+	inNextStepFence, liveLineNonEmpty                                                bool
+}
+
+func (l *LiveTurnStatus) resetFenceHoldbackLocked() {
+	l.fenceHoldBuf.Reset()
+	l.inNextStepFence = false
+	l.liveLineNonEmpty = false
+}
+
+func (l *LiveTurnStatus) filterNextStepLiveChunkLocked(chunk string) string {
+	if chunk == "" {
+		return ""
+	}
+	if l.inNextStepFence {
+		l.fenceHoldBuf.WriteString(chunk)
+		return ""
+	}
+	var out strings.Builder
+	for i := 0; i < len(chunk); {
+		if l.inNextStepFence {
+			l.fenceHoldBuf.WriteString(chunk[i:])
+			break
+		}
+		if l.fenceHoldBuf.Len() > 0 {
+			l.fenceHoldBuf.WriteByte(chunk[i])
+			i++
+			held := l.fenceHoldBuf.String()
+			if len(held) <= len(nextStepFenceMarker) {
+				if strings.HasPrefix(nextStepFenceMarker, held) {
+					continue
+				}
+				out.WriteString(held)
+				l.fenceHoldBuf.Reset()
+				l.liveLineNonEmpty = held[len(held)-1] != '\n'
+				continue
+			}
+			// len(held) > len(nextStepFenceMarker) and prefix matched up to len(nextStepFenceMarker).
+			nextChar := held[len(nextStepFenceMarker)]
+			if nextChar == '\n' || nextChar == '\r' || nextChar == ' ' || nextChar == '\t' {
+				l.inNextStepFence = true
+				continue
+			}
+			out.WriteString(held)
+			l.fenceHoldBuf.Reset()
+			l.liveLineNonEmpty = held[len(held)-1] != '\n'
+			continue
+		}
+		if !l.liveLineNonEmpty && chunk[i] == '`' {
+			l.fenceHoldBuf.WriteByte('`')
+			i++
+			continue
+		}
+		nl := strings.IndexByte(chunk[i:], '\n')
+		if nl < 0 {
+			out.WriteString(chunk[i:])
+			l.liveLineNonEmpty = true
+			break
+		}
+		end := i + nl + 1
+		out.WriteString(chunk[i:end])
+		l.liveLineNonEmpty = false
+		i = end
+	}
+	return out.String()
 }
 
 func (l *LiveTurnStatus) syncThoughtLocked() {
@@ -373,6 +438,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.resetFenceHoldbackLocked()
 		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
 		lt.SegmentSeq++
 		lt.nextOrder++
@@ -389,30 +455,33 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		curText := lt.textBuf.String()
 		zzSet(curText != "" && !strings.HasSuffix(curText, "\n") && !strings.HasPrefix(chunk, "\n"), &chunk, "\n"+chunk)
 	}
-	if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
-		if len(chunk) > rem {
-			lt.textBuf.WriteString(truncateUTF8(chunk, rem))
-		} else {
-			lt.textBuf.WriteString(chunk)
-		}
-	}
-	if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
-		if len(chunk) > rem {
-			lt.activeProseBuf.WriteString(truncateUTF8(chunk, rem))
-		} else {
-			lt.activeProseBuf.WriteString(chunk)
-		}
-		lt.InterimText = strings.TrimSpace(lt.activeProseBuf.String())
-	}
 	lt.activeProseFullBuf.WriteString(chunk)
-	lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, chunk...), true
-	if len(lane.liveChunk) >= liveChunkFlushBytes {
-		if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
-			toBroadcast[nEvents] = evt
-			nEvents++
+	visibleChunk := lt.filterNextStepLiveChunkLocked(chunk)
+	if visibleChunk != "" {
+		if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
+			if len(visibleChunk) > rem {
+				lt.textBuf.WriteString(truncateUTF8(visibleChunk, rem))
+			} else {
+				lt.textBuf.WriteString(visibleChunk)
+			}
 		}
-	} else if lane.liveTimer == nil {
-		lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() { h.flushLiveChunk(lane) })
+		if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
+			if len(visibleChunk) > rem {
+				lt.activeProseBuf.WriteString(truncateUTF8(visibleChunk, rem))
+			} else {
+				lt.activeProseBuf.WriteString(visibleChunk)
+			}
+			lt.InterimText = strings.TrimSpace(lt.activeProseBuf.String())
+		}
+		lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, visibleChunk...), true
+		if len(lane.liveChunk) >= liveChunkFlushBytes {
+			if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
+				toBroadcast[nEvents] = evt
+				nEvents++
+			}
+		} else if lane.liveTimer == nil {
+			lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() { h.flushLiveChunk(lane) })
+		}
 	}
 	lane.liveMu.Unlock()
 	for i := 0; i < nEvents; i++ {
@@ -441,6 +510,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.activeProseBuf.Reset()
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
+		lt.resetFenceHoldbackLocked()
 		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
 		lt.SegmentSeq++
 		lt.nextOrder++

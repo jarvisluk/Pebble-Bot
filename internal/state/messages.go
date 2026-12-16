@@ -112,6 +112,20 @@ type ChatCard struct {
 	TaskTitle        string            `json:"taskTitle,omitempty"`
 	RippleID         string            `json:"rippleId,omitempty"`
 }
+type NextStepOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Prompt      string `json:"prompt"`
+	Style       string `json:"style,omitempty"` // "primary" | "secondary"
+}
+type NextStepCard struct {
+	Title            string           `json:"title,omitempty"`
+	Options          []NextStepOption `json:"options"`
+	SelectedOptionID string           `json:"selectedOptionId,omitempty"`
+	SelectedLabel    string           `json:"selectedLabel,omitempty"`
+	SelectedAt       string           `json:"selectedAt,omitempty"`
+}
 type MessageReplyTo struct {
 	MessageID  string `json:"messageId"`
 	Role       string `json:"role,omitempty"`
@@ -129,6 +143,7 @@ type ChatMessage struct {
 	Media                  []MessageMedia         `json:"media,omitempty"`
 	Stage                  *StageRef              `json:"stage,omitempty"`
 	Card                   *ChatCard              `json:"card,omitempty"`
+	NextSteps              *NextStepCard          `json:"nextSteps,omitempty"`
 	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
 	SessionID              string                 `json:"sessionId,omitempty"`
 	Turn                   int                    `json:"turn,omitempty"`

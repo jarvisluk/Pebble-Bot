@@ -11,7 +11,7 @@ import (
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
-  text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
+  text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host,
   steered, bot_read_at, cold_reason, created_at
@@ -126,7 +126,7 @@ type MessageTurnMeta struct {
 	ColdReason                                                                                          ColdReason
 }
 
-func (s *Store) prepareMessageInsert(msg ChatMessage) (ChatMessage, string, string, string, string, float64, string, string, int, string, string, string) {
+func (s *Store) prepareMessageInsert(msg ChatMessage) (ChatMessage, string, string, string, string, string, float64, string, string, int, string, string, string) {
 	if msg.ID == "" {
 		msg.ID = s.newMessageUID()
 	}
@@ -151,6 +151,12 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) (ChatMessage, string, stri
 	if msg.Card != nil {
 		if b, err := json.Marshal(msg.Card); err == nil {
 			cardJSON = string(b)
+		}
+	}
+	nextStepsJSON := ""
+	if msg.NextSteps != nil {
+		if b, err := json.Marshal(msg.NextSteps); err == nil {
+			nextStepsJSON = string(b)
 		}
 	}
 	toolsJSON := "[]"
@@ -182,15 +188,15 @@ func (s *Store) prepareMessageInsert(msg ChatMessage) (ChatMessage, string, stri
 	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
 		summary = firstLineSummary(msg.Text, 120)
 	}
-	return msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary
+	return msg, mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary
 }
 
 func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64, error) {
-	msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
+	msg, mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
 	res, err := tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
 	if err != nil {
 		return msg, 0, err
 	}
@@ -208,10 +214,10 @@ func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64
 }
 
 func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
-	msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
+	msg, mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
 	var rowID int64
 	if summary == "" && s.stmtInsertMessage != nil {
-		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
+		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
 		if err != nil {
 			return msg, err
 		}
@@ -475,6 +481,37 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatMessage, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
+		return ChatMessage{}, sql.ErrNoRows
+	}
+	nextStepsJSON := ""
+	if card != nil {
+		b, err := json.Marshal(card)
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		nextStepsJSON = string(b)
+	}
+	res, err := s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, sql.ErrNoRows
+	}
+	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	s.bumpBotMessageVersion(msg.BotID)
+	return msg, nil
+}
 func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage, bool, error) {
 	botID, taskID, subtitle = strings.TrimSpace(botID), strings.TrimSpace(taskID), strings.TrimSpace(subtitle)
 	if s == nil || s.db == nil || botID == "" || taskID == "" || subtitle == "" {
@@ -722,6 +759,13 @@ func cloneChatMessage(m ChatMessage) ChatMessage {
 			cp.Actions = append([]ChatCardAction(nil), cp.Actions...)
 		}
 		m.Card = &cp
+	}
+	if m.NextSteps != nil {
+		cp := *m.NextSteps
+		if len(cp.Options) > 0 {
+			cp.Options = append([]NextStepOption(nil), cp.Options...)
+		}
+		m.NextSteps = &cp
 	}
 	if m.CacheHitRate != nil {
 		v := *m.CacheHitRate

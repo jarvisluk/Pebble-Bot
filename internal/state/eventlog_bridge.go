@@ -368,6 +368,12 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			cardJSON = string(raw)
 		}
 	}
+	nextStepsJSON := ""
+	if msg.NextSteps != nil {
+		if raw, err := json.Marshal(msg.NextSteps); err == nil {
+			nextStepsJSON = string(raw)
+		}
+	}
 	toolsJSON := "[]"
 	if len(msg.Tools) > 0 {
 		if raw, err := json.Marshal(msg.Tools); err == nil {
@@ -390,7 +396,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
 	}
-	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
+	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, NextStepsJSON: nextStepsJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
 }
 
 type TaskEventRecord struct {
