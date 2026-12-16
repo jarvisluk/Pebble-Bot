@@ -28,17 +28,28 @@ final class PermissionDragGuidePanel {
     private static let panelWidth: CGFloat = 336
     private static let minPanelHeight: CGFloat = 180
     private static let maxPanelHeight: CGFloat = 420
+    private static let systemSettingsBundleId = "com.apple.systempreferences"
+    private static let companionFocusBundleIds: Set<String> = [
+        "com.apple.systempreferences",
+        "com.apple.UserNotificationCenter",
+        "com.apple.SecurityAgent",
+        "com.apple.CoreServicesUIAgent"
+    ]
 
     private let state = PermissionDragGuideState()
     private var panel: FloatingGuidePanel?
     private var hostingController: NSHostingController<PermissionDragGuideContentView>?
     private var moveObserver: NSObjectProtocol?
+    private var workspaceActivateObserver: NSObjectProtocol?
+    private var workspaceTerminateObserver: NSObjectProtocol?
     private var followTimer: Timer?
     private var autoCloseTask: Task<Void, Never>?
     private var pendingResizeTask: Task<Void, Never>?
+    private var positionTask: Task<Void, Never>?
     private var onResetHandler: (() -> Void)?
     private var onApplyRestartHandler: (() -> Void)?
     private var shownAt: Date = .distantPast
+    private var isSessionActive = false
     private var sawSystemSettings = false
     private var userMovedPanel = false
     private var isProgrammaticMove = false
@@ -56,8 +67,9 @@ final class PermissionDragGuidePanel {
         guard Self.supports(permissionId) else { return }
         activePermissionId = permissionId
         state.permissionId = permissionId
+        isSessionActive = true
         shownAt = Date()
-        sawSystemSettings = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty
+        sawSystemSettings = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId).isEmpty
         userMovedPanel = false
         autoCloseTask?.cancel()
         autoCloseTask = nil
@@ -79,10 +91,73 @@ final class PermissionDragGuidePanel {
         }
 
         let p = ensurePanel()
+        installWorkspaceObserversIfNeeded()
         updatePanelFrameNow(panel: p, reposition: true)
-        p.orderFrontRegardless()
+        if shouldBeVisibleForFrontmostApp() {
+            p.orderFrontRegardless()
+        }
         schedulePanelSizeUpdate()
         startFollowTimer()
+    }
+
+    private func shouldBeVisibleForFrontmostApp() -> Bool {
+        guard let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return true }
+        if frontId == Bundle.main.bundleIdentifier { return true }
+        return Self.companionFocusBundleIds.contains(frontId)
+    }
+
+    private func installWorkspaceObserversIfNeeded() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        if workspaceActivateObserver == nil {
+            workspaceActivateObserver = wsCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let bundleId = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                Task { @MainActor [weak self] in
+                    self?.handleFrontmostAppChanged(bundleId: bundleId)
+                }
+            }
+        }
+        if workspaceTerminateObserver == nil {
+            workspaceTerminateObserver = wsCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let bundleId = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+                Task { @MainActor [weak self] in
+                    guard let self, self.isSessionActive, bundleId == Self.systemSettingsBundleId else { return }
+                    if self.sawSystemSettings {
+                        self.dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleFrontmostAppChanged(bundleId: String?) {
+        guard isSessionActive, let p = panel else { return }
+        if bundleId == Self.systemSettingsBundleId {
+            sawSystemSettings = true
+        }
+        let allowVisible: Bool
+        if let bundleId {
+            allowVisible = (bundleId == Bundle.main.bundleIdentifier) || Self.companionFocusBundleIds.contains(bundleId)
+        } else {
+            allowVisible = true
+        }
+        if allowVisible {
+            if !p.isVisible {
+                p.orderFrontRegardless()
+            }
+            if !userMovedPanel {
+                repositionNearSystemSettingsAsync(panel: p)
+            }
+        } else if p.isVisible {
+            p.orderOut(nil)
+        }
     }
 
     private func ensurePanel() -> FloatingGuidePanel {
@@ -115,7 +190,7 @@ final class PermissionDragGuidePanel {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
-        p.level = .statusBar
+        p.level = .floating
         p.hidesOnDeactivate = false
         p.worksWhenModal = true
         p.isMovableByWindowBackground = true
@@ -173,17 +248,20 @@ final class PermissionDragGuidePanel {
             isProgrammaticMove = false
         }
         if reposition {
-            positionNearSystemSettings(panel: p)
+            repositionNearSystemSettingsAsync(panel: p)
         }
     }
 
     func dismiss() {
+        isSessionActive = false
         followTimer?.invalidate()
         followTimer = nil
         autoCloseTask?.cancel()
         autoCloseTask = nil
         pendingResizeTask?.cancel()
         pendingResizeTask = nil
+        positionTask?.cancel()
+        positionTask = nil
         activePermissionId = ""
         state.permissionId = ""
         panel?.orderOut(nil)
@@ -191,7 +269,7 @@ final class PermissionDragGuidePanel {
 
     private func startFollowTimer() {
         followTimer?.invalidate()
-        followTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+        followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
@@ -199,11 +277,11 @@ final class PermissionDragGuidePanel {
     }
 
     private func tick() {
-        guard let p = panel, p.isVisible, !activePermissionId.isEmpty else {
+        guard isSessionActive, let p = panel, !activePermissionId.isEmpty else {
             dismiss()
             return
         }
-        let settingsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty
+        let settingsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId).isEmpty
         if settingsRunning {
             sawSystemSettings = true
         } else if sawSystemSettings {
@@ -213,8 +291,8 @@ final class PermissionDragGuidePanel {
             dismiss()
             return
         }
-        if !userMovedPanel {
-            positionNearSystemSettings(panel: p)
+        if p.isVisible && !userMovedPanel {
+            repositionNearSystemSettingsAsync(panel: p)
         }
         if let item = PermissionsManager.shared.items.first(where: { $0.id == activePermissionId }),
            item.status == .granted, !item.needsRestart {
@@ -228,7 +306,29 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    private func positionNearSystemSettings(panel: NSPanel) {
+    private func repositionNearSystemSettingsAsync(panel: NSPanel) {
+        let settingsPIDs = Set(
+            NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId)
+                .map { $0.processIdentifier }
+        )
+        let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first)?.frame.height
+        positionTask?.cancel()
+        positionTask = Task { @MainActor [weak self] in
+            let settingsRect: NSRect?
+            if !settingsPIDs.isEmpty, let primaryHeight {
+                settingsRect = await Task.detached(priority: .utility) {
+                    Self.findSystemSettingsWindowFrame(settingsPIDs: settingsPIDs, primaryHeight: primaryHeight)
+                }.value
+            } else {
+                settingsRect = nil
+            }
+            guard !Task.isCancelled, let self, self.isSessionActive, let p = self.panel, !self.userMovedPanel else { return }
+            self.applyPosition(panel: p, settingsRect: settingsRect)
+        }
+    }
+
+    private func applyPosition(panel: NSPanel, settingsRect: NSRect?) {
+        guard !isUpdatingFrame else { return }
         let size = panel.frame.size
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
         let fallbackScreen = NSScreen.main ?? NSScreen.screens.first
@@ -239,7 +339,7 @@ final class PermissionDragGuidePanel {
         )
         var nextSide: PermissionDragGuideState.DockSide = .floating
 
-        if let settingsRect = findSystemSettingsWindowFrame() {
+        if let settingsRect {
             let center = NSPoint(x: settingsRect.midX, y: settingsRect.midY)
             let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? fallbackScreen
             let visible = screen?.visibleFrame ?? fallbackVisible
@@ -275,12 +375,10 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    private func findSystemSettingsWindowFrame() -> NSRect? {
+    nonisolated private static func findSystemSettingsWindowFrame(settingsPIDs: Set<pid_t>, primaryHeight: CGFloat) -> NSRect? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
-        let settingsPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map { $0.processIdentifier })
-        guard !settingsPIDs.isEmpty, let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
         var bestRect: NSRect? = nil
         var bestArea: CGFloat = 0
         for info in list {
