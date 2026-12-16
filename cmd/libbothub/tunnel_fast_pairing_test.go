@@ -113,3 +113,14 @@ func TestPreJoinMeshTunnelReuseAvoidsSecondDial(t *testing.T) {
 		t.Fatalf("dials after explicit reconnect = %d, want 2", got)
 	}
 }
+
+func TestSharedMeshIdentityIsCachedAcrossReconnects(t *testing.T) {
+	id1 := sharedMeshIdentity()
+	id2 := sharedMeshIdentity()
+	if id1 == nil || id1.PeerID.IsZero() {
+		t.Fatalf("expected non-nil sharedMeshIdentity, got %v", id1)
+	}
+	if id1 != id2 {
+		t.Fatalf("expected sharedMeshIdentity to return cached identity pointer across calls")
+	}
+}

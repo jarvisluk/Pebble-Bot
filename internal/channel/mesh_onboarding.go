@@ -95,14 +95,21 @@ type lanJoinRequestView struct {
 	CreatedAt    string `json:"createdAt"`
 	ExpiresAt    string `json:"expiresAt"`
 }
+const localMeshAddrsCacheTTL = 5 * time.Second
+
 type meshOnboardingState struct {
-	mu           sync.Mutex
-	invites      map[string]*meshInviteRecord
-	joinReqs     map[string]*lanJoinRequestRecord
-	rateByIP     map[string][]time.Time
-	lanAdv       *mesh.LANDiscoveryAdvertiser
-	lanAdvClosed bool
-	browseFn     func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	mu               sync.Mutex
+	invites          map[string]*meshInviteRecord
+	joinReqs         map[string]*lanJoinRequestRecord
+	rateByIP         map[string][]time.Time
+	lanAdv           *mesh.LANDiscoveryAdvertiser
+	lanAdvClosed     bool
+	browseFn         func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	addrsCacheMu     sync.Mutex
+	addrsCachePeerID string
+	addrsCachePort   int
+	addrsCacheAt     time.Time
+	addrsCacheVal    []string
 }
 
 func (s *HTTPServer) meshFingerprint() string {
@@ -147,6 +154,24 @@ func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	if port <= 0 {
 		return nil
 	}
+	peerID := ""
+	if s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			peerID = mn.PeerID().String()
+		}
+	}
+	now := time.Now()
+	s.meshOnboard.addrsCacheMu.Lock()
+	if s.meshOnboard.addrsCachePeerID == peerID &&
+		s.meshOnboard.addrsCachePort == port &&
+		!s.meshOnboard.addrsCacheAt.IsZero() &&
+		now.Sub(s.meshOnboard.addrsCacheAt) < localMeshAddrsCacheTTL {
+		cached := append([]string(nil), s.meshOnboard.addrsCacheVal...)
+		s.meshOnboard.addrsCacheMu.Unlock()
+		return cached
+	}
+	s.meshOnboard.addrsCacheMu.Unlock()
+
 	portStr := strconv.Itoa(port)
 	var out []string
 	seen := make(map[string]struct{})
@@ -181,6 +206,12 @@ func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 			}
 		}
 	}
+	s.meshOnboard.addrsCacheMu.Lock()
+	s.meshOnboard.addrsCachePeerID = peerID
+	s.meshOnboard.addrsCachePort = port
+	s.meshOnboard.addrsCacheAt = now
+	s.meshOnboard.addrsCacheVal = append([]string(nil), out...)
+	s.meshOnboard.addrsCacheMu.Unlock()
 	return out
 }
 func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
@@ -476,6 +507,7 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 	s.pruneMeshOnboardingLocked(now)
 	s.meshOnboard.invites[rec.ID] = rec
 	s.meshOnboard.mu.Unlock()
+	s.warmBootstrapCacheAsync(r)
 	writeJSON(w, http.StatusOK, rec)
 }
 func (s *HTTPServer) handleMeshInvitesList(w http.ResponseWriter, _ *http.Request) {
@@ -767,14 +799,15 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		EnrollToken  string   `json:"enrollToken"`
-		PeerID       string   `json:"peerId"`
-		Name         string   `json:"name"`
-		OS           string   `json:"os"`
-		Arch         string   `json:"arch"`
-		Role         string   `json:"role"`
-		PriorityTier string   `json:"priorityTier"`
-		ListenAddrs  []string `json:"listenAddrs"`
+		EnrollToken      string   `json:"enrollToken"`
+		PeerID           string   `json:"peerId"`
+		Name             string   `json:"name"`
+		OS               string   `json:"os"`
+		Arch             string   `json:"arch"`
+		Role             string   `json:"role"`
+		PriorityTier     string   `json:"priorityTier"`
+		ListenAddrs      []string `json:"listenAddrs"`
+		IncludeBootstrap bool     `json:"includeBootstrap"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -852,9 +885,29 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	if peerIDStr != "" {
 		s.registerJoinedMeshPeer(peerIDStr, strings.TrimSpace(body.Name), role, tier, body.ListenAddrs)
 	}
-	if usedEvent != nil {
-		s.hub.BroadcastEvent("mesh_invite_used", "", usedEvent)
-	}
 	bs := s.buildMeshBootstrapPayload(role)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bootstrap": bs})
+	resp := map[string]any{"ok": true, "bootstrap": bs}
+	qInclude := strings.TrimSpace(r.URL.Query().Get("includeBootstrap"))
+	includeBootstrap := body.IncludeBootstrap || qInclude == "1" || strings.EqualFold(qInclude, "true")
+	if includeBootstrap {
+		bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalAdmin}))
+		bootReq.Method = http.MethodGet
+		if bootReq.URL != nil {
+			bootReq.URL.Path = "/api/bootstrap"
+			bootReq.URL.RawQuery = ""
+		}
+		if appBoot, bErr := s.buildBootstrapPayload(bootReq); bErr == nil && appBoot != nil {
+			resp["appBootstrap"] = appBoot
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+	if usedEvent != nil {
+		h := s.hub
+		ev := usedEvent
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			h.BroadcastEvent("mesh_invite_used", "", ev)
+		}()
+	}
 }

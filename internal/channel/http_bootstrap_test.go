@@ -280,3 +280,90 @@ func TestBootstrapIncludesClusterMeshEntryLinksWithoutTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-fast-tok"
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	unblock := make(chan struct{})
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailscale": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-unblock:
+				writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "state": "disabled", "warmed": true})
+			case <-r.Context().Done():
+			}
+		},
+		"update": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-unblock:
+				writeJSON(w, http.StatusOK, map[string]any{"state": "idle", "warmed": true})
+			case <-r.Context().Done():
+			}
+		},
+	}
+	srv.bootstrapCache.mu.Unlock()
+
+	doBoot := func() (*httptest.ResponseRecorder, time.Duration) {
+		req := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec, time.Since(start)
+	}
+
+	rec1, elapsed1 := doBoot()
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("cold bootstrap status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	if elapsed1 >= 50*time.Millisecond {
+		t.Fatalf("expected cold /api/bootstrap to complete in <50ms even with slow tailscale/update, took %v", elapsed1)
+	}
+
+	// Unblock background refresh and verify subsequent call returns cached values immediately.
+	close(unblock)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec2, elapsed2 := doBoot()
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("warm bootstrap status=%d", rec2.Code)
+		}
+		var body struct {
+			Tailscale map[string]any `json:"tailscale"`
+			Update    map[string]any `json:"update"`
+		}
+		if err := json.Unmarshal(rec2.Body.Bytes(), &body); err == nil && body.Tailscale != nil && body.Update != nil {
+			if elapsed2 >= 50*time.Millisecond {
+				t.Fatalf("expected warm /api/bootstrap to complete in <50ms, took %v", elapsed2)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for background bootstrap sub-handler cache to warm")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

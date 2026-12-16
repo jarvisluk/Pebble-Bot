@@ -308,3 +308,101 @@ func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
 		t.Fatalf("unexpected listed invites after join: %+v", listResp.Invites)
 	}
 }
+
+func TestMeshJoinIncludeBootstrapReturnsBothPayloads(t *testing.T) {
+	srv, _ := newMeshOnboardingTestServer(t, "secret-inline-tok")
+	handler := srv.srv.Handler
+
+	// Unauthorized request with includeBootstrap=1 must still be rejected with 401 and no appBootstrap leak.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join?includeBootstrap=1", strings.NewReader(`{"enrollToken":"invalid","includeBootstrap":true}`))
+	unauthReq.Host = "127.0.0.1:3789"
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthorized join, got %d", unauthRec.Code)
+	}
+	if strings.Contains(unauthRec.Body.String(), "appBootstrap") {
+		t.Fatalf("unauthorized join response must not include appBootstrap: %s", unauthRec.Body.String())
+	}
+
+	// Create invite and join with JSON includeBootstrap: true.
+	createReq := httptest.NewRequest(http.MethodPost, "/api/mesh/invites", strings.NewReader(`{"maxUses":2,"ttlSeconds":300}`))
+	createReq.Host = "127.0.0.1:3789"
+	createReq.Header.Set("Authorization", "Bearer secret-inline-tok")
+	createRec := httptest.NewRecorder()
+	handler.ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create invite failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+	var inv meshInviteRecord
+	tbMustf(t, json.Unmarshal(createRec.Body.Bytes(), &inv), "decode invite: %v")
+	parsed, err := mesh.ParseInviteURI(inv.URI)
+	tbMustf(t, err, "parse invite uri: %v")
+
+	joinBody, _ := json.Marshal(map[string]any{
+		"enrollToken":      parsed.EnrollToken,
+		"name":             "Pixel Test",
+		"os":               "android",
+		"role":             "client_only",
+		"includeBootstrap": true,
+	})
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", bytes.NewReader(joinBody))
+	joinReq.Host = "127.0.0.1:3789"
+	joinRec := httptest.NewRecorder()
+	handler.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("join with includeBootstrap failed: %d %s", joinRec.Code, joinRec.Body.String())
+	}
+	var resp struct {
+		OK           bool              `json:"ok"`
+		Bootstrap    meshJoinBootstrap `json:"bootstrap"`
+		AppBootstrap *struct {
+			Bots                []map[string]any `json:"bots"`
+			BotPreviewsIncluded bool             `json:"botPreviewsIncluded"`
+			Server              map[string]any   `json:"server"`
+		} `json:"appBootstrap"`
+	}
+	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &resp), "decode join resp: %v")
+	if !resp.OK || resp.Bootstrap.Token != "secret-inline-tok" || resp.Bootstrap.MeshLink == "" {
+		t.Fatalf("unexpected mesh bootstrap: %+v", resp.Bootstrap)
+	}
+	if resp.AppBootstrap == nil || !resp.AppBootstrap.BotPreviewsIncluded || resp.AppBootstrap.Server == nil {
+		t.Fatalf("expected populated appBootstrap in join response, got %+v", resp.AppBootstrap)
+	}
+
+	// Also verify query param ?includeBootstrap=1 with admin bearer token.
+	qReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join?includeBootstrap=1", strings.NewReader(`{"name":"iOS Test","os":"ios","role":"client_only"}`))
+	qReq.Host = "127.0.0.1:3789"
+	qReq.Header.Set("Authorization", "Bearer secret-inline-tok")
+	qRec := httptest.NewRecorder()
+	handler.ServeHTTP(qRec, qReq)
+	if qRec.Code != http.StatusOK {
+		t.Fatalf("bearer join with query includeBootstrap=1 failed: %d %s", qRec.Code, qRec.Body.String())
+	}
+	resp.AppBootstrap = nil
+	tbMustf(t, json.Unmarshal(qRec.Body.Bytes(), &resp), "decode query join resp: %v")
+	if resp.AppBootstrap == nil || !resp.AppBootstrap.BotPreviewsIncluded {
+		t.Fatalf("expected appBootstrap via query param, got %+v", resp.AppBootstrap)
+	}
+}
+
+func TestCollectLocalAdvertisableMeshAddrsCacheConsistency(t *testing.T) {
+	srv, _ := newMeshOnboardingTestServer(t, "secret-addrs-tok")
+	first := srv.collectLocalAdvertisableMeshAddrs()
+	if len(first) == 0 {
+		t.Fatalf("expected at least one local advertisable mesh addr")
+	}
+	srv.meshOnboard.mu.Lock()
+	cachedAt := srv.meshOnboard.addrsCacheAt
+	srv.meshOnboard.mu.Unlock()
+	if cachedAt.IsZero() {
+		t.Fatalf("expected addrsCacheAt to be populated")
+	}
+	// Mutating the returned slice must not corrupt the cached slice.
+	orig0 := first[0]
+	first[0] = "corrupted:0"
+	second := srv.collectLocalAdvertisableMeshAddrs()
+	if len(second) != len(first) || second[0] != orig0 {
+		t.Fatalf("cached addrs corrupted or inconsistent: got %v want first=%q", second, orig0)
+	}
+}

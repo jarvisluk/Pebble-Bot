@@ -261,11 +261,105 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 }
 
 type Identity struct {
-	PrivateKey   ed25519.PrivateKey
-	PublicKey    ed25519.PublicKey
-	PeerID       PeerID
-	PQPrivateKey *mldsa.PrivateKey
-	PQPublicKey  *mldsa.PublicKey
+	PrivateKey       ed25519.PrivateKey
+	PublicKey        ed25519.PublicKey
+	PeerID           PeerID
+	PQPrivateKey     *mldsa.PrivateKey
+	PQPublicKey      *mldsa.PublicKey
+	certMu           sync.Mutex
+	cachedCert       tls.Certificate
+	sessionCacheOnce sync.Once
+	sessionCache     tls.ClientSessionCache
+}
+
+func (id *Identity) ephemeralCertificate(now time.Time) (tls.Certificate, error) {
+	if id == nil {
+		return tls.Certificate{}, errors.New("invalid mesh identity for TLS certificate")
+	}
+	id.certMu.Lock()
+	defer id.certMu.Unlock()
+	if id.cachedCert.Leaf == nil || now.Before(id.cachedCert.Leaf.NotBefore) || now.After(id.cachedCert.Leaf.NotAfter.Add(-24*time.Hour)) {
+		fresh, err := newEphemeralCertificateAt(id, now)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		id.cachedCert = fresh
+	}
+	return id.cachedCert, nil
+}
+// singleUseSessionCache wraps an LRU map of TLS 1.3 session tickets so each
+// ticket is popped on Get. This follows RFC 8446 single-use ticket semantics
+// and prevents quic-go's QUICResumeSession handler from concurrently mutating
+// SessionState.EarlyData on a shared pointer during parallel multi-path dials.
+type singleUseSessionCache struct {
+	mu      sync.Mutex
+	maxKeys int
+	order   []string
+	tickets map[string][]*tls.ClientSessionState
+}
+
+func newSingleUseSessionCache(maxKeys int) *singleUseSessionCache {
+	if maxKeys <= 0 {
+		maxKeys = 64
+	}
+	return &singleUseSessionCache{
+		maxKeys: maxKeys,
+		tickets: make(map[string][]*tls.ClientSessionState, maxKeys),
+	}
+}
+
+func (c *singleUseSessionCache) Get(sessionKey string) (*tls.ClientSessionState, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := c.tickets[sessionKey]
+	if len(list) == 0 {
+		return nil, false
+	}
+	cs := list[len(list)-1]
+	list = list[:len(list)-1]
+	if len(list) == 0 {
+		delete(c.tickets, sessionKey)
+	} else {
+		c.tickets[sessionKey] = list
+	}
+	return cs, cs != nil
+}
+
+func (c *singleUseSessionCache) Put(sessionKey string, cs *tls.ClientSessionState) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cs == nil {
+		delete(c.tickets, sessionKey)
+		return
+	}
+	list := c.tickets[sessionKey]
+	if len(list) == 0 {
+		// Evict oldest key if over capacity.
+		if len(c.tickets) >= c.maxKeys && len(c.order) > 0 {
+			for len(c.order) > 0 && len(c.tickets) >= c.maxKeys {
+				oldest := c.order[0]
+				c.order = c.order[1:]
+				delete(c.tickets, oldest)
+			}
+		}
+		c.order = append(c.order, sessionKey)
+	}
+	// Keep at most 4 tickets per peer to bound memory while supporting rapid reconnects.
+	const maxTicketsPerPeer = 4
+	if len(list) >= maxTicketsPerPeer {
+		list = list[1:]
+	}
+	c.tickets[sessionKey] = append(list, cs)
+}
+
+func (id *Identity) clientSessionCache() tls.ClientSessionCache {
+	if id == nil {
+		return newSingleUseSessionCache(64)
+	}
+	id.sessionCacheOnce.Do(func() {
+		id.sessionCache = newSingleUseSessionCache(64)
+	})
+	return id.sessionCache
 }
 
 func (id *Identity) String() string {
@@ -494,11 +588,12 @@ func (m *ClusterManifest) IsRevoked(peer PeerID) bool {
 }
 
 type TLSOptions struct {
-	Identity     *Identity
-	ExpectedPeer *PeerID
-	IsRevoked    func(PeerID) bool
-	ALPN         []string
-	Now          func() time.Time
+	Identity           *Identity
+	ExpectedPeer       *PeerID
+	IsRevoked          func(PeerID) bool
+	ALPN               []string
+	Now                func() time.Time
+	ClientSessionCache tls.ClientSessionCache
 }
 
 func NewEphemeralCertificate(id *Identity) (tls.Certificate, error) {
@@ -560,28 +655,62 @@ func ServerTLSConfig(opts TLSOptions) (*tls.Config, error) {
 			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, nowFn().UTC())
 			return err
 		},
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			return verifyPeerConnectionState(cs, expected, isRevoked, nowFn().UTC())
+		},
 	}, nil
 }
 func ClientTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	nowFn := opts.Now
 	zzSet(nowFn == nil, &nowFn, time.Now)
-	cert, err := newEphemeralCertificateAt(opts.Identity, nowFn().UTC())
+	var cert tls.Certificate
+	var err error
+	if opts.Now == nil && opts.Identity != nil {
+		cert, err = opts.Identity.ephemeralCertificate(nowFn().UTC())
+	} else {
+		cert, err = newEphemeralCertificateAt(opts.Identity, nowFn().UTC())
+	}
 	if err != nil {
 		return nil, err
 	}
 	alpn := opts.ALPN
 	zzSet(len(alpn) == 0, &alpn, []string{ALPNProtocol})
 	expected, isRevoked, serverName := copyPeerPtr(opts.ExpectedPeer), opts.IsRevoked, "pebble.mesh"
+	var sessionCache tls.ClientSessionCache
 	if expected != nil && !expected.IsZero() {
 		serverName = expected.String() + ".pebble.mesh"
+		sessionCache = opts.ClientSessionCache
 	}
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: append([]tls.CurveID(nil), PostQuantumCurvePreferences...), Certificates: []tls.Certificate{cert}, NextProtos: append([]string(nil), alpn...), ServerName: serverName, InsecureSkipVerify: true,
+		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: append([]tls.CurveID(nil), PostQuantumCurvePreferences...), Certificates: []tls.Certificate{cert}, NextProtos: append([]string(nil), alpn...), ServerName: serverName, InsecureSkipVerify: true, ClientSessionCache: sessionCache,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, nowFn().UTC())
 			return err
 		},
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			return verifyPeerConnectionState(cs, expected, isRevoked, nowFn().UTC())
+		},
 	}, nil
+}
+func verifyPeerConnectionState(cs tls.ConnectionState, expected *PeerID, isRevoked func(PeerID) bool, now time.Time) error {
+	if len(cs.PeerCertificates) != 1 {
+		return fmt.Errorf("%w: expected exactly 1 peer certificate, got %d", ErrInvalidPeerCertificate, len(cs.PeerCertificates))
+	}
+	cert := cs.PeerCertificates[0]
+	if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return fmt.Errorf("%w: certificate expired or not yet valid", ErrInvalidPeerCertificate)
+	}
+	peerID, err := PeerIDFromTLSState(cs)
+	if err != nil {
+		return err
+	}
+	if expected != nil && !expected.IsZero() && peerID != *expected {
+		return fmt.Errorf("%w: got %s, expected %s", ErrPeerMismatch, peerID.ShortString(), expected.ShortString())
+	}
+	if isRevoked != nil && isRevoked(peerID) {
+		return fmt.Errorf("%w: %s", ErrPeerRevoked, peerID.ShortString())
+	}
+	return VerifyPostQuantumTLSState(cs)
 }
 func verifyPeerCertificates(rawCerts [][]byte, expected *PeerID, isRevoked func(PeerID) bool, now time.Time) (PeerID, error) {
 	if len(rawCerts) != 1 {

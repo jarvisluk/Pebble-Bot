@@ -95,7 +95,7 @@ extension HubStore {
     func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }; func approveLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanApproveDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }; func rejectLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanRejectDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }
     func completeLocalOnboarding(deviceName: String, priorityTier: String, defaultHarness: String? = nil, defaultModel: String? = nil) async throws { var body: [String: Any] = ["onboardingCompleted": true, "localSetupCompleted": true]; var nodePatch: [String: Any] = [:]; let cleanName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanName.isEmpty { nodePatch["name"] = cleanName }; let cleanTier = priorityTier.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTier.isEmpty { nodePatch["priorityTier"] = cleanTier }; if !nodePatch.isEmpty { body["node"] = nodePatch }; if let dh = defaultHarness, !dh.isEmpty { body["defaultHarness"] = dh }; if let dm = defaultModel { body["defaultModel"] = dm }; let updated: SettingsData = try await api.call("/api/settings", method: "PUT", body: body); settings = updated }
     func joinMeshViaInvite(rawInvite: String, label: String = "") async throws {
-        guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only"]
+        guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only", "includeBootstrap": true]
         let raceCandidates = candidates.map { (link: $0, token: "") }
         let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 1200, staggerMs: 200, directOnly: false)
         try Task.checkCancellation()
@@ -117,10 +117,19 @@ extension HubStore {
         let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (parsed.name.isEmpty ? "Pebble" : parsed.name))
             : label
-        try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand))
+        try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand), inlineBootstrap: resp.appBootstrap)
     }
-    private struct MeshJoinRespEnvelope: Codable {
-    var ok: Bool?; var bootstrap: MeshJoinBootstrap
+    private struct MeshJoinRespEnvelope: Decodable {
+        var ok: Bool?
+        var bootstrap: MeshJoinBootstrap
+        var appBootstrap: BootstrapResp?
+        private enum CodingKeys: String, CodingKey { case ok, bootstrap, appBootstrap }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+            bootstrap = try c.decode(MeshJoinBootstrap.self, forKey: .bootstrap)
+            appBootstrap = try? c.decodeIfPresent(BootstrapResp.self, forKey: .appBootstrap)
+        }
     }
     func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) { let tun = try await Tunnel.start(link: peer.meshLink, token: ""); let joinAPI = APIClient(base: tun.url, token: ""); let nonce = randomHexNonce(16); let bodyObj: [String: Any] = ["name": mobileClientDeviceName(), "os": "ios", "role": "client_only", "priorityTier": "client_only", "nonce": nonce]; var pending: LANJoinPending = try await joinAPI.call("/api/mesh/join-requests", method: "POST", body: bodyObj); pending.targetLink = peer.meshLink; return (pending, nonce, tun.url) }
     func pollMobileLANJoin(pending: LANJoinPending, nonce: String, tunnelUrl: String, label: String = "") async throws -> String {
@@ -137,5 +146,5 @@ extension HubStore {
         }
         return resp.status
     }
-    private func saveJoinedBootstrapServer(label: String, primaryAddress: String, token: String, bootstrap: MeshJoinBootstrap, reusedTunnel: (url: String, matchedLink: String)? = nil) async throws { var fallbacks: [FallbackHost] = []; for fb in bootstrap.fallbackLinks ?? [] { let clean = fb.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty && clean != primaryAddress && !fallbacks.contains(where: { $0.address == clean }) { fallbacks.append(FallbackHost(address: clean, token: token.isEmpty ? nil : token)) } }; try await addAndConnectServer(label: label, address: primaryAddress, token: token, standbyAddress: "", standbyToken: "", reusedTunnel: reusedTunnel); if !fallbacks.isEmpty, let activeId = activeServerId, let idx = servers.firstIndex(where: { $0.id == activeId }) { servers[idx].fallbackHosts = fallbacks; persistServers() } }
+    private func saveJoinedBootstrapServer(label: String, primaryAddress: String, token: String, bootstrap: MeshJoinBootstrap, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async throws { var fallbacks: [FallbackHost] = []; for fb in bootstrap.fallbackLinks ?? [] { let clean = fb.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty && clean != primaryAddress && !fallbacks.contains(where: { $0.address == clean }) { fallbacks.append(FallbackHost(address: clean, token: token.isEmpty ? nil : token)) } }; try await addAndConnectServer(label: label, address: primaryAddress, token: token, standbyAddress: "", standbyToken: "", reusedTunnel: reusedTunnel, inlineBootstrap: inlineBootstrap); if !fallbacks.isEmpty, let activeId = activeServerId, let idx = servers.firstIndex(where: { $0.id == activeId }) { servers[idx].fallbackHosts = fallbacks; persistServers() } }
 }

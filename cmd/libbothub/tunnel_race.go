@@ -53,7 +53,7 @@ type raceDialOutcome struct {
 }
 
 var meshRaceTransportFn = func() (*tunnel.MeshTransport, error) {
-	return tunnel.NewMeshTransport(tunnel.MeshTransportOptions{StreamKind: mesh.StreamHTTP})
+	return tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Identity: sharedMeshIdentity(), StreamKind: mesh.StreamHTTP})
 }
 
 func parseTunnelRaceSpec(raw string) (tunnelRaceSpec, bool, error) {
