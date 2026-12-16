@@ -67,6 +67,53 @@ func TestIsLANAdvertiseIPv4(t *testing.T) {
 		}
 	}
 }
+func TestSortLANIPv4sNumericAndDefaultRoutePreference(t *testing.T) {
+	// Numeric sorting puts .86 before .186 (lexicographical would put "186" < "86").
+	ips := []net.IP{
+		net.ParseIP("192.168.31.186").To4(),
+		net.ParseIP("192.168.31.86").To4(),
+		net.ParseIP("192.168.31.9").To4(),
+	}
+	sortLANIPv4s(ips, nil)
+	got := []string{ips[0].String(), ips[1].String(), ips[2].String()}
+	want := []string{"192.168.31.9", "192.168.31.86", "192.168.31.186"}
+	for i := range want {
+		tbFailIf(t, got[i] != want[i], "numeric sort idx %d: got %s want %s (full=%v)", i, got[i], want[i], got)
+	}
+
+	// Default-route preferred interface IP is always placed first, remaining sorted numerically.
+	ips2 := []net.IP{
+		net.ParseIP("192.168.31.186").To4(),
+		net.ParseIP("10.0.0.5").To4(),
+		net.ParseIP("192.168.31.86").To4(),
+	}
+	sortLANIPv4s(ips2, net.ParseIP("192.168.31.86"))
+	got2 := []string{ips2[0].String(), ips2[1].String(), ips2[2].String()}
+	want2 := []string{"192.168.31.86", "10.0.0.5", "192.168.31.186"}
+	for i := range want2 {
+		tbFailIf(t, got2[i] != want2[i], "preferred sort idx %d: got %s want %s (full=%v)", i, got2[i], want2[i], got2)
+	}
+}
+func TestIsPrivateOrLoopbackIPRecognizesCGNAT(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"100.64.0.1", true},
+		{"100.103.254.44", true},
+		{"100.127.255.254", true},
+		{"100.63.255.255", false},
+		{"100.128.0.1", false},
+		{"192.168.31.86", true},
+		{"127.0.0.1", true},
+		{"1.1.1.1", false},
+	}
+	for _, tc := range cases {
+		if got := IsPrivateOrLoopbackIP(net.ParseIP(tc.ip)); got != tc.want {
+			t.Fatalf("IsPrivateOrLoopbackIP(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+}
 func TestMDNSQueryParseQUAndLiveBrowseRoundTrip(t *testing.T) {
 	qu, err := buildMDNSQueryPacket(MDNSServiceType, true)
 	tbFailIf(t, err != nil, "build qu query: %v", err)

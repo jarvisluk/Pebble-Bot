@@ -83,6 +83,9 @@ static inline double bh_host_now_sec(void) {
     CMTime _lastPTS;
     double _lastEncodeSec;
     uint64_t _frameGen;
+    uint64_t _refineGen;
+    dispatch_source_t _refineTimer;
+    BOOL _deferredForceKeyScheduled;
     BOOL _receivedAnyFrame;
     int _encodeErrors;
 }
@@ -385,17 +388,32 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
     _lastEncodeSec = bh_host_now_sec();
 }
 - (void)scheduleSharpnessRefine:(uint64_t)gen {
-    __weak BHScreenCapturer *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), _sampleQueue, ^{
-        BHScreenCapturer *strongSelf = weakSelf;
-        if (!strongSelf || atomic_load(&strongSelf->_stopped) || !strongSelf.vtSession) {
+    if (atomic_load(&_stopped) || !_sampleQueue) {
+        return;
+    }
+    _refineGen = gen;
+    if (!_refineTimer) {
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _sampleQueue);
+        if (!timer) {
             return;
         }
-        if (strongSelf->_frameGen != gen || !strongSelf->_lastPixelBuffer) {
-            return;
-        }
-        [strongSelf encodePixelBuffer:strongSelf->_lastPixelBuffer pts:kCMTimeInvalid forceKey:NO idleHeartbeat:YES];
-    });
+        __weak BHScreenCapturer *weakSelf = self;
+        dispatch_source_set_event_handler(timer, ^{
+            BHScreenCapturer *strongSelf = weakSelf;
+            if (!strongSelf || atomic_load(&strongSelf->_stopped) || !strongSelf.vtSession) {
+                return;
+            }
+            if (strongSelf->_frameGen != strongSelf->_refineGen || !strongSelf->_lastPixelBuffer) {
+                return;
+            }
+            [strongSelf encodePixelBuffer:strongSelf->_lastPixelBuffer pts:kCMTimeInvalid forceKey:NO idleHeartbeat:YES];
+        });
+        _refineTimer = timer;
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
+        dispatch_resume(timer);
+        return;
+    }
+    dispatch_source_set_timer(_refineTimer, dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
 }
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
@@ -444,8 +462,8 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
             peakBytesPerWindow = 49152;
         }
     } else {
-        windowSec = 1.0;
-        peakBytesPerWindow = (avgBps * 3) / 16;
+        windowSec = 0.5;
+        peakBytesPerWindow = (avgBps * 5) / 64;
         if (peakBytesPerWindow < 65536) {
             peakBytesPerWindow = 65536;
         }
@@ -482,8 +500,16 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
         }
     }
     if (cap.sampleQueue) {
+        void (^cancelTimer)(void) = ^{
+            if (cap->_refineTimer) {
+                dispatch_source_cancel(cap->_refineTimer);
+                cap->_refineTimer = nil;
+            }
+        };
         if (dispatch_get_specific(kBHSampleQueueKey) != (__bridge void *)cap) {
-            dispatch_sync(cap.sampleQueue, ^{});
+            dispatch_sync(cap.sampleQueue, cancelTimer);
+        } else {
+            cancelTimer();
         }
     }
     if (cap.vtSession) {
@@ -535,6 +561,9 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         cap->_lastPTS = kCMTimeInvalid;
         cap->_lastEncodeSec = 0.0;
         cap->_frameGen = 0;
+        cap->_refineGen = 0;
+        cap->_refineTimer = nil;
+        cap->_deferredForceKeyScheduled = NO;
         cap->_receivedAnyFrame = NO;
         cap->_encodeErrors = 0;
         cap.targetWidth = width;
@@ -611,13 +640,13 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         } else {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
         }
-        int gopFrames = cap.fps * 30;
+        int gopFrames = cap.fps * 8;
         CFNumberRef gopNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &gopFrames);
         if (gopNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameInterval, gopNum);
             CFRelease(gopNum);
         }
-        double maxKeyDurSec = 60.0;
+        double maxKeyDurSec = 8.0;
         CFNumberRef maxDurNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &maxKeyDurSec);
         if (maxDurNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, maxDurNum);
@@ -661,7 +690,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
         cfg.minimumFrameInterval = CMTimeMake(1, cap.fps);
         cfg.showsCursor = YES;
-        cfg.queueDepth = 4;
+        cfg.queueDepth = 2;
         if (@available(macOS 13.0, *)) {
             cfg.capturesAudio = NO;
         }
@@ -802,6 +831,21 @@ void bh_sck_force_keyframe(void *ctx) {
             double now = bh_host_now_sec();
             if (strongCap->_lastEncodeSec == 0.0 || (now - strongCap->_lastEncodeSec) >= 0.016) {
                 [strongCap encodePixelBuffer:strongCap->_lastPixelBuffer pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+            } else if (!strongCap->_deferredForceKeyScheduled) {
+                strongCap->_deferredForceKeyScheduled = YES;
+                __weak BHScreenCapturer *weakCap = strongCap;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), q, ^{
+                    BHScreenCapturer *c = weakCap;
+                    if (!c) return;
+                    c->_deferredForceKeyScheduled = NO;
+                    if (atomic_load(&c->_stopped) || !c.vtSession || !c->_lastPixelBuffer) {
+                        return;
+                    }
+                    if (!atomic_load(&c->_forceKey)) {
+                        return;
+                    }
+                    [c encodePixelBuffer:c->_lastPixelBuffer pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+                });
             }
         }
     });

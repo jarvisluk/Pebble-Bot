@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const v2VideoReadLimit, v2VideoWriteTimeout, v2VideoPeerSpliceReadLimit, defaultDesktopV2MaxViewers, v2StillPollInterval, v2StillTransientRetryDelay, v2StillOfflineRetryInterval, v2StillOfflineThreshold = 64 << 10, 8 * time.Second, 16 << 20, 16, 160 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second, 3
+const v2VideoReadLimit, v2VideoWriteTimeout, v2VideoPeerSpliceReadLimit, defaultDesktopV2MaxViewers, v2StillPollInterval, v2StillTransientRetryDelay, v2StillOfflineRetryInterval, v2StillOfflineThreshold = 64 << 10, 3 * time.Second, 16 << 20, 16, 160 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second, 3
 
 type priorityWSWriter struct {
 	conn         *websocket.Conn
@@ -775,6 +775,15 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		extraHdr.Set(headerClientTransportClass, string(transportClass))
 	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, extraHdr)
+	if err != nil && resp == nil && parentCtx.Err() == nil {
+		timer := time.NewTimer(400 * time.Millisecond)
+		select {
+		case <-parentCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+			peerConn, resp, cleanup, err = s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, extraHdr)
+		}
+	}
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()
@@ -1097,7 +1106,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(ctx context.Context, cancel context.Ca
 			if ferr != nil {
 				errText = ferr.Error()
 			}
-			if st == "offline" && sentReady && fr.Transient {
+			if st == "offline" && fr.Transient {
 				consecutiveErrors++
 				if consecutiveErrors < v2StillOfflineThreshold {
 					s.logDiag("warn", "desktop", "still jpeg transient fetch error ignored", map[string]string{"target": target, "backend": backend, "attempt": strconv.Itoa(consecutiveErrors), "err": errText})

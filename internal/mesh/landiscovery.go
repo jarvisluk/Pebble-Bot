@@ -329,8 +329,38 @@ func CollectLANIPv4s() []net.IP {
 			seen[key], out = struct{}{}, append(out, ip4)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	sortLANIPv4s(out, defaultRouteLANIPv4())
 	return out
+}
+func defaultRouteLANIPv4() net.IP {
+	conn, err := net.Dial("udp4", "1.1.1.1:80")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = conn.Close() }()
+	ua, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || ua == nil || ua.IP == nil {
+		return nil
+	}
+	ip4 := ua.IP.To4()
+	if !IsLANAdvertiseIPv4(ip4) {
+		return nil
+	}
+	return ip4
+}
+func sortLANIPv4s(ips []net.IP, preferred net.IP) {
+	pref4 := preferred.To4()
+	sort.Slice(ips, func(i, j int) bool {
+		ai, aj := ips[i].To4(), ips[j].To4()
+		if pref4 != nil {
+			iPref := ai != nil && bytes.Equal(ai, pref4)
+			jPref := aj != nil && bytes.Equal(aj, pref4)
+			if iPref != jPref {
+				return iPref
+			}
+		}
+		return bytes.Compare(ai, aj) < 0
+	})
 }
 func IsPublicAdvertiseIPv6(ip net.IP) bool {
 	if ip == nil || ip.To4() != nil || len(ip) != net.IPv6len {
@@ -406,11 +436,18 @@ func CollectPublicIPv6s() []net.IP {
 	}
 	return out
 }
+func IsCGNATIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	return ip4 != nil && ip4[0] == 100 && ip4[1]&0xC0 == 64
+}
 func IsPrivateOrLoopbackIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || IsCGNATIP(ip)
 }
 func sanitizeDNSLabel(raw string) string {
 	var b strings.Builder

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const DefaultFirstFrameWatchdog, DefaultCaptureInitTimeout = 3 * time.Second, 5 * time.Second
+const DefaultFirstFrameWatchdog, DefaultCaptureInitTimeout = 8 * time.Second, 5 * time.Second
 
 type VideoPresetConfig struct {
 	FPS, MaxDim, BitrateKbps int

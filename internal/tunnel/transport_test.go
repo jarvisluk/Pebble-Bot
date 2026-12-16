@@ -42,7 +42,7 @@ func TestPeerMetaAndClassifyMeshRemoteAddr(t *testing.T) {
 		name string
 		addr net.Addr
 		want TransportClass
-	}{{name: "loopback", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5000}}, want: ClassLoopback}, {name: "private lan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.1.42"), Port: 5000}}, want: ClassLAN}, {name: "public wan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 5000}}, want: ClassWANP2P}, {name: "relay", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.RelayAddr{Peer: pid, RelayURL: "https://relay.example"}}, want: ClassRelay}}
+	}{{name: "loopback", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5000}}, want: ClassLoopback}, {name: "private lan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("192.168.1.42"), Port: 5000}}, want: ClassLAN}, {name: "cgnat tailscale", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("100.103.254.44"), Port: 5000}}, want: ClassLAN}, {name: "public wan", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: &net.UDPAddr{IP: net.ParseIP("198.51.100.10"), Port: 5000}}, want: ClassWANP2P}, {name: "relay", addr: mesh.MeshPeerAddr{Peer: pid, Underlying: mesh.RelayAddr{Peer: pid, RelayURL: "https://relay.example"}}, want: ClassRelay}}
 	for _, tc := range cases {
 		if got := ClassifyMeshRemoteAddr(tc.addr); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)

@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/mesh"
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,13 +102,91 @@ type peerHTTPTransport interface {
 	CloseIdleConnections()
 }
 type peerTunnelEntry struct {
-	key, baseURL    string
-	meshPeerID      mesh.PeerID
-	transport       peerHTTPTransport
-	closeFn         func() error
-	active          int
-	lastUsed        time.Time
-	evicted, closed bool
+	key, baseURL        string
+	meshPeerID          mesh.PeerID
+	transport           peerHTTPTransport
+	closeFn             func() error
+	active              int
+	lastUsed            time.Time
+	evicted, closed     bool
+	consecutiveTimeouts atomic.Int32
+}
+
+const maxPeerEntryConsecutiveTimeouts = 3
+
+func isTransientPeerTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func shouldEvictPeerEntry(entry *peerTunnelEntry, err error) bool {
+	if err == nil {
+		if entry != nil {
+			entry.consecutiveTimeouts.Store(0)
+		}
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if isTransientPeerTimeoutErr(err) {
+		if entry == nil {
+			return false
+		}
+		return entry.consecutiveTimeouts.Add(1) >= maxPeerEntryConsecutiveTimeouts
+	}
+	return true
+}
+
+func (s *HTTPServer) connectedMeshPeerSet() map[mesh.PeerID]bool {
+	if s == nil || s.hub == nil {
+		return nil
+	}
+	mn := s.hub.MeshNode()
+	if mn == nil {
+		return nil
+	}
+	peers := mn.ConnectedPeers()
+	if len(peers) == 0 {
+		return nil
+	}
+	set := make(map[mesh.PeerID]bool, len(peers))
+	for _, pid := range peers {
+		set[pid] = true
+	}
+	return set
+}
+
+func (s *HTTPServer) isPeerTargetOnline(peer config.SyncPeerConfig, obs cluster.PeerObservation, hasObs bool, connectedMeshPeers map[mesh.PeerID]bool) bool {
+	if hasObs && obs.Online {
+		return true
+	}
+	if len(connectedMeshPeers) == 0 {
+		return false
+	}
+	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(peer.URL))
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+			if connectedMeshPeers[*parsed.Peer] {
+				return true
+			}
+		}
+	}
+	if key := strings.ToLower(strings.TrimSpace(peer.ID)); key != "" {
+		s.peerMeshMu.Lock()
+		ep, ok := s.peerMeshEndpoints[key]
+		s.peerMeshMu.Unlock()
+		if ok && !ep.PeerID.IsZero() && connectedMeshPeers[ep.PeerID] {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *peerTunnelEntry) closeNow() {
@@ -491,7 +571,9 @@ func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		req = clone
 	}
 	resp, err := rt.entry.transport.RoundTrip(req)
-	zzIf(err != nil && !errors.Is(err, context.Canceled), func() { rt.pool.evict(rt.entry) })
+	if shouldEvictPeerEntry(rt.entry, err) {
+		rt.pool.evict(rt.entry)
+	}
 	return resp, err
 }
 
@@ -588,10 +670,13 @@ func (s *HTTPServer) dialPeerWebSocketConfig(ctx context.Context, peer config.Sy
 	wsClient := &http.Client{Transport: entry.transport}
 	conn, resp, err := websocket.Dial(ctx, entry.baseURL+endpointPath, &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: hdr})
 	if err != nil {
-		zzIf(resp == nil && !errors.Is(err, context.Canceled), func() { pool.evict(entry) })
+		if resp == nil && shouldEvictPeerEntry(entry, err) {
+			pool.evict(entry)
+		}
 		pool.release(entry)
 		return nil, resp, func() {}, err
 	}
+	entry.consecutiveTimeouts.Store(0)
 	var releaseOnce sync.Once
 	cleanup := func() { releaseOnce.Do(func() { pool.release(entry) }) }
 	return conn, resp, cleanup, nil
@@ -674,10 +759,12 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	var peerErr error
 	var peerWriteMu sync.Mutex
 	var lastKeyReqAt time.Time
+	var lastQoSFeedbackAt time.Time
 	streamStartAt := time.Now()
 	var qNotify = make(chan struct{}, 1)
 	var readerWG sync.WaitGroup
-	const maxPeerSpliceDeltas = 12
+	const maxPeerSpliceDeltas = 6
+	const minSyntheticQoSFeedbackInterval = 2 * time.Second
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
@@ -691,6 +778,15 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		defer wcancel()
 		return peerConn.Write(wctx, typ, data)
 	}
+	allowSyntheticQoS := func(now time.Time) bool {
+		qMu.Lock()
+		defer qMu.Unlock()
+		if !lastQoSFeedbackAt.IsZero() && now.Sub(lastQoSFeedbackAt) < minSyntheticQoSFeedbackInterval {
+			return false
+		}
+		lastQoSFeedbackAt = now
+		return true
+	}
 	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
 		qMu.Lock()
@@ -700,7 +796,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		}
 		lastKeyReqAt = now
 		qMu.Unlock()
-		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond
+		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
 		go func() {
 			_ = writeToPeer(websocket.MessageText, []byte(`{"type":"keyframe"}`))
 			if sendBackpressure {
@@ -801,7 +897,6 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	}()
 	go func() {
 		var slowWrites int
-		var lastSlowBackpressure time.Time
 		for {
 			for {
 				f, ok, done, perr := popNext()
@@ -825,8 +920,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 					now := time.Now()
 					if wDur >= 800*time.Millisecond {
 						slowWrites = 0
-						if lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 800*time.Millisecond {
-							lastSlowBackpressure = now
+						if allowSyntheticQoS(now) {
 							rttMs := float64(wDur.Milliseconds())
 							go func() {
 								if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6}); merr == nil {
@@ -836,9 +930,8 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 						}
 					} else if wDur >= 150*time.Millisecond {
 						slowWrites++
-						if slowWrites >= 3 && (lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 1500*time.Millisecond) {
+						if slowWrites >= 3 && allowSyntheticQoS(now) {
 							slowWrites = 0
-							lastSlowBackpressure = now
 							go func() {
 								if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4}); merr == nil {
 									_ = writeToPeer(websocket.MessageText, raw)

@@ -1066,6 +1066,15 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(ctx context.Context, conn *webs
 		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
 	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, extraHeaders)
+	if err != nil && resp == nil && ctx.Err() == nil {
+		timer := time.NewTimer(400 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+			peerConn, resp, cleanup, err = s.dialPeerWebSocket(ctx, spec.HostID, endpoint, extraHeaders)
+		}
+	}
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()

@@ -25,12 +25,26 @@ func DataDir() (string, error) {
 	dir := resolveDefaultDataDir(base)
 	return dir, os.MkdirAll(dir, 0o700)
 }
+func hasInitializedDataDir(dir string) bool {
+	for _, rel := range []string{"desktop.json", filepath.Join("config", "bots.json"), filepath.Join("state", "hub.db")} {
+		if info, err := os.Stat(filepath.Join(dir, rel)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
 func resolveDefaultDataDir(base string) string {
 	pebbleDir := filepath.Join(base, "pebble")
+	legacyDir := filepath.Join(base, "bot-hub")
+	if hasInitializedDataDir(pebbleDir) {
+		return pebbleDir
+	}
+	if hasInitializedDataDir(legacyDir) {
+		return legacyDir
+	}
 	if info, err := os.Stat(pebbleDir); err == nil && info.IsDir() {
 		return pebbleDir
 	}
-	legacyDir := filepath.Join(base, "bot-hub")
 	if info, err := os.Stat(legacyDir); err == nil && info.IsDir() {
 		return legacyDir
 	}

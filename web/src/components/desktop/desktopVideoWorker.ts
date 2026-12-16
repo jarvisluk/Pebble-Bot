@@ -8,13 +8,13 @@ import {
   type DesktopActiveCodec,
   type DesktopV2CodecConfig,
   type DesktopV2Header,
-} from './desktopV2Protocol';
+} from './desktopV2Protocol.ts';
 import {
   extractAvcCodecFromAnnexB,
   type DesktopFrameMetricsPayload,
   type DesktopWorkerToMainMessage,
   type MainToDesktopWorkerMessage,
-} from './desktopVideoWorkerProtocol';
+} from './desktopVideoWorkerProtocol.ts';
 
 interface DesktopWorkerScope {
   postMessage(message: DesktopWorkerToMainMessage, transfer?: Transferable[]): void;
@@ -30,6 +30,8 @@ let activeSessionId = 0;
 let sessionMode: 'v2' | 'v1' = 'v2';
 let activeEpoch = 0;
 let needKeyframe = true;
+const KEYFRAME_REQUEST_THROTTLE_MS = 1500;
+let lastKeyframeRequestAt = 0;
 let configuring = false;
 let configGen = 0;
 let activeDecoder: VideoDecoder | null = null;
@@ -74,6 +76,7 @@ function resetSessionState(): void {
   configuring = false;
   activeEpoch = 0;
   needKeyframe = true;
+  lastKeyframeRequestAt = 0;
   lastCodecConfig = null;
   pendingFrames = [];
   jpegBusy = false;
@@ -121,19 +124,36 @@ function emitMetricsIfChanged(sessionId: number, h: DesktopV2Header): void {
   post({ type: 'frame_metrics', sessionId, metrics });
 }
 
+function requestKeyframeThrottled(
+  sessionId: number,
+  extra?: { dropped?: boolean; congested?: boolean }
+): void {
+  const now = performance.now();
+  if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < KEYFRAME_REQUEST_THROTTLE_MS) {
+    return;
+  }
+  lastKeyframeRequestAt = now;
+  post({ type: 'request_keyframe', sessionId, ...extra });
+}
+
 function submitV2FrameToDecoder(sessionId: number, header: DesktopV2Header, payload: Uint8Array): void {
   if (sessionId !== activeSessionId) return;
   const dec = activeDecoder;
   if (!dec || dec.state !== 'configured') return;
   const isKey = (header.flags & DesktopV2Flag.Key) !== 0;
   const isIdle = (header.flags & DesktopV2Flag.IdleHeartbeat) !== 0;
-  if (needKeyframe && !isKey) return;
+  if (needKeyframe && !isKey) {
+    requestKeyframeThrottled(sessionId);
+    return;
+  }
   if (!isKey && dec.decodeQueueSize > 3) {
     needKeyframe = true;
+    lastKeyframeRequestAt = performance.now();
     post({ type: 'request_keyframe', sessionId, dropped: true });
     return;
   }
   needKeyframe = false;
+  if (isKey) lastKeyframeRequestAt = 0;
   const ts = header.ptsUs;
   lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
   if (submittedAtByTs.size > 32) {
@@ -509,7 +529,10 @@ function handleV1Packet(sessionId: number, buf: ArrayBuffer): void {
   if (kind !== 0x02 && kind !== 0x03 && kind !== 0x04 && kind !== 0x05) return;
   const isKey = kind === 0x02 || kind === 0x04;
   const isHevcPkt = kind === 0x04 || kind === 0x05;
-  if (needKeyframe && !isKey) return;
+  if (needKeyframe && !isKey) {
+    requestKeyframeThrottled(sessionId);
+    return;
+  }
   const payload = bytes.subarray(1);
   if (isKey) {
     const mw = v1CurWidth || 1280;
@@ -531,10 +554,12 @@ function handleV1Packet(sessionId: number, buf: ArrayBuffer): void {
   if (!dec || dec.state !== 'configured') return;
   if (!isKey && dec.decodeQueueSize > 3) {
     needKeyframe = true;
+    lastKeyframeRequestAt = performance.now();
     post({ type: 'request_keyframe', sessionId, congested: true });
     return;
   }
   needKeyframe = false;
+  if (isKey) lastKeyframeRequestAt = 0;
   v1TsCounter += Math.round(1_000_000 / Math.max(1, v1StreamFps));
   try {
     dec.decode(

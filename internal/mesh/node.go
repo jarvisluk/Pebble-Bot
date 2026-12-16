@@ -566,7 +566,7 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 
 const (
 	directDialStagger           = 25 * time.Millisecond
-	fallbackDelayLAN            = 150 * time.Millisecond
+	fallbackDelayLAN            = 400 * time.Millisecond
 	fallbackDelayWAN            = 300 * time.Millisecond
 	fallbackDelayRecentIndirect = 25 * time.Millisecond
 	recentIndirectPathTTL       = 5 * time.Minute
@@ -955,6 +955,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 	directTargets := make([]*net.UDPAddr, 0, len(addrs))
 	directRaws := make([]string, 0, len(addrs))
 	allDirectLAN := len(addrs) > 0
+	hasLANTarget := false
 	var resolveErr error
 	for _, rawAddr := range addrs {
 		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
@@ -962,7 +963,9 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			resolveErr = rerr
 			continue
 		}
-		if udpAddr == nil || udpAddr.IP == nil || !IsPrivateOrLoopbackIP(udpAddr.IP) {
+		if udpAddr != nil && udpAddr.IP != nil && IsPrivateOrLoopbackIP(udpAddr.IP) {
+			hasLANTarget = true
+		} else {
 			allDirectLAN = false
 		}
 		directTargets = append(directTargets, udpAddr)
@@ -994,7 +997,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			isLAN := target != nil && target.IP != nil && IsPrivateOrLoopbackIP(target.IP)
 			go func() {
 				defer directRem.Done()
-				if idx > 0 {
+				if !isLAN && idx > 0 {
 					stagger := time.Duration(idx) * directDialStagger
 					if n.directDialTimeout > 0 && stagger > n.directDialTimeout/2 {
 						stagger = n.directDialTimeout / 2
@@ -1045,10 +1048,12 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		go func() {
 			if len(directTargets) > 0 {
 				delay := fallbackDelayLAN
-				if n.recentIndirectPath(peer) {
-					delay = fallbackDelayRecentIndirect
-				} else if !allDirectLAN {
-					delay = fallbackDelayWAN
+				if !hasLANTarget {
+					if n.recentIndirectPath(peer) {
+						delay = fallbackDelayRecentIndirect
+					} else {
+						delay = fallbackDelayWAN
+					}
 				}
 				if n.directDialTimeout > 0 && delay > n.directDialTimeout/2 {
 					delay = n.directDialTimeout / 2
@@ -1206,11 +1211,34 @@ func (n *Node) registerConn(peer PeerID, conn *quic.Conn) {
 		_ = conn.CloseWithError(errCodeNodeClosing, "node closing")
 		return
 	}
-	n.conns[peer], n.allConns[conn] = conn, struct{}{}
+	existing := n.conns[peer]
+	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr())
+	if !keepExisting {
+		n.conns[peer] = conn
+	}
+	n.allConns[conn] = struct{}{}
 	n.mu.Unlock()
 	n.wg.Add(2)
 	go n.acceptStreamsLoop(peer, conn)
 	go n.acceptDatagramsLoop(peer, conn)
+}
+func (n *Node) EvictPeerConn(peer PeerID, stale *quic.Conn) bool {
+	if n == nil || peer.IsZero() {
+		return false
+	}
+	n.mu.Lock()
+	cur := n.conns[peer]
+	if cur == nil || (stale != nil && cur != stale) {
+		n.mu.Unlock()
+		return false
+	}
+	delete(n.conns, peer)
+	delete(n.allConns, cur)
+	n.mu.Unlock()
+	go func(c *quic.Conn) {
+		_ = c.CloseWithError(errCodeNodeClosing, "evicted stale peer connection")
+	}(cur)
+	return true
 }
 func (n *Node) evictConn(peer PeerID, conn *quic.Conn) {
 	n.mu.Lock()

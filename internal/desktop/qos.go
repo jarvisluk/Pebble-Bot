@@ -79,7 +79,7 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 		return "high", 6500, "ultra", 25000
 	case TransportLAN:
 		if maxViewportDim == 0 || maxViewportDim > 2560 {
-			return "ultra", 30000, "ultra", 50000
+			return "high", 16000, "ultra", 50000
 		}
 		if maxViewportDim > 1920 {
 			return "high", 16000, "ultra", 40000

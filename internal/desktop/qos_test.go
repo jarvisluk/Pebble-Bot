@@ -57,9 +57,9 @@ func TestQoSControllerLANRampUpToHighAndUltra(t *testing.T) {
 	now := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 	lanUnconstrained := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportLAN, MaxViewportDim: 0, Now: clock})
-	tbLazyF(t, lanUnconstrained.CurrentPreset() != "ultra" || lanUnconstrained.CurrentBitrateKbps() != 30000, "LAN unconstrained auto initial = (%s, %d), want (ultra, 30000)", func() []any { return []any{lanUnconstrained.CurrentPreset(), lanUnconstrained.CurrentBitrateKbps()} })
+	tbLazyF(t, lanUnconstrained.CurrentPreset() != "high" || lanUnconstrained.CurrentBitrateKbps() != 16000, "LAN unconstrained auto initial = (%s, %d), want (high, 16000)", func() []any { return []any{lanUnconstrained.CurrentPreset(), lanUnconstrained.CurrentBitrateKbps()} })
 	_ = lanUnconstrained.OnFrameWrite(5*time.Millisecond, true, 200_000)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 6; i++ {
 		now = now.Add(2100 * time.Millisecond)
 		_ = lanUnconstrained.OnFrameWrite(3*time.Millisecond, false, 40_000)
 	}

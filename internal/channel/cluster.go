@@ -205,6 +205,77 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 		s.wakeFleetHeartbeat()
 	}
 }
+func addrSetsEqualIgnoreOrder(a, b []string) bool {
+	setA := make(map[string]struct{}, len(a))
+	for _, raw := range a {
+		if s := strings.ToLower(strings.TrimSpace(raw)); s != "" {
+			setA[s] = struct{}{}
+		}
+	}
+	setB := make(map[string]struct{}, len(b))
+	for _, raw := range b {
+		if s := strings.ToLower(strings.TrimSpace(raw)); s != "" {
+			setB[s] = struct{}{}
+		}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for k := range setA {
+		if _, ok := setB[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+func lanAddrsOnly(addrs []string) []string {
+	out := make([]string, 0, len(addrs))
+	for _, raw := range addrs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		host := s
+		if h, _, err := net.SplitHostPort(s); err == nil {
+			host = h
+		}
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && mesh.IsPrivateOrLoopbackIP(ip) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+func remoteAddrIPInList(remote net.Addr, addrs []string) bool {
+	if remote == nil || len(addrs) == 0 {
+		return false
+	}
+	var curIP net.IP
+	switch a := remote.(type) {
+	case *net.UDPAddr:
+		curIP = a.IP
+	case *net.TCPAddr:
+		curIP = a.IP
+	default:
+		host := strings.TrimSpace(remote.String())
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		curIP = net.ParseIP(strings.Trim(host, "[]"))
+	}
+	if curIP == nil {
+		return false
+	}
+	for _, raw := range addrs {
+		host := strings.TrimSpace(raw)
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.Equal(curIP) {
+			return true
+		}
+	}
+	return false
+}
 func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	if s == nil || s.hub == nil || len(discovered.Addrs) == 0 {
 		return
@@ -222,14 +293,21 @@ func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 		return
 	}
 	prevAddrs := mn.PeerAddrs(pid)
-	addrChanged := len(prevAddrs) == 0 || !strings.EqualFold(prevAddrs[0], discovered.Addrs[0])
-	mn.AddPeer(pid, discovered.Addrs...)
+	addrChanged := len(prevAddrs) == 0 || !addrSetsEqualIgnoreOrder(lanAddrsOnly(prevAddrs), discovered.Addrs)
+	curRemote := mn.PeerRemoteAddr(pid)
+	curClass := tunnel.ClassifyMeshRemoteAddr(curRemote)
+	aliveDirectLAN := curRemote != nil && (curClass == tunnel.ClassLAN || curClass == tunnel.ClassLoopback)
+	aliveDirectLANStillValid := aliveDirectLAN && remoteAddrIPInList(curRemote, discovered.Addrs)
+	if aliveDirectLANStillValid {
+		mn.AddPeerHint(pid, discovered.Addrs...)
+	} else {
+		mn.AddPeer(pid, discovered.Addrs...)
+	}
 	s.fleetObsMu.Lock()
 	obs := s.fleetPeerObs[peerCfg.ID]
 	s.fleetObsMu.Unlock()
-	curRemote := mn.PeerRemoteAddr(pid)
-	needsDirectUpgrade := curRemote != nil && tunnel.ClassifyMeshRemoteAddr(curRemote) != tunnel.ClassLAN && tunnel.ClassifyMeshRemoteAddr(curRemote) != tunnel.ClassLoopback
-	if !obs.Online || addrChanged {
+	needsDirectUpgrade := curRemote != nil && !aliveDirectLAN
+	if !obs.Online || (addrChanged && !aliveDirectLANStillValid) {
 		s.peerPool().evictMeshPeer(pid)
 		s.wakeFleetHeartbeat()
 	}
