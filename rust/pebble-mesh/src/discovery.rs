@@ -1,0 +1,593 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
+
+use blake2::digest::{Update, VariableOutput};
+use blake2::Blake2bVar;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::identity::{format_peer_link, PeerId};
+use crate::MeshError;
+
+pub const MDNS_SERVICE_TYPE: &str = "_pebble._tcp.local.";
+pub const MDNS_MULTICAST_IP4: &str = "224.0.0.251";
+pub const MDNS_PORT: u16 = 5353;
+pub const MDNS_DEFAULT_TTL: u32 = 120;
+pub const SAS_DOMAIN_SEP: &str = "pebble-lan-sas-v1";
+
+const DNS_TYPE_A: u16 = 1;
+const DNS_TYPE_PTR: u16 = 12;
+const DNS_TYPE_TXT: u16 = 16;
+const DNS_TYPE_AAAA: u16 = 28;
+const DNS_TYPE_SRV: u16 = 33;
+const DNS_CLASS_IN: u16 = 1;
+
+#[derive(Clone, Debug, Default)]
+pub struct LanServiceInfo {
+    pub peer_id: String,
+    pub mesh_id: String,
+    pub host_id: String,
+    pub name: String,
+    pub priority_tier: String,
+    pub mesh_port: u16,
+    pub http_port: u16,
+    pub version: String,
+    pub ips: Vec<Ipv4Addr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanDiscoveredPeer {
+    pub peer_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mesh_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub priority_tier: String,
+    pub mesh_port: u16,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub http_port: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    pub addrs: Vec<String>,
+    pub mesh_link: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_seen_at: String,
+}
+
+fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
+/// Computes the 6-digit Short Authentication String (`"123 456"`) matching Go `ComputeSASCode`.
+pub fn compute_sas_code(inviter_peer_id: &str, joiner_peer_id: &str, nonce: &str) -> String {
+    let mut hasher = Blake2bVar::new(32).expect("valid blake2b output size");
+    hasher.update(SAS_DOMAIN_SEP.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(inviter_peer_id.trim().to_lowercase().as_bytes());
+    hasher.update(&[0]);
+    hasher.update(joiner_peer_id.trim().to_lowercase().as_bytes());
+    hasher.update(&[0]);
+    hasher.update(nonce.trim().as_bytes());
+    let mut sum = [0u8; 32];
+    hasher.finalize_variable(&mut sum).expect("blake2b finalize");
+    let val = u32::from_be_bytes([sum[0], sum[1], sum[2], sum[3]]) % 1_000_000;
+    format!("{:03} {:03}", val / 1000, val % 1000)
+}
+
+/// Derives the 12-hex-char Mesh ID matching Go `MeshIDFromSeed`.
+pub fn mesh_id_from_seed(seed: &str) -> String {
+    let s = seed.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut hasher = Blake2bVar::new(32).expect("valid blake2b output size");
+    hasher.update(format!("pebble-mesh-id-v1:{}", s.to_lowercase()).as_bytes());
+    let mut sum = [0u8; 32];
+    hasher.finalize_variable(&mut sum).expect("blake2b finalize");
+    hex::encode(&sum[..6])
+}
+
+fn sanitize_dns_label(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if ch == ' ' {
+            out.push('-');
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '-' || c == '_');
+    if trimmed.is_empty() {
+        "pebble".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn encode_dns_name(buf: &mut Vec<u8>, name: &str) -> Result<(), MeshError> {
+    let trimmed = name.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        buf.push(0);
+        return Ok(());
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(MeshError::InvalidDiscoveryPacket(format!(
+                "invalid dns label {label:?}"
+            )));
+        }
+        buf.push(label.len() as u8);
+        buf.extend_from_slice(label.as_bytes());
+    }
+    buf.push(0);
+    Ok(())
+}
+
+fn decode_dns_name(msg: &[u8], offset: usize) -> Result<(String, usize), MeshError> {
+    if offset >= msg.len() {
+        return Err(MeshError::InvalidDiscoveryPacket(
+            "dns name offset out of range".into(),
+        ));
+    }
+    let mut labels = Vec::new();
+    let mut cur = offset;
+    let mut next_offset: Option<usize> = None;
+    let mut jumps = 0u8;
+
+    loop {
+        if cur >= msg.len() {
+            return Err(MeshError::InvalidDiscoveryPacket("truncated dns name".into()));
+        }
+        let len = msg[cur] as usize;
+        if len == 0 {
+            let end = next_offset.unwrap_or(cur + 1);
+            let full = if labels.is_empty() {
+                ".".to_string()
+            } else {
+                format!("{}.", labels.join("."))
+            };
+            return Ok((full, end));
+        }
+        if (len & 0xC0) == 0xC0 {
+            if cur + 1 >= msg.len() {
+                return Err(MeshError::InvalidDiscoveryPacket("truncated dns pointer".into()));
+            }
+            let ptr = (u16::from_be_bytes([msg[cur], msg[cur + 1]]) & 0x3FFF) as usize;
+            if ptr >= msg.len() {
+                return Err(MeshError::InvalidDiscoveryPacket("invalid dns pointer".into()));
+            }
+            if next_offset.is_none() {
+                next_offset = Some(cur + 2);
+            }
+            cur = ptr;
+            jumps += 1;
+            if jumps > 16 {
+                return Err(MeshError::InvalidDiscoveryPacket("dns pointer loop".into()));
+            }
+            continue;
+        }
+        cur += 1;
+        if cur + len > msg.len() {
+            return Err(MeshError::InvalidDiscoveryPacket("truncated dns label".into()));
+        }
+        labels.push(String::from_utf8_lossy(&msg[cur..cur + len]).to_string());
+        cur += len;
+    }
+}
+
+fn write_dns_rr(
+    buf: &mut Vec<u8>,
+    name: &str,
+    rr_type: u16,
+    rr_class: u16,
+    ttl: u32,
+    rdata: &[u8],
+) -> Result<(), MeshError> {
+    encode_dns_name(buf, name)?;
+    buf.extend_from_slice(&rr_type.to_be_bytes());
+    buf.extend_from_slice(&rr_class.to_be_bytes());
+    buf.extend_from_slice(&ttl.to_be_bytes());
+    buf.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+    buf.extend_from_slice(rdata);
+    Ok(())
+}
+
+fn encode_mdns_txt(kv: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    for (k, v) in kv {
+        if k.trim().is_empty() || v.trim().is_empty() {
+            continue;
+        }
+        let mut entry = format!("{k}={v}");
+        if entry.len() > 255 {
+            entry.truncate(255);
+        }
+        buf.push(entry.len() as u8);
+        buf.extend_from_slice(entry.as_bytes());
+    }
+    if buf.is_empty() {
+        buf.push(0);
+    }
+    buf
+}
+
+fn decode_mdns_txt(rdata: &[u8]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut i = 0;
+    while i < rdata.len() {
+        let n = rdata[i] as usize;
+        i += 1;
+        if n == 0 {
+            continue;
+        }
+        if i + n > rdata.len() {
+            break;
+        }
+        let item = String::from_utf8_lossy(&rdata[i..i + n]);
+        i += n;
+        if let Some((k, v)) = item.split_once('=') {
+            let k = k.trim().to_lowercase();
+            if !k.is_empty() {
+                out.insert(k, v.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Builds an mDNS PTR query packet for `_pebble._tcp.local.` matching Go `BuildMDNSQueryPacket`.
+pub fn build_mdns_query_packet(
+    service_type: Option<&str>,
+    unicast_response: bool,
+) -> Result<Vec<u8>, MeshError> {
+    let svc = service_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(MDNS_SERVICE_TYPE);
+    let mut buf = Vec::with_capacity(64);
+    let mut hdr = [0u8; 12];
+    hdr[4..6].copy_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    buf.extend_from_slice(&hdr);
+    encode_dns_name(&mut buf, svc)?;
+    let qclass = if unicast_response {
+        DNS_CLASS_IN | 0x8000
+    } else {
+        DNS_CLASS_IN
+    };
+    buf.extend_from_slice(&DNS_TYPE_PTR.to_be_bytes());
+    buf.extend_from_slice(&qclass.to_be_bytes());
+    Ok(buf)
+}
+
+/// Builds an mDNS announcement response packet matching Go `BuildMDNSResponsePacket`.
+pub fn build_mdns_response_packet(info: &LanServiceInfo, ttl: u32) -> Result<Vec<u8>, MeshError> {
+    let peer_id = info.peer_id.trim();
+    if peer_id.is_empty() {
+        return Err(MeshError::InvalidDiscoveryPacket(
+            "peer id is required for mdns announcement".into(),
+        ));
+    }
+    if info.mesh_port == 0 {
+        return Err(MeshError::InvalidDiscoveryPacket(
+            "valid mesh port is required for mdns announcement".into(),
+        ));
+    }
+    let short_id = if peer_id.len() > 10 {
+        &peer_id[..10]
+    } else {
+        peer_id
+    };
+    let label_base = sanitize_dns_label(&info.name);
+    let mut instance_label = format!("{label_base}-{short_id}");
+    if instance_label.len() > 63 {
+        instance_label.truncate(63);
+    }
+    let instance_name = format!("{instance_label}.{MDNS_SERVICE_TYPE}");
+    let host_target = format!("pebble-{}.local.", sanitize_dns_label(short_id));
+
+    let mut txt = BTreeMap::new();
+    txt.insert("v".into(), "1".into());
+    txt.insert("peer".into(), peer_id.to_string());
+    txt.insert(
+        "name".into(),
+        if info.name.trim().is_empty() {
+            "Pebble".into()
+        } else {
+            info.name.trim().to_string()
+        },
+    );
+    txt.insert("mport".into(), info.mesh_port.to_string());
+    if !info.mesh_id.trim().is_empty() {
+        txt.insert("mesh".into(), info.mesh_id.trim().to_string());
+    }
+    if !info.host_id.trim().is_empty() {
+        txt.insert("host".into(), info.host_id.trim().to_string());
+    }
+    if !info.priority_tier.trim().is_empty() {
+        txt.insert("tier".into(), info.priority_tier.trim().to_string());
+    }
+    if info.http_port > 0 {
+        txt.insert("hport".into(), info.http_port.to_string());
+    }
+    if !info.version.trim().is_empty() {
+        txt.insert("ver".into(), info.version.trim().to_string());
+    }
+
+    let mut ptr_rdata = Vec::new();
+    encode_dns_name(&mut ptr_rdata, &instance_name)?;
+
+    let srv_port = if info.http_port > 0 {
+        info.http_port
+    } else {
+        info.mesh_port
+    };
+    let mut srv_rdata = Vec::new();
+    srv_rdata.extend_from_slice(&[0u8; 4]); // priority=0, weight=0
+    srv_rdata.extend_from_slice(&srv_port.to_be_bytes());
+    encode_dns_name(&mut srv_rdata, &host_target)?;
+
+    let txt_rdata = encode_mdns_txt(&txt);
+    let an_count = (3 + info.ips.len()) as u16;
+
+    let mut buf = Vec::with_capacity(256);
+    let mut hdr = [0u8; 12];
+    hdr[2..4].copy_from_slice(&0x8400u16.to_be_bytes()); // QR=1, AA=1
+    hdr[6..8].copy_from_slice(&an_count.to_be_bytes());
+    buf.extend_from_slice(&hdr);
+
+    write_dns_rr(
+        &mut buf,
+        MDNS_SERVICE_TYPE,
+        DNS_TYPE_PTR,
+        DNS_CLASS_IN,
+        ttl,
+        &ptr_rdata,
+    )?;
+    write_dns_rr(
+        &mut buf,
+        &instance_name,
+        DNS_TYPE_SRV,
+        DNS_CLASS_IN | 0x8000,
+        ttl,
+        &srv_rdata,
+    )?;
+    write_dns_rr(
+        &mut buf,
+        &instance_name,
+        DNS_TYPE_TXT,
+        DNS_CLASS_IN | 0x8000,
+        ttl,
+        &txt_rdata,
+    )?;
+    for ip4 in &info.ips {
+        write_dns_rr(
+            &mut buf,
+            &host_target,
+            DNS_TYPE_A,
+            DNS_CLASS_IN | 0x8000,
+            ttl,
+            &ip4.octets(),
+        )?;
+    }
+
+    Ok(buf)
+}
+
+/// Parses an mDNS response packet into `LanDiscoveredPeer` records matching Go `ParseMDNSResponsePacket`.
+pub fn parse_mdns_response_packet(
+    pkt: &[u8],
+    src_ip: Option<IpAddr>,
+) -> Option<Vec<LanDiscoveredPeer>> {
+    if pkt.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if (flags & 0x8000) == 0 {
+        return None;
+    }
+    let qd_count = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let an_count = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    let ns_count = u16::from_be_bytes([pkt[8], pkt[9]]) as usize;
+    let ar_count = u16::from_be_bytes([pkt[10], pkt[11]]) as usize;
+    let mut offset = 12usize;
+
+    for _ in 0..qd_count {
+        let (_, next) = decode_dns_name(pkt, offset).ok()?;
+        if next + 4 > pkt.len() {
+            return None;
+        }
+        offset = next + 4;
+    }
+
+    let mut ptrs: HashMap<String, u32> = HashMap::new();
+    let mut srvs: HashMap<String, (String, u16)> = HashMap::new();
+    let mut txts: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut hosts: HashMap<String, Vec<IpAddr>> = HashMap::new();
+
+    for _ in 0..(an_count + ns_count + ar_count) {
+        let Ok((name, next)) = decode_dns_name(pkt, offset) else {
+            break;
+        };
+        if next + 10 > pkt.len() {
+            break;
+        }
+        let rr_type = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        let ttl = u32::from_be_bytes([pkt[next + 4], pkt[next + 5], pkt[next + 6], pkt[next + 7]]);
+        let rd_len = u16::from_be_bytes([pkt[next + 8], pkt[next + 9]]) as usize;
+        let rdata_start = next + 10;
+        if rdata_start + rd_len > pkt.len() {
+            break;
+        }
+        let rdata = &pkt[rdata_start..rdata_start + rd_len];
+        offset = rdata_start + rd_len;
+        let lower_name = name.to_lowercase();
+
+        match rr_type {
+            DNS_TYPE_PTR => {
+                if lower_name == MDNS_SERVICE_TYPE.to_lowercase() {
+                    if let Ok((target, _)) = decode_dns_name(pkt, rdata_start) {
+                        ptrs.insert(target.to_lowercase(), ttl);
+                    }
+                }
+            }
+            DNS_TYPE_SRV if rd_len >= 6 => {
+                let port = u16::from_be_bytes([rdata[4], rdata[5]]);
+                if let Ok((target, _)) = decode_dns_name(pkt, rdata_start + 6) {
+                    srvs.insert(lower_name, (target.to_lowercase(), port));
+                }
+            }
+            DNS_TYPE_TXT => {
+                txts.insert(lower_name, decode_mdns_txt(rdata));
+            }
+            DNS_TYPE_A if rd_len == 4 => {
+                let ip = IpAddr::V4(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]));
+                hosts.entry(lower_name).or_default().push(ip);
+            }
+            DNS_TYPE_AAAA if rd_len == 16 => {
+                let mut octets = [0u8; 16];
+                octets.copy_from_slice(rdata);
+                let v6 = std::net::Ipv6Addr::from(octets);
+                if (v6.segments()[0] & 0xffc0) != 0xfe80 {
+                    hosts.entry(lower_name).or_default().push(IpAddr::V6(v6));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let svc_suffix = format!(".{}", MDNS_SERVICE_TYPE.to_lowercase());
+    let mut candidates: HashSet<String> = ptrs.keys().cloned().collect();
+    for inst in txts.keys() {
+        if inst.ends_with(&svc_suffix) {
+            candidates.insert(inst.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    let mut out = Vec::new();
+    for inst in candidates {
+        if ptrs.get(&inst).copied() == Some(0) {
+            continue;
+        }
+        let Some(kv) = txts.get(&inst) else { continue };
+        let Some(peer_str) = kv.get("peer").map(|s| s.trim()) else {
+            continue;
+        };
+        let Ok(pid) = PeerId::parse(peer_str) else {
+            continue;
+        };
+        let mut mesh_port = kv
+            .get("mport")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let http_port = kv
+            .get("hport")
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let srv = srvs.get(&inst);
+        if mesh_port == 0 {
+            if let Some((_, p)) = srv {
+                mesh_port = *p;
+            }
+        }
+        if mesh_port == 0 {
+            continue;
+        }
+        let mut ips = Vec::new();
+        if let Some((target, _)) = srv {
+            if let Some(list) = hosts.get(target) {
+                ips.extend(list.iter().copied());
+            }
+        }
+        if ips.is_empty() {
+            if let Some(ip) = src_ip {
+                ips.push(ip);
+            }
+        }
+        let mut addrs = Vec::new();
+        let mut seen = HashSet::new();
+        for ip in ips {
+            let addr = match ip {
+                IpAddr::V4(v4) => format!("{v4}:{mesh_port}"),
+                IpAddr::V6(v6) => format!("[{v6}]:{mesh_port}"),
+            };
+            if seen.insert(addr.clone()) {
+                addrs.push(addr);
+            }
+        }
+        let primary_addr = addrs.first().map(|s| s.as_str()).unwrap_or("");
+        let mesh_link = format_peer_link(pid, primary_addr);
+        out.push(LanDiscoveredPeer {
+            peer_id: pid.to_string(),
+            mesh_id: kv.get("mesh").cloned().unwrap_or_default(),
+            host_id: kv.get("host").cloned().unwrap_or_default(),
+            name: kv
+                .get("name")
+                .cloned()
+                .unwrap_or_else(|| "Pebble".to_string()),
+            priority_tier: kv.get("tier").cloned().unwrap_or_default(),
+            mesh_port,
+            http_port,
+            version: kv.get("ver").cloned().unwrap_or_default(),
+            addrs,
+            mesh_link,
+            last_seen_at: now_str.clone(),
+        });
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::Identity;
+
+    #[test]
+    fn mdns_announcement_roundtrip_and_sas_determinism() {
+        let id = Identity::generate().unwrap();
+        let info = LanServiceInfo {
+            peer_id: id.peer_id().to_string(),
+            mesh_id: mesh_id_from_seed("cluster-alpha"),
+            host_id: "mac-mini".into(),
+            name: "Mac Mini".into(),
+            priority_tier: "primary".into(),
+            mesh_port: 9443,
+            http_port: 8080,
+            version: "0.1.0".into(),
+            ips: vec![Ipv4Addr::new(192, 168, 1, 42)],
+        };
+        let pkt = build_mdns_response_packet(&info, MDNS_DEFAULT_TTL).unwrap();
+        let peers = parse_mdns_response_packet(&pkt, None).expect("parsed peer");
+        assert_eq!(peers.len(), 1);
+        let p = &peers[0];
+        assert_eq!(p.peer_id, info.peer_id);
+        assert_eq!(p.mesh_id, info.mesh_id);
+        assert_eq!(p.host_id, "mac-mini");
+        assert_eq!(p.name, "Mac Mini");
+        assert_eq!(p.mesh_port, 9443);
+        assert_eq!(p.http_port, 8080);
+        assert_eq!(p.addrs, vec!["192.168.1.42:9443".to_string()]);
+
+        let query = build_mdns_query_packet(None, false).unwrap();
+        assert!(query.len() > 12);
+
+        let sas1 = compute_sas_code(&info.peer_id, &info.peer_id, "nonce-1");
+        let sas2 = compute_sas_code(&info.peer_id.to_uppercase(), &info.peer_id, "nonce-1");
+        assert_eq!(sas1, sas2);
+        assert_eq!(sas1.len(), 7); // "NNN NNN"
+    }
+}

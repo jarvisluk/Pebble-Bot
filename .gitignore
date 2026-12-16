@@ -33,3 +33,8 @@ build/apple-ios-device/
 build/.metadata_never_index
 build/.stamps/
 xcuserdata/
+
+# Rust workspace build artifacts
+rust/target/
+!rust/**/src/bin/
+rust/target-*/
