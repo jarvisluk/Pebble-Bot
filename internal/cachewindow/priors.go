@@ -72,9 +72,46 @@ func LookupPrior(target Target) PriorSpec {
 	}
 	switch resolvedProvider {
 	case "anthropic":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+		if m == "" || m == defaultModel || isClaudeModelToken(m) {
+			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+		}
+		if inferred := inferProviderFromModelPrefix(m); inferred != "" && inferred != "anthropic" {
+			return lookupImplicitProviderPrior(h, inferred, m)
+		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 	case "bedrock", "vertex":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+		if isClaudeModelToken(m) || ((m == "" || m == defaultModel) && h == "claude") {
+			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+		}
+		if inferred := inferProviderFromModelPrefix(m); inferred != "" && inferred != "anthropic" {
+			return lookupImplicitProviderPrior(h, inferred, m)
+		}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
+	case "deepseek", "openai", "google", "gemini":
+		return lookupImplicitProviderPrior(h, resolvedProvider, m)
+	}
+	if strings.Contains(resolvedProvider, "deepseek") {
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
+	}
+	return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
+}
+func isClaudeModelToken(model string) bool {
+	m := cleanToken(model)
+	if m == "" || m == defaultModel {
+		return false
+	}
+	if strings.Contains(m, "claude") {
+		return true
+	}
+	for _, alias := range []string{"sonnet", "opus", "haiku"} {
+		if m == alias || strings.HasPrefix(m, alias+"-") || strings.HasPrefix(m, alias+"[") {
+			return true
+		}
+	}
+	return false
+}
+func lookupImplicitProviderPrior(h, resolvedProvider, m string) PriorSpec {
+	switch resolvedProvider {
 	case "deepseek":
 		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	case "openai":
@@ -92,11 +129,9 @@ func LookupPrior(target Target) PriorSpec {
 			}
 		}
 		return PriorSpec{TTLSec: ttl, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
+	default:
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 	}
-	if strings.Contains(resolvedProvider, "deepseek") {
-		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
-	}
-	return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 }
 func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	prior, fallback := LookupPrior(in.Target), in.FallbackTTLSec

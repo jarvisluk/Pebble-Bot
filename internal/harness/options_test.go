@@ -112,8 +112,8 @@ func TestModelOptionDescriptorsOfBuiltins(t *testing.T) {
 
 func TestSessionContextHarnessAutoRotate(t *testing.T) {
 	var nilSC *config.SessionContextConfig
-	if !nilSC.IsAutoRotateForHarness("claude") {
-		t.Fatal("nil SessionContextConfig should default autoRotate=true")
+	if nilSC.IsAutoRotateForHarness("claude") {
+		t.Fatal("nil SessionContextConfig should default autoRotate=false")
 	}
 	base := &config.SessionContextConfig{
 		HarnessAutoRotate: map[string]bool{"claude": false, "codex": true},
@@ -121,17 +121,30 @@ func TestSessionContextHarnessAutoRotate(t *testing.T) {
 	if base.IsAutoRotateForHarness("claude") {
 		t.Fatal("expected claude autoRotate=false")
 	}
-	if !base.IsAutoRotateForHarness("codex") || !base.IsAutoRotateForHarness("pi") {
-		t.Fatal("expected codex=true and unspecified pi=true")
+	if !base.IsAutoRotateForHarness("codex") || base.IsAutoRotateForHarness("pi") {
+		t.Fatal("expected codex=true and unspecified pi=false")
 	}
 	merged := base.Merge(&config.SessionContextConfig{
-		HarnessAutoRotate: map[string]bool{"pi": false},
+		HarnessAutoRotate: map[string]bool{"pi": true},
 	})
-	if merged.IsAutoRotateForHarness("claude") || merged.IsAutoRotateForHarness("pi") || !merged.IsAutoRotateForHarness("codex") {
+	if merged.IsAutoRotateForHarness("claude") || !merged.IsAutoRotateForHarness("pi") || !merged.IsAutoRotateForHarness("codex") {
 		t.Fatalf("unexpected merged HarnessAutoRotate: %+v", merged.HarnessAutoRotate)
 	}
 	cleared := merged.Merge(&config.SessionContextConfig{ClearHarnessAutoRotate: true})
-	if len(cleared.HarnessAutoRotate) != 0 || !cleared.IsAutoRotateForHarness("claude") {
+	if len(cleared.HarnessAutoRotate) != 0 || cleared.IsAutoRotateForHarness("codex") {
 		t.Fatalf("expected ClearHarnessAutoRotate to reset map, got %+v", cleared.HarnessAutoRotate)
+	}
+}
+
+func TestClaudeProviderFromEnvProcessFallback(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	t.Setenv("ANTHROPIC_BASE_URL", "https://open.bigmodel.cn/api/anthropic")
+	if got := claudeProviderFromEnv(); got != "open.bigmodel.cn" {
+		t.Fatalf("claudeProviderFromEnv() = %q, want open.bigmodel.cn", got)
+	}
+	if got := claudeProviderFromEnv(map[string]string{"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}); got != "anthropic" {
+		t.Fatalf("explicit bot env should override process env, got %q", got)
 	}
 }

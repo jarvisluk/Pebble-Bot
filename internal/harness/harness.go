@@ -530,6 +530,15 @@ func claudeProviderFromEnv(envMaps ...map[string]string) string {
 	if raw := lookupEnvMaps("ANTHROPIC_BASE_URL", envMaps...); raw != "" {
 		return providerFromURLValue(raw, "anthropic", "anthropic.com")
 	}
+	if isTruthyEnv(os.Getenv("CLAUDE_CODE_USE_BEDROCK")) {
+		return "bedrock"
+	}
+	if isTruthyEnv(os.Getenv("CLAUDE_CODE_USE_VERTEX")) {
+		return "vertex"
+	}
+	if raw := strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")); raw != "" {
+		return providerFromURLValue(raw, "anthropic", "anthropic.com")
+	}
 	if cfgDir := claudeConfigDir(envMaps...); cfgDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(cfgDir, "settings.json")); err == nil {
 			var doc struct {

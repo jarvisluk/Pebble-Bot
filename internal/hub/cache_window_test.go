@@ -608,7 +608,7 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		if _, found, err := h.store.GetCacheWindowProfile(target.Key()); err != nil || !found {
 			t.Fatalf("expected passive cache profile to be recorded, found=%v err=%v", found, err)
 		}
-		mockDef := &cacheTestHarness{kind: "claude", nextSpecs: []cacheTestTurnSpec{{provider: "anthropic", model: "claude-sonnet-4-5", text: "warm", usage: harness.Usage{InputTokens: 4000, CacheWriteTokens: 46000}}, {provider: "anthropic", model: "claude-sonnet-4-5", text: "rotated", usage: harness.Usage{InputTokens: 6000}}}}
+		mockDef := &cacheTestHarness{kind: "claude", nextSpecs: []cacheTestTurnSpec{{provider: "anthropic", model: "claude-sonnet-4-5", text: "warm", usage: harness.Usage{InputTokens: 4000, CacheWriteTokens: 46000}}, {provider: "anthropic", model: "claude-sonnet-4-5", text: "after idle", usage: harness.Usage{InputTokens: 50000, CacheReadTokens: 0, CacheWriteTokens: 50000}}}}
 		hDef, clockDef, clockDefMu := newCacheTestHub(t, mockDef, []config.BotConfig{{ID: "auto-bot", Name: "Auto", Harness: "claude", Model: "claude-sonnet-4-5"}}, nil)
 		tbMust(t, tbDrop1(hDef.Send(context.Background(), "auto-bot", "first", SendOptions{Source: "web"})))
 		sd1, _ := hDef.store.Get("auto-bot")
@@ -619,7 +619,7 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		setSessionTouchAt(t, hDef.store, sd1.ID, td0)
 		tbMust(t, tbDrop1(hDef.Send(context.Background(), "auto-bot", "second after 15m", SendOptions{Source: "web"})))
 		sd2, _ := hDef.store.Get("auto-bot")
-		tbFailIf(t, sd2.ID == sd1.ID, "expected nil default config to auto-rotate after cache expiry, stayed on %s", sd1.ID)
+		tbFailIf(t, sd2.ID != sd1.ID, "expected nil default config to keep auto-rotate disabled, rotated %s -> %s", sd1.ID, sd2.ID)
 	})
 }
 func TestMultiStepTurnPreservesFirstStepContextAndRotationBackfill(t *testing.T) {

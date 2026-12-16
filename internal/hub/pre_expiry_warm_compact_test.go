@@ -252,6 +252,10 @@ func TestPreExpiryWarmCompactImplicitCacheHarnessesNeverArm(t *testing.T) {
 		{name: "trae_implicit", harness: "trae", provider: "bytedance", model: "default", wantArm: false},
 		{name: "pi_openai_implicit", harness: "pi", provider: "openai", model: "openai/gpt-5", wantArm: false},
 		{name: "opencode_deepseek_implicit", harness: "opencode", provider: "deepseek", model: "deepseek/deepseek-chat", wantArm: false},
+		{name: "opencode_vertex_gemini_implicit", harness: "opencode", provider: "vertex", model: "vertex/gemini-2.5-pro", wantArm: false},
+		{name: "opencode_bedrock_nova_implicit", harness: "opencode", provider: "bedrock", model: "bedrock/amazon.nova-pro-v1:0", wantArm: false},
+		{name: "claude_non_claude_model_implicit", harness: "claude", provider: "anthropic", model: "glm-4.7", wantArm: false},
+		{name: "claude_custom_proxy_implicit", harness: "claude", provider: "open.bigmodel.cn", model: "claude-sonnet-4-5", wantArm: false},
 		{name: "pi_anthropic_explicit", harness: "pi", provider: "anthropic", model: "anthropic/claude-sonnet-4-5", wantArm: true},
 		{name: "opencode_vertex_explicit", harness: "opencode", provider: "vertex", model: "vertex/claude-sonnet-4-5", wantArm: true},
 	}
@@ -804,4 +808,74 @@ func TestPreExpiryWarmHarnessesDefaultRegistry(t *testing.T) {
 	}
 	tbFailIf(t, !set["claude"] || !set["opencode"] || !set["pi"], "expected claude, opencode, pi in PreExpiryWarmHarnesses, got %+v", got)
 	tbFailIf(t, set["codex"] || set["dsh"] || set["grok"] || set["agy"], "expected non-deterministic/non-compactable harnesses excluded, got %+v", got)
+}
+
+func TestPreExpiryWarmCompactRunsWhenAutoRotateDefaultsOff(t *testing.T) {
+	t.Parallel()
+	compactDone := make(chan struct{})
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   60000,
+					ContextWindowTokens: 200000,
+					InputTokens:         60000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "compacted",
+				usage: harness.Usage{
+					ContextUsedTokens:   18000,
+					ContextWindowTokens: 200000,
+					InputTokens:         1000,
+					CacheReadTokens:     59000,
+					FirstStep:           &harness.StepUsage{InputTokens: 1000, CacheReadTokens: 59000},
+					OutputTokens:        200,
+				},
+				onRun: func(harness.RunOptions) {
+					close(compactDone)
+				},
+			},
+		},
+	}
+	// Leave AutoRotate nil (defaults to false) and PreExpiryWarmCompact nil (defaults to true).
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	tbFailIf(t, sc.IsAutoRotate(), "expected default AutoRotate=false")
+	tbFailIf(t, !sc.IsPreExpiryWarmCompact(), "expected default PreExpiryWarmCompact=true")
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	_, err := h.HandleInput(context.Background(), "coder", "hello", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm := timers.waitArmed(t)
+	tbGotEq(t, tm.delay, 225*time.Second, "armed delay = %v, want 225s")
+
+	clockMu.Lock()
+	*clock = clock.Add(225 * time.Second)
+	clockMu.Unlock()
+	tm.fire()
+
+	select {
+	case <-compactDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-expiry warm compact with default autoRotate=false")
+	}
+	waitForBotIdleViaEvents(t, h, "coder", evCh, 2, th)
+	calls := th.getCalls()
+	tbGotEq(t, len(calls), 2, "expected 2 harness calls, got %d")
+	tbFailIf(t, calls[1].Prompt != "/compact", "expected 2nd call prompt='/compact', got %q", calls[1].Prompt)
 }
