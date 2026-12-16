@@ -91,10 +91,10 @@ type weightedObs struct {
 
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
 	filtered := obs
-	if !HasDeterministicTTL(target) && len(obs) > 0 {
+	if floor := implicitShortMissFloorSec(LookupPrior(target)); floor > 0 && len(obs) > 0 {
 		filtered = make([]Observation, 0, len(obs))
 		for _, o := range obs {
-			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < MinEffectiveTTLSec {
+			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < floor {
 				continue
 			}
 			filtered = append(filtered, o)
@@ -475,7 +475,7 @@ func DecideRotation(in RotationInput) RotationDecision {
 		}
 		return decision(true, "cache_expired")
 	}
-	if inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec; inUncertainZone && hitProb < uncertainRotateProb {
+	if inUncertainZone := !explicitTTL && in.Profile.LowerBoundSec > 0 && in.Profile.UpperBoundSec > in.Profile.LowerBoundSec && in.Profile.UpperBoundSec >= effTTL && in.IdleSec >= in.Profile.LowerBoundSec && in.IdleSec < in.Profile.UpperBoundSec; inUncertainZone && hitProb < uncertainRotateProb {
 		cCur, cSeed, readF, writeF := float64(in.CurrentContextTokens), float64(in.EstSeedTokens), resolved.ReadCostFactor, resolved.WriteCostFactor
 		zzSet(readF <= 0, &readF, keepCachedCostFactor)
 		zzSet(writeF <= 0, &writeF, missWriteCostFactor)

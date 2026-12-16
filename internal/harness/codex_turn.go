@@ -908,7 +908,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
 		baseErr := fmt.Errorf("codex failed for bot %q: %s", bot.ID, errMsg)
-		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, errMsg).Kind == ErrorKindRuntime {
+		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, errMsg).Kind == ErrorKindRuntime && isCodexThreadUnavailableErrorText(errMsg) {
 			return partial, WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", baseErr)
 		}
 		return partial, baseErr
@@ -921,7 +921,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
 		baseErr := fmt.Errorf("codex failed for bot %q: %s", bot.ID, detail)
-		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, detail).Kind == ErrorKindRuntime {
+		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, detail).Kind == ErrorKindRuntime && isCodexThreadUnavailableErrorText(detail) {
 			return partial, WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", baseErr)
 		}
 		return partial, baseErr

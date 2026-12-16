@@ -30,11 +30,81 @@ func isCodexAppServerUnsupportedErr(err error) bool {
 	return false
 }
 
+func isCodexThreadUnavailableErrorText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower,
+		"thread not found",
+		"no thread found",
+		"could not find thread",
+		"unknown thread",
+		"invalid thread",
+		"thread does not exist",
+		"no such thread",
+		"no rollout found",
+		"rollout not found",
+		"session not found",
+		"no session found",
+		"could not find session",
+		"unknown session",
+		"invalid session",
+		"session does not exist",
+		"no such session",
+		"conversation not found",
+		"no conversation found",
+		"cannot resume",
+		"failed to resume",
+		"failed to load thread",
+		"failed to load session",
+	)
+}
+
+func isCodexThreadUnavailableRPCError(rpcErr *acpRPCError) bool {
+	if rpcErr == nil {
+		return false
+	}
+	if isCodexThreadUnavailableErrorText(rpcErr.message) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(rpcErr.message))
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower, "not found", "does not exist", "invalid threadid", "invalid thread id", "invalid session id")
+}
+
+func classifyCodexThreadResumeError(sessionID string, err error, stderr string) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	switch ClassifyError(err, stderr).Kind {
+	case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindTimeout, ErrorKindCancelled:
+		return err
+	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) {
+		if isCodexThreadUnavailableRPCError(rpcErr) {
+			return WrapSessionResumeUnavailable("codex", sessionID, "thread_resume_failed", err)
+		}
+		return err
+	}
+	if isCodexThreadUnavailableErrorText(err.Error()) {
+		return WrapSessionResumeUnavailable("codex", sessionID, "thread_resume_failed", err)
+	}
+	return err
+}
+
 type codexAppProc struct {
 	*lineProc
 	acpTurnState
 	binary, workspace, threadID, model, effort, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
-	workspaceSandbox, fastMode                                                                                           bool
+	workspaceSandbox, fastMode, windowConverged                                                                          bool
+	contextWindowTokens                                                                                                  int
 	envFP                                                                                                                poolEnvFingerprint
 	readOnlyPaths                                                                                                        map[string]struct{}
 	needsInstructions, hasTotalBaseline                                                                          bool
@@ -101,11 +171,17 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 		if p.workspaceSandbox != opts.WorkspaceSandbox {
 			return false, "workspace_sandbox_changed", ""
 		}
-		if p.envFP.Digest != envFP.Digest {
-			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
-		}
 		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			return false, "read_only_paths_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			ok, diff := isDefaultContextWindowConvergence(p.envFP, envFP, p.contextWindowTokens, opts.ContextWindowTokens, p.windowConverged)
+			if !ok {
+				return false, "pool_env_digest_changed", strings.Join(diff, ",")
+			}
+			p.envFP = envFP
+			p.contextWindowTokens = opts.ContextWindowTokens
+			p.windowConverged = true
 		}
 		return true, "", ""
 	},
@@ -153,7 +229,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	initStart := time.Now()
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()
@@ -227,14 +303,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				err = formatACPTimeoutError("codex app-server", "thread/resume", codexSessionOpenTimeout, p.stderr.String(), err)
 			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-			switch ClassifyError(err, p.stderr.String()).Kind {
-			case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindTimeout, ErrorKindCancelled:
-				return err
-			}
-			return WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", err)
+			return classifyCodexThreadResumeError(opts.SessionID, err, p.stderr.String())
 		} else {
 			p.threadID = opts.SessionID
 		}

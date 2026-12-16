@@ -39,6 +39,7 @@ func (r ColdReason) IsExpectedFreshColdStart() bool {
 	switch NormalizeColdReason(string(r)) {
 	case ColdReasonNewSession,
 		ColdReasonAutoRotated,
+		ColdReasonAutoCompacted,
 		ColdReasonCrossHostSuperseded,
 		ColdReasonModelSwitched,
 		ColdReasonHarnessSwitched,

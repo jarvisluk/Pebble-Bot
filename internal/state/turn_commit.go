@@ -26,6 +26,7 @@ type TurnOutcomeCommit struct {
 	ArchiveLastError             string
 	ArchiveHandoffNote           string
 	DeleteInFlightRunID          string
+	SetPendingColdReason         ColdReason
 	EmitOutboxKind               string
 	EmitOutboxPayload            string
 }
@@ -198,6 +199,13 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	// (g) Delete completed in-flight run record.
 	if runID := strings.TrimSpace(in.DeleteInFlightRunID); runID != "" {
 		if _, err := tx.Exec(`DELETE FROM inflight_runs WHERE run_id = ?`, runID); err != nil {
+			return TurnOutcomeResult{}, err
+		}
+	}
+
+	// (g2) Optional pending cold reason for the next turn on this session.
+	if reason := NormalizeColdReason(string(in.SetPendingColdReason)); reason != ColdReasonNone && botID != "" && sessionID != "" {
+		if err := setPendingColdReasonTx(tx, botID, sessionID, reason); err != nil {
 			return TurnOutcomeResult{}, err
 		}
 	}
