@@ -138,7 +138,7 @@ else
   SIDECAR_KEY="$(stat -f '%z:%m' "$RES_BIN/pebble" 2>/dev/null || echo existing)"
 fi
 SIGN_SIG="${IDENTITY}|${RUNTIME_FLAGS}"
-BUNDLE_KEY="$(printf '%s\n' "$MODE" "$APP" "$APPLE_KEY" "$GIT_COMMIT" "$SIDECAR_KEY" "$AD_STAT" "$AB_STAT" "$BH_STAT" "$SIGN_SIG" "$VERIFY_HELPER_VERSIONS" "$AGENT_DESKTOP_VERSION" "$AGENT_BROWSER_VERSION" | shasum -a 256 | awk '{print $1}')"
+BUNDLE_KEY="$(printf '%s\n' "$MODE" "$APP" "$APPLE_KEY" "$GIT_COMMIT" "$SIDECAR_KEY" "$AD_STAT" "$AB_STAT" "$BH_STAT" "$SIGN_SIG" "$VERIFY_HELPER_VERSIONS" "$AGENT_DESKTOP_VERSION" "$AGENT_BROWSER_VERSION" "sign-dylibs-v1" | shasum -a 256 | awk '{print $1}')"
 if python3 "$ROOT/scripts/build-cache.py" fetch \
   --root "$ROOT" --namespace "macos-bundle-signed" --key "$BUNDLE_KEY" \
   --output "$APP" --stamp "$BUNDLE_STAMP" --sentinel "Contents/MacOS/Pebble"; then
@@ -316,6 +316,11 @@ else
 fi
 for name in ${RESIGN_NAMES[@]+"${RESIGN_NAMES[@]}"}; do
   codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" "$RES_BIN/$name"
+done
+for dylib in "$APP/Contents/MacOS"/*.dylib "$APP/Contents/Frameworks"/*.dylib; do
+  if [ -f "$dylib" ] && [ ! -L "$dylib" ]; then
+    codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" "$dylib"
+  fi
 done
 codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" --entitlements apps/apple/Pebble/PebbleMac.entitlements "$APP"
 if [ "$MODE" != "ui" ]; then

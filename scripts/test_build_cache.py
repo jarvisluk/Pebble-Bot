@@ -112,4 +112,7 @@ compute_hash
         self.assertIn("GenerateGitCommitAssetTask", app_gradle); self.assertIn("pebble-git-commit.txt", app_gradle); vite_cfg = (repo_root / "web/vite.config.ts").read_text(encoding="utf-8"); self.assertIn("reportCompressedSize: false", vite_cfg)
         web_pkg = (repo_root / "web/package.json").read_text(encoding="utf-8"); self.assertIn("node scripts/build.mjs", web_pkg); doc = (repo_root / "docs/rules/local-dev-and-release.md").read_text(encoding="utf-8")
         for token in ("make clean-caches", "FORCE_REBUILD=1", "make install-gc-agent"): self.assertIn(token, doc, f"local-dev-and-release.md missing {token}")
+        build_macos = (repo_root / "scripts/build-macos-app.sh").read_text(encoding="utf-8")
+        self.assertIn('"$APP/Contents/MacOS"/*.dylib', build_macos, "build-macos-app.sh must re-sign Debug *.dylib binaries before signing the app bundle")
+        self.assertLess(build_macos.index('"$APP/Contents/MacOS"/*.dylib'), build_macos.index('--entitlements apps/apple/Pebble/PebbleMac.entitlements "$APP"'), "Debug *.dylib re-signing must run before outer app bundle codesign")
 if __name__ == "__main__": unittest.main()
