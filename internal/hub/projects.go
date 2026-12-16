@@ -505,20 +505,42 @@ func (h *Hub) SnapshotLocalProjectWorkspaces(ctx context.Context) []cluster.Peer
 	if len(raw) == 0 {
 		return nil
 	}
-	out := make([]cluster.PeerWorkspace, 0, len(raw))
+	filtered := make([]config.NodeWorkspaceConfig, 0, len(raw))
 	for _, ws := range raw {
-		pid := strings.TrimSpace(ws.ProjectID)
-		if pid == "" {
+		if strings.TrimSpace(ws.ProjectID) == "" {
 			continue
 		}
+		filtered = append(filtered, ws)
+	}
+	if len(filtered) == 0 {
+		return []cluster.PeerWorkspace{}
+	}
+	probeOne := func(ws config.NodeWorkspaceConfig) cluster.PeerWorkspace {
+		pid := strings.TrimSpace(ws.ProjectID)
 		lastSync, lastErr, branch, dirty := h.getMountRuntime(pid, localID, ws.Path)
 		if b, d, isGit := project.FastProbeBranchAndDirty(ctx, ws.Path); isGit {
 			branch, dirty = b, d
 		}
 		branch = cmp.Or(branch, ws.DefaultBranch)
 		syncEnabled := ws.IsSyncEnabled()
-		out = append(out, cluster.PeerWorkspace{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: pid, DefaultBranch: ws.DefaultBranch, CurrentBranch: branch, Dirty: dirty, SyncEnabled: &syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
+		return cluster.PeerWorkspace{ID: ws.ID, Name: ws.Name, Path: ws.Path, ProjectID: pid, DefaultBranch: ws.DefaultBranch, CurrentBranch: branch, Dirty: dirty, SyncEnabled: &syncEnabled, AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr}
 	}
+	if len(filtered) == 1 {
+		return []cluster.PeerWorkspace{probeOne(filtered[0])}
+	}
+	out := make([]cluster.PeerWorkspace, len(filtered))
+	sem := make(chan struct{}, min(8, len(filtered)))
+	var wg sync.WaitGroup
+	for i, ws := range filtered {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, w config.NodeWorkspaceConfig) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[idx] = probeOne(w)
+		}(i, ws)
+	}
+	wg.Wait()
 	return out
 }
 func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig) []ProjectMountView {
