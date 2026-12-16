@@ -34,6 +34,12 @@ func (h *Hub) isClosed() bool {
 	h.closeMu.Unlock()
 	return closed
 }
+func boolPtrEqualHub(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
 func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 	if bots == nil {
 		return nil
@@ -288,7 +294,7 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 		if id == "" {
 			continue
 		}
-		snap := config.PortableBotConfig{ID: id, Name: strings.TrimSpace(b.Name), Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: config.SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: config.SanitizePortableEnvRefs(b.EnvRefs), RequiresBins: config.SanitizePortableBins(b.RequiresBins), SetupCommand: strings.TrimSpace(b.SetupCommand), Schedules: config.SanitizePortableSchedules(b.Schedules)}
+		snap := config.ExportPortableBotSnapshot(b)
 		data, err := json.Marshal(snap)
 		if err != nil {
 			continue
@@ -334,7 +340,27 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 	if h.cfg == nil {
 		return nil
 	}
-	return &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, PrimaryBotID: h.cfg.PrimaryBotID, PinnedBots: append([]string(nil), h.cfg.PinnedBots...), PinnedBotsUpdatedAt: h.cfg.PinnedBotsUpdatedAt, DefaultHarness: h.cfg.DefaultHarness, DefaultModel: h.cfg.DefaultModel, Memory: cloneMemoryConfig(h.cfg.Memory), Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), Sync: cloneSyncConfig(h.cfg.Sync)}
+	return &config.HubConfig{
+		ProjectRoot:                     h.cfg.ProjectRoot,
+		SharedDir:                       h.cfg.SharedDir,
+		PrimaryBotID:                    h.cfg.PrimaryBotID,
+		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
+		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
+		DefaultHarness:                  h.cfg.DefaultHarness,
+		DefaultModel:                    h.cfg.DefaultModel,
+		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
+		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
+		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
+		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+		CoordinatorCanApprove:           cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:  h.cfg.CoordinatorCanApproveUpdatedAt,
+		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
+		Memory:                          cloneMemoryConfig(h.cfg.Memory),
+		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		Projects:                        config.CloneProjects(h.cfg.Projects),
+		Bots:                            cloneBotsSlice(h.cfg.Bots),
+		Sync:                            cloneSyncConfig(h.cfg.Sync),
+	}
 }
 func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	if h == nil {
@@ -345,12 +371,23 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		h.lanesMu.RUnlock()
 		return config.PortableBundle{}
 	}
-	var bgSnap *config.BackgroundModelConfig
-	if h.cfg.BackgroundModel != nil {
-		cp := *h.cfg.BackgroundModel
-		bgSnap = &cp
+	cfgSnap := &config.HubConfig{
+		PrimaryBotID:                    h.cfg.PrimaryBotID,
+		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
+		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
+		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
+		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
+		DefaultRunningSendMode:          h.cfg.DefaultRunningSendMode,
+		DefaultRunningSendModeUpdatedAt: h.cfg.DefaultRunningSendModeUpdatedAt,
+		CoordinatorCanApprove:           cloneBoolPtrHub(h.cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:  h.cfg.CoordinatorCanApproveUpdatedAt,
+		SessionContext:                  cloneSessionContextConfig(h.cfg.SessionContext),
+		Memory:                          cloneMemoryConfig(h.cfg.Memory),
+		BackgroundModel:                 config.CloneBackgroundModelConfig(h.cfg.BackgroundModel),
+		Mesh:                            config.CloneMeshConfig(h.cfg.Mesh),
+		Projects:                        config.CloneProjects(h.cfg.Projects),
+		Bots:                            cloneBotsSlice(h.cfg.Bots),
 	}
-	cfgSnap := &config.HubConfig{PrimaryBotID: h.cfg.PrimaryBotID, PinnedBots: append([]string(nil), h.cfg.PinnedBots...), PinnedBotsUpdatedAt: h.cfg.PinnedBotsUpdatedAt, Memory: cloneMemoryConfig(h.cfg.Memory), BackgroundModel: bgSnap, Mesh: config.CloneMeshConfig(h.cfg.Mesh), Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots)}
 	h.lanesMu.RUnlock()
 	host := strings.TrimSpace(sourceHost)
 	if host == "" {
@@ -415,6 +452,21 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 	}
 	prevPrimary, prevPinned, prevPinnedAt, prevBots, prevMem, prevMesh, prevProjects := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneBotsSlice(h.cfg.Bots), cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh), config.CloneProjects(h.cfg.Projects)
+	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
+	prevSessionCtx := cloneSessionContextConfig(h.cfg.SessionContext)
+	prevDefPerm, prevDefPermAt := h.cfg.DefaultPermissionMode, h.cfg.DefaultPermissionModeUpdatedAt
+	prevDefRunSend, prevDefRunSendAt := h.cfg.DefaultRunningSendMode, h.cfg.DefaultRunningSendModeUpdatedAt
+	prevCoordApprove, prevCoordApproveAt := cloneBoolPtrHub(h.cfg.CoordinatorCanApprove), h.cfg.CoordinatorCanApproveUpdatedAt
+	prevBotsByID := make(map[string]config.BotConfig, len(prevBots))
+	for _, b := range prevBots {
+		prevBotsByID[b.ID] = b
+	}
+	prevEffectiveSCByID := make(map[string]*config.SessionContextConfig, len(h.lanes))
+	for id, lane := range h.lanes {
+		if lane != nil {
+			prevEffectiveSCByID[id] = lane.bot.EffectiveSessionContext(h.cfg)
+		}
+	}
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
 		h.cfg.PrimaryBotID = prevPrimary
@@ -422,6 +474,14 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.PinnedBotsUpdatedAt = prevPinnedAt
 		h.cfg.Bots = prevBots
 		h.cfg.Memory = prevMem
+		h.cfg.BackgroundModel = prevBackgroundModel
+		h.cfg.SessionContext = prevSessionCtx
+		h.cfg.DefaultPermissionMode = prevDefPerm
+		h.cfg.DefaultPermissionModeUpdatedAt = prevDefPermAt
+		h.cfg.DefaultRunningSendMode = prevDefRunSend
+		h.cfg.DefaultRunningSendModeUpdatedAt = prevDefRunSendAt
+		h.cfg.CoordinatorCanApprove = prevCoordApprove
+		h.cfg.CoordinatorCanApproveUpdatedAt = prevCoordApproveAt
 		h.cfg.Mesh = prevMesh
 		h.cfg.Projects = prevProjects
 		h.lanesMu.Unlock()
@@ -447,6 +507,20 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			removed = append(removed, removedLane{botID: id, lane: lane})
 		}
 	}
+	sessionCtxChanged := !reflect.DeepEqual(prevSessionCtx, h.cfg.SessionContext)
+	defPermChanged := prevDefPerm != h.cfg.DefaultPermissionMode || prevDefPermAt != h.cfg.DefaultPermissionModeUpdatedAt
+	defRunSendChanged := prevDefRunSend != h.cfg.DefaultRunningSendMode || prevDefRunSendAt != h.cfg.DefaultRunningSendModeUpdatedAt
+	coordApproveChanged := !boolPtrEqualHub(prevCoordApprove, h.cfg.CoordinatorCanApprove) || prevCoordApproveAt != h.cfg.CoordinatorCanApproveUpdatedAt
+	bgModelChanged := !reflect.DeepEqual(prevBackgroundModel, h.cfg.BackgroundModel)
+	projectsChanged := !reflect.DeepEqual(prevProjects, h.cfg.Projects)
+	meshScheduleChanged := !reflect.DeepEqual(prevMesh, h.cfg.Mesh)
+	primaryChanged := h.cfg.PrimaryBotID != prevPrimary
+	type laneWarmCancel struct {
+		lane   *botLane
+		reason string
+	}
+	var cancelWarmLanes []laneWarmCancel
+	var schedulesChangedBots, permChangedBots []string
 	var addedSnaps, updatedSnaps []botLaneSnapshot
 	nextOrder := make([]string, 0, len(h.cfg.Bots))
 	for i := range h.cfg.Bots {
@@ -454,7 +528,24 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		nextOrder = append(nextOrder, b.ID)
 		if lane, exists := h.lanes[b.ID]; exists {
 			lane.bot = b
+			if sessionCtxChanged || updatedSet[b.ID] {
+				nextSC := lane.bot.EffectiveSessionContext(h.cfg)
+				if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSCByID[b.ID], nextSC, lane.bot.Harness); reason != "" {
+					cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: reason})
+				}
+			}
 			if updatedSet[b.ID] {
+				if prevBot, hadPrev := prevBotsByID[b.ID]; hadPrev {
+					if !reflect.DeepEqual(prevBot.Schedules, b.Schedules) {
+						schedulesChangedBots = append(schedulesChangedBots, b.ID)
+					}
+					if prevBot.PermissionMode != b.PermissionMode || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
+						permChangedBots = append(permChangedBots, b.ID)
+					}
+				}
+			}
+			needStatus := updatedSet[b.ID] || sessionCtxChanged || (primaryChanged && (b.ID == prevPrimary || b.ID == h.cfg.PrimaryBotID))
+			if needStatus {
 				updatedSnaps = append(updatedSnaps, h.snapshotLaneLocked(lane))
 			}
 			continue
@@ -471,8 +562,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	h.order = nextOrder
 	pinnedChanged, memChanged := !slices.Equal(prevPinned, h.cfg.PinnedBots) || prevPinnedAt != h.cfg.PinnedBotsUpdatedAt, !reflect.DeepEqual(prevMem, h.cfg.Memory)
 	var nextMemEngineCfg *config.MemoryConfig
-	if memChanged {
+	var nextDreamLabel string
+	if memChanged || bgModelChanged {
 		nextMemEngineCfg = cloneMemoryConfig(h.cfg.Memory)
+		nextDreamLabel = formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil))
 	}
 	cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), PrimaryBotID: h.cfg.PrimaryBotID}
 	h.lanesMu.Unlock()
@@ -628,6 +721,13 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.stageMu.Unlock()
 		h.broadcast(Event{Type: "bot_deleted", BotID: rem.botID, Payload: map[string]any{"id": rem.botID}})
 	}
+	for _, item := range cancelWarmLanes {
+		h.cancelPreExpiryWarmTimer(item.lane, item.reason)
+	}
+	for _, id := range permChangedBots {
+		h.CancelApprovalsByBot(id)
+		h.clearSessionAllow(id)
+	}
 	for _, snap := range addedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		h.InvalidateBotCommandsCache(snap.bot.ID)
@@ -640,26 +740,42 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
+	for _, id := range schedulesChangedBots {
+		h.broadcast(Event{Type: "routine_updated", BotID: id, Payload: map[string]any{"botId": id}})
+	}
 	if res.Changed {
 		settingsChanged := false
-		if memChanged {
+		if memChanged || bgModelChanged {
 			if h.memory != nil {
-				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", h.BackgroundModelEffectiveLabel()))
-				h.maybeKickMeshBackgroundEmbed()
+				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", nextDreamLabel))
+				if memChanged {
+					h.maybeKickMeshBackgroundEmbed()
+				}
 			}
-			if nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
+			if memChanged && nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
 				h.recordMeshEmbeddingPolicyToEventLog(nextMemEngineCfg.Embedding)
 			}
 			settingsChanged = true
 		}
-		if pinnedChanged || h.cfg.PrimaryBotID != prevPrimary {
+		if pinnedChanged || primaryChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged {
 			settingsChanged = true
 		}
 		if settingsChanged {
 			h.broadcast(Event{Type: "settings_changed"})
 		}
+		if projectsChanged {
+			h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"action": "synced"}})
+			h.wakeProjectSyncLoop()
+		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {
-			h.recordMeshScheduleToEventLog(h.MeshDeviceScheduleSnapshot())
+			sched := h.MeshDeviceScheduleSnapshot()
+			h.recordMeshScheduleToEventLog(sched)
+			if meshScheduleChanged {
+				h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHost, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
+			}
+		} else if meshScheduleChanged {
+			sched := h.MeshDeviceScheduleSnapshot()
+			h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHost, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
 		}
 		h.notifySchedulesChanged()
 	}

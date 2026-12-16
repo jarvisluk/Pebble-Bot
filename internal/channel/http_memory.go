@@ -151,6 +151,7 @@ func (s *HTTPServer) handleMemorySave(w http.ResponseWriter, r *http.Request) {
 		writeMemoryErr(w, err)
 		return
 	}
+	s.invalidateManifestAndTriggerFileSync()
 	msg := fmt.Sprintf("Saved memory %s", res.Item.ID)
 	zzIf(!res.Created, func() { msg = fmt.Sprintf("Updated memory %s", res.Item.ID) })
 	payload := map[string]any{"ok": true, "id": res.Item.ID, "path": res.Path, "message": msg, "item": res.Item}
@@ -188,6 +189,7 @@ func (s *HTTPServer) handleMemoryPatch(w http.ResponseWriter, r *http.Request) {
 		writeMemoryErr(w, err)
 		return
 	}
+	s.invalidateManifestAndTriggerFileSync()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
 }
 func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +213,7 @@ func (s *HTTPServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) 
 		writeMemoryErr(w, err)
 		return
 	}
+	s.invalidateManifestAndTriggerFileSync()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": res.ID, "action": res.Action, "dismissed": res.Dismissed, "message": fmt.Sprintf("Memory %s %s", res.ID, res.Action)})
 }
 func (s *HTTPServer) handleMemoryIndexGet(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +264,7 @@ func (s *HTTPServer) handleMemoryIndexPut(w http.ResponseWriter, r *http.Request
 		writeMemoryErr(w, err)
 		return
 	}
+	s.invalidateManifestAndTriggerFileSync()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": doc.Path, "content": doc.Content, "lines": doc.Lines, "maxLines": doc.MaxLines})
 }
 func (s *HTTPServer) handleMemoryStatus(w http.ResponseWriter, r *http.Request) {

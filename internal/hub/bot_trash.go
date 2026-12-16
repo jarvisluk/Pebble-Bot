@@ -312,6 +312,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	h.notifySchedulesChanged()
+	h.RecordBotDeletionTombstone(botID)
 	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
@@ -434,6 +435,8 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	h.broadcast(Event{Type: "bot_created", BotID: id, Payload: st})
 	h.broadcast(Event{Type: "bot_trash_updated", BotID: id, Payload: map[string]any{"id": id, "action": "restored"}})
 	h.notifySchedulesChanged()
+	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }
 func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {

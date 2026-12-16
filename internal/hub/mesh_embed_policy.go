@@ -71,7 +71,9 @@ func (h *Hub) recordMeshEmbeddingPolicyToEventLog(emb *config.MemoryEmbedConfig)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = evLog.AppendLocal(ctx, meshMemoryEmbedStreamID, meshMemoryEmbedEventKind, raw)
+	if _, err := evLog.AppendLocal(ctx, meshMemoryEmbedStreamID, meshMemoryEmbedEventKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
 }
 func (h *Hub) latestEventLogMeshEmbeddingPolicy() (MeshEmbeddingPolicy, bool) {
 	if h == nil {

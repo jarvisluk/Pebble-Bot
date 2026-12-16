@@ -321,6 +321,9 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	}
 	cfg.PinnedBots = FilterPinnedBots(cfg.PinnedBots, cfg.Bots)
 	cfg.PinnedBotsUpdatedAt = strings.TrimSpace(cfg.PinnedBotsUpdatedAt)
+	cfg.DefaultPermissionModeUpdatedAt = strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt)
+	cfg.DefaultRunningSendModeUpdatedAt = strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt)
+	cfg.CoordinatorCanApproveUpdatedAt = strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt)
 	return &cfg, cfgPath, nil
 }
 func absFrom(root, p string) string {

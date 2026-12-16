@@ -400,6 +400,7 @@ func (h *Hub) StartMesh() error {
 			if stats.Received > 0 {
 				_ = h.MeshDeviceScheduleSnapshot()
 				h.ReconcileMeshEmbeddingPolicy()
+				h.SyncMeshPushDevices(context.Background())
 				h.notifyMeshEventSync(peer, stats)
 			}
 		}),

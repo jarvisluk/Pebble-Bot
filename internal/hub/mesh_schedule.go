@@ -283,8 +283,8 @@ func (h *Hub) reconcileMeshScheduleConfig(sched MeshDeviceSchedule, selfHostID s
 		return
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
 	if h.cfg == nil || h.isClosed() {
+		h.lanesMu.Unlock()
 		return
 	}
 	nextTier, nextWeight, wantNode := computeLocalScheduleNodePriority(sched, selfHostID, h.cfg.Node)
@@ -292,6 +292,7 @@ func (h *Hub) reconcileMeshScheduleConfig(sched MeshDeviceSchedule, selfHostID s
 	rankByID := buildScheduleSyncRankMap(sched)
 	syncNeeds := syncConfigNeedsScheduleUpdate(h.cfg.Sync, selfHostID, rankByID)
 	if !meshChanged && !nodeNeeds && !syncNeeds {
+		h.lanesMu.Unlock()
 		return
 	}
 	if meshChanged {
@@ -310,6 +311,8 @@ func (h *Hub) reconcileMeshScheduleConfig(sched MeshDeviceSchedule, selfHostID s
 		applyScheduleToSyncConfig(h.cfg.Sync, selfHostID, rankByID)
 	}
 	_ = h.persistMeshNodeAndSyncScheduleLocked(sched, meshChanged, nodeNeeds, nextTier, nextWeight, syncNeeds, selfHostID, rankByID)
+	h.lanesMu.Unlock()
+	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHostID, "deviceOrder": sched.DeviceOrder, "onDemandDevices": sched.OnDemandDevices})
 }
 func (h *Hub) persistMeshNodeAndSyncScheduleLocked(sched MeshDeviceSchedule, saveMesh, syncNode bool, tier string, weight int, syncPriorities bool, selfHostID string, rankByID map[string]int) error {
 	if h.cfg == nil || strings.TrimSpace(h.cfg.ConfigPath) == "" {
@@ -422,6 +425,8 @@ func (h *Hub) SetMeshDeviceSchedule(deviceOrder []string, onDemandDevices *[]str
 	}
 	h.lanesMu.Unlock()
 	h.recordMeshScheduleToEventLog(next)
+	h.notifyLocalSyncChange("eventlog", "")
+	h.notifyLocalSyncChange("portable", "")
 	h.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHostID, "deviceOrder": next.DeviceOrder, "onDemandDevices": next.OnDemandDevices})
 	return next, nil
 }

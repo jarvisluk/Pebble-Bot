@@ -86,6 +86,7 @@ enum DecodedSSEEvent {
     case routineUpdated(botId: String)
     case routineRun(botId: String, run: RoutineRun?)
     case settingsChanged
+    case clusterStatusChanged
     case taskCreated(BotTask)
     case taskUpdated(BotTask)
     case taskEvent(BotTaskEvent)
@@ -181,6 +182,9 @@ enum SSEEventDecoder {
         case "settings_changed":
             let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
             return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .settingsChanged)
+        case "cluster_status", "cluster_handback", "sync_conflict_resolved":
+            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
+            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .clusterStatusChanged)
         case "task_created":
             guard let env = try? decoder.decode(SSEEnvelope<BotTask>.self, from: rawData) else { return nil }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCreated(env.payload))

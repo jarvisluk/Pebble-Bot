@@ -84,11 +84,13 @@ type HTTPServer struct {
 	autoSyncRunning                                     bool
 	autoSyncInFlight                                    atomic.Bool
 	autoSyncIntervalOverride                            time.Duration
-	fastSyncMu                                          sync.Mutex
-	fastSyncTimer                                       *time.Timer
-	fastSyncRunning, fastSyncPortable, fastSyncMessages bool
-	fastSyncMsgUIDs                                     map[string]struct{}
-	fastSyncDebounceOverride                            time.Duration
+	fastSyncMu                                                                    sync.Mutex
+	fastSyncTimer                                                                 *time.Timer
+	fastSyncRunning, fastSyncPortable, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
+	fastSyncMsgUIDs                                                               map[string]struct{}
+	fastSyncDebounceOverride                                                      time.Duration
+	reconnectSyncMu                                                               sync.Mutex
+	reconnectSyncInFlight                                                         map[string]bool
 	liveSyncMu                                          sync.Mutex
 	liveSyncTimer                                       *time.Timer
 	liveSyncHeartbeatTimer                              *time.Timer

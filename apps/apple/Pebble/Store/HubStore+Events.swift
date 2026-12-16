@@ -240,7 +240,7 @@ extension HubStore {
                          self.handleEvent(ev, url: url, tok: tok)
                      })
     }
-    func clearPendingStreamChunks() { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; pendingTurnChunks.removeAll(keepingCapacity: false); taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; pendingTaskChunks.removeAll(keepingCapacity: false) }
+    func clearPendingStreamChunks() { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil; pendingTurnChunks.removeAll(keepingCapacity: false); taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil; pendingTaskChunks.removeAll(keepingCapacity: false); syncMergedRefreshTask?.cancel(); syncMergedRefreshTask = nil }
     func flushPendingTurnChunks(for botId: String) {
         guard let batch = pendingTurnChunks.removeValue(forKey: botId) else { return }; applyTurnChunkBatch(botId: botId, batch: batch); if pendingTurnChunks.isEmpty { turnChunkFlushTask?.cancel(); turnChunkFlushTask = nil }
     }
@@ -287,6 +287,34 @@ extension HubStore {
         guard taskChunkFlushTask == nil else { return }
         taskChunkFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; self.taskChunkFlushTask = nil; self.flushAllPendingTaskChunks()
+        }
+    }
+    private func scheduleSyncMergedRefresh(seq: Int) {
+        let cooldown: TimeInterval = 1.0
+        let now = Date().timeIntervalSinceReferenceDate
+        let elapsed = now - lastSyncMergedRefreshAt
+        if elapsed >= cooldown {
+            syncMergedRefreshTask?.cancel()
+            syncMergedRefreshTask = nil
+            lastSyncMergedRefreshAt = now
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }
+                async let s: Void = { _ = try? await self.loadSettings() }()
+                async let c: Void = { _ = try? await self.fetchClusterStatus() }()
+                _ = await (s, c)
+            }
+            return
+        }
+        guard syncMergedRefreshTask == nil else { return }
+        let delayMs = max(1, Int(((cooldown - elapsed) * 1000).rounded(.up)))
+        syncMergedRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled, self.connSeq == seq else { return }
+            self.syncMergedRefreshTask = nil
+            self.lastSyncMergedRefreshAt = Date().timeIntervalSinceReferenceDate
+            async let s: Void = { _ = try? await self.loadSettings() }()
+            async let c: Void = { _ = try? await self.fetchClusterStatus() }()
+            _ = await (s, c)
         }
     }
     private func handleEvent(_ ev: DecodedSSEEvent, url: String, tok: String) {
@@ -495,14 +523,21 @@ extension HubStore {
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
             }
+        case .clusterStatusChanged:
+            let seq = connSeq
+            Task { [weak self] in
+                guard let self, self.connSeq == seq else { return }; _ = try? await self.fetchClusterStatus()
+            }
         case let .cacheProbeUpdated(job):
             upsertCacheProbe(job)
             if job.isTerminal {
                 Task { [weak self] in _ = try? await self?.loadCacheWindows() }
             }
         case let .syncMerged(synced, botIds):
+            let seq = connSeq
+            scheduleSyncMergedRefresh(seq: seq)
             if synced > 0 {
-                let seq = connSeq; let targeted = Set(botIds.filter { !$0.isEmpty })
+                let targeted = Set(botIds.filter { !$0.isEmpty })
                 if targeted.isEmpty {
                     sseGen += 1
                     invalidateSyncedMessages(clearEtags: true)

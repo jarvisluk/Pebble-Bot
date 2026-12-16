@@ -193,3 +193,48 @@ func TestPassiveMeshEventSyncReplaysAndBroadcastsMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestFastPeerSyncSessionContextAndGlobalSettings(t *testing.T) {
+	t.Parallel()
+	rawB := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {"autoSync": true}
+}`
+	hubB, _, tsB := setupRealtimeSyncNode(t, "node-b", rawB)
+	rawA := `{
+  "primaryBotId": "alpha",
+  "bots": [
+    {"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}
+  ],
+  "sync": {
+    "autoSync": true,
+    "peers": [
+      {"id": "node-b", "label": "Node B", "url": "` + tsB.URL + `", "token": "sync-tok", "priority": 20}
+    ]
+  }
+}`
+	hubA, _, _ := setupRealtimeSyncNode(t, "node-a", rawA)
+	subID, evCh := hubB.Subscribe()
+	defer hubB.Unsubscribe(subID)
+
+	autoRotate := true
+	tbMust(t, hubA.SetSessionContextConfig(&config.SessionContextConfig{AutoRotate: &autoRotate, MinRotateTokens: 44000}))
+	tbMust(t, hubA.SetDefaultPermissionMode(config.PermissionModeAsk))
+	tbMust(t, hubA.SetDefaultRunningSendMode(config.RunningSendModeQueue))
+
+	deadline := time.After(3 * time.Second)
+	for {
+		scB := hubB.SessionContextConfig()
+		if scB.IsAutoRotate() && scB.MinRotateTokens == 44000 && hubB.DefaultPermissionMode() == config.PermissionModeAsk && hubB.DefaultRunningSendMode() == config.RunningSendModeQueue {
+			break
+		}
+		select {
+		case <-evCh:
+		case <-deadline:
+			t.Fatalf("timed out waiting for global settings fast sync on node-b: sc=%+v perm=%q send=%q", hubB.SessionContextConfig(), hubB.DefaultPermissionMode(), hubB.DefaultRunningSendMode())
+		}
+	}
+}

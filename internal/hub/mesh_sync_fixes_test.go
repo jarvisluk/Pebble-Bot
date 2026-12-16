@@ -1,0 +1,297 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/project"
+	"bot-hub/internal/state"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+)
+
+func newMeshSyncTestHub(t *testing.T, rawCfg string) (*Hub, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "config")
+	tbMust(t, os.MkdirAll(cfgDir, 0o755))
+	cfgPath := filepath.Join(cfgDir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(rawCfg), 0o600))
+	cfg, _, err := config.Load(tmp, cfgPath)
+	tbFailIf(t, err != nil, "load config: %v", err)
+	store, err := state.NewStore(cfg.StateFile)
+	tbMust(t, err)
+	msgStore, err := state.NewMessageStore(cfg.MessagesDir)
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	reg.Register(&fakeHarness{})
+	h := New(cfg, store, msgStore, reg)
+	t.Cleanup(func() { h.Close() })
+	return h, cfgPath
+}
+
+func TestCreateBotInvalidModelOptionsDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	h, _ := newMeshSyncTestHub(t, `{"bots":[{"id":"a","name":"Bot A","harness":"fake"}]}`)
+	_, err := h.CreateBot(CreateBotRequest{
+		ID:           "badbot",
+		Name:         "Bad Bot",
+		Harness:      "fake",
+		ModelOptions: map[string]string{"": "invalid-empty-key"},
+	})
+	if err == nil {
+		t.Fatal("expected ValidateModelOptions error, got nil")
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = h.Bots()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Hub deadlocked after CreateBot ValidateModelOptions failure")
+	}
+}
+
+func TestGlobalSettingsWriteTimestampsBroadcastAndSyncNotify(t *testing.T) {
+	t.Parallel()
+	h, _ := newMeshSyncTestHub(t, `{"bots":[{"id":"a","name":"Bot A","harness":"fake"}]}`)
+	var mu sync.Mutex
+	var syncKinds []string
+	h.SetOnLocalSyncChange(func(kind, _ string) {
+		mu.Lock()
+		syncKinds = append(syncKinds, kind)
+		mu.Unlock()
+	})
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	drainEvent := func(wantType string) bool {
+		deadline := time.After(500 * time.Millisecond)
+		for {
+			select {
+			case ev := <-evCh:
+				if ev.Type == wantType {
+					return true
+				}
+			case <-deadline:
+				return false
+			}
+		}
+	}
+
+	autoRot := true
+	tbMust(t, h.SetSessionContextConfig(&config.SessionContextConfig{AutoRotate: &autoRot, MinRotateTokens: 32000}))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetSessionContextConfig did not broadcast settings_changed")
+	}
+	bundle := h.ExportPortableBundle("self")
+	if bundle.SessionContext == nil || bundle.SessionContext.UpdatedAt == "" || bundle.SessionContext.MinRotateTokens != 32000 {
+		t.Fatalf("ExportPortableBundle missing SessionContext/UpdatedAt: %+v", bundle.SessionContext)
+	}
+
+	tbMust(t, h.SetDefaultPermissionMode(config.PermissionModeAsk))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetDefaultPermissionMode did not broadcast settings_changed")
+	}
+	tbMust(t, h.SetDefaultRunningSendMode(config.RunningSendModeQueue))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetDefaultRunningSendMode did not broadcast settings_changed")
+	}
+	enabled := true
+	tbMust(t, h.SetMemoryConfig(MemoryConfigPatch{Enabled: &enabled}))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetMemoryConfig did not broadcast settings_changed")
+	}
+	prov, model := config.BackgroundModelProviderHarness, "fast-model"
+	tbMust(t, h.SetBackgroundModelConfig(BackgroundModelConfigPatch{Provider: &prov, Model: &model}))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetBackgroundModelConfig did not broadcast settings_changed")
+	}
+	tbMust(t, h.SetSharedUserMD("Always write concise Go."))
+	if !drainEvent("settings_changed") {
+		t.Fatal("SetSharedUserMD did not broadcast settings_changed")
+	}
+
+	bundle2 := h.ExportPortableBundle("self")
+	if bundle2.DefaultPermissionMode != config.PermissionModeAsk || bundle2.DefaultPermissionModeUpdatedAt == "" {
+		t.Fatalf("missing DefaultPermissionMode/UpdatedAt: %+v", bundle2)
+	}
+	if bundle2.DefaultRunningSendMode != config.RunningSendModeQueue || bundle2.DefaultRunningSendModeUpdatedAt == "" {
+		t.Fatalf("missing DefaultRunningSendMode/UpdatedAt: %+v", bundle2)
+	}
+	if bundle2.Memory == nil || bundle2.Memory.UpdatedAt == "" {
+		t.Fatalf("missing Memory.UpdatedAt: %+v", bundle2.Memory)
+	}
+	if bundle2.BackgroundModel == nil || bundle2.BackgroundModel.UpdatedAt == "" {
+		t.Fatalf("missing BackgroundModel.UpdatedAt: %+v", bundle2.BackgroundModel)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	portableCount, filesCount := 0, 0
+	for _, k := range syncKinds {
+		switch k {
+		case "portable":
+			portableCount++
+		case "files":
+			filesCount++
+		}
+	}
+	if portableCount < 5 || filesCount < 1 {
+		t.Fatalf("expected >=5 portable and >=1 files sync notifications, got %v", syncKinds)
+	}
+}
+
+func TestApplyPortableBundleRollbackAndHotApply(t *testing.T) {
+	t.Parallel()
+	h, cfgPath := newMeshSyncTestHub(t, `{"primaryBotId":"a","bots":[{"id":"a","name":"Bot A","harness":"fake"},{"id":"b","name":"Bot B","harness":"fake"}]}`)
+	boolPtr := func(v bool) *bool { return &v }
+
+	// 1. Hot-apply events for primary bot, sessionContext, defaults, projects, meshSchedule, schedules.
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	futureTS := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	remoteBundle := config.PortableBundle{
+		Version:                         1,
+		SourceHost:                      "peer-1",
+		PrimaryBotID:                    "b",
+		PrimaryBotUpdatedAt:             futureTS,
+		SessionContext:                  &config.SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 45000, UpdatedAt: futureTS},
+		DefaultPermissionMode:           config.PermissionModeAsk,
+		DefaultPermissionModeUpdatedAt:  futureTS,
+		DefaultRunningSendMode:          config.RunningSendModeQueue,
+		DefaultRunningSendModeUpdatedAt: futureTS,
+		CoordinatorCanApprove:           boolPtr(true),
+		CoordinatorCanApproveUpdatedAt:  futureTS,
+		BackgroundModel:                 &config.BackgroundModelConfig{Provider: config.BackgroundModelProviderHarness, Harness: "fake", Model: "bg-1", UpdatedAt: futureTS},
+		MeshSchedule:                    &config.PortableMeshSchedule{DeviceOrder: []string{"peer-1", "self"}, UpdatedAt: futureTS},
+		Projects:                        []project.ProjectConfig{{ID: "proj-sync", Name: "Synced Proj", UpdatedAt: futureTS}},
+		Bots: []config.PortableBotConfig{
+			{ID: "a", Name: "Bot A", PermissionMode: config.PermissionModeAsk, Schedules: []config.ScheduleConfig{{ID: "r1", Name: "R1", EveryMinutes: 30, Prompt: "hi"}}, UpdatedAt: futureTS},
+			{ID: "b", Name: "Bot B", UpdatedAt: futureTS},
+		},
+	}
+	res, snap, err := h.ApplyPortableBundleWithOptions(remoteBundle, config.PortableApplyOptions{})
+	tbMust(t, err)
+	if !res.Changed || snap == nil || snap.PrimaryBotID != "b" {
+		t.Fatalf("unexpected apply result: res=%+v snap=%+v", res, snap)
+	}
+
+	seen := map[string]int{}
+	botStatusIDs := map[string]bool{}
+	timeout := time.After(400 * time.Millisecond)
+collect:
+	for {
+		select {
+		case ev := <-evCh:
+			seen[ev.Type]++
+			if ev.Type == "bot_status" && ev.BotID != "" {
+				botStatusIDs[ev.BotID] = true
+			}
+		case <-timeout:
+			break collect
+		}
+	}
+	for _, want := range []string{"settings_changed", "projects_changed", "cluster_status", "routine_updated"} {
+		if seen[want] == 0 {
+			t.Fatalf("expected SSE event %q after ApplyPortableBundleWithOptions, got %v", want, seen)
+		}
+	}
+	if !botStatusIDs["a"] || !botStatusIDs["b"] {
+		t.Fatalf("expected bot_status for both old and new primary bots (a & b), got %v", botStatusIDs)
+	}
+
+	// 2. Rollback when disk persistence fails (replace config file with a directory).
+	tbMust(t, os.Remove(cfgPath))
+	tbMust(t, os.MkdirAll(cfgPath, 0o755))
+
+	futureTS2 := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+	failBundle := config.PortableBundle{
+		Version:                         1,
+		SourceHost:                      "peer-2",
+		SessionContext:                  &config.SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 99000, UpdatedAt: futureTS2},
+		DefaultPermissionMode:           config.PermissionModePlan,
+		DefaultPermissionModeUpdatedAt:  futureTS2,
+		DefaultRunningSendMode:          config.RunningSendModeSteer,
+		DefaultRunningSendModeUpdatedAt: futureTS2,
+		CoordinatorCanApprove:           boolPtr(false),
+		CoordinatorCanApproveUpdatedAt:  futureTS2,
+		BackgroundModel:                 &config.BackgroundModelConfig{Provider: config.BackgroundModelProviderHarness, Harness: "fake", Model: "should-rollback", UpdatedAt: futureTS2},
+	}
+	_, _, err = h.ApplyPortableBundleWithOptions(failBundle, config.PortableApplyOptions{})
+	if err == nil {
+		t.Fatal("expected disk persistence error, got nil")
+	}
+	after := h.ExportPortableBundle("self")
+	if after.DefaultPermissionMode != config.PermissionModeAsk || after.DefaultRunningSendMode != config.RunningSendModeQueue || after.CoordinatorCanApprove == nil || !*after.CoordinatorCanApprove {
+		t.Fatalf("global defaults were not rolled back on write error: %+v", after)
+	}
+	if after.SessionContext == nil || after.SessionContext.MinRotateTokens != 45000 {
+		t.Fatalf("SessionContext was not rolled back: %+v", after.SessionContext)
+	}
+	if after.BackgroundModel == nil || after.BackgroundModel.Model != "bg-1" {
+		t.Fatalf("BackgroundModel was not rolled back: %+v", after.BackgroundModel)
+	}
+}
+
+func TestBotAndRoutineCRUDUpdatesMetaBeforeFastSync(t *testing.T) {
+	t.Parallel()
+	h, _ := newMeshSyncTestHub(t, `{"bots":[{"id":"a","name":"Bot A","harness":"fake"}]}`)
+	var mu sync.Mutex
+	var checks []string
+	h.SetOnLocalSyncChange(func(kind, _ string) {
+		if kind != "portable" {
+			return
+		}
+		meta, err := h.store.LoadPortableMeta()
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if bm, ok := meta.Bots["b"]; ok {
+			if bm.Deleted {
+				checks = append(checks, "b:deleted")
+			} else {
+				checks = append(checks, "b:active")
+			}
+		}
+		if bm, ok := meta.Bots["a"]; ok {
+			if sm, sok := bm.Schedules["r1"]; sok {
+				if sm.Deleted {
+					checks = append(checks, "r1:deleted")
+				} else {
+					checks = append(checks, "r1:active")
+				}
+			}
+		}
+	})
+
+	_, err := h.CreateBot(CreateBotRequest{ID: "b", Name: "Bot B", Harness: "fake"})
+	tbMust(t, err)
+	tbMust(t, h.DeleteBotWithActor("b", "test"))
+	_, err = h.RestoreTrashedBot("b")
+	tbMust(t, err)
+	_, err = h.CreateRoutine("a", config.ScheduleConfig{ID: "r1", Name: "R1", EveryMinutes: 10, Prompt: "ping"})
+	tbMust(t, err)
+	tbMust(t, h.DeleteRoutine("a", "r1"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := map[string]bool{"b:active": false, "b:deleted": false, "r1:active": false, "r1:deleted": false}
+	for _, c := range checks {
+		if _, ok := want[c]; ok {
+			want[c] = true
+		}
+	}
+	for k, ok := range want {
+		if !ok {
+			t.Fatalf("expected meta snapshot state %q to be persisted BEFORE notifyLocalSyncChange, saw %v", k, checks)
+		}
+	}
+}
