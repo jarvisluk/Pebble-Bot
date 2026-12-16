@@ -33,7 +33,7 @@ const (
 )
 
 func DefaultQUICConfig() *quic.Config {
-	return &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second, HandshakeIdleTimeout: 10 * time.Second, MaxIncomingStreams: 512, MaxIncomingUniStreams: 128, InitialStreamReceiveWindow: 2 << 20, MaxStreamReceiveWindow: 16 << 20, InitialConnectionReceiveWindow: 4 << 20, MaxConnectionReceiveWindow: 32 << 20}
+	return &quic.Config{Allow0RTT: true, EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second, HandshakeIdleTimeout: 10 * time.Second, MaxIncomingStreams: 512, MaxIncomingUniStreams: 128, InitialStreamReceiveWindow: 2 << 20, MaxStreamReceiveWindow: 16 << 20, InitialConnectionReceiveWindow: 4 << 20, MaxConnectionReceiveWindow: 32 << 20}
 }
 
 type RelayAddr struct {

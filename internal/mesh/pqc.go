@@ -195,6 +195,21 @@ func writePQCAttestMessage(w io.Writer, msg pqcAttestMessage) error {
 	_, err = w.Write(pkt)
 	return err
 }
+func writePQCStreamAttestMessage(w io.Writer, kind StreamKind, msg pqcAttestMessage) error {
+	raw, err := cbor.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("%w: marshal attestation: %v", ErrPQCAuthFailed, err)
+	}
+	if len(raw) == 0 || len(raw) > pqcAuthMaxMessageBytes {
+		return fmt.Errorf("%w: attestation size %d out of bounds", ErrPQCAuthFailed, len(raw))
+	}
+	pkt := make([]byte, 1+4+len(raw))
+	pkt[0] = byte(kind)
+	binary.BigEndian.PutUint32(pkt[1:5], uint32(len(raw)))
+	copy(pkt[5:], raw)
+	_, err = w.Write(pkt)
+	return err
+}
 func readPQCAttestMessage(r io.Reader) (pqcAttestMessage, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {

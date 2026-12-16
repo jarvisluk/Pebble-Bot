@@ -153,6 +153,7 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
     tunnelUrl: String,
     matchedLink: String,
     token: String,
+    inlineBootstrap: BootstrapResp? = null,
     onPhase: ((PairingPhase) -> Unit)? = null,
 ): Boolean {
     connSeq += 1
@@ -165,8 +166,16 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
     connState = ConnState.CONNECTING; connError = ""; serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; meshStatus = null; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
     return try {
         onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)
-        val client = ApiClient(tunnelUrl, token)
-        val (data, boot) = fetchBootstrapOrBots(client, targetScope, fastTimeout = false)
+        val (data, boot) = if (inlineBootstrap != null) {
+            BotsResp(
+                bots = inlineBootstrap.bots,
+                server = inlineBootstrap.server,
+                botPreviewsIncluded = inlineBootstrap.botPreviewsIncluded,
+            ) to inlineBootstrap
+        } else {
+            val client = ApiClient(tunnelUrl, token)
+            fetchBootstrapOrBots(client, targetScope, fastTimeout = false)
+        }
         if (seq != connSeq) return true
         val matchedNorm = normalizeAddress(matchedLink.ifEmpty { profile.address })
         val learnedDirect = boot?.directMeshLink.orEmpty().trim()

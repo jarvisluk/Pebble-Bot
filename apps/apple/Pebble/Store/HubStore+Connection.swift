@@ -113,14 +113,20 @@ extension HubStore {
     private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
         meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
     }
-    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil) async {
+    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async {
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
         if let reused = reusedTunnel, !reused.url.isEmpty, !profile.token.isEmpty {
             do {
-                let client = APIClient(base: reused.url, token: profile.token)
-                let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: targetScope, timeout: 12)
+                let (data, boot): (BotsResp, BootstrapResp?)
+                if let inline = inlineBootstrap {
+                    data = BotsResp(bots: inline.bots, server: inline.server, botPreviewsIncluded: inline.botPreviewsIncluded)
+                    boot = inline
+                } else {
+                    let client = APIClient(base: reused.url, token: profile.token)
+                    (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: targetScope, timeout: 12)
+                }
                 guard seq == connSeq else { return }
                 let matchedNorm = normalizeAddress(reused.matchedLink.isEmpty ? profile.address : reused.matchedLink)
                 if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
@@ -449,7 +455,7 @@ extension HubStore {
             : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
         let profile = ServerProfile(id: "__ephemeral__", label: def, address: norm.cleanAddress, token: tok, standbyAddress: nil, standbyToken: nil, fallbackHosts: nil); ephemeralServer = profile; await connectProfile(profile)
     }
-    func addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = nil, standbyToken: String? = nil, reusedTunnel: (url: String, matchedLink: String)? = nil) async throws {
+    func addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = nil, standbyToken: String? = nil, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async throws {
         ephemeralServer = nil; let norm = normalizeAddress(address); if norm.cleanAddress.isEmpty { throw HubError(message: L.t("enterValidAddr")) }; let tok = (token.isEmpty ? norm.token : token).trimmingCharacters(in: .whitespaces); let lbl = label.trimmingCharacters(in: .whitespaces); let sbTokTrim = (standbyToken ?? "").trimmingCharacters(in: .whitespaces)
         let sbParts = (standbyAddress ?? "").split { $0 == "," || $0 == "\n" }.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var fallbacks: [FallbackHost] = []
@@ -460,7 +466,7 @@ extension HubStore {
                 : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
             target = ServerProfile(id: "\(Int(Date().timeIntervalSince1970 * 1000))", label: lbl.isEmpty ? def : lbl, address: norm.cleanAddress, token: tok, standbyAddress: (sbAddr?.isEmpty == false ? sbAddr : nil), standbyToken: sbTok, fallbackHosts: fallbacks.isEmpty ? nil : fallbacks); servers.insert(target, at: 0)
         }
-        let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target, reusedTunnel: reusedTunnel)
+        let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target, reusedTunnel: reusedTunnel, inlineBootstrap: inlineBootstrap)
     }
     func selectServer(_ id: String) async { guard let target = servers.first(where: { $0.id == id }) else { return }; let switchingServer = activeServerId != id || ephemeralServer != nil; ephemeralServer = nil; if switchingServer { LiveActivityManager.shared.endAll() }; activeServerId = id; persistServers(); await connectProfile(target) }
     func removeServer(_ id: String) async {

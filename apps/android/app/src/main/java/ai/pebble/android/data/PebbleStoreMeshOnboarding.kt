@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import android.net.Uri; import android.os.Build; import kotlinx.coroutines.CancellationException; import kotlinx.serialization.Serializable; import java.security.SecureRandom; import java.time.Instant; import java.util.UUID
+import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import android.net.Uri; import android.os.Build; import kotlinx.coroutines.CancellationException; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.decodeFromJsonElement; import java.security.SecureRandom; import java.time.Instant; import java.util.UUID
 @Serializable data class MeshInviteRecord(val id: String, val uri: String, val qrUrl: String = "", val qrPath: String = "", val meshLink: String = "", val tailcatLink: String = "", val peerId: String = "", val inviterName: String = "", val createdAt: String = "", val expiresAt: String = "", val maxUses: Int = 1, val usedCount: Int = 0, val revoked: Boolean = false, val channels: List<String> = emptyList()) {
     val effectiveChannels: List<String>
         get() { if (channels.isNotEmpty()) return channels; val out = mutableListOf<String>(); if (uri.contains("&a=") || uri.contains("?a=")) out.add("lan"); if (uri.contains("&tc=") || uri.contains("?tc=")) out.add("tailcat"); if (uri.contains("&r=") || uri.contains("?r=")) out.add("relay"); return out }
@@ -14,7 +14,7 @@ import android.content.Context; import android.net.ConnectivityManager; import a
 @Serializable data class LANJoinPending(val id: String, val sasCode: String, val inviterName: String? = null, val status: String = "pending", val targetLink: String? = null)
 @Serializable data class MeshJoinBootstrap(val meshId: String = "", val inviterPeerId: String = "", val inviterName: String = "", val meshLink: String = "", val fallbackLinks: List<String> = emptyList(), val token: String = "")
 @Serializable private data class MeshInviteCreateResp(val ok: Boolean = false, val invite: MeshInviteRecord? = null)
-@Serializable private data class MeshJoinResp(val ok: Boolean = false, val bootstrap: MeshJoinBootstrap? = null)
+@Serializable private data class MeshJoinResp(val ok: Boolean = false, val bootstrap: MeshJoinBootstrap? = null, val appBootstrap: JsonElement? = null)
 @Serializable private data class LANJoinRequestsListResp(val requests: List<LANJoinRequestView> = emptyList())
 @Serializable private data class LANJoinPollResp(val id: String = "", val status: String = "pending", val sasCode: String? = null, val bootstrap: MeshJoinBootstrap? = null)
 data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String)
@@ -106,7 +106,7 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
     val onCellular = isOnPureCellular(appContext)
     val raceCandidates = buildInviteRaceCandidates(parsed, onPureCellular = onCellular)
     if (raceCandidates.isEmpty()) throw HubException(t("connFailed"))
-    val body = mapOf<String, Any?>("enrollToken" to parsed.enrollToken, "name" to mobileClientDeviceName(), "os" to "android", "role" to "client_only", "priorityTier" to "client_only")
+    val body = mapOf<String, Any?>("enrollToken" to parsed.enrollToken, "name" to mobileClientDeviceName(), "os" to "android", "role" to "client_only", "priorityTier" to "client_only", "includeBootstrap" to true)
     onPhase?.invoke(PairingPhase.CONNECTING)
     val tun = try {
         PebbleTunnel.startRace(
@@ -155,6 +155,7 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
         primaryAddr = rawBs.meshLink.ifEmpty { matchedLink }
         bs = rawBs
     }
+    val inlineBootstrap = resp.appBootstrap?.let { runCatching { HubJson.decodeFromJsonElement<BootstrapResp>(it) }.getOrNull() }
     val hostLabel = label.trim().ifEmpty { bs.inviterName.ifEmpty { parsed.name.ifEmpty { "Pebble" } } }
     saveJoinedBootstrapServer(
         label = hostLabel,
@@ -163,6 +164,7 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
         bootstrap = bs,
         existingTunnelUrl = tun.url,
         matchedLink = matchedLink,
+        inlineBootstrap = inlineBootstrap,
         onPhase = onPhase,
     )
 }
@@ -174,6 +176,7 @@ private suspend fun PebbleStore.saveJoinedBootstrapServer(
     bootstrap: MeshJoinBootstrap,
     existingTunnelUrl: String? = null,
     matchedLink: String = primaryAddress,
+    inlineBootstrap: BootstrapResp? = null,
     onPhase: ((PairingPhase) -> Unit)? = null,
 ) {
     val norm = normalizeAddress(primaryAddress)
@@ -225,6 +228,7 @@ private suspend fun PebbleStore.saveJoinedBootstrapServer(
             tunnelUrl = existingTunnelUrl,
             matchedLink = matchedLink,
             token = tok,
+            inlineBootstrap = inlineBootstrap,
             onPhase = onPhase,
         )
         if (reused) return

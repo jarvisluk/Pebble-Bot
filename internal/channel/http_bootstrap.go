@@ -12,7 +12,28 @@ import (
 	"time"
 )
 
-var bootstrapSubHandlerTimeout = 300 * time.Millisecond
+const (
+	bootstrapSubCacheTTL      = 15 * time.Second
+	bootstrapBgRefreshTimeout = 5 * time.Second
+)
+
+var (
+	bootstrapSubHandlerTimeout  = 300 * time.Millisecond
+	bootstrapColdSubHandlerWait = 12 * time.Millisecond
+)
+
+type bootstrapSubCacheEntry struct {
+	val        json.RawMessage
+	updatedAt  time.Time
+	refreshing bool
+	waitCh     chan struct{}
+}
+
+type bootstrapSubCache struct {
+	mu            sync.Mutex
+	entries       map[string]*bootstrapSubCacheEntry
+	testOverrides map[string]func(http.ResponseWriter, *http.Request)
+}
 
 type rawJSONCapture struct {
 	header http.Header
@@ -30,6 +51,179 @@ func (c *rawJSONCapture) Write(p []byte) (int, error) { return c.buf.Write(p) }
 
 func captureSubHandlerJSON(fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string) json.RawMessage {
 	return captureSubHandlerJSONWithTimeout(fn, baseReq, path, bootstrapSubHandlerTimeout)
+}
+
+func (s *HTTPServer) invalidateBootstrapSubCache(keys ...string) {
+	if s == nil {
+		return
+	}
+	s.bootstrapCache.mu.Lock()
+	defer s.bootstrapCache.mu.Unlock()
+	if s.bootstrapCache.entries == nil {
+		return
+	}
+	if len(keys) == 0 {
+		for k := range s.bootstrapCache.entries {
+			delete(s.bootstrapCache.entries, k)
+		}
+		return
+	}
+	for _, k := range keys {
+		delete(s.bootstrapCache.entries, k)
+	}
+}
+
+func (s *HTTPServer) resolveBootstrapSubHandler(key string, defaultFn func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
+	s.bootstrapCache.mu.Lock()
+	override := s.bootstrapCache.testOverrides[key]
+	s.bootstrapCache.mu.Unlock()
+	if override != nil {
+		return override
+	}
+	return defaultFn
+}
+
+func cloneDetachedBootstrapReq(ctx context.Context, baseReq *http.Request, path string) *http.Request {
+	var subReq *http.Request
+	if baseReq != nil {
+		subReq = baseReq.Clone(ctx)
+		subReq.Body = nil
+		subReq.ContentLength = 0
+		subReq.Method = http.MethodGet
+		if subReq.URL != nil {
+			subReq.URL.Path = path
+			subReq.URL.RawQuery = ""
+		}
+	} else {
+		subReq, _ = http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+	}
+	return subReq
+}
+
+func (s *HTTPServer) startBootstrapSubCacheRefreshLocked(key string, entry *bootstrapSubCacheEntry, fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string) chan struct{} {
+	if entry.refreshing && entry.waitCh != nil {
+		return entry.waitCh
+	}
+	entry.refreshing = true
+	ch := make(chan struct{})
+	entry.waitCh = ch
+	baseCtx := s.serverBaseContext()
+	subReq := cloneDetachedBootstrapReq(baseCtx, baseReq, path)
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		ctx, cancel := context.WithTimeout(baseCtx, bootstrapBgRefreshTimeout)
+		defer cancel()
+		req := subReq.WithContext(ctx)
+		rec := newRawJSONCapture()
+		fn(rec, req)
+		var out json.RawMessage
+		if rec.status == 0 || rec.status == http.StatusOK {
+			trimmed := bytes.TrimSpace(rec.buf.Bytes())
+			if len(trimmed) > 0 && json.Valid(trimmed) {
+				out = make(json.RawMessage, len(trimmed))
+				copy(out, trimmed)
+			}
+		}
+		s.bootstrapCache.mu.Lock()
+		if len(out) > 0 {
+			entry.val = out
+			entry.updatedAt = time.Now()
+		}
+		entry.refreshing = false
+		if entry.waitCh == ch {
+			entry.waitCh = nil
+		}
+		close(ch)
+		s.bootstrapCache.mu.Unlock()
+	}()
+	return ch
+}
+
+// captureCachedBootstrapSubHandler returns a cached JSON snapshot immediately
+// when warm (triggering a background stale-while-revalidate refresh if expired),
+// or waits at most bootstrapColdSubHandlerWait on a cold cache miss so slow
+// probes never stall /api/bootstrap.
+func (s *HTTPServer) captureCachedBootstrapSubHandler(key string, fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string) json.RawMessage {
+	effectiveFn := s.resolveBootstrapSubHandler(key, fn)
+	now := time.Now()
+	s.bootstrapCache.mu.Lock()
+	if s.bootstrapCache.entries == nil {
+		s.bootstrapCache.entries = make(map[string]*bootstrapSubCacheEntry)
+	}
+	entry := s.bootstrapCache.entries[key]
+	if entry != nil && len(entry.val) > 0 {
+		val := entry.val
+		if now.Sub(entry.updatedAt) >= bootstrapSubCacheTTL {
+			s.startBootstrapSubCacheRefreshLocked(key, entry, effectiveFn, baseReq, path)
+		}
+		s.bootstrapCache.mu.Unlock()
+		return val
+	}
+	if entry == nil {
+		entry = &bootstrapSubCacheEntry{}
+		s.bootstrapCache.entries[key] = entry
+	}
+	waitCh := s.startBootstrapSubCacheRefreshLocked(key, entry, effectiveFn, baseReq, path)
+	s.bootstrapCache.mu.Unlock()
+
+	waitBudget := bootstrapColdSubHandlerWait
+	if waitBudget <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(waitBudget)
+	defer timer.Stop()
+	select {
+	case <-waitCh:
+		s.bootstrapCache.mu.Lock()
+		val := entry.val
+		s.bootstrapCache.mu.Unlock()
+		return val
+	case <-timer.C:
+		return nil
+	case <-baseReq.Context().Done():
+		return nil
+	}
+}
+
+func (s *HTTPServer) warmBootstrapCacheAsync(baseReq *http.Request) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	detached := cloneDetachedBootstrapReq(s.serverBaseContext(), baseReq, "/api/bootstrap")
+	detached = detached.WithContext(withAuthPrincipal(detached.Context(), authPrincipal{Kind: principalAdmin}))
+	targets := []struct {
+		key  string
+		path string
+		fn   func(http.ResponseWriter, *http.Request)
+	}{
+		{key: "settings", path: "/api/settings", fn: s.handleSettings},
+		{key: "desktopTargets:remote", path: "/api/desktop/targets", fn: s.handleDesktopTargets},
+		{key: "tailcat", path: "/api/tailcat", fn: s.handleTailcat},
+		{key: "tailscale", path: "/api/tailscale", fn: s.handleTailscale},
+		{key: "update", path: "/api/update", fn: s.handleUpdateStatus},
+	}
+	now := time.Now()
+	s.bootstrapCache.mu.Lock()
+	if s.bootstrapCache.entries == nil {
+		s.bootstrapCache.entries = make(map[string]*bootstrapSubCacheEntry)
+	}
+	for _, t := range targets {
+		entry := s.bootstrapCache.entries[t.key]
+		if entry != nil && len(entry.val) > 0 && now.Sub(entry.updatedAt) < bootstrapSubCacheTTL {
+			continue
+		}
+		if entry == nil {
+			entry = &bootstrapSubCacheEntry{}
+			s.bootstrapCache.entries[t.key] = entry
+		}
+		fn := t.fn
+		if ov := s.bootstrapCache.testOverrides[t.key]; ov != nil {
+			fn = ov
+		}
+		s.startBootstrapSubCacheRefreshLocked(t.key, entry, fn, detached, t.path)
+	}
+	s.bootstrapCache.mu.Unlock()
 }
 
 func captureSubHandlerJSONWithTimeout(fn func(http.ResponseWriter, *http.Request), baseReq *http.Request, path string, timeout time.Duration) json.RawMessage {
@@ -83,11 +277,7 @@ func extractWrappedRawArray(raw json.RawMessage, field string) json.RawMessage {
 	return v
 }
 
-func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
-	if s.hub == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
-		return
-	}
+func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, error) {
 	q := r.URL.Query()
 	activeBot := strings.TrimSpace(q.Get("activeBot"))
 	activeBotAfterID := strings.TrimSpace(q.Get("activeBotAfterId"))
@@ -113,8 +303,7 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	sts, err := s.hub.Status("")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
+		return nil, err
 	}
 	p := authPrincipalFromRequest(r)
 	if p.Kind == principalScoped {
@@ -145,6 +334,11 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	desktopTargetsKey := "desktopTargets:remote"
+	if s.isSameHostInteractiveClient(r) {
+		desktopTargetsKey = "desktopTargets:sameHost"
+	}
+
 	var (
 		settingsRaw       json.RawMessage
 		nodesRaw          json.RawMessage
@@ -163,7 +357,7 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	wg.Add(11)
 	go func() {
 		defer wg.Done()
-		settingsRaw = captureSubHandlerJSON(s.handleSettings, r, "/api/settings")
+		settingsRaw = s.captureCachedBootstrapSubHandler("settings", s.handleSettings, r, "/api/settings")
 	}()
 	go func() {
 		defer wg.Done()
@@ -175,7 +369,7 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}()
 	go func() {
 		defer wg.Done()
-		desktopTargetsRaw = captureSubHandlerJSON(s.handleDesktopTargets, r, "/api/desktop/targets")
+		desktopTargetsRaw = s.captureCachedBootstrapSubHandler(desktopTargetsKey, s.handleDesktopTargets, r, "/api/desktop/targets")
 	}()
 	go func() {
 		defer wg.Done()
@@ -191,15 +385,15 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}()
 	go func() {
 		defer wg.Done()
-		tailcatRaw = captureSubHandlerJSON(s.handleTailcat, r, "/api/tailcat")
+		tailcatRaw = s.captureCachedBootstrapSubHandler("tailcat", s.handleTailcat, r, "/api/tailcat")
 	}()
 	go func() {
 		defer wg.Done()
-		tailscaleRaw = captureSubHandlerJSON(s.handleTailscale, r, "/api/tailscale")
+		tailscaleRaw = s.captureCachedBootstrapSubHandler("tailscale", s.handleTailscale, r, "/api/tailscale")
 	}()
 	go func() {
 		defer wg.Done()
-		updateRaw = captureSubHandlerJSON(s.handleUpdateStatus, r, "/api/update")
+		updateRaw = s.captureCachedBootstrapSubHandler("update", s.handleUpdateStatus, r, "/api/update")
 	}()
 	go func() {
 		defer wg.Done()
@@ -269,8 +463,7 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 						if tail, found := sliceMessagesAfterID(msgs, activeBotAfterID); found {
 							resp["activeMessagesDelta"] = true
 							resp["activeMessages"] = tail
-							writeJSON(w, http.StatusOK, resp)
-							return
+							return resp, nil
 						}
 					}
 				}
@@ -279,5 +472,18 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	return resp, nil
+}
+
+func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	resp, err := s.buildBootstrapPayload(r)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -147,6 +147,7 @@ type HTTPServer struct {
 	directMeshLinkExp                                   time.Time
 	meshEntryLinksVal                                   []string
 	meshEntryLinksExp                                   time.Time
+	bootstrapCache                                      bootstrapSubCache
 }
 type botMsgHTTPCacheKey struct {
 	botID string

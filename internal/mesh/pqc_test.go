@@ -28,6 +28,7 @@ func TestPostQuantumKEXNegotiatedAndDowngradeRejected(t *testing.T) {
 	srvPID := srv.PeerID()
 	gotPeer := tbVal(cli.DialAddr(ctx, srv.LocalAddr().String(), &srvPID))(t, "DialAddr: %v")
 	tbLazyF(t, gotPeer != srv.PeerID(), "gotPeer = %s, want %s", func() []any { return []any{gotPeer, srv.PeerID()} })
+	tbMustf(t, tbDrop1(cli.Ping(ctx, srv.PeerID())), "Ping: %v")
 	cliSec, ok := cli.PeerSecurityInfo(srv.PeerID())
 	tbFailNowIf(t, !ok, "missing PeerSecurityInfo on client")
 	tbFailIf(t, !cliSec.PostQuantumKEX || !IsPostQuantumCurveID(cliSec.CurveID) || cliSec.CurveID != tls.X25519MLKEM768, "client PeerSecurityInfo KEX unexpected: %+v", cliSec)
@@ -35,7 +36,6 @@ func TestPostQuantumKEXNegotiatedAndDowngradeRejected(t *testing.T) {
 	srvSec, ok := srv.PeerSecurityInfo(cli.PeerID())
 	tbFailNowIf(t, !ok, "missing PeerSecurityInfo on server")
 	tbFailIf(t, !srvSec.PostQuantumKEX || srvSec.CurveID != tls.X25519MLKEM768 || !srvSec.HybridPQAuth, "server PeerSecurityInfo unexpected: %+v", srvSec)
-	tbMustf(t, tbDrop1(cli.Ping(ctx, srv.PeerID())), "Ping: %v")
 	rogueID := tbVal(GenerateIdentity())(t)
 	rogueTLS := tbVal(ClientTLSConfig(TLSOptions{Identity: rogueID, ExpectedPeer: &srvPID, ALPN: []string{ALPNProtocol}}))(t)
 	rogueTLS.CurvePreferences = []tls.CurveID{tls.X25519}
@@ -111,8 +111,8 @@ func TestPQCKeyPinMismatchAndUnauthenticatedStreamBypassRejected(t *testing.T) {
 	tbMust(t, err)
 	defer func() { _ = forgedServer.Close() }()
 	nodeA.AddPeer(idB.PeerID, forgedServer.LocalAddr().String())
-	if _, err := nodeA.DialPeer(ctx, idB.PeerID); !errors.Is(err, ErrPQCKeyMismatch) {
-		t.Fatalf("dial forged PQC key err = %v, want ErrPQCKeyMismatch", err)
+	if _, err := nodeA.Ping(ctx, idB.PeerID); !errors.Is(err, ErrPQCKeyMismatch) {
+		t.Fatalf("ping forged PQC key err = %v, want ErrPQCKeyMismatch", err)
 	}
 	nodeB2 := tbVal(NewNode(NodeConfig{Identity: forgedID, ListenAddr: "127.0.0.1:0", DialTimeout: 3 * time.Second}))(t)
 	defer func() { _ = nodeB2.Close() }()

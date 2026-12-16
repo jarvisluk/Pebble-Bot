@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/tunnel"
 	"bytes"
 	"cmp"
@@ -35,10 +36,21 @@ var (
 	connectingIsTS  bool
 	active          *tunnelInstance
 	tunnelConnectFn = tunnel.Connect
-	meshConnectFn   = func(ctx context.Context, rawLink string) (func(context.Context) (net.Conn, error), func() error, error) {
-		return tunnel.ConnectMesh(ctx, rawLink, tunnel.MeshTransportOptions{})
+	meshIdentityOnce sync.Once
+	meshIdentityVal  *mesh.Identity
+	meshConnectFn    = func(ctx context.Context, rawLink string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return tunnel.ConnectMesh(ctx, rawLink, tunnel.MeshTransportOptions{Identity: sharedMeshIdentity()})
 	}
 )
+
+func sharedMeshIdentity() *mesh.Identity {
+	meshIdentityOnce.Do(func() {
+		if id, err := mesh.GenerateIdentity(); err == nil {
+			meshIdentityVal = id
+		}
+	})
+	return meshIdentityVal
+}
 
 type tunnelInstance struct {
 	ctx             context.Context
