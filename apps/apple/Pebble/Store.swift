@@ -120,6 +120,8 @@ final class HubStore {
     @ObservationIgnored var turnChunkFlushTask: Task<Void, Never>? = nil
     @ObservationIgnored var pendingTaskChunks: [String: String] = [:]
     @ObservationIgnored var taskChunkFlushTask: Task<Void, Never>? = nil
+    @ObservationIgnored var lastSyncMergedRefreshAt: TimeInterval = 0
+    @ObservationIgnored var syncMergedRefreshTask: Task<Void, Never>? = nil
     #if os(iOS)
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []
     private func syncNotificationBotCache() { guard !ephemeralPrefs else { return }; let profiles = bots.enumerated().map { idx, bot in PebbleNotificationBotProfile(id: bot.id, name: bot.displayName, avatar: normalizePebbleAvatar(bot.avatar), color: botColorHex(bot.id, idx, custom: bot.color), index: idx) }; guard profiles != lastCachedNotificationProfiles else { return }; lastCachedNotificationProfiles = profiles; PebbleNotificationBotCache.save(profiles) }

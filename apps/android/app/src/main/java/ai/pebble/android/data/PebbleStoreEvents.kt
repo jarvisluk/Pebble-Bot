@@ -1,5 +1,31 @@
 package ai.pebble.android.data
-import ai.pebble.android.i18n.L; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.decodeFromJsonElement
+import ai.pebble.android.i18n.L; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.decodeFromJsonElement
+private const val SYNC_MERGED_REFRESH_COOLDOWN_MS = 1000L
+private fun PebbleStore.scheduleSyncMergedRefresh(seq: Int) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val elapsed = now - lastSyncMergedRefreshMs
+    if (elapsed >= SYNC_MERGED_REFRESH_COOLDOWN_MS) {
+        syncMergedRefreshJob?.cancel()
+        syncMergedRefreshJob = null
+        lastSyncMergedRefreshMs = now
+        scope.launch {
+            if (seq != connSeq) return@launch
+            launch { runCatching { loadSettings() } }
+            launch { runCatching { fetchClusterStatus() } }
+        }
+        return
+    }
+    if (syncMergedRefreshJob?.isActive == true) return
+    val waitMs = (SYNC_MERGED_REFRESH_COOLDOWN_MS - elapsed).coerceAtLeast(1L)
+    syncMergedRefreshJob = scope.launch {
+        delay(waitMs)
+        syncMergedRefreshJob = null
+        if (seq != connSeq) return@launch
+        lastSyncMergedRefreshMs = android.os.SystemClock.elapsedRealtime()
+        launch { runCatching { loadSettings() } }
+        launch { runCatching { fetchClusterStatus() } }
+    }
+}
 internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
     val seq = connSeq; sseGen += 1; invalidateSyncedMessages()
     stream.start(
@@ -69,6 +95,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "bot_trash_updated" -> { scope.launch { if (seq == connSeq) { runCatching { loadTrashedBots() } } } }
         "nodes_changed" -> { val arr = p["nodes"] as? JsonArray ?: return; nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes) }
         "settings_changed" -> { scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } } }
+        "cluster_status", "cluster_handback", "sync_conflict_resolved" -> { scope.launch { if (seq == connSeq) { runCatching { fetchClusterStatus() } } } }
         "projects_changed", "project_updated" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); val action = p["action"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (action == "deleted" && projectId.isNotBlank()) { projects = projects.filterNot { it.config.id == projectId }; projectStatuses.remove(projectId) }; runCatching { refreshProjects() }; if (projectId.isNotBlank() && action != "deleted" && projectStatuses.containsKey(projectId)) { runCatching { fetchProjectStatus(projectId) } } } }
         "project_synced" -> { val projectId = p["projectId"]?.asDisplayString().orEmpty(); scope.launch { if (seq != connSeq || !supports("projects")) return@launch; if (projectId.isNotBlank()) { runCatching { refreshProject(projectId) }; runCatching { fetchProjectStatus(projectId) } } else { runCatching { refreshProjects() } } } }
         "vault_updated" -> { vaultRefreshSeq += 1; if (vaultStatus != null || vaultItems.isNotEmpty()) { scope.launch { if (seq != connSeq || !supports("vault")) return@launch; runCatching { refreshVault(quiet = true) } } } }
@@ -128,7 +155,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "cache_probe_updated" -> { val job = runCatching { HubJson.decodeFromJsonElement<CacheProbeJob>(p) }.getOrNull() ?: return; upsertCacheProbeJob(job); if (job.isTerminal) { scope.launch { if (seq == connSeq) { runCatching { loadCacheWindows() } } } } }
         "local_embed_status" -> { val st = runCatching { HubJson.decodeFromJsonElement<LocalEmbedStatus>(p) }.getOrNull() ?: return; localEmbedStatus = st }
         "update_status" -> { val st = runCatching { HubJson.decodeFromJsonElement<UpdateStatus>(p) }.getOrNull() ?: return; updateStatus = st }
-        "sync_merged" -> { val synced = p["messagesSynced"]?.asDisplayString()?.toIntOrNull() ?: 0; if (synced > 0) { val targeted = p["botIds"]?.asStringList()?.filter { it.isNotBlank() }?.toSet().orEmpty(); if (targeted.isEmpty()) { sseGen += 1; invalidateSyncedMessages(clearEtags = true) } else { targeted.forEach { bid -> syncedMessageBots.remove(bid); messageEtags.remove(bid) } }; scope.launch { if (seq != connSeq) return@launch; activeChat?.let { bid -> if (targeted.isEmpty() || bid in targeted) { runCatching { loadMessages(bid, force = true) } } }; runCatching { refreshBots() } } } }
+        "sync_merged" -> { scheduleSyncMergedRefresh(seq); val synced = p["messagesSynced"]?.asDisplayString()?.toIntOrNull() ?: 0; if (synced > 0) { val targeted = p["botIds"]?.asStringList()?.filter { it.isNotBlank() }?.toSet().orEmpty(); if (targeted.isEmpty()) { sseGen += 1; invalidateSyncedMessages(clearEtags = true) } else { targeted.forEach { bid -> syncedMessageBots.remove(bid); messageEtags.remove(bid) } }; scope.launch { if (seq != connSeq) return@launch; activeChat?.let { bid -> if (targeted.isEmpty() || bid in targeted) { runCatching { loadMessages(bid, force = true) } } }; runCatching { refreshBots() } } } }
         "mesh_join_request" -> { val req = runCatching { HubJson.decodeFromJsonElement<LANJoinRequestView>(p) }.getOrNull() ?: return; if (req.id.isNotEmpty()) { lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id } + req } }
         "mesh_join_request_resolved" -> { val id = p["id"]?.asDisplayString().orEmpty(); if (id.isNotEmpty()) { lanJoinRequests = lanJoinRequests.filterNot { it.id == id } } }
         "mesh_invite_used" -> { val ev = runCatching { HubJson.decodeFromJsonElement<MeshInviteUsedEvent>(p) }.getOrNull() ?: return; if (ev.inviteId.isNotEmpty()) { lastMeshInviteUsed = ev; val displayName = ev.deviceName.trim().ifEmpty { "Device" }; showToast(L.t("meshInviteJoinedToast", mapOf("name" to displayName))) } }
