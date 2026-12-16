@@ -248,15 +248,32 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 }
 struct DesktopPresentation: Identifiable, Equatable { let id = UUID(); var target: String; var botId: String? = nil; var standalone: Bool = false; var gridMode: Bool = false }
 struct ChatScrollRequest: Equatable { let seq: Int; let botId: String; let position: String }
+enum BotInfoReturnTarget: Equatable {
+    case chat
+    case settings(SettingsTab?)
+}
+struct BotInfoReturnContext: Equatable {
+    let botId: String
+    let section: BotInfoSection
+}
+enum BotInfoPendingAction: Equatable {
+    case close
+    case openGlobalSettings(SettingsTab)
+}
 @MainActor @Observable
 final class Router {
     var selected: String?
     var pendingBotId: String? = nil; var preferredColumn: NavigationSplitViewColumn = .sidebar
     var sheet: SheetRoute?
     var botInfoBotId: String? = nil
+    var botInfoSection: BotInfoSection = .overview
+    var botInfoReturnTarget: BotInfoReturnTarget = .chat
+    var botInfoDirty = false
+    var botInfoSaving = false
+    var pendingBotInfoAction: BotInfoPendingAction? = nil
     var detailOpen = false
     var desktop: DesktopPresentation?
-    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var vaultSubTab: VaultSubTab = .credentials; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil
+    var botStages: [String: BotStageState] = [:]; var inSettings = false; var settingsTab: SettingsTab? = nil; var contextSubTab: ContextSubTab = .policy; var memorySubTab: MemorySubTab = .content; var vaultSubTab: VaultSubTab = .credentials; var settingsDirty = false; var settingsSaving = false; var requestLeaveSettings = false; var pendingSettingsTab: SettingsTab? = nil; var pendingSettingsBotId: String? = nil; var settingsReturnToBotInfo: BotInfoReturnContext? = nil
     @ObservationIgnored private var settingsHandlerOwner: SettingsTab? = nil
     var pendingDeepLink: DeepLinkRoute? = nil; var pendingChatScroll: ChatScrollRequest? = nil
     @ObservationIgnored private var chatScrollSeq = 0
@@ -331,8 +348,9 @@ final class Router {
     func openBot(_ id: String) {
         cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
-        if botInfoBotId != nil { botInfoBotId = nil }
-        if inSettings { leaveSettings() }
+        settingsReturnToBotInfo = nil
+        if botInfoBotId != nil { botInfoBotId = nil; clearBotInfoDirty() }
+        if inSettings { leaveSettings(ignoreReturnToBot: true) }
         if selected != id { selected = id }
         if preferredColumn != .detail { preferredColumn = .detail }
         if desktop != nil {
@@ -340,26 +358,97 @@ final class Router {
             clearUnreadLatestStage(botId: id)
         }
     }
-    func openBotInfo(_ id: String) {
+    func openBotInfo(_ id: String, section: BotInfoSection = .overview) {
         cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
-        if inSettings { leaveSettings() }
+        if !inSettings { columnBeforeSettings = preferredColumn }
+        setDesktopPresentation(nil)
+        settingsReturnToBotInfo = nil
+        clearSettingsDirty()
+        clearBotInfoDirty()
         if selected != id { selected = id }
         detailOpen = false
+        botInfoReturnTarget = .chat
+        botInfoSection = section
         botInfoBotId = id
+        inSettings = true
         if preferredColumn != .detail { preferredColumn = .detail }
     }
+    func selectSettingsBot(_ id: String, compact: Bool) {
+        if settingsSaving { return }
+        if settingsDirty { pendingSettingsBotId = id } else { openBotInfoFromSettings(id, compact: compact) }
+    }
+    func openBotInfoFromSettings(_ id: String, compact: Bool, section: BotInfoSection = .overview) {
+        cancelCompactPopCleanup()
+        if pendingBotId == id { pendingBotId = nil }
+        let returnTab: SettingsTab? = compact ? nil : (settingsTab ?? .general)
+        settingsReturnToBotInfo = nil
+        clearSettingsDirty()
+        clearBotInfoDirty()
+        if selected != id { selected = id }
+        detailOpen = false
+        botInfoReturnTarget = .settings(returnTab)
+        botInfoSection = section
+        botInfoBotId = id
+        inSettings = true
+        if preferredColumn != .detail { preferredColumn = .detail }
+    }
+    func requestCloseBotInfo() {
+        if botInfoSaving { return }
+        if botInfoDirty { pendingBotInfoAction = .close } else { closeBotInfo() }
+    }
+    func requestOpenGlobalSettingsFromBot(tab: SettingsTab, compact: Bool) {
+        if botInfoSaving { return }
+        if botInfoDirty {
+            pendingBotInfoAction = .openGlobalSettings(tab)
+        } else {
+            executeBotInfoAction(.openGlobalSettings(tab), compact: compact)
+        }
+    }
+    func executeBotInfoAction(_ action: BotInfoPendingAction, compact: Bool) {
+        switch action {
+        case .close:
+            closeBotInfo()
+        case .openGlobalSettings(let tab):
+            if let curBotId = botInfoBotId {
+                settingsReturnToBotInfo = BotInfoReturnContext(botId: curBotId, section: botInfoSection)
+            }
+            botInfoBotId = nil
+            clearBotInfoDirty()
+            inSettings = true
+            settingsTab = tab
+        }
+    }
+    func clearBotInfoDirty() {
+        botInfoDirty = false
+        botInfoSaving = false
+        pendingBotInfoAction = nil
+    }
     func closeBotInfo() {
+        let target = botInfoReturnTarget
         botInfoBotId = nil
+        clearBotInfoDirty()
+        switch target {
+        case .settings(let tab):
+            inSettings = true
+            settingsTab = tab
+        case .chat:
+            leaveSettings(ignoreReturnToBot: true)
+        }
     }
     func closeBot() {
         cancelCompactPopCleanup()
-        detailOpen = false; botInfoBotId = nil; selected = nil; preferredColumn = .sidebar
+        settingsReturnToBotInfo = nil
+        clearBotInfoDirty()
+        clearSettingsDirty()
+        detailOpen = false; botInfoBotId = nil; inSettings = false; selected = nil; preferredColumn = .sidebar
     }
     func openSettings(compact: Bool) {
         cancelCompactPopCleanup()
         if !inSettings { columnBeforeSettings = preferredColumn }
         setDesktopPresentation(nil)
+        settingsReturnToBotInfo = nil
+        clearBotInfoDirty()
         botInfoBotId = nil
         if compact {
             detailOpen = false; inSettings = true; settingsTab = nil
@@ -386,13 +475,24 @@ final class Router {
         guard settingsHandlerOwner == tab else { return }
         clearSettingsDirty()
     }
-    func clearSettingsDirty() { settingsDirty = false; settingsSaving = false; requestLeaveSettings = false; pendingSettingsTab = nil; settingsHandlerOwner = nil; settingsSaveAction = nil; settingsDiscardAction = nil }
+    func clearSettingsDirty() { settingsDirty = false; settingsSaving = false; requestLeaveSettings = false; pendingSettingsTab = nil; pendingSettingsBotId = nil; settingsHandlerOwner = nil; settingsSaveAction = nil; settingsDiscardAction = nil }
     func requestSettingsBack(fallback: (() -> Void)? = nil) {
         if settingsSaving { return }
         if settingsDirty { requestLeaveSettings = true } else if let fallback { fallback() } else { leaveSettings() }
     }
     func requestExitSettings() { requestSettingsBack() }
-    func leaveSettings() {
+    func leaveSettings(ignoreReturnToBot: Bool = false) {
+        if !ignoreReturnToBot, let ret = settingsReturnToBotInfo {
+            settingsReturnToBotInfo = nil
+            clearSettingsDirty()
+            botInfoSection = ret.section
+            botInfoBotId = ret.botId
+            inSettings = true
+            return
+        }
+        settingsReturnToBotInfo = nil
+        botInfoBotId = nil
+        clearBotInfoDirty()
         guard inSettings else {
             clearSettingsDirty()
             return
@@ -458,7 +558,7 @@ final class Router {
             ]
         )
         sheet = nil
-        if inSettings { leaveSettings() }
+        if inSettings { leaveSettings(ignoreReturnToBot: true) }
         detailOpen = false; var cur = botStages[bid] ?? BotStageState(); cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true); cur.unreadLatestStageId = nil
         botStages[bid] = cur
         if !bid.isEmpty, selected != bid { openBot(bid) }
@@ -498,7 +598,7 @@ final class Router {
             )
             clearUnreadLatestStage(botId: botId)
             sheet = nil
-            if inSettings { leaveSettings() }
+            if inSettings { leaveSettings(ignoreReturnToBot: true) }
             detailOpen = false; let target = existing.activeTab?.target ?? "local"
             if desktop == nil { presentDesktop(DesktopPresentation(target: target, botId: botId), deferAfterModal: hadModal) } else {
                 if desktop?.botId != botId { desktop?.botId = botId }
@@ -516,7 +616,7 @@ final class Router {
         let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved
         let hadModal = (sheet != nil) || detailOpen
         sheet = nil
-        if inSettings { leaveSettings() }
+        if inSettings { leaveSettings(ignoreReturnToBot: true) }
         detailOpen = false
         let next = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false)
         if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
@@ -524,7 +624,7 @@ final class Router {
     func openStandaloneDesktopGrid() {
         let hadModal = (sheet != nil) || detailOpen
         sheet = nil
-        if inSettings { leaveSettings() }
+        if inSettings { leaveSettings(ignoreReturnToBot: true) }
         detailOpen = false
         let next = DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true)
         if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
@@ -658,12 +758,25 @@ struct RootView: View {
                 if compact {
                     let compactPath = Binding<[CompactNavRoute]>(
                         get: {
+                            if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) {
+                                if case .settings = router.botInfoReturnTarget {
+                                    return [.settings, .botInfo(infoId)]
+                                }
+                                return [.bot(infoId), .botInfo(infoId)]
+                            }
                             if router.inSettings {
-                                if let tab = router.settingsTab { return [.settings, .settingsTab(tab)] }
+                                if let tab = router.settingsTab {
+                                    if let ret = router.settingsReturnToBotInfo {
+                                        if case .settings = router.botInfoReturnTarget {
+                                            return [.settings, .botInfo(ret.botId), .settingsTab(tab)]
+                                        }
+                                        return [.bot(ret.botId), .botInfo(ret.botId), .settingsTab(tab)]
+                                    }
+                                    return [.settings, .settingsTab(tab)]
+                                }
                                 return [.settings]
                             }
                             if let id = selectedBotId, router.preferredColumn == .detail {
-                                if router.botInfoBotId == id { return [.bot(id), .botInfo(id)] }
                                 return [.bot(id)]
                             }
                             return []
@@ -671,7 +784,7 @@ struct RootView: View {
                         set: { next in
                             guard let top = next.last else {
                                 if router.inSettings {
-                                    router.leaveSettings()
+                                    router.leaveSettings(ignoreReturnToBot: true)
                                 } else {
                                     router.botInfoBotId = nil
                                     router.detailOpen = false
@@ -682,20 +795,28 @@ struct RootView: View {
                             }
                             switch top {
                             case .settings:
+                                router.botInfoBotId = nil
+                                router.settingsReturnToBotInfo = nil
                                 if !router.inSettings { router.inSettings = true }
                                 router.settingsTab = nil
                             case .settingsTab(let tab):
+                                router.botInfoBotId = nil
                                 if !router.inSettings { router.inSettings = true }
                                 router.settingsTab = tab
                             case .bot(let id):
-                                if router.inSettings { router.leaveSettings() }
+                                if router.inSettings { router.leaveSettings(ignoreReturnToBot: true) }
                                 router.botInfoBotId = nil
                                 if router.selected != id { router.selected = id }
                                 if router.preferredColumn != .detail { router.preferredColumn = .detail }
                             case .botInfo(let id):
-                                if router.inSettings { router.leaveSettings() }
+                                if let ret = router.settingsReturnToBotInfo, ret.botId == id {
+                                    router.botInfoSection = ret.section
+                                    router.settingsReturnToBotInfo = nil
+                                }
+                                router.settingsTab = nil
                                 if router.selected != id { router.selected = id }
                                 router.botInfoBotId = id
+                                router.inSettings = true
                                 if router.preferredColumn != .detail { router.preferredColumn = .detail }
                             }
                         }
@@ -720,6 +841,9 @@ struct RootView: View {
                         if id == nil && router.detailOpen { router.detailOpen = false }
                     }
                 } else {
+                    let activeBotInfoId: String? = router.botInfoBotId.flatMap { id in
+                        hub.bots.contains(where: { $0.id == id }) ? id : nil
+                    }
                     let workspaceVisible = windowVisible && !router.inSettings
                     let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
                     let detailMotion: Animation = reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0)
@@ -731,6 +855,8 @@ struct RootView: View {
                         && router.pendingInterruptConfirm == nil
                         && !router.requestLeaveSettings
                         && router.pendingSettingsTab == nil
+                        && router.pendingSettingsBotId == nil
+                        && router.pendingBotInfoAction == nil
                     NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
                         BotListView(compact: false)
                             .opacity(router.inSettings ? 0 : 1)
@@ -740,17 +866,23 @@ struct RootView: View {
                             .overlay {
                                 Group {
                                     if router.inSettings {
-                                        SettingsSidebarView(compact: false)
-                                            .transition(.opacity)
+                                        if let infoId = activeBotInfoId {
+                                            BotInfoSidebarView(botId: infoId)
+                                                .transition(.opacity)
+                                        } else {
+                                            SettingsSidebarView(compact: false)
+                                                .transition(.opacity)
+                                        }
                                     }
                                 }
                                 .animation(sidebarMotion, value: router.inSettings)
+                                .animation(sidebarMotion, value: activeBotInfoId)
                             }
                             .frame(minHeight: 0)
                             .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
                     } detail: {
                         let detailBody = Group {
-                            if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) { BotInfoSheet(botId: infoId) } else if let id = selectedBotId { ChatView(botId: id) } else {
+                            if let id = selectedBotId { ChatView(botId: id) } else {
                                 if hub.bots.isEmpty && !hub.isConnected && hub.connState == .connecting && !showDelayedConnecting {
                                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).navigationTitle("").inlineNavTitle()
                                 } else {
@@ -775,13 +907,22 @@ struct RootView: View {
                                 .overlay {
                                     Group {
                                         if router.inSettings {
-                                            SettingsView(tab: router.settingsTab ?? .general)
-                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                .background(palette.page.ignoresSafeArea())
-                                                .transition(settingsDetailTransition)
+                                            if let infoId = activeBotInfoId {
+                                                BotInfoSheet(botId: infoId)
+                                                    .id(infoId)
+                                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                    .background(palette.page.ignoresSafeArea())
+                                                    .transition(settingsDetailTransition)
+                                            } else {
+                                                SettingsView(tab: router.settingsTab ?? .general)
+                                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                    .background(palette.page.ignoresSafeArea())
+                                                    .transition(settingsDetailTransition)
+                                            }
                                         }
                                     }
                                     .animation(detailMotion, value: router.inSettings)
+                                    .animation(detailMotion, value: activeBotInfoId)
                                 }
                         }
                         .frame(minWidth: 0, minHeight: 0)
@@ -808,7 +949,13 @@ struct RootView: View {
                             columnVisibility = prev
                         }
                     }.macRestoreWindowToolbar()
-                    .hubOnMacEscape(active: canEscapeCloseSettings) { router.requestExitSettings() }
+                    .hubOnMacEscape(active: canEscapeCloseSettings) {
+                        if activeBotInfoId != nil {
+                            router.requestCloseBotInfo()
+                        } else {
+                            router.requestExitSettings()
+                        }
+                    }
                 }
             }
         }.task(id: hub.connState == .connecting) {
@@ -1157,10 +1304,10 @@ private func handleAppDeepLink(_ route: DeepLinkRoute, hub: HubStore, router: Ro
         if mappedTab == .vault, let sub, let parsed = VaultSubTab(rawValue: sub) { router.vaultSubTab = parsed }
         router.openSettings(compact: compact)
         if let mappedTab { router.settingsTab = mappedTab }
-    case .closeSettings: router.leaveSettings()
+    case .closeSettings: router.leaveSettings(ignoreReturnToBot: true)
     case .createBot:
         router.desktop = nil; router.detailOpen = false
-        router.leaveSettings()
+        router.leaveSettings(ignoreReturnToBot: true)
         router.sheet = .createBot
     case let .desktop(target, botId):
         let resolvedBot = botId ?? router.selected ?? hub.bots.first?.id

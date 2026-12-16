@@ -12,6 +12,7 @@ import type {
   ResolvedLang,
   SessionContextConfig,
   SettingsData,
+  SettingsTab,
   VaultItemSummary,
 } from '../types';
 import { api, fetchProjects, fetchVaultItems, updateBot } from '../lib/api';
@@ -54,6 +55,8 @@ import { BotMemorySection } from './bot-detail/BotMemorySection';
 import { BotRoutinesSection } from './bot-detail/BotRoutinesSection';
 import { BotTasksSection } from './bot-detail/BotTasksSection';
 
+export type BotInfoSection = 'overview' | 'instructions' | 'model' | 'workspace' | 'advanced';
+
 interface BotInfoViewProps {
   open: boolean;
   detail: BotDetail | null;
@@ -65,9 +68,13 @@ interface BotInfoViewProps {
   modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
   lang: ResolvedLang;
+  activeSection?: BotInfoSection;
+  onSelectSection?: (section: BotInfoSection) => void;
+  backLabel?: string;
   canBindDesktop?: boolean;
   canIsolateBrowser?: boolean;
   onBack: () => void;
+  onOpenGlobalSettings?: (tab: SettingsTab) => void;
   onDirtyChange?: (dirty: boolean) => void;
   saveRef?: React.MutableRefObject<(() => Promise<boolean>) | null>;
   resetRef?: React.MutableRefObject<(() => void) | null>;
@@ -96,9 +103,13 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   modelNames = EMPTY_MODEL_NAMES,
   routineRefreshSeq,
   lang,
+  activeSection,
+  onSelectSection,
+  backLabel,
   canBindDesktop = true,
   canIsolateBrowser = true,
   onBack,
+  onOpenGlobalSettings,
   onDirtyChange,
   saveRef,
   resetRef,
@@ -141,8 +152,16 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editInst, setEditInst] = useState('');
   const [editErr, setEditErr] = useState('');
   const [editSaving, setEditSaving] = useState(false);
-  const [advOpen, setAdvOpen] = useState(false);
+  const [localSection, setLocalSection] = useState<BotInfoSection>('overview');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const currentSection = activeSection ?? localSection;
+  const handleSelectSection = useCallback(
+    (sec: BotInfoSection) => {
+      if (onSelectSection) onSelectSection(sec);
+      else setLocalSection(sec);
+    },
+    [onSelectSection]
+  );
 
   const liveBot = detail ? bots.find((b) => b.id === detail.id) : undefined;
   const botSC = detail?.sessionContext ?? liveBot?.sessionContext;
@@ -178,7 +197,6 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   useEffect(() => {
     if (!open || !detail) return;
     setAppearanceOpen(false);
-    setAdvOpen(false);
     void api<{ targets?: DesktopTarget[] }>('/api/desktop/targets')
       .then((d) => setDesktopTargets(d.targets || []))
       .catch(() => {});
@@ -270,7 +288,10 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const origModel = detail ? (detail.modelInherited ? '' : detail.model || '').trim() : '';
   const origHarness = detail?.harness || settings?.defaultHarness || 'opencode';
   const origPermissionMode = clampPermissionMode(detail?.permissionMode || 'auto', ALL_PERMISSION_MODES);
-  const sandboxSupported = harnessSupportsNativeSandbox(editHarness, settings?.harnesses);
+  const harnessesLoaded = Boolean(settings?.harnesses?.length);
+  const sandboxSupported = harnessesLoaded
+    ? harnessSupportsNativeSandbox(editHarness, settings?.harnesses)
+    : editHarness === origHarness && Boolean(detail?.workspaceSandbox);
   const effectiveWorkspaceSandbox = sandboxSupported && editWorkspaceSandbox;
   const origRecentMessages =
     typeof detail?.sessionContext?.recentMessages === 'number'
@@ -321,6 +342,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     const name = editName.trim();
     if (!name) {
       setEditErr(t('nameRequired'));
+      handleSelectSection('overview');
       return false;
     }
     const rawRecent = editRecentMessages.trim();
@@ -330,6 +352,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       const n = Number.parseInt(rawRecent, 10);
       if (!Number.isFinite(n) || n < 0 || n > 100) {
         setEditErr(t('sessionContextRecentRangeErr'));
+        handleSelectSection('advanced');
         return false;
       }
       parsedRecent = n;
@@ -431,6 +454,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     onBotUpdated,
     onRefreshDetail,
     onToast,
+    handleSelectSection,
     t,
   ]);
 
@@ -525,6 +549,61 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
     screenOpts.push({ value: editDesktopTarget, label: t('deskBindOfflineTag', { id: editDesktopTarget }) });
   }
 
+  const isModelInherited = editModel.trim() === '';
+  const navItems: Array<{ id: BotInfoSection; label: string; icon: React.ReactNode }> = [
+    {
+      id: 'overview',
+      label: t('botNavOverview'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="8" r="4" />
+          <path d="M5 20a7 7 0 0 1 14 0" />
+        </svg>
+      ),
+    },
+    {
+      id: 'instructions',
+      label: t('botNavInstructions'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6M8 13h8M8 17h5" />
+        </svg>
+      ),
+    },
+    {
+      id: 'model',
+      label: t('botNavModel'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 2 2 7l10 5 10-5-10-5z" />
+          <path d="m2 12 10 5 10-5" />
+          <path d="m2 17 10 5 10-5" />
+        </svg>
+      ),
+    },
+    {
+      id: 'workspace',
+      label: t('botNavWorkspace'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2" y="4" width="20" height="14" rx="2.5" />
+          <path d="M8 21h8M12 18v3" />
+        </svg>
+      ),
+    },
+    {
+      id: 'advanced',
+      label: t('botNavAdvanced'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 7h16M4 17h16M9 5v4M15 15v4" />
+        </svg>
+      ),
+    },
+  ];
+  const backTitle = backLabel || t('backToChat');
+
   return (
     <div id="botInfoView" className="main-pane bot-info-page" style={botAccentStyle}>
       <div className="bot-info-hd">
@@ -532,8 +611,8 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
           type="button"
           id="botInfoBackBtn"
           className="ghost"
-          aria-label={t('backToChat')}
-          title={t('backToChat')}
+          aria-label={backTitle}
+          title={backTitle}
           onClick={onBack}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -560,406 +639,478 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
         </div>
       </div>
 
-      <div className="bot-info-scroll">
-        {detail && (
-          <div className="set-body bot-info-body">
-            {editErr && (
-              <div id="peErr" className="msg-err">
-                {editErr}
-              </div>
-            )}
+      <div className="bot-info-shell">
+        <nav className="bot-info-nav" role="tablist" aria-label={t('botFullInfo')}>
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={currentSection === item.id}
+              data-bsec={item.id}
+              className={`bot-info-nav-item${currentSection === item.id ? ' on' : ''}`}
+              onClick={() => handleSelectSection(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
 
-            {/* 1. Identity & Appearance */}
-            <section className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('botSecIdentity')}</h2>
-              </div>
-              <div className="set-card">
-                <div className="p-hero bot-info-hero">
-                  <button
-                    type="button"
-                    id="pAv"
-                    className="p-av-btn"
-                    aria-label={t('appearance')}
-                    aria-expanded={appearanceOpen}
-                    onClick={() => setAppearanceOpen((v) => !v)}
-                  >
-                    <BotAvatar id={detail.id} bots={bots} avatar={editAvatar} color={editColor} />
-                  </button>
-                  <button
-                    type="button"
-                    id="pAppearToggle"
-                    className={`mp mb-6${appearanceOpen ? ' go' : ''}`}
-                    onClick={() => setAppearanceOpen((v) => !v)}
-                  >
-                    {t('appearance')}
-                  </button>
-                  {appearanceOpen && (
-                    <BotAppearancePicker
-                      botId={detail.id}
-                      bots={bots}
-                      avatar={editAvatar}
-                      color={editColor}
-                      lang={lang}
-                      onAvatarChange={setEditAvatar}
-                      onColorChange={setEditColor}
-                    />
-                  )}
-                  <input
-                    id="pName"
-                    className="p-hero-name"
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    aria-label={t('name')}
-                  />
-                  <input
-                    id="pTag"
-                    className="p-hero-tag"
-                    value={editTag}
-                    maxLength={16}
-                    placeholder={t('botTagPh')}
-                    onChange={(e) => setEditTag(e.target.value.replace(/[\r\n\t]+/g, ' '))}
-                    aria-label={t('botTag')}
-                  />
-                  <input
-                    id="pDesc"
-                    className="p-hero-desc"
-                    value={editDesc}
-                    placeholder={t('descPh')}
-                    onChange={(e) => setEditDesc(e.target.value)}
-                    aria-label={t('descOptional')}
-                  />
+        <div className={`bot-info-scroll${currentSection === 'instructions' ? ' is-full-editor' : ''}`}>
+          {detail && (
+            <div className={`set-body bot-info-body${currentSection === 'instructions' ? ' is-full-editor' : ''}`}>
+              {editErr && (
+                <div id="peErr" className="msg-err">
+                  {editErr}
                 </div>
+              )}
 
-                <div className="stats">
-                  <div className="stat">
-                    <b id="pTurns">{detail.session?.turnCount || 0}</b>
-                    <span>{t('statTurns')}</span>
+              {/* 1. Overview: Identity, Appearance, Turns, Cost, Context + Cache TTL */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'overview'}>
+                <section className="set-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecIdentity')}</h2>
                   </div>
-                  <div className="stat">
-                    <b id="pCost">${(detail.session?.totalCostUsd || 0).toFixed(2)}</b>
-                    <span>{t('statCost')}</span>
-                  </div>
-                  <div className="stat">
-                    <b id="pState">
-                      {liveBot?.compacting || detail.compacting
-                        ? t('compacting')
-                        : liveBot?.busy || detail.busy
-                          ? t('busy')
-                          : t('idle')}
-                    </b>
-                    <span>{t('statState')}</span>
-                  </div>
-                </div>
-
-                {fill && (
-                  <div id="pContextRow" className="p-ctx-block">
-                    <div className="p-ctx-top">
-                      <span className="p-ctx-lbl">{t('ctxUsageLabel')}</span>
-                      <div className="p-ctx-val">
-                        <span className={`p-ctx-tokens p-ctx-lvl-${fill.level}`}>
-                          {formatTokenCount(fill.usedTokens)} / {formatTokenCount(fill.windowTokens)} · {fill.pct}%
-                        </span>
-                        {thermal && (
-                          <span
-                            className={`ctx-pill ${thermal.isHot ? 'hot' : 'cold'}`}
-                            title={
-                              thermal.isHot
-                                ? t('ctxThermalHotTitle', {
-                                    tokens: formatTokenCount(thermal.contextTokens),
-                                    rem: formatDurationSec(thermal.remainingSec),
-                                    ttl: formatDurationSec(thermal.ttlSec),
-                                  })
-                                : t('ctxThermalColdTitle', {
-                                    tokens: formatTokenCount(thermal.contextTokens),
-                                    ttl: formatDurationSec(thermal.ttlSec),
-                                  })
-                            }
-                          >
-                            <span className="ctx-pill-dot" aria-hidden="true" />
-                            <span>
-                              {thermal.isHot
-                                ? t('ctxCacheHotRemaining', { rem: formatDurationSec(thermal.remainingSec) })
-                                : t('ctxCacheColdLabel')}
-                            </span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div
-                      className="p-ctx-bar"
-                      role="progressbar"
-                      aria-valuenow={fill.pct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={t('ctxUsageLabel')}
-                    >
-                      <div
-                        className={`p-ctx-bar-fill lvl-${fill.level}`}
-                        style={{ width: `${Math.round(fill.fillRatio * 100)}%` }}
+                  <div className="set-card">
+                    <div className="p-hero bot-info-hero">
+                      <button
+                        type="button"
+                        id="pAv"
+                        className="p-av-btn"
+                        aria-label={t('appearance')}
+                        aria-expanded={appearanceOpen}
+                        onClick={() => setAppearanceOpen((v) => !v)}
+                      >
+                        <BotAvatar id={detail.id} bots={bots} avatar={editAvatar} color={editColor} />
+                      </button>
+                      <button
+                        type="button"
+                        id="pAppearToggle"
+                        className={`mp mb-6${appearanceOpen ? ' go' : ''}`}
+                        onClick={() => setAppearanceOpen((v) => !v)}
+                      >
+                        {t('appearance')}
+                      </button>
+                      {appearanceOpen && (
+                        <BotAppearancePicker
+                          botId={detail.id}
+                          bots={bots}
+                          avatar={editAvatar}
+                          color={editColor}
+                          lang={lang}
+                          onAvatarChange={setEditAvatar}
+                          onColorChange={setEditColor}
+                        />
+                      )}
+                      <input
+                        id="pName"
+                        className="p-hero-name"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        aria-label={t('name')}
+                      />
+                      <input
+                        id="pTag"
+                        className="p-hero-tag"
+                        value={editTag}
+                        maxLength={16}
+                        placeholder={t('botTagPh')}
+                        onChange={(e) => setEditTag(e.target.value.replace(/[\r\n\t]+/g, ' '))}
+                        aria-label={t('botTag')}
+                      />
+                      <input
+                        id="pDesc"
+                        className="p-hero-desc"
+                        value={editDesc}
+                        placeholder={t('descPh')}
+                        onChange={(e) => setEditDesc(e.target.value)}
+                        aria-label={t('descOptional')}
                       />
                     </div>
-                  </div>
-                )}
-              </div>
-            </section>
 
-            {/* 2. Promoted Instructions (AGENTS.md) */}
-            <section className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('botSecInstructions')}</h2>
-              </div>
-              <div className="set-card">
-                <textarea
-                  id="pInst"
-                  className="agents p-agents-in"
-                  rows={8}
-                  spellCheck={false}
-                  placeholder={t('agentsPh')}
-                  value={editInst}
-                  onChange={(e) => setEditInst(e.target.value)}
-                  aria-label={t('botSecInstructions')}
-                />
-              </div>
-            </section>
+                    <div className="stats">
+                      <div className="stat">
+                        <b id="pTurns">{detail.session?.turnCount || 0}</b>
+                        <span>{t('statTurns')}</span>
+                      </div>
+                      <div className="stat">
+                        <b id="pCost">${(detail.session?.totalCostUsd || 0).toFixed(2)}</b>
+                        <span>{t('statCost')}</span>
+                      </div>
+                      <div className="stat">
+                        <b id="pState">
+                          {liveBot?.compacting || detail.compacting
+                            ? t('compacting')
+                            : liveBot?.busy || detail.busy
+                              ? t('busy')
+                              : t('idle')}
+                        </b>
+                        <span>{t('statState')}</span>
+                      </div>
+                    </div>
 
-            {/* 3. Unified Model & Execution Policy */}
-            <section className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('botSecModelPolicy')}</h2>
-              </div>
-              <div className="set-card">
-                <div className="fld">
-                  <label htmlFor="peModel">{t('model')}</label>
-                  <ModelPickerField
-                    id="peModel"
-                    title={t('model')}
-                    value={editModel}
-                    onChange={setEditModel}
-                    onChangeHarnessModel={handleChangeHarnessModel}
-                    harness={editHarness}
-                    harnesses={settings?.harnesses}
-                    models={models}
-                    modelNames={modelNames}
-                    lang={lang}
-                    placeholder={t('inheritGlobalPh')}
-                    resolvedDefaultModel={resolvedDefModel}
-                    onLoadModels={onLoadModels}
-                  />
-                </div>
-                <div className="fld">
-                  <label htmlFor="pePermissionMode">{t('permMode')}</label>
-                  <select
-                    id="pePermissionMode"
-                    disabled={supportedModes.length <= 1}
-                    value={activePermMode}
-                    onChange={(e) => setEditPermissionMode(e.target.value as PermissionMode)}
-                  >
-                    {supportedModes.map((m) => (
-                      <option key={m} value={m}>
-                        {t(`permMode_${m}`)}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="set-card-desc mt-4">
-                    {supportedModes.length <= 1
-                      ? t('permModeUnsupported', { mode: t(`permMode_${supportedModes[0] || 'auto'}`) })
-                      : t(`permDesc_${activePermMode}`)}
+                    {fill && (
+                      <div id="pContextRow" className="p-ctx-block">
+                        <div className="p-ctx-top">
+                          <span className="p-ctx-lbl">{t('ctxUsageLabel')}</span>
+                          <div className="p-ctx-val">
+                            <span className={`p-ctx-tokens p-ctx-lvl-${fill.level}`}>
+                              {formatTokenCount(fill.usedTokens)} / {formatTokenCount(fill.windowTokens)} · {fill.pct}%
+                            </span>
+                            {thermal && (
+                              <span
+                                className={`ctx-pill ${thermal.isHot ? 'hot' : 'cold'}`}
+                                title={
+                                  thermal.isHot
+                                    ? t('ctxThermalHotTitle', {
+                                        tokens: formatTokenCount(thermal.contextTokens),
+                                        rem: formatDurationSec(thermal.remainingSec),
+                                        ttl: formatDurationSec(thermal.ttlSec),
+                                      })
+                                    : t('ctxThermalColdTitle', {
+                                        tokens: formatTokenCount(thermal.contextTokens),
+                                        ttl: formatDurationSec(thermal.ttlSec),
+                                      })
+                                }
+                              >
+                                <span className="ctx-pill-dot" aria-hidden="true" />
+                                <span>
+                                  {thermal.isHot
+                                    ? t('ctxCacheHotRemaining', { rem: formatDurationSec(thermal.remainingSec) })
+                                    : t('ctxCacheColdLabel')}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div
+                          className="p-ctx-bar"
+                          role="progressbar"
+                          aria-valuenow={fill.pct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={t('ctxUsageLabel')}
+                        >
+                          <div
+                            className={`p-ctx-bar-fill lvl-${fill.level}`}
+                            style={{ width: `${Math.round(fill.fillRatio * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-                <div className="stack6">
-                  <label className={`perm self-start${!sandboxSupported ? ' disabled' : ''}`}>
-                    <input
-                      type="checkbox"
-                      id="peWorkspaceSandbox"
-                      checked={sandboxSupported && editWorkspaceSandbox}
-                      disabled={!sandboxSupported}
-                      onChange={(e) => setEditWorkspaceSandbox(e.target.checked)}
+                </section>
+
+                <section className="set-group">
+                  <div className="set-card bot-info-section-card">
+                    <BotRoutinesSection
+                      open={open}
+                      botId={detail.id}
+                      botHarness={liveBot?.harness || detail.harness || ''}
+                      botModel={liveBot?.model || detail.model || ''}
+                      settings={settings}
+                      models={models}
+                      modelNames={modelNames}
+                      routineRefreshSeq={routineRefreshSeq}
+                      lang={lang}
+                      onToast={onToast}
+                      onConfirm={onConfirm}
+                      onLoadModels={onLoadModels}
+                      onInspectTask={onInspectTask}
                     />
-                    <span>{t('botWorkspaceSandbox')}</span>
-                  </label>
-                  <div className="set-card-desc">
-                    {sandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}
                   </div>
-                </div>
-              </div>
-            </section>
+                </section>
 
-            {/* 4. Full Routines */}
-            <section className="set-group">
-              <div className="set-card bot-info-section-card">
-                <BotRoutinesSection
-                  open={open}
-                  botId={detail.id}
-                  botHarness={liveBot?.harness || detail.harness || ''}
-                  botModel={liveBot?.model || detail.model || ''}
-                  settings={settings}
-                  models={models}
-                  modelNames={modelNames}
-                  routineRefreshSeq={routineRefreshSeq}
-                  lang={lang}
-                  onToast={onToast}
-                  onConfirm={onConfirm}
-                  onLoadModels={onLoadModels}
-                  onInspectTask={onInspectTask}
-                />
-              </div>
-            </section>
+                <section className="set-group">
+                  <div className="set-card bot-info-section-card">
+                    <BotTasksSection
+                      open={open}
+                      detail={detail}
+                      tasks={tasks}
+                      nodes={nodes}
+                      lang={lang}
+                      onTasksLoaded={onTasksLoaded}
+                      onInspectTask={onInspectTask}
+                    />
+                  </div>
+                </section>
 
-            {/* 5. Tasks History */}
-            <section className="set-group">
-              <div className="set-card bot-info-section-card">
-                <BotTasksSection
-                  open={open}
-                  detail={detail}
-                  tasks={tasks}
-                  nodes={nodes}
-                  lang={lang}
-                  onTasksLoaded={onTasksLoaded}
-                  onInspectTask={onInspectTask}
-                />
+                <section className="set-group">
+                  <div className="set-card bot-info-section-card">
+                    <BotMemorySection open={open} botId={detail.id} lang={lang} onToast={onToast} />
+                  </div>
+                </section>
               </div>
-            </section>
 
-            {/* 6. Memory Management */}
-            <section className="set-group">
-              <div className="set-card bot-info-section-card">
-                <BotMemorySection open={open} botId={detail.id} lang={lang} onToast={onToast} />
+              {/* 2. Instructions: Full-height AGENTS.md editor */}
+              <div
+                className="bot-info-pane bot-info-pane-instructions"
+                role="tabpanel"
+                hidden={currentSection !== 'instructions'}
+              >
+                <section className="set-group bot-info-inst-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecInstructions')}</h2>
+                  </div>
+                  <div className="set-card bot-info-inst-card">
+                    <textarea
+                      id="pInst"
+                      className="agents p-agents-in bot-info-inst-editor"
+                      rows={16}
+                      spellCheck={false}
+                      placeholder={t('agentsPh')}
+                      value={editInst}
+                      onChange={(e) => setEditInst(e.target.value)}
+                      aria-label={t('botSecInstructions')}
+                    />
+                  </div>
+                </section>
               </div>
-            </section>
 
-            {/* 7. Workspace & Environment Bindings */}
-            <section className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('botSecWorkspaceEnv')}</h2>
+              {/* 3. Model & Policy */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'model'}>
+                <section className="set-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecModelPolicy')}</h2>
+                    {onOpenGlobalSettings && (
+                      <button
+                        type="button"
+                        className="bot-global-link"
+                        onClick={() => onOpenGlobalSettings('models')}
+                      >
+                        <span>{t('botOpenGlobalModels')}</span>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m9 18 6-6-6-6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+                  <div className="set-card">
+                    <div className="fld">
+                      <div className="bot-fld-hd">
+                        <label htmlFor="peModel">{t('model')}</label>
+                        {isModelInherited && (
+                          <span className="bot-inherited-pill">{t('botInheritedFromGlobal')}</span>
+                        )}
+                      </div>
+                      <ModelPickerField
+                        id="peModel"
+                        title={t('model')}
+                        value={editModel}
+                        onChange={setEditModel}
+                        onChangeHarnessModel={handleChangeHarnessModel}
+                        harness={editHarness}
+                        harnesses={settings?.harnesses}
+                        models={models}
+                        modelNames={modelNames}
+                        lang={lang}
+                        placeholder={t('inheritGlobalPh')}
+                        resolvedDefaultModel={resolvedDefModel}
+                        onLoadModels={onLoadModels}
+                      />
+                    </div>
+                    <div className="fld">
+                      <label htmlFor="pePermissionMode">{t('permMode')}</label>
+                      <select
+                        id="pePermissionMode"
+                        disabled={supportedModes.length <= 1}
+                        value={activePermMode}
+                        onChange={(e) => setEditPermissionMode(e.target.value as PermissionMode)}
+                      >
+                        {supportedModes.map((m) => (
+                          <option key={m} value={m}>
+                            {t(`permMode_${m}`)}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="set-card-desc mt-4">
+                        {supportedModes.length <= 1
+                          ? t('permModeUnsupported', { mode: t(`permMode_${supportedModes[0] || 'auto'}`) })
+                          : t(`permDesc_${activePermMode}`)}
+                      </div>
+                    </div>
+                    <div className="stack6">
+                      <label className={`perm self-start${!sandboxSupported ? ' disabled' : ''}`}>
+                        <input
+                          type="checkbox"
+                          id="peWorkspaceSandbox"
+                          checked={sandboxSupported && editWorkspaceSandbox}
+                          disabled={!sandboxSupported}
+                          onChange={(e) => setEditWorkspaceSandbox(e.target.checked)}
+                        />
+                        <span>{t('botWorkspaceSandbox')}</span>
+                      </label>
+                      <div className="set-card-desc">
+                        {sandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}
+                      </div>
+                    </div>
+                  </div>
+                </section>
               </div>
-              <div className="set-card">
-                <dl className="kv">
-                  <div>
-                    <dt>{t('botWorkspaceLabel')}</dt>
-                    <dd id="pWs">
-                      {onOpenFiles ? (
-                        <button
-                          type="button"
-                          className="ws-link-btn"
-                          onClick={() => onOpenFiles(detail.id)}
-                          title={t('workspaceFiles')}
-                        >
-                          <span>{detail.workspace}</span>
-                        </button>
-                      ) : (
-                        detail.workspace
+
+              {/* 4. Workspace & Env */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'workspace'}>
+                <section className="set-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecWorkspaceEnv')}</h2>
+                  </div>
+                  <div className="set-card">
+                    <dl className="kv">
+                      <div>
+                        <dt>{t('botWorkspaceLabel')}</dt>
+                        <dd id="pWs">
+                          {onOpenFiles ? (
+                            <button
+                              type="button"
+                              className="ws-link-btn"
+                              onClick={() => onOpenFiles(detail.id)}
+                              title={t('workspaceFiles')}
+                            >
+                              <span>{detail.workspace}</span>
+                            </button>
+                          ) : (
+                            detail.workspace
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <div className="fld">
+                      <div className="bot-fld-hd">
+                        <label htmlFor="peProjectTarget">{t('botProjectTarget')}</label>
+                        {onOpenGlobalSettings && (
+                          <button
+                            type="button"
+                            className="bot-global-link"
+                            onClick={() => onOpenGlobalSettings('projects')}
+                          >
+                            <span>{t('botOpenGlobalProjects')}</span>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="m9 18 6-6-6-6" />
+                            </svg>
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        id="peProjectTarget"
+                        value={editProjectTarget}
+                        onChange={(e) => setEditProjectTarget(e.target.value)}
+                      >
+                        {projOpts.map((opt) => (
+                          <option key={opt.value || '_none'} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="set-card-desc mt-4">{t('botProjectTargetHint')}</div>
+                    </div>
+
+                    <BotAllowedProjectsSection
+                      mode={editProjectsMode}
+                      selectedIds={editAllowedProjects}
+                      projects={projects}
+                      lang={lang}
+                      disabled={editSaving}
+                      onChangeMode={setEditProjectsMode}
+                      onChangeSelectedIds={setEditAllowedProjects}
+                    />
+
+                    {(canBindDesktop || canIsolateBrowser) && (
+                      <div className="two">
+                        {canBindDesktop && (
+                          <div className="fld">
+                            <div className="bot-fld-hd">
+                              <label htmlFor="peDesktopTarget">{t('botDesktopTarget')}</label>
+                              {onOpenGlobalSettings && (
+                                <button
+                                  type="button"
+                                  className="bot-global-link"
+                                  onClick={() => onOpenGlobalSettings('desktop')}
+                                >
+                                  <span>{t('botOpenGlobalDesktop')}</span>
+                                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="m9 18 6-6-6-6" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                            <select
+                              id="peDesktopTarget"
+                              value={editDesktopTarget}
+                              onChange={(e) => setEditDesktopTarget(e.target.value)}
+                            >
+                              {screenOpts.map((opt) => (
+                                <option key={opt.value || '_default'} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        {canIsolateBrowser && (
+                          <div className="fld">
+                            <label htmlFor="peBrowserMode">{t('botBrowserMode')}</label>
+                            <select
+                              id="peBrowserMode"
+                              value={editBrowserMode}
+                              onChange={(e) => setEditBrowserMode(e.target.value)}
+                            >
+                              <option value="">{t('browserModeAuto')}</option>
+                              <option value="isolated">{t('browserModeIsolated')}</option>
+                              <option value="attach">{t('browserModeAttach')}</option>
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="bot-env-wrap">
+                      {onOpenGlobalSettings && (
+                        <div className="bot-global-link-row">
+                          <button
+                            type="button"
+                            className="bot-global-link"
+                            onClick={() => onOpenGlobalSettings('vault')}
+                          >
+                            <span>{t('botOpenGlobalVault')}</span>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="m9 18 6-6-6-6" />
+                            </svg>
+                          </button>
+                        </div>
                       )}
-                    </dd>
+                      <VaultEnvRefsSection
+                        selectedRefs={editEnvRefs}
+                        vaultItems={vaultItems}
+                        lang={lang}
+                        disabled={editSaving}
+                        onChange={setEditEnvRefs}
+                      />
+                    </div>
+
+                    <BotRuntimeEnvSection
+                      open={open}
+                      botId={detail.id}
+                      requiresBinsText={editRequiresBins}
+                      setupCommand={editSetupCommand}
+                      lang={lang}
+                      disabled={editSaving}
+                      onChangeRequiresBins={setEditRequiresBins}
+                      onChangeSetupCommand={setEditSetupCommand}
+                      onToast={onToast}
+                    />
                   </div>
-                </dl>
-
-                <div className="fld">
-                  <label htmlFor="peProjectTarget">{t('botProjectTarget')}</label>
-                  <select
-                    id="peProjectTarget"
-                    value={editProjectTarget}
-                    onChange={(e) => setEditProjectTarget(e.target.value)}
-                  >
-                    {projOpts.map((opt) => (
-                      <option key={opt.value || '_none'} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="set-card-desc mt-4">{t('botProjectTargetHint')}</div>
-                </div>
-
-                <BotAllowedProjectsSection
-                  mode={editProjectsMode}
-                  selectedIds={editAllowedProjects}
-                  projects={projects}
-                  lang={lang}
-                  disabled={editSaving}
-                  onChangeMode={setEditProjectsMode}
-                  onChangeSelectedIds={setEditAllowedProjects}
-                />
-
-                {(canBindDesktop || canIsolateBrowser) && (
-                  <div className="two">
-                    {canBindDesktop && (
-                      <div className="fld">
-                        <label htmlFor="peDesktopTarget">{t('botDesktopTarget')}</label>
-                        <select
-                          id="peDesktopTarget"
-                          value={editDesktopTarget}
-                          onChange={(e) => setEditDesktopTarget(e.target.value)}
-                        >
-                          {screenOpts.map((opt) => (
-                            <option key={opt.value || '_default'} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-                    {canIsolateBrowser && (
-                      <div className="fld">
-                        <label htmlFor="peBrowserMode">{t('botBrowserMode')}</label>
-                        <select
-                          id="peBrowserMode"
-                          value={editBrowserMode}
-                          onChange={(e) => setEditBrowserMode(e.target.value)}
-                        >
-                          <option value="">{t('browserModeAuto')}</option>
-                          <option value="isolated">{t('browserModeIsolated')}</option>
-                          <option value="attach">{t('browserModeAttach')}</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <VaultEnvRefsSection
-                  selectedRefs={editEnvRefs}
-                  vaultItems={vaultItems}
-                  lang={lang}
-                  disabled={editSaving}
-                  onChange={setEditEnvRefs}
-                />
-
-                <BotRuntimeEnvSection
-                  open={open}
-                  botId={detail.id}
-                  requiresBinsText={editRequiresBins}
-                  setupCommand={editSetupCommand}
-                  lang={lang}
-                  disabled={editSaving}
-                  onChangeRequiresBins={setEditRequiresBins}
-                  onChangeSetupCommand={setEditSetupCommand}
-                  onToast={onToast}
-                />
+                </section>
               </div>
-            </section>
 
-            {/* 8. Collapsed Advanced Session Options */}
-            <section className="set-group">
-              <div className="set-card">
-                <details
-                  id="pTechDetails"
-                  className="p-tech bot-info-adv"
-                  open={advOpen}
-                  onToggle={(e) => setAdvOpen(e.currentTarget.open)}
-                >
-                  <summary>
-                    <span>{t('botSecAdvanced')}</span>
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="m9 18 6-6-6-6" />
-                    </svg>
-                  </summary>
-                  <div className="p-tech-body">
+              {/* 5. Advanced: Advanced session options + Danger Zone */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'advanced'}>
+                <section className="set-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecAdvanced')}</h2>
+                  </div>
+                  <div className="set-card">
                     <dl className="kv">
                       <div>
                         <dt>ID</dt>
@@ -977,7 +1128,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         </dd>
                       </div>
                     </dl>
-                    <div className="fld mt-10">
+                    <div className="fld">
                       <label htmlFor="peRecentMessages">{t('botRecentMessages')}</label>
                       <input
                         id="peRecentMessages"
@@ -993,7 +1144,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                       />
                       <div className="set-card-desc mt-4">{t('botRecentMessagesHint')}</div>
                     </div>
-                    <label className="perm self-start mt-10">
+                    <label className="perm self-start">
                       <input
                         type="checkbox"
                         id="pePrivate"
@@ -1003,72 +1154,71 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                       <span>{t('privateSessionsLabel')}</span>
                     </label>
                   </div>
-                </details>
-              </div>
-            </section>
+                </section>
 
-            {/* 9. Danger Zone */}
-            <section className="set-group">
-              <div className="set-group-hd">
-                <h2>{t('botSecDanger')}</h2>
+                <section className="set-group">
+                  <div className="set-group-hd">
+                    <h2>{t('botSecDanger')}</h2>
+                  </div>
+                  <div className="set-card">
+                    <div className="bot-info-danger-row">
+                      <button
+                        type="button"
+                        id="pReset"
+                        className="btn"
+                        onClick={() => {
+                          onConfirm({
+                            title: t('resetSessionTitle'),
+                            text: t('resetSessionDesc', { name: detail.name }),
+                            okText: t('resetBtn'),
+                            onOk: async () => {
+                              await api(`/api/bots/${encodeURIComponent(detail.id)}/reset`, { method: 'POST' });
+                              onToast(t('newSessionStarted'));
+                              await onReloadBots();
+                              await onRefreshDetail(detail.id);
+                            },
+                          });
+                        }}
+                      >
+                        {t('resetSession')}
+                      </button>
+                      <button
+                        type="button"
+                        id="pDelete"
+                        className="btn ghost-bad"
+                        disabled={bots.length <= 1 || Boolean(detail.isPrimary)}
+                        title={
+                          detail.isPrimary
+                            ? t('primaryBotCannotDelete')
+                            : bots.length <= 1
+                              ? t('keepOneBot')
+                              : ''
+                        }
+                        onClick={() => {
+                          if (bots.length <= 1 || detail.isPrimary) return;
+                          onConfirm({
+                            title: t('deleteBotTitle', { name: detail.name }),
+                            text: t('deleteBotDesc'),
+                            okText: t('confirmDelete'),
+                            okClass: 'bad',
+                            onOk: async () => {
+                              await api(`/api/bots/${encodeURIComponent(detail.id)}`, { method: 'DELETE' });
+                              onBack();
+                              onBotDeleted(detail.id);
+                              onToast(t('deletedBot'));
+                            },
+                          });
+                        }}
+                      >
+                        {t('deleteBot')}
+                      </button>
+                    </div>
+                  </div>
+                </section>
               </div>
-              <div className="set-card">
-                <div className="bot-info-danger-row">
-                  <button
-                    type="button"
-                    id="pReset"
-                    className="btn"
-                    onClick={() => {
-                      onConfirm({
-                        title: t('resetSessionTitle'),
-                        text: t('resetSessionDesc', { name: detail.name }),
-                        okText: t('resetBtn'),
-                        onOk: async () => {
-                          await api(`/api/bots/${encodeURIComponent(detail.id)}/reset`, { method: 'POST' });
-                          onToast(t('newSessionStarted'));
-                          await onReloadBots();
-                          await onRefreshDetail(detail.id);
-                        },
-                      });
-                    }}
-                  >
-                    {t('resetSession')}
-                  </button>
-                  <button
-                    type="button"
-                    id="pDelete"
-                    className="btn ghost-bad"
-                    disabled={bots.length <= 1 || Boolean(detail.isPrimary)}
-                    title={
-                      detail.isPrimary
-                        ? t('primaryBotCannotDelete')
-                        : bots.length <= 1
-                          ? t('keepOneBot')
-                          : ''
-                    }
-                    onClick={() => {
-                      if (bots.length <= 1 || detail.isPrimary) return;
-                      onConfirm({
-                        title: t('deleteBotTitle', { name: detail.name }),
-                        text: t('deleteBotDesc'),
-                        okText: t('confirmDelete'),
-                        okClass: 'bad',
-                        onOk: async () => {
-                          await api(`/api/bots/${encodeURIComponent(detail.id)}`, { method: 'DELETE' });
-                          onBack();
-                          onBotDeleted(detail.id);
-                          onToast(t('deletedBot'));
-                        },
-                      });
-                    }}
-                  >
-                    {t('deleteBot')}
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
