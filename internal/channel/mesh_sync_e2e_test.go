@@ -88,6 +88,7 @@ func TestMeshEventLogNegentropyAndMediaCASSyncE2E(t *testing.T) {
 	tbFailIf(t, err != nil || !bytes.Equal(origMediaBytes, tinyPNG), "read Host A media file: len=%d err=%v", len(origMediaBytes), err)
 	code, rawDel := doMeshTestAPI(t, tsA.URL, "host-a-tok", http.MethodDelete, "/api/bots/worker", "")
 	tbFailIf(t, code != http.StatusOK, "DELETE /api/bots/worker status=%d body=%s", code, string(rawDel))
+	hostA.RegisterDeviceMeshPeer("host-b", hostB.MeshNode().PeerID(), hostB.MeshNode().LocalAddr().String())
 	tbMustf(t, hostB.UpsertClusterPeer(config.SyncPeerConfig{ID: "host-a", Label: "Host A", URL: tsA.URL, Token: "host-a-tok", Priority: 10}), "UpsertClusterPeer: %v")
 	code, syncRaw := doMeshTestAPI(t, tsB.URL, "host-b-tok", http.MethodPost, "/api/mesh/sync", `{"hostId":"host-a"}`)
 	tbFailIf(t, code != http.StatusOK, "POST /api/mesh/sync status=%d body=%s", code, string(syncRaw))
@@ -148,6 +149,7 @@ func TestMeshMediaBlobReplayRejectsPathTraversal(t *testing.T) {
 			t.Fatal(aerr)
 		}
 	}
+	hostA.RegisterDeviceMeshPeer("host-b", hostB.MeshNode().PeerID(), hostB.MeshNode().LocalAddr().String())
 	tbMust(t, hostB.UpsertClusterPeer(config.SyncPeerConfig{ID: "host-a", Label: "Host A", URL: tsA.URL, Token: "host-a-tok", Priority: 10}))
 	code, syncRaw := doMeshTestAPI(t, tsB.URL, "host-b-tok", http.MethodPost, "/api/mesh/sync", `{"hostId":"host-a"}`)
 	tbFailIf(t, code != http.StatusOK, "POST /api/mesh/sync status=%d body=%s", code, string(syncRaw))

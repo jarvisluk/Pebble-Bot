@@ -98,11 +98,13 @@ func TestClusterStatusReorderRemoveAndSyncConflicts(t *testing.T) {
 	if roRec := doReq(http.MethodPost, "/api/cluster/hosts/reorder", `{"hostIds":["mac-mini","`+h.HostID()+`"]}`); roRec.Code != http.StatusOK {
 		t.Fatalf("reorder = %d: %s", roRec.Code, roRec.Body.String())
 	}
-	if rmFail := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini"}`); rmFail.Code != http.StatusForbidden || !strings.Contains(rmFail.Body.String(), `"local_auth_required"`) {
-		t.Fatalf("expected 403 local_auth_required, got %d: %s", rmFail.Code, rmFail.Body.String())
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return ErrOwnerAuthCancelled })
+	if rmFail := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini","confirmLocalAuth":true}`); rmFail.Code != http.StatusForbidden || !strings.Contains(rmFail.Body.String(), `"owner_auth_cancelled"`) {
+		t.Fatalf("expected 403 owner_auth_cancelled even when confirmLocalAuth=true, got %d: %s", rmFail.Code, rmFail.Body.String())
 	}
-	if rmOK := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini","confirmLocalAuth":true}`); rmOK.Code != http.StatusOK {
-		t.Fatalf("remove with auth = %d: %s", rmOK.Code, rmOK.Body.String())
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return nil })
+	if rmOK := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"mac-mini"}`); rmOK.Code != http.StatusOK {
+		t.Fatalf("remove with verified owner auth = %d: %s", rmOK.Code, rmOK.Body.String())
 	}
 	wsDir := filepath.Join(h.Config().ProjectRoot, "workspaces", "ops")
 	_ = os.MkdirAll(wsDir, 0o755)

@@ -41,6 +41,7 @@ func TestCheckoutProjectFromMeshPeerP2PAndRootVerification(t *testing.T) {
 	mnB := hubB.MeshNode()
 	tbFailIf(t, mnB == nil || hubA.MeshNode() == nil, "expected both mesh hubs started")
 	hubA.RegisterDeviceMeshPeer("peer-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("peer-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	hubA.SetDeviceMeshCapability("peer-b", execplane.PeerCapability{PeerID: "peer-b", Name: "Peer B", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 800, Workspaces: []execplane.WorkspaceCap{{ID: "ws-demo", Name: "mesh-demo", Path: sourceRepo, ProjectID: "mesh-demo", IsGit: true}}})
 	targetDir, registerWS := filepath.Join(t.TempDir(), "checked-out"), false
 	res, err := hubA.CheckoutProject(context.Background(), "mesh-demo", ProjectCheckoutRequest{NodeID: "local", TargetDir: targetDir, RegisterWorkspace: &registerWS})

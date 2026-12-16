@@ -52,6 +52,8 @@ func TestMeshTaskTraceProxyAcrossTwoNodes(t *testing.T) {
 	hubB.meshMu.Lock()
 	hubB.meshNode = nodeB
 	hubB.meshMu.Unlock()
+	hubA.RegisterDeviceMeshPeer("hub-b", idB.PeerID, nodeB.LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hub-a", idA.PeerID, nodeA.LocalAddr().String())
 	srvB := newMeshTaskTraceServer(hubB)
 	srvB.AttachToNode(nodeB)
 	defer srvB.Close()

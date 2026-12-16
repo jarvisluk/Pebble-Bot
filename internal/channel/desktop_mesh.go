@@ -256,6 +256,12 @@ func (b *DesktopMeshBridge) Stats() DesktopMeshBridgeStats {
 	}
 	return DesktopMeshBridgeStats{ActiveVideoStreams: active, VideoFramesSent: b.framesSent.Load(), VideoFramesRecv: b.framesRecv.Load(), PLIReceived: b.pliRecv.Load(), InputEventsHandled: b.inputHandled.Load(), InputEventsDenied: b.inputDenied.Load()}
 }
+func (b *DesktopMeshBridge) isPeerTrusted(peer mesh.PeerID) bool {
+	if b == nil || b.srv == nil || peer.IsZero() {
+		return false
+	}
+	return b.srv.isMeshPeerTrusted(peer)
+}
 func (b *DesktopMeshBridge) isPeerConnected(peer mesh.PeerID) bool {
 	if b == nil || b.node == nil || peer.IsZero() {
 		return false
@@ -618,6 +624,9 @@ func (b *DesktopMeshBridge) handleInboundVideoPLI(peer mesh.PeerID, hdr mesh.Dat
 	if b == nil || peer.IsZero() {
 		return
 	}
+	if !b.isPeerTrusted(peer) {
+		return
+	}
 	b.pliRecv.Add(1)
 	if _, ok := b.resolveSlotName(hdr.DisplaySlot); !ok {
 		return
@@ -642,6 +651,9 @@ func (b *DesktopMeshBridge) handleInboundVideoPLI(peer mesh.PeerID, hdr mesh.Dat
 }
 func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
 	if b == nil || peer.IsZero() {
+		return
+	}
+	if !b.isPeerTrusted(peer) {
 		return
 	}
 	b.mu.Lock()
@@ -792,6 +804,10 @@ func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlo
 }
 func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.DatagramHeader, payload []byte) {
 	if b == nil || peer.IsZero() {
+		return
+	}
+	if !b.isPeerTrusted(peer) {
+		b.inputDenied.Add(1)
 		return
 	}
 	b.mu.Lock()

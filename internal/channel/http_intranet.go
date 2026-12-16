@@ -54,7 +54,7 @@ func (s *HTTPServer) initIntranet() {
 			}
 			return false
 		})
-		if s.intranetMesh = intranet.NewMeshServer(intranet.MeshServerOptions{AllowAccess: s.peerIntranetAllowed, IsRevoked: s.isMeshPeerRevoked, IsPortDenied: s.isLocalIntranetPortBlocked, Discover: func(ctx context.Context) []intranet.DiscoveredService { return s.intranetScanner.Scan(ctx, false) }}); s.hub != nil {
+		if s.intranetMesh = intranet.NewMeshServer(intranet.MeshServerOptions{AllowAccess: s.peerIntranetAllowed, IsRevoked: s.isMeshPeerRevoked, IsPeerTrusted: s.isMeshPeerTrusted, IsPortDenied: s.isLocalIntranetPortBlocked, Discover: func(ctx context.Context) []intranet.DiscoveredService { return s.intranetScanner.Scan(ctx, false) }}); s.hub != nil {
 			snap := s.hub.IntranetSettingsSnapshot()
 			s.intranetForwards.SyncRules(snap.Forwards)
 		}

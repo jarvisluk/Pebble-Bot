@@ -128,9 +128,13 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		dt := &cfg.HTTP.DeviceTokens[i]
 		dt.ID = strings.TrimSpace(dt.ID)
 		dt.NodeID = strings.TrimSpace(dt.NodeID)
+		dt.PeerID = strings.TrimSpace(dt.PeerID)
 		dt.Name = strings.TrimSpace(dt.Name)
+		dt.DeviceName = strings.TrimSpace(dt.DeviceName)
+		dt.Platform = strings.TrimSpace(dt.Platform)
 		dt.Token = strings.TrimSpace(expandEnv(dt.Token))
 		dt.TokenHash = strings.TrimSpace(dt.TokenHash)
+		dt.CreatedAt = strings.TrimSpace(dt.CreatedAt)
 	}
 	if cfg.Node != nil {
 		cfg.Node.ID = strings.TrimSpace(cfg.Node.ID)

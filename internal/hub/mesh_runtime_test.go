@@ -108,7 +108,7 @@ func TestHubMeshEventSyncAndRevocation(t *testing.T) {
 	_, hubPort, err := net.SplitHostPort(hubNode.LocalAddr().String())
 	tbMust(t, err)
 	peerNode.AddPeer(hubNode.PeerID(), net.JoinHostPort("127.0.0.1", hubPort))
-	hubNode.AddPeer(peerNode.PeerID(), peerNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("peer-sync", peerNode.PeerID(), peerNode.LocalAddr().String())
 	stats, err := peerSync.SyncEventLog(ctx, hubNode.PeerID())
 	tbFailIf(t, err != nil, "SyncEventLog failed: %v", err)
 	tbFailIf(t, stats.Received < 1, "expected at least 1 received event, got %+v", stats)
@@ -156,7 +156,7 @@ func TestHubMeshSSHFailClosedAndAuthorizedWorkspace(t *testing.T) {
 	_, hubPort, err := net.SplitHostPort(hubNode.LocalAddr().String())
 	tbMust(t, err)
 	clientNode.AddPeer(hubNode.PeerID(), net.JoinHostPort("127.0.0.1", hubPort))
-	hubNode.AddPeer(clientNode.PeerID(), clientNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("client-ssh", clientNode.PeerID(), clientNode.LocalAddr().String())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if cli, err := mesh.DialSSH(ctx, clientNode, hubNode.PeerID(), mesh.SSHDialOptions{User: "pebble"}); err == nil {
@@ -223,7 +223,7 @@ func TestHubMeshExplicitEmptyPermissionsFailClosedAndConcurrentStartMesh(t *test
 	_, hubPort, err := net.SplitHostPort(hubNode.LocalAddr().String())
 	tbMust(t, err)
 	clientNode.AddPeer(hubNode.PeerID(), net.JoinHostPort("127.0.0.1", hubPort))
-	hubNode.AddPeer(clientNode.PeerID(), clientNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("client-empty", clientNode.PeerID(), clientNode.LocalAddr().String())
 	if cli, err := mesh.DialSSH(ctx, clientNode, hubNode.PeerID(), mesh.SSHDialOptions{User: "pebble", Workspace: "proj-a"}); err == nil {
 		_ = cli.Close()
 		t.Fatal("expected embedded SSH to fail closed when Node.Permissions is explicit []string{}")

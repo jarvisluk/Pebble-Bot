@@ -93,6 +93,9 @@ func (h *Hub) MeshTurnServer() *execplane.MeshTurnServer {
 func (h *Hub) IsMeshPeerRevoked(peer mesh.PeerID) bool {
 	return h.isMeshPeerRevoked(peer)
 }
+func (h *Hub) IsMeshPeerTrusted(peer mesh.PeerID) bool {
+	return h.isMeshPeerTrusted(peer)
+}
 func (h *Hub) RegisterDeviceMeshPeer(deviceID string, peer mesh.PeerID, addrs ...string) {
 	if h == nil || peer.IsZero() {
 		return
@@ -199,6 +202,77 @@ func (h *Hub) SetMeshRevocationChecker(fn func(mesh.PeerID) bool) {
 	h.meshRevokedFn = fn
 	h.meshMu.Unlock()
 }
+func (h *Hub) SetMeshTrustedChecker(fn func(mesh.PeerID) bool) {
+	if h == nil {
+		return
+	}
+	h.meshMu.Lock()
+	h.meshTrustedFn = fn
+	h.meshMu.Unlock()
+}
+func (h *Hub) UpsertDeviceToken(dt config.DeviceTokenConfig) error {
+	if h == nil {
+		return errors.New("hub is nil")
+	}
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+	if h.cfg == nil {
+		return errors.New("hub config unavailable")
+	}
+	replaced := false
+	for i := range h.cfg.HTTP.DeviceTokens {
+		if strings.TrimSpace(h.cfg.HTTP.DeviceTokens[i].ID) == strings.TrimSpace(dt.ID) && dt.ID != "" {
+			h.cfg.HTTP.DeviceTokens[i] = dt
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		h.cfg.HTTP.DeviceTokens = append(h.cfg.HTTP.DeviceTokens, dt)
+	}
+	if h.cfg.ProjectRoot != "" {
+		cfgCopy := *h.cfg
+		cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+		if _, err := config.SaveLocal(&cfgCopy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, error) {
+	if h == nil {
+		return config.DeviceTokenConfig{}, false, errors.New("hub is nil")
+	}
+	targetID := strings.TrimSpace(id)
+	if targetID == "" {
+		return config.DeviceTokenConfig{}, false, nil
+	}
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+	if h.cfg == nil {
+		return config.DeviceTokenConfig{}, false, errors.New("hub config unavailable")
+	}
+	idx := -1
+	for i := range h.cfg.HTTP.DeviceTokens {
+		if strings.TrimSpace(h.cfg.HTTP.DeviceTokens[i].ID) == targetID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return config.DeviceTokenConfig{}, false, nil
+	}
+	h.cfg.HTTP.DeviceTokens[idx].Revoked = true
+	revoked := h.cfg.HTTP.DeviceTokens[idx]
+	if h.cfg.ProjectRoot != "" {
+		cfgCopy := *h.cfg
+		cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+		if _, err := config.SaveLocal(&cfgCopy); err != nil {
+			return revoked, true, err
+		}
+	}
+	return revoked, true, nil
+}
 func (h *Hub) OnMeshReady(fn func(*mesh.Node)) {
 	if h == nil || fn == nil {
 		return
@@ -238,6 +312,103 @@ func clusterManifestRevokesPeer(m cluster.ClusterManifest, peer mesh.PeerID) boo
 				return true
 			}
 		}
+	}
+	return false
+}
+func extractMeshURLPeerID(rawURL string) (mesh.PeerID, bool) {
+	u := strings.TrimSpace(rawURL)
+	if len(u) < len("mesh://")+64 || !strings.HasPrefix(strings.ToLower(u), "mesh://") {
+		return mesh.ZeroPeerID, false
+	}
+	rest := u[len("mesh://"):]
+	for i, ch := range rest {
+		if ch == '@' || ch == '/' || ch == '?' || ch == '#' {
+			rest = rest[:i]
+			break
+		}
+	}
+	pid, err := mesh.ParsePeerID(rest)
+	if err != nil || pid.IsZero() {
+		return mesh.ZeroPeerID, false
+	}
+	return pid, true
+}
+func (h *Hub) isMeshPeerTrusted(peer mesh.PeerID) bool {
+	if h == nil || peer.IsZero() {
+		return false
+	}
+	if h.isMeshPeerRevoked(peer) {
+		return false
+	}
+	h.meshMu.Lock()
+	mn := h.meshNode
+	id := h.meshIdentity
+	trustedHook := h.meshTrustedFn
+	inDevicePeers := false
+	for _, mapped := range h.meshDevicePeers {
+		if mapped == peer {
+			inDevicePeers = true
+			break
+		}
+	}
+	h.meshMu.Unlock()
+	if mn != nil && peer == mn.PeerID() {
+		return true
+	}
+	if id != nil && peer == id.PeerID {
+		return true
+	}
+	if inDevicePeers {
+		return true
+	}
+	if h.nodes != nil {
+		for _, info := range h.nodes.List() {
+			if raw := strings.TrimSpace(info.MeshPeerID); raw != "" {
+				if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
+					return true
+				}
+			}
+		}
+	}
+	h.lanesMu.RLock()
+	cfg := h.cfg
+	if cfg != nil {
+		for _, dt := range cfg.HTTP.DeviceTokens {
+			if dt.Revoked {
+				continue
+			}
+			if raw := strings.TrimSpace(dt.PeerID); raw != "" {
+				if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
+					h.lanesMu.RUnlock()
+					return true
+				}
+			}
+		}
+		if cfg.Sync != nil {
+			for _, sp := range cfg.Sync.Peers {
+				if parsed, ok := extractMeshURLPeerID(sp.URL); ok && parsed == peer {
+					h.lanesMu.RUnlock()
+					return true
+				}
+			}
+		}
+	}
+	h.lanesMu.RUnlock()
+	if h.store != nil {
+		if raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey)); raw != "" {
+			var cm cluster.ClusterManifest
+			if json.Unmarshal([]byte(raw), &cm) == nil && !clusterManifestRevokesPeer(cm, peer) {
+				peerB64 := base64.StdEncoding.EncodeToString(peer[:])
+				for _, host := range cm.Hosts {
+					if strings.TrimSpace(host.PubKey) == peerB64 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if trustedHook != nil && trustedHook(peer) {
+		return true
 	}
 	return false
 }
@@ -395,7 +566,9 @@ func (h *Hub) StartMesh() error {
 		}
 	}
 	ms, err := eventlog.NewMeshSync(
-		mn, evLog, eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
+		mn, evLog,
+		eventlog.WithPeerAuthorizer(h.isMeshPeerTrusted),
+		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
 		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				_ = h.MeshDeviceScheduleSnapshot()
@@ -637,6 +810,9 @@ func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string
 	if h.isMeshPeerRevoked(peer) {
 		return "", "", nil, false, fmt.Errorf("peer %s is revoked", peer.ShortString())
 	}
+	if !h.isMeshPeerTrusted(peer) {
+		return "", "", nil, false, fmt.Errorf("%w: mesh peer %s is not paired or trusted", ErrMeshPolicyDenied, peer.ShortString())
+	}
 	tier, perms, explicitPerms := h.localMeshNodePermissions()
 	if tier == protocol.PeerPriorityClientOnly {
 		return "", "", nil, false, errors.New("client_only peer does not permit workspace execution or access")
@@ -708,6 +884,9 @@ func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnSt
 	}
 	if h.isMeshPeerRevoked(peer) {
 		return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("peer %s is revoked", peer.ShortString())
+	}
+	if !h.isMeshPeerTrusted(peer) {
+		return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("%w: mesh peer %s is not paired or trusted", ErrMeshPolicyDenied, peer.ShortString())
 	}
 	tier, perms, explicitPerms := h.localMeshNodePermissions()
 	if tier == protocol.PeerPriorityClientOnly {

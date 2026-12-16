@@ -244,6 +244,7 @@ func TestDesktopMeshBridgeSessionIDPreventsStaleStopAndDropsCongestedDeltas(t *t
 	viewerID, err := mesh.GenerateIdentity()
 	tbMust(t, err)
 	peer := viewerID.PeerID
+	h.RegisterDeviceMeshPeer("lan-viewer", peer)
 
 	// Verify session ID prevents stale viewer stop from killing a newer session.
 	err = bridge.StartVideoStream(peer, 0, "h264", "high", MeshVideoStreamOptions{

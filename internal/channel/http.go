@@ -162,6 +162,10 @@ type HTTPServer struct {
 	meshEntryLinksVal                                   []string
 	meshEntryLinksExp                                   time.Time
 	bootstrapCache                                      bootstrapSubCache
+	ownerAuthMu                                         sync.RWMutex
+	ownerAuthVerifier                                   OwnerAuthVerifier
+	loginLimiter                                        *ipRateLimiter
+	meshJoinLimiter                                     *ipRateLimiter
 }
 type botMsgHTTPCacheKey struct {
 	botID string
@@ -285,7 +289,7 @@ func (s *HTTPServer) notifyTokenChanged(token string) {
 }
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC()}
+	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
@@ -538,6 +542,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
+	mux.HandleFunc("GET /api/mesh/devices", s.handleMeshDevicesList)
+	mux.HandleFunc("DELETE /api/mesh/devices/{id}", s.handleMeshDeviceDelete)
 	mux.HandleFunc("POST /api/mesh/devices/order", s.handleMeshDevicesOrder)
 	mux.HandleFunc("POST /api/mesh/devices/{id}/schedule", s.handleMeshDeviceSchedule)
 	mux.HandleFunc("POST /api/mesh/invites", s.handleMeshInvitesCreate)
@@ -622,6 +628,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
+		h.SetMeshTrustedChecker(s.isMeshPeerTrustedLocal)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
 		h.OnMeshReady(s.attachIntranetMeshServer)
 		h.OnMeshReady(s.attachMeshHTTPServer)
@@ -1040,6 +1047,10 @@ func (s *HTTPServer) hasAuthConfigured() bool {
 	return s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0
 }
 func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.loginLimiter != nil && !s.loginLimiter.Allow(extractRemoteIP(r), time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many login attempts, please retry later", "code": "rate_limited"})
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}

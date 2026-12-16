@@ -958,13 +958,14 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "hostId is required"})
 		return
 	}
-	if !body.ConfirmLocalAuth {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "local system authentication confirmation is required to remove a host", "code": "local_auth_required"})
-		return
-	}
 	targetID := strings.TrimSpace(body.HostID)
 	if targetID == s.selfHostID() {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot remove the current local host"})
+		return
+	}
+	authCtx := withOwnerAuthPIN(r.Context(), r.Header.Get(ownerAuthPINHeader))
+	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Remove cluster host %s", targetID)); err != nil {
+		writeOwnerAuthError(w, err)
 		return
 	}
 	if err := s.hub.RemoveClusterHost(targetID); err != nil {
@@ -1280,6 +1281,73 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 			}
 		}
 	}
+}
+func (s *HTTPServer) isMeshPeerTrustedLocal(peer mesh.PeerID) bool {
+	if s == nil || peer.IsZero() {
+		return false
+	}
+	if s.isMeshPeerRevoked(peer) {
+		return false
+	}
+	s.cfgMu.RLock()
+	for _, dt := range s.cfg.DeviceTokens {
+		if dt.Revoked {
+			continue
+		}
+		if raw := strings.TrimSpace(dt.PeerID); raw != "" {
+			if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
+				s.cfgMu.RUnlock()
+				return true
+			}
+		}
+	}
+	s.cfgMu.RUnlock()
+	if _, ok := s.findConfiguredPeerByMeshID(peer); ok {
+		return true
+	}
+	s.peerMeshMu.Lock()
+	for _, ep := range s.peerMeshEndpoints {
+		if ep.PeerID == peer {
+			s.peerMeshMu.Unlock()
+			return true
+		}
+	}
+	s.peerMeshMu.Unlock()
+	s.clusterMu.Lock()
+	var m cluster.ClusterManifest
+	hasManifest := false
+	if s.manifestState != nil {
+		m = *s.manifestState
+		hasManifest = true
+	} else if s.hub != nil && s.hub.Store() != nil {
+		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
+			if json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "" {
+				hasManifest = true
+			}
+		}
+	}
+	s.clusterMu.Unlock()
+	if hasManifest {
+		peerB64 := base64.StdEncoding.EncodeToString(peer[:])
+		for _, host := range m.Hosts {
+			if strings.TrimSpace(host.PubKey) == peerB64 {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (s *HTTPServer) isMeshPeerTrusted(peer mesh.PeerID) bool {
+	if s == nil || peer.IsZero() {
+		return false
+	}
+	if s.isMeshPeerRevoked(peer) {
+		return false
+	}
+	if s.hub != nil {
+		return s.hub.IsMeshPeerTrusted(peer)
+	}
+	return s.isMeshPeerTrustedLocal(peer)
 }
 func (s *HTTPServer) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	if s == nil || peer.IsZero() {

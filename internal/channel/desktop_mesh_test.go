@@ -86,7 +86,7 @@ func TestDesktopMeshBridgeVideoPLIAndInputCoordinator(t *testing.T) {
 	hostNode := h.MeshNode()
 	_, hostPort := tbVal2(net.SplitHostPort(hostNode.LocalAddr().String()))(t)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
-	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("viewer", viewerNode.PeerID(), viewerNode.LocalAddr().String())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tbMustf(t, viewerNode.SendVideoPLI(ctx, hostNode.PeerID(), 0, 0), "SendVideoPLI initial failed: %v")
@@ -157,7 +157,7 @@ func TestDesktopMeshBridgeDeniesInputWhenPeerControlDisabled(t *testing.T) {
 	hostNode := h.MeshNode()
 	_, hostPort := tbVal2(net.SplitHostPort(hostNode.LocalAddr().String()))(t)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
-	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("viewer", viewerNode.PeerID(), viewerNode.LocalAddr().String())
 	nx, ny := 0.5, 0.5
 	envBytes, _ := json.Marshal(MeshDesktopInputEnvelope{ClientID: "mesh-viewer-ro", Event: &V2InputEvent{Kind: "mouse_move", NX: &nx, NY: &ny}})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -226,7 +226,7 @@ func TestDesktopMeshBridgeUnregisteredSlotSingleDispatcherAndDisconnectCleanup(t
 	_, hostPort, err := net.SplitHostPort(hostNode.LocalAddr().String())
 	tbMust(t, err)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
-	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("viewer", viewerNode.PeerID(), viewerNode.LocalAddr().String())
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := bridge.StartVideoStream(viewerNode.PeerID(), 7, "", ""); err == nil || !strings.Contains(err.Error(), ErrCodeUnsupportedSlot) {

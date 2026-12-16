@@ -393,6 +393,7 @@ type Hub struct {
 	meshIdentity                                                 *mesh.Identity
 	meshManifest                                                 *mesh.ClusterManifest
 	meshRevokedFn                                                func(mesh.PeerID) bool
+	meshTrustedFn                                                func(mesh.PeerID) bool
 	meshNode                                                     *mesh.Node
 	meshSync                                                     *eventlog.MeshSync
 	meshSSH                                                      *mesh.SSHServer

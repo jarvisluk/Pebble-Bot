@@ -90,6 +90,7 @@ func TestHubDirectQUICMeshEmbedding(t *testing.T) {
 	embedSrv.AttachToNode(mnB)
 	defer embedSrv.Close()
 	hubA.RegisterDeviceMeshPeer("peer-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("peer-a", mnA.PeerID(), mnA.LocalAddr().String())
 	hubA.SetDeviceMeshCapability("peer-b", execplane.PeerCapability{PeerID: "peer-b", Name: "Peer B", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 800, HasEmbedding: true, EmbeddingModels: []string{"embeddinggemma-300m"}, EmbeddingWarm: true})
 	routerA := newHubMeshEmbedRouter(hubA)
 	vecs := tbVal(routerA.Embed(context.Background(), "embeddinggemma-300m", []string{"direct quic"}))(t, "direct QUIC mesh embed failed: %v")
@@ -131,8 +132,8 @@ func TestMeshEmbeddingPolicySyncsAcrossQUICPreservingLocalFields(t *testing.T) {
 	})
 	mnA, mnB, msA := hubA.MeshNode(), hubB.MeshNode(), hubA.MeshSync()
 	tbFailIf(t, mnA == nil || mnB == nil || msA == nil, "expected both hubs to have mesh node and mesh sync")
-	mnA.AddPeer(mnB.PeerID(), mnB.LocalAddr().String())
-	mnB.AddPeer(mnA.PeerID(), mnA.LocalAddr().String())
+	hubA.RegisterDeviceMeshPeer("hub-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hub-a", mnA.PeerID(), mnA.LocalAddr().String())
 	enabled, provider, model := true, config.MemoryEmbedProviderLocal, "embeddinggemma-300m"
 	tbMustf(t, hubA.SetMemoryConfig(MemoryConfigPatch{Embedding: &MemoryEmbedConfigPatch{Enabled: &enabled, Provider: &provider, LocalModel: &model}}), "hubA SetMemoryConfig: %v")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
