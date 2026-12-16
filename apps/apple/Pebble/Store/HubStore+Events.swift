@@ -33,7 +33,7 @@ extension HubStore {
         if (unread[id] ?? 0) > 0 { unread[id] = nil } else { unread[id] = 1 }
     }
     func removeBotState(_ id: String) {
-        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
+        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; liveMessageIds[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache; Task { await cache.deleteBot(scope: scope, botId: id) }; scheduleBotSnapshotPersist()
         }
@@ -126,6 +126,7 @@ extension HubStore {
             }
             list.insert(msg, at: idx)
         } else { list.append(msg) }
+        if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
         msgs[botId] = list; if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
         if msg.role != "system" && msg.role != "context_rotation" {
             let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])

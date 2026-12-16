@@ -837,7 +837,7 @@ struct ChatView: View {
             if flashSeq == seq { flashEntryId = nil }
         }
     }
-    private var newMessageCount: Int { ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list) }
+    private var newMessageCount: Int { ChatSearchLogic.newMessageCount(baseline: newSinceBaseline, messages: list, liveIds: hub.liveMessageIds[botId] ?? []) }
     private func setAwayFromBottom(_ away: Bool) {
         guard away != awayFromBottom else { return }; newSinceBaseline = away ? Set(list.map(\.id)) : nil
         if reduceMotion { awayFromBottom = away } else {
