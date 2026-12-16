@@ -423,3 +423,182 @@ struct DesktopPointerMoveCoalescer<Payload> {
         max(0.002, minInterval - (now - lastSentAt))
     }
 }
+struct DesktopDisplayInfo: Equatable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var width: Int = 0
+    var height: Int = 0
+    var x: Int = 0
+    var y: Int = 0
+    var scale: Double = 1.0
+    var isPrimary: Bool = false
+
+    var displayLabel: String {
+        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = base.isEmpty ? id : base
+        if width > 0 && height > 0 {
+            return "\(label) (\(width)x\(height))"
+        }
+        return label
+    }
+
+    static func parseList(from raw: Any?) -> [DesktopDisplayInfo] {
+        guard let arr = raw as? [[String: Any]] else { return [] }
+        var out: [DesktopDisplayInfo] = []
+        out.reserveCapacity(arr.count)
+        for item in arr {
+            let idStr: String
+            if let s = item["id"] as? String {
+                idStr = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let n = item["id"] as? NSNumber {
+                idStr = n.stringValue
+            } else {
+                continue
+            }
+            guard !idStr.isEmpty else { continue }
+            let name = (item["name"] as? String)
+                ?? (item["label"] as? String)
+                ?? idStr
+            let width = (item["width"] as? NSNumber)?.intValue
+                ?? (item["pixelWidth"] as? NSNumber)?.intValue
+                ?? (item["logicalWidth"] as? NSNumber)?.intValue
+                ?? 0
+            let height = (item["height"] as? NSNumber)?.intValue
+                ?? (item["pixelHeight"] as? NSNumber)?.intValue
+                ?? (item["logicalHeight"] as? NSNumber)?.intValue
+                ?? 0
+            let x = (item["x"] as? NSNumber)?.intValue
+                ?? (item["logicalX"] as? NSNumber)?.intValue
+                ?? 0
+            let y = (item["y"] as? NSNumber)?.intValue
+                ?? (item["logicalY"] as? NSNumber)?.intValue
+                ?? 0
+            let scale = (item["scale"] as? NSNumber)?.doubleValue
+                ?? (item["scaleFactor"] as? NSNumber)?.doubleValue
+                ?? 1.0
+            let isPrimary = (item["primary"] as? Bool)
+                ?? (item["isPrimary"] as? Bool)
+                ?? false
+            out.append(DesktopDisplayInfo(
+                id: idStr,
+                name: name,
+                width: max(0, width),
+                height: max(0, height),
+                x: x,
+                y: y,
+                scale: scale > 0 ? scale : 1.0,
+                isPrimary: isPrimary
+            ))
+        }
+        return out
+    }
+}
+enum DesktopCursorShape: String, Equatable, Sendable, CaseIterable {
+    case `default` = "default"
+    case pointer = "pointer"
+    case text = "text"
+    case grab = "grab"
+    case grabbing = "grabbing"
+    case ewResize = "ew-resize"
+    case nsResize = "ns-resize"
+    case neswResize = "nesw-resize"
+    case nwseResize = "nwse-resize"
+    case move = "move"
+    case crosshair = "crosshair"
+    case notAllowed = "not-allowed"
+    case wait = "wait"
+    case progress = "progress"
+    case none = "none"
+
+    static func parse(_ raw: String?) -> DesktopCursorShape {
+        let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch clean {
+        case "pointer", "hand", "pointinghand", "pointing-hand": return .pointer
+        case "text", "ibeam", "i-beam": return .text
+        case "grab", "openhand", "open-hand": return .grab
+        case "grabbing", "closedhand", "closed-hand": return .grabbing
+        case "ew-resize", "col-resize", "resize-ew", "e-resize", "w-resize": return .ewResize
+        case "ns-resize", "row-resize", "resize-ns", "n-resize", "s-resize": return .nsResize
+        case "nesw-resize": return .neswResize
+        case "nwse-resize": return .nwseResize
+        case "move", "all-scroll": return .move
+        case "crosshair": return .crosshair
+        case "not-allowed", "no-drop", "forbidden": return .notAllowed
+        case "wait": return .wait
+        case "progress": return .progress
+        case "none", "hidden": return .none
+        default: return .default
+        }
+    }
+}
+enum DesktopV2AudioParseError: Error, Equatable, Sendable {
+    case truncatedHeader(actual: Int)
+    case unsupportedVersion(UInt8)
+    case unsupportedCodec(UInt8)
+    case invalidChannels(UInt8)
+    case invalidSampleRate(UInt32)
+    case misalignedPCMPayload(bytes: Int)
+}
+struct DesktopV2AudioHeader: Equatable, Sendable {
+    static let headerSize = 16
+    static let version: UInt8 = 2
+    static let codecPCMInt16LE: UInt8 = 1
+
+    var ver: UInt8 = DesktopV2AudioHeader.version
+    var codec: UInt8 = DesktopV2AudioHeader.codecPCMInt16LE
+    var channels: UInt8 = 1
+    var reserved: UInt8 = 0
+    var sampleRate: UInt32 = 24_000
+    var ptsUs: UInt64 = 0
+
+    static func parse(_ data: Data) throws -> (header: DesktopV2AudioHeader, pcmPayload: Data) {
+        guard data.count >= Self.headerSize else {
+            throw DesktopV2AudioParseError.truncatedHeader(actual: data.count)
+        }
+        let base = data.startIndex
+        let ver = data[base]
+        guard ver == Self.version else {
+            throw DesktopV2AudioParseError.unsupportedVersion(ver)
+        }
+        let codec = data[base + 1]
+        guard codec == Self.codecPCMInt16LE else {
+            throw DesktopV2AudioParseError.unsupportedCodec(codec)
+        }
+        let channels = data[base + 2]
+        guard channels >= 1 && channels <= 8 else {
+            throw DesktopV2AudioParseError.invalidChannels(channels)
+        }
+        let reserved = data[base + 3]
+        let sampleRate = readUInt32BE(data, at: base + 4)
+        guard sampleRate >= 8_000 && sampleRate <= 192_000 else {
+            throw DesktopV2AudioParseError.invalidSampleRate(sampleRate)
+        }
+        let ptsUs = readUInt64BE(data, at: base + 8)
+        let payload = Data(data[(base + Self.headerSize)..<data.endIndex])
+        let frameBytes = Int(channels) * 2
+        if !payload.isEmpty && (payload.count % frameBytes != 0) {
+            throw DesktopV2AudioParseError.misalignedPCMPayload(bytes: payload.count)
+        }
+        let header = DesktopV2AudioHeader(
+            ver: ver,
+            codec: codec,
+            channels: channels,
+            reserved: reserved,
+            sampleRate: sampleRate,
+            ptsUs: ptsUs
+        )
+        return (header, payload)
+    }
+
+    func encode(pcmPayload: Data) -> Data {
+        var out = Data(capacity: Self.headerSize + pcmPayload.count)
+        out.append(ver)
+        out.append(codec)
+        out.append(channels)
+        out.append(0)
+        appendUInt32BE(&out, sampleRate)
+        appendUInt64BE(&out, ptsUs)
+        out.append(pcmPayload)
+        return out
+    }
+}

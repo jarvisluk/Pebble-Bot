@@ -8,7 +8,11 @@ package desktop
 */
 import "C"
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"strconv"
+)
 
 func displayMetricsForID(did C.CGDirectDisplayID) (nativeW, nativeH int, bounds displayBounds, ok bool) {
 	if did == 0 {
@@ -44,4 +48,69 @@ func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW,
 
 func macDisplayIsAsleep() bool {
 	return C.CGDisplayIsAsleep(C.CGMainDisplayID()) != 0
+}
+
+func listDisplaysWithEnv(_ context.Context, extraEnv []string) []DisplayInfo {
+	if did := virtualDisplayIDFromEnv(extraEnv); did != 0 {
+		if pw, ph, b, ok := displayMetricsForID(C.CGDirectDisplayID(did)); ok {
+			return []DisplayInfo{{
+				ID:            strconv.FormatUint(uint64(did), 10),
+				Index:         0,
+				Name:          "Virtual Display",
+				Width:         pw,
+				Height:        ph,
+				LogicalWidth:  b.Width,
+				LogicalHeight: b.Height,
+				LogicalX:      b.X,
+				LogicalY:      b.Y,
+				Primary:       true,
+				Active:        true,
+			}}
+		}
+	}
+	var ids [16]C.CGDirectDisplayID
+	var count C.uint32_t
+	if C.CGGetOnlineDisplayList(16, &ids[0], &count) != C.kCGErrorSuccess || count == 0 {
+		mainID := C.CGMainDisplayID()
+		if pw, ph, b, ok := displayMetricsForID(mainID); ok {
+			return []DisplayInfo{{
+				ID:            strconv.FormatUint(uint64(mainID), 10),
+				Index:         0,
+				Name:          "Display 1",
+				Width:         pw,
+				Height:        ph,
+				LogicalWidth:  b.Width,
+				LogicalHeight: b.Height,
+				LogicalX:      b.X,
+				LogicalY:      b.Y,
+				Primary:       true,
+				Active:        true,
+			}}
+		}
+		return nil
+	}
+	mainID := C.CGMainDisplayID()
+	out := make([]DisplayInfo, 0, int(count))
+	for i := 0; i < int(count); i++ {
+		did := ids[i]
+		pw, ph, b, ok := displayMetricsForID(did)
+		if !ok {
+			continue
+		}
+		isPrimary := did == mainID
+		out = append(out, DisplayInfo{
+			ID:            strconv.FormatUint(uint64(did), 10),
+			Index:         len(out),
+			Name:          fmt.Sprintf("Display %d", len(out)+1),
+			Width:         pw,
+			Height:        ph,
+			LogicalWidth:  b.Width,
+			LogicalHeight: b.Height,
+			LogicalX:      b.X,
+			LogicalY:      b.Y,
+			Primary:       isPrimary,
+			Active:        isPrimary,
+		})
+	}
+	return out
 }

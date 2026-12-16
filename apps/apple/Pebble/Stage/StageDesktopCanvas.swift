@@ -1,4 +1,4 @@
-import Observation; import SwiftUI; @MainActor @Observable
+import Observation; import SwiftUI; import UniformTypeIdentifiers; @MainActor @Observable
 final class DesktopStageCoordinator {
     var fsm = DesktopSessionFSM()
     var fallbackImage: PlatformImage?; var fallbackMeta: H264StreamMeta?
@@ -41,7 +41,10 @@ struct StageDesktopCanvas: View {
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
     @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var resolvingTakeover = false; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
-    @State private var lastSyncedClipboardText: String = ""; @State private var lastLocalPasteboardChangeCount: Int = -1; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; private var shouldSuppressStandaloneCommand: Bool { DesktopShortcutMapper.shouldSuppressStandaloneCommand(clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, enabled: smartShortcutMap) }; private var controlClientSelfControlForTarget: Bool { controlClient.isRunningForTarget == target && controlClient.selfControl }; private var effectiveSelfControl: Bool { isSelfControl || serverFlaggedSelfControl || controlClientSelfControlForTarget || coordinator.fsm.lastErrorCode == "self_control_blocked" }; private var inputReadOnly: Bool { effectiveSelfControl || !controlClient.inputEnabled }; private var firstOtherTarget: DesktopTarget? { otherTargets.first }; private var controlClient: DesktopControlClient { hub.desktopStream.controlClient }
+    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.localZoom.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue
+    private var gestureMode: DesktopGestureMode { DesktopGestureMode(rawValue: gestureModeRaw) ?? .localZoom }
+    private var keyRemapMode: DesktopKeyRemapMode { DesktopKeyRemapMode(rawValue: keyRemapModeRaw) ?? (smartShortcutMap ? .auto : .raw) }
+    private var shouldSuppressStandaloneCommand: Bool { DesktopShortcutMapper.shouldSuppressStandaloneCommand(clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: keyRemapMode) }; private var controlClientSelfControlForTarget: Bool { controlClient.isRunningForTarget == target && controlClient.selfControl }; private var effectiveSelfControl: Bool { isSelfControl || serverFlaggedSelfControl || controlClientSelfControlForTarget || coordinator.fsm.lastErrorCode == "self_control_blocked" }; private var inputReadOnly: Bool { effectiveSelfControl || !controlClient.inputEnabled }; private var firstOtherTarget: DesktopTarget? { otherTargets.first }; private var controlClient: DesktopControlClient { hub.desktopStream.controlClient }
     private var hasBoundTarget: Bool { guard let bid = resolvedBotId, let bound = hub.bots.first(where: { $0.id == bid })?.desktopTarget, !bound.isEmpty else { return false }; return true }; private var activeTakeover: TakeoverRequest? { hub.takeovers.first { $0.target == target } }; private var activeStreamMode: StreamMode { switch coordinator.fsm.currentTier { case .v2HEVC, .v1HEVC: return .wsHEVC; case .v2H264, .v1H264: return .wsH264; case .v2JPEG: return .wsJPEG; case .degradedPolling: return .framePolling } }; private var showAccessibilityBanner: Bool { !effectiveSelfControl && controlClient.accessibilityDenied && !accessibilityBannerDismissed && coordinator.fsm.state != .blockedPermission }
     private func localizedControlHeldText(ownerName: String? = nil) -> String { let explicit = (ownerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let fromClient = controlClient.lastInputErrorOwnerName.trimmingCharacters(in: .whitespacesAndNewlines); let fromScreen = (controlClient.screenState?.ownerClientName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let effective = !explicit.isEmpty ? explicit : (!fromClient.isEmpty ? fromClient : fromScreen); if !effective.isEmpty { return hub.t("deskControlHeldBy", ["name": effective]) }; return hub.t("deskControlHeld") }; private var transientInputToastText: String { if effectiveSelfControl { return "" }; let code = controlClient.lastInputErrorCode; if code == "accessibility_denied" || code == "screen_recording_denied" { return "" }; if code == "control_held" { return localizedControlHeldText() }; if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) { return hub.t(key) }; return controlClient.lastInputErrorMessage.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
@@ -113,14 +116,29 @@ struct StageDesktopCanvas: View {
             accessibilityBannerDismissed = false; serverFlaggedSelfControl = false; showViewOnlyAlert = false
             viewport.reset()
             stickyMods.reset()
+            relativeMouseMode = false
+            loupeState = nil
+            audioClient.stop()
             clipboardPullTask?.cancel()
-            clipboardPullTask = nil; lastSyncedClipboardText = ""
+            clipboardPullTask = nil; lastSyncedClipboardText = ""; lastSyncedClipboardImageHash = 0
             lastLocalPasteboardChangeCount = -1
         }.onChange(of: controlClient.lastClipboardSeq) { _, _ in
-            guard isActive else { return }; let remoteText = controlClient.lastClipboardText; guard !remoteText.isEmpty, remoteText != lastSyncedClipboardText else { return }; lastSyncedClipboardText = remoteText
+            guard isActive, autoSyncClipboard else { return }
+            if controlClient.lastClipboardMime.hasPrefix("image/"),
+               !controlClient.lastClipboardImageBase64.isEmpty,
+               let imgData = Data(base64Encoded: controlClient.lastClipboardImageBase64),
+               !imgData.isEmpty {
+                let h = imgData.hashValue
+                guard h != lastSyncedClipboardImageHash else { return }
+                lastSyncedClipboardImageHash = h
+                desktopWriteClipboardPNGData(imgData)
+                lastLocalPasteboardChangeCount = readClipboardChangeCount()
+                return
+            }
+            let remoteText = controlClient.lastClipboardText; guard !remoteText.isEmpty, remoteText != lastSyncedClipboardText else { return }; lastSyncedClipboardText = remoteText
             copyToClipboard(remoteText)
             lastLocalPasteboardChangeCount = readClipboardChangeCount()
-        }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard isActive, windowVisible else { return }; syncLocalClipboardToRemoteIfChanged(force: false) }.onChange(of: controlClient.lastAckEditableSeq) { _, _ in guard platformIsTouch, isActive, !inputReadOnly, controlClient.lastAckEditable, !showText, Date().timeIntervalSince(lastKeyboardClosedAt) >= 1.2 else { return }; showText = true; draftFocused = true }.onChange(of: showText) { _, next in if !next { stickyMods.reset(); lastKeyboardClosedAt = Date() } }.onChange(of: draft) { oldValue, newValue in guard stickyMods.hasAny, let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: oldValue, newText: newValue) else { return }; draft = oldValue; sendKeyWithSticky(key: hit.key, code: hit.code) }
+        }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard isActive, windowVisible, autoSyncClipboard else { return }; syncLocalClipboardToRemoteIfChanged(force: false) }.onChange(of: controlClient.lastAckEditableSeq) { _, _ in guard platformIsTouch, isActive, !inputReadOnly, controlClient.lastAckEditable, !showText, Date().timeIntervalSince(lastKeyboardClosedAt) >= 1.2 else { return }; showText = true; draftFocused = true }.onChange(of: showText) { _, next in if !next { stickyMods.reset(); lastKeyboardClosedAt = Date() } }.onChange(of: draft) { oldValue, newValue in guard stickyMods.hasAny, let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: oldValue, newText: newValue) else { return }; draft = oldValue; sendKeyWithSticky(key: hit.key, code: hit.code) }
         let canvasWithCoordinator = canvas
             .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
                 if nextCode == "self_control_blocked" { serverFlaggedSelfControl = true }
@@ -142,17 +160,30 @@ struct StageDesktopCanvas: View {
                 guard isActive, desktopKeepalive else { return }
                 if !shouldStream { if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused { coordinator.pause() } } else { if coordinator.fsm.state == .paused { coordinator.resume() } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected { coordinator.manualRetry() } }
             }.onChange(of: scenePhase) { _, next in
-                if next == .inactive, isActive { controlClient.sendBlur() }
+                if next == .inactive, isActive {
+                    relativeMouseMode = false
+                    loupeState = nil
+                    controlClient.sendBlur()
+                } else if next == .active, isActive, autoSyncClipboard {
+                    syncLocalClipboardToRemoteIfChanged(force: false)
+                }
             }.onChange(of: desktopBackgroundPaused) { _, paused in
                 guard isActive else { return }
                 controlClient.setSoftPaused(paused)
                 coordinator.setBackgroundPaused(paused)
             }
-        let v2Supported = hub.supports("desktop.v2"); let v2HevcSupported = hub.supports("desktop.v2_hevc"); let v2RemoteVideoSupported = hub.supports("desktop.v2_remote_video"); let hostId = hub.serverInfo?.hostId ?? ""; let ctrlTaskKey = "ctrl-\(target)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"; let videoTaskKey = "video-\(target)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(v2HevcSupported)-\(v2RemoteVideoSupported)-\(hostId)-\(hub.baseURL)"; let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(desktopKeepalive)-\(v2Supported)"
+        let v2Supported = hub.supports("desktop.v2"); let v2HevcSupported = hub.supports("desktop.v2_hevc"); let v2RemoteVideoSupported = hub.supports("desktop.v2_remote_video"); let hostId = hub.serverInfo?.hostId ?? ""; let ctrlTaskKey = "ctrl-\(target)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"; let videoTaskKey = "video-\(target)-\(isActive)-\(desktopKeepalive)-\(v2Supported)-\(v2HevcSupported)-\(v2RemoteVideoSupported)-\(hostId)-\(hub.baseURL)"; let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(desktopKeepalive)-\(v2Supported)"; let audioTaskKey = "audio-\(target)-\(isActive)-\(desktopKeepalive)-\(audioEnabled)-\(hub.baseURL)-\(hub.authToken)"
         let canvasWithTasks = canvasWithControl
             .task(id: ctrlTaskKey) {
                 guard isActive, desktopKeepalive, hub.supports("desktop.v2"), let req = hub.makeDesktopV2ControlWSRequest(target: target) else { controlClient.disconnect(); return }
                 controlClient.connect(request: req, target: target)
+            }
+            .task(id: audioTaskKey) {
+                guard isActive, desktopKeepalive, audioEnabled, let req = hub.makeDesktopV2AudioWSRequest(target: target) else {
+                    audioClient.stop()
+                    return
+                }
+                audioClient.start(request: req)
             }
             .task(id: videoTaskKey) {
                 guard isActive, desktopKeepalive else { coordinator.disconnect(clearImage: false); return }
@@ -166,6 +197,9 @@ struct StageDesktopCanvas: View {
             }
             .onDisappear {
                 showViewOnlyAlert = false
+                relativeMouseMode = false
+                loupeState = nil
+                audioClient.stop()
                 rippleClearTask?.cancel()
                 localHintTask?.cancel()
                 viewport.reset()
@@ -182,6 +216,15 @@ struct StageDesktopCanvas: View {
                 if let other = firstOtherTarget { let otherName = (other.name?.isEmpty == false ? other.name! : other.id); Button(hub.t("deskSelfControlSwitchBtn", ["name": otherName])) { onSelectTarget?(other.id) } }
                 Button(hub.t("deskSelfControlGotIt"), role: .cancel) {}
             } message: { Text(hub.t("deskSelfControlDesc")) }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    uploadFileURLs(urls)
+                }
+            }
+            .sheet(isPresented: $showFileTransferSheet) {
+                fileTransferSheetView
+                    .hubSheetFrame(width: 520, height: 560)
+            }
     }
     private var accessibilityBanner: some View {
         let icon = Image(systemName: "hand.raised.slash").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.stageText).accessibilityHidden(true); let copy = VStack(alignment: .leading, spacing: 2) { Text(hub.t("deskAccessibilityDenied")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText).lineLimit(2); if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(2) } }
@@ -200,8 +243,25 @@ struct StageDesktopCanvas: View {
         GeometryReader { geo in
             let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let showCenterOverlay = shouldShowCenterOverlay(for: state); let overlayHasCTA = state.hasActiveOverlayCTA
             ZStack {
-                p.stage; HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { syncLocalClipboardToRemoteIfChanged(force: false) }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : nil, onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
-                if platformIsTouch && pointerMode == .trackpad && !inputReadOnly && !showCenterOverlay, let imgSize = currentImageSize(), let cursorPt = virtualCursor.screenPoint(in: geo.size, imageSize: imgSize, viewport: viewport) { DesktopVirtualCursorOverlay(point: cursorPt, dragging: virtualCursor.dragging) }; if let ripple = tapRipple { DesktopTapRippleOverlay(ripple: ripple).id(ripple.id) }; if state == .paused { Color.black.opacity(0.45).allowsHitTesting(false) }; if showCenterOverlay { ScrollView(.vertical, showsIndicators: false) { centerStateOverlay(for: state).frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - fullscreenSafeInsets.top - fullscreenSafeInsets.bottom)) }.scrollBounceBehavior(.basedOnSize).padding(fullscreenSafeInsets).environment(\.colorScheme, .dark).frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(overlayHasCTA) }
+                p.stage; HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : nil, onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
+                if platformIsTouch && pointerMode == .trackpad && !inputReadOnly && !showCenterOverlay, let imgSize = currentImageSize(), let cursorPt = virtualCursor.screenPoint(in: geo.size, imageSize: imgSize, viewport: viewport) { DesktopVirtualCursorOverlay(point: cursorPt, dragging: virtualCursor.dragging) }
+                if platformIsTouch, let loupe = loupeState, !inputReadOnly, !showCenterOverlay { DesktopPrecisionLoupeOverlay(state: loupe, boxSize: geo.size) }
+                if isFileDropTargeted && !inputReadOnly {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
+                        .background(p.accent.opacity(0.10))
+                        .overlay {
+                            Label(hub.t("deskDropFilesHere"), systemImage: "arrow.up.doc")
+                                .font(AppFont.font(.cardTitle, weight: .semibold))
+                                .foregroundStyle(p.stageText)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(p.stagePill.opacity(0.92), in: Capsule())
+                        }
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+                if let ripple = tapRipple { DesktopTapRippleOverlay(ripple: ripple).id(ripple.id) }; if state == .paused { Color.black.opacity(0.45).allowsHitTesting(false) }; if showCenterOverlay { ScrollView(.vertical, showsIndicators: false) { centerStateOverlay(for: state).frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - fullscreenSafeInsets.top - fullscreenSafeInsets.bottom)) }.scrollBounceBehavior(.basedOnSize).padding(fullscreenSafeInsets).environment(\.colorScheme, .dark).frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(overlayHasCTA) }
                 if state == .reconnecting {
                     VStack {
                         Spacer()
@@ -220,6 +280,11 @@ struct StageDesktopCanvas: View {
             .overlay(alignment: .bottomTrailing) {
                 desktopFloatingBar(boxSize: geo.size)
                     .padding(.trailing, 14 + fullscreenSafeInsets.trailing).padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
+                guard !inputReadOnly else { return false }
+                handleDroppedFileProviders(providers)
+                return true
             }
         }
     }
@@ -338,6 +403,35 @@ struct StageDesktopCanvas: View {
                 feedbackCount += 1
                 streaming.toggle()
             }
+            stagePillButton(systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash", label: audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"), active: audioEnabled) {
+                feedbackCount += 1
+                platformTriggerDesktopHaptic(.selection)
+                audioEnabled.toggle()
+            }
+            if controlClient.displays.count > 1 {
+                Menu {
+                    ForEach(controlClient.displays) { disp in
+                        Button {
+                            feedbackCount += 1
+                            _ = controlClient.sendSwitchDisplay(disp.id)
+                        } label: {
+                            Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "display.2")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .foregroundStyle(p.stageMute)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .hubBorderlessMenu()
+                .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("deskSwitchDisplay"))
+                .help(hub.t("deskSwitchDisplay"))
+            }
             if !inputReadOnly {
                 if platformIsTouch {
                     stagePillButton(systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap", label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"), active: pointerMode == .trackpad) {
@@ -352,6 +446,21 @@ struct StageDesktopCanvas: View {
                         showText.toggle()
                         draftFocused = showText
                     }
+                    Menu {
+                        advancedDesktopMenuContent(boxSize: boxSize)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .foregroundStyle(p.stageMute)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubBorderlessMenu()
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("moreActions"))
+                    .help(hub.t("moreActions"))
                 } else {
                     Menu {
                         Toggle(isOn: Binding(
@@ -361,7 +470,14 @@ struct StageDesktopCanvas: View {
                                 draftFocused = v
                             }
                         )) { Label(hub.t("aaInput"), systemImage: "keyboard") }
-                        if platformSupportsCaptureShortcuts { Toggle(isOn: $captureShortcuts) { Label(hub.t("deskCaptureShortcuts"), systemImage: "command") }; Toggle(isOn: $smartShortcutMap) { Label(hub.t("deskSmartShortcutMap"), systemImage: "arrow.left.arrow.right") } }
+                        if platformSupportsCaptureShortcuts {
+                            Toggle(isOn: $captureShortcuts) { Label(hub.t("deskCaptureShortcuts"), systemImage: "command") }
+                        }
+                        if desktopSupportsRelativeMouse {
+                            Toggle(isOn: $relativeMouseMode) { Label(hub.t("deskRelativeMouse"), systemImage: "cursorarrow.motionlines") }
+                        }
+                        Divider()
+                        advancedDesktopMenuContent(boxSize: boxSize)
                         Divider()
                         Button { send(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true]) } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
                         Button { send(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"]) } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
@@ -496,11 +612,285 @@ struct StageDesktopCanvas: View {
     private func currentImageSize() -> CGSize? { let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 { return CGSize(width: m.imageWidth, height: m.imageHeight) }; if let dm = controlClient.displayMetrics, dm.isValid { let iw = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth; let ih = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight; if iw > 0 && ih > 0 { return CGSize(width: iw, height: ih) } }; return nil }
     private func mapNormalized(nx: Double, ny: Double) -> DesktopMappedPoint? { let cx = min(max(nx, 0), 1); let cy = min(max(ny, 0), 1); let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; let logicalX: Double; let logicalY: Double; let logicalW: Double; let logicalH: Double; if let dm = controlClient.displayMetrics, dm.isValid { logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else if let m = activeMeta, m.logicalWidth > 0, m.logicalHeight > 0 { logicalX = m.logicalX; logicalY = m.logicalY; logicalW = m.logicalWidth; logicalH = m.logicalHeight } else { return nil }; return DesktopMappedPoint(x: logicalX + cx * logicalW, y: logicalY + cy * logicalH, nx: cx, ny: cy) }; private func showTapRipple(at point: CGPoint, isRightClick: Bool) { rippleClearTask?.cancel(); let next = DesktopTapRipple(point: point, isRightClick: isRightClick); tapRipple = next; rippleClearTask = Task { try? await Task.sleep(nanoseconds: 320_000_000); guard !Task.isCancelled, tapRipple?.id == next.id else { return }; tapRipple = nil } }
     private func showLocalHint(_ text: String) { localHintTask?.cancel(); localHintText = text; localHintTask = Task { try? await Task.sleep(nanoseconds: 1_800_000_000); guard !Task.isCancelled else { return }; localHintText = "" } }; private func sendKeyWithSticky(key: String, code: String) { var ev: [String: Any] = ["kind": "key", "key": key, "code": code]; ev = stickyMods.applied(to: ev); if stickyMods.hasAny { stickyMods.reset() }; send(ev) }; private func sendKeyCombo(key: String, code: String, ctrl: Bool, meta: Bool) { var ev: [String: Any] = ["kind": "key", "key": key, "code": code]; if ctrl { ev["ctrl"] = true }; if meta { ev["meta"] = true }; if stickyMods.shift { ev["shift"] = true }; if stickyMods.alt { ev["alt"] = true }; if stickyMods.hasAny { stickyMods.reset() }; send(ev) }; private var isRemoteMac: Bool { controlClient.platform.lowercased().contains("darwin") }
-    private func syncLocalClipboardToRemoteIfChanged(force: Bool) { guard isActive, !inputReadOnly, controlClient.connected else { return }; if platformIsTouch && !force { return }; let cc = readClipboardChangeCount(); if !force && cc == lastLocalPasteboardChangeCount { return }; lastLocalPasteboardChangeCount = cc; let clip = readClipboardString(); guard !clip.isEmpty else { return }; if !force && clip == lastSyncedClipboardText { return }; lastSyncedClipboardText = clip; _ = controlClient.sendClipboardSet(clip) }; private func scheduleRemoteClipboardPull() { guard isActive, controlClient.connected else { return }; clipboardPullTask?.cancel(); clipboardPullTask = Task { try? await Task.sleep(nanoseconds: 180_000_000); guard !Task.isCancelled, isActive, controlClient.connected else { return }; _ = controlClient.sendClipboardGet() } }
+    private func syncLocalClipboardToRemoteIfChanged(force: Bool) {
+        guard isActive, !inputReadOnly, controlClient.connected else { return }
+        if !force && !autoSyncClipboard { return }
+        let cc = readClipboardChangeCount()
+        if !force && cc == lastLocalPasteboardChangeCount { return }
+        lastLocalPasteboardChangeCount = cc
+        let clip = readClipboardString()
+        if !clip.isEmpty {
+            if !force && clip == lastSyncedClipboardText { return }
+            lastSyncedClipboardText = clip
+            _ = controlClient.sendClipboardSet(clip)
+            return
+        }
+        if let pngData = desktopReadClipboardPNGData(), !pngData.isEmpty {
+            let h = pngData.hashValue
+            if !force && h == lastSyncedClipboardImageHash { return }
+            lastSyncedClipboardImageHash = h
+            _ = controlClient.sendClipboardSetImage(pngBase64: pngData.base64EncodedString())
+        }
+    }
+    private func scheduleRemoteClipboardPull() { guard isActive, controlClient.connected else { return }; clipboardPullTask?.cancel(); clipboardPullTask = Task { try? await Task.sleep(nanoseconds: 180_000_000); guard !Task.isCancelled, isActive, controlClient.connected else { return }; _ = controlClient.sendClipboardGet() } }
     private func shortcutAction(for body: [String: Any]) -> String? { guard let kind = (body["kind"] as? String)?.lowercased(), kind == "key" || kind == "keydown" else { return nil }; let meta = (body["meta"] as? Bool) ?? false; let ctrl = (body["ctrl"] as? Bool) ?? false; let alt = (body["alt"] as? Bool) ?? false; let shift = (body["shift"] as? Bool) ?? false; guard !alt else { return nil }; let isPrimaryMod = isRemoteMac ? (meta && !ctrl) : (ctrl && !meta); guard isPrimaryMod else { return nil }; let key = ((body["key"] as? String) ?? "").lowercased(); let code = (body["code"] as? String) ?? ""; if (key == "v" || code == "KeyV") && !shift { return "paste" }; if (key == "c" || code == "KeyC") && !shift { return "copy" }; if (key == "x" || code == "KeyX") && !shift { return "cut" }; return nil }; private func pasteLocalClipboard() { let clip = readClipboardString(); guard !clip.isEmpty else { showLocalHint(hub.t("clipboardEmpty")); return }; lastSyncedClipboardText = clip; lastLocalPasteboardChangeCount = readClipboardChangeCount(); _ = controlClient.sendClipboardSet(clip); send(["kind": "text", "text": clip]) }
     private func map(_ loc: CGPoint, in box: CGSize, clamp: Bool = false) -> DesktopMappedPoint? {
         guard box.width > 0, box.height > 0 else { return nil }; let imageW: Double; let imageH: Double; let logicalX: Double; let logicalY: Double; let logicalW: Double; let logicalH: Double; let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 { imageW = m.imageWidth; imageH = m.imageHeight; if let dm = controlClient.displayMetrics, dm.isValid { logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else { logicalX = m.logicalX; logicalY = m.logicalY; logicalW = m.logicalWidth; logicalH = m.logicalHeight } } else if let dm = controlClient.displayMetrics, dm.isValid { imageW = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth; imageH = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight; logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else { return nil }; let scale = min(box.width / imageW, box.height / imageH); let dw = imageW * scale; let dh = imageH * scale; var rx = (loc.x - (box.width - dw) / 2) / dw; var ry = (loc.y - (box.height - dh) / 2) / dh; if !(0...1).contains(rx) || !(0...1).contains(ry) { guard clamp else { return nil }; rx = min(max(rx, 0), 1); ry = min(max(ry, 0), 1) }; return DesktopMappedPoint(x: logicalX + rx * logicalW, y: logicalY + ry * logicalH, nx: rx, ny: ry)
     }
-    func send(_ body: [String: Any]) { guard isActive, !inputReadOnly else { return }; let payload = DesktopShortcutMapper.translate(body, clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, enabled: smartShortcutMap); let clipAction = shortcutAction(for: payload); if clipAction == "paste" { syncLocalClipboardToRemoteIfChanged(force: true) }; if controlClient.sendInput(payload) { if clipAction == "copy" || clipAction == "cut" { scheduleRemoteClipboardPull() }; return }; if streamCtrl.connected && !streamCtrl.isV2Mode { streamCtrl.sendInput(payload); return }; let kind = (payload["kind"] as? String) ?? ""; guard kind != "move", coordinator.fsm.state == .degradedPolling, coordinator.fallbackImage != nil else { return }; var b = payload; b["target"] = target; Task { do { try await hub.sendDesktopInput(b) } catch { if let hubErr = error as? HubError, !hubErr.code.isEmpty { controlClient.recordInputError(code: hubErr.code, message: hubErr.message, ownerName: hubErr.ownerClientName ?? "") }; self.error = errText(error, hub.t("opFailed")) } } }
+    func send(_ body: [String: Any]) { guard isActive, !inputReadOnly else { return }; let payload = DesktopShortcutMapper.translate(body, clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: keyRemapMode); let clipAction = shortcutAction(for: payload); if clipAction == "paste" { syncLocalClipboardToRemoteIfChanged(force: true) }; if controlClient.sendInput(payload) { if clipAction == "copy" || clipAction == "cut" { scheduleRemoteClipboardPull() }; return }; if streamCtrl.connected && !streamCtrl.isV2Mode { streamCtrl.sendInput(payload); return }; let kind = (payload["kind"] as? String) ?? ""; guard kind != "move", coordinator.fsm.state == .degradedPolling, coordinator.fallbackImage != nil else { return }; var b = payload; b["target"] = target; Task { do { try await hub.sendDesktopInput(b) } catch { if let hubErr = error as? HubError, !hubErr.code.isEmpty { controlClient.recordInputError(code: hubErr.code, message: hubErr.message, ownerName: hubErr.ownerClientName ?? "") }; self.error = errText(error, hub.t("opFailed")) } } }
     private func sendText() { guard !draft.isEmpty else { return }; let txt = draft; draft = ""; send(["kind": "text", "text": txt]) }; private func pollV1State() async { while !Task.isCancelled && streaming && windowVisible && isActive && !hub.supports("desktop.v2") { if let st = try? await hub.fetchDesktopState(target) { if st.status?.screenRecording == "denied" { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")); break } }; let ready = (coordinator.fsm.state == .streaming) || (coordinator.fsm.state == .degradedPolling && coordinator.fallbackImage != nil); let interval: UInt64 = ready ? 10_000_000_000 : 2_000_000_000; try? await Task.sleep(nanoseconds: interval) } }
+
+    @ViewBuilder private func advancedDesktopMenuContent(boxSize: CGSize) -> some View {
+        Toggle(isOn: $autoSyncClipboard) {
+            Label(hub.t("deskAutoClipboard"), systemImage: "clipboard")
+        }
+        Picker(hub.t("deskGestureMode"), selection: $gestureModeRaw) {
+            Text(hub.t("deskGestureLocalZoom")).tag(DesktopGestureMode.localZoom.rawValue)
+            Text(hub.t("deskGestureRemote")).tag(DesktopGestureMode.remoteGestures.rawValue)
+        }
+        Picker(hub.t("deskKeyRemap"), selection: $keyRemapModeRaw) {
+            Text(hub.t("deskKeyRemapAuto")).tag(DesktopKeyRemapMode.auto.rawValue)
+            Text(hub.t("deskKeyRemapSwap")).tag(DesktopKeyRemapMode.swapCmdCtrl.rawValue)
+            Text(hub.t("deskKeyRemapRaw")).tag(DesktopKeyRemapMode.raw.rawValue)
+        }
+        Divider()
+        Button {
+            let w = max(320, Int(boxSize.width.rounded()))
+            let h = max(240, Int(boxSize.height.rounded()))
+            let scale = desktopDisplayScaleFactor()
+            if controlClient.sendResizeDisplay(width: w, height: h, scale: scale) {
+                showLocalHint(hub.t("deskMatchWindowSizeSent"))
+            }
+        } label: { Label(hub.t("deskMatchWindowSize"), systemImage: "aspectratio") }
+        Button {
+            showFileTransferSheet = true
+            Task { await loadRemoteFiles() }
+        } label: { Label(hub.t("deskFileTransfer"), systemImage: "folder.badge.plus") }
+        Button {
+            captureAndSaveScreenshot()
+        } label: { Label(hub.t("deskTakeScreenshot"), systemImage: "camera") }
+        .disabled(capturingScreenshot)
+        Divider()
+        Toggle(isOn: Binding(
+            get: { controlClient.curtainEnabled },
+            set: { next in _ = controlClient.sendCurtain(enabled: next) }
+        )) { Label(hub.t("deskPrivacyCurtain"), systemImage: "eye.slash") }
+        Toggle(isOn: Binding(
+            get: { controlClient.lockOnDisconnect },
+            set: { next in _ = controlClient.sendSessionOptions(lockOnDisconnect: next) }
+        )) { Label(hub.t("deskLockOnDisconnect"), systemImage: "lock.shield") }
+        Button {
+            if controlClient.sendWakeUnlock() {
+                showLocalHint(hub.t("deskWakeUnlockSent"))
+            } else {
+                Task { await coordinator.wakeAndRetry() }
+            }
+        } label: { Label(hub.t("deskWakeUnlock"), systemImage: "lock.open") }
+    }
+
+    @ViewBuilder private var fileTransferSheetView: some View {
+        HubSheetScaffold(
+            title: hub.t("deskFileTransfer"),
+            onClose: { showFileTransferSheet = false },
+            actionTitle: hub.t("deskFileUpload"),
+            actionDisabled: fileUploading || inputReadOnly,
+            loading: fileUploading,
+            onAction: { showFileImporter = true }
+        ) {
+            Form {
+                if !fileTransferError.isEmpty {
+                    Section {
+                        Text(fileTransferError)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.danger)
+                    }
+                }
+                Section {
+                    if filesLoading {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(platformInlineProgressControlSize)
+                            Text(hub.t("loading"))
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.mute)
+                        }
+                    } else if remoteFiles.isEmpty {
+                        Text(hub.t("deskNoTransferFiles"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.mute)
+                    } else {
+                        ForEach(remoteFiles) { file in
+                            HStack(spacing: 10) {
+                                Image(systemName: file.isDir == true ? "folder" : "doc")
+                                    .font(AppFont.font(.body))
+                                    .foregroundStyle(p.mute)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.name)
+                                        .font(AppFont.font(.body))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    if let sz = file.size, sz >= 0 {
+                                        Text(ByteCountFormatter.string(fromByteCount: sz, countStyle: .file))
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                if file.isDir != true {
+                                    Button {
+                                        downloadRemoteFile(file.name)
+                                    } label: {
+                                        HubLoadingLabel(loading: downloadingFileName == file.name) {
+                                            Label(hub.t("deskFileDownload"), systemImage: "arrow.down.circle")
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(platformControlSize)
+                                    .disabled(downloadingFileName != nil)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text(hub.t("deskRemoteFiles"))
+                            .font(AppFont.sectionHeader)
+                        Spacer()
+                        Button {
+                            Task { await loadRemoteFiles() }
+                        } label: {
+                            Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(hub.t("refreshFiles"))
+                        .help(hub.t("refreshFiles"))
+                    }
+                }
+            }
+            .hubForm()
+        }
+    }
+
+    private func loadRemoteFiles() async {
+        filesLoading = true
+        fileTransferError = ""
+        defer { filesLoading = false }
+        do {
+            remoteFiles = try await DesktopFileTransferClient.listFiles(
+                baseURL: hub.baseURL,
+                authToken: hub.authToken,
+                target: target
+            )
+        } catch {
+            fileTransferError = errText(error, hub.t("opFailed"))
+        }
+    }
+
+    private func handleDroppedFileProviders(_ providers: [NSItemProvider]) {
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let resolvedURL: URL?
+                if let url = item as? URL {
+                    resolvedURL = url
+                } else if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    resolvedURL = url
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { return }
+                Task { @MainActor in
+                    uploadFileURLs([url])
+                }
+            }
+        }
+    }
+
+    private func uploadFileURLs(_ urls: [URL]) {
+        guard !urls.isEmpty, !inputReadOnly else { return }
+        fileUploading = true
+        fileTransferError = ""
+        let currentTarget = target
+        let base = hub.baseURL
+        let token = hub.authToken
+        Task {
+            defer { fileUploading = false }
+            var uploadedCount = 0
+            for url in urls {
+                do {
+                    try await DesktopFileTransferClient.uploadFile(
+                        baseURL: base,
+                        authToken: token,
+                        target: currentTarget,
+                        fileURL: url
+                    )
+                    uploadedCount += 1
+                } catch {
+                    fileTransferError = errText(error, hub.t("deskFileUploadFailed"))
+                }
+            }
+            if uploadedCount > 0 {
+                showLocalHint(hub.t("deskFileUploaded"))
+                if showFileTransferSheet {
+                    await loadRemoteFiles()
+                }
+            } else if !fileTransferError.isEmpty {
+                showLocalHint(fileTransferError)
+            }
+        }
+    }
+
+    private func downloadRemoteFile(_ name: String) {
+        guard downloadingFileName == nil else { return }
+        downloadingFileName = name
+        fileTransferError = ""
+        let currentTarget = target
+        let base = hub.baseURL
+        let token = hub.authToken
+        Task {
+            defer { downloadingFileName = nil }
+            do {
+                let data = try await DesktopFileTransferClient.downloadFileData(
+                    baseURL: base,
+                    authToken: token,
+                    target: currentTarget,
+                    name: name
+                )
+                if let savedURL = desktopSaveDownloadedFile(data, filename: name) {
+                    showLocalHint(hub.t("deskFileDownloaded"))
+                    desktopPresentShareURL(savedURL)
+                } else {
+                    fileTransferError = hub.t("opFailed")
+                }
+            } catch {
+                fileTransferError = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
+
+    private func captureAndSaveScreenshot() {
+        guard !capturingScreenshot else { return }
+        capturingScreenshot = true
+        let existingImage = coordinator.fallbackImage ?? streamCtrl.stillImage
+        let currentTarget = target
+        let isViewOnly = effectiveSelfControl
+        Task {
+            defer { capturingScreenshot = false }
+            var img = existingImage
+            if img == nil {
+                if let fr = try? await hub.fetchDesktopFrame(currentTarget, viewOnly: isViewOnly),
+                   !fr.jpegBase64.isEmpty,
+                   let data = Data(base64Encoded: fr.jpegBase64) {
+                    img = PlatformImage(data: data)
+                }
+            }
+            guard let finalImg = img, let savedURL = desktopSaveScreenshotPNG(finalImg) else {
+                showLocalHint(hub.t("opFailed"))
+                return
+            }
+            showLocalHint(hub.t("deskScreenshotSaved"))
+            desktopPresentShareURL(savedURL)
+        }
+    }
 }

@@ -30,6 +30,10 @@ const (
 	macBtnForward             = int(C.BH_BTN_FORWARD)
 	macScrollUnitPixel        = int(C.BH_SCROLL_UNIT_PIXEL)
 	macScrollUnitLine         = int(C.BH_SCROLL_UNIT_LINE)
+	macPointerMouse           = int(C.BH_POINTER_MOUSE)
+	macPointerTouch           = int(C.BH_POINTER_TOUCH)
+	macPointerPen             = int(C.BH_POINTER_PEN)
+	macPointerEraser          = int(C.BH_POINTER_ERASER)
 	macFlagShift       uint64 = 1 << 17
 	macFlagControl     uint64 = 1 << 18
 	macFlagOption      uint64 = 1 << 19
@@ -42,6 +46,7 @@ type macNativeInputOps struct {
 	axTrusted        func() bool
 	focusedEditable  func() (bool, bool)
 	postMouse        func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error
+	postMouseStylus  func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64, pressure, tiltX, tiltY float64, pointerType int) error
 	postScroll       func(dx, dy int32, unit int, flags uint64) error
 	postKey          func(keyCode uint16, keyDown bool, flags uint64) error
 	postFlagsChanged func(keyCode uint16, flags uint64) error
@@ -63,6 +68,12 @@ var defaultMacNativeOps = macNativeInputOps{
 	postMouse: func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error {
 		if C.bh_input_mouse(C.int(action), C.double(x), C.double(y), C.int(button), C.int(clickCount), C.int64_t(eventNumber), C.int64_t(deltaX), C.int64_t(deltaY), C.uint64_t(flags)) != 0 {
 			return fmt.Errorf("CGEvent mouse injection failed (action=%d)", action)
+		}
+		return nil
+	},
+	postMouseStylus: func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64, pressure, tiltX, tiltY float64, pointerType int) error {
+		if C.bh_input_mouse_stylus(C.int(action), C.double(x), C.double(y), C.int(button), C.int(clickCount), C.int64_t(eventNumber), C.int64_t(deltaX), C.int64_t(deltaY), C.uint64_t(flags), C.double(pressure), C.double(tiltX), C.double(tiltY), C.int(pointerType)) != 0 {
+			return fmt.Errorf("CGEvent stylus injection failed (action=%d)", action)
 		}
 		return nil
 	},
@@ -290,6 +301,61 @@ func splitUTF16Chunks(text string, maxUnits int) [][]uint16 {
 	}
 	return chunks
 }
+func macPointerTypeCode(raw string) int {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pen", "stylus":
+		return macPointerPen
+	case "eraser":
+		return macPointerEraser
+	case "touch":
+		return macPointerTouch
+	default:
+		return macPointerMouse
+	}
+}
+func postMacMouseEvent(ops macNativeInputOps, ev UnifiedInput, action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error {
+	pt := macPointerTypeCode(ev.PointerType)
+	if (pt == macPointerPen || pt == macPointerEraser) && ops.postMouseStylus != nil {
+		return ops.postMouseStylus(action, x, y, button, clickCount, eventNumber, deltaX, deltaY, flags, ev.Pressure, ev.TiltX, ev.TiltY, pt)
+	}
+	return ops.postMouse(action, x, y, button, clickCount, eventNumber, deltaX, deltaY, flags)
+}
+func injectMacOSNativeGesture(ops macNativeInputOps, ev UnifiedInput) error {
+	postCombo := func(keyCode uint16, flags uint64) error {
+		if err := ops.postKey(keyCode, true, flags); err != nil {
+			return err
+		}
+		return ops.postKey(keyCode, false, flags)
+	}
+	switch strings.ToLower(strings.TrimSpace(ev.Gesture)) {
+	case "pinch":
+		if ev.Scale > 1.0 {
+			return postCombo(0x18, macFlagCommand) // Cmd + '=' / '+' (zoom in)
+		}
+		if ev.Scale > 0 && ev.Scale < 1.0 {
+			return postCombo(0x1B, macFlagCommand) // Cmd + '-' (zoom out)
+		}
+		return nil
+	case "rotate":
+		if ev.Rotation > 0 {
+			return postCombo(0x0F, macFlagCommand) // Cmd + R (rotate clockwise)
+		}
+		if ev.Rotation < 0 {
+			return postCombo(0x25, macFlagCommand) // Cmd + L (rotate counter-clockwise)
+		}
+		return nil
+	case "swipe_left":
+		return postCombo(0x21, macFlagCommand) // Cmd + '[' (back)
+	case "swipe_right":
+		return postCombo(0x1E, macFlagCommand) // Cmd + ']' (forward)
+	case "mission_control":
+		return postCombo(0x7E, macFlagControl) // Ctrl + UpArrow
+	case "app_expose":
+		return postCombo(0x7D, macFlagControl) // Ctrl + DownArrow
+	default:
+		return fmt.Errorf("unsupported gesture %q", ev.Gesture)
+	}
+}
 func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -310,20 +376,37 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		globalMacInputState.mu.Lock()
 		prevX, prevY, hadPrev := globalMacInputState.lastX, globalMacInputState.lastY, globalMacInputState.hasLastPos
 		x, y := prevX, prevY
-		if ev.X != nil {
-			x = *ev.X
+		var deltaX, deltaY int64
+		if kind == "move" && ev.Relative {
+			rx, ry := ev.DX, ev.DY
+			if rx == 0 && ev.DeltaX != 0 {
+				rx = ev.DeltaX
+			}
+			if ry == 0 && ev.DeltaY != 0 {
+				ry = ev.DeltaY
+			}
+			x = prevX + rx
+			y = prevY + ry
 			globalMacInputState.lastX = x
-			globalMacInputState.hasLastPos = true
-		}
-		if ev.Y != nil {
-			y = *ev.Y
 			globalMacInputState.lastY = y
 			globalMacInputState.hasLastPos = true
-		}
-		var deltaX, deltaY int64
-		if hadPrev {
-			deltaX = int64(math.Round(x - prevX))
-			deltaY = int64(math.Round(y - prevY))
+			deltaX = int64(math.Round(rx))
+			deltaY = int64(math.Round(ry))
+		} else {
+			if ev.X != nil {
+				x = *ev.X
+				globalMacInputState.lastX = x
+				globalMacInputState.hasLastPos = true
+			}
+			if ev.Y != nil {
+				y = *ev.Y
+				globalMacInputState.lastY = y
+				globalMacInputState.hasLastPos = true
+			}
+			if hadPrev {
+				deltaX = int64(math.Round(x - prevX))
+				deltaY = int64(math.Round(y - prevY))
+			}
 		}
 		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
 		flags := macModifierFlags(mods)
@@ -334,9 +417,9 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			dragClicks := globalMacInputState.dragClickCount
 			globalMacInputState.mu.Unlock()
 			if dragging {
-				return ops.postMouse(macMouseDrag, x, y, dragBtn, dragClicks, evNum, deltaX, deltaY, flags)
+				return postMacMouseEvent(ops, ev, macMouseDrag, x, y, dragBtn, dragClicks, evNum, deltaX, deltaY, flags)
 			}
-			return ops.postMouse(macMouseMove, x, y, macBtnLeft, 0, 0, deltaX, deltaY, flags)
+			return postMacMouseEvent(ops, ev, macMouseMove, x, y, macBtnLeft, 0, 0, deltaX, deltaY, flags)
 		case "down":
 			btnCode, bit := macButtonCode(ev.Button)
 			clicks := ev.ClickCount
@@ -348,7 +431,7 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			evNum := globalMacInputState.dragEventNum
 			globalMacInputState.dragClickCount = clicks
 			globalMacInputState.mu.Unlock()
-			return ops.postMouse(macMouseDown, x, y, btnCode, clicks, evNum, 0, 0, flags)
+			return postMacMouseEvent(ops, ev, macMouseDown, x, y, btnCode, clicks, evNum, 0, 0, flags)
 		case "up":
 			btnCode, bit := macButtonCode(ev.Button)
 			wasHeld := globalMacInputState.heldButtons&bit != 0
@@ -368,11 +451,11 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 				}
 			}
 			if wasHeld && hadPrev && (math.Abs(x-prevX) > 0.5 || math.Abs(y-prevY) > 0.5) {
-				if err := ops.postMouse(macMouseDrag, x, y, btnCode, dragClicks, evNum, deltaX, deltaY, flags); err != nil {
+				if err := postMacMouseEvent(ops, ev, macMouseDrag, x, y, btnCode, dragClicks, evNum, deltaX, deltaY, flags); err != nil {
 					return err
 				}
 			}
-			return ops.postMouse(macMouseUp, x, y, btnCode, clicks, evNum, 0, 0, flags)
+			return postMacMouseEvent(ops, ev, macMouseUp, x, y, btnCode, clicks, evNum, 0, 0, flags)
 		case "click", "double_click", "triple_click", "right_click", "middle_click":
 			globalMacInputState.dragEventNum++
 			evNum := globalMacInputState.dragEventNum
@@ -503,6 +586,8 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		return injectMacOSNativeText(ops, ev.Text)
 	case "key", "keydown", "keyup", "shortcut":
 		return injectMacOSNativeKey(ops, kind, ev)
+	case "gesture":
+		return injectMacOSNativeGesture(ops, ev)
 	default:
 		return fmt.Errorf("unsupported input kind %q", ev.Kind)
 	}

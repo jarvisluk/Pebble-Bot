@@ -15,6 +15,7 @@ import {
   computeNextClickCount,
   computeTwoFingerWheelDelta,
   computeWheelZoomFactor,
+  extractPointerStylusFields,
   getActiveDragButton,
   isDragMovement,
   isTapAndDragStart,
@@ -25,9 +26,17 @@ import {
   reconcileMouseButtons,
   snapViewportAfterGesture,
   type ClickChainMeta,
+  type DesktopGestureMode,
   type DesktopViewportState,
 } from './desktopInteraction';
-import { shouldSuppressStandaloneMeta, translateDesktopShortcutEvent } from './desktopShortcutMapper';
+import {
+  normalizeKeyMapMode,
+  shouldCaptureSystemShortcut,
+  shouldSuppressStandaloneMeta,
+  translateDesktopShortcutEvent,
+  type DesktopKeyMapMode,
+} from './desktopShortcutMapper';
+import { blobToBase64 } from './desktopFiles';
 import type { DesktopControlHandle } from './useDesktopControl';
 import type { DesktopMode } from './wsH264Client';
 
@@ -57,6 +66,11 @@ export interface UseDesktopInputOpts {
   isV2ControlActive: boolean;
   readOnly?: boolean;
   smartShortcutMap?: boolean;
+  keyMapMode?: DesktopKeyMapMode;
+  captureShortcuts?: boolean;
+  autoClipboardSync?: boolean;
+  pointerLocked?: boolean;
+  gestureMode?: DesktopGestureMode;
   panMode?: boolean;
   onReadOnlyTap?: () => void;
   viewportContainerRef?: React.RefObject<HTMLDivElement | null>;
@@ -89,6 +103,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     isV2ControlActive,
     readOnly = false,
     smartShortcutMap = true,
+    keyMapMode,
+    captureShortcuts = true,
+    autoClipboardSync = true,
+    pointerLocked = false,
+    gestureMode = 'local_zoom',
     panMode = false,
     onReadOnlyTap,
     viewportContainerRef,
@@ -141,8 +160,17 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   controlRef.current = control;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
-  const smartShortcutMapRef = useRef(smartShortcutMap);
-  smartShortcutMapRef.current = smartShortcutMap;
+  const effectiveKeyMapMode: DesktopKeyMapMode = keyMapMode ?? normalizeKeyMapMode(smartShortcutMap);
+  const keyMapModeRef = useRef<DesktopKeyMapMode>(effectiveKeyMapMode);
+  keyMapModeRef.current = effectiveKeyMapMode;
+  const captureShortcutsRef = useRef(captureShortcuts);
+  captureShortcutsRef.current = captureShortcuts;
+  const autoClipboardSyncRef = useRef(autoClipboardSync);
+  autoClipboardSyncRef.current = autoClipboardSync;
+  const pointerLockedRef = useRef(pointerLocked);
+  pointerLockedRef.current = pointerLocked;
+  const gestureModeRef = useRef<DesktopGestureMode>(gestureMode);
+  gestureModeRef.current = gestureMode;
   const panModeRef = useRef(panMode);
   panModeRef.current = panMode;
   const suppressedKeyUpCodesRef = useRef<Set<string>>(new Set());
@@ -157,21 +185,45 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
   }, []);
 
+  const pushLocalClipboard = useCallback(async (force = false): Promise<boolean> => {
+    if (!openRef.current || readOnlyRef.current || !controlRef.current.connectedRef.current) return false;
+    if (!force && !autoClipboardSyncRef.current) return false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.read) {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((tp) => tp === 'image/png' || tp.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const imageBase64 = await blobToBase64(blob);
+            if (imageBase64) {
+              const sig = `img:${imageBase64.length}:${imageBase64.slice(0, 32)}`;
+              if (!force && sig === lastSyncedClipboardRef.current) return false;
+              lastSyncedClipboardRef.current = sig;
+              return controlRef.current.sendClipboardSet({ mime: 'image/png', imageBase64 });
+            }
+          }
+        }
+      }
+    } catch {}
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return false;
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (!txt) return false;
+      if (!force && txt === lastSyncedClipboardRef.current) return false;
+      lastSyncedClipboardRef.current = txt;
+      return controlRef.current.sendClipboardSet(txt);
+    } catch {
+      return false;
+    }
+  }, [openRef]);
+
   const syncLocalClipboardToRemote = useCallback(
     (force = false) => {
-      if (!openRef.current || readOnlyRef.current || !controlRef.current.connectedRef.current) return;
-      if (!navigator.clipboard?.readText) return;
-      void navigator.clipboard
-        .readText()
-        .then((txt) => {
-          if (!txt) return;
-          if (!force && txt === lastSyncedClipboardRef.current) return;
-          lastSyncedClipboardRef.current = txt;
-          controlRef.current.sendClipboardSet(txt);
-        })
-        .catch(() => {});
+      if (!force && !autoClipboardSyncRef.current) return;
+      void pushLocalClipboard(force);
     },
-    [openRef]
+    [pushLocalClipboard]
   );
 
   const clearLongPressTimer = useCallback(() => {
@@ -402,6 +454,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         altKey: e.altKey,
         metaKey: e.metaKey,
         deltaMode: e.deltaMode,
+        gestureMode: gestureModeRef.current,
       });
       if (action === 'viewport_zoom') {
         const curVp = viewportRef?.current;
@@ -414,6 +467,18 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           viewportRef.current = nextVp;
           onViewportChangeRef.current?.(nextVp);
         }
+        return;
+      }
+      if (action === 'remote_pinch') {
+        if (readOnlyRef.current) return;
+        const scale = computeWheelZoomFactor(e.deltaY);
+        const pt = mapClientPoint(e.clientX, e.clientY, true) ?? lastCoordsRef.current;
+        sendInput({
+          kind: 'gesture',
+          gesture: 'pinch',
+          scale,
+          ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
+        });
         return;
       }
       if (readOnlyRef.current) return;
@@ -539,9 +604,25 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
       if (controlRef.current.connectedRef.current) {
         const clientMac = isClientMac();
+        if (
+          !shouldCaptureSystemShortcut(
+            {
+              key: e.key,
+              code: e.code,
+              shift: e.shiftKey,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+            },
+            captureShortcutsRef.current,
+            clientMac
+          )
+        ) {
+          return;
+        }
         const remotePlatform = controlRef.current.platform || '';
-        const smartEnabled = smartShortcutMapRef.current;
-        const suppressMeta = shouldSuppressStandaloneMeta(clientMac, remotePlatform, smartEnabled);
+        const modeNow = keyMapModeRef.current;
+        const suppressMeta = shouldSuppressStandaloneMeta(clientMac, remotePlatform, modeNow);
         if (e.key === 'Meta' && suppressMeta) {
           e.preventDefault();
           e.stopPropagation();
@@ -559,7 +640,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           },
           clientMac,
           remotePlatform,
-          smartEnabled
+          modeNow
         );
         const remoteIsMac = remotePlatform.toLowerCase().includes('darwin');
         const primaryMod = remoteIsMac
@@ -572,23 +653,18 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           !translated.shift &&
           (translated.code === 'KeyC' || translated.code === 'KeyX' || lowerKey === 'c' || lowerKey === 'x');
         if (isPaste) {
-          if (navigator.clipboard?.readText) {
+          if (
+            typeof navigator !== 'undefined' &&
+            navigator.clipboard &&
+            (typeof navigator.clipboard.read === 'function' || typeof navigator.clipboard.readText === 'function')
+          ) {
             e.preventDefault();
             e.stopPropagation();
             suppressedKeyUpCodesRef.current.add(e.code);
             const evPayload: DesktopV2InputEvent = { ...translated, kind: 'key', key: 'v', code: 'KeyV' };
-            void navigator.clipboard
-              .readText()
-              .then((txt) => {
-                if (txt) {
-                  lastSyncedClipboardRef.current = txt;
-                  controlRef.current.sendClipboardSet(txt);
-                }
-              })
-              .catch(() => {})
-              .finally(() => {
-                sendInput(evPayload);
-              });
+            void pushLocalClipboard(true).finally(() => {
+              sendInput(evPayload);
+            });
             return;
           }
           return;
@@ -638,9 +714,25 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
       if (controlRef.current.connectedRef.current) {
         const clientMac = isClientMac();
+        if (
+          !shouldCaptureSystemShortcut(
+            {
+              key: e.key,
+              code: e.code,
+              shift: e.shiftKey,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+            },
+            captureShortcutsRef.current,
+            clientMac
+          )
+        ) {
+          return;
+        }
         const remotePlatform = controlRef.current.platform || '';
-        const smartEnabled = smartShortcutMapRef.current;
-        if (e.key === 'Meta' && shouldSuppressStandaloneMeta(clientMac, remotePlatform, smartEnabled)) {
+        const modeNow = keyMapModeRef.current;
+        if (e.key === 'Meta' && shouldSuppressStandaloneMeta(clientMac, remotePlatform, modeNow)) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -656,15 +748,21 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         }
         e.preventDefault();
         e.stopPropagation();
-        sendInput({
-          kind: 'keyup',
-          key: e.key,
-          code: e.code,
-          shift: e.shiftKey,
-          ctrl: e.ctrlKey,
-          alt: e.altKey,
-          meta: e.metaKey,
-        });
+        const translatedUp = translateDesktopShortcutEvent(
+          {
+            kind: 'keyup',
+            key: e.key,
+            code: e.code,
+            shift: e.shiftKey,
+            ctrl: e.ctrlKey,
+            alt: e.altKey,
+            meta: e.metaKey,
+          },
+          clientMac,
+          remotePlatform,
+          modeNow
+        );
+        sendInput(translatedUp);
       }
     },
     [isClientMac, sendInput]
@@ -674,6 +772,27 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     (e: React.ClipboardEvent<HTMLElement>) => {
       if (readOnlyRef.current) return;
       e.preventDefault();
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.type && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              const remoteIsMac = (controlRef.current.platform || '').toLowerCase().includes('darwin');
+              void blobToBase64(file)
+                .then((imageBase64) => {
+                  if (imageBase64) {
+                    controlRef.current.sendClipboardSet({ mime: 'image/png', imageBase64 });
+                    sendInput(buildRemoteQuickShortcut('paste', remoteIsMac));
+                  }
+                })
+                .catch(() => {});
+              return;
+            }
+          }
+        }
+      }
       const txt = e.clipboardData?.getData('text/plain');
       if (txt) {
         lastSyncedClipboardRef.current = txt;
@@ -805,15 +924,26 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {}
       const clickCount = computeClickCount(e.clientX, e.clientY, button);
-      const p = mapClientPoint(e.clientX, e.clientY, false);
-      if (!p) return;
+      const stylus = extractPointerStylusFields(e);
+      const isLocked = pointerLockedRef.current || (typeof document !== 'undefined' && document.pointerLockElement === canvasRef.current);
+      const p = mapClientPoint(e.clientX, e.clientY, isLocked) ?? (isLocked ? lastCoordsRef.current : null);
+      if (!p && !isLocked) return;
       activePointersRef.current.set(e.pointerId, button);
       pressedButtonsRef.current.add(button);
       heldClickCountRef.current.set(button, clickCount);
-      downPointRef.current.set(button, { clientX: e.clientX, clientY: e.clientY, pt: p });
-      lastCoordsRef.current = p;
+      if (p) {
+        downPointRef.current.set(button, { clientX: e.clientX, clientY: e.clientY, pt: p });
+        lastCoordsRef.current = p;
+      }
       if (hasLiveRealtimeChannel()) {
-        sendInput({ kind: 'down', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount });
+        sendInput({
+          kind: 'down',
+          ...(isLocked ? { relative: true } : {}),
+          ...(p ? { nx: p.nx, ny: p.ny, x: p.x, y: p.y } : {}),
+          button,
+          clickCount,
+          ...stylus,
+        });
       }
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
@@ -839,11 +969,24 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
             const distDelta = Math.abs(dist - tf.startDist);
             const panTotal = Math.hypot(midX - tf.startMidX, midY - tf.startMidY);
             const kind = classifyTwoFingerGesture(distDelta, panTotal);
-            if (kind === 'pinch' && curVp && boxW > 0 && boxH > 0) {
+            if (kind === 'pinch') {
               touchModeRef.current = 'pinch';
-              const nextVp = applyViewportZoom(curVp, dist / Math.max(1, tf.lastDist), anchorX, anchorY, panDx, panDy, boxW, boxH);
-              viewportRef.current = nextVp;
-              onViewportChangeRef.current?.(nextVp);
+              const scaleFactor = dist / Math.max(1, tf.lastDist);
+              if (gestureModeRef.current === 'remote_gestures') {
+                if (!readOnlyRef.current) {
+                  const pt = mapClientPoint(midX, midY, true) ?? lastCoordsRef.current;
+                  sendInput({
+                    kind: 'gesture',
+                    gesture: 'pinch',
+                    scale: scaleFactor,
+                    ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
+                  });
+                }
+              } else if (curVp && boxW > 0 && boxH > 0) {
+                const nextVp = applyViewportZoom(curVp, scaleFactor, anchorX, anchorY, panDx, panDy, boxW, boxH);
+                viewportRef.current = nextVp;
+                onViewportChangeRef.current?.(nextVp);
+              }
             } else if (kind === 'scroll') {
               touchModeRef.current = 'scroll';
               const acc = touchWheelAccRef.current;
@@ -855,10 +998,23 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
                 flushTouchWheel(now);
               }
             }
-          } else if (touchModeRef.current === 'pinch' && curVp && boxW > 0 && boxH > 0) {
-            const nextVp = applyViewportZoom(curVp, dist / Math.max(1, tf.lastDist), anchorX, anchorY, panDx, panDy, boxW, boxH);
-            viewportRef.current = nextVp;
-            onViewportChangeRef.current?.(nextVp);
+          } else if (touchModeRef.current === 'pinch') {
+            const scaleFactor = dist / Math.max(1, tf.lastDist);
+            if (gestureModeRef.current === 'remote_gestures') {
+              if (!readOnlyRef.current) {
+                const pt = mapClientPoint(midX, midY, true) ?? lastCoordsRef.current;
+                sendInput({
+                  kind: 'gesture',
+                  gesture: 'pinch',
+                  scale: scaleFactor,
+                  ...(pt ? { nx: pt.nx, ny: pt.ny, x: pt.x, y: pt.y } : {}),
+                });
+              }
+            } else if (curVp && boxW > 0 && boxH > 0) {
+              const nextVp = applyViewportZoom(curVp, scaleFactor, anchorX, anchorY, panDx, panDy, boxW, boxH);
+              viewportRef.current = nextVp;
+              onViewportChangeRef.current?.(nextVp);
+            }
           } else if (touchModeRef.current === 'scroll') {
             const acc = touchWheelAccRef.current;
             acc.dx += panDx;
@@ -961,6 +1117,45 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       if (!e.isPrimary) return;
       if (!hasLiveRealtimeChannel()) return;
 
+      const stylus = extractPointerStylusFields(e);
+      const isLocked =
+        pointerLockedRef.current ||
+        (typeof document !== 'undefined' && document.pointerLockElement === canvasRef.current);
+
+      if (isLocked) {
+        if (e.pointerType === 'mouse' && typeof e.buttons === 'number') {
+          const { newlyPressed, newlyReleased } = reconcileMouseButtons(pressedButtonsRef.current, e.buttons);
+          for (const btn of newlyPressed) {
+            const count = computeClickCount(e.clientX, e.clientY, btn);
+            pressedButtonsRef.current.add(btn);
+            heldClickCountRef.current.set(btn, count);
+            sendInput({ kind: 'down', relative: true, button: btn, clickCount: count, ...stylus });
+          }
+          for (const btn of newlyReleased) {
+            const count = heldClickCountRef.current.get(btn) ?? 1;
+            pressedButtonsRef.current.delete(btn);
+            heldClickCountRef.current.delete(btn);
+            downPointRef.current.delete(btn);
+            sendInput({ kind: 'up', relative: true, button: btn, clickCount: count, ...stylus });
+          }
+        }
+        const dragButton = getActiveDragButton(pressedButtonsRef.current);
+        const relMoveEv: DesktopV2InputEvent = {
+          kind: 'move',
+          relative: true,
+          dx: e.movementX,
+          dy: e.movementY,
+          ...(dragButton ? { button: dragButton } : {}),
+          ...stylus,
+        };
+        if (controlRef.current.connectedRef.current) {
+          controlRef.current.sendControlInput(relMoveEv, { coalesceMove: true });
+          return;
+        }
+        sendInput(relMoveEv, true);
+        return;
+      }
+
       const draggingBefore = pressedButtonsRef.current.size > 0;
       const p = mapClientPoint(e.clientX, e.clientY, draggingBefore);
       if (!p) return;
@@ -974,14 +1169,14 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           pressedButtonsRef.current.add(btn);
           heldClickCountRef.current.set(btn, count);
           downPointRef.current.set(btn, { clientX: e.clientX, clientY: e.clientY, pt: p });
-          sendInput({ kind: 'down', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: btn, clickCount: count });
+          sendInput({ kind: 'down', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: btn, clickCount: count, ...stylus });
         }
         for (const btn of newlyReleased) {
           const count = heldClickCountRef.current.get(btn) ?? 1;
           pressedButtonsRef.current.delete(btn);
           heldClickCountRef.current.delete(btn);
           downPointRef.current.delete(btn);
-          sendInput({ kind: 'up', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: btn, clickCount: count });
+          sendInput({ kind: 'up', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: btn, clickCount: count, ...stylus });
         }
       }
 
@@ -993,6 +1188,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         x: p.x,
         y: p.y,
         ...(dragButton ? { button: dragButton } : {}),
+        ...stylus,
       };
       if (controlRef.current.connectedRef.current) {
         controlRef.current.sendControlInput(moveEv, { coalesceMove: true });
@@ -1107,6 +1303,10 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           e.currentTarget.releasePointerCapture(e.pointerId);
         }
       } catch {}
+      const stylus = extractPointerStylusFields(e);
+      const isLocked =
+        pointerLockedRef.current ||
+        (typeof document !== 'undefined' && document.pointerLockElement === canvasRef.current);
       const trackedBtn = activePointersRef.current.get(e.pointerId);
       activePointersRef.current.delete(e.pointerId);
       const button = trackedBtn ?? mapPointerButton(e.button);
@@ -1115,19 +1315,26 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       heldClickCountRef.current.delete(button);
       const downInfo = downPointRef.current.get(button);
       downPointRef.current.delete(button);
-      const p = mapClientPoint(e.clientX, e.clientY, wasHeld) ?? (wasHeld ? lastCoordsRef.current : null);
-      if (!p) return;
-      lastCoordsRef.current = p;
+      const p = mapClientPoint(e.clientX, e.clientY, wasHeld || isLocked) ?? (wasHeld || isLocked ? lastCoordsRef.current : null);
+      if (!p && !isLocked) return;
+      if (p) lastCoordsRef.current = p;
 
       if (hasLiveRealtimeChannel()) {
-        if (wasHeld && downInfo && isDragMovement(downInfo.clientX, downInfo.clientY, e.clientX, e.clientY)) {
-          sendInput({ kind: 'move', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button }, true);
+        if (!isLocked && p && wasHeld && downInfo && isDragMovement(downInfo.clientX, downInfo.clientY, e.clientX, e.clientY)) {
+          sendInput({ kind: 'move', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, ...stylus }, true);
         }
-        sendInput({ kind: 'up', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount });
+        sendInput({
+          kind: 'up',
+          ...(isLocked ? { relative: true } : {}),
+          ...(p ? { nx: p.nx, ny: p.ny, x: p.x, y: p.y } : {}),
+          button,
+          clickCount,
+          ...stylus,
+        });
         return;
       }
 
-      if (!wasHeld) return;
+      if (!wasHeld || !p) return;
       if (downInfo && isDragMovement(downInfo.clientX, downInfo.clientY, e.clientX, e.clientY)) {
         sendInput({
           kind: 'down',
@@ -1137,17 +1344,18 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           y: downInfo.pt.y,
           button,
           clickCount,
+          ...stylus,
         });
-        sendInput({ kind: 'move', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button });
-        sendInput({ kind: 'up', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount });
+        sendInput({ kind: 'move', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, ...stylus });
+        sendInput({ kind: 'up', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount, ...stylus });
         return;
       }
       if (button === 'right') {
-        sendInput({ kind: 'right_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'right', clickCount });
+        sendInput({ kind: 'right_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'right', clickCount, ...stylus });
       } else if (button === 'left' && clickCount === 2) {
-        sendInput({ kind: 'double_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'left', clickCount: 2 });
+        sendInput({ kind: 'double_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'left', clickCount: 2, ...stylus });
       } else {
-        sendInput({ kind: 'click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount });
+        sendInput({ kind: 'click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button, clickCount, ...stylus });
       }
     },
     onPointerCancel: (e: React.PointerEvent<HTMLElement>) => {
@@ -1189,5 +1397,5 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     onPaste: handlePaste,
   };
 
-  return { sendInput, mediaHandlers, imeHandlers };
+  return { sendInput, pushLocalClipboard, mediaHandlers, imeHandlers };
 }

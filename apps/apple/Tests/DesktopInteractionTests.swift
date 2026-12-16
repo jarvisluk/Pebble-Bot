@@ -104,4 +104,136 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(typed?.key, "c")
         XCTAssertEqual(typed?.code, "KeyC")
     }
+
+    func testCursorShapeParsing() {
+        XCTAssertEqual(DesktopCursorShape.parse("pointer"), .pointer)
+        XCTAssertEqual(DesktopCursorShape.parse("pointingHand"), .pointer)
+        XCTAssertEqual(DesktopCursorShape.parse("text"), .text)
+        XCTAssertEqual(DesktopCursorShape.parse("i-beam"), .text)
+        XCTAssertEqual(DesktopCursorShape.parse("grab"), .grab)
+        XCTAssertEqual(DesktopCursorShape.parse("grabbing"), .grabbing)
+        XCTAssertEqual(DesktopCursorShape.parse("ew-resize"), .ewResize)
+        XCTAssertEqual(DesktopCursorShape.parse("ns-resize"), .nsResize)
+        XCTAssertEqual(DesktopCursorShape.parse("crosshair"), .crosshair)
+        XCTAssertEqual(DesktopCursorShape.parse("not-allowed"), .notAllowed)
+        XCTAssertEqual(DesktopCursorShape.parse("none"), .none)
+        XCTAssertEqual(DesktopCursorShape.parse("unknown-cursor"), .default)
+        XCTAssertEqual(DesktopCursorShape.parse(nil), .default)
+    }
+
+    func testAudioPCMHeaderRoundTripAndRejection() throws {
+        let pcm = Data([0x00, 0x01, 0xFF, 0x7F, 0x00, 0x80, 0x10, 0x20])
+        let hdr = DesktopV2AudioHeader(ver: 2, codec: 1, channels: 1, reserved: 0, sampleRate: 24_000, ptsUs: 123_456_789)
+        let encoded = hdr.encode(pcmPayload: pcm)
+        XCTAssertEqual(encoded.count, 16 + pcm.count)
+        let parsed = try DesktopV2AudioHeader.parse(encoded)
+        XCTAssertEqual(parsed.header, hdr)
+        XCTAssertEqual(parsed.pcmPayload, pcm)
+
+        XCTAssertThrowsError(try DesktopV2AudioHeader.parse(Data(repeating: 0, count: 10))) { err in
+            XCTAssertEqual(err as? DesktopV2AudioParseError, .truncatedHeader(actual: 10))
+        }
+        var badVer = encoded; badVer[0] = 1
+        XCTAssertThrowsError(try DesktopV2AudioHeader.parse(badVer)) { err in
+            XCTAssertEqual(err as? DesktopV2AudioParseError, .unsupportedVersion(1))
+        }
+        var badCodec = encoded; badCodec[1] = 9
+        XCTAssertThrowsError(try DesktopV2AudioHeader.parse(badCodec)) { err in
+            XCTAssertEqual(err as? DesktopV2AudioParseError, .unsupportedCodec(9))
+        }
+        var oddPCM = encoded; oddPCM.append(0xAA)
+        XCTAssertThrowsError(try DesktopV2AudioHeader.parse(oddPCM)) { err in
+            XCTAssertEqual(err as? DesktopV2AudioParseError, .misalignedPCMPayload(bytes: pcm.count + 1))
+        }
+    }
+
+    func testKeyRemapModesAutoSwapAndRaw() {
+        let cmdC: [String: Any] = ["kind": "key", "key": "c", "code": "KeyC", "meta": true]
+        let autoOut = DesktopShortcutMapper.translate(cmdC, clientIsMac: true, remotePlatform: "linux", mode: .auto)
+        XCTAssertEqual(autoOut["ctrl"] as? Bool, true)
+        XCTAssertEqual(autoOut["meta"] as? Bool, false)
+
+        let rawOut = DesktopShortcutMapper.translate(cmdC, clientIsMac: true, remotePlatform: "linux", mode: .raw)
+        XCTAssertEqual(rawOut["meta"] as? Bool, true)
+        XCTAssertNil(rawOut["ctrl"] as? Bool)
+
+        let swapOut = DesktopShortcutMapper.translate(cmdC, clientIsMac: true, remotePlatform: "darwin", mode: .swapCmdCtrl)
+        XCTAssertEqual(swapOut["ctrl"] as? Bool, true)
+        XCTAssertEqual(swapOut["meta"] as? Bool, false)
+
+        let standaloneMeta: [String: Any] = ["kind": "keydown", "key": "Meta", "code": "MetaLeft", "meta": true]
+        let swappedMod = DesktopShortcutMapper.translate(standaloneMeta, clientIsMac: true, remotePlatform: "darwin", mode: .swapCmdCtrl)
+        XCTAssertEqual(swappedMod["key"] as? String, "Control")
+        XCTAssertEqual(swappedMod["code"] as? String, "ControlLeft")
+        XCTAssertEqual(swappedMod["ctrl"] as? Bool, true)
+        XCTAssertEqual(swappedMod["meta"] as? Bool, false)
+    }
+
+    func testGestureEventBuildersAndSwipeClassification() {
+        let pinch = DesktopGestureEventBuilder.pinch(scale: 1.4, phase: "changed", nx: 0.25, ny: 0.75)
+        XCTAssertEqual(pinch["kind"] as? String, "gesture")
+        XCTAssertEqual(pinch["gesture"] as? String, "pinch")
+        XCTAssertEqual(pinch["scale"] as? Double ?? 0, 1.4, accuracy: 0.001)
+        XCTAssertEqual(pinch["phase"] as? String, "changed")
+
+        let rot = DesktopGestureEventBuilder.rotate(rotation: 12.5, phase: "began", nx: 0.5, ny: 0.5)
+        XCTAssertEqual(rot["kind"] as? String, "gesture")
+        XCTAssertEqual(rot["gesture"] as? String, "rotate")
+        XCTAssertEqual(rot["rotation"] as? Double ?? 0, 12.5, accuracy: 0.001)
+
+        XCTAssertEqual(DesktopGestureEventBuilder.classifySwipe(dx: -60, dy: 10), "swipe_left")
+        XCTAssertEqual(DesktopGestureEventBuilder.classifySwipe(dx: 60, dy: 5), "swipe_right")
+        XCTAssertEqual(DesktopGestureEventBuilder.classifySwipe(dx: 8, dy: -70), "mission_control")
+        XCTAssertEqual(DesktopGestureEventBuilder.classifySwipe(dx: 8, dy: 70), "app_expose")
+        XCTAssertNil(DesktopGestureEventBuilder.classifySwipe(dx: 10, dy: 12))
+    }
+
+    func testStylusMetadataApplePencilAndMacTablet() {
+        let pencil = DesktopStylusMetadata.fromApplePencil(force: 2.0, maxForce: 4.0, altitudeAngle: .pi / 4.0, azimuthAngle: 0.0)
+        XCTAssertEqual(pencil.pointerType, "pen")
+        XCTAssertEqual(pencil.pressure, 0.5, accuracy: 0.001)
+        XCTAssertEqual(pencil.tiltX, 45.0, accuracy: 0.1)
+        XCTAssertEqual(pencil.tiltY, 0.0, accuracy: 0.1)
+        let applied = pencil.applying(to: ["kind": "move", "nx": 0.5, "ny": 0.5])
+        XCTAssertEqual(applied["pointerType"] as? String, "pen")
+        XCTAssertEqual(applied["pressure"] as? Double ?? 0, 0.5, accuracy: 0.001)
+
+        let tablet = DesktopStylusMetadata.fromMacTablet(pressure: 0.8, tiltX: -0.5, tiltY: 0.25)
+        XCTAssertEqual(tablet.pressure, 0.8, accuracy: 0.001)
+        XCTAssertEqual(tablet.tiltX, -45.0, accuracy: 0.1)
+        XCTAssertEqual(tablet.tiltY, 22.5, accuracy: 0.1)
+    }
+
+    @MainActor
+    func testControlClientParsesDisplaysCursorClipboardImageAndOptions() {
+        let client = DesktopControlClient()
+        client.applyControlMessage([
+            "type": "hello",
+            "platform": "darwin",
+            "activeDisplayId": "disp-2",
+            "curtainEnabled": true,
+            "lockOnDisconnect": true,
+            "displays": [
+                ["id": "disp-1", "name": "Built-in", "width": 1512, "height": 982, "primary": true],
+                ["id": "disp-2", "name": "Studio Display", "width": 5120, "height": 2880, "primary": false]
+            ]
+        ])
+        XCTAssertEqual(client.displays.count, 2)
+        XCTAssertEqual(client.activeDisplayId, "disp-2")
+        XCTAssertTrue(client.curtainEnabled)
+        XCTAssertTrue(client.lockOnDisconnect)
+
+        client.applyControlMessage(["type": "cursor_shape", "shape": "ew-resize"])
+        XCTAssertEqual(client.remoteCursorShape, .ewResize)
+
+        client.applyControlMessage([
+            "type": "clipboard_data",
+            "ok": true,
+            "mime": "image/png",
+            "imageBase64": "iVBORw0KGgo="
+        ])
+        XCTAssertEqual(client.lastClipboardMime, "image/png")
+        XCTAssertEqual(client.lastClipboardImageBase64, "iVBORw0KGgo=")
+        XCTAssertEqual(client.lastClipboardSeq, 1)
+    }
 }

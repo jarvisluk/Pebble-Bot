@@ -1,5 +1,14 @@
 package ai.pebble.android
-import ai.pebble.android.data.CleartextHostPolicyInterceptor; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.i18n.enStrings; import ai.pebble.android.i18n.zhStrings; import ai.pebble.android.ui.desktop.DesktopControlInputEvent; import ai.pebble.android.ui.desktop.DesktopControlMessage; import ai.pebble.android.ui.desktop.DesktopSessionFsm; import ai.pebble.android.ui.desktop.DesktopSessionState; import ai.pebble.android.ui.desktop.DesktopStreamMeta; import ai.pebble.android.ui.desktop.DesktopTransportTier; import ai.pebble.android.ui.desktop.DesktopV2Protocol; import ai.pebble.android.ui.desktop.GridServerEvent; import ai.pebble.android.ui.desktop.buildControlBlurJson; import ai.pebble.android.ui.desktop.buildControlInputJson; import ai.pebble.android.ui.desktop.buildControlPingJson; import ai.pebble.android.ui.desktop.mapDesktopCanvasPointFull
+import ai.pebble.android.data.CleartextHostPolicyInterceptor; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.i18n.enStrings; import ai.pebble.android.i18n.zhStrings; import ai.pebble.android.ui.desktop.DesktopControlInputEvent; import ai.pebble.android.ui.desktop.DesktopControlMessage; import ai.pebble.android.ui.desktop.DesktopSessionFsm; import ai.pebble.android.ui.desktop.DesktopSessionState; import ai.pebble.android.ui.desktop.DesktopStreamMeta; import ai.pebble.android.ui.desktop.DesktopTransportTier; import ai.pebble.android.ui.desktop.DesktopV2Protocol; import ai.pebble.android.ui.desktop.GridServerEvent; import ai.pebble.android.ui.desktop.buildControlBlurJson
+import ai.pebble.android.ui.desktop.buildControlClipboardSetJson
+import ai.pebble.android.ui.desktop.buildControlCurtainJson
+import ai.pebble.android.ui.desktop.buildControlInputJson
+import ai.pebble.android.ui.desktop.buildControlPingJson
+import ai.pebble.android.ui.desktop.buildControlResizeDisplayJson
+import ai.pebble.android.ui.desktop.buildControlSessionOptionsJson
+import ai.pebble.android.ui.desktop.buildControlSwitchDisplayJson
+import ai.pebble.android.ui.desktop.buildControlWakeUnlockJson
+import ai.pebble.android.ui.desktop.mapDesktopCanvasPointFull
 import ai.pebble.android.ui.desktop.parseControlTextMessage; import ai.pebble.android.ui.desktop.parseGridTextMessage; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; import kotlinx.serialization.json.jsonArray; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import org.junit.Assert.assertArrayEquals; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.io.File; import java.nio.ByteBuffer
 class DesktopV2ConformanceTest {
     private fun hexToBytes(hex: String): ByteArray { val clean = hex.replace(Regex("\\s+"), ""); assertEquals("hex length must be even", 0, clean.length % 2); val out = ByteArray(clean.length / 2); for (i in out.indices) { out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }; return out }; private fun findTestdataDir(): File? { var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile; repeat(8) { val candidate = File(dir, "testdata/desktop_v2"); if (candidate.isDirectory) return candidate; dir = dir?.parentFile }; return null }
@@ -124,6 +133,104 @@ class DesktopV2ConformanceTest {
         assertEquals("Delete", keyDown["code"]?.asDisplayString())
         assertEquals(true, keyDown["ctrl"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(true, keyDown["alt"]?.jsonPrimitive?.booleanOrNull)
+
+        // Multi-monitor, cursor shape, image clipboard, relative mouse, gestures, stylus, resize, curtain, session_options, wake_unlock
+        val helloMulti = parseControlTextMessage(
+            """
+            {
+              "type": "hello",
+              "target": "local",
+              "displays": [
+                {"id":"disp-1","name":"Built-in Retina","width":3024,"height":1964,"primary":true},
+                {"id":"disp-2","name":"Studio Display","width":5120,"height":2880,"primary":false}
+              ],
+              "activeDisplayId": "disp-2",
+              "curtain": true,
+              "lockOnDisconnect": true
+            }
+            """.trimIndent(),
+        ) as? DesktopControlMessage.Hello
+        assertNotNull(helloMulti)
+        assertEquals(2, helloMulti!!.displays.size)
+        assertEquals("disp-2", helloMulti.activeDisplayId)
+        assertTrue(helloMulti.curtain)
+        assertTrue(helloMulti.lockOnDisconnect)
+
+        val cursorMsg = parseControlTextMessage("""{"type":"cursor_shape","shape":"ew-resize"}""") as? DesktopControlMessage.CursorShape
+        assertNotNull(cursorMsg)
+        assertEquals("ew-resize", cursorMsg!!.shape)
+
+        val clipImg = parseControlTextMessage(
+            """{"type":"clipboard_data","id":9,"ok":true,"mime":"image/png","imageBase64":"iVBORw0KGgo="}""",
+        ) as? DesktopControlMessage.ClipboardData
+        assertNotNull(clipImg)
+        assertEquals("image/png", clipImg!!.mime)
+        assertEquals("iVBORw0KGgo=", clipImg.imageBase64)
+
+        val switchDispObj = HubJson.parseToJsonElement(buildControlSwitchDisplayJson(50L, "disp-2")).jsonObject
+        assertEquals("switch_display", switchDispObj["type"]?.asDisplayString())
+        assertEquals(50L, switchDispObj["id"]?.jsonPrimitive?.longOrNull)
+        assertEquals("disp-2", switchDispObj["displayId"]?.asDisplayString())
+
+        val resizeObj = HubJson.parseToJsonElement(buildControlResizeDisplayJson(51L, 1920, 1080, 2.0)).jsonObject
+        assertEquals("resize_display", resizeObj["type"]?.asDisplayString())
+        assertEquals(1920, resizeObj["width"]?.jsonPrimitive?.intOrNull)
+        assertEquals(1080, resizeObj["height"]?.jsonPrimitive?.intOrNull)
+        assertEquals(2.0, resizeObj["scale"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+
+        val curtainObj = HubJson.parseToJsonElement(buildControlCurtainJson(52L, true)).jsonObject
+        assertEquals("curtain", curtainObj["type"]?.asDisplayString())
+        assertEquals(true, curtainObj["enabled"]?.jsonPrimitive?.booleanOrNull)
+
+        val sessOptObj = HubJson.parseToJsonElement(buildControlSessionOptionsJson(53L, true)).jsonObject
+        assertEquals("session_options", sessOptObj["type"]?.asDisplayString())
+        assertEquals(true, sessOptObj["lockOnDisconnect"]?.jsonPrimitive?.booleanOrNull)
+
+        val wakeObj = HubJson.parseToJsonElement(buildControlWakeUnlockJson(54L)).jsonObject
+        assertEquals("wake_unlock", wakeObj["type"]?.asDisplayString())
+        assertEquals(54L, wakeObj["id"]?.jsonPrimitive?.longOrNull)
+
+        val clipSetImgObj = HubJson.parseToJsonElement(
+            buildControlClipboardSetJson(55L, mime = "image/png", imageBase64 = "iVBORw0KGgo="),
+        ).jsonObject
+        assertEquals("clipboard_set", clipSetImgObj["type"]?.asDisplayString())
+        assertEquals("image/png", clipSetImgObj["mime"]?.asDisplayString())
+        assertEquals("iVBORw0KGgo=", clipSetImgObj["imageBase64"]?.asDisplayString())
+
+        val relMoveEv = HubJson.parseToJsonElement(
+            buildControlInputJson(56L, DesktopControlInputEvent(kind = "move", relative = true, dx = 12.5, dy = -4.0)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("move", relMoveEv["kind"]?.asDisplayString())
+        assertEquals(true, relMoveEv["relative"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(12.5, relMoveEv["dx"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+        assertEquals(-4.0, relMoveEv["dy"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+
+        val gestureEv = HubJson.parseToJsonElement(
+            buildControlInputJson(57L, DesktopControlInputEvent(kind = "gesture", gesture = "pinch", scale = 1.25)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("gesture", gestureEv["kind"]?.asDisplayString())
+        assertEquals("pinch", gestureEv["gesture"]?.asDisplayString())
+        assertEquals(1.25, gestureEv["scale"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+
+        val stylusEv = HubJson.parseToJsonElement(
+            buildControlInputJson(
+                58L,
+                DesktopControlInputEvent(
+                    kind = "down",
+                    nx = 0.5,
+                    ny = 0.5,
+                    button = "left",
+                    pressure = 0.8,
+                    tiltX = 0.25,
+                    tiltY = -0.15,
+                    pointerType = "pen",
+                ),
+            ),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("pen", stylusEv["pointerType"]?.asDisplayString())
+        assertEquals(0.8, stylusEv["pressure"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+        assertEquals(0.25, stylusEv["tiltX"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+        assertEquals(-0.15, stylusEv["tiltY"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
     }
     @Test fun unified9StateFsmEnforcesLadderLatchBackoffAndNoInfiniteSpinner() {
         assertEquals(5_000L, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS); assertEquals(4_000L, DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS); assertEquals(5_000L, DesktopV2Protocol.PING_INTERVAL_MS); assertEquals(15_000L, DesktopV2Protocol.PONG_TIMEOUT_MS); assertArrayEquals(longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L), DesktopV2Protocol.RECONNECT_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.STREAMING_RESET_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.FRAME_POLL_TIMEOUT_MS); assertEquals(2, DesktopV2Protocol.FRAME_POLL_MAX_CONSEC_ERRORS); assertEquals(400L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = -1.0)); assertEquals(500L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 0.0)); assertEquals(600L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 1.0)); assertEquals(8_000L, DesktopV2Protocol.computeReconnectDelayMs(4, jitterUnit = 0.0)); assertEquals(9_600L, DesktopV2Protocol.computeReconnectDelayMs(99, jitterUnit = 1.0)); val ladder = DesktopV2Protocol.buildFallbackLadder(supportsV2 = true, supportsV2Hevc = true, supportsV1H264 = true, supportsV1Hevc = true, isLocalTarget = true, clientHwHevc = true); assertEquals(listOf(DesktopTransportTier.V2_HEVC, DesktopTransportTier.V2_H264, DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING), ladder); val fsm = DesktopSessionFsm(ladder, jitterProvider = { 0.0 })

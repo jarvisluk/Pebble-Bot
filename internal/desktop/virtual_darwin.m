@@ -134,6 +134,37 @@ void *bh_vdisplay_create(const char *name, int width, int height, int hiDPI, uin
         return (void *)CFBridgingRetain(display);
     }
 }
+int bh_vdisplay_resize(void *handle, int width, int height, int hiDPI, char **errOut) {
+    if (!handle) {
+        bh_vd_set_err(errOut, @"virtual display handle is nil");
+        return 0;
+    }
+    @autoreleasepool {
+        Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
+        Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
+        if (!settingsCls || !modeCls) {
+            bh_vd_set_err(errOut, @"CGVirtualDisplay private API is unavailable");
+            return 0;
+        }
+        if (width < 640) width = 640;
+        if (height < 480) height = 480;
+        if (width > 7680) width = 7680;
+        if (height > 4320) height = 4320;
+        BHCGVirtualDisplay *display = (__bridge BHCGVirtualDisplay *)handle;
+        BHCGVirtualDisplayMode *mode = [(BHCGVirtualDisplayMode *)[modeCls alloc]
+            initWithWidth:(unsigned int)width
+                   height:(unsigned int)height
+              refreshRate:60.0];
+        BHCGVirtualDisplaySettings *settings = [[settingsCls alloc] init];
+        settings.hiDPI = hiDPI ? 1u : 0u;
+        settings.modes = mode ? @[mode] : @[];
+        if (![display applySettings:settings]) {
+            bh_vd_set_err(errOut, @"CGVirtualDisplay applySettings resize failed");
+            return 0;
+        }
+        return 1;
+    }
+}
 void bh_vdisplay_destroy(void *handle) {
     if (!handle) return;
     @autoreleasepool {

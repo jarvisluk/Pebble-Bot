@@ -25,6 +25,7 @@ typedef struct {
 
 int bh_vdisplay_supported(void);
 void *bh_vdisplay_create(const char *name, int width, int height, int hiDPI, uint32_t *outDisplayID, char **errOut);
+int bh_vdisplay_resize(void *handle, int width, int height, int hiDPI, char **errOut);
 void bh_vdisplay_destroy(void *handle);
 int bh_vdisplay_bounds(uint32_t displayID, double *x, double *y, double *w, double *h, int *pw, int *ph);
 int bh_vdisplay_has_windows(uint32_t displayID);

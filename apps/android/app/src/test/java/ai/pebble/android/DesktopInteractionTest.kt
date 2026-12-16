@@ -1,8 +1,12 @@
 package ai.pebble.android
+import ai.pebble.android.ui.desktop.DesktopAudioProtocol
 import ai.pebble.android.ui.desktop.DesktopControlMessage
+import ai.pebble.android.ui.desktop.DesktopCursorIconMapper
 import ai.pebble.android.ui.desktop.DesktopDoubleTapTracker
+import ai.pebble.android.ui.desktop.DesktopGestureMode
 import ai.pebble.android.ui.desktop.DesktopHardwareKeyMapper
 import ai.pebble.android.ui.desktop.DesktopHeldInputState
+import ai.pebble.android.ui.desktop.DesktopKeyRemapMode
 import ai.pebble.android.ui.desktop.DesktopLandscapeFullscreenState
 import ai.pebble.android.ui.desktop.DesktopMouseWheel
 import ai.pebble.android.ui.desktop.DesktopPointerButtonTracker
@@ -10,16 +14,20 @@ import ai.pebble.android.ui.desktop.DesktopQuickShortcut
 import ai.pebble.android.ui.desktop.DesktopSingleFingerGesture
 import ai.pebble.android.ui.desktop.DesktopSingleFingerMoveAction
 import ai.pebble.android.ui.desktop.DesktopStickyModifiers
+import ai.pebble.android.ui.desktop.DesktopStylusExtractor
 import ai.pebble.android.ui.desktop.DesktopTelemetryFormat
+import ai.pebble.android.ui.desktop.DesktopThreeFingerGesture
 import ai.pebble.android.ui.desktop.DesktopTwoFingerGesture
 import ai.pebble.android.ui.desktop.DesktopTwoFingerGestureKind
 import ai.pebble.android.ui.desktop.DesktopViewportState
 import ai.pebble.android.ui.desktop.DesktopVirtualCursorState
 import ai.pebble.android.ui.desktop.MappedDesktopPoint
 import ai.pebble.android.ui.desktop.parseControlTextMessage
+import ai.pebble.android.ui.desktop.parseRemoteDesktopFilesJson
 import ai.pebble.android.ui.desktop.resolveDesktopViewportCap
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon as AndroidPointerIcon
 import ai.pebble.android.ui.nav.isCompactLandscapeViewport
 import ai.pebble.android.ui.nav.isCompactViewport
 import ai.pebble.android.ui.nav.isWideStageViewport
@@ -193,5 +201,155 @@ class DesktopInteractionTest {
             ai.pebble.android.ui.desktop.DesktopControlClient.PendingMoveAction.DROP,
             ai.pebble.android.ui.desktop.DesktopControlClient.pendingMoveActionForDiscrete(downWithCoord),
         )
+    }
+
+    @Test fun cursorIconMapperMapsAllRemoteCursorShapes() {
+        assertEquals(AndroidPointerIcon.TYPE_ARROW, DesktopCursorIconMapper.androidPointerIconType("default"))
+        assertEquals(AndroidPointerIcon.TYPE_HAND, DesktopCursorIconMapper.androidPointerIconType("pointer"))
+        assertEquals(AndroidPointerIcon.TYPE_TEXT, DesktopCursorIconMapper.androidPointerIconType("text"))
+        assertEquals(AndroidPointerIcon.TYPE_TEXT, DesktopCursorIconMapper.androidPointerIconType("i-beam"))
+        assertEquals(AndroidPointerIcon.TYPE_GRAB, DesktopCursorIconMapper.androidPointerIconType("grab"))
+        assertEquals(AndroidPointerIcon.TYPE_GRABBING, DesktopCursorIconMapper.androidPointerIconType("grabbing"))
+        assertEquals(AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW, DesktopCursorIconMapper.androidPointerIconType("ew-resize"))
+        assertEquals(AndroidPointerIcon.TYPE_VERTICAL_DOUBLE_ARROW, DesktopCursorIconMapper.androidPointerIconType("ns-resize"))
+        assertEquals(AndroidPointerIcon.TYPE_CROSSHAIR, DesktopCursorIconMapper.androidPointerIconType("crosshair"))
+        assertEquals(AndroidPointerIcon.TYPE_NO_DROP, DesktopCursorIconMapper.androidPointerIconType("not-allowed"))
+        assertEquals(AndroidPointerIcon.TYPE_WAIT, DesktopCursorIconMapper.androidPointerIconType("wait"))
+        assertEquals(AndroidPointerIcon.TYPE_NULL, DesktopCursorIconMapper.androidPointerIconType("none"))
+        assertEquals(AndroidPointerIcon.TYPE_ARROW, DesktopCursorIconMapper.androidPointerIconType("unknown_shape"))
+    }
+
+    @Test fun audioProtocolDecodes24kHzMonoPcmHeaderAndRejectsMalformedFrames() {
+        // 16-byte header: ver=2, codec=1, ch=1, 0, sampleRate=24000 (0x00005DC0), ptsUs=1_000_000 (0x00000000000F4240)
+        val pcmPayload = ByteArray(960) // 20ms @ 24kHz mono 16-bit
+        val frame = ByteArray(DesktopAudioProtocol.HEADER_SIZE + pcmPayload.size)
+        frame[0] = 2
+        frame[1] = 1
+        frame[2] = 1
+        frame[3] = 0
+        frame[4] = 0x00; frame[5] = 0x00; frame[6] = 0x5D; frame[7] = 0xC0.toByte()
+        frame[13] = 0x0F; frame[14] = 0x42; frame[15] = 0x40
+        val hdr = DesktopAudioProtocol.parseHeader(frame)
+        assertNotNull(hdr)
+        hdr!!
+        assertEquals(2, hdr.ver)
+        assertEquals(1, hdr.codec)
+        assertEquals(1, hdr.channels)
+        assertEquals(24_000, hdr.sampleRate)
+        assertEquals(1_000_000L, hdr.ptsUs)
+        assertEquals(16, hdr.payloadOffset)
+        assertEquals(960, hdr.payloadLength)
+
+        assertNull(DesktopAudioProtocol.parseHeader(ByteArray(15)))
+        assertNull(DesktopAudioProtocol.parseHeader(frame.copyOf().apply { this[0] = 1 }))
+        assertNull(DesktopAudioProtocol.parseHeader(frame.copyOf().apply { this[1] = 2 }))
+        assertNull(DesktopAudioProtocol.parseHeader(frame.copyOf().apply { this[2] = 0 }))
+        assertNull(DesktopAudioProtocol.parseHeader(frame.copyOf(17))) // odd PCM byte count
+        assertEquals(
+            "wss://hub.example.com/api/desktop/v2/audio/ws?target=local",
+            DesktopAudioProtocol.makeAudioWsUrl("https://hub.example.com/", "local"),
+        )
+    }
+
+    @Test fun keyRemapModesHandleAutoSwapAndRawForMacAndNonMac() {
+        val ctrlOnly = DesktopStickyModifiers(ctrl = true)
+        val (kAutoMac, cAutoMac, mAutoMac) = DesktopHardwareKeyMapper.remapKeyAndModifiers(
+            key = "c",
+            code = "KeyC",
+            modifiers = ctrlOnly,
+            remapMode = DesktopKeyRemapMode.AUTO,
+            isRemoteMac = true,
+        )
+        assertEquals("c", kAutoMac)
+        assertEquals("KeyC", cAutoMac)
+        assertTrue(mAutoMac.meta)
+        assertFalse(mAutoMac.ctrl)
+
+        val (_, _, mAutoWin) = DesktopHardwareKeyMapper.remapKeyAndModifiers(
+            key = "c",
+            code = "KeyC",
+            modifiers = ctrlOnly,
+            remapMode = DesktopKeyRemapMode.AUTO,
+            isRemoteMac = false,
+        )
+        assertTrue(mAutoWin.ctrl)
+        assertFalse(mAutoWin.meta)
+
+        val (kSwapMod, cSwapMod, mSwapMod) = DesktopHardwareKeyMapper.remapKeyAndModifiers(
+            key = "Control",
+            code = "ControlLeft",
+            modifiers = ctrlOnly,
+            remapMode = DesktopKeyRemapMode.SWAP_CMD_CTRL,
+            isRemoteMac = false,
+        )
+        assertEquals("Meta", kSwapMod)
+        assertEquals("MetaLeft", cSwapMod)
+        assertTrue(mSwapMod.meta)
+        assertFalse(mSwapMod.ctrl)
+
+        val (_, _, mRawMac) = DesktopHardwareKeyMapper.remapKeyAndModifiers(
+            key = "c",
+            code = "KeyC",
+            modifiers = ctrlOnly,
+            remapMode = DesktopKeyRemapMode.RAW,
+            isRemoteMac = true,
+        )
+        assertTrue(mRawMac.ctrl)
+        assertFalse(mRawMac.meta)
+
+        val swappedMacShortcuts = DesktopQuickShortcut.defaults(isRemoteMac = true, remapMode = DesktopKeyRemapMode.SWAP_CMD_CTRL)
+        assertTrue(swappedMacShortcuts.any { it.id == "copy" && it.modifiers.ctrl && !it.modifiers.meta })
+        assertEquals(DesktopKeyRemapMode.SWAP_CMD_CTRL, DesktopKeyRemapMode.AUTO.next())
+        assertEquals(DesktopKeyRemapMode.RAW, DesktopKeyRemapMode.SWAP_CMD_CTRL.next())
+        assertEquals(DesktopKeyRemapMode.AUTO, DesktopKeyRemapMode.RAW.next())
+    }
+
+    @Test fun threeFingerGestureClassifiesDirectionalSwipes() {
+        assertNull(DesktopThreeFingerGesture.classifySwipe(20f, 10f))
+        assertEquals("swipe_right", DesktopThreeFingerGesture.classifySwipe(60f, 12f))
+        assertEquals("swipe_left", DesktopThreeFingerGesture.classifySwipe(-55f, -10f))
+        assertEquals("mission_control", DesktopThreeFingerGesture.classifySwipe(8f, -50f))
+        assertEquals("app_expose", DesktopThreeFingerGesture.classifySwipe(-10f, 52f))
+        assertEquals("remote_gestures", DesktopGestureMode.REMOTE_GESTURES.wireName)
+    }
+
+    @Test fun stylusExtractorComputesPressureAndTiltForPenAndEraserOnly() {
+        val pen = DesktopStylusExtractor.fromValues(
+            pointerType = "pen",
+            pressure = 0.75f,
+            tiltRad = (Math.PI / 6.0).toFloat(), // 30 deg -> sin = 0.5
+            orientationRad = (Math.PI / 2.0).toFloat(), // pointing right -> sin=1, cos=0
+        )
+        assertEquals("pen", pen.pointerType)
+        assertEquals(0.75, pen.pressure ?: 0.0, 0.001)
+        assertEquals(0.5, pen.tiltX ?: 0.0, 0.01)
+        assertEquals(0.0, pen.tiltY ?: 0.0, 0.01)
+
+        val eraser = DesktopStylusExtractor.fromValues(
+            pointerType = "eraser",
+            pressure = 1.4f, // clamped to 1.0
+            tiltRad = 0f,
+            orientationRad = 0f,
+        )
+        assertEquals("eraser", eraser.pointerType)
+        assertEquals(1.0, eraser.pressure ?: 0.0, 0.001)
+        assertEquals(0.0, eraser.tiltX ?: 0.0, 0.001)
+        assertEquals(0.0, eraser.tiltY ?: 0.0, 0.001)
+
+        val mouse = DesktopStylusExtractor.fromValues("mouse", pressure = 1.0f, tiltRad = 0.5f, orientationRad = 0.2f)
+        assertEquals("mouse", mouse.pointerType)
+        assertNull(mouse.pressure)
+        assertNull(mouse.tiltX)
+        assertNull(mouse.tiltY)
+    }
+
+    @Test fun remoteDesktopFilesJsonParsesFilesAndItemsLists() {
+        val files = parseRemoteDesktopFilesJson("""{"files":[{"name":"report.pdf","size":2048},{"name":"notes.txt","size":128}]}""")
+        assertEquals(2, files.size)
+        assertEquals("report.pdf", files[0].name)
+        assertEquals(2048L, files[0].size)
+        val items = parseRemoteDesktopFilesJson("""[{"name":"photo.png","size":4096}]""")
+        assertEquals(1, items.size)
+        assertEquals("photo.png", items[0].name)
     }
 }

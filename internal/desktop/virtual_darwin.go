@@ -101,6 +101,32 @@ func (b *darwinVirtualBackend) DisplayID() uint32 {
 	defer b.mu.Unlock()
 	return b.displayID
 }
+func (b *darwinVirtualBackend) Resize(_ context.Context, width, height int, scale float64) error {
+	b.mu.Lock()
+	h := b.handle
+	b.mu.Unlock()
+	if h == nil {
+		return errors.New("macOS virtual display is not running")
+	}
+	hiDPI := 0
+	if scale >= 1.5 {
+		hiDPI = 1
+	}
+	var errPtr *C.char
+	if C.bh_vdisplay_resize(h, C.int(width), C.int(height), C.int(hiDPI), &errPtr) == 0 {
+		msg := "failed to resize macOS virtual display"
+		if errPtr != nil {
+			msg = C.GoString(errPtr)
+			C.free(unsafe.Pointer(errPtr))
+		}
+		return errors.New(msg)
+	}
+	b.mu.Lock()
+	b.width = width
+	b.height = height
+	b.mu.Unlock()
+	return nil
+}
 func (b *darwinVirtualBackend) Ephemeral() bool {
 	return true
 }

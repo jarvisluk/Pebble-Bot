@@ -1,7 +1,52 @@
 export const DESKTOP_V2_VERSION = 0x02; export const DESKTOP_V2_HEADER_SIZE = 36; export const DesktopV2MsgType = { CodecConfig: 0x01, VideoFrame: 0x02, StillJPEG: 0x03 } as const; export type DesktopV2MsgTypeValue = (typeof DesktopV2MsgType)[keyof typeof DesktopV2MsgType]; export const DesktopV2Codec = { H264: 0x01, HEVC: 0x02, JPEG: 0x03 } as const; export type DesktopV2CodecValue = (typeof DesktopV2Codec)[keyof typeof DesktopV2Codec]; export const DesktopV2Flag = { Key: 0x01, ConfigChanged: 0x02, Discontinuity: 0x04, RemoteFallback: 0x08, IdleHeartbeat: 0x10 } as const; export const WS_CONNECT_TIMEOUT_MS = 8_000; export const FIRST_FRAME_WATCHDOG_MS = 8_000; export const PING_INTERVAL_MS = 5_000; export const PONG_TIMEOUT_MS = 15_000; export const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000, 8000] as const; export const RECONNECT_JITTER_RATIO = 0.2; export const STREAMING_RESET_BACKOFF_MS = 10_000; export const FRAME_POLL_TIMEOUT_MS = 10_000; export const FRAME_POLL_MAX_CONSEC_ERRORS = 2; export const INITIAL_TIER_MAX_RETRIES = 1; export const TRANSIENT_OFFLINE_MAX_RETRIES = 2; export const RECONNECT_TIER_FAIL_THRESHOLD = 3; export const RECONNECT_TOTAL_FAIL_THRESHOLD = 5; export const STREAMING_DECODE_FAIL_THRESHOLD = 3; export type DesktopSessionState = | 'disconnected' | 'connecting' | 'waiting_first_frame' | 'streaming' | 'reconnecting' | 'degraded_polling' | 'paused' | 'blocked_permission' | 'error'; export type DesktopTransportTier = | 'v2-hevc' | 'v2-h264' | 'v2-jpeg' | 'v1-hevc' | 'v1-h264' | 'degraded_polling'; export type DesktopActiveCodec = 'hevc' | 'h264' | 'jpeg' | '';
-export interface DesktopV2Header { ver: number; msgType: DesktopV2MsgTypeValue; codec: DesktopV2CodecValue; flags: number; streamEpoch: number; reserved: number; ptsUs: number; ptsUsBigInt: bigint; seq: number; payloadLen: number; width: number; height: number; logicalW: number; logicalH: number; logicalX: number; logicalY: number; } export interface DesktopV2Packet { header: DesktopV2Header; payload: Uint8Array; } export interface DesktopV2ParamSet { nalType: number; data: Uint8Array; } export interface DesktopV2CodecConfig { codecStr: string; description: Uint8Array; avcCOrHvcC?: Uint8Array; paramSets: DesktopV2ParamSet[]; } export interface DesktopDisplayMetrics { logicalX: number; logicalY: number; logicalWidth: number; logicalHeight: number; pixelWidth: number; pixelHeight: number; } export type DesktopPermissionStatus = | 'granted' | 'denied' | 'not_determined' | 'unsupported' | string; export interface DesktopPermissionsState { screenRecording?: DesktopPermissionStatus; accessibility?: DesktopPermissionStatus; }
+export interface DesktopV2Header { ver: number; msgType: DesktopV2MsgTypeValue; codec: DesktopV2CodecValue; flags: number; streamEpoch: number; reserved: number; ptsUs: number; ptsUsBigInt: bigint; seq: number; payloadLen: number; width: number; height: number; logicalW: number; logicalH: number; logicalX: number; logicalY: number; } export interface DesktopV2Packet { header: DesktopV2Header; payload: Uint8Array; } export interface DesktopV2ParamSet { nalType: number; data: Uint8Array; } export interface DesktopV2CodecConfig { codecStr: string; description: Uint8Array; avcCOrHvcC?: Uint8Array; paramSets: DesktopV2ParamSet[]; } export interface DesktopDisplayMetrics { logicalX: number; logicalY: number; logicalWidth: number; logicalHeight: number; pixelWidth: number; pixelHeight: number; }
+export interface DesktopDisplayInfo { id: string; name?: string; primary?: boolean; width?: number; height?: number; logicalX?: number; logicalY?: number; logicalWidth?: number; logicalHeight?: number; pixelWidth?: number; pixelHeight?: number; scale?: number; }
+export interface DesktopClipboardPayload { text?: string; mime?: string; imageBase64?: string; auto?: boolean; }
+export type DesktopCursorCss = 'default' | 'pointer' | 'text' | 'grab' | 'grabbing' | 'ew-resize' | 'ns-resize' | 'nesw-resize' | 'nwse-resize' | 'crosshair' | 'not-allowed' | 'wait' | 'move' | 'none';
+export type DesktopGestureKind = 'pinch' | 'mission_control' | 'app_expose' | 'swipe_left' | 'swipe_right';
+export type DesktopPointerType = 'mouse' | 'touch' | 'pen';
+export type DesktopPermissionStatus = | 'granted' | 'denied' | 'not_determined' | 'unsupported' | string; export interface DesktopPermissionsState { screenRecording?: DesktopPermissionStatus; accessibility?: DesktopPermissionStatus; }
 export type DesktopMouseButton = 'left' | 'right' | 'middle' | 'back' | 'forward';
-export interface DesktopV2InputEvent { kind: | 'move' | 'down' | 'up' | 'click' | 'double_click' | 'right_click' | 'wheel' | 'keydown' | 'keyup' | 'key' | 'text' | 'type'; nx?: number; ny?: number; x?: number; y?: number; button?: DesktopMouseButton; clickCount?: number; dx?: number; dy?: number; key?: string; code?: string; shift?: boolean; ctrl?: boolean; alt?: boolean; meta?: boolean; repeat?: boolean; text?: string; windowId?: string; app?: string; }
+export interface DesktopV2InputEvent { kind: | 'move' | 'down' | 'up' | 'click' | 'double_click' | 'right_click' | 'wheel' | 'keydown' | 'keyup' | 'key' | 'text' | 'type' | 'gesture'; nx?: number; ny?: number; x?: number; y?: number; button?: DesktopMouseButton; clickCount?: number; dx?: number; dy?: number; relative?: boolean; gesture?: DesktopGestureKind | string; scale?: number; pressure?: number; tiltX?: number; tiltY?: number; pointerType?: DesktopPointerType | string; key?: string; code?: string; shift?: boolean; ctrl?: boolean; alt?: boolean; meta?: boolean; repeat?: boolean; text?: string; windowId?: string; app?: string; }
+const REMOTE_CURSOR_CSS_MAP: Readonly<Record<string, DesktopCursorCss>> = {
+  default: 'default',
+  arrow: 'default',
+  pointer: 'pointer',
+  pointing_hand: 'pointer',
+  hand: 'pointer',
+  text: 'text',
+  ibeam: 'text',
+  i_beam: 'text',
+  grab: 'grab',
+  open_hand: 'grab',
+  grabbing: 'grabbing',
+  closed_hand: 'grabbing',
+  'ew-resize': 'ew-resize',
+  resize_ew: 'ew-resize',
+  resize_left_right: 'ew-resize',
+  'ns-resize': 'ns-resize',
+  resize_ns: 'ns-resize',
+  resize_up_down: 'ns-resize',
+  'nesw-resize': 'nesw-resize',
+  resize_nesw: 'nesw-resize',
+  'nwse-resize': 'nwse-resize',
+  resize_nwse: 'nwse-resize',
+  crosshair: 'crosshair',
+  'not-allowed': 'not-allowed',
+  not_allowed: 'not-allowed',
+  forbidden: 'not-allowed',
+  wait: 'wait',
+  progress: 'wait',
+  move: 'move',
+  'all-scroll': 'move',
+  none: 'none',
+  hidden: 'none',
+};
+export function mapRemoteCursorShapeToCss(shape?: string | null): DesktopCursorCss {
+  if (!shape) return 'default';
+  const normalized = shape.trim().toLowerCase();
+  return REMOTE_CURSOR_CSS_MAP[normalized] ?? 'default';
+}
 export class DesktopV2ProtocolError extends Error {
   code: string; constructor(code: string, message: string) { super(message); this.name = 'DesktopV2ProtocolError'; this.code = code; }
 }

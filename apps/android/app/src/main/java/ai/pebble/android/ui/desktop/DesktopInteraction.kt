@@ -1,7 +1,17 @@
 package ai.pebble.android.ui.desktop
 
+import android.content.Context
 import android.view.KeyEvent as AndroidKeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon as AndroidPointerIcon
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -631,6 +641,236 @@ object DesktopHardwareKeyMapper {
             }
         }
     }
+
+    fun remapKeyAndModifiers(
+        key: String,
+        code: String,
+        modifiers: DesktopStickyModifiers,
+        remapMode: DesktopKeyRemapMode,
+        isRemoteMac: Boolean,
+    ): Triple<String, String, DesktopStickyModifiers> {
+        val shouldSwap = when (remapMode) {
+            DesktopKeyRemapMode.RAW -> false
+            DesktopKeyRemapMode.SWAP_CMD_CTRL -> true
+            DesktopKeyRemapMode.AUTO -> isRemoteMac
+        }
+        if (!shouldSwap) return Triple(key, code, modifiers)
+        val swappedMods = modifiers.copy(ctrl = modifiers.meta, meta = modifiers.ctrl)
+        val (nextKey, nextCode) = when (code) {
+            "ControlLeft" -> "Meta" to "MetaLeft"
+            "ControlRight" -> "Meta" to "MetaRight"
+            "MetaLeft" -> "Control" to "ControlLeft"
+            "MetaRight" -> "Control" to "ControlRight"
+            else -> when (key) {
+                "Control" -> "Meta" to code
+                "Meta" -> "Control" to code
+                else -> key to code
+            }
+        }
+        return Triple(nextKey, nextCode, swappedMods)
+    }
+
+    fun isShortcutChord(modifiers: DesktopStickyModifiers): Boolean =
+        modifiers.ctrl || modifiers.alt || modifiers.meta
+}
+
+enum class DesktopGestureMode(val wireName: String) {
+    LOCAL_ZOOM("local_zoom"),
+    REMOTE_GESTURES("remote_gestures"),
+}
+
+enum class DesktopKeyRemapMode(val wireName: String) {
+    AUTO("auto"),
+    SWAP_CMD_CTRL("swap"),
+    RAW("raw");
+
+    fun next(): DesktopKeyRemapMode = when (this) {
+        AUTO -> SWAP_CMD_CTRL
+        SWAP_CMD_CTRL -> RAW
+        RAW -> AUTO
+    }
+
+    companion object {
+        fun fromWireName(raw: String?): DesktopKeyRemapMode = when (raw?.trim()?.lowercase()) {
+            "swap" -> SWAP_CMD_CTRL
+            "raw" -> RAW
+            else -> AUTO
+        }
+    }
+}
+
+object DesktopThreeFingerGesture {
+    const val SWIPE_THRESHOLD_DP = 44f
+
+    fun classifySwipe(dxDp: Float, dyDp: Float, thresholdDp: Float = SWIPE_THRESHOLD_DP): String? {
+        val absX = abs(dxDp)
+        val absY = abs(dyDp)
+        if (absX < thresholdDp && absY < thresholdDp) return null
+        return if (absX >= absY) {
+            if (dxDp > 0f) "swipe_right" else "swipe_left"
+        } else {
+            if (dyDp < 0f) "mission_control" else "app_expose"
+        }
+    }
+}
+
+object DesktopCursorIconMapper {
+    fun androidPointerIconType(shape: String): Int = when (shape.trim().lowercase()) {
+        "pointer", "hand", "pointing_hand" -> AndroidPointerIcon.TYPE_HAND
+        "text", "ibeam", "i-beam", "vertical-text" -> AndroidPointerIcon.TYPE_TEXT
+        "grab", "openhand", "open_hand" -> AndroidPointerIcon.TYPE_GRAB
+        "grabbing", "closedhand", "closed_hand", "move", "all-scroll" -> AndroidPointerIcon.TYPE_GRABBING
+        "ew-resize", "col-resize", "resize_ew", "e-resize", "w-resize" -> AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+        "ns-resize", "row-resize", "resize_ns", "n-resize", "s-resize" -> AndroidPointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
+        "crosshair" -> AndroidPointerIcon.TYPE_CROSSHAIR
+        "not-allowed", "no-drop", "forbidden" -> AndroidPointerIcon.TYPE_NO_DROP
+        "wait", "progress" -> AndroidPointerIcon.TYPE_WAIT
+        "none", "hidden", "blank" -> AndroidPointerIcon.TYPE_NULL
+        else -> AndroidPointerIcon.TYPE_ARROW
+    }
+
+    fun composePointerIcon(context: Context, shape: String): PointerIcon =
+        PointerIcon(AndroidPointerIcon.getSystemIcon(context, androidPointerIconType(shape)))
+}
+
+data class DesktopStylusMetadata(
+    val pressure: Double? = null,
+    val tiltX: Double? = null,
+    val tiltY: Double? = null,
+    val pointerType: String? = null,
+)
+
+object DesktopStylusExtractor {
+    fun fromValues(
+        pointerType: String?,
+        pressure: Float?,
+        tiltRad: Float?,
+        orientationRad: Float?,
+    ): DesktopStylusMetadata {
+        val normType = pointerType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (normType != "pen" && normType != "eraser") {
+            return DesktopStylusMetadata(pointerType = normType)
+        }
+        val cleanPressure = pressure?.takeIf { it.isFinite() }?.toDouble()?.coerceIn(0.0, 1.0)
+        val cleanTilt = tiltRad?.takeIf { it.isFinite() }?.toDouble()?.coerceIn(0.0, Math.PI / 2.0)
+        val cleanOrient = orientationRad?.takeIf { it.isFinite() }?.toDouble() ?: 0.0
+        val tiltX = cleanTilt?.let { (sin(it) * sin(cleanOrient)).coerceIn(-1.0, 1.0) }
+        val tiltY = cleanTilt?.let { (sin(it) * -cos(cleanOrient)).coerceIn(-1.0, 1.0) }
+        return DesktopStylusMetadata(
+            pressure = cleanPressure,
+            tiltX = tiltX,
+            tiltY = tiltY,
+            pointerType = normType,
+        )
+    }
+
+    fun fromMotionEvent(
+        motionEvent: MotionEvent?,
+        pointerIndex: Int = 0,
+        composePointerType: PointerType,
+    ): DesktopStylusMetadata {
+        val typeStr = when (composePointerType) {
+            PointerType.Stylus -> "pen"
+            PointerType.Eraser -> "eraser"
+            PointerType.Mouse -> "mouse"
+            PointerType.Touch -> "touch"
+            else -> null
+        }
+        if (motionEvent == null || pointerIndex !in 0 until motionEvent.pointerCount) {
+            return DesktopStylusMetadata(pointerType = typeStr)
+        }
+        return fromValues(
+            pointerType = typeStr,
+            pressure = motionEvent.getPressure(pointerIndex),
+            tiltRad = motionEvent.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex),
+            orientationRad = motionEvent.getOrientation(pointerIndex),
+        )
+    }
+}
+
+internal object DesktopAudioIcons {
+    val VolumeUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(androidx.compose.ui.graphics.Color.Black)) {
+                moveTo(3f, 9f)
+                verticalLineToRelative(6f)
+                horizontalLineToRelative(4f)
+                lineToRelative(5f, 5f)
+                verticalLineTo(4f)
+                lineTo(7f, 9f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(16.5f, 12f)
+                curveToRelative(0f, -1.77f, -1.02f, -3.29f, -2.5f, -4.03f)
+                verticalLineToRelative(8.05f)
+                curveToRelative(1.48f, -0.73f, 2.5f, -2.25f, 2.5f, -4.02f)
+                close()
+                moveTo(14f, 3.23f)
+                verticalLineToRelative(2.06f)
+                curveToRelative(2.89f, 0.86f, 5f, 3.54f, 5f, 6.71f)
+                reflectiveCurveToRelative(-2.11f, 5.85f, -5f, 6.71f)
+                verticalLineToRelative(2.06f)
+                curveToRelative(4.01f, -0.91f, 7f, -4.49f, 7f, -8.77f)
+                reflectiveCurveToRelative(-2.99f, -7.86f, -7f, -8.77f)
+                close()
+            }
+        }.build()
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeOff",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(androidx.compose.ui.graphics.Color.Black)) {
+                moveTo(16.5f, 12f)
+                curveToRelative(0f, -1.77f, -1.02f, -3.29f, -2.5f, -4.03f)
+                verticalLineToRelative(2.21f)
+                lineToRelative(2.45f, 2.45f)
+                curveToRelative(0.03f, -0.2f, 0.05f, -0.41f, 0.05f, -0.63f)
+                close()
+                moveTo(19f, 12f)
+                curveToRelative(0f, 0.94f, -0.2f, 1.82f, -0.54f, 2.64f)
+                lineToRelative(1.51f, 1.51f)
+                curveTo(20.63f, 14.91f, 21f, 13.5f, 21f, 12f)
+                curveToRelative(0f, -4.28f, -2.99f, -7.86f, -7f, -8.77f)
+                verticalLineToRelative(2.06f)
+                curveToRelative(2.89f, 0.86f, 5f, 3.54f, 5f, 6.71f)
+                close()
+                moveTo(4.27f, 3f)
+                lineTo(3f, 4.27f)
+                lineTo(7.73f, 9f)
+                horizontalLineTo(3f)
+                verticalLineToRelative(6f)
+                horizontalLineToRelative(4f)
+                lineToRelative(5f, 5f)
+                verticalLineToRelative(-6.73f)
+                lineToRelative(4.25f, 4.25f)
+                curveToRelative(-0.67f, 0.52f, -1.42f, 0.93f, -2.25f, 1.18f)
+                verticalLineToRelative(2.06f)
+                curveToRelative(1.38f, -0.31f, 2.63f, -0.95f, 3.69f, -1.81f)
+                lineTo(19.73f, 21f)
+                lineTo(21f, 19.73f)
+                lineToRelative(-9f, -9f)
+                lineTo(4.27f, 3f)
+                close()
+                moveTo(12f, 4f)
+                lineTo(9.91f, 6.09f)
+                lineTo(12f, 8.18f)
+                verticalLineTo(4f)
+                close()
+            }
+        }.build()
+    }
 }
 
 data class DesktopQuickShortcut(
@@ -643,85 +883,95 @@ data class DesktopQuickShortcut(
     val modifiers: DesktopStickyModifiers,
 ) {
     companion object {
-        fun defaults(isRemoteMac: Boolean): List<DesktopQuickShortcut> = listOf(
-            DesktopQuickShortcut(
-                id = "copy",
-                labelKey = "copy",
-                badge = if (isRemoteMac) "⌘C" else "Ctrl+C",
-                key = "c",
-                code = "KeyC",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "paste",
-                labelKey = "pasteClipboard",
-                badge = if (isRemoteMac) "⌘V" else "Ctrl+V",
-                key = "v",
-                code = "KeyV",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "cut",
-                labelKey = null,
-                labelRes = R.string.desk_shortcut_cut,
-                badge = if (isRemoteMac) "⌘X" else "Ctrl+X",
-                key = "x",
-                code = "KeyX",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "select_all",
-                labelKey = null,
-                labelRes = R.string.desk_shortcut_select_all,
-                badge = if (isRemoteMac) "⌘A" else "Ctrl+A",
-                key = "a",
-                code = "KeyA",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "undo",
-                labelKey = null,
-                labelRes = R.string.desk_shortcut_undo,
-                badge = if (isRemoteMac) "⌘Z" else "Ctrl+Z",
-                key = "z",
-                code = "KeyZ",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "redo",
-                labelKey = null,
-                labelRes = R.string.desk_shortcut_redo,
-                badge = if (isRemoteMac) "⇧⌘Z" else "Ctrl+Y",
-                key = if (isRemoteMac) "z" else "y",
-                code = if (isRemoteMac) "KeyZ" else "KeyY",
-                modifiers = DesktopStickyModifiers(ctrl = !isRemoteMac, meta = isRemoteMac, shift = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "launcher",
-                labelKey = "deskRemoteLauncher",
-                badge = if (isRemoteMac) "⌘Space" else "Win",
-                key = if (isRemoteMac) " " else "Meta",
-                code = if (isRemoteMac) "Space" else "MetaLeft",
-                modifiers = DesktopStickyModifiers(meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "switch_window",
-                labelKey = "deskSwitchWindow",
-                badge = if (isRemoteMac) "⌘Tab" else "Alt+Tab",
-                key = "Tab",
-                code = "Tab",
-                modifiers = DesktopStickyModifiers(alt = !isRemoteMac, meta = isRemoteMac),
-            ),
-            DesktopQuickShortcut(
-                id = "ctrl_alt_del",
-                labelKey = null,
-                labelRes = R.string.desk_quick_shortcuts,
-                badge = "Ctrl+Alt+Del",
-                key = "Delete",
-                code = "Delete",
-                modifiers = DesktopStickyModifiers(ctrl = true, alt = true),
-            ),
-        )
+        fun defaults(
+            isRemoteMac: Boolean,
+            remapMode: DesktopKeyRemapMode = DesktopKeyRemapMode.AUTO,
+        ): List<DesktopQuickShortcut> {
+            val useMeta = when (remapMode) {
+                DesktopKeyRemapMode.AUTO -> isRemoteMac
+                DesktopKeyRemapMode.SWAP_CMD_CTRL -> !isRemoteMac
+                DesktopKeyRemapMode.RAW -> isRemoteMac
+            }
+            return listOf(
+                DesktopQuickShortcut(
+                    id = "copy",
+                    labelKey = "copy",
+                    badge = if (useMeta) "⌘C" else "Ctrl+C",
+                    key = "c",
+                    code = "KeyC",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "paste",
+                    labelKey = "pasteClipboard",
+                    badge = if (useMeta) "⌘V" else "Ctrl+V",
+                    key = "v",
+                    code = "KeyV",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "cut",
+                    labelKey = null,
+                    labelRes = R.string.desk_shortcut_cut,
+                    badge = if (useMeta) "⌘X" else "Ctrl+X",
+                    key = "x",
+                    code = "KeyX",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "select_all",
+                    labelKey = null,
+                    labelRes = R.string.desk_shortcut_select_all,
+                    badge = if (useMeta) "⌘A" else "Ctrl+A",
+                    key = "a",
+                    code = "KeyA",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "undo",
+                    labelKey = null,
+                    labelRes = R.string.desk_shortcut_undo,
+                    badge = if (useMeta) "⌘Z" else "Ctrl+Z",
+                    key = "z",
+                    code = "KeyZ",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "redo",
+                    labelKey = null,
+                    labelRes = R.string.desk_shortcut_redo,
+                    badge = if (useMeta) "⇧⌘Z" else "Ctrl+Y",
+                    key = if (useMeta) "z" else "y",
+                    code = if (useMeta) "KeyZ" else "KeyY",
+                    modifiers = DesktopStickyModifiers(ctrl = !useMeta, meta = useMeta, shift = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "launcher",
+                    labelKey = "deskRemoteLauncher",
+                    badge = if (useMeta) "⌘Space" else "Win",
+                    key = if (useMeta) " " else "Meta",
+                    code = if (useMeta) "Space" else "MetaLeft",
+                    modifiers = DesktopStickyModifiers(meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "switch_window",
+                    labelKey = "deskSwitchWindow",
+                    badge = if (useMeta) "⌘Tab" else "Alt+Tab",
+                    key = "Tab",
+                    code = "Tab",
+                    modifiers = DesktopStickyModifiers(alt = !useMeta, meta = useMeta),
+                ),
+                DesktopQuickShortcut(
+                    id = "ctrl_alt_del",
+                    labelKey = null,
+                    labelRes = R.string.desk_quick_shortcuts,
+                    badge = "Ctrl+Alt+Del",
+                    key = "Delete",
+                    code = "Delete",
+                    modifiers = DesktopStickyModifiers(ctrl = true, alt = true),
+                ),
+            )
+        }
     }
 }
 
@@ -799,11 +1049,59 @@ internal fun DesktopTapRippleOverlay(ripple: DesktopTapRipple, modifier: Modifie
 }
 
 @Composable
+internal fun DesktopPrecisionLoupeOverlay(
+    pos: Offset,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val radius = 34.dp.toPx()
+        val lift = 72.dp.toPx()
+        val pad = radius + 8.dp.toPx()
+        val cx = pos.x.coerceIn(pad, (size.width - pad).coerceAtLeast(pad))
+        val cy = (pos.y - lift).let { candidate ->
+            if (candidate >= pad) candidate else (pos.y + lift).coerceAtMost((size.height - pad).coerceAtLeast(pad))
+        }
+        val center = Offset(cx, cy)
+        val ringColor = if (dragging) p.accent else p.stageText
+        // Precision target dot at exact finger point
+        drawCircle(color = ringColor.copy(alpha = 0.25f), radius = 10.dp.toPx(), center = pos)
+        drawCircle(color = ringColor, radius = 3.dp.toPx(), center = pos)
+        // Connecting stem from loupe to target point
+        drawLine(
+            color = ringColor.copy(alpha = 0.65f),
+            start = Offset(cx, cy + if (cy < pos.y) radius else -radius),
+            end = pos,
+            strokeWidth = 1.5.dp.toPx(),
+        )
+        // Loupe body
+        drawCircle(color = p.stagePill.copy(alpha = 0.92f), radius = radius, center = center)
+        drawCircle(
+            color = ringColor,
+            radius = radius,
+            center = center,
+            style = Stroke(width = 2.5.dp.toPx()),
+        )
+        // Crisp inner crosshair reticle
+        val cross = 12.dp.toPx()
+        val gap = 4.dp.toPx()
+        val strokeW = 1.6.dp.toPx()
+        drawLine(p.stageText, Offset(cx - cross, cy), Offset(cx - gap, cy), strokeWidth = strokeW)
+        drawLine(p.stageText, Offset(cx + gap, cy), Offset(cx + cross, cy), strokeWidth = strokeW)
+        drawLine(p.stageText, Offset(cx, cy - cross), Offset(cx, cy - gap), strokeWidth = strokeW)
+        drawLine(p.stageText, Offset(cx, cy + gap), Offset(cx, cy + cross), strokeWidth = strokeW)
+        drawCircle(color = ringColor, radius = 2.dp.toPx(), center = center)
+    }
+}
+
+@Composable
 internal fun DesktopTouchShortcutBar(
     store: PebbleStore,
     remotePlatform: String,
     modifiers: DesktopStickyModifiers,
     dragLocked: Boolean = false,
+    keyRemapMode: DesktopKeyRemapMode = DesktopKeyRemapMode.AUTO,
     onToggleDragLock: () -> Unit = {},
     onModifiersChange: (DesktopStickyModifiers) -> Unit,
     onSendKey: (key: String, code: String) -> Unit,
@@ -816,7 +1114,7 @@ internal fun DesktopTouchShortcutBar(
     val isRemoteMac = remotePlatform.lowercase().contains("darwin")
     var showFnRow by remember { mutableStateOf(false) }
     var quickMenuOpen by remember { mutableStateOf(false) }
-    val shortcuts = remember(isRemoteMac) { DesktopQuickShortcut.defaults(isRemoteMac) }
+    val shortcuts = remember(isRemoteMac, keyRemapMode) { DesktopQuickShortcut.defaults(isRemoteMac, keyRemapMode) }
     val fnKeys = remember { (1..12).map { "F$it" } }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {

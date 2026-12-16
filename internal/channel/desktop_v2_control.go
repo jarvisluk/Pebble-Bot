@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"github.com/coder/websocket"
@@ -27,12 +28,14 @@ import (
 	"unicode/utf8"
 )
 
-const v2ControlReadLimit, v2MaxClipboardBytes, v2ControlWriteTimeout, v2ControlMonitorInterval, v2InputDiscreteQueueCap, v2InputSendTimeout, errCodeControlHeld = 300 << 10, 256 << 10, 5 * time.Second, 3 * time.Second, 64, 4 * time.Second, "control_held"
+const v2ControlReadLimit, v2MaxClipboardBytes, v2MaxClipboardImageBytes, v2ControlWriteTimeout, v2ControlMonitorInterval, v2InputDiscreteQueueCap, v2InputSendTimeout, errCodeControlHeld = 4 << 20, 256 << 10, 3 << 20, 5 * time.Second, 3 * time.Second, 64, 4 * time.Second, "control_held"
 
-var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll = 250 * time.Millisecond, 650 * time.Millisecond
+var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll, v2CursorPollInterval = 250 * time.Millisecond, 650 * time.Millisecond, 120 * time.Millisecond
 
 type desktopV2LocalHooks struct {
 	streamHub       *desktop.StreamHub
+	audioHub        *desktop.AudioHub
+	transferDir     string
 	sendInput       func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
 	focusedEditable func(ctx context.Context, slot string) (bool, bool)
 	displayMetrics  func(ctx context.Context, slot string) desktop.DisplayMetrics
@@ -40,6 +43,16 @@ type desktopV2LocalHooks struct {
 	frame           func(ctx context.Context, slot string, maxDim, quality int) (*desktop.FrameResult, error)
 	clipboardGet    func(ctx context.Context, slot string) (string, error)
 	clipboardSet    func(ctx context.Context, slot, text string) error
+	clipboardGetPNG func(ctx context.Context, slot string) ([]byte, error)
+	clipboardSetPNG func(ctx context.Context, slot string, pngData []byte) error
+	cursorShape     func() (string, bool)
+	switchDisplay   func(ctx context.Context, slot, displayID string) (desktop.DisplayMetrics, error)
+	resizeDisplay   func(ctx context.Context, slot string, width, height int, scale float64) (desktop.DisplayMetrics, bool, error)
+	setCurtain      func(ctx context.Context, slot string, enabled bool) error
+	curtainActive   func(slot string) bool
+	lockScreen      func(ctx context.Context) error
+	wakeDisplay     func(ctx context.Context) error
+	osPassword      func() string
 	qosFactory      func(opts desktop.QoSOptions) *desktop.QoSController
 	writeTimeout    time.Duration
 }
@@ -232,6 +245,10 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 	hasCoord := ev.X != nil || ev.Y != nil || ev.NX != nil || ev.NY != nil
 	if kind == "move" || kind == "mouse_move" || kind == "mousemove" {
 		d.mu.Lock()
+		if ev.Relative && d.pendingMove != nil && d.pendingMove.event.Relative {
+			ev.DX += d.pendingMove.event.DX
+			ev.DY += d.pendingMove.event.DY
+		}
 		d.pendingMove = &queuedInput{id: id, event: ev, hasCoord: hasCoord}
 		d.mu.Unlock()
 		select {
@@ -386,7 +403,58 @@ func (d *inputDispatcher) Close() {
 	})
 }
 func displayMetricsToV2(m desktop.DisplayMetrics) V2DisplayMetrics {
-	return V2DisplayMetrics{LogicalX: m.LogicalX, LogicalY: m.LogicalY, LogicalWidth: m.LogicalWidth, LogicalHeight: m.LogicalHeight, PixelWidth: m.PixelWidth, PixelHeight: m.PixelHeight}
+	out := V2DisplayMetrics{
+		LogicalX:        m.LogicalX,
+		LogicalY:        m.LogicalY,
+		LogicalWidth:    m.LogicalWidth,
+		LogicalHeight:   m.LogicalHeight,
+		PixelWidth:      m.PixelWidth,
+		PixelHeight:     m.PixelHeight,
+		ActiveDisplayID: m.ActiveDisplayID,
+	}
+	if len(m.Displays) > 0 {
+		out.Displays = make([]V2DisplayInfo, len(m.Displays))
+		for i, d := range m.Displays {
+			out.Displays[i] = V2DisplayInfo{
+				ID:            d.ID,
+				Index:         d.Index,
+				Name:          d.Name,
+				Width:         d.Width,
+				Height:        d.Height,
+				LogicalWidth:  d.LogicalWidth,
+				LogicalHeight: d.LogicalHeight,
+				LogicalX:      d.LogicalX,
+				LogicalY:      d.LogicalY,
+				Primary:       d.Primary,
+				Active:        d.Active,
+			}
+		}
+	}
+	return out
+}
+func v2DisplayMetricsEqual(a, b V2DisplayMetrics) bool {
+	if a.LogicalX != b.LogicalX || a.LogicalY != b.LogicalY || a.LogicalWidth != b.LogicalWidth || a.LogicalHeight != b.LogicalHeight || a.PixelWidth != b.PixelWidth || a.PixelHeight != b.PixelHeight || a.ActiveDisplayID != b.ActiveDisplayID || len(a.Displays) != len(b.Displays) {
+		return false
+	}
+	for i := range a.Displays {
+		if a.Displays[i] != b.Displays[i] {
+			return false
+		}
+	}
+	return true
+}
+func v2DisplayMetricsMsgFrom(m V2DisplayMetrics) V2DisplayMetricsMsg {
+	return V2DisplayMetricsMsg{
+		Type:            "display_metrics",
+		LogicalX:        m.LogicalX,
+		LogicalY:        m.LogicalY,
+		LogicalWidth:    m.LogicalWidth,
+		LogicalHeight:   m.LogicalHeight,
+		PixelWidth:      m.PixelWidth,
+		PixelHeight:     m.PixelHeight,
+		Displays:        m.Displays,
+		ActiveDisplayID: m.ActiveDisplayID,
+	}
 }
 func permissionsFromResponse(resp *desktop.PermissionsResponse) V2PermissionsState {
 	out := V2PermissionsState{ScreenRecording: "unsupported", Accessibility: "unsupported"}
@@ -499,6 +567,142 @@ func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine,
 		env = eng.Env()
 	}
 	return writeLocalClipboardText(cctx, env, text)
+}
+func (s *HTTPServer) localClipboardGetPNG(ctx context.Context, eng *desktop.Engine, slot string) ([]byte, error) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardGetPNG != nil {
+		return hooks.clipboardGetPNG(ctx, slot)
+	}
+	data, supported, err := desktop.NativeClipboardGetPNG(v2MaxClipboardImageBytes)
+	if !supported {
+		return nil, nil
+	}
+	return data, err
+}
+func (s *HTTPServer) localClipboardSetPNG(ctx context.Context, eng *desktop.Engine, slot string, pngData []byte) error {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardSetPNG != nil {
+		return hooks.clipboardSetPNG(ctx, slot, pngData)
+	}
+	supported, err := desktop.NativeClipboardSetPNG(pngData)
+	if !supported {
+		return errors.New("image clipboard is not supported on this platform")
+	}
+	return err
+}
+func isValidPNG(data []byte) bool {
+	return len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+}
+func (s *HTTPServer) localCursorShape() (string, bool) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.cursorShape != nil {
+		return hooks.cursorShape()
+	}
+	return desktop.NativeCursorShape()
+}
+func (s *HTTPServer) localSwitchDisplay(ctx context.Context, eng *desktop.Engine, slot, displayID string) (V2DisplayMetrics, error) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.switchDisplay != nil {
+		m, err := hooks.switchDisplay(ctx, slot, displayID)
+		return displayMetricsToV2(m), err
+	}
+	if eng == nil {
+		return V2DisplayMetrics{}, errors.New("desktop engine unavailable")
+	}
+	m, err := eng.SwitchDisplay(ctx, displayID)
+	return displayMetricsToV2(m), err
+}
+func (s *HTTPServer) localResizeDisplay(ctx context.Context, eng *desktop.Engine, slot string, width, height int, scale float64) (V2DisplayMetrics, bool, error) {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.resizeDisplay != nil {
+		m, resized, err := hooks.resizeDisplay(ctx, slot, width, height, scale)
+		return displayMetricsToV2(m), resized, err
+	}
+	if eng == nil {
+		return V2DisplayMetrics{}, false, errors.New("desktop engine unavailable")
+	}
+	m, resized, err := eng.ResizeDisplay(ctx, width, height, scale)
+	return displayMetricsToV2(m), resized, err
+}
+func (s *HTTPServer) localSetCurtain(ctx context.Context, eng *desktop.Engine, slot string, enabled bool) error {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.setCurtain != nil {
+		return hooks.setCurtain(ctx, slot, enabled)
+	}
+	if eng == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return eng.SetCurtain(ctx, enabled)
+}
+func (s *HTTPServer) localCurtainActive(eng *desktop.Engine, slot string) bool {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.curtainActive != nil {
+		return hooks.curtainActive(slot)
+	}
+	return eng != nil && eng.CurtainActive()
+}
+func (s *HTTPServer) localLockScreen(ctx context.Context, eng *desktop.Engine) error {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.lockScreen != nil {
+		return hooks.lockScreen(ctx)
+	}
+	if eng == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return eng.LockScreen(ctx)
+}
+func (s *HTTPServer) localWakeDisplay(ctx context.Context, eng *desktop.Engine) error {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.wakeDisplay != nil {
+		return hooks.wakeDisplay(ctx)
+	}
+	if eng == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return eng.WakeDisplay(ctx)
+}
+func (s *HTTPServer) lookupLocalOSPassword() string {
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.osPassword != nil {
+		return hooks.osPassword()
+	}
+	svc, err := s.ensureVaultWithMirror()
+	if err != nil || svc == nil {
+		return ""
+	}
+	items, err := svc.ListItems("", "", "")
+	if err != nil || len(items) == 0 {
+		return ""
+	}
+	selfID := strings.TrimSpace(s.selfHostID())
+	hostname, _ := os.Hostname()
+	hostname = strings.TrimSpace(hostname)
+	var fallbackID string
+	for _, it := range items {
+		isOSPass := strings.EqualFold(strings.TrimSpace(it.Subkind), "os_password") ||
+			strings.EqualFold(strings.TrimSpace(it.Kind), "os_password") ||
+			strings.EqualFold(strings.TrimSpace(it.Title), "os_password")
+		if !isOSPass {
+			continue
+		}
+		matchedHost := false
+		for _, h := range it.Hosts {
+			h = strings.TrimSpace(h)
+			if h == "" {
+				continue
+			}
+			if (selfID != "" && strings.EqualFold(h, selfID)) ||
+				(hostname != "" && strings.EqualFold(h, hostname)) ||
+				strings.EqualFold(h, "local") || strings.EqualFold(h, "localhost") {
+				matchedHost = true
+				break
+			}
+		}
+		if matchedHost {
+			if rev, rerr := svc.RevealItem(it.ID); rerr == nil && rev.Secret.Password != "" {
+				return rev.Secret.Password
+			}
+		}
+		if fallbackID == "" && len(it.Hosts) == 0 {
+			fallbackID = it.ID
+		}
+	}
+	if fallbackID != "" {
+		if rev, rerr := svc.RevealItem(fallbackID); rerr == nil && rev.Secret.Password != "" {
+			return rev.Secret.Password
+		}
+	}
+	return ""
 }
 func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, error) {
 	if txt, supported, err := desktop.NativeClipboardGetText(v2MaxClipboardBytes); supported && err == nil {
@@ -780,7 +984,7 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
 			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
-		case "input":
+		case "input", "switch_display", "resize_display", "curtain", "session_options", "wake_unlock":
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 		case "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
@@ -832,7 +1036,9 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 	if vst := eng.VirtualStatus(); vst.Virtual && vst.PowerState != "" && vst.PowerState != desktop.PowerRunning {
 		targetState = string(vst.PowerState)
 	}
+	curtainActive := s.localCurtainActive(eng, slot)
 	inputEnabled, screenState := eng.StreamInputEnabled() && (!peerMode || s.peerDesktopControlAllowed()), v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
+	screenState.CurtainActive = curtainActive
 	var metricsMu sync.RWMutex
 	curMetrics := metrics
 	getMetrics := func() V2DisplayMetrics {
@@ -845,10 +1051,24 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 		curMetrics = m
 		metricsMu.Unlock()
 	}
-	hello := V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: runtime.GOOS, TargetState: targetState, DisplayMetrics: metrics, InputEnabled: inputEnabled, Permissions: perms, Screen: screenState}
+	hello := V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: runtime.GOOS, TargetState: targetState, DisplayMetrics: metrics, Displays: metrics.Displays, ActiveDisplayID: metrics.ActiveDisplayID, InputEnabled: inputEnabled, CurtainActive: curtainActive, Permissions: perms, Screen: screenState}
 	if err := writeJSONMsg(hello); err != nil {
 		return
 	}
+	var curtainEnabledBySession atomic.Bool
+	var lockOnDisconnect atomic.Bool
+	defer func() {
+		if curtainEnabledBySession.Load() {
+			dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = s.localSetCurtain(dctx, eng, slot, false)
+			dcancel()
+		}
+		if lockOnDisconnect.Load() && eng.StreamInputEnabled() && (!peerMode || s.peerDesktopControlAllowed()) {
+			lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = s.localLockScreen(lctx, eng)
+			lcancel()
+		}
+	}()
 	go func() {
 		ticker := time.NewTicker(v2ControlMonitorInterval)
 		defer ticker.Stop()
@@ -862,24 +1082,49 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 			pctx, pcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			nextMetrics, nextPerms := s.localDisplayMetricsV2(pctx, eng, slot), s.localPermissionsV2(pctx, eng, slot)
 			pcancel()
-			if nextMetrics != lastMetrics && (nextMetrics.LogicalWidth > 0 || nextMetrics.PixelWidth > 0) {
+			if !v2DisplayMetricsEqual(nextMetrics, lastMetrics) && (nextMetrics.LogicalWidth > 0 || nextMetrics.PixelWidth > 0) {
 				lastMetrics = nextMetrics
 				setMetrics(nextMetrics)
-				_ = writeJSONMsg(V2DisplayMetricsMsg{Type: "display_metrics", LogicalX: nextMetrics.LogicalX, LogicalY: nextMetrics.LogicalY, LogicalWidth: nextMetrics.LogicalWidth, LogicalHeight: nextMetrics.LogicalHeight, PixelWidth: nextMetrics.PixelWidth, PixelHeight: nextMetrics.PixelHeight})
+				_ = writeJSONMsg(v2DisplayMetricsMsgFrom(nextMetrics))
 			}
 			if nextPerms != lastPerms {
 				lastPerms = nextPerms
 				_ = writeJSONMsg(V2PermissionsMsg{Type: "permissions", ScreenRecording: nextPerms.ScreenRecording, Accessibility: nextPerms.Accessibility})
 			}
 			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
+			nextScreen.CurtainActive = s.localCurtainActive(eng, slot)
 			if nextScreen != lastScreen {
 				lastScreen = nextScreen
-				_ = writeJSONMsg(V2ScreenStateMsg{Type: "screen_state", Target: nextScreen.Target, Owner: nextScreen.Owner})
+				_ = writeJSONMsg(V2ScreenStateMsg{Type: "screen_state", Target: nextScreen.Target, Owner: nextScreen.Owner, CurtainActive: nextScreen.CurtainActive})
 			}
 		}
 	}()
+	canWatchCursor := (s.v2LocalHooks != nil && s.v2LocalHooks.cursorShape != nil) || (s.v2LocalHooks == nil && desktop.NativeCursorShapeSupported())
+	if canWatchCursor {
+		go func() {
+			interval := v2CursorPollInterval
+			zzSet(interval <= 0, &interval, 120*time.Millisecond)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			lastShape := ""
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				shape, ok := s.localCursorShape()
+				if !ok || shape == "" || shape == lastShape {
+					continue
+				}
+				lastShape = shape
+				_ = writeJSONMsg(V2CursorShapeMsg{Type: "cursor_shape", Shape: shape})
+			}
+		}()
+	}
 	var clipSyncMu sync.Mutex
-	lastSyncedClipText, lastClipChangeCount, hasHookClipGet := "", int64(-1), s.v2LocalHooks != nil && s.v2LocalHooks.clipboardGet != nil
+	var lastSyncedClipPNG []byte
+	lastSyncedClipText, lastClipChangeCount, hasHookClipGet := "", int64(-1), s.v2LocalHooks != nil && (s.v2LocalHooks.clipboardGet != nil || s.v2LocalHooks.clipboardGetPNG != nil)
 	useNativeClipWatch, canWatchClip := s.v2LocalHooks == nil && desktop.NativeClipboardSupported(), (!peerMode || s.peerDesktopViewAllowed()) && (s.v2LocalHooks == nil || hasHookClipGet)
 	if canWatchClip {
 		if useNativeClipWatch {
@@ -894,6 +1139,9 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				seedTxt = truncateUTF8Bytes(seedTxt, v2MaxClipboardBytes)
 			}
 			lastSyncedClipText = seedTxt
+		}
+		if seedPNG, perr := s.localClipboardGetPNG(ctx, eng, slot); perr == nil && len(seedPNG) > 0 && len(seedPNG) <= v2MaxClipboardImageBytes {
+			lastSyncedClipPNG = append([]byte(nil), seedPNG...)
 		}
 		go func() {
 			interval := zzPick(useNativeClipWatch, v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll)
@@ -923,6 +1171,20 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 					}
 				}
 				ctxt, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				pngBytes, perr := s.localClipboardGetPNG(ctxt, eng, slot)
+				if perr == nil && len(pngBytes) > 0 && len(pngBytes) <= v2MaxClipboardImageBytes {
+					ccancel()
+					clipSyncMu.Lock()
+					samePNG := bytes.Equal(pngBytes, lastSyncedClipPNG)
+					if !samePNG {
+						lastSyncedClipPNG = append([]byte(nil), pngBytes...)
+					}
+					clipSyncMu.Unlock()
+					if !samePNG {
+						_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: 0, OK: true, MIME: "image/png", ImageBase64: base64.StdEncoding.EncodeToString(pngBytes), Auto: true})
+					}
+					continue
+				}
 				txt, cerr := s.localClipboardGet(ctxt, eng, slot)
 				ccancel()
 				if cerr != nil || txt == "" {
@@ -938,7 +1200,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				if same {
 					continue
 				}
-				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: 0, OK: true, Text: txt})
+				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: 0, OK: true, Text: txt, MIME: "text/plain", Auto: true})
 			}
 		}()
 	}
@@ -1031,10 +1293,66 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodePeerViewDisabled, Error: V2ErrorMessage(ErrCodePeerViewDisabled)})
 				continue
 			}
+			reqMIME := strings.ToLower(strings.TrimSpace(msg.MIME))
+			if reqMIME == "image/png" {
+				pngBytes, perr := s.localClipboardGetPNG(ctx, eng, slot)
+				if perr != nil {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: perr.Error()})
+					continue
+				}
+				if len(pngBytes) > v2MaxClipboardImageBytes {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: "clipboard_too_large", Error: "clipboard image exceeds 3 MiB limit"})
+					continue
+				}
+				clipSyncMu.Lock()
+				if len(pngBytes) > 0 {
+					lastSyncedClipPNG = append([]byte(nil), pngBytes...)
+				}
+				if useNativeClipWatch {
+					if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+						lastClipChangeCount = cc
+					}
+				}
+				clipSyncMu.Unlock()
+				b64 := ""
+				if len(pngBytes) > 0 {
+					b64 = base64.StdEncoding.EncodeToString(pngBytes)
+				}
+				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, MIME: "image/png", ImageBase64: b64})
+				continue
+			}
 			txt, cerr := s.localClipboardGet(ctx, eng, slot)
 			if cerr != nil {
+				if reqMIME == "" {
+					if pngBytes, perr := s.localClipboardGetPNG(ctx, eng, slot); perr == nil && len(pngBytes) > 0 && len(pngBytes) <= v2MaxClipboardImageBytes {
+						clipSyncMu.Lock()
+						lastSyncedClipPNG = append([]byte(nil), pngBytes...)
+						if useNativeClipWatch {
+							if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+								lastClipChangeCount = cc
+							}
+						}
+						clipSyncMu.Unlock()
+						_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, MIME: "image/png", ImageBase64: base64.StdEncoding.EncodeToString(pngBytes)})
+						continue
+					}
+				}
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: cerr.Error()})
 				continue
+			}
+			if txt == "" && reqMIME == "" {
+				if pngBytes, perr := s.localClipboardGetPNG(ctx, eng, slot); perr == nil && len(pngBytes) > 0 && len(pngBytes) <= v2MaxClipboardImageBytes {
+					clipSyncMu.Lock()
+					lastSyncedClipPNG = append([]byte(nil), pngBytes...)
+					if useNativeClipWatch {
+						if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+							lastClipChangeCount = cc
+						}
+					}
+					clipSyncMu.Unlock()
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, MIME: "image/png", ImageBase64: base64.StdEncoding.EncodeToString(pngBytes)})
+					continue
+				}
 			}
 			if len(txt) > v2MaxClipboardBytes {
 				txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
@@ -1046,7 +1364,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				}
 			}
 			clipSyncMu.Unlock()
-			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, Text: txt})
+			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, Text: txt, MIME: "text/plain"})
 		case "clipboard_set":
 			if peerMode && !s.peerDesktopControlAllowed() {
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
@@ -1061,6 +1379,34 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				code := mapDesktopErrorCode(err)
 				code = cmp.Or(code, errCodeControlHeld)
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			reqMIME := strings.ToLower(strings.TrimSpace(msg.MIME))
+			if reqMIME == "image/png" || (strings.TrimSpace(msg.ImageBase64) != "" && msg.Text == "") {
+				pngBytes, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(msg.ImageBase64))
+				if derr != nil || !isValidPNG(pngBytes) {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: "invalid_clipboard_image", Error: "clipboard image must be valid base64-encoded PNG"})
+					continue
+				}
+				if len(pngBytes) > v2MaxClipboardImageBytes {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: "clipboard_too_large", Error: "clipboard image exceeds 3 MiB limit"})
+					continue
+				}
+				clipSyncMu.Lock()
+				lastSyncedClipPNG = append([]byte(nil), pngBytes...)
+				clipSyncMu.Unlock()
+				if cerr := s.localClipboardSetPNG(ctx, eng, slot, pngBytes); cerr != nil {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: cerr.Error()})
+					continue
+				}
+				if useNativeClipWatch {
+					if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+						clipSyncMu.Lock()
+						lastClipChangeCount = cc
+						clipSyncMu.Unlock()
+					}
+				}
+				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, MIME: "image/png"})
 				continue
 			}
 			if len(msg.Text) > v2MaxClipboardBytes {
@@ -1081,7 +1427,131 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 					clipSyncMu.Unlock()
 				}
 			}
-			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true})
+			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: true, MIME: "text/plain"})
+		case "switch_display":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			nextM, serr := s.localSwitchDisplay(ctx, eng, slot, strings.TrimSpace(msg.DisplayID))
+			if serr != nil {
+				code := mapDesktopErrorCode(serr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, serr)})
+				continue
+			}
+			setMetrics(nextM)
+			_ = writeJSONMsg(v2DisplayMetricsMsgFrom(nextM))
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "resize_display":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			nextM, _, rerr := s.localResizeDisplay(ctx, eng, slot, msg.Width, msg.Height, msg.Scale)
+			if rerr != nil {
+				code := mapDesktopErrorCode(rerr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, rerr)})
+				continue
+			}
+			if nextM.LogicalWidth > 0 || nextM.PixelWidth > 0 {
+				setMetrics(nextM)
+				_ = writeJSONMsg(v2DisplayMetricsMsgFrom(nextM))
+			}
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "curtain":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			enabled := msg.Enabled != nil && *msg.Enabled
+			if cerr := s.localSetCurtain(ctx, eng, slot, enabled); cerr != nil {
+				code := mapDesktopErrorCode(cerr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, cerr)})
+				continue
+			}
+			curtainEnabledBySession.Store(enabled)
+			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
+			nextScreen.CurtainActive = s.localCurtainActive(eng, slot)
+			_ = writeJSONMsg(V2ScreenStateMsg{Type: "screen_state", Target: nextScreen.Target, Owner: nextScreen.Owner, CurtainActive: nextScreen.CurtainActive})
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "session_options":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				if msg.ID > 0 {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				}
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				if msg.ID > 0 {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				}
+				continue
+			}
+			if msg.LockOnDisconnect != nil {
+				lockOnDisconnect.Store(*msg.LockOnDisconnect)
+			}
+			if msg.ID > 0 {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+			}
+		case "wake_unlock":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if werr := s.localWakeDisplay(ctx, eng); werr != nil {
+				code := mapDesktopErrorCode(werr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, werr)})
+				continue
+			}
+			if pw := s.lookupLocalOSPassword(); pw != "" {
+				if terr := s.localSendInputV2(ctx, eng, slot, desktop.UnifiedInput{Kind: "text", Text: pw}); terr != nil {
+					code := mapDesktopErrorCode(terr)
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: "failed to inject unlock credentials"})
+					continue
+				}
+				if kerr := s.localSendInputV2(ctx, eng, slot, desktop.UnifiedInput{Kind: "key", Key: "Enter"}); kerr != nil {
+					code := mapDesktopErrorCode(kerr)
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: "failed to submit unlock credentials"})
+					continue
+				}
+			}
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
 		}
 	}
 }
@@ -1126,7 +1596,7 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(ctx context.Context, conn *webs
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()
-		_ = splicePeerWebSockets(ctx, conn, peerConn, v2ControlReadLimit, 512<<10)
+		_ = splicePeerWebSockets(ctx, conn, peerConn, v2ControlReadLimit, v2ControlReadLimit)
 		return
 	}
 	var writeMu sync.Mutex

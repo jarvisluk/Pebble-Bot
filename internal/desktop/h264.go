@@ -790,7 +790,11 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec stri
 	defer e.releaseStreamLease()
 	presetName, cfg := ResolveVideoPreset(preset)
 	codecName := NormalizeVideoCodec(codec)
-	srcW, srcH, bounds, ok := mainDisplayMetricsWithEnv(ctx, e.Env())
+	dm := e.DisplayMetrics(ctx)
+	srcW, srcH, bounds, ok := dm.PixelWidth, dm.PixelHeight, displayBounds{X: dm.LogicalX, Y: dm.LogicalY, Width: dm.LogicalWidth, Height: dm.LogicalHeight}, dm.PixelWidth > 0 && dm.PixelHeight > 0 && dm.LogicalWidth > 0 && dm.LogicalHeight > 0
+	if !ok {
+		srcW, srcH, bounds, ok = mainDisplayMetricsWithEnv(ctx, e.Env())
+	}
 	if !ok {
 		if e.vm != nil {
 			if vst := e.vm.Status(); vst.Virtual {
@@ -817,7 +821,7 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec stri
 	}
 	if nativeCaptureAvailable() {
 		meta := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: codecName, Backend: "sck/" + codecName}
-		nativeCtx, nativeCancel := context.WithCancel(withNativeDisplayID(ctx, virtualDisplayIDFromEnv(e.Env())))
+		nativeCtx, nativeCancel := context.WithCancel(withNativeDisplayID(ctx, e.activeNativeDisplayID()))
 		defer nativeCancel()
 		var metaMu sync.Mutex
 		var metaSent bool

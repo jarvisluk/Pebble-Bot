@@ -70,3 +70,59 @@ int bh_clipboard_set_text(const char *data, size_t len) {
         return ok ? 0 : -1;
     }
 }
+int bh_clipboard_get_png(size_t max_bytes, unsigned char **out_buf, size_t *out_len) {
+    if (!out_buf || !out_len) {
+        return -1;
+    }
+    *out_buf = NULL;
+    *out_len = 0;
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) {
+            return -1;
+        }
+        NSData *pngData = [pb dataForType:NSPasteboardTypePNG];
+        if (!pngData || [pngData length] == 0) {
+            NSData *tiffData = [pb dataForType:NSPasteboardTypeTIFF];
+            if (tiffData && [tiffData length] > 0) {
+                NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiffData];
+                if (rep) {
+                    pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                }
+            }
+        }
+        if (!pngData || [pngData length] == 0) {
+            return 0;
+        }
+        size_t len = (size_t)[pngData length];
+        if (max_bytes > 0 && len > max_bytes) {
+            return -2;
+        }
+        unsigned char *buf = (unsigned char *)malloc(len);
+        if (!buf) {
+            return -1;
+        }
+        memcpy(buf, [pngData bytes], len);
+        *out_buf = buf;
+        *out_len = len;
+        return 0;
+    }
+}
+int bh_clipboard_set_png(const unsigned char *data, size_t len) {
+    if (!data || len == 0) {
+        return -1;
+    }
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        if (!pb) {
+            return -1;
+        }
+        NSData *pngData = [NSData dataWithBytes:data length:len];
+        if (!pngData) {
+            return -1;
+        }
+        [pb clearContents];
+        BOOL ok = [pb setData:pngData forType:NSPasteboardTypePNG];
+        return ok ? 0 : -1;
+    }
+}
