@@ -182,6 +182,11 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is not syncable"})
 		return
 	}
+	if err := syncer.CheckLocalFileOversized(s.hub.Config().ProjectRoot, rel); errors.Is(err, syncer.ErrLocalFileExceedsMaxSyncSize) {
+		w.Header().Set("X-Pebble-Sync-Skip", "local_oversized")
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "skip": "local_oversized"})
+		return
+	}
 	host := strings.TrimSpace(r.URL.Query().Get("host"))
 	deleted := r.URL.Query().Get("deleted") == "1" || strings.EqualFold(r.URL.Query().Get("deleted"), "true")
 	mtimeSec := int64(0)
@@ -239,6 +244,11 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		actualSHA,
 	)
 	if err != nil {
+		if errors.Is(err, syncer.ErrLocalFileExceedsMaxSyncSize) {
+			w.Header().Set("X-Pebble-Sync-Skip", "local_oversized")
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": err.Error(), "skip": "local_oversized"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}

@@ -58,6 +58,26 @@ type manifestFlightCall struct {
 	err  error
 }
 
+type peerOversizedSkipKey struct {
+	peerBase string
+	relPath  string
+}
+
+type peerOversizedSkipEntry struct {
+	sha256    string
+	deleted   bool
+	expiresAt time.Time
+}
+
+const (
+	peerOversizedSkipTTL        = 30 * time.Minute
+	peerOversizedSkipMaxEntries = 512
+)
+
+// ErrPeerFileSkippedOversized indicates the remote peer rejected a file push
+// because the peer's local copy or the payload exceeds MaxSyncFileSize.
+var ErrPeerFileSkippedOversized = errors.New("peer skipped oversized file")
+
 type Syncer struct {
 	cfg    *config.HubConfig
 	store  *state.Store
@@ -65,17 +85,18 @@ type Syncer struct {
 	opMu,
 	mu sync.Mutex
 	peerPushMu,
-	peerPullMu     map[string]*sync.Mutex
-	peerGzipOK     map[string]bool
-	manifestFlight map[string]*manifestFlightCall
-	fileSyncMu     sync.Mutex
-	glueSyncedOnce   bool
-	applyPortableFn  ApplyPortableFunc
-	exportPortableFn ExportPortableFunc
-	lastSync         *SyncSummary
-	lastCheckpoint   string
-	lastCheckpointOK bool
-	lastError        string
+	peerPullMu        map[string]*sync.Mutex
+	peerGzipOK        map[string]bool
+	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
+	manifestFlight    map[string]*manifestFlightCall
+	fileSyncMu        sync.Mutex
+	glueSyncedOnce    bool
+	applyPortableFn   ApplyPortableFunc
+	exportPortableFn  ExportPortableFunc
+	lastSync          *SyncSummary
+	lastCheckpoint    string
+	lastCheckpointOK  bool
+	lastError         string
 }
 
 func New(cfg *config.HubConfig) *Syncer {
@@ -316,6 +337,9 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			} else if rf.Deleted && store == nil {
 				continue
 			}
+			if err := CheckLocalFileOversized(s.cfg.ProjectRoot, rf.Path); errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
+				continue
+			}
 			toApply = append(toApply, rf)
 		}
 		if len(toApply) == 0 {
@@ -375,6 +399,9 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 				func() ([]byte, error) { return data, nil },
 			)
 			if err != nil {
+				if errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
+					continue
+				}
 				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, err)
 				return
 			}
@@ -536,6 +563,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	for _, f := range remoteManifest.Files {
 		remoteMap[f.Path] = f
 	}
+	now := time.Now()
 	toPush := make([]FileEntry, 0)
 	for _, lf := range localManifest.Files {
 		if rf, ok := remoteMap[lf.Path]; ok {
@@ -547,6 +575,9 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 				continue
 			}
 		} else if lf.Deleted && store == nil {
+			continue
+		}
+		if s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
 			continue
 		}
 		toPush = append(toPush, lf)
@@ -602,6 +633,10 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 					}
 					conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
 					if err != nil {
+						if errors.Is(err, ErrPeerFileSkippedOversized) {
+							s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
+							continue
+						}
 						results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
 						continue
 					}
@@ -982,6 +1017,66 @@ func (s *Syncer) recordPeerGzip(base string, resp *http.Response) {
 	s.peerGzipOK[base] = true
 	s.mu.Unlock()
 }
+
+func (s *Syncer) isPeerFileOversizedSkipped(base, relPath, sha256 string, deleted bool, now time.Time) bool {
+	if s == nil || base == "" || relPath == "" {
+		return false
+	}
+	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerOversizedSkip == nil {
+		return false
+	}
+	entry, ok := s.peerOversizedSkip[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) || entry.deleted != deleted || entry.sha256 != sha256 {
+		delete(s.peerOversizedSkip, key)
+		return false
+	}
+	return true
+}
+
+func (s *Syncer) recordPeerFileOversizedSkip(base, relPath, sha256 string, deleted bool, now time.Time) {
+	if s == nil || base == "" || relPath == "" {
+		return
+	}
+	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerOversizedSkip == nil {
+		s.peerOversizedSkip = make(map[peerOversizedSkipKey]peerOversizedSkipEntry)
+	}
+	if _, exists := s.peerOversizedSkip[key]; !exists && len(s.peerOversizedSkip) >= peerOversizedSkipMaxEntries {
+		for k, v := range s.peerOversizedSkip {
+			if !now.Before(v.expiresAt) {
+				delete(s.peerOversizedSkip, k)
+			}
+		}
+		if len(s.peerOversizedSkip) >= peerOversizedSkipMaxEntries {
+			var oldestKey peerOversizedSkipKey
+			var oldestTime time.Time
+			first := true
+			for k, v := range s.peerOversizedSkip {
+				if first || v.expiresAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.expiresAt
+					first = false
+				}
+			}
+			if !first {
+				delete(s.peerOversizedSkip, oldestKey)
+			}
+		}
+	}
+	s.peerOversizedSkip[key] = peerOversizedSkipEntry{
+		sha256:    sha256,
+		deleted:   deleted,
+		expiresAt: now.Add(peerOversizedSkipTTL),
+	}
+}
 func maybeGzipBytes(raw []byte) ([]byte, bool) {
 	if len(raw) < syncerGzipMinBodyBytes {
 		return raw, false
@@ -1140,7 +1235,13 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		bodyStr := strings.TrimSpace(string(raw))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge ||
+			strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Pebble-Sync-Skip")), "local_oversized") ||
+			strings.Contains(strings.ToLower(bodyStr), "exceeds max sync size") {
+			return "", fmt.Errorf("%w (http %d): %s", ErrPeerFileSkippedOversized, resp.StatusCode, bodyStr)
+		}
+		return "", fmt.Errorf("http %d: %s", resp.StatusCode, bodyStr)
 	}
 	var out struct {
 		ConflictPath string `json:"conflictPath"`

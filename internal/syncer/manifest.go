@@ -26,6 +26,11 @@ const (
 	syncCopyBufSize         = 128 * 1024
 )
 
+// ErrLocalFileExceedsMaxSyncSize indicates that the target path already exists
+// locally as a regular file larger than MaxSyncFileSize and must be skipped
+// instead of overwritten or hashed during sync.
+var ErrLocalFileExceedsMaxSyncSize = errors.New("local file exceeds max sync size")
+
 var syncCopyBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, syncCopyBufSize)
@@ -334,6 +339,29 @@ func ApplyRemoteFileEntryVerified(
 	return applyRemoteFileEntry(projectRoot, localHostID, store, remote, func() ([]byte, error) { return data, nil }, verifiedSHA256)
 }
 
+// CheckLocalFileOversized returns ErrLocalFileExceedsMaxSyncSize if relPath
+// already exists under projectRoot as a regular file larger than MaxSyncFileSize.
+func CheckLocalFileOversized(projectRoot, relPath string) error {
+	if !ShouldSyncPath(relPath) {
+		return fmt.Errorf("path %q is not syncable", relPath)
+	}
+	abs, err := safeJoin(projectRoot, relPath)
+	if err != nil {
+		return err
+	}
+	fi, statErr := os.Lstat(abs)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		return statErr
+	}
+	if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+		return fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, relPath, MaxSyncFileSize)
+	}
+	return nil
+}
+
 func applyRemoteFileEntry(
 	projectRoot, localHostID string,
 	store *state.Store,
@@ -349,6 +377,9 @@ func applyRemoteFileEntry(
 		return false, "", err
 	}
 	if store == nil {
+		if fi, statErr := os.Lstat(abs); statErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
+		}
 		if remote.Deleted {
 			if rmErr := os.Remove(abs); rmErr == nil || os.IsNotExist(rmErr) {
 				return rmErr == nil, "", nil
@@ -376,7 +407,7 @@ func applyRemoteFileEntry(
 			return false, "", fmt.Errorf("local path %q is not a regular file", remote.Path)
 		}
 		if fi.Size() > MaxSyncFileSize {
-			return false, "", fmt.Errorf("local file %q exceeds max sync size (%d bytes)", remote.Path, MaxSyncFileSize)
+			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		var diskSHA string
 		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix {
