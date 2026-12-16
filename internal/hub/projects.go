@@ -951,6 +951,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "created"}})
 	h.wakeProjectSyncLoop()
 	return h.GetProject(ctx, proj.ID)
@@ -1107,6 +1108,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		_, _ = h.mirrors.EnsureMirror(ctx, pid)
 	}
 	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	h.broadcastProjectPolicyToNodes(ctx, updated, "config", "", nil)
 	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "updated"}})
 	h.wakeProjectSyncLoop()
@@ -1181,6 +1183,7 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 	h.projectsMu.Unlock()
 	h.RecordProjectDeletionTombstone(pid)
 	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": pid, "action": "deleted"}})
 	return nil
 }
@@ -1239,7 +1242,6 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 		return nil
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
 	idx := -1
 	for i := range h.cfg.Projects {
 		if h.cfg.Projects[i].ID == pid {
@@ -1248,6 +1250,7 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 		}
 	}
 	if idx < 0 {
+		h.lanesMu.Unlock()
 		return nil
 	}
 	apply := func(p *project.ProjectConfig) bool {
@@ -1271,6 +1274,7 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 	}
 	prev := config.CloneProjects(h.cfg.Projects)
 	if !apply(&h.cfg.Projects[idx]) {
+		h.lanesMu.Unlock()
 		return nil
 	}
 	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
@@ -1283,8 +1287,12 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 		return nil
 	}); err != nil {
 		h.cfg.Projects = prev
+		h.lanesMu.Unlock()
 		return err
 	}
+	h.lanesMu.Unlock()
+	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string, error) {

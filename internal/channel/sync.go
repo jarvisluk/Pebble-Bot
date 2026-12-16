@@ -697,54 +697,23 @@ func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 func (s *HTTPServer) handleCreateBotWithMeta(w http.ResponseWriter, r *http.Request) {
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleCreateBot(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
-		s.hub.SyncPortableMetaSnapshot()
-	}
+	s.handleCreateBot(w, r)
 }
 func (s *HTTPServer) handleUpdateBotWithMeta(w http.ResponseWriter, r *http.Request) {
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleUpdateBot(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
-		s.hub.SyncPortableMetaSnapshot()
-	}
+	s.handleUpdateBot(w, r)
 }
 func (s *HTTPServer) handleDeleteBotWithTombstone(w http.ResponseWriter, r *http.Request) {
-	botID := strings.TrimSpace(r.PathValue("id"))
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleDeleteBot(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" {
-		s.hub.RecordBotDeletionTombstone(botID)
-	}
+	s.handleDeleteBot(w, r)
 }
 func (s *HTTPServer) handleRestoreTrashedBotWithMeta(w http.ResponseWriter, r *http.Request) {
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleRestoreTrashedBot(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
-		s.hub.SyncPortableMetaSnapshot()
-	}
+	s.handleRestoreTrashedBot(w, r)
 }
 func (s *HTTPServer) handleCreateRoutineWithMeta(w http.ResponseWriter, r *http.Request) {
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleCreateRoutine(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
-		s.hub.SyncPortableMetaSnapshot()
-	}
+	s.handleCreateRoutine(w, r)
 }
 func (s *HTTPServer) handleUpdateRoutineWithMeta(w http.ResponseWriter, r *http.Request) {
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleUpdateRoutine(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
-		s.hub.SyncPortableMetaSnapshot()
-	}
+	s.handleUpdateRoutine(w, r)
 }
 func (s *HTTPServer) handleDeleteRoutineWithTombstone(w http.ResponseWriter, r *http.Request) {
-	botID := strings.TrimSpace(r.PathValue("id"))
-	routineID := strings.TrimSpace(r.PathValue("routineId"))
-	cw := &statusCaptureWriter{ResponseWriter: w}
-	s.handleDeleteRoutine(cw, r)
-	if cw.status >= 200 && cw.status < 300 && s.hub != nil && botID != "" && routineID != "" {
-		s.hub.RecordScheduleDeletionTombstone(botID, routineID)
-	}
+	s.handleDeleteRoutine(w, r)
 }

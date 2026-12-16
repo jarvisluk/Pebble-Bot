@@ -479,6 +479,8 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 	redacted.WebhookSecret = ""
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "routine": redacted, "webhookSecretSet": webhookSecretSet}})
 	h.notifySchedulesChanged()
+	h.SyncPortableMetaSnapshot()
+	h.notifyLocalSyncChange("portable", "")
 	return saved, nil
 }
 func (h *Hub) DeleteRoutine(botID, routineID string) error {
@@ -534,6 +536,8 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 	h.InvalidateBotStatusCache(botID)
 	h.broadcast(Event{Type: "routine_updated", BotID: botID, Payload: map[string]any{"botId": botID, "deletedId": routineID}})
 	h.notifySchedulesChanged()
+	h.RecordScheduleDeletionTombstone(botID, routineID)
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) setBotSchedulesLocked(lane *botLane, schedules []config.ScheduleConfig) {

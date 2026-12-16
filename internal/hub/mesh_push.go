@@ -82,7 +82,9 @@ func (h *Hub) publishMeshPushDeviceUpsert(d state.PushDevice) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceUpsertedKind, raw)
+	if _, err := evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceUpsertedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
 }
 func (h *Hub) publishMeshPushActivityToken(deviceID, activityKey, token string) {
 	if h == nil {
@@ -98,7 +100,9 @@ func (h *Hub) publishMeshPushActivityToken(deviceID, activityKey, token string) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushActivityTokenKind, raw)
+	if _, err := evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushActivityTokenKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
 }
 func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 	if h == nil {
@@ -114,7 +118,9 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, _ = evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceDeletedKind, raw)
+	if _, err := evLog.AppendLocal(ctx, meshPushDevicesStreamID, meshPushDeviceDeletedKind, raw); err == nil {
+		h.notifyLocalSyncChange("eventlog", "")
+	}
 }
 func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	if h == nil || h.store == nil {
