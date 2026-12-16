@@ -337,6 +337,13 @@ var platformStageWideUsesInlineToolbarTabs: Bool {
     return false
     #endif
 }
+var platformStageWideUsesElasticSplit: Bool {
+    #if os(macOS)
+    return true
+    #else
+    return false
+    #endif
+}
 var platformStageExpandedHeaderHeight: CGFloat {
     #if os(macOS)
     return 44
@@ -2148,4 +2155,240 @@ struct DesktopBackspaceTextField: View {
     }
 }
 #endif
+
+@Observable
+final class HubStageSidebarMotionState {
+    var velocity: CGFloat = 0
+    var isDragging: Bool = false
+    static let idle = HubStageSidebarMotionState()
+}
+
+private struct HubStageSidebarMotionStateKey: EnvironmentKey {
+    static let defaultValue: HubStageSidebarMotionState = .idle
+}
+
+extension EnvironmentValues {
+    var hubStageSidebarMotion: HubStageSidebarMotionState {
+        get { self[HubStageSidebarMotionStateKey.self] }
+        set { self[HubStageSidebarMotionStateKey.self] = newValue }
+    }
+}
+
+struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+    var sidebarBackground: Color
+    var dividerColor: Color
+    var accentColor: Color
+    @ViewBuilder var sidebar: () -> Sidebar
+    @ViewBuilder var detail: () -> Detail
+
+    #if os(macOS)
+    private let minWidth: CGFloat = 300
+    private let idealWidth: CGFloat = 340
+    private let maxWidth: CGFloat = 440
+    private let rubberBandCoefficient: CGFloat = 0.32
+    private let collapseThreshold: CGFloat = 215
+    private var springAnimation: Animation { .spring(response: 0.30, dampingFraction: 0.80) }
+
+    @State private var sidebarWidth: CGFloat = 340
+    @State private var lastOpenWidth: CGFloat = 340
+    @State private var dragStartWidth: CGFloat? = nil
+    @State private var lastDragX: CGFloat = 0
+    @State private var lastDragTime: TimeInterval = 0
+    @State private var smoothedVelocity: CGFloat = 0
+    @State private var isDraggingSplitter = false
+    @State private var isHoveringSplitter = false
+    @State private var isRubberBanding = false
+    @State private var collapseArmed = false
+    @State private var motionState = HubStageSidebarMotionState()
+
+    private func rubberBand(_ offset: CGFloat, dimension: CGFloat) -> CGFloat {
+        let absOff = abs(offset)
+        let res = (absOff * dimension * rubberBandCoefficient) / (dimension + rubberBandCoefficient * absOff)
+        return (offset < 0 ? -1 : 1) * res
+    }
+
+    private func visualWidth(for rawWidth: CGFloat) -> CGFloat {
+        if rawWidth > maxWidth {
+            return maxWidth + rubberBand(rawWidth - maxWidth, dimension: 180)
+        }
+        if rawWidth < minWidth {
+            return max(0, minWidth + rubberBand(rawWidth - minWidth, dimension: 220))
+        }
+        return rawWidth
+    }
+
+    private func updateCursor(_ active: Bool) {
+        if active {
+            NSCursor.resizeLeftRight.push()
+        } else {
+            NSCursor.pop()
+        }
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, fromCollapsedEdge: Bool) {
+        let now = Date.timeIntervalSinceReferenceDate
+        if dragStartWidth == nil {
+            dragStartWidth = fromCollapsedEdge ? 0 : sidebarWidth
+            lastDragX = value.location.x
+            lastDragTime = now
+            smoothedVelocity = 0
+            isDraggingSplitter = true
+            motionState.isDragging = true
+            if fromCollapsedEdge && columnVisibility == .detailOnly {
+                columnVisibility = .all
+            }
+        } else {
+            let dt = max(0.004, now - lastDragTime)
+            let instVel = (value.location.x - lastDragX) / CGFloat(dt)
+            smoothedVelocity = smoothedVelocity * 0.65 + instVel * 0.35
+            lastDragX = value.location.x
+            lastDragTime = now
+        }
+
+        let startW = dragStartWidth ?? idealWidth
+        let rawW = startW + value.translation.width
+        let visW = visualWidth(for: rawW)
+
+        sidebarWidth = visW
+        isRubberBanding = rawW > maxWidth || rawW < minWidth
+        collapseArmed = visW <= collapseThreshold
+        motionState.velocity = smoothedVelocity
+    }
+
+    private func handleDragEnded() {
+        let vel = smoothedVelocity
+        dragStartWidth = nil
+        isDraggingSplitter = false
+        isRubberBanding = false
+        collapseArmed = false
+
+        let fastFlickLeft = vel < -950 && sidebarWidth < minWidth + 25
+        withAnimation(springAnimation) {
+            if sidebarWidth <= collapseThreshold || fastFlickLeft {
+                columnVisibility = .detailOnly
+                sidebarWidth = 0
+            } else if sidebarWidth < minWidth {
+                columnVisibility = .all
+                lastOpenWidth = minWidth
+                sidebarWidth = minWidth
+            } else if sidebarWidth > maxWidth {
+                columnVisibility = .all
+                lastOpenWidth = maxWidth
+                sidebarWidth = maxWidth
+            } else {
+                columnVisibility = .all
+                lastOpenWidth = sidebarWidth
+            }
+        }
+
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.92)) {
+            motionState.velocity = 0
+            motionState.isDragging = false
+        }
+    }
+    #endif
+
+    var body: some View {
+        #if os(macOS)
+        HStack(spacing: 0) {
+            if sidebarWidth > 0.5 || columnVisibility != .detailOnly {
+                let clampedW = max(0, sidebarWidth)
+                let contentW = max(clampedW, minWidth)
+                let collapseOpacity: Double = clampedW < 140 ? Double(max(0, clampedW / 140)) : 1
+                sidebar()
+                    .environment(\.hubStageSidebarMotion, motionState)
+                    .frame(width: contentW, alignment: .trailing)
+                    .frame(maxHeight: .infinity)
+                    .background(sidebarBackground)
+                    .frame(width: clampedW, alignment: .trailing)
+                    .clipped()
+                    .opacity(collapseOpacity)
+            }
+
+            detail()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .leading) {
+                    if columnVisibility == .detailOnly && !isDraggingSplitter && sidebarWidth < 2 {
+                        Color.clear
+                            .frame(width: 8)
+                            .contentShape(Rectangle())
+                            .onHover { hovering in updateCursor(hovering) }
+                            .gesture(
+                                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                    .onChanged { handleDragChanged($0, fromCollapsedEdge: true) }
+                                    .onEnded { _ in handleDragEnded() }
+                            )
+                            .onTapGesture {
+                                withAnimation(springAnimation) {
+                                    columnVisibility = .all
+                                    sidebarWidth = max(minWidth, min(maxWidth, lastOpenWidth))
+                                }
+                            }
+                    } else {
+                        ZStack {
+                            Rectangle()
+                                .fill(isDraggingSplitter ? accentColor.opacity(0.45) : dividerColor)
+                                .frame(width: isDraggingSplitter ? 2 : 1)
+                            Capsule()
+                                .fill(
+                                    collapseArmed
+                                        ? Color.red.opacity(0.85)
+                                        : (isRubberBanding
+                                            ? Color.orange.opacity(0.85)
+                                            : (isDraggingSplitter || isHoveringSplitter ? accentColor : Color.primary.opacity(0.18)))
+                                )
+                                .frame(
+                                    width: isDraggingSplitter || isHoveringSplitter ? 4 : 3,
+                                    height: collapseArmed ? 64 : (isDraggingSplitter || isHoveringSplitter ? 50 : 32)
+                                )
+                                .opacity(isDraggingSplitter || isHoveringSplitter ? 0.95 : 0.0)
+                                .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isHoveringSplitter)
+                                .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isDraggingSplitter)
+                                .animation(.spring(response: 0.22, dampingFraction: 0.80), value: collapseArmed)
+                        }
+                        .frame(width: 10)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .offset(x: -5)
+                        .onHover { hovering in
+                            if hovering != isHoveringSplitter {
+                                isHoveringSplitter = hovering
+                                updateCursor(hovering)
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .onChanged { handleDragChanged($0, fromCollapsedEdge: false) }
+                                .onEnded { _ in handleDragEnded() }
+                        )
+                    }
+                }
+        }
+        .onAppear {
+            sidebarWidth = columnVisibility == .detailOnly ? 0 : idealWidth
+            lastOpenWidth = idealWidth
+        }
+        .onChange(of: columnVisibility) { _, next in
+            guard !isDraggingSplitter else { return }
+            withAnimation(springAnimation) {
+                if next == .detailOnly {
+                    if sidebarWidth >= minWidth { lastOpenWidth = min(maxWidth, sidebarWidth) }
+                    sidebarWidth = 0
+                } else {
+                    sidebarWidth = max(minWidth, min(maxWidth, lastOpenWidth))
+                }
+            }
+        }
+        #else
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            sidebar()
+        } detail: {
+            detail()
+        }
+        .navigationSplitViewStyle(.balanced)
+        #endif
+    }
+}
+
 
