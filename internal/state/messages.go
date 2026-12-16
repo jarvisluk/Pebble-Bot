@@ -107,6 +107,10 @@ type ChatCard struct {
 	ResolvedAt       string            `json:"resolvedAt,omitempty"`
 	WakeOnResolve    bool              `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt   string            `json:"continuePrompt,omitempty"`
+	TaskID           string            `json:"taskId,omitempty"`
+	TaskAlias        string            `json:"taskAlias,omitempty"`
+	TaskTitle        string            `json:"taskTitle,omitempty"`
+	RippleID         string            `json:"rippleId,omitempty"`
 }
 type MessageReplyTo struct {
 	MessageID  string `json:"messageId"`

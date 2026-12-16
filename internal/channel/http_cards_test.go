@@ -74,8 +74,14 @@ func TestDesktopModelGateAndCardRoutesAuth(t *testing.T) {
 	if err := json.Unmarshal(gateRec.Body.Bytes(), &gateBody); err != nil || gateBody["code"] != "desktop_model_not_configured" {
 		t.Fatalf("expected code=desktop_model_not_configured, got %s (err=%v)", gateRec.Body.String(), err)
 	}
-	if cuCardRec := doReq(http.MethodPost, "/api/bots/ops/cards", `{"title":"No"}`, "Bearer "+scopedCU); cuCardRec.Code != http.StatusForbidden {
-		t.Fatalf("expected computer_use create card -> 403, got %d body=%s", cuCardRec.Code, cuCardRec.Body.String())
+	if cuCardRec := doReq(http.MethodPost, "/api/bots/ops/cards", `{"kind":"confirm","title":"Confirm submit"}`, "Bearer "+scopedCU); cuCardRec.Code != http.StatusOK {
+		t.Fatalf("expected computer_use confirm card -> 200, got %d body=%s", cuCardRec.Code, cuCardRec.Body.String())
+	}
+	if cuSettingsRec := doReq(http.MethodPost, "/api/bots/ops/cards", `{"kind":"settings","title":"No settings","settings":[{"key":"desktop.model"}]}`, "Bearer "+scopedCU); cuSettingsRec.Code != http.StatusForbidden {
+		t.Fatalf("expected computer_use settings card -> 403, got %d body=%s", cuSettingsRec.Code, cuSettingsRec.Body.String())
+	}
+	if cuAdminActRec := doReq(http.MethodPost, "/api/bots/ops/cards", `{"kind":"config","title":"No admin action","actions":[{"id":"apply","label":"Apply","kind":"set_desktop_worker","payload":{"harness":"agy","model":"gemini-flash"}}]}`, "Bearer "+scopedCU); cuAdminActRec.Code != http.StatusForbidden {
+		t.Fatalf("expected computer_use admin action card -> 403, got %d body=%s", cuAdminActRec.Code, cuAdminActRec.Body.String())
 	}
 	if crossCardRec := doReq(http.MethodPost, "/api/bots/other/cards", `{"title":"Cross"}`, "Bearer "+scopedOps); crossCardRec.Code != http.StatusForbidden {
 		t.Fatalf("expected cross-bot create card -> 403, got %d body=%s", crossCardRec.Code, crossCardRec.Body.String())

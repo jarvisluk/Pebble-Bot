@@ -61,7 +61,7 @@ func FullToolNames() []string {
 	return []string{"send_message", "message_bot", "recall_memory", "read_memory", "save_memory", "forget_memory", "search_history", "recall_session", "list_attachments", "materialize_attachment", "open_stage", "send_card", "desktop_task", "request_takeover", "request_secret", "node_exec", "node_file", "task_spawn", "task_status", "task_read", "task_send", "task_cancel", "task_diff", "task_land", "task_rollback", "task_update", "ripple_start", "ripple_status", "ripple_add", "ripple_post", "ripple_read", "ripple_model", "ripple_land", "ripple_retire", "ripple_close", "list_vault_items", "use_vault_item"}
 }
 func ComputerUseToolNames() []string {
-	return []string{"node_exec", "node_file", "request_takeover", "request_secret"}
+	return []string{"node_exec", "node_file", "request_takeover", "request_secret", "send_card"}
 }
 
 type rpcRequest struct {
@@ -636,6 +636,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		var args pebbleapi.SendCardRequest
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "invalid send_card arguments", true
+		}
+		if strings.TrimSpace(args.TaskID) == "" {
+			args.TaskID = strings.TrimSpace(config.LookupEnv("PEBBLE_TASK_ID", ""))
 		}
 		body, err := s.client.SendCard(ctx, args)
 		if err != nil {

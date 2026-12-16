@@ -632,7 +632,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if cp == "/api/desktop/window/borrowed" && method == http.MethodGet {
 			return true
 		}
-		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "secrets" && method == http.MethodPost {
+		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && (rest[0] == "secrets" || rest[0] == "cards") && method == http.MethodPost {
 			return p.BotID == "" || botID == p.BotID
 		}
 		if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {

@@ -126,9 +126,103 @@ type activeTaskRun struct {
 	finishOnce, deliverOnce       sync.Once
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
 	pendingTakeover               *desktop.TakeoverHandle
+	pendingCard                   *taskCardHandle
+	waitingCard                   *taskCardHandle
 	steer                         activeSteerHandle
 	pendingInitialEventSeqs       []int64
 	pendingSteerEventSeqs         []int64
+}
+
+type taskCardResolution struct {
+	Prompt   string
+	Replaced bool
+}
+type taskCardHandle struct {
+	CardID   string
+	ResultCh chan taskCardResolution
+	once     sync.Once
+}
+
+func newTaskCardHandle(cardID string) *taskCardHandle {
+	return &taskCardHandle{CardID: strings.TrimSpace(cardID), ResultCh: make(chan taskCardResolution, 1)}
+}
+func (h *taskCardHandle) resolve(res taskCardResolution) bool {
+	if h == nil {
+		return false
+	}
+	delivered := false
+	h.once.Do(func() {
+		h.ResultCh <- res
+		delivered = true
+	})
+	return delivered
+}
+func (r *activeTaskRun) setPendingCard(h *taskCardHandle) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	prev := r.pendingCard
+	r.pendingCard = h
+	r.mu.Unlock()
+	if prev != nil {
+		prev.resolve(taskCardResolution{Replaced: true})
+	}
+}
+func (r *activeTaskRun) hasPendingCard() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	has := r.pendingCard != nil || r.waitingCard != nil
+	r.mu.Unlock()
+	return has
+}
+func (r *activeTaskRun) takePendingCard() *taskCardHandle {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	h := r.pendingCard
+	r.pendingCard = nil
+	r.mu.Unlock()
+	return h
+}
+func (r *activeTaskRun) setWaitingCard(h *taskCardHandle) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.waitingCard = h
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) clearWaitingCard(h *taskCardHandle) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.waitingCard == h {
+		r.waitingCard = nil
+	}
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) resolveCard(cardID, prompt string) bool {
+	if r == nil {
+		return false
+	}
+	cardID = strings.TrimSpace(cardID)
+	r.mu.Lock()
+	var target *taskCardHandle
+	if r.waitingCard != nil && r.waitingCard.CardID == cardID {
+		target = r.waitingCard
+	} else if r.pendingCard != nil && r.pendingCard.CardID == cardID {
+		target = r.pendingCard
+	}
+	r.mu.Unlock()
+	if target == nil {
+		return false
+	}
+	return target.resolve(taskCardResolution{Prompt: prompt})
 }
 
 func (r *activeTaskRun) addPendingInitialEvent(seq int64) {
@@ -1859,7 +1953,7 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 	switch {
 	case h.hasPendingApprovalForTask(taskID):
 		nextStatus = state.TaskStatusWaitingApproval
-	case h.hasPendingQuestionForTask(taskID):
+	case h.hasPendingQuestionForTask(taskID) || h.hasPendingCardForTask(taskID):
 		nextStatus = state.TaskStatusWaitingQuestion
 	case h.hasPendingSecretForTask(taskID):
 		nextStatus = state.TaskStatusWaitingSecret
@@ -2605,6 +2699,8 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		zzSet(deliveredRippleSeq > task.LastReadSeq, &task.LastReadSeq, deliveredRippleSeq)
 		if run.hasPendingTakeover() {
 			task.Status = state.TaskStatusWaitingTakeover
+		} else if run.hasPendingCard() {
+			task.Status = state.TaskStatusWaitingQuestion
 		}
 		updated, uErr = h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
@@ -2656,6 +2752,41 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				return
 			}
 			prompt = buildTaskTakeoverResumePrompt(task, target, reason, note)
+			turnAttachments, turnFollowUp, useMailbox = nil, true, false
+			continue
+		}
+		if pendingCard := run.takePendingCard(); pendingCard != nil {
+			cardPrompt, resumed := h.waitTaskCardResume(taskCtx, run, &task, pendingCard)
+			if !resumed {
+				if _ = run.markFinishing(); !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
+					return
+				}
+				h.tasksMu.Lock()
+				latestCancel, hasLatestCancel, _ := h.store.GetBotTask(task.ID)
+				if hasLatestCancel && latestCancel.DispatchSeq != dispatchSeq {
+					h.tasksMu.Unlock()
+					return
+				}
+				if hasLatestCancel && latestCancel.Status == state.TaskStatusCancelled {
+					if h.store != nil {
+						_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
+					}
+					h.tasksMu.Unlock()
+					durableRun.finishCancelled("task cancelled")
+					h.removeRemoteBridge(task.ID)
+					run.invokeOnFinished(latestCancel)
+					return
+				}
+				h.tasksMu.Unlock()
+				durableRun.finishCancelled("task cancelled")
+				h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
+				return
+			}
+			if task.Kind == state.TaskKindDesktop {
+				prompt = buildDesktopFollowUpPrompt(task, cardPrompt, false)
+			} else {
+				prompt = cardPrompt
+			}
 			turnAttachments, turnFollowUp, useMailbox = nil, true, false
 			continue
 		}
@@ -3519,6 +3650,92 @@ func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop
 	}
 	deliver()
 }
+func (h *Hub) hasPendingCardForTask(taskID string) bool {
+	if h == nil {
+		return false
+	}
+	run := h.lookupTaskRun(strings.TrimSpace(taskID))
+	return run != nil && run.hasPendingCard()
+}
+func (h *Hub) resolveTaskCard(taskID, cardID, prompt string) bool {
+	if h == nil {
+		return false
+	}
+	run := h.lookupTaskRun(strings.TrimSpace(taskID))
+	if run == nil {
+		return false
+	}
+	return run.resolveCard(cardID, prompt)
+}
+func (h *Hub) waitTaskCardResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *taskCardHandle) (string, bool) {
+	if h == nil || pending == nil || task == nil {
+		return "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if run != nil && run.req.ManagedDelivery {
+		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(task.BotID)
+		defer resumeLaneTimeout()
+	}
+	cur := pending
+	for {
+		run.setWaitingCard(cur)
+		if isRemoteAgentTask(task.Kind, task.DeviceID) {
+			h.markRemoteBridgeIdle(task.ID)
+		}
+		select {
+		case res, ok := <-cur.ResultCh:
+			run.clearWaitingCard(cur)
+			if !ok {
+				return "", false
+			}
+			if res.Replaced {
+				next := run.takePendingCard()
+				if next == nil {
+					return "", false
+				}
+				cur = next
+				continue
+			}
+			if h.store != nil {
+				_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventQuestion, map[string]any{"cardId": cur.CardID, "state": "resolved"})
+			}
+			h.restoreTaskRunningState(task.ID, task.BotID, state.TaskStatusWaitingQuestion)
+			return res.Prompt, true
+		case <-ctx.Done():
+			run.clearWaitingCard(cur)
+			return "", false
+		}
+	}
+}
+func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
+	var text string
+	switch task.Status {
+	case state.TaskStatusCompleted:
+		text = strings.TrimSpace(task.Output)
+	case state.TaskStatusFailed:
+		text = fmt.Sprintf("Task failed: %s", task.Error)
+	case state.TaskStatusCancelled:
+		if reason := strings.TrimSpace(task.Error); reason != "" {
+			text = fmt.Sprintf("Task cancelled: %s", reason)
+		} else {
+			text = fmt.Sprintf("Task cancelled: %s", label)
+		}
+	}
+	if text == "" {
+		return false
+	}
+	var sessID string
+	var turn int
+	if h.store != nil {
+		if rec, ok := h.store.Get(task.BotID); ok {
+			sessID, turn = rec.ID, rec.TurnCount
+		}
+	}
+	h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
+	return true
+}
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
 	zzSet(label == "", &label, task.ID)
@@ -3526,31 +3743,12 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	case state.TaskDeliverySilent:
 		return
 	case state.TaskDeliveryReceipt:
-		var text string
-		switch task.Status {
-		case state.TaskStatusCompleted:
-			text = strings.TrimSpace(task.Output)
-		case state.TaskStatusFailed:
-			text = fmt.Sprintf("Task failed: %s", task.Error)
-		case state.TaskStatusCancelled:
-			if reason := strings.TrimSpace(task.Error); reason != "" {
-				text = fmt.Sprintf("Task cancelled: %s", reason)
-			} else {
-				text = fmt.Sprintf("Task cancelled: %s", label)
-			}
-		}
-		if text == "" {
-			return
-		}
-		var sessID string
-		var turn int
-		if h.store != nil {
-			if rec, ok := h.store.Get(task.BotID); ok {
-				sessID, turn = rec.ID, rec.TurnCount
-			}
-		}
-		h.appendMessage(state.ChatMessage{BotID: task.BotID, SessionID: sessID, Turn: turn, Role: "assistant", From: "task:" + label, Text: text, Stage: TaskStageRef(task), Tools: task.Tools, DurationMs: task.DurationMs, CostUSD: task.CostUSD, InputTokens: task.InputTokens, OutputTokens: task.OutputTokens})
+		_ = h.appendTaskDirectReceipt(task, label)
 	case state.TaskDeliveryWake:
+		surfacedDirect := false
+		if h.isBotLaneBusy(task.BotID) && strings.TrimSpace(task.RippleID) == "" && strings.TrimSpace(task.ReplyToBotID) == "" {
+			surfacedDirect = h.appendTaskDirectReceipt(task, label)
+		}
 		var summary string
 		switch task.Status {
 		case state.TaskStatusCompleted:
@@ -3573,6 +3771,9 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 				summary += "\nOutput:\n" + body
 			}
 			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
+		}
+		if surfacedDirect {
+			summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
 		}
 		if hop >= MaxBotHopDepth {
 			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
@@ -3600,9 +3801,9 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 	case task.Kind == state.TaskKindRoutine:
 		return strings.Join([]string{"# Pebble Routine Task Guide", "- You are running an isolated background routine (`PEBBLE_TASK_KIND=routine`).", "- Execute the scheduled check concisely and return a factual summary.", "- Call `send_message` only when user notification is genuinely warranted; otherwise end cleanly without calling `send_message`.", "- Use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, etc.) when needed."}, "\n")
 	case task.RippleID != "":
-		return strings.Join([]string{"# Pebble Ripple Member Guide", "- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.", "- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).", "- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.", "- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed."}, "\n")
+		return strings.Join([]string{"# Pebble Ripple Member Guide", "- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.", "- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).", "- Whenever you need an immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)` / `request_secret` / `request_takeover` directly so the prompt reaches the user right away without waiting behind @coordinator; after calling `send_card` or `request_takeover`, end this turn so you automatically resume once the user responds.", "- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.", "- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed."}, "\n")
 	default:
-		return strings.Join([]string{"# Pebble Sub-bot Worker Guide", "- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.", "- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.", "- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, etc.) when needed. Whenever credentials, logins, OTP codes, API tokens, or `sudo` are needed, call `request_secret` directly (0600 file, `revoke` after use) instead of asking in text."}, "\n")
+		return strings.Join([]string{"# Pebble Sub-bot Worker Guide", "- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.", "- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.", "- Whenever you need user confirmation or a choice, call `send_card(kind='confirm'|'choice', ...)` directly and end your turn so the card reaches the user immediately and your task automatically resumes when the user clicks (without waiting on the parent Coordinator).", "- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `send_card`, `request_secret`, etc.) when needed. Whenever credentials, logins, OTP codes, API tokens, or `sudo` are needed, call `request_secret` directly (0600 file, `revoke` after use) instead of asking in text."}, "\n")
 	}
 }
 func roundCost(v float64) float64 { return float64(int64(v*1e6+0.5)) / 1e6 }
