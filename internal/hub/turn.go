@@ -2550,6 +2550,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if modelToSave == "" {
 			modelToSave = bot.Model
 		}
+		harness.EnsureUsageCost(modelToSave, &res.Usage)
 		touchAtTime := h.now().UTC()
 		touchAtRFC3339, hasLLMUsage, harnessSwitchedMidFlight, modelSwitchedMidFlight := touchAtTime.Format(time.RFC3339), actualContextTokens > 0 || res.Usage.InputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0, false, false
 		if genChanged {

@@ -204,6 +204,9 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	if err != nil {
 		return res, err
 	}
+	if res != nil {
+		harness.EnsureUsageCost(cmp.Or(strings.TrimSpace(res.Model), strings.TrimSpace(bot.Model)), &res.Usage)
+	}
 	toolMu.Lock()
 	res.Tools = formatToolCounts(toolOrder, toolCounts)
 	toolMu.Unlock()
