@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
@@ -316,6 +317,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 			}
 		}
 	}
+	sts = compactBotStatusPreviews(sts)
 
 	tasksByBot := make(map[string][]state.BotTask, len(sts))
 	ripplesByBot := make(map[string][]state.Ripple, len(sts))
@@ -492,7 +494,32 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 	return resp, nil
 }
 
-const bootstrapTerminalTaskTextLimit = 512
+const (
+	bootstrapTerminalTaskTextLimit = 512
+	botPreviewMessageTextLimit     = 300
+)
+
+func compactBotStatusPreviews(sts []hub.BotStatus) []hub.BotStatus {
+	if len(sts) == 0 {
+		return sts
+	}
+	out := make([]hub.BotStatus, len(sts))
+	copy(out, sts)
+	for i := range out {
+		if out[i].LastMessage == nil {
+			continue
+		}
+		cp := *out[i].LastMessage
+		cp.Text = truncateRunesWithEllipsis(cp.Text, botPreviewMessageTextLimit)
+		cp.Tools = nil
+		cp.Card = nil
+		cp.NextSteps = nil
+		cp.Stage = nil
+		cp.Rotation = nil
+		out[i].LastMessage = &cp
+	}
+	return out
+}
 
 func isTerminalTaskStatus(status string) bool {
 	switch status {

@@ -118,6 +118,30 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
+func manifestETag(m *syncer.Manifest) string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, m.HostID)
+	for _, f := range m.Files {
+		_, _ = io.WriteString(h, "\x00")
+		_, _ = io.WriteString(h, f.Path)
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, f.SHA256)
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, strconv.FormatInt(f.Size, 10))
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, strconv.FormatInt(f.ModTimeUnix, 10))
+		if f.Deleted {
+			_, _ = io.WriteString(h, "|D")
+		}
+		if len(f.VC) > 0 {
+			_, _ = io.WriteString(h, "|")
+			_, _ = io.WriteString(h, f.VC.MarshalJSONString())
+		}
+	}
+	sum := h.Sum(nil)
+	return "W/\"" + hex.EncodeToString(sum[:16]) + "\""
+}
+
 func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
 		return
@@ -131,6 +155,13 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 	m, err := svc.BuildManifestCoalesced(s.hub.Config().ProjectRoot, s.hub.Store(), includeMedia)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	etag := manifestETag(m)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	writeJSON(w, http.StatusOK, m)

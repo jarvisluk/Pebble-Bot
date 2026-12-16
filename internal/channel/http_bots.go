@@ -35,6 +35,7 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	sts = compactBotStatusPreviews(sts)
 	writeJSON(w, http.StatusOK, map[string]any{"bots": sts, "server": s.serverInfoForRequest(r), "botPreviewsIncluded": true})
 }
 func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {

@@ -4,10 +4,13 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -229,5 +232,57 @@ func TestBuildManifestCoalescedMicroCacheAndInvalidation(t *testing.T) {
 	tbMust(t, err)
 	if m3 == m1 || len(m3.Files) != 2 {
 		t.Fatalf("expected invalidated manifest rebuild with 2 files, got samePtr=%v count=%d", m3 == m1, len(m3.Files))
+	}
+
+	// Derive media=0 from warm media=1 cache without extra media files.
+	mediaFile := filepath.Join(root, config.DefaultMediaRelDir, "pic.png")
+	tbMust(t, os.MkdirAll(filepath.Dir(mediaFile), 0o755))
+	tbMust(t, os.WriteFile(mediaFile, []byte("png"), 0o644))
+	svc.InvalidateManifestCache()
+	mWithMedia, err := svc.BuildManifestCoalesced(root, st, true)
+	tbMust(t, err)
+	if len(mWithMedia.Files) != 3 {
+		t.Fatalf("expected 3 files with media, got %d", len(mWithMedia.Files))
+	}
+	mNoMedia, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if len(mNoMedia.Files) != 2 {
+		t.Fatalf("expected 2 files derived without media, got %d", len(mNoMedia.Files))
+	}
+}
+
+func TestFetchPeerManifestConditional304(t *testing.T) {
+	t.Parallel()
+	const etag = `W/"manifest-etag-v1"`
+	var hits, notModHits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			notModHits++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(Manifest{
+			HostID: "peer-1",
+			Files:  []FileEntry{{Path: "workspaces/alpha/a.md", SHA256: "abc", Size: 3}},
+		})
+	}))
+	defer ts.Close()
+
+	svc := New(&config.HubConfig{})
+	m1, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok")
+	tbMust(t, err)
+	if m1.HostID != "peer-1" || len(m1.Files) != 1 {
+		t.Fatalf("unexpected m1: %+v", m1)
+	}
+	m2, err := svc.fetchPeerManifest(context.Background(), ts.Client(), ts.URL, "tok")
+	tbMust(t, err)
+	if m2.HostID != "peer-1" || len(m2.Files) != 1 {
+		t.Fatalf("unexpected m2 from 304 cache: %+v", m2)
+	}
+	if hits != 2 || notModHits != 1 {
+		t.Fatalf("expected 2 hits with 1 304 Not Modified, got hits=%d notModHits=%d", hits, notModHits)
 	}
 }

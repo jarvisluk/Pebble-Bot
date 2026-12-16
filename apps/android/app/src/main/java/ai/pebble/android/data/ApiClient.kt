@@ -252,6 +252,40 @@ class ApiClient(val base: String, val token: String) {
     suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = call("/api/bots/${encodeURIComponent(botId)}/files/content?path=${encodeURIComponent(path)}"); suspend fun issueWorkspaceFileTicket(botId: String, path: String): WorkspaceFileTicketResp = call("/api/bots/${encodeURIComponent(botId)}/files/ticket", method = "POST", body = mapOf("path" to path))
     fun workspaceFileRawUrl(botId: String, path: String, ticket: String, download: Boolean = false): String { val qs = buildString { append("path=").append(encodeURIComponent(path)); append("&ticket=").append(encodeURIComponent(ticket)); if (download) append("&download=1") }; return "$base/api/bots/${encodeURIComponent(botId)}/files/raw?$qs" }
     suspend fun downloadWorkspaceFileToTemp(cacheDir: java.io.File, botId: String, path: String, fileName: String): java.io.File = withContext(Dispatchers.IO) { val tk = issueWorkspaceFileTicket(botId, path); val url = workspaceFileRawUrl(botId, path, tk.ticket, download = true); val bytes = rawBytes(url, requireSameOrigin = true); val destDir = java.io.File(cacheDir, "pebble-files").apply { mkdirs() }; val safeName = sanitizeTempFileName(fileName, fallback = "file"); val dest = java.io.File(destDir, safeName); val destDirCanon = destDir.canonicalPath; val destCanon = dest.canonicalPath; if (!destCanon.startsWith("$destDirCanon${java.io.File.separator}")) { throw IOException("Invalid temp file path") }; dest.writeBytes(bytes); dest }
+    sealed class ProjectsFetchResult {
+        data class NotModified(val etag: String) : ProjectsFetchResult()
+        data class Modified(val projects: List<ProjectView>, val etag: String) : ProjectsFetchResult()
+    }
+    suspend fun listProjectsConditional(ifNoneMatch: String = ""): ProjectsFetchResult = withContext(Dispatchers.IO) {
+        val path = "/api/projects"
+        val target = resolveRequestTarget(path)
+        val builder = attachClientHeaders(Request.Builder().url(target.url))
+        if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+        if (ifNoneMatch.isNotEmpty()) { builder.header("If-None-Match", ifNoneMatch) }
+        val request = builder.get().build()
+        try {
+            SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
+                val code = resp.code
+                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
+                val responseEtag = resp.header("ETag").orEmpty()
+                if (code == 304) { return@withContext ProjectsFetchResult.NotModified(etag = responseEtag.ifEmpty { ifNoneMatch }) }
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (code !in 200..299) {
+                    val details = parseHubErrorDetails(bytes)
+                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
+                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+                }
+                val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+                val decoded = HubJson.decodeFromString<ProjectsResp>(text)
+                ProjectsFetchResult.Modified(projects = decoded.projects, etag = responseEtag)
+            }
+        } catch (e: Throwable) {
+            if (e !is HubException && e !is CancellationException) {
+                logApiFailure("GET", path, error = e)
+            }
+            throw e
+        }
+    }
     suspend fun listProjects(): ProjectsResp = call("/api/projects"); suspend fun getProject(id: String): ProjectView = call("/api/projects/${encodeURIComponent(id)}"); suspend fun createProject(req: CreateProjectRequest): ProjectView = call("/api/projects", method = "POST", body = req.toBodyMap(), longTimeout = true)
     suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView = withContext(Dispatchers.IO) { val text = rawText("/api/projects/${encodeURIComponent(id)}", method = "PATCH", body = req.toBodyMap()).ifBlank { "{}" }; val obj = HubJson.parseToJsonElement(text).jsonObject; if (obj["config"] is JsonObject) { HubJson.decodeFromJsonElement(obj) } else { ProjectView(config = HubJson.decodeFromJsonElement(obj)) } }
     suspend fun deleteProject(id: String, deleteMirror: Boolean = false) { val qs = if (deleteMirror) "?deleteMirror=true" else ""; rawText("/api/projects/${encodeURIComponent(id)}$qs", method = "DELETE") }

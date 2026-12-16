@@ -63,7 +63,15 @@ type manifestCacheEntry struct {
 	expiresAt time.Time
 }
 
-const defaultManifestCacheTTL = 2500 * time.Millisecond
+type peerManifestCacheEntry struct {
+	etag     string
+	manifest Manifest
+}
+
+const (
+	defaultManifestCacheTTL   = 2500 * time.Millisecond
+	peerManifestCacheMaxPeers = 64
+)
 
 type peerOversizedSkipKey struct {
 	peerBase string
@@ -95,6 +103,7 @@ type Syncer struct {
 	peerPullMu        map[string]*sync.Mutex
 	peerGzipOK        map[string]bool
 	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
+	peerManifestCache map[string]peerManifestCacheEntry
 	manifestFlight    map[string]*manifestFlightCall
 	manifestCache     map[string]manifestCacheEntry
 	manifestCacheGen  uint64
@@ -220,6 +229,13 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 		s.mu.Unlock()
 		return cached.m, nil
 	}
+	if !includeMedia {
+		if mediaCached, ok := s.manifestCache[projectRoot+"|media=1"]; ok && mediaCached.m != nil && now.Before(mediaCached.expiresAt) {
+			derived := filterManifestExcludeMedia(mediaCached.m)
+			s.mu.Unlock()
+			return derived, nil
+		}
+	}
 	if s.manifestFlight == nil {
 		s.manifestFlight = make(map[string]*manifestFlightCall)
 	}
@@ -249,6 +265,79 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 	s.mu.Unlock()
 	close(call.done)
 	return call.m, call.err
+}
+
+func filterManifestExcludeMedia(src *Manifest) *Manifest {
+	if src == nil {
+		return nil
+	}
+	mediaPrefix := config.DefaultMediaRelDir + "/"
+	filtered := make([]FileEntry, 0, len(src.Files))
+	for _, f := range src.Files {
+		if !strings.HasPrefix(f.Path, mediaPrefix) {
+			filtered = append(filtered, f)
+		}
+	}
+	return &Manifest{
+		HostID:      src.HostID,
+		GeneratedAt: src.GeneratedAt,
+		Files:       filtered,
+	}
+}
+
+func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, token string) (Manifest, error) {
+	targetURL := base + "/api/sync/manifest?media=1"
+	s.mu.Lock()
+	cached, hasCached := s.peerManifestCache[base]
+	s.mu.Unlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if hasCached && cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer resp.Body.Close()
+	s.recordPeerGzip(base, resp)
+
+	if resp.StatusCode == http.StatusNotModified && hasCached {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" && etag != cached.etag {
+			s.mu.Lock()
+			if s.peerManifestCache == nil {
+				s.peerManifestCache = make(map[string]peerManifestCacheEntry)
+			}
+			cached.etag = etag
+			s.peerManifestCache[base] = cached
+			s.mu.Unlock()
+		}
+		return cached.manifest, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return Manifest{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var m Manifest
+	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
+		return Manifest{}, err
+	}
+	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+		s.mu.Lock()
+		if s.peerManifestCache == nil || len(s.peerManifestCache) >= peerManifestCacheMaxPeers {
+			s.peerManifestCache = make(map[string]peerManifestCacheEntry)
+		}
+		s.peerManifestCache[base] = peerManifestCacheEntry{etag: etag, manifest: m}
+		s.mu.Unlock()
+	}
+	return m, nil
 }
 func (s *Syncer) Status() SyncStatus {
 	s.mu.Lock()
@@ -305,7 +394,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	fetchWG.Add(1)
 	go func() {
 		defer fetchWG.Done()
-		manifestErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok)
 	}()
 	fetchWG.Wait()
 	if portableErr != nil {
@@ -582,7 +671,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	}()
 	go func() {
 		defer prepWG.Done()
-		manifestErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/manifest?media=1", tok, nil, &remoteManifest)
+		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok)
 	}()
 	go func() {
 		defer prepWG.Done()
