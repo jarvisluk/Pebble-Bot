@@ -165,4 +165,83 @@ func TestDesktopSharingSettingsAndRemotePeerPermissionsProxy(t *testing.T) {
 		tbFailIf(t, p.IsClientDevice == nil || *p.IsClientDevice, "mobile client must see isClientDevice=false for desktop peer %s, got %v", p.ID, p.IsClientDevice)
 	}
 }
+func TestMeshPeersOfflineStabilityVisibilityAndRemove(t *testing.T) {
+	t.Parallel()
+	srv, h := newTestServer(
+		t,
+		`{
+		"http":{"apiToken":"tok"},
+		"sync":{
+			"priority":20,
+			"peers":[
+				{"id":"predator","label":"Predator","url":"http://127.0.0.1:19991","priority":10},
+				{"id":"nas-box","label":"NAS","url":"http://127.0.0.1:19992","priority":30}
+			]
+		},
+		"bots":[{"id":"ops","name":"Ops"}]
+	}`,
+	)
+	mux, selfHostID := srv.srv.Handler, h.HostID()
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		r.Host = "127.0.0.1:3789"
+		r.Header.Set("Origin", "http://127.0.0.1:3789")
+		r.Header.Set("Authorization", "Bearer tok")
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, r)
+		return rr
+	}
+	type statusPayload struct {
+		Peers           []meshPeerView `json:"peers"`
+		DeviceOrder     []string       `json:"deviceOrder"`
+		OnDemandDevices []string       `json:"onDemandDevices"`
+	}
+	fetchStatus := func() statusPayload {
+		rec := doReq(http.MethodGet, "/api/cluster/status", "")
+		tbLazyF(t, rec.Code != http.StatusOK, "GET /api/cluster/status = %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
+		var st statusPayload
+		tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &st), "decode status: %v")
+		return st
+	}
+
+	// 1. Cold-start before deviceOrder is saved: offline predator (sync.priority=10) still ranks before online self (sync.priority=20).
+	st0 := fetchStatus()
+	tbFailIf(t, len(st0.Peers) < 3 || st0.Peers[0].ID != "predator" || st0.Peers[0].Online || st0.Peers[1].ID != selfHostID || !st0.Peers[1].Online || st0.Peers[2].ID != "nas-box" || st0.Peers[2].Online, "expected cold-start order [predator(offline), %s(online), nas-box(offline)], got %+v", selfHostID, st0.Peers)
+
+	// 2. Persist explicit order including an offline-only scheduled node ("ghost-node") and two on_demand devices (offline before online).
+	onDemand := []string{"offline-od", "nas-box"}
+	tbMustf(t, tbDrop1(h.SetMeshDeviceSchedule([]string{"ghost-node", "predator", selfHostID}, &onDemand)), "SetMeshDeviceSchedule: %v")
+	st1 := fetchStatus()
+	autoIDs := make([]string, 0, 3)
+	onDemandIDs := make([]string, 0, 2)
+	byID := make(map[string]meshPeerView, len(st1.Peers))
+	for _, p := range st1.Peers {
+		byID[p.ID] = p
+		switch p.ScheduleMode {
+		case "auto":
+			autoIDs = append(autoIDs, p.ID)
+		case protocol.PeerPriorityOnDemand:
+			onDemandIDs = append(onDemandIDs, p.ID)
+		}
+	}
+	tbFailIf(t, !slices.Equal(autoIDs, []string{"ghost-node", "predator", selfHostID}), "expected offline scheduled device ghost-node visible at rank #1, got auto=%v", autoIDs)
+	tbFailIf(t, byID["ghost-node"].Online || !byID["ghost-node"].CanRemove || byID["ghost-node"].ScheduleRank != 1, "unexpected offline scheduled peer view: %+v", byID["ghost-node"])
+	tbFailIf(t, !slices.Equal(onDemandIDs, []string{"offline-od", "nas-box"}), "expected on_demand order preserved regardless of online state, got %v", onDemandIDs)
+
+	// 3. Reordering with a partial payload omitting offline devices preserves them instead of dropping them.
+	recPartial := doReq(http.MethodPost, "/api/mesh/devices/order", `{"deviceOrder":["`+selfHostID+`","predator"],"onDemandDevices":["nas-box"]}`)
+	tbLazyF(t, recPartial.Code != http.StatusOK, "POST /api/mesh/devices/order partial = %d %s", func() []any { return []any{recPartial.Code, recPartial.Body.String()} })
+	st2 := fetchStatus()
+	tbFailIf(t, !slices.Equal(st2.DeviceOrder, []string{selfHostID, "predator", "ghost-node"}), "expected omitted offline ghost-node preserved in deviceOrder, got %v", st2.DeviceOrder)
+	tbFailIf(t, !slices.Equal(st2.OnDemandDevices, []string{"nas-box", "offline-od"}), "expected omitted offline-od preserved in onDemandDevices, got %v", st2.OnDemandDevices)
+
+	// 4. Explicitly removing a host prunes it from deviceOrder so it does not linger as an offline ghost.
+	recRemove := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"ghost-node","confirmLocalAuth":true}`)
+	tbLazyF(t, recRemove.Code != http.StatusOK, "POST /api/cluster/hosts/remove = %d %s", func() []any { return []any{recRemove.Code, recRemove.Body.String()} })
+	st3 := fetchStatus()
+	tbFailIf(t, slices.Contains(st3.DeviceOrder, "ghost-node"), "removed host must be pruned from deviceOrder, got %v", st3.DeviceOrder)
+	for _, p := range st3.Peers {
+		tbFailIf(t, p.ID == "ghost-node", "removed host must not linger in peers list: %+v", st3.Peers)
+	}
+}
 func boolPtr(v bool) *bool { return &v }

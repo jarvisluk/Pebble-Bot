@@ -129,6 +129,7 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		sched = s.hub.MeshDeviceScheduleSnapshot()
 	}
 	peers, seenKeys, nodeHarnesses := make([]meshPeerView, 0, len(hosts)+len(nodesOut)), make(map[string]bool, len(hosts)+len(nodesOut)), nodeReadyHarnesses(nodesOut, capsByPeerID)
+	hostSyncPriority := make(map[string]int, len(hosts))
 	for _, h := range hosts {
 		id := strings.TrimSpace(h.HostID)
 		if id == "" {
@@ -136,6 +137,9 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		}
 		key := strings.ToLower(id)
 		seenKeys[key] = true
+		if h.Priority > 0 {
+			hostSyncPriority[key] = h.Priority
+		}
 		view := meshPeerView{ID: id, Name: strings.TrimSpace(h.Name), IsSelf: h.IsSelf, Online: h.Online, OS: h.OS, Arch: h.Arch, Version: h.Version, Commit: h.Commit, InstallKind: h.InstallKind, MinPeerVersion: h.MinPeerVersion, UpdateState: h.UpdateState, SelfBundleSupported: h.SelfBundleSupported, CompatStatus: h.CompatStatus, CompatReason: h.CompatReason, RequiredVersion: h.RequiredVersion, PriorityTier: h.PriorityTier, PriorityWeight: h.PriorityWeight, OnBattery: h.OnBattery, ActiveTaskCount: h.ActiveTaskCount, AllowPeerView: h.AllowPeerView, AllowPeerControl: h.AllowPeerControl, AllowPeerIntranet: h.AllowPeerIntranet, SourceKind: "host", CanRemove: !h.IsSelf, Harnesses: append([]string(nil), h.Harnesses...), ActiveBots: h.ActiveBots, LastSyncAt: h.LastSyncAt}
 		if view.Name = cmp.Or(view.Name, id); h.IsSelf {
 			view.DesktopTarget = "local"
@@ -200,6 +204,29 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		seenKeys[key] = true
 		peers = append(peers, meshPeerView{ID: id, Name: c.DisplayName(), IsSelf: false, Online: c.Online, PriorityTier: c.PriorityTier, PriorityWeight: c.PriorityWeight, OnBattery: c.OnBattery, ActiveTaskCount: c.ActiveTasks, RTTMs: c.RTTMs, AllowPeerView: c.HasDesktop, AllowPeerControl: c.HasDesktop, AllowPeerIntranet: true, DesktopTarget: id, SourceKind: "mesh", CanRemove: false, Workspaces: workspaceCapsToAny(c.Workspaces), Harnesses: c.ReadyHarnesses(), InstalledBins: append([]string(nil), c.InstalledBins...), EmbeddingModels: append([]string(nil), c.EmbeddingModels...), EmbeddingWarm: c.EmbeddingWarm, Permissions: permissionsForCap(c), ActiveBots: botsByDevice[id]})
 	}
+	appendOfflineScheduled := func(ids []string) {
+		for _, raw := range ids {
+			id := strings.TrimSpace(raw)
+			if id == "" || strings.EqualFold(id, "local") {
+				continue
+			}
+			key := strings.ToLower(id)
+			if seenKeys[key] {
+				continue
+			}
+			seenKeys[key] = true
+			peers = append(peers, meshPeerView{
+				ID:         id,
+				Name:       id,
+				IsSelf:     false,
+				Online:     false,
+				SourceKind: "schedule",
+				CanRemove:  true,
+			})
+		}
+	}
+	appendOfflineScheduled(sched.DeviceOrder)
+	appendOfflineScheduled(sched.OnDemandDevices)
 	orderRank := make(map[string]int, len(sched.DeviceOrder))
 	for i, id := range sched.DeviceOrder {
 		key := strings.ToLower(strings.TrimSpace(id))
@@ -212,7 +239,8 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		orderRank[key] = i
 	}
 	onDemandSet := make(map[string]bool, len(sched.OnDemandDevices))
-	for _, id := range sched.OnDemandDevices {
+	onDemandRank := make(map[string]int, len(sched.OnDemandDevices))
+	for i, id := range sched.OnDemandDevices {
 		key := strings.ToLower(strings.TrimSpace(id))
 		if key == "" {
 			continue
@@ -221,6 +249,9 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 			key = strings.ToLower(strings.TrimSpace(selfHostID))
 		}
 		onDemandSet[key] = true
+		if _, exists := onDemandRank[key]; !exists {
+			onDemandRank[key] = i
+		}
 	}
 	for i := range peers {
 		p := peers[i]
@@ -259,14 +290,20 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		if ba, bb := modeBucket(a.ScheduleMode), modeBucket(b.ScheduleMode); ba != bb {
 			return ba < bb
 		}
+		ka, kb := strings.ToLower(a.ID), strings.ToLower(b.ID)
 		if a.ScheduleMode == "auto" {
-			ra, oka := orderRank[strings.ToLower(a.ID)]
-			rb, okb := orderRank[strings.ToLower(b.ID)]
+			ra, oka := orderRank[ka]
+			rb, okb := orderRank[kb]
 			if oka != okb {
 				return oka
 			}
 			if oka && ra != rb {
 				return ra < rb
+			}
+			pa, okpa := hostSyncPriority[ka]
+			pb, okpb := hostSyncPriority[kb]
+			if okpa && okpb && pa != pb {
+				return pa < pb
 			}
 			if a.PriorityWeight != b.PriorityWeight {
 				return a.PriorityWeight > b.PriorityWeight
@@ -274,15 +311,22 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 			if a.IsSelf != b.IsSelf {
 				return a.IsSelf
 			}
-			return strings.ToLower(a.ID) < strings.ToLower(b.ID)
+			return ka < kb
 		}
-		if a.Online != b.Online {
-			return a.Online
+		if a.ScheduleMode == protocol.PeerPriorityOnDemand {
+			ra, oka := onDemandRank[ka]
+			rb, okb := onDemandRank[kb]
+			if oka != okb {
+				return oka
+			}
+			if oka && ra != rb {
+				return ra < rb
+			}
 		}
 		if a.IsSelf != b.IsSelf {
 			return a.IsSelf
 		}
-		return strings.ToLower(a.ID) < strings.ToLower(b.ID)
+		return ka < kb
 	})
 	rank := 1
 	for i := range peers {
@@ -410,13 +454,53 @@ func (s *HTTPServer) handleMeshDevicesOrder(w http.ResponseWriter, r *http.Reque
 		f := filterWritable(*body.OnDemandDevices)
 		filteredOnDemandPtr = &f
 	}
+	selfHostID := s.selfHostID()
+	curSched := s.hub.MeshDeviceScheduleSnapshot()
+	canonKey := func(raw string) string {
+		id := strings.TrimSpace(raw)
+		if strings.EqualFold(id, "local") && selfHostID != "" {
+			id = selfHostID
+		}
+		return strings.ToLower(id)
+	}
+	seenInNext := make(map[string]bool, len(filteredOrder)+len(curSched.OnDemandDevices))
+	for _, id := range filteredOrder {
+		if k := canonKey(id); k != "" {
+			seenInNext[k] = true
+		}
+	}
+	effectiveOnDemand := curSched.OnDemandDevices
+	if filteredOnDemandPtr != nil {
+		effectiveOnDemand = *filteredOnDemandPtr
+	}
+	for _, id := range effectiveOnDemand {
+		if k := canonKey(id); k != "" {
+			seenInNext[k] = true
+		}
+	}
+	for _, prevID := range curSched.DeviceOrder {
+		if k := canonKey(prevID); k != "" && !seenInNext[k] && !clientOnlySet[k] {
+			seenInNext[k] = true
+			filteredOrder = append(filteredOrder, prevID)
+		}
+	}
+	if filteredOnDemandPtr != nil {
+		preserved := *filteredOnDemandPtr
+		for _, prevID := range curSched.OnDemandDevices {
+			if k := canonKey(prevID); k != "" && !seenInNext[k] && !clientOnlySet[k] {
+				seenInNext[k] = true
+				preserved = append(preserved, prevID)
+			}
+		}
+		filteredOnDemandPtr = &preserved
+	}
 	sched, err := s.hub.SetMeshDeviceSchedule(filteredOrder, filteredOnDemandPtr)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if len(filteredOrder) > 0 {
-		_ = s.hub.ReorderClusterHosts(s.selfHostID(), filteredOrder)
+	if len(sched.DeviceOrder) > 0 {
+		_ = s.hub.ReorderClusterHosts(selfHostID, sched.DeviceOrder)
 	}
 	deviceOrder := sched.DeviceOrder
 	if deviceOrder == nil {

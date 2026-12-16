@@ -507,6 +507,39 @@ func (h *Hub) SetPeerScheduleMode(peerID, mode string, knownAutoPeers []string) 
 	}
 	return h.SetMeshDeviceSchedule(nextOrder, &nextOnDemand)
 }
+func (h *Hub) RemoveDeviceFromMeshSchedule(deviceID string) error {
+	if h == nil || h.cfg == nil {
+		return nil
+	}
+	selfHostID := h.HostID()
+	targetID := canonicalizeScheduleDeviceID(deviceID, selfHostID)
+	if targetID == "" {
+		return nil
+	}
+	cur := h.MeshDeviceScheduleSnapshot()
+	found := false
+	nextOrder := make([]string, 0, len(cur.DeviceOrder))
+	for _, id := range cur.DeviceOrder {
+		if strings.EqualFold(id, targetID) {
+			found = true
+			continue
+		}
+		nextOrder = append(nextOrder, id)
+	}
+	nextOnDemand := make([]string, 0, len(cur.OnDemandDevices))
+	for _, id := range cur.OnDemandDevices {
+		if strings.EqualFold(id, targetID) {
+			found = true
+			continue
+		}
+		nextOnDemand = append(nextOnDemand, id)
+	}
+	if !found {
+		return nil
+	}
+	_, err := h.SetMeshDeviceSchedule(nextOrder, &nextOnDemand)
+	return err
+}
 func (h *Hub) applyMeshScheduleToPeers(peers []execplane.PeerCapability) []execplane.PeerCapability {
 	if h == nil || len(peers) == 0 {
 		return peers
