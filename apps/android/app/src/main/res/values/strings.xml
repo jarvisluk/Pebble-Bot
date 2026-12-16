@@ -37,4 +37,15 @@
     <string name="desk_screenshot">Take Screenshot</string>
     <string name="desk_screenshot_saved">Screenshot saved to Pictures/Pebble</string>
     <string name="desk_screenshot_failed">Failed to capture screenshot</string>
+    <string name="desk_view_only">View-Only Mode</string>
+    <string name="desk_view_only_badge">View Only</string>
+    <string name="desk_type_clipboard">Type Clipboard</string>
+    <string name="desk_type_clipboard_sent">Typed clipboard text</string>
+    <string name="desk_release_stuck_keys">Release Stuck Keys</string>
+    <string name="desk_keys_released">Released all keys</string>
+    <string name="desk_refresh_stream">Refresh Stream</string>
+    <string name="desk_stream_refreshed">Refreshing stream…</string>
+    <string name="desk_stats_hud">Stats HUD</string>
+    <string name="desk_info_rtt">Latency</string>
+    <string name="desk_accessory_bar">Function Key Bar</string>
 </resources>

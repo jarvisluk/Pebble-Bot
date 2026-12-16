@@ -114,4 +114,21 @@ func TestMacOSNativeInputRelativeMouseStylusAndGestures(t *testing.T) {
 	if err := eng.SendInput(context.Background(), UnifiedInput{Kind: "gesture", Gesture: "unknown_gesture"}); err == nil {
 		t.Fatalf("expected error for unknown gesture")
 	}
+
+	// 4. Engine.ReleaseAll unconditionally clears all modifiers plus tracked held keys/buttons.
+	var flagsCount int
+	macNativeOpsMu.Lock()
+	macNativeOps.postFlagsChanged = func(keyCode uint16, flags uint64) error {
+		if flags == 0 {
+			flagsCount++
+		}
+		return nil
+	}
+	macNativeOpsMu.Unlock()
+	if err := eng.ReleaseAll(context.Background()); err != nil {
+		t.Fatalf("ReleaseAll failed: %v", err)
+	}
+	if flagsCount != 8 {
+		t.Fatalf("expected ReleaseAll to release all 8 modifier keycodes, got %d", flagsCount)
+	}
 }

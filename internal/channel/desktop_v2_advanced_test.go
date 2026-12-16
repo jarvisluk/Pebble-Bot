@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -624,6 +625,8 @@ func TestDesktopV2ControlSecurityGuardsAndRelativeCoalescing(t *testing.T) {
 		{Type: "resize_display", ID: 2, Width: 1024, Height: 768, Scale: 1},
 		{Type: "curtain", ID: 3, Enabled: &tTrue},
 		{Type: "wake_unlock", ID: 4},
+		{Type: "type_text", ID: 5, Text: "hello"},
+		{Type: "release_all", ID: 6},
 	}
 	for _, cmd := range cmds {
 		b, _ := json.Marshal(cmd)
@@ -643,5 +646,373 @@ func TestDesktopV2ControlSecurityGuardsAndRelativeCoalescing(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestDesktopV2FilesPeerProxyParity(t *testing.T) {
+	t.Parallel()
+	peerTransferDir := t.TempDir()
+	peerSrv, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "peer-files-tok"},
+		"desktop": {"allowPeerView": true, "allowPeerControl": true},
+		"bots": [{"id": "p", "name": "P"}]
+	}`)
+	peerSrv.v2LocalHooks = &desktopV2LocalHooks{transferDir: peerTransferDir}
+	peerTS := httptest.NewServer(peerSrv.srv.Handler)
+	defer peerTS.Close()
+
+	roPeerSrv, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "ro-peer-tok"},
+		"desktop": {"allowPeerView": true, "allowPeerControl": false},
+		"bots": [{"id": "r", "name": "R"}]
+	}`)
+	roPeerSrv.v2LocalHooks = &desktopV2LocalHooks{transferDir: t.TempDir()}
+	roPeerTS := httptest.NewServer(roPeerSrv.srv.Handler)
+	defer roPeerTS.Close()
+
+	activeSrv, _ := newTestServer(t, fmt.Sprintf(`{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "active-files-tok"},
+		"bots": [{"id": "a", "name": "A"}],
+		"sync": {
+			"peers": [
+				{"id": "mac-mini", "label": "Mac Mini", "url": %q, "token": "peer-files-tok"},
+				{"id": "mac-ro", "label": "Mac RO", "url": %q, "token": "ro-peer-tok"}
+			]
+		}
+	}`, peerTS.URL, roPeerTS.URL))
+	activeTS := httptest.NewServer(activeSrv.srv.Handler)
+	defer activeTS.Close()
+
+	authHeader := "Bearer active-files-tok"
+
+	// 1. Multipart upload via ?target=peer:mac-mini -> proxies to /api/peer/desktop/v2/files/upload.
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "proxied.txt")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	_, _ = fw.Write([]byte("proxied multipart body"))
+	_ = mw.Close()
+
+	upReq, _ := http.NewRequest(http.MethodPost, activeTS.URL+"/api/desktop/v2/files/upload?target=peer:mac-mini", &mpBuf)
+	upReq.Header.Set("Authorization", authHeader)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("peer multipart upload: %v", err)
+	}
+	var upBody struct {
+		OK   bool   `json:"ok"`
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}
+	_ = json.NewDecoder(upResp.Body).Decode(&upBody)
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusOK || !upBody.OK || upBody.Name != "proxied.txt" || upBody.Size != 22 {
+		t.Fatalf("unexpected peer multipart upload: status=%d body=%+v", upResp.StatusCode, upBody)
+	}
+
+	// 2. Raw upload via ?target=host:mac-mini with X-Filename header.
+	rawReq, _ := http.NewRequest(http.MethodPost, activeTS.URL+"/api/desktop/v2/files/upload?target=host:mac-mini", strings.NewReader("raw-peer-data"))
+	rawReq.Header.Set("Authorization", authHeader)
+	rawReq.Header.Set("X-Filename", "raw.bin")
+	rawReq.Header.Set("Content-Type", "application/octet-stream")
+	rawResp, err := http.DefaultClient.Do(rawReq)
+	if err != nil {
+		t.Fatalf("peer raw upload: %v", err)
+	}
+	rawResp.Body.Close()
+	if rawResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for peer raw upload, got %d", rawResp.StatusCode)
+	}
+
+	// 3. List via ?target=peer:mac-mini returns both uploaded files on peer.
+	listReq, _ := http.NewRequest(http.MethodGet, activeTS.URL+"/api/desktop/v2/files/list?target=peer:mac-mini", nil)
+	listReq.Header.Set("Authorization", authHeader)
+	listResp, err := http.DefaultClient.Do(listReq)
+	if err != nil {
+		t.Fatalf("peer list: %v", err)
+	}
+	var listBody struct {
+		OK    bool                 `json:"ok"`
+		Files []v2TransferFileInfo `json:"files"`
+	}
+	_ = json.NewDecoder(listResp.Body).Decode(&listBody)
+	listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK || !listBody.OK || len(listBody.Files) != 2 {
+		t.Fatalf("unexpected peer list: status=%d body=%+v", listResp.StatusCode, listBody)
+	}
+
+	// 4. Download via ?target=peer:mac-mini preserves Content-Disposition & X-Content-Type-Options.
+	dlReq, _ := http.NewRequest(http.MethodGet, activeTS.URL+"/api/desktop/v2/files/download?target=peer:mac-mini&name="+url.QueryEscape("proxied.txt"), nil)
+	dlReq.Header.Set("Authorization", authHeader)
+	dlResp, err := http.DefaultClient.Do(dlReq)
+	if err != nil {
+		t.Fatalf("peer download: %v", err)
+	}
+	dlBytes, _ := io.ReadAll(dlResp.Body)
+	dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || string(dlBytes) != "proxied multipart body" {
+		t.Fatalf("unexpected peer download: status=%d body=%q", dlResp.StatusCode, string(dlBytes))
+	}
+	if cd := dlResp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") || !strings.Contains(cd, "proxied.txt") {
+		t.Fatalf("unexpected proxied Content-Disposition: %q", cd)
+	}
+	if xcto := dlResp.Header.Get("X-Content-Type-Options"); xcto != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options=nosniff, got %q", xcto)
+	}
+
+	// 5. Read-only peer (allowPeerControl=false) rejects upload with 403 peer_control_disabled while allowing list.
+	roUpReq, _ := http.NewRequest(http.MethodPost, activeTS.URL+"/api/desktop/v2/files/upload?target=peer:mac-ro", strings.NewReader("denied"))
+	roUpReq.Header.Set("Authorization", authHeader)
+	roUpReq.Header.Set("X-Filename", "denied.txt")
+	roUpResp, err := http.DefaultClient.Do(roUpReq)
+	if err != nil {
+		t.Fatalf("ro peer upload: %v", err)
+	}
+	var roErr struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(roUpResp.Body).Decode(&roErr)
+	roUpResp.Body.Close()
+	if roUpResp.StatusCode != http.StatusForbidden || roErr.Code != ErrCodePeerControlDisabled {
+		t.Fatalf("expected 403 peer_control_disabled, got status=%d code=%q", roUpResp.StatusCode, roErr.Code)
+	}
+}
+
+func TestDesktopV2ControlTypeTextReleaseAllRefreshStreamAndPeerProxy(t *testing.T) {
+	oldCursorInterval := v2CursorPollInterval
+	v2CursorPollInterval = 25 * time.Millisecond
+	t.Cleanup(func() { v2CursorPollInterval = oldCursorInterval })
+
+	var mu sync.Mutex
+	var typedTexts []string
+	var releaseAllCalls atomic.Int32
+	var refreshStreamCalls atomic.Int32
+	activeDisp := "disp-1"
+	curtainOn := false
+
+	makeMetrics := func(dispID string) desktop.DisplayMetrics {
+		return desktop.DisplayMetrics{
+			LogicalWidth: 1920, LogicalHeight: 1080, PixelWidth: 1920, PixelHeight: 1080,
+			ActiveDisplayID: dispID,
+			Displays: []desktop.DisplayInfo{
+				{ID: "disp-1", Index: 0, Name: "Primary", Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, Primary: true, Active: dispID == "disp-1"},
+				{ID: "disp-2", Index: 1, Name: "Secondary", Width: 2560, Height: 1440, LogicalWidth: 2560, LogicalHeight: 1440, Active: dispID == "disp-2"},
+			},
+		}
+	}
+
+	peerSrv, _ := newTestServer(t, `{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "peer-ctrl-tok"},
+		"desktop": {"allowPeerView": true, "allowPeerControl": true},
+		"bots": [{"id": "p", "name": "P"}]
+	}`)
+	peerSrv.v2LocalHooks = &desktopV2LocalHooks{
+		displayMetrics: func(ctx context.Context, slot string) desktop.DisplayMetrics {
+			mu.Lock()
+			defer mu.Unlock()
+			return makeMetrics(activeDisp)
+		},
+		permissions: func(ctx context.Context, slot string) V2PermissionsState {
+			return V2PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+		sendInput: func(ctx context.Context, slot string, ev desktop.UnifiedInput) error {
+			if ev.Kind == "text" {
+				mu.Lock()
+				typedTexts = append(typedTexts, ev.Text)
+				mu.Unlock()
+			}
+			return nil
+		},
+		releaseAll: func(ctx context.Context, slot string) error {
+			releaseAllCalls.Add(1)
+			return nil
+		},
+		refreshStream: func(slot string) {
+			refreshStreamCalls.Add(1)
+		},
+		cursorShape: func() (string, bool) {
+			return "pointer", true
+		},
+		switchDisplay: func(ctx context.Context, slot, displayID string) (desktop.DisplayMetrics, error) {
+			mu.Lock()
+			activeDisp = displayID
+			mu.Unlock()
+			return makeMetrics(displayID), nil
+		},
+		resizeDisplay: func(ctx context.Context, slot string, width, height int, scale float64) (desktop.DisplayMetrics, bool, error) {
+			return desktop.DisplayMetrics{LogicalWidth: float64(width), LogicalHeight: float64(height), PixelWidth: width, PixelHeight: height, ActiveDisplayID: activeDisp}, true, nil
+		},
+		setCurtain: func(ctx context.Context, slot string, enabled bool) error {
+			mu.Lock()
+			curtainOn = enabled
+			mu.Unlock()
+			return nil
+		},
+		curtainActive: func(slot string) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return curtainOn
+		},
+	}
+	peerTS := httptest.NewServer(peerSrv.srv.Handler)
+	defer peerTS.Close()
+
+	activeSrv, _ := newTestServer(t, fmt.Sprintf(`{
+		"http": {"host": "127.0.0.1", "port": 0, "apiToken": "active-ctrl-tok"},
+		"bots": [{"id": "a", "name": "A"}],
+		"sync": {
+			"peers": [
+				{"id": "mac-mini", "label": "Mac Mini", "url": %q, "token": "peer-ctrl-tok"}
+			]
+		}
+	}`, peerTS.URL))
+	activeTS := httptest.NewServer(activeSrv.srv.Handler)
+	defer activeTS.Close()
+
+	runControlSuite := func(t *testing.T, wsURL, bearer string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + bearer}}})
+		if err != nil {
+			t.Fatalf("dial %s: %v", wsURL, err)
+		}
+		defer conn.CloseNow()
+
+		msgCh := make(chan []byte, 64)
+		go func() {
+			for {
+				_, raw, rerr := conn.Read(ctx)
+				if rerr != nil {
+					close(msgCh)
+					return
+				}
+				msgCh <- append([]byte(nil), raw...)
+			}
+		}()
+
+		waitMsg := func(desc string, match func([]byte) bool) []byte {
+			t.Helper()
+			deadline := time.After(3 * time.Second)
+			for {
+				select {
+				case raw, ok := <-msgCh:
+					if !ok {
+						t.Fatalf("ws closed while waiting for %s", desc)
+					}
+					if match(raw) {
+						return raw
+					}
+				case <-deadline:
+					t.Fatalf("timed out waiting for %s", desc)
+				}
+			}
+		}
+		sendMsg := func(v any) {
+			t.Helper()
+			b, _ := json.Marshal(v)
+			if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
+				t.Fatalf("write ws: %v", err)
+			}
+		}
+
+		// Hello + server-to-client cursor_shape push.
+		waitMsg("hello", func(b []byte) bool {
+			var m V2ControlHelloMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "hello" && len(m.Displays) == 2
+		})
+		waitMsg("cursor_shape pointer", func(b []byte) bool {
+			var m V2CursorShapeMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "cursor_shape" && m.Shape == "pointer"
+		})
+
+		// type_text: valid UTF-8 accepted.
+		sendMsg(V2ControlClientMsg{Type: "type_text", ID: 101, Text: "Hello caf\u00e9 \U0001F680"})
+		waitMsg("type_text ok", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 101 && m.OK
+		})
+
+		// type_text: empty rejected with invalid_input.
+		sendMsg(V2ControlClientMsg{Type: "type_text", ID: 102, Text: ""})
+		waitMsg("type_text empty rejected", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 102 && !m.OK && m.Code == "invalid_input"
+		})
+
+		// type_text: >4096 runes rejected with invalid_input.
+		sendMsg(V2ControlClientMsg{Type: "type_text", ID: 103, Text: strings.Repeat("a", 4097)})
+		waitMsg("type_text too long rejected", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 103 && !m.OK && m.Code == "invalid_input"
+		})
+
+		// release_all: calls ReleaseAll and replies ok.
+		beforeRel := releaseAllCalls.Load()
+		sendMsg(V2ControlClientMsg{Type: "release_all", ID: 104})
+		waitMsg("release_all ok", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 104 && m.OK
+		})
+		if releaseAllCalls.Load() != beforeRel+1 {
+			t.Fatalf("expected releaseAll called once, got delta %d", releaseAllCalls.Load()-beforeRel)
+		}
+
+		// refresh_stream: triggers RestartAll and replies ok.
+		beforeRef := refreshStreamCalls.Load()
+		sendMsg(V2ControlClientMsg{Type: "refresh_stream", ID: 105})
+		waitMsg("refresh_stream ok", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 105 && m.OK
+		})
+		if refreshStreamCalls.Load() != beforeRef+1 {
+			t.Fatalf("expected refreshStream called once, got delta %d", refreshStreamCalls.Load()-beforeRef)
+		}
+
+		// switch_display + curtain forwarded cleanly.
+		sendMsg(V2ControlClientMsg{Type: "switch_display", ID: 106, DisplayID: "disp-2"})
+		waitMsg("display_metrics disp-2", func(b []byte) bool {
+			var m V2DisplayMetricsMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "display_metrics" && m.ActiveDisplayID == "disp-2"
+		})
+		waitMsg("switch_display ok", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 106 && m.OK
+		})
+
+		tTrue := true
+		sendMsg(V2ControlClientMsg{Type: "curtain", ID: 107, Enabled: &tTrue})
+		waitMsg("screen_state curtainActive", func(b []byte) bool {
+			var m V2ScreenStateMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "screen_state" && m.CurtainActive
+		})
+		waitMsg("curtain ok", func(b []byte) bool {
+			var m V2InputAckMsg
+			return json.Unmarshal(b, &m) == nil && m.Type == "input_ack" && m.ID == 107 && m.OK
+		})
+	}
+
+	t.Run("local", func(t *testing.T) {
+		wsURL := "ws" + strings.TrimPrefix(peerTS.URL, "http") + "/api/desktop/v2/control/ws?target=local"
+		runControlSuite(t, wsURL, "peer-ctrl-tok")
+	})
+
+	t.Run("peer_proxy", func(t *testing.T) {
+		mu.Lock()
+		activeDisp = "disp-1"
+		curtainOn = false
+		mu.Unlock()
+		wsURL := "ws" + strings.TrimPrefix(activeTS.URL, "http") + "/api/desktop/v2/control/ws?target=peer:mac-mini"
+		runControlSuite(t, wsURL, "active-ctrl-tok")
+	})
+
+	mu.Lock()
+	gotTyped := len(typedTexts)
+	mu.Unlock()
+	if gotTyped != 2 {
+		t.Fatalf("expected 2 typed text invocations (local + peer proxy), got %d", gotTyped)
 	}
 }

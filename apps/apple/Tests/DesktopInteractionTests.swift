@@ -236,4 +236,78 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(client.lastClipboardImageBase64, "iVBORw0KGgo=")
         XCTAssertEqual(client.lastClipboardSeq, 1)
     }
+
+    @MainActor
+    func testControlClientV3CommandsViewOnlyAndRTT() {
+        let client = DesktopControlClient()
+        var sent: [[String: Any]] = []
+        client.connected = true
+        client.onSendControlJSONForTesting = { obj in sent.append(obj) }
+
+        XCTAssertTrue(client.sendTypeText("hello world"))
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent[0]["type"] as? String, "type_text")
+        XCTAssertEqual(sent[0]["text"] as? String, "hello world")
+        XCTAssertEqual(sent[0]["id"] as? Int, 1)
+
+        XCTAssertTrue(client.sendReleaseAll())
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent[1]["type"] as? String, "release_all")
+        XCTAssertEqual(sent[1]["id"] as? Int, 2)
+
+        XCTAssertTrue(client.sendRefreshStream())
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(sent[2]["type"] as? String, "refresh_stream")
+        XCTAssertEqual(sent[2]["id"] as? Int, 3)
+
+        let recentTs = Int64(Date().timeIntervalSince1970 * 1000) - 25
+        client.applyControlMessage(["type": "pong", "ts": recentTs])
+        XCTAssertNotNil(client.rttMs)
+        XCTAssertGreaterThanOrEqual(client.rttMs ?? -1, 0)
+        XCTAssertLessThan(client.rttMs ?? 9999, 5000)
+
+        client.viewOnly = true
+        XCTAssertFalse(client.sendInput(["kind": "click", "nx": 0.5, "ny": 0.5]))
+        XCTAssertFalse(client.sendTypeText("blocked"))
+        XCTAssertFalse(client.sendClipboardSet("blocked"))
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertTrue(client.sendReleaseAll())
+        XCTAssertTrue(client.sendRefreshStream())
+        XCTAssertEqual(sent.count, 5)
+    }
+
+    func testCrossOSSwapCmdCtrlAutoEnableAndModifierFlags() {
+        XCTAssertTrue(DesktopShortcutMapper.shouldAutoSwapCmdCtrl(localPlatform: "darwin", remotePlatform: "windows"))
+        XCTAssertTrue(DesktopShortcutMapper.shouldAutoSwapCmdCtrl(localPlatform: "darwin", remotePlatform: "linux"))
+        XCTAssertFalse(DesktopShortcutMapper.shouldAutoSwapCmdCtrl(localPlatform: "darwin", remotePlatform: "darwin"))
+        XCTAssertFalse(DesktopShortcutMapper.shouldAutoSwapCmdCtrl(localPlatform: "darwin", remotePlatform: ""))
+
+        let cmdClick: [String: Any] = ["kind": "down", "button": "left", "nx": 0.4, "ny": 0.5, "meta": true]
+        let swappedClick = DesktopShortcutMapper.translate(cmdClick, clientIsMac: true, remotePlatform: "linux", mode: .swapCmdCtrl)
+        XCTAssertEqual(swappedClick["ctrl"] as? Bool, true)
+        XCTAssertEqual(swappedClick["meta"] as? Bool, false)
+
+        let ctrlWheel: [String: Any] = ["kind": "wheel", "dx": 0, "dy": -12, "ctrl": true]
+        let swappedWheel = DesktopShortcutMapper.translate(ctrlWheel, clientIsMac: true, remotePlatform: "windows", mode: .swapCmdCtrl)
+        XCTAssertEqual(swappedWheel["meta"] as? Bool, true)
+        XCTAssertEqual(swappedWheel["ctrl"] as? Bool, false)
+    }
+
+    func testViewportEdgePanningAndTelemetryRtt() {
+        let box = CGSize(width: 800, height: 600)
+        let img = CGSize(width: 1920, height: 1080)
+        var vp = DesktopViewportState()
+        XCTAssertEqual(vp.applyingEdgePan(pointer: CGPoint(x: 5, y: 5), boxSize: box, imageSize: img), vp)
+
+        vp = vp.settingScale(2.0, boxSize: box, imageSize: img)
+        let pannedLeft = vp.applyingEdgePan(pointer: CGPoint(x: 4, y: 300), boxSize: box, imageSize: img)
+        XCTAssertGreaterThan(pannedLeft.offset.width, vp.offset.width)
+
+        let pannedRight = vp.applyingEdgePan(pointer: CGPoint(x: 796, y: 300), boxSize: box, imageSize: img)
+        XCTAssertLessThan(pannedRight.offset.width, vp.offset.width)
+
+        XCTAssertEqual(DesktopTelemetryFormat.rttText(18, live: true), "18 ms")
+        XCTAssertEqual(DesktopTelemetryFormat.rttText(nil, live: true), "—")
+        XCTAssertEqual(DesktopTelemetryFormat.rttText(18, live: false), "—")
+    }
 }

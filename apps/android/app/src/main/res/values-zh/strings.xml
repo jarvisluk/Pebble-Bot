@@ -37,4 +37,15 @@
     <string name="desk_screenshot">本地截屏</string>
     <string name="desk_screenshot_saved">截图已保存到 Pictures/Pebble</string>
     <string name="desk_screenshot_failed">截屏失败</string>
+    <string name="desk_view_only">仅查看模式</string>
+    <string name="desk_view_only_badge">仅查看</string>
+    <string name="desk_type_clipboard">键入剪贴板</string>
+    <string name="desk_type_clipboard_sent">已键入剪贴板文本</string>
+    <string name="desk_release_stuck_keys">释放卡住的按键</string>
+    <string name="desk_keys_released">已释放所有按键</string>
+    <string name="desk_refresh_stream">刷新画面</string>
+    <string name="desk_stream_refreshed">正在刷新画面…</string>
+    <string name="desk_stats_hud">性能浮窗</string>
+    <string name="desk_info_rtt">延迟</string>
+    <string name="desk_accessory_bar">功能键栏</string>
 </resources>

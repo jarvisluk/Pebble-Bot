@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/mesh"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"cmp"
 	"context"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type peerDesktopMeshStartReq struct {
@@ -548,24 +550,72 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 	if stErr != nil || !peerState.MeshEnabled {
 		return false
 	}
+	mctx, mcancel := context.WithCancel(ctx)
+	defer mcancel()
 	var writeMu sync.Mutex
+	writeRawMsg := func(typ websocket.MessageType, raw []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		wctx, wcancel := context.WithTimeout(mctx, v2ControlWriteTimeout)
+		defer wcancel()
+		return conn.Write(wctx, typ, raw)
+	}
 	writeJSONMsg := func(v any) error {
 		b, merr := json.Marshal(v)
 		if merr != nil {
 			return merr
 		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, v2ControlWriteTimeout)
+		return writeRawMsg(websocket.MessageText, b)
+	}
+	// Dial companion v2 control WS so all control commands (switch_display,
+	// resize_display, curtain, session_options, wake_unlock, type_text,
+	// release_all, refresh_stream, clipboard) and server-to-client push events
+	// (cursor_shape, display_metrics, screen_state, clipboard_data) pass through
+	// with full parity while pointer/key inputs keep the fast mesh datagram path.
+	wsEndpoint := "/api/peer/desktop/v2/control/ws" + q
+	var extraHeaders http.Header
+	if id := strings.TrimSpace(clientID); id != "" {
+		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
+	}
+	peerCtrlConn, _, peerCtrlCleanup, peerCtrlErr := s.dialPeerWebSocket(mctx, spec.HostID, wsEndpoint, extraHeaders)
+	var peerWriteMu sync.Mutex
+	forwardToPeerCtrl := func(raw []byte) error {
+		if peerCtrlConn == nil {
+			return errors.New("peer control ws unavailable")
+		}
+		peerWriteMu.Lock()
+		defer peerWriteMu.Unlock()
+		wctx, wcancel := context.WithTimeout(mctx, v2ControlWriteTimeout)
 		defer wcancel()
-		return conn.Write(wctx, websocket.MessageText, b)
+		return peerCtrlConn.Write(wctx, websocket.MessageText, raw)
+	}
+	if peerCtrlErr == nil && peerCtrlConn != nil {
+		peerCtrlConn.SetReadLimit(v2ControlReadLimit)
+		defer peerCtrlCleanup()
+		defer peerCtrlConn.CloseNow()
+		go func() {
+			defer mcancel()
+			for {
+				typ, raw, rerr := peerCtrlConn.Read(mctx)
+				if rerr != nil {
+					return
+				}
+				if werr := writeRawMsg(typ, raw); werr != nil {
+					return
+				}
+			}
+		}()
+	} else {
+		peerCtrlConn = nil
 	}
 	metrics, targetState := V2DisplayMetrics{LogicalX: peerState.Status.LogicalX, LogicalY: peerState.Status.LogicalY, LogicalWidth: peerState.Status.LogicalWidth, LogicalHeight: peerState.Status.LogicalHeight, PixelWidth: int(math.Round(peerState.Status.LogicalWidth)), PixelHeight: int(math.Round(peerState.Status.LogicalHeight))}, "live"
 	if peerState.Status.Virtual && peerState.Status.PowerState != "" && peerState.Status.PowerState != string(desktop.PowerRunning) {
 		targetState = peerState.Status.PowerState
 	}
-	if err := writeJSONMsg(V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: peerState.Status.Platform, TargetState: targetState, DisplayMetrics: metrics, InputEnabled: peerState.AllowPeerControl, Permissions: permissionsFromHostStatus(peerState.Status), Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target)}); err != nil {
-		return true
+	if peerCtrlConn == nil {
+		if err := writeJSONMsg(V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: peerState.Status.Platform, TargetState: targetState, DisplayMetrics: metrics, InputEnabled: peerState.AllowPeerControl, Permissions: permissionsFromHostStatus(peerState.Status), Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(s.normalizeCoordTarget(target)), target)}); err != nil {
+			return true
+		}
 	}
 	coordTarget := s.normalizeCoordTarget(target)
 	var clientIDMu sync.RWMutex
@@ -586,7 +636,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 	}
 	displaySlot := peerState.MeshDisplaySlot
 	var inputSeq atomic.Uint32
-	dispatcher := newInputDispatcher(ctx, func(ictx context.Context, ev desktop.UnifiedInput) error {
+	dispatcher := newInputDispatcher(mctx, func(ictx context.Context, ev desktop.UnifiedInput) error {
 		cid := getClientID()
 		if err := s.desktopCoord().AllowManualInput(coordTarget, cid); err != nil {
 			return err
@@ -611,7 +661,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 	)
 	defer dispatcher.Close()
 	for {
-		_, data, rerr := conn.Read(ctx)
+		_, data, rerr := conn.Read(mctx)
 		if rerr != nil {
 			return true
 		}
@@ -624,6 +674,9 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
 		case "blur":
 			dispatcher.EnqueueBlur()
+			if peerCtrlConn != nil {
+				_ = forwardToPeerCtrl(data)
+			}
 		case "input":
 			if msg.Event == nil {
 				continue
@@ -641,20 +694,87 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			if ev := v2EventToUnified(*msg.Event, metrics); !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
+		case "release_all":
+			dispatcher.EnqueueBlur()
+			if peerCtrlConn != nil {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
+				}
+				continue
+			}
+			if !peerState.AllowPeerControl {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "blur"}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "type_text":
+			if peerCtrlConn != nil {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
+				}
+				continue
+			}
+			if !peerState.AllowPeerControl {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if msg.Text == "" || utf8.RuneCountInString(msg.Text) > v2MaxTypeTextRunes {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: "invalid_input", Error: "text must be between 1 and 4096 characters"})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "text", Text: msg.Text}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "refresh_stream":
+			if peerCtrlConn != nil {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
+				}
+				continue
+			}
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " requires desktop v2 on peer host"})
 		case "clipboard_get":
+			if peerCtrlConn != nil {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
+				}
+				continue
+			}
 			var resp peerDesktopMeshClipboardResp
-			if cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "get", Slot: spec.VirtualSlot}, &resp); cerr != nil {
+			if cerr := s.callPeerDesktopJSON(mctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "get", Slot: spec.VirtualSlot}, &resp); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Text: resp.Text, Code: resp.Code, Error: resp.Error})
 		case "clipboard_set":
+			if peerCtrlConn != nil {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
+				}
+				continue
+			}
 			var resp peerDesktopMeshClipboardResp
-			if cerr := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "set", Slot: spec.VirtualSlot, ClientID: resolveClientID(msg.ClientID), Text: msg.Text}, &resp); cerr != nil {
+			if cerr := s.callPeerDesktopJSON(mctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/clipboard", peerDesktopMeshClipboardReq{Action: "set", Slot: spec.VirtualSlot, ClientID: resolveClientID(msg.ClientID), Text: msg.Text}, &resp); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: mapDesktopErrorCode(cerr), Error: cerr.Error()})
 				continue
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Code: resp.Code, Error: resp.Error})
+		default:
+			if peerCtrlConn != nil {
+				_ = forwardToPeerCtrl(data)
+			}
 		}
 	}
 }

@@ -395,6 +395,22 @@ fun buildControlSessionOptionsJson(id: Long, lockOnDisconnect: Boolean): String 
 fun buildControlWakeUnlockJson(id: Long): String =
     mapToJsonObject(mapOf("type" to "wake_unlock", "id" to id)).toString()
 
+fun buildControlTypeTextJson(id: Long, text: String): String =
+    mapToJsonObject(mapOf("type" to "type_text", "id" to id, "text" to text)).toString()
+
+fun buildControlReleaseAllJson(id: Long): String =
+    mapToJsonObject(mapOf("type" to "release_all", "id" to id)).toString()
+
+fun buildControlRefreshStreamJson(id: Long): String =
+    mapToJsonObject(mapOf("type" to "refresh_stream", "id" to id)).toString()
+
+fun computeControlRttMs(pongTs: Long, nowMs: Long = System.currentTimeMillis()): Int? {
+    if (pongTs <= 0L) return null
+    val delta = nowMs - pongTs
+    if (delta < 0L || delta > 60_000L) return null
+    return delta.toInt()
+}
+
 class DesktopControlClient {
     var connected by mutableStateOf(false)
         private set
@@ -445,6 +461,8 @@ class DesktopControlClient {
     var lastAckEditable by mutableStateOf(false)
         private set
     var lastAckEditableSeq by mutableIntStateOf(0)
+        private set
+    var rttMs by mutableStateOf<Int?>(null)
         private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -511,7 +529,6 @@ class DesktopControlClient {
         inputWarningCode = ""
         inputWarningMessage = ""
         controlHolderName = ""
-        remotePlatform = ""
         lastAckEditable = false
     }
 
@@ -676,6 +693,30 @@ class DesktopControlClient {
         return socket.send(buildControlWakeUnlockJson(id))
     }
 
+    fun sendTypeText(text: String): Long {
+        if (text.isEmpty()) return -1L
+        val socket = synchronized(stateLock) { ws } ?: return -1L
+        val id = nextInputId.incrementAndGet()
+        return if (socket.send(buildControlTypeTextJson(id, text))) id else -1L
+    }
+
+    fun sendReleaseAll(): Long {
+        mainHandler.removeCallbacks(moveFlushRunnable)
+        val socket = synchronized(stateLock) {
+            pendingMove = null
+            moveFlushScheduled = false
+            ws
+        } ?: return -1L
+        val id = nextInputId.incrementAndGet()
+        return if (socket.send(buildControlReleaseAllJson(id))) id else -1L
+    }
+
+    fun sendRefreshStream(): Long {
+        val socket = synchronized(stateLock) { ws } ?: return -1L
+        val id = nextInputId.incrementAndGet()
+        return if (socket.send(buildControlRefreshStreamJson(id))) id else -1L
+    }
+
     fun disconnect() {
         wantActive = false
         cancelTimers()
@@ -693,6 +734,7 @@ class DesktopControlClient {
         activeToken = ""
         backoffIndex = 0
         connected = false
+        rttMs = null
     }
 
     fun dispose() {
@@ -720,6 +762,7 @@ class DesktopControlClient {
         controlHolderName = ""
         remotePlatform = ""
         lastAckEditable = false
+        rttMs = null
     }
 
     private fun cancelTimers() {
@@ -766,6 +809,7 @@ class DesktopControlClient {
                     connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
                     connectTimeoutRunnable = null
                     connected = true
+                    webSocket.send(buildControlPingJson(System.currentTimeMillis()))
                     startPingLoop(myGen)
                 }
             }
@@ -1011,7 +1055,9 @@ class DesktopControlClient {
                     lastClipboardSeq += 1L
                 }
             }
-            is DesktopControlMessage.Pong -> Unit
+            is DesktopControlMessage.Pong -> {
+                computeControlRttMs(msg.ts, System.currentTimeMillis())?.let { rttMs = it }
+            }
         }
     }
 

@@ -300,7 +300,7 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 	s.setDeadlineLocked(ctx, 2*time.Second)
 	kind := normalizeInputKind(ev.Kind)
 	switch kind {
-	case "blur":
+	case "blur", "release_all":
 		for btn := range s.heldButtons {
 			_ = s.fakeInputLocked(x11EventButtonRelease, btn, 0, 0, 0)
 			delete(s.heldButtons, btn)

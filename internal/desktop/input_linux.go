@@ -308,7 +308,7 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		}
 	}
 	switch kind {
-	case "blur":
+	case "blur", "release_all":
 		return nil
 	case "move":
 		if ev.Relative {

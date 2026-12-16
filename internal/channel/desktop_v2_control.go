@@ -28,7 +28,7 @@ import (
 	"unicode/utf8"
 )
 
-const v2ControlReadLimit, v2MaxClipboardBytes, v2MaxClipboardImageBytes, v2ControlWriteTimeout, v2ControlMonitorInterval, v2InputDiscreteQueueCap, v2InputSendTimeout, errCodeControlHeld = 4 << 20, 256 << 10, 3 << 20, 5 * time.Second, 3 * time.Second, 64, 4 * time.Second, "control_held"
+const v2ControlReadLimit, v2MaxClipboardBytes, v2MaxClipboardImageBytes, v2MaxTypeTextRunes, v2ControlWriteTimeout, v2ControlMonitorInterval, v2InputDiscreteQueueCap, v2InputSendTimeout, errCodeControlHeld = 4 << 20, 256 << 10, 3 << 20, 4096, 5 * time.Second, 3 * time.Second, 64, 4 * time.Second, "control_held"
 
 var v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll, v2CursorPollInterval = 250 * time.Millisecond, 650 * time.Millisecond, 120 * time.Millisecond
 
@@ -52,6 +52,8 @@ type desktopV2LocalHooks struct {
 	curtainActive   func(slot string) bool
 	lockScreen      func(ctx context.Context) error
 	wakeDisplay     func(ctx context.Context) error
+	releaseAll      func(ctx context.Context, slot string) error
+	refreshStream   func(slot string)
 	osPassword      func() string
 	qosFactory      func(opts desktop.QoSOptions) *desktop.QoSController
 	writeTimeout    time.Duration
@@ -652,6 +654,33 @@ func (s *HTTPServer) localWakeDisplay(ctx context.Context, eng *desktop.Engine) 
 	}
 	return eng.WakeDisplay(ctx)
 }
+func (s *HTTPServer) localReleaseAll(ctx context.Context, eng *desktop.Engine, slot string) error {
+	if eng != nil && !eng.StreamInputEnabled() {
+		return desktop.ErrInputDisabled
+	}
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.releaseAll != nil {
+		return hooks.releaseAll(ctx, slot)
+	}
+	if eng == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return eng.ReleaseAll(ctx)
+}
+func (s *HTTPServer) localRefreshStream(eng *desktop.Engine, slot string) {
+	if hooks := s.v2LocalHooks; hooks != nil {
+		if hooks.refreshStream != nil {
+			hooks.refreshStream(slot)
+			return
+		}
+		if hooks.streamHub != nil {
+			hooks.streamHub.RestartAll()
+			return
+		}
+	}
+	if eng != nil {
+		eng.RestartStreams()
+	}
+}
 func (s *HTTPServer) lookupLocalOSPassword() string {
 	if hooks := s.v2LocalHooks; hooks != nil && hooks.osPassword != nil {
 		return hooks.osPassword()
@@ -984,7 +1013,7 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "ping":
 			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
-		case "input", "switch_display", "resize_display", "curtain", "session_options", "wake_unlock":
+		case "input", "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "type_text", "release_all":
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
 		case "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeSelfControlBlocked, Error: V2ErrorMessage(ErrCodeSelfControlBlocked)})
@@ -1552,6 +1581,58 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				}
 			}
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "type_text":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if msg.Text == "" || utf8.RuneCountInString(msg.Text) > v2MaxTypeTextRunes {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: "invalid_input", Error: "text must be between 1 and 4096 characters"})
+				continue
+			}
+			if terr := s.localSendInputV2(ctx, eng, slot, desktop.UnifiedInput{Kind: "text", Text: msg.Text}); terr != nil {
+				code := mapDesktopErrorCode(terr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, terr)})
+				continue
+			}
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "release_all":
+			if peerMode && !s.peerDesktopControlAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if !eng.StreamInputEnabled() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputDisabled, Error: V2ErrorMessage(ErrCodeInputDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			dispatcher.EnqueueBlur()
+			if rerr := s.localReleaseAll(ctx, eng, slot); rerr != nil {
+				code := mapDesktopErrorCode(rerr)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, rerr)})
+				continue
+			}
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
+		case "refresh_stream":
+			if peerMode && !s.peerDesktopViewAllowed() {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerViewDisabled, Error: V2ErrorMessage(ErrCodePeerViewDisabled)})
+				continue
+			}
+			s.localRefreshStream(eng, slot)
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: true})
 		}
 	}
 }
@@ -1718,6 +1799,38 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
+		case "type_text":
+			if !peerState.AllowPeerControl {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if msg.Text == "" || utf8.RuneCountInString(msg.Text) > v2MaxTypeTextRunes {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: "invalid_input", Error: "text must be between 1 and 4096 characters"})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "text", Text: msg.Text}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "release_all":
+			if !peerState.AllowPeerControl {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
+				continue
+			}
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "blur"}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "refresh_stream":
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " requires desktop v2 on peer host"})
 		case "clipboard_get", "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: "clipboard sync requires desktop v2 on peer host"})
 		}
@@ -1881,6 +1994,30 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
+		case "type_text":
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if msg.Text == "" || utf8.RuneCountInString(msg.Text) > v2MaxTypeTextRunes {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: "invalid_input", Error: "text must be between 1 and 4096 characters"})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "text", Text: msg.Text}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "release_all":
+			if err := s.desktopCoord().AllowManualInput(coordTarget, resolveClientID(msg.ClientID)); err != nil {
+				code := cmp.Or(mapDesktopErrorCode(err), errCodeControlHeld)
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
+				continue
+			}
+			if !dispatcher.Enqueue(msg.ID, desktop.UnifiedInput{Kind: "blur"}) {
+				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			}
+		case "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "refresh_stream":
+			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " is not supported on execution nodes"})
 		case "clipboard_get", "clipboard_set":
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Error: "clipboard sync is not supported on execution nodes yet"})
 		}

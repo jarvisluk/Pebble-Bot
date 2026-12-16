@@ -6,6 +6,7 @@ import ai.pebble.android.ui.desktop.DesktopDoubleTapTracker
 import ai.pebble.android.ui.desktop.DesktopGestureMode
 import ai.pebble.android.ui.desktop.DesktopHardwareKeyMapper
 import ai.pebble.android.ui.desktop.DesktopHeldInputState
+import ai.pebble.android.ui.desktop.DesktopInputPolicy
 import ai.pebble.android.ui.desktop.DesktopKeyRemapMode
 import ai.pebble.android.ui.desktop.DesktopLandscapeFullscreenState
 import ai.pebble.android.ui.desktop.DesktopMouseWheel
@@ -351,5 +352,108 @@ class DesktopInteractionTest {
         val items = parseRemoteDesktopFilesJson("""[{"name":"photo.png","size":4096}]""")
         assertEquals(1, items.size)
         assertEquals("photo.png", items[0].name)
+    }
+
+    @Test fun viewOnlyPolicySuppressesOutgoingInputsAndAutoClipboardPush() {
+        assertTrue(DesktopInputPolicy.allowsOutgoingInput(viewOnly = false))
+        assertFalse(DesktopInputPolicy.allowsOutgoingInput(viewOnly = true))
+        assertTrue(DesktopInputPolicy.allowsAutoClipboardPush(viewOnly = false, autoSyncClipboard = true))
+        assertFalse(DesktopInputPolicy.allowsAutoClipboardPush(viewOnly = true, autoSyncClipboard = true))
+        assertFalse(DesktopInputPolicy.allowsAutoClipboardPush(viewOnly = false, autoSyncClipboard = false))
+        assertEquals(
+            DesktopSingleFingerMoveAction.VIEWPORT_PAN,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = true, readOnly = true, longPressDragActive = false),
+        )
+        assertEquals(
+            DesktopSingleFingerMoveAction.IGNORE,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = false, readOnly = true, longPressDragActive = false),
+        )
+    }
+
+    @Test fun swapCmdCtrlAutoEnablesForDarwinAndRemapsModifiersCleanly() {
+        assertTrue(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.AUTO, "darwin"))
+        assertTrue(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.AUTO, "Darwin"))
+        assertFalse(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.AUTO, "windows"))
+        assertFalse(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.AUTO, "linux"))
+        assertTrue(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.SWAP_CMD_CTRL, "linux"))
+        assertFalse(DesktopHardwareKeyMapper.shouldSwapCmdCtrl(DesktopKeyRemapMode.RAW, "darwin"))
+
+        val (k1, c1, m1) = DesktopHardwareKeyMapper.remapForSwapCmdCtrl(
+            key = "Control",
+            code = "ControlLeft",
+            modifiers = DesktopStickyModifiers(ctrl = true, shift = true),
+            swapCmdCtrl = true,
+        )
+        assertEquals("Meta", k1)
+        assertEquals("MetaLeft", c1)
+        assertTrue(m1.meta)
+        assertFalse(m1.ctrl)
+        assertTrue(m1.shift)
+
+        val (k2, c2, m2) = DesktopHardwareKeyMapper.remapForSwapCmdCtrl(
+            key = "Meta",
+            code = "MetaRight",
+            modifiers = DesktopStickyModifiers(meta = true),
+            swapCmdCtrl = true,
+        )
+        assertEquals("Control", k2)
+        assertEquals("ControlRight", c2)
+        assertTrue(m2.ctrl)
+        assertFalse(m2.meta)
+
+        val (k3, c3, m3) = DesktopHardwareKeyMapper.remapForSwapCmdCtrl(
+            key = "Control",
+            code = "ControlLeft",
+            modifiers = DesktopStickyModifiers(ctrl = true),
+            swapCmdCtrl = false,
+        )
+        assertEquals("Control", k3)
+        assertEquals("ControlLeft", c3)
+        assertTrue(m3.ctrl)
+        assertFalse(m3.meta)
+    }
+
+    @Test fun stickyModifierTogglesAndClearStateWorkDeterministically() {
+        var mods = DesktopStickyModifiers()
+        assertFalse(mods.hasAny)
+        mods = mods.toggleCtrl()
+        assertTrue(mods.ctrl)
+        assertTrue(mods.hasAny)
+        mods = mods.toggleAlt().toggleMeta().toggleShift()
+        assertTrue(mods.ctrl && mods.alt && mods.meta && mods.shift)
+        mods = mods.toggleCtrl()
+        assertFalse(mods.ctrl)
+        assertTrue(mods.hasAny)
+        mods = mods.cleared()
+        assertFalse(mods.hasAny)
+        assertFalse(mods.ctrl || mods.alt || mods.meta || mods.shift)
+    }
+
+    @Test fun viewportActualSizeDetectionAndEdgePanningWorkWhenZoomed() {
+        val actual = DesktopViewportState.actualSize(boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f)
+        assertTrue(actual.isActualSize(boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f))
+        assertFalse(DesktopViewportState().isActualSize(boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f))
+
+        val pannedRight = actual.applyingEdgePan(Offset(955f, 270f), boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f, margin = 48f, maxStepPx = 20f)
+        assertTrue(pannedRight.offsetX < 0f)
+        assertEquals(0f, pannedRight.offsetY, 0.01f)
+
+        val pannedTopLeft = actual.applyingEdgePan(Offset(4f, 4f), boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f, margin = 48f, maxStepPx = 20f)
+        assertTrue(pannedTopLeft.offsetX > 0f)
+        assertTrue(pannedTopLeft.offsetY > 0f)
+
+        val centerNoOp = actual.applyingEdgePan(Offset(480f, 270f), boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f, margin = 48f, maxStepPx = 20f)
+        assertEquals(actual, centerNoOp)
+
+        val unzoomedNoOp = DesktopViewportState().applyingEdgePan(Offset(2f, 2f), boxW = 960f, boxH = 540f, imageW = 1920f, imageH = 1080f)
+        assertEquals(DesktopViewportState(), unzoomedNoOp)
+    }
+
+    @Test fun telemetryFormatsRttCleanly() {
+        assertEquals("—", DesktopTelemetryFormat.rttText(24, live = false))
+        assertEquals("—", DesktopTelemetryFormat.rttText(null, live = true))
+        assertEquals("—", DesktopTelemetryFormat.rttText(-1, live = true))
+        assertEquals("0 ms", DesktopTelemetryFormat.rttText(0, live = true))
+        assertEquals("38 ms", DesktopTelemetryFormat.rttText(38, live = true))
     }
 }

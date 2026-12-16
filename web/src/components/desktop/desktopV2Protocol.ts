@@ -5,6 +5,24 @@ export interface DesktopClipboardPayload { text?: string; mime?: string; imageBa
 export type DesktopCursorCss = 'default' | 'pointer' | 'text' | 'grab' | 'grabbing' | 'ew-resize' | 'ns-resize' | 'nesw-resize' | 'nwse-resize' | 'crosshair' | 'not-allowed' | 'wait' | 'move' | 'none';
 export type DesktopGestureKind = 'pinch' | 'mission_control' | 'app_expose' | 'swipe_left' | 'swipe_right';
 export type DesktopPointerType = 'mouse' | 'touch' | 'pen';
+export type DesktopQualityPreset = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+export const DESKTOP_QUALITY_PRESETS: readonly DesktopQualityPreset[] = ['auto', 'low', 'medium', 'high', 'ultra'];
+export function normalizeDesktopQualityPreset(raw?: string | null): DesktopQualityPreset {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'low' || clean === 'medium' || clean === 'high' || clean === 'ultra') {
+    return clean;
+  }
+  return 'auto';
+}
+export function buildTypeTextControlMsg(id: number, text: string): { type: 'type_text'; id: number; text: string } {
+  return { type: 'type_text', id, text };
+}
+export function buildReleaseAllControlMsg(id: number): { type: 'release_all'; id: number } {
+  return { type: 'release_all', id };
+}
+export function buildRefreshStreamControlMsg(id: number): { type: 'refresh_stream'; id: number } {
+  return { type: 'refresh_stream', id };
+}
 export type DesktopPermissionStatus = | 'granted' | 'denied' | 'not_determined' | 'unsupported' | string; export interface DesktopPermissionsState { screenRecording?: DesktopPermissionStatus; accessibility?: DesktopPermissionStatus; }
 export type DesktopMouseButton = 'left' | 'right' | 'middle' | 'back' | 'forward';
 export interface DesktopV2InputEvent { kind: | 'move' | 'down' | 'up' | 'click' | 'double_click' | 'right_click' | 'wheel' | 'keydown' | 'keyup' | 'key' | 'text' | 'type' | 'gesture'; nx?: number; ny?: number; x?: number; y?: number; button?: DesktopMouseButton; clickCount?: number; dx?: number; dy?: number; relative?: boolean; gesture?: DesktopGestureKind | string; scale?: number; pressure?: number; tiltX?: number; tiltY?: number; pointerType?: DesktopPointerType | string; key?: string; code?: string; shift?: boolean; ctrl?: boolean; alt?: boolean; meta?: boolean; repeat?: boolean; text?: string; windowId?: string; app?: string; }

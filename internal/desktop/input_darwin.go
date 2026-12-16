@@ -365,13 +365,15 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	}
 	ops := getMacNativeOps()
 	kind := normalizeInputKind(ev.Kind)
-	if ev.App != "" && kind != "move" && kind != "blur" {
+	if ev.App != "" && kind != "move" && kind != "blur" && kind != "release_all" {
 		_ = focusFallbackWindow(ctx, nil, ev.App, ev.WindowID)
 	}
 	evMods := effectiveInputModifiers(ev)
 	switch kind {
 	case "blur":
-		return releaseMacOSHeldInputs(ops)
+		return releaseMacOSHeldInputs(ops, false)
+	case "release_all":
+		return releaseMacOSHeldInputs(ops, true)
 	case "move", "down", "up", "click", "double_click", "triple_click", "right_click", "middle_click":
 		globalMacInputState.mu.Lock()
 		prevX, prevY, hadPrev := globalMacInputState.lastX, globalMacInputState.lastY, globalMacInputState.hasLastPos
@@ -593,7 +595,7 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 	}
 	return nil
 }
-func releaseMacOSHeldInputs(ops macNativeInputOps) error {
+func releaseMacOSHeldInputs(ops macNativeInputOps, panicAll bool) error {
 	globalMacInputState.mu.Lock()
 	heldBtns := globalMacInputState.heldButtons
 	heldMods := globalMacInputState.heldMods
@@ -639,6 +641,12 @@ func releaseMacOSHeldInputs(ops macNativeInputOps) error {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if panicAll {
+		for _, kc := range []uint16{0x38, 0x3C, 0x3B, 0x3E, 0x3A, 0x3D, 0x37, 0x36} {
+			postModUp(kc)
+		}
+		return firstErr
 	}
 	if heldMods.Shift {
 		postModUp(0x38)

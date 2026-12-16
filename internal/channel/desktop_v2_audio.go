@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -159,7 +160,19 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 
 func (s *HTTPServer) servePeerDesktopV2AudioWS(ctx context.Context, conn *websocket.Conn, spec desktop.TargetSpec) {
 	endpoint := "/api/peer/desktop/v2/audio/ws"
+	if spec.VirtualSlot != "" {
+		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)
+	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(ctx, spec.HostID, endpoint, nil)
+	if err != nil && resp == nil && ctx.Err() == nil {
+		timer := time.NewTimer(400 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+			peerConn, resp, cleanup, err = s.dialPeerWebSocket(ctx, spec.HostID, endpoint, nil)
+		}
+	}
 	if err == nil {
 		defer cleanup()
 		defer peerConn.CloseNow()

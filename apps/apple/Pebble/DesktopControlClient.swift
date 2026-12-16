@@ -5,7 +5,7 @@ struct DesktopDisplayMetrics: Equatable, Sendable {
 struct DesktopPermissionsState: Equatable, Sendable { var screenRecording: String = ""; var accessibility: String = "" }
 @MainActor @Observable
 final class DesktopControlClient {
-    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
+    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var viewOnly: Bool = false; var rttMs: Int? = nil; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
@@ -19,14 +19,15 @@ final class DesktopControlClient {
     @ObservationIgnored private var activeRequest: URLRequest?
     @ObservationIgnored private var activeTarget: String = ""; @ObservationIgnored private var reconnectAttempt: Int = 0
     @ObservationIgnored private var connectedSince: Date?
-    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var nextInputId: Int = 1
+    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var lastPingSentAtMs: Int64 = 0; @ObservationIgnored private var nextInputId: Int = 1
     @ObservationIgnored private var pendingMoveEvent: [String: Any]?
-    @ObservationIgnored private var lastMoveSentAt: Date = .distantPast; @ObservationIgnored private let moveCoalesceInterval: TimeInterval = 0.016; var isRunningForTarget: String { activeTarget }
+    @ObservationIgnored private var lastMoveSentAt: Date = .distantPast; @ObservationIgnored private let moveCoalesceInterval: TimeInterval = 0.016; @ObservationIgnored var onSendControlJSONForTesting: (([String: Any]) -> Void)?; var isRunningForTarget: String { activeTarget }
+    private var canSendControl: Bool { connected && (task != nil || onSendControlJSONForTesting != nil) }
     func connect(request: URLRequest, target: String) {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -45,6 +46,7 @@ final class DesktopControlClient {
             let gen = generation
             let probeStart = Date()
             let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
+            lastPingSentAtMs = ts
             sendControlJSON(["type": "ping", "ts": ts], over: ws)
             let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
             fastProbeTask = Task { [weak self] in
@@ -66,7 +68,7 @@ final class DesktopControlClient {
         let cleanOwner = ownerName.trimmingCharacters(in: .whitespacesAndNewlines); if lastInputErrorCode != code || lastInputErrorMessage != message || lastInputErrorOwnerName != cleanOwner { lastInputErrorCode = code; lastInputErrorMessage = message; lastInputErrorOwnerName = cleanOwner; lastInputErrorSeq += 1 }
     }
     @discardableResult func sendInput(_ rawEvent: [String: Any]) -> Bool {
-        guard connected, task != nil, inputEnabled, !selfControl else { return false }; let event = Self.normalizeV2Event(rawEvent); let kind = (event["kind"] as? String) ?? ""
+        guard canSendControl, inputEnabled, !selfControl, !viewOnly else { return false }; let event = Self.normalizeV2Event(rawEvent); let kind = (event["kind"] as? String) ?? ""
         if kind == "move" {
             let now = Date()
             if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil {
@@ -103,13 +105,32 @@ final class DesktopControlClient {
         pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil; guard connected, task != nil else { return }; sendControlJSON(["type": "blur"])
     }
     @discardableResult func sendClipboardGet() -> Bool {
-        guard connected, task != nil else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_get", "id": id]); return true
+        guard canSendControl else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_get", "id": id]); return true
     }
     @discardableResult func sendClipboardSet(_ text: String) -> Bool {
-        guard connected, task != nil, inputEnabled, !selfControl else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": "text/plain", "text": text]); return true
+        guard canSendControl, inputEnabled, !selfControl, !viewOnly else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": "text/plain", "text": text]); return true
     }
     @discardableResult func sendClipboardSetImage(pngBase64: String, mime: String = "image/png") -> Bool {
-        guard connected, task != nil, inputEnabled, !selfControl, !pngBase64.isEmpty else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": mime, "imageBase64": pngBase64]); return true
+        guard canSendControl, inputEnabled, !selfControl, !viewOnly, !pngBase64.isEmpty else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": mime, "imageBase64": pngBase64]); return true
+    }
+    @discardableResult func sendTypeText(_ text: String) -> Bool {
+        guard canSendControl, inputEnabled, !selfControl, !viewOnly, !text.isEmpty else { return false }
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "type_text", "id": id, "text": text])
+        return true
+    }
+    @discardableResult func sendReleaseAll() -> Bool {
+        pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil
+        guard canSendControl else { return false }
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "release_all", "id": id])
+        return true
+    }
+    @discardableResult func sendRefreshStream() -> Bool {
+        guard canSendControl else { return false }
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "refresh_stream", "id": id])
+        return true
     }
     @discardableResult func sendSwitchDisplay(_ displayId: String) -> Bool {
         let clean = displayId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -167,7 +188,7 @@ final class DesktopControlClient {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
                 if self.isSoftPaused { self.lastAliveAt = Date(); continue }
                 if self.connected {
-                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.sendControlJSON(["type": "ping", "ts": ts], over: ws)
+                    if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.lastPingSentAtMs = ts; self.sendControlJSON(["type": "ping", "ts": ts], over: ws)
                 }
             }
         }
@@ -209,6 +230,10 @@ final class DesktopControlClient {
         }
     }
     private func sendControlJSON(_ obj: [String: Any], over wsOverride: URLSessionWebSocketTask? = nil) {
+        if let hook = onSendControlJSONForTesting {
+            hook(obj)
+            return
+        }
         guard let ws = wsOverride ?? task, JSONSerialization.isValidJSONObject(obj), let data = try? JSONSerialization.data(withJSONObject: obj), let text = String(data: data, encoding: .utf8) else { return }; ws.send(.string(text)) { _ in }
     }
     private func handleText(_ text: String, gen: Int) {
@@ -287,6 +312,12 @@ final class DesktopControlClient {
             let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
         case "pong":
             lastAliveAt = Date()
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 {
+                rttMs = max(0, min(60_000, Int(nowMs - ts)))
+            } else if lastPingSentAtMs > 0 {
+                rttMs = max(0, min(60_000, Int(nowMs - lastPingSentAtMs)))
+            }
         default:
             break
         }
