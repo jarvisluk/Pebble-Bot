@@ -834,7 +834,11 @@ struct RootView: View {
                                 router.settingsTab = nil
                                 if router.selected != id { router.selected = id }
                                 router.botInfoBotId = id
-                                router.inSettings = true
+                                if case .settings = router.botInfoReturnTarget {
+                                    router.inSettings = true
+                                } else {
+                                    router.inSettings = false
+                                }
                                 if router.preferredColumn != .detail { router.preferredColumn = .detail }
                             }
                         }
