@@ -6,8 +6,51 @@ export class APIError extends Error {
 function parseStringArray(value: unknown): string[] | undefined { if (!Array.isArray(value)) return undefined; return value.filter((item): item is string => typeof item === 'string'); }
 function buildAPIError(status: number, data: unknown): APIError { const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null; const message = obj && typeof obj.error === 'string' && obj.error.trim() ? obj.error : `HTTP ${status}`; const code = obj && typeof obj.code === 'string' && obj.code ? obj.code : undefined; const requiredCapability = obj && typeof obj.requiredCapability === 'string' ? obj.requiredCapability : undefined; const minProtocol = obj && typeof obj.minProtocol === 'number' ? obj.minProtocol : undefined; const conflicts = obj ? parseStringArray(obj.conflicts) : undefined; const files = obj ? parseStringArray(obj.files) : undefined; const branch = obj && typeof obj.branch === 'string' && obj.branch ? obj.branch : undefined; return new APIError(message, status, code, requiredCapability, minProtocol, { conflicts, files, branch, payload: data }); }
 export function isLandConflictError(err: unknown): err is APIError { return (err instanceof APIError && (err.code === 'land_conflict' || (err.status === 409 && Array.isArray(err.conflicts) && err.conflicts.length > 0))); } export function isWorktreeUnlandedError(err: unknown): boolean { if (err instanceof APIError && err.code === 'worktree_unlanded_changes') { return true; } return err instanceof Error && /unlanded|force=true/i.test(err.message); } export function isUnsupportedCapabilityError(err: unknown): boolean { return (err instanceof APIError && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'capability_unsupported')); } let unauthorizedHandler: (() => void) | null = null; export function setUnauthorizedHandler(fn: (() => void) | null): void { unauthorizedHandler = fn; }
+export type ApiErrorReporter = (level: 'warn' | 'error', message: string, fields?: Record<string, string>) => void;
+let apiErrorReporter: ApiErrorReporter | null = null;
+export function setApiErrorReporter(fn: ApiErrorReporter | null): void { apiErrorReporter = fn; }
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  return (err as { name?: unknown }).name === 'AbortError';
+}
+function reportApiFailure(method: string, path: string, status?: number, err?: unknown, detail?: string): void {
+  if (!apiErrorReporter) return;
+  if (isAbortError(err)) return;
+  if (status === 401 || status === 304) return;
+  const cleanPath = path.split('?')[0];
+  if (cleanPath === '/api/debug/logs' || cleanPath.startsWith('/api/debug/logs/')) return;
+  const upperMethod = (method || 'GET').toUpperCase();
+  if (typeof status === 'number') {
+    const level: 'warn' | 'error' = status >= 500 ? 'error' : 'warn';
+    const suffix = detail && detail.trim() ? ` (${detail.trim().slice(0, 160)})` : '';
+    apiErrorReporter(level, `${upperMethod} ${cleanPath} -> HTTP ${status}${suffix}`, { method: upperMethod, path: cleanPath, status: String(status) });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? 'network error');
+  apiErrorReporter('error', `${upperMethod} ${cleanPath} network error: ${msg.slice(0, 160)}`, { method: upperMethod, path: cleanPath });
+}
 export async function checkAuthStatus(): Promise<'ok' | 'unauthorized' | 'error'> { try { const res = await fetch('/api/bots', { method: 'GET', headers: { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' } }); if (res.status === 401) { unauthorizedHandler?.(); return 'unauthorized'; } return res.ok ? 'ok' : 'error'; } catch { return 'error'; } }
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; } = {}): Promise<T> { const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (opts.body !== undefined) { headers['Content-Type'] = 'application/json'; } const res = await fetch(path, { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined }); if (res.status === 401 && path !== '/api/login') { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { throw buildAPIError(res.status, data); } return (data ?? {}) as T; } export type FetchBotMessagesResult = | { notModified: true; etag: string; } | { notModified: false; messages: ChatMessage[]; etag: string; delta?: boolean; };
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal; } = {}): Promise<T> {
+  const method = opts.method || 'GET';
+  const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' };
+  if (opts.body !== undefined) { headers['Content-Type'] = 'application/json'; }
+  let res: Response;
+  try {
+    res = await fetch(path, { method: opts.method, headers, signal: opts.signal, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+  } catch (err) {
+    reportApiFailure(method, path, undefined, err);
+    throw err;
+  }
+  if (res.status === 401 && path !== '/api/login') { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); }
+  let data: unknown = undefined;
+  try { data = await res.json(); } catch { data = undefined; }
+  if (!res.ok) {
+    const apiErr = buildAPIError(res.status, data);
+    reportApiFailure(method, path, res.status, undefined, apiErr.message);
+    throw apiErr;
+  }
+  return (data ?? {}) as T;
+} export type FetchBotMessagesResult = | { notModified: true; etag: string; } | { notModified: false; messages: ChatMessage[]; etag: string; delta?: boolean; };
 export interface BootstrapResp {
   bots?: BotStatus[];
   server?: ServerInfo;
@@ -41,7 +84,15 @@ export async function fetchBootstrap(opts: { activeBot?: string; messagesLimit?:
 export async function fetchBotMessages(
   botId: string, opts: { limit?: number; etag?: string; afterId?: string; signal?: AbortSignal; } = {}
 ): Promise<FetchBotMessagesResult> {
-  const limit = opts.limit ?? 200; const afterPart = opts.afterId && opts.etag ? `&afterId=${encodeURIComponent(opts.afterId)}` : ''; const path = `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}${afterPart}`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (opts.etag) { headers['If-None-Match'] = opts.etag; } const res = await fetch(path, { method: 'GET', headers, cache: 'no-store', signal: opts.signal }); if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers.get('ETag') || res.headers.get('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { throw buildAPIError(res.status, data); } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
+  const limit = opts.limit ?? 200; const afterPart = opts.afterId && opts.etag ? `&afterId=${encodeURIComponent(opts.afterId)}` : ''; const path = `/api/bots/${encodeURIComponent(botId)}/messages?limit=${limit}${afterPart}`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (opts.etag) { headers['If-None-Match'] = opts.etag; }
+  let res: Response;
+  try {
+    res = await fetch(path, { method: 'GET', headers, cache: 'no-store', signal: opts.signal });
+  } catch (err) {
+    reportApiFailure('GET', path, undefined, err);
+    throw err;
+  }
+  if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers.get('ETag') || res.headers.get('etag') || ''; if (res.status === 304) { return { notModified: true, etag: responseEtag || opts.etag || '' }; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { const apiErr = buildAPIError(res.status, data); reportApiFailure('GET', path, res.status, undefined, apiErr.message); throw apiErr; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { messages?: ChatMessage[]; delta?: boolean; }) : {}; return { notModified: false, messages: Array.isArray(obj.messages) ? obj.messages : [], etag: responseEtag, delta: obj.delta === true };
 }
 export async function fetchCollabMessages<T = unknown>(botId: string, peerId: string, limit = 200): Promise<T[]> { const data = await api<{ messages?: T[]; }>(`/api/bots/${encodeURIComponent(botId)}/collab/${encodeURIComponent(peerId)}?limit=${limit}`); return data.messages || []; } const BOT_COMMANDS_TTL_MS = 15_000; interface BotCommandsCacheEntry { commands: SlashCommandItem[]; etag: string; expiresAt: number; } const botCommandsCache = new Map<string, BotCommandsCacheEntry>(); const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>(); export function clearBotCommandsCache(botId?: string): void { if (!botId) { botCommandsCache.clear(); botCommandsInFlight.clear(); return; } botCommandsCache.delete(botId); botCommandsInFlight.delete(botId); }
 export async function fetchBotCommands(
@@ -49,7 +100,15 @@ export async function fetchBotCommands(
 ): Promise<SlashCommandItem[]> {
   if (!botId) return []; const now = Date.now(); const cached = botCommandsCache.get(botId); if (!opts.force && cached && now < cached.expiresAt) { return cached.commands; } const inflight = !opts.force ? botCommandsInFlight.get(botId) : undefined; if (inflight) { return inflight; }
   const req = (async () => {
-    const path = `/api/bots/${encodeURIComponent(botId)}/commands`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (!opts.force && cached?.etag) { headers['If-None-Match'] = cached.etag; } const res = await fetch(path, { method: 'GET', headers, cache: 'no-store' }); if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304 && cached) { const refreshed: BotCommandsCacheEntry = { commands: cached.commands, etag: responseEtag || cached.etag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }; botCommandsCache.set(botId, refreshed); return refreshed.commands; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { throw buildAPIError(res.status, data); } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { commands?: SlashCommandItem[]; }) : {};
+    const path = `/api/bots/${encodeURIComponent(botId)}/commands`; const headers: Record<string, string> = { 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }; if (!opts.force && cached?.etag) { headers['If-None-Match'] = cached.etag; }
+    let res: Response;
+    try {
+      res = await fetch(path, { method: 'GET', headers, cache: 'no-store' });
+    } catch (err) {
+      reportApiFailure('GET', path, undefined, err);
+      throw err;
+    }
+    if (res.status === 401) { unauthorizedHandler?.(); throw new APIError('unauthorized', 401); } const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || ''; if (res.status === 304 && cached) { const refreshed: BotCommandsCacheEntry = { commands: cached.commands, etag: responseEtag || cached.etag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }; botCommandsCache.set(botId, refreshed); return refreshed.commands; } let data: unknown = undefined; try { data = await res.json(); } catch { data = undefined; } if (!res.ok) { const apiErr = buildAPIError(res.status, data); reportApiFailure('GET', path, res.status, undefined, apiErr.message); throw apiErr; } const obj = data && typeof data === 'object' && !Array.isArray(data) ? (data as { commands?: SlashCommandItem[]; }) : {};
     const commands = Array.isArray(obj.commands) ? obj.commands : []; botCommandsCache.set(botId, { commands, etag: responseEtag, expiresAt: Date.now() + BOT_COMMANDS_TTL_MS }); return commands;
   })().finally(() => { if (botCommandsInFlight.get(botId) === req) { botCommandsInFlight.delete(botId); } });
   botCommandsInFlight.set(botId, req); return req;

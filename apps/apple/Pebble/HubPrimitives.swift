@@ -123,16 +123,40 @@ struct HubSheetScaffold<Content: View>: View {
 @MainActor final class HubChatScrollController {
     var isPinnedToBottom = true; var hasUserScrolledAway = false; var isUserScrolling = false; var isJumpingToLatest = false; var didInitialScroll = false; var suppressAwayUntil = Date.distantPast; var scrollBottomTask: Task<Void, Never>? = nil; var jumpSettleTask: Task<Void, Never>? = nil; var searchScrollTask: Task<Void, Never>? = nil; var departingFallbackTask: Task<Void, Never>? = nil; var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil; func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool = false) { onScrollEdge?(edge, animated, force) }; func cancelAutoScroll() { scrollBottomTask?.cancel(); scrollBottomTask = nil }; func cancelJumpToLatest() { jumpSettleTask?.cancel(); jumpSettleTask = nil; isJumpingToLatest = false }; func cancelAllTasks() { cancelAutoScroll(); searchScrollTask?.cancel(); searchScrollTask = nil; departingFallbackTask?.cancel(); departingFallbackTask = nil; cancelJumpToLatest() }
 }
-private struct HubChatScrollMetrics: Equatable { let isNearBottom: Bool; let isCloseToBottom: Bool; let isNearTop: Bool; let isScrollable: Bool; let scrollZone: ChatSearchLogic.ScrollZone; let contentHeightBucket: Int; let containerWidthBucket: Int; let viewportHeightBucket: Int; let bottomInsetBucket: Int; let offsetBucket: Int; let needsBottomSnap: Bool }; private final class HubScrollObserverState { var userScrolling = false; var lastReportedPin: Bool? = nil; var contentHeight: Double = 0; var normalizedY: Double = 0 }
+private struct HubChatScrollMetrics: Equatable { let isNearBottom: Bool; let isCloseToBottom: Bool; let isNearTop: Bool; let isScrollable: Bool; let scrollZone: ChatSearchLogic.ScrollZone; let contentHeightBucket: Int; let containerWidthBucket: Int; let viewportHeightBucket: Int; let bottomInsetBucket: Int; let offsetBucket: Int; let needsBottomSnap: Bool }
+private final class HubScrollObserverState { var userScrolling = false; var lastReportedPin: Bool? = nil; var contentHeight: Double = 0; var normalizedY: Double = 0; var inAction = false }
+private func safeScrollBucket(_ value: Double, step: Double) -> Int {
+    guard value.isFinite, step > 0 else { return 0 }
+    let scaled = (value / step).rounded()
+    guard scaled.isFinite, scaled >= Double(Int.min / 2), scaled <= Double(Int.max / 2) else { return 0 }
+    return Int(scaled)
+}
 private struct HubChatScrollObserverModifier: ViewModifier {
     var onPinChanged: (Bool) -> Void; var onContentHeightChanged: () -> Void; var onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil; var onUserScrollStart: (() -> Void)? = nil; var onUserScrollStateChanged: ((Bool) -> Void)? = nil; var onNearTop: ((Double, Double) -> Void)? = nil; var isProgrammaticSettling: (() -> Bool)? = nil; @State private var obs = HubScrollObserverState(); private func emitPin(_ pinned: Bool) { guard obs.lastReportedPin != pinned else { return }; obs.lastReportedPin = pinned; onPinChanged(pinned) }
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             content
                 .onScrollPhaseChange { prevPhase, nextPhase in let active = (nextPhase == .interacting || nextPhase == .decelerating); if obs.userScrolling != active { obs.userScrolling = active; onUserScrollStateChanged?(active) }; if nextPhase == .interacting && prevPhase != .interacting { onUserScrollStart?() } }.onScrollGeometryChange(for: HubChatScrollMetrics.self) { geo in
-                    let contentH = Double(geo.contentSize.height); let containerH = Double(geo.containerSize.height); let dist = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: Double(geo.visibleRect.maxY), bottomInset: Double(geo.contentInsets.bottom)); let normalizedY = max(0, Double(geo.contentOffset.y + geo.contentInsets.top)); obs.contentHeight = contentH; obs.normalizedY = normalizedY; let heightBucket = Int((contentH / 4.0).rounded()); let widthBucket = Int((Double(geo.containerSize.width) / 2.0).rounded()); let viewportHeightBucket = Int((containerH / 4.0).rounded()); let bottomInsetBucket = Int((Double(geo.contentInsets.bottom) / 4.0).rounded()); let offsetBucket = Int((Double(geo.contentOffset.y) / 4.0).rounded()); let zone = ChatSearchLogic.scrollZone(distance: dist, viewport: containerH)
-                    return HubChatScrollMetrics(isNearBottom: dist <= 96, isCloseToBottom: dist <= 40, isNearTop: normalizedY <= ChatTimelineWindow.nearTopThreshold, isScrollable: containerH > 0 && contentH > containerH + 100, scrollZone: zone, contentHeightBucket: heightBucket, containerWidthBucket: widthBucket, viewportHeightBucket: viewportHeightBucket, bottomInsetBucket: bottomInsetBucket, offsetBucket: offsetBucket, needsBottomSnap: dist > 4)
+                    let rawContentH = Double(geo.contentSize.height); let rawContainerH = Double(geo.containerSize.height)
+                    let contentH = rawContentH.isFinite ? max(0, rawContentH) : 0
+                    let containerH = rawContainerH.isFinite ? max(0, rawContainerH) : 0
+                    let visibleMaxY = Double(geo.visibleRect.maxY).isFinite ? Double(geo.visibleRect.maxY) : 0
+                    let bottomInset = Double(geo.contentInsets.bottom).isFinite ? Double(geo.contentInsets.bottom) : 0
+                    let topInset = Double(geo.contentInsets.top).isFinite ? Double(geo.contentInsets.top) : 0
+                    let offsetY = Double(geo.contentOffset.y).isFinite ? Double(geo.contentOffset.y) : 0
+                    let dist = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: visibleMaxY, bottomInset: bottomInset)
+                    let normalizedY = max(0, offsetY + topInset)
+                    obs.contentHeight = contentH; obs.normalizedY = normalizedY
+                    let heightBucket = safeScrollBucket(contentH, step: 4.0)
+                    let widthBucket = safeScrollBucket(Double(geo.containerSize.width), step: 2.0)
+                    let viewportHeightBucket = safeScrollBucket(containerH, step: 4.0)
+                    let bottomInsetBucket = safeScrollBucket(bottomInset, step: 4.0)
+                    let offsetBucket = safeScrollBucket(offsetY, step: 4.0)
+                    let zone = ChatSearchLogic.scrollZone(distance: dist, viewport: containerH)
+                    return HubChatScrollMetrics(isNearBottom: dist <= 96, isCloseToBottom: dist <= 40, isNearTop: normalizedY <= ChatTimelineWindow.nearTopThreshold, isScrollable: containerH > 0 && contentH > containerH + 100, scrollZone: zone, contentHeightBucket: heightBucket, containerWidthBucket: widthBucket, viewportHeightBucket: viewportHeightBucket, bottomInsetBucket: bottomInsetBucket, offsetBucket: offsetBucket, needsBottomSnap: containerH > 0 && contentH > 0 && dist > 4)
                 } action: { oldVal, newVal in
+                    guard !obs.inAction, newVal.viewportHeightBucket > 0, newVal.contentHeightBucket > 0 else { return }
+                    obs.inAction = true; defer { obs.inAction = false }
                     let resized = oldVal.containerWidthBucket != newVal.containerWidthBucket; let pureGrowth = ChatSearchLogic.isPureContentGrowth(prevHeightBucket: oldVal.contentHeightBucket, nextHeightBucket: newVal.contentHeightBucket, prevOffsetBucket: oldVal.offsetBucket, nextOffsetBucket: newVal.offsetBucket, userScrolling: obs.userScrolling); let passiveShrink = ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: oldVal.viewportHeightBucket, nextViewportBucket: newVal.viewportHeightBucket, prevBottomInsetBucket: oldVal.bottomInsetBucket, nextBottomInsetBucket: newVal.bottomInsetBucket, prevOffsetBucket: oldVal.offsetBucket, nextOffsetBucket: newVal.offsetBucket, userScrolling: obs.userScrolling); if pureGrowth || passiveShrink { if newVal.isCloseToBottom { emitPin(true) }; if !resized && !obs.userScrolling && newVal.needsBottomSnap { onContentHeightChanged() }; return }
                     let heightChanged = oldVal.contentHeightBucket != newVal.contentHeightBucket; let settling = isProgrammaticSettling?() == true; let suppressLayoutUnpin = ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: obs.userScrolling, withinSuppressionWindow: settling, heightChanged: heightChanged); let upward = ChatSearchLogic.isUserUpwardScroll(prevHeightBucket: oldVal.contentHeightBucket, nextHeightBucket: newVal.contentHeightBucket, prevViewportBucket: oldVal.viewportHeightBucket, nextViewportBucket: newVal.viewportHeightBucket, prevBottomInsetBucket: oldVal.bottomInsetBucket, nextBottomInsetBucket: newVal.bottomInsetBucket, prevOffsetBucket: oldVal.offsetBucket, nextOffsetBucket: newVal.offsetBucket, resized: resized)
                     if upward { if suppressLayoutUnpin { if !resized && newVal.needsBottomSnap { onContentHeightChanged() }; return }; onUserScrollStart?(); emitPin(false) } else if !newVal.isNearBottom { if !obs.userScrolling && settling { if !resized && newVal.needsBottomSnap { onContentHeightChanged() }; return }; emitPin(false) } else if newVal.isCloseToBottom && (!obs.userScrolling || newVal.offsetBucket >= oldVal.offsetBucket) { emitPin(true) }; if newVal.scrollZone != oldVal.scrollZone || newVal.scrollZone == .far { onScrollZoneChanged?(newVal.scrollZone) }; if !resized && newVal.isNearTop && newVal.isScrollable && !newVal.isNearBottom { onNearTop?(obs.contentHeight, obs.normalizedY) }; if !resized && !upward && oldVal.contentHeightBucket != newVal.contentHeightBucket && !obs.userScrolling && newVal.needsBottomSnap { onContentHeightChanged() }
@@ -142,13 +166,47 @@ private struct HubChatScrollObserverModifier: ViewModifier {
 }
 struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var animated: Bool }
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
-@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var targetY: Double = 0; var distanceToBottom: Double = 0; var contentHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0 }
+@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var targetY: Double = 0; var distanceToBottom: Double = 0; var contentHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0; var isApplyingScroll = false }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothScrollToBottomModifier: ViewModifier {
     var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?; var prependAnchor: HubScrollPrependAnchor?
-    var reduceMotion: Bool; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox(); private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) { if !force, controller?.isUserScrolling == true { return }; if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }; let perform = { if edge == .top { scrollPosition.scrollTo(point: .zero) } else if geoBox.hasContainer { scrollPosition.scrollTo(point: CGPoint(x: 0, y: geoBox.targetY)) } else { scrollPosition.scrollTo(edge: .bottom) } }; if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } } }; private func applyPrependIfReady(contentHeight: Double) { guard let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }; geoBox.appliedPrependSeq = anchor.seq; let restoredY = ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: anchor.prevContentHeight, newContentHeight: contentHeight, prevNormalizedY: anchor.prevNormalizedY); var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { scrollPosition.scrollTo(point: CGPoint(x: 0, y: restoredY)) } }
+    var reduceMotion: Bool; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
+    private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) {
+        guard !geoBox.isApplyingScroll else { return }
+        if !force, controller?.isUserScrolling == true { return }
+        if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }
+        let safeY = geoBox.targetY.isFinite ? max(0, geoBox.targetY) : 0
+        geoBox.isApplyingScroll = true
+        defer { geoBox.isApplyingScroll = false }
+        let perform = {
+            if edge == .top { scrollPosition.scrollTo(point: .zero) } else if geoBox.hasContainer { scrollPosition.scrollTo(point: CGPoint(x: 0, y: safeY)) } else { scrollPosition.scrollTo(edge: .bottom) }
+        }
+        if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } }
+    }
+    private func applyPrependIfReady(contentHeight: Double) {
+        guard !geoBox.isApplyingScroll, contentHeight.isFinite, let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }
+        geoBox.appliedPrependSeq = anchor.seq
+        let restoredY = ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: anchor.prevContentHeight, newContentHeight: contentHeight, prevNormalizedY: anchor.prevNormalizedY)
+        guard restoredY.isFinite, restoredY >= 0 else { return }
+        geoBox.isApplyingScroll = true
+        defer { geoBox.isApplyingScroll = false }
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) { scrollPosition.scrollTo(point: CGPoint(x: 0, y: restoredY)) }
+    }
     func body(content: Content) -> some View {
         content
-            .scrollPosition($scrollPosition).onScrollGeometryChange(for: Double.self) { geo in let contentH = Double(geo.contentSize.height); let targetY = ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: contentH, containerHeight: Double(geo.containerSize.height)); geoBox.targetY = targetY; geoBox.contentHeight = contentH; geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: Double(geo.visibleRect.maxY), bottomInset: Double(geo.contentInsets.bottom)); geoBox.hasContainer = geo.containerSize.height > 0; return prependAnchor != nil ? (contentH / 2.0).rounded() : 0 } action: { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
+            .scrollPosition($scrollPosition).onScrollGeometryChange(for: Double.self) { geo in
+                let rawContentH = Double(geo.contentSize.height); let rawContainerH = Double(geo.containerSize.height)
+                let contentH = rawContentH.isFinite ? max(0, rawContentH) : 0
+                let containerH = rawContainerH.isFinite ? max(0, rawContainerH) : 0
+                let visibleMaxY = Double(geo.visibleRect.maxY).isFinite ? Double(geo.visibleRect.maxY) : 0
+                let bottomInset = Double(geo.contentInsets.bottom).isFinite ? Double(geo.contentInsets.bottom) : 0
+                let targetY = ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: contentH, containerHeight: containerH)
+                geoBox.targetY = targetY.isFinite ? max(0, targetY) : 0
+                geoBox.contentHeight = contentH
+                geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: visibleMaxY, bottomInset: bottomInset)
+                geoBox.hasContainer = containerH > 0
+                return prependAnchor != nil ? (contentH / 2.0).rounded() : 0
+            } action: { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
             .onAppear { controller?.onScrollEdge = { edge, animated, force in scrollToEdge(edge, animated: animated, force: force) } }.onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true, force: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated, force: false) }.onChange(of: prependAnchor) { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
     }
 }
@@ -173,28 +231,32 @@ extension View {
     @ViewBuilder func hubSplitColumnSurface(inGlassColumn: Bool, fallback: Color) -> some View {
         if inGlassColumn { self } else { self.background { fallback.ignoresSafeArea() } }
     }
-    @ViewBuilder func hubFloatingComposerBar<Bar: View>(fadeColor: Color?, @ViewBuilder content: () -> Bar) -> some View {
-        #if os(iOS)
-        Group {
-            if #available(iOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else {
+    @ViewBuilder func hubFloatingComposerBar<Bar: View>(isPresented: Bool = true, fadeColor: Color?, @ViewBuilder content: () -> Bar) -> some View {
+        if isPresented {
+            #if os(iOS)
+            Group {
+                if #available(iOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else {
+                    self.safeAreaInset(edge: .bottom, spacing: 0) {
+                        if let fadeColor {
+                            content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
+                        } else { content() }
+                    }
+                }
+            }.hubIgnoreUndockedKeyboard()
+            #else
+            if #available(macOS 26.0, *) {
+                self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() }
+            } else {
                 self.safeAreaInset(edge: .bottom, spacing: 0) {
                     if let fadeColor {
-                        content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
+                        content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
                     } else { content() }
                 }
             }
-        }.hubIgnoreUndockedKeyboard()
-        #else
-        if #available(macOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() }
+            #endif
         } else {
-            self.safeAreaInset(edge: .bottom, spacing: 0) {
-                if let fadeColor {
-                    content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
-                } else { content() }
-            }
+            self
         }
-        #endif
     }
 }
 struct BotTagBadge: View {

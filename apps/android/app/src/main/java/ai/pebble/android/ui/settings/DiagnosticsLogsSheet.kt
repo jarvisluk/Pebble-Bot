@@ -4,7 +4,38 @@ import androidx.compose.foundation.layout.padding; import androidx.compose.found
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp; import kotlinx.coroutines.launch; import java.text.SimpleDateFormat; import java.util.Date; import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var entries by remember { mutableStateOf<List<DiagLogEntry>>(emptyList()) }; var loading by remember { mutableStateOf(false) }; var uploading by remember { mutableStateOf(false) }; var sourceFilter by remember { mutableStateOf("all") }; var levelFilter by remember { mutableStateOf("all") }; var searchQuery by remember { mutableStateOf("") }; var notice by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf("") }; suspend fun loadLogs() { loading = true; errorMsg = ""; try { val res = store.fetchDebugLogs(source = sourceFilter, level = levelFilter, query = searchQuery, limit = 250); entries = res.entries } catch (t: Throwable) { errorMsg = t.message?.takeIf { it.isNotBlank() } ?: store.t("connFailed") } finally { loading = false } }; LaunchedEffect(sourceFilter, levelFilter, searchQuery) { loadLogs() }; val sources = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsSourceAll"), "hub" to store.t("debugLogsSrcHub"), "node" to store.t("debugLogsSrcNode"), "ios" to store.t("debugLogsSrcIOS"), "ipados" to store.t("debugLogsSrcIPadOS"), "macos" to store.t("debugLogsSrcMacOS"), "android" to store.t("debugLogsSrcAndroid"), "web" to store.t("debugLogsSrcWeb")) }; val levels = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsLevelAll"), "debug" to "DEBUG", "info" to "INFO", "warn" to "WARN", "error" to "ERROR") }
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var entries by remember { mutableStateOf<List<DiagLogEntry>>(emptyList()) }; var loading by remember { mutableStateOf(false) }; var uploading by remember { mutableStateOf(false) }; var sourceFilter by remember { mutableStateOf("all") }; var levelFilter by remember { mutableStateOf("all") }; var searchQuery by remember { mutableStateOf("") }; var notice by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf("") }
+    fun filterLocalEntries(): List<DiagLogEntry> {
+        val q = searchQuery.trim().lowercase()
+        return ClientDiagnosticsLogger.localEntries().filter { e ->
+            (sourceFilter == "all" || e.source.equals(sourceFilter, ignoreCase = true)) &&
+                (levelFilter == "all" || e.level.equals(levelFilter, ignoreCase = true)) &&
+                (q.isEmpty() ||
+                    e.message.lowercase().contains(q) ||
+                    e.category.lowercase().contains(q) ||
+                    e.source.lowercase().contains(q) ||
+                    e.fields?.values?.any { it.lowercase().contains(q) } == true)
+        }.takeLast(250)
+    }
+    suspend fun loadLogs() {
+        loading = true
+        errorMsg = ""
+        if (!store.isConnected) {
+            entries = filterLocalEntries()
+            loading = false
+            return
+        }
+        try {
+            val res = store.fetchDebugLogs(source = sourceFilter, level = levelFilter, query = searchQuery, limit = 250)
+            entries = res.entries
+        } catch (t: Throwable) {
+            errorMsg = t.message?.takeIf { it.isNotBlank() } ?: store.t("connFailed")
+            entries = filterLocalEntries()
+        } finally {
+            loading = false
+        }
+    }
+    LaunchedEffect(sourceFilter, levelFilter, searchQuery) { loadLogs() }; val sources = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsSourceAll"), "hub" to store.t("debugLogsSrcHub"), "node" to store.t("debugLogsSrcNode"), "ios" to store.t("debugLogsSrcIOS"), "ipados" to store.t("debugLogsSrcIPadOS"), "macos" to store.t("debugLogsSrcMacOS"), "android" to store.t("debugLogsSrcAndroid"), "web" to store.t("debugLogsSrcWeb")) }; val levels = remember(store.resolvedLang) { listOf("all" to store.t("debugLogsLevelAll"), "debug" to "DEBUG", "info" to "INFO", "warn" to "WARN", "error" to "ERROR") }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .fillMaxHeight(0.88f) .imePadding() .padding(horizontal = 16.dp) .padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text(store.t("debugLogsTitle"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); TextButton(onClick = onDismiss) { Text(store.t("close"), fontSize = PebbleFont.secondary) } }

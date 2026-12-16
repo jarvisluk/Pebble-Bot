@@ -37,6 +37,7 @@ type SourceSummary struct {
 type QueryFilter struct {
 	Source, SourceID, Category, Level, Query string
 	SinceSeq                                 uint64
+	SinceTS                                  int64
 	Limit                                    int
 }
 type QueryResult struct {
@@ -128,6 +129,9 @@ func (s *Store) Query(f QueryFilter) QueryResult {
 		e := s.entries[i]
 		if f.SinceSeq > 0 && e.Seq <= f.SinceSeq {
 			break
+		}
+		if f.SinceTS > 0 && e.TS < f.SinceTS {
+			continue
 		}
 		if wantSource != "" && wantSource != "all" && e.Source != wantSource {
 			continue

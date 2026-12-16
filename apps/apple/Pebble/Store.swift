@@ -167,7 +167,21 @@ final class HubStore {
             throw err
         }
     }
-    func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { try await performAPI { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) } }
+    func callAPI<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T {
+        do {
+            return try await performAPI { try await $0.call(path, method: method, body: body, timeout: timeout, as: T.self) }
+        } catch {
+            if !isCancellationError(error) && !path.hasPrefix("/api/debug/logs") {
+                var fields: [String: String] = ["method": method, "path": String(path.prefix(160))]
+                if let he = error as? HubError {
+                    if he.status > 0 { fields["status"] = "\(he.status)" }
+                    if !he.code.isEmpty { fields["code"] = he.code }
+                }
+                ClientDiagnosticsLogger.shared.log("error", category: "api", error.localizedDescription, fields: fields)
+            }
+            throw error
+        }
+    }
     func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { try await performAPI { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) } }
     func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? JSONEncoder().encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
 }

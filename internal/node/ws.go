@@ -794,7 +794,8 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		}
 		delete(r.pendingNode, callID)
 	}
-	grace, hasActiveTasks := r.disconnectGracePeriod, len(e.activeTasks) > 0
+	grace, activeTaskCount, nodeName := r.disconnectGracePeriod, len(e.activeTasks), e.info.Name
+	hasActiveTasks := activeTaskCount > 0
 	var lostTasks []*agentTaskEntry
 	var offlineHook func(string, []string)
 	var notifyChange bool
@@ -817,7 +818,11 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		}
 	}
 	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node disconnected")
-	r.emitNodeDiagLog(nodeID, e.info.Name, []diaglog.Entry{{Level: "warn", Category: "node", Message: "node ws disconnected", Fields: map[string]string{"inGrace": fmt.Sprintf("%t", hasActiveTasks && grace > 0), "activeTasks": fmt.Sprintf("%d", len(e.activeTasks))}}})
+	discLevel := "info"
+	if activeTaskCount > 0 {
+		discLevel = "warn"
+	}
+	r.emitNodeDiagLog(nodeID, nodeName, []diaglog.Entry{{Level: discLevel, Category: "node", Message: "node ws disconnected", Fields: map[string]string{"inGrace": fmt.Sprintf("%t", hasActiveTasks && grace > 0), "activeTasks": fmt.Sprintf("%d", activeTaskCount)}}})
 	zzIf(notifyChange, func() { r.notify() })
 }
 func (r *Registry) expireGrace(nodeID string, targetEntry *nodeEntry) {

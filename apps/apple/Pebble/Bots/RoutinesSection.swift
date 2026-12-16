@@ -1,6 +1,6 @@
 import SwiftUI
 struct RoutinesSection: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var onSelectTask: ((String, String?) -> Void)? = nil
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var onSelectTask: ((String, String?, Bool) -> Void)? = nil
     @State private var editing: RoutineItem?
     @State private var historyTarget: RoutineItem?
     @State private var creating = false; @State private var err = ""
@@ -41,7 +41,12 @@ struct RoutinesSection: View {
                 .hubSheetFrame(width: 520, height: 640)
         }
         .sheet(item: $historyTarget) { rt in
-            RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask)
+            RoutineRunsSheet(botId: botId, routine: rt, onSelectTask: onSelectTask.map { cb in
+                { taskId, title in
+                    historyTarget = nil
+                    cb(taskId, title, true)
+                }
+            })
             .hubSheetFrame(width: 560, height: 620)
         }
     }
@@ -79,13 +84,13 @@ struct RoutinesSection: View {
             if statusDisplay != nil || !meta.isEmpty { HStack(spacing: 5) { if let st = statusDisplay { StatusIndicator(text: st.text, color: st.color, showDot: st.showDot) }; if statusDisplay != nil && !meta.isEmpty { Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute) }; if !meta.isEmpty { Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary).lineLimit(1) } } }
             if !lastErr.isEmpty {
                 if let tid = latestTaskId {
-                    Button { onSelectTask?(tid, rt.name ?? rt.id) } label: { HStack(alignment: .top, spacing: 4) { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 4); Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(isActiveErr ? p.danger : p.mute) }.frame(maxWidth: .infinity, alignment: .leading) }
+                    Button { onSelectTask?(tid, rt.name ?? rt.id, false) } label: { HStack(alignment: .top, spacing: 4) { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2).multilineTextAlignment(.leading); Spacer(minLength: 4); Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(isActiveErr ? p.danger : p.mute) }.frame(maxWidth: .infinity, alignment: .leading) }
                     .buttonStyle(.plain)
                     .accessibilityHint(hub.t("rtViewLatestRun"))
                 } else { Text(lastErr).font(AppFont.font(.caption)).foregroundStyle(isActiveErr ? p.danger : p.mute).lineLimit(2) }
             }
             FlowLayout(spacing: 8) {
-                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let tid = latestTaskId { Button(hub.t("rtViewLatestRun")) { onSelectTask?(tid, rt.name ?? rt.id) } }; Button(hub.t("rtRunsBtn")) { historyTarget = rt }
+                Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) { err = ""; Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } } }.disabled(running); if let tid = latestTaskId { Button(hub.t("rtViewLatestRun")) { onSelectTask?(tid, rt.name ?? rt.id, false) } }; Button(hub.t("rtRunsBtn")) { historyTarget = rt }
                 if isActiveErr {
                     Button(hub.t("rtAckError")) {
                         err = ""

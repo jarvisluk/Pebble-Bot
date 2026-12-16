@@ -43,3 +43,34 @@ func TestStoreAppendQuerySanitizeAndPersist(t *testing.T) {
 		t.Fatalf("expected 0 entries after clear, got %d", len(got.Entries))
 	}
 }
+
+func TestStoreQuerySinceTS(t *testing.T) {
+	t.Parallel()
+	st := NewStore("", 20)
+	st.Append(Entry{TS: 1000, Level: "info", Source: "hub", Category: "test", Message: "m1"})
+	st.Append(Entry{TS: 2000, Level: "info", Source: "hub", Category: "test", Message: "m2"})
+	st.Append(Entry{TS: 3000, Level: "info", Source: "hub", Category: "test", Message: "m3"})
+	// Out-of-order timestamp from a remote client with clock skew.
+	st.Append(Entry{TS: 2500, Level: "info", Source: "ios", Category: "test", Message: "m4"})
+
+	got := st.Query(QueryFilter{SinceTS: 2000, Limit: 10})
+	if len(got.Entries) != 3 {
+		t.Fatalf("SinceTS=2000 got %d entries, want 3: %+v", len(got.Entries), got.Entries)
+	}
+	if got.Entries[0].Message != "m2" || got.Entries[1].Message != "m3" || got.Entries[2].Message != "m4" {
+		t.Fatalf("SinceTS=2000 unexpected entries: %+v", got.Entries)
+	}
+
+	got2 := st.Query(QueryFilter{SinceTS: 2500, Limit: 10})
+	if len(got2.Entries) != 2 {
+		t.Fatalf("SinceTS=2500 got %d entries, want 2: %+v", len(got2.Entries), got2.Entries)
+	}
+	if got2.Entries[0].Message != "m3" || got2.Entries[1].Message != "m4" {
+		t.Fatalf("SinceTS=2500 unexpected entries: %+v", got2.Entries)
+	}
+
+	gotEmpty := st.Query(QueryFilter{SinceTS: 4000, Limit: 10})
+	if len(gotEmpty.Entries) != 0 {
+		t.Fatalf("SinceTS=4000 got %d entries, want 0", len(gotEmpty.Entries))
+	}
+}

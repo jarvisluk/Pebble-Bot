@@ -88,6 +88,21 @@ class ApiClient(val base: String, val token: String) {
         }
         return builder.build()
     }
+    private fun logApiFailure(method: String, path: String, status: Int? = null, error: Throwable? = null, detail: String? = null) {
+        if (error is CancellationException) return
+        if (status == 401 || status == 304) return
+        val cleanPath = path.substringBefore('?')
+        if (cleanPath.contains("/api/debug/logs")) return
+        if (status != null) {
+            val level = if (status >= 500) "error" else "warn"
+            val suffix = detail?.trim()?.take(160)?.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+            ClientDiagnosticsLogger.log(level, "api", "$method $cleanPath -> HTTP $status$suffix", mapOf("method" to method, "path" to cleanPath, "status" to status.toString()))
+        } else if (error != null) {
+            val errMsg = error.message?.trim()?.take(160).orEmpty()
+            val summary = if (errMsg.isNotEmpty()) "${error.javaClass.simpleName}: $errMsg" else error.javaClass.simpleName
+            ClientDiagnosticsLogger.log("error", "api", "$method $cleanPath network error: $summary", mapOf("method" to method, "path" to cleanPath))
+        }
+    }
     suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
             val request = buildRequest(path, method = method, body = body, requireSameOrigin = requireSameOrigin)
@@ -97,7 +112,26 @@ class ApiClient(val base: String, val token: String) {
                 longTimeout -> SharedHttp.longApiClient
                 else -> SharedHttp.apiClient
             }
-            httpClient.newCall(request).execute().use { resp -> val code = resp.code; val bytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(bytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName) }; bytes }
+            try {
+                httpClient.newCall(request).execute().use { resp ->
+                    val code = resp.code
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (code == 401) {
+                        throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                    }
+                    if (code !in 200..299) {
+                        val details = parseHubErrorDetails(bytes)
+                        logApiFailure(method, path, status = code, detail = details.message ?: details.code)
+                        throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch, ownerClientId = details.ownerClientId, ownerClientName = details.ownerClientName)
+                    }
+                    bytes
+                }
+            } catch (e: Throwable) {
+                if (e !is HubException && e !is CancellationException) {
+                    logApiFailure(method, path, error = e)
+                }
+                throw e
+            }
         }
     suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout), Charsets.UTF_8) }
     suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
@@ -119,7 +153,28 @@ class ApiClient(val base: String, val token: String) {
     suspend fun fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = ""): MessagesFetchResult = withContext(Dispatchers.IO) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""
         val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit$afterParam"; val target = resolveRequestTarget(path); val builder = attachClientHeaders(Request.Builder().url(target.url)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }; if (etag.isNotEmpty()) { builder.header("If-None-Match", etag) }; val request = builder.get().build()
-        SharedHttp.apiClient.newCall(request).execute().use { resp -> val code = resp.code; if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; val responseEtag = resp.header("ETag").orEmpty(); if (code == 304) { return@withContext MessagesFetchResult.NotModified(etag = responseEtag.ifEmpty { etag }) }; val bytes = resp.body?.bytes() ?: ByteArray(0); if (code !in 200..299) { val details = parseHubErrorDetails(bytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }; val decoded = HubJson.decodeFromString<MessagesResp>(text); MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true) }
+        try {
+            SharedHttp.apiClient.newCall(request).execute().use { resp ->
+                val code = resp.code
+                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
+                val responseEtag = resp.header("ETag").orEmpty()
+                if (code == 304) { return@withContext MessagesFetchResult.NotModified(etag = responseEtag.ifEmpty { etag }) }
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (code !in 200..299) {
+                    val details = parseHubErrorDetails(bytes)
+                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
+                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+                }
+                val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+                val decoded = HubJson.decodeFromString<MessagesResp>(text)
+                MessagesFetchResult.Modified(messages = decoded.messages.orEmpty(), etag = responseEtag, delta = decoded.delta == true)
+            }
+        } catch (e: Throwable) {
+            if (e !is HubException && e !is CancellationException) {
+                logApiFailure("GET", path, error = e)
+            }
+            throw e
+        }
     }
     suspend fun deleteStagedAttachment(botId: String, attachmentId: String) { if (botId.isEmpty() || attachmentId.isEmpty()) return; runCatching { call<OkResp>("/api/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(attachmentId)}", method = "DELETE") } }
     suspend fun uploadAttachmentSmart(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = withContext(Dispatchers.IO) {

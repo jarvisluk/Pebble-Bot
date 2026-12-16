@@ -2,10 +2,12 @@ package channel
 
 import (
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/hub"
 	"encoding/json"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -35,6 +37,65 @@ func (s *HTTPServer) logDiag(level, category, msg string, fields map[string]stri
 	st.Append(diaglog.Entry{Level: lvl, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields) })
 }
+func (s *HTTPServer) localDiagHostName() string {
+	hostID := s.selfHostID()
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		return strings.TrimSpace(hn)
+	}
+	return hostID
+}
+func cloneEntryWithHub(e diaglog.Entry, hubName string) diaglog.Entry {
+	cp := e
+	cloned := make(map[string]string, len(e.Fields)+1)
+	for k, v := range e.Fields {
+		cloned[k] = v
+	}
+	if hubName != "" {
+		cloned["hub"] = hubName
+	}
+	if len(cloned) > 0 {
+		cp.Fields = cloned
+	} else {
+		cp.Fields = nil
+	}
+	return cp
+}
+func mergeDiagSources(groups ...[]diaglog.SourceSummary) []diaglog.SourceSummary {
+	srcMap := make(map[string]*diaglog.SourceSummary)
+	for _, group := range groups {
+		for _, src := range group {
+			key := src.Source + "|" + src.SourceID
+			sum := srcMap[key]
+			if sum == nil {
+				cp := src
+				srcMap[key] = &cp
+				continue
+			}
+			if sum.SourceName == "" && src.SourceName != "" {
+				sum.SourceName = src.SourceName
+			}
+			sum.Count += src.Count
+			sum.ErrorCount += src.ErrorCount
+			if src.LastTS > sum.LastTS {
+				sum.LastTS = src.LastTS
+			}
+		}
+	}
+	out := make([]diaglog.SourceSummary, 0, len(srcMap))
+	for _, sum := range srcMap {
+		out = append(out, *sum)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastTS != out[j].LastTS {
+			return out[i].LastTS > out[j].LastTS
+		}
+		if out[i].Source != out[j].Source {
+			return out[i].Source < out[j].Source
+		}
+		return out[i].SourceID < out[j].SourceID
+	})
+	return out
+}
 func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var sinceSeq uint64
@@ -43,14 +104,87 @@ func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) 
 			sinceSeq = v
 		}
 	}
+	var sinceTS int64
+	if raw := strings.TrimSpace(q.Get("sinceTs")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			sinceTS = v
+		}
+	}
 	limit := 200
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
 			limit = v
 		}
 	}
-	res := s.diagLogs().Query(diaglog.QueryFilter{Source: q.Get("source"), SourceID: q.Get("sourceId"), Category: q.Get("category"), Level: q.Get("level"), Query: q.Get("q"), SinceSeq: sinceSeq, Limit: limit})
-	writeJSON(w, http.StatusOK, map[string]any{"entries": res.Entries, "latestSeq": res.LatestSeq, "sources": res.Sources, "total": res.Total, "enabled": true})
+	limit = min(limit, 1000)
+	filter := diaglog.QueryFilter{
+		Source:   q.Get("source"),
+		SourceID: q.Get("sourceId"),
+		Category: q.Get("category"),
+		Level:    q.Get("level"),
+		Query:    q.Get("q"),
+		SinceSeq: sinceSeq,
+		SinceTS:  sinceTS,
+		Limit:    limit,
+	}
+	res := s.diagLogs().Query(filter)
+	scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
+	if scope != "mesh" {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": res.Entries, "latestSeq": res.LatestSeq, "sources": res.Sources, "total": res.Total, "enabled": true})
+		return
+	}
+	localHost := s.localDiagHostName()
+	merged := make([]diaglog.Entry, 0, len(res.Entries))
+	for _, e := range res.Entries {
+		merged = append(merged, cloneEntryWithHub(e, localHost))
+	}
+	sourceGroups := [][]diaglog.SourceSummary{res.Sources}
+	total := res.Total
+	peersQueried := 0
+	peerErrors := map[string]string{}
+	if s.hub != nil {
+		fanout := s.hub.QueryMeshPeerDiagLogs(r.Context(), hub.MeshDiagLogRequest{
+			Source:   filter.Source,
+			SourceID: filter.SourceID,
+			Category: filter.Category,
+			Level:    filter.Level,
+			Query:    filter.Query,
+			SinceTS:  filter.SinceTS,
+			Limit:    min(limit, 200),
+		})
+		peersQueried = fanout.PeersQueried
+		if fanout.PeerErrors != nil {
+			peerErrors = fanout.PeerErrors
+		}
+		for _, pr := range fanout.Responses {
+			if pr == nil {
+				continue
+			}
+			merged = append(merged, pr.Entries...)
+			sourceGroups = append(sourceGroups, pr.Sources)
+			total += pr.Total
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].TS != merged[j].TS {
+			return merged[i].TS < merged[j].TS
+		}
+		return merged[i].Seq < merged[j].Seq
+	})
+	if len(merged) > limit {
+		merged = merged[len(merged)-limit:]
+	}
+	mergedSources := mergeDiagSources(sourceGroups...)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":      merged,
+		"latestSeq":    res.LatestSeq,
+		"sources":      mergedSources,
+		"total":        total,
+		"enabled":      true,
+		"scope":        "mesh",
+		"peersQueried": peersQueried,
+		"peerErrors":   peerErrors,
+	})
 }
 func (s *HTTPServer) handleDebugLogsPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)

@@ -198,7 +198,7 @@ struct StageTaskView: View {
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit); let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items; let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
                     ChatThreadColumnLayout(maxContentWidth: 760, horizontalPadding: 16, verticalPadding: 16) {
-                        VStack(alignment: .leading, spacing: 16) {
+                        LazyVStack(alignment: .leading, spacing: 16) {
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
@@ -439,7 +439,7 @@ struct StageTaskView: View {
                     expandResetTask?.cancel()
                     expandResetTask = nil; isExpandingHistory = false
                 }
-                .hubFloatingComposerBar(fadeColor: p.page) {
+                .hubFloatingComposerBar(isPresented: !err.isEmpty || t?.canAcceptMessages == true, fadeColor: p.page) {
                     let canCompose = t?.canAcceptMessages == true; let showErrBanner = !err.isEmpty
                     if showErrBanner || canCompose {
                         VStack(spacing: 6) {
@@ -715,6 +715,9 @@ struct StageTaskView: View {
             } catch is CancellationError { return } catch { err = errText(error, hub.t("opFailed")) }
         }
         do { _ = try await hub.fetchTaskEvents(taskId, excludeChunks: true) } catch is CancellationError { return } catch {
+            if !isCancellationError(error) {
+                ClientDiagnosticsLogger.shared.log("warn", category: "stage", "fetchTaskEvents failed", fields: ["botId": botId, "taskId": taskId, "error": error.localizedDescription])
+            }
         }
         if hasWorktreeInfo { await loadDiff() } else { diff = nil }
     }
