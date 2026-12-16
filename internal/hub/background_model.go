@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -361,13 +362,43 @@ func (h *Hub) runBackgroundTaskWithTarget(ctx context.Context, target resolvedBa
 	}
 	durMs := time.Since(started).Milliseconds()
 	if err != nil {
+		status := "error"
+		if runCtx.Err() != nil {
+			status = "cancelled"
+		}
 		if runCtx.Err() == nil {
 			log.Printf("[bg-model] kind=%s provider=%s harness=%s model=%s bot=%s failed in %dms: %v", opts.Kind, target.provider, target.harness, target.model, opts.BotID, durMs, err)
 		}
+		h.LogDiag("warn", "perf", fmt.Sprintf("bg_model_perf %s %s (%dms)", opts.Kind, status, durMs), map[string]string{
+			"kind":         string(opts.Kind),
+			"provider":     target.provider,
+			"harness":      target.harness,
+			"model":        target.model,
+			"botId":        opts.BotID,
+			"status":       status,
+			"durationMs":   strconv.FormatInt(durMs, 10),
+			"inputTokens":  "0",
+			"outputTokens": "0",
+		})
 		return nil, err
 	}
 	res.DurationMs = durMs
 	log.Printf("[bg-model] kind=%s provider=%s harness=%s model=%s bot=%s ok in %dms (in=%d out=%d)", opts.Kind, res.Provider, res.Harness, res.Model, opts.BotID, durMs, res.InputTokens, res.OutputTokens)
+	lvl := "info"
+	if durMs >= 30000 {
+		lvl = "warn"
+	}
+	h.LogDiag(lvl, "perf", fmt.Sprintf("bg_model_perf %s ok (%dms)", opts.Kind, durMs), map[string]string{
+		"kind":         string(opts.Kind),
+		"provider":     res.Provider,
+		"harness":      res.Harness,
+		"model":        res.Model,
+		"botId":        opts.BotID,
+		"status":       "ok",
+		"durationMs":   strconv.FormatInt(durMs, 10),
+		"inputTokens":  strconv.Itoa(res.InputTokens),
+		"outputTokens": strconv.Itoa(res.OutputTokens),
+	})
 	return res, nil
 }
 func (h *Hub) runBackgroundHarnessTurn(ctx context.Context, target resolvedBackgroundTarget, opts BackgroundRunOptions, timeoutSec int) (*BackgroundRunResult, error) {

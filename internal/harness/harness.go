@@ -118,6 +118,17 @@ func (u Usage) FirstStepContextTokens() int {
 	return u.ContextTokens()
 }
 
+type TurnTiming struct {
+	PoolReused     bool  `json:"poolReused,omitempty"`
+	AcquireSpawnMs int64 `json:"acquireSpawnMs,omitempty"`
+	HandshakeMs    int64 `json:"handshakeMs,omitempty"`
+	SessionOpenMs  int64 `json:"sessionOpenMs,omitempty"`
+	FirstEventMs   int64 `json:"firstEventMs,omitempty"`
+	ToolCalls      int   `json:"toolCalls,omitempty"`
+	ToolMs         int64 `json:"toolMs,omitempty"`
+	PauseWaitMs    int64 `json:"pauseWaitMs,omitempty"`
+}
+
 type TurnResult struct {
 	BotID           string        `json:"botId"`
 	SessionID       string        `json:"sessionId"`
@@ -130,6 +141,7 @@ type TurnResult struct {
 	Usage           Usage         `json:"usage,omitempty"`
 	PoolColdReason  string        `json:"poolColdReason,omitempty"`
 	PoolEvictDetail string        `json:"poolEvictDetail,omitempty"`
+	Timing          *TurnTiming   `json:"timing,omitempty"`
 }
 type QuestionOption struct {
 	Value       string `json:"value"`

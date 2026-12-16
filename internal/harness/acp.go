@@ -337,7 +337,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		if p, release, err = h.pool.acquireUnpooled(func() (*acpProc, error) { return h.startProc(ctx, opts) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*acpProc, error) { return h.startProc(ctx, opts) }); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -357,6 +357,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	mode := EffectivePermissionMode(opts)
 	p.setTurn(ctx, opts)
 	defer p.clearTurn()
+	cfgStart := time.Now()
 	if targetMode := pickACPMode(p.availableModes, mode); mode != config.PermissionModeAuto {
 		if targetMode == "" {
 			if isACPBypassMode(p.appliedMode) {
@@ -385,6 +386,20 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		dropProc()
 		return nil, fmt.Errorf("%s set model options: %w", h.opts.Kind, err)
 	}
+	cfgMs := time.Since(cfgStart).Milliseconds()
+	applyACPTiming := func(r *TurnResult, acc *acpTurnAccumulator) {
+		applyPoolAcquireInfo(r, opts.SessionID, acqInfo)
+		tm := ensureTurnTiming(r)
+		if !acqInfo.Reused {
+			tm.HandshakeMs = p.lastHandshakeMs
+			tm.SessionOpenMs = p.lastSessionOpenMs + cfgMs
+		} else if cfgMs > 0 {
+			tm.SessionOpenMs = cfgMs
+		}
+		if acc != nil {
+			acc.timing.applyTo(ctx, r)
+		}
+	}
 	promptOpts := opts
 	if p.needsInstructions {
 		if inst := resolveACPInstructions(opts); inst != "" {
@@ -392,12 +407,13 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		}
 		p.needsInstructions = false
 	}
-	acc, steerCh := &acpTurnAccumulator{opts: opts, onCommands: func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) }, onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo}, opts.SteerCh
+	acc, steerCh := &acpTurnAccumulator{opts: opts, onCommands: func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) }, onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo, timing: newTurnTimingTracker(started)}, opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	caps := h.MediaCapabilities()
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(promptOpts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyACPTiming(partial, acc)
 		if ctx.Err() != nil {
 			reason := "interrupted"
 			zzSet(errors.Is(ctx.Err(), context.DeadlineExceeded), &reason, "timeout")
@@ -415,17 +431,21 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}
 	text := acc.text()
 	if promptOut.StopReason == "cancelled" {
-		return acc.partialResult(bot.ID, p.sessionID), ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyACPTiming(partial, acc)
+		return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
 	if promptOut.StopReason == "refusal" && text == "" {
-		return acc.partialResult(bot.ID, p.sessionID), fmt.Errorf("%s refused the prompt for bot %q", h.opts.Kind, bot.ID)
+		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyACPTiming(partial, acc)
+		return partial, fmt.Errorf("%s refused the prompt for bot %q", h.opts.Kind, bot.ID)
 	}
 	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	prov, mod := splitProviderModel(resolvedModel)
 	res := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: mod}, text, usage, started)
 	res.Tools = acc.tools
-	applyPoolAcquireInfo(res, opts.SessionID, acqInfo)
+	applyACPTiming(res, acc)
 	return res, nil
 }
 

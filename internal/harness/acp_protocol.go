@@ -1221,6 +1221,7 @@ type acpTurnAccumulator struct {
 	v2Err                  *rpcError
 	lastMsgID              string
 	steerTracker           steerReadTracker
+	timing                 *turnTimingTracker
 }
 
 func (a *acpTurnAccumulator) beginSteerWait() {
@@ -1296,6 +1297,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			a.lastMsgID = mid
 		}
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
+			a.timing.markFirstEvent()
 			a.steerTracker.onAgentActivity(u.MessageID, a.opts.OnSteerConsumed)
 			if a.textTracker.appendChunk(u.MessageID, chunk) && a.opts.OnTextBreak != nil {
 				a.opts.OnTextBreak()
@@ -1309,6 +1311,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			a.lastMsgID = mid
 		}
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
+			a.timing.markFirstEvent()
 			a.steerTracker.onAgentActivity(u.MessageID, a.opts.OnSteerConsumed)
 			if a.textTracker.hasCurrentText() && (u.MessageID == "" || a.textTracker.curID == "" || u.MessageID != a.textTracker.curID) {
 				a.textTracker.markBoundary()
@@ -1328,8 +1331,9 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			a.textTracker.markBoundary()
 		}
 		toolName := u.toolDisplayName()
+		terminalTool := isACPTerminalToolStatus(u.Status)
 		if u.ToolCallID != "" {
-			if isACPTerminalToolStatus(u.Status) {
+			if terminalTool {
 				delete(a.openTools, u.ToolCallID)
 				a.steerTracker.markToolClosed(u.ToolCallID)
 			} else if u.SessionUpdate == "tool_call" || u.Status != "" {
@@ -1340,24 +1344,32 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				label = cmp.Or(label, u.ToolCallID)
 				a.openTools[u.ToolCallID] = label
 			}
-		} else if isACPTerminalToolStatus(u.Status) {
+		} else if terminalTool {
 			a.steerTracker.markToolClosed("")
 		}
 		if toolName != "" {
+			alreadySeen := false
 			if u.ToolCallID != "" {
 				if a.seenToolIDs == nil {
 					a.seenToolIDs = make(map[string]bool)
 				}
 				if a.seenToolIDs[u.ToolCallID] {
-					return
+					alreadySeen = true
+				} else {
+					a.seenToolIDs[u.ToolCallID] = true
 				}
-				a.seenToolIDs[u.ToolCallID] = true
 			}
-			a.steerTracker.onAgentActivity("", a.opts.OnSteerConsumed)
-			a.textTracker.markBoundary()
-			if a.tools = append(a.tools, toolName); a.opts.OnToolUse != nil {
-				a.opts.OnToolUse(toolName)
+			if !alreadySeen {
+				a.timing.onToolStart(u.ToolCallID)
+				a.steerTracker.onAgentActivity("", a.opts.OnSteerConsumed)
+				a.textTracker.markBoundary()
+				if a.tools = append(a.tools, toolName); a.opts.OnToolUse != nil {
+					a.opts.OnToolUse(toolName)
+				}
 			}
+		}
+		if terminalTool {
+			a.timing.onToolEnd(u.ToolCallID)
 		}
 	}
 }
@@ -1627,6 +1639,7 @@ type acpClient struct {
 	onOptionDescriptors                                                       func([]ModelOptionDescriptor)
 	sessionOpenTimeout, controlRPCTimeout                                     time.Duration
 	activeReqs                                                                atomic.Int32
+	lastHandshakeMs, lastSessionOpenMs                                        int64
 }
 
 func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
@@ -1881,6 +1894,7 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 	}
 }
 func (c *acpClient) initialize(ctx context.Context) error {
+	initStart := time.Now()
 	timeout := c.effectiveSessionOpenTimeout()
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -1888,6 +1902,7 @@ func (c *acpClient) initialize(ctx context.Context) error {
 	if err != nil && isACPProtocolVersionMismatchError(err) && ctx.Err() == nil {
 		raw, err = c.call(initCtx, "initialize", acpInitializeParamsV1(), nil)
 	}
+	c.lastHandshakeMs = time.Since(initStart).Milliseconds()
 	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return formatACPTimeoutError(c.logPrefix, "initialize", timeout, c.stderrDetail(), err)
 	}
@@ -1901,6 +1916,7 @@ func (c *acpClient) initialize(ctx context.Context) error {
 	return nil
 }
 func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunOptions, tryResume bool, fallbackPrefix string, onMsg func(rpcMessage)) (acpSessionInfo, error) {
+	openStart := time.Now()
 	timeout, cwd := c.effectiveSessionOpenTimeout(), workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -2117,6 +2133,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			c.onOptionDescriptors(descs)
 		}
 	}
+	c.lastSessionOpenMs = time.Since(openStart).Milliseconds()
 	return acpSessionInfo{SessionID: sid, Resumed: resumed, AvailableModes: modes, CurrentMode: c.appliedMode, CurrentModel: c.appliedModel, AdvertisesModels: advertisesModels, AvailableModels: c.availableModels, ModelConfigID: c.modelConfigID, AgentConfigID: c.agentConfigID, CurrentAgent: c.appliedAgent}, nil
 }
 func (c *acpClient) closeSession(ctx context.Context) error {

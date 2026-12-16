@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const DefaultCapacity, DefaultMaxFileBytes, MaxMessageBytes, MaxFieldsPerEntry, MaxFieldKeyBytes, MaxFieldValBytes, MaxBatchEntries = 4000, 2 << 20, 1024, 16, 48, 256, 100
+const DefaultCapacity, DefaultMaxFileBytes, MaxMessageBytes, MaxFieldsPerEntry, MaxFieldKeyBytes, MaxFieldValBytes, MaxBatchEntries = 4000, 2 << 20, 1024, 32, 48, 256, 100
 
 type Entry struct {
 	Seq        uint64            `json:"seq"`
@@ -326,8 +326,19 @@ func sanitizeEntry(raw Entry, nowMs int64) Entry {
 }
 func isSensitiveKey(k string) bool {
 	low := strings.ToLower(k)
-	for _, needle := range []string{"token", "secret", "password", "passwd", "authorization", "cookie", "apikey", "api_key", "private"} {
+	for _, needle := range []string{"secret", "password", "passwd", "authorization", "bearer", "cookie", "apikey", "api_key", "private"} {
 		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	if !strings.Contains(low, "token") {
+		return false
+	}
+	if !strings.HasSuffix(low, "tokens") {
+		return true
+	}
+	for _, authNeedle := range []string{"auth", "access", "refresh", "api", "session", "csrf", "oauth", "jwt", "cred", "sign"} {
+		if strings.Contains(low, authNeedle) {
 			return true
 		}
 	}

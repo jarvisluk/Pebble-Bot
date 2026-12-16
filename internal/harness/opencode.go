@@ -521,44 +521,49 @@ func (h *OpenCodeHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struc
 	return h.closeCh, h.reloadCh, h.reloadGen
 }
 func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
+	srv, _, err := h.ensureObserved(ctx)
+	return srv, err
+}
+func (h *OpenCodeHarness) ensureObserved(ctx context.Context) (*ocServer, poolAcquireInfo, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return nil, errors.New("opencode harness closed")
+		return nil, poolAcquireInfo{}, errors.New("opencode harness closed")
 	}
 	if h.server != nil {
 		srv := h.server
 		h.mu.Unlock()
-		return srv, nil
+		return srv, poolAcquireInfo{Reused: true}, nil
 	}
 	h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, poolAcquireInfo{}, err
 	}
 	h.startMu.Lock()
 	defer h.startMu.Unlock()
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return nil, errors.New("opencode harness closed")
+		return nil, poolAcquireInfo{}, errors.New("opencode harness closed")
 	}
 	if h.server != nil {
 		srv := h.server
 		h.mu.Unlock()
-		return srv, nil
+		return srv, poolAcquireInfo{Reused: true}, nil
 	}
 	closeCh, reloadCh, startGen := h.ensureChannelsLocked()
 	h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, poolAcquireInfo{}, err
 	}
+	spawnStart := time.Now()
 	base, pw := h.external, os.Getenv("OPENCODE_SERVER_PASSWORD")
 	var cmd *exec.Cmd
 	var exited chan struct{}
 	if base == "" {
 		port, err := freePort()
 		if err != nil {
-			return nil, err
+			return nil, poolAcquireInfo{}, err
 		}
 		pw = randHex(16)
 		base = fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -570,7 +575,7 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		cmd.Env = h.opencodeEnv(map[string]string{"OPENCODE_SERVER_PASSWORD": pw})
 		configureProcessGroup(cmd)
 		if err := cmd.Start(); err != nil {
-			return nil, fmt.Errorf("start opencode serve: %w", err)
+			return nil, poolAcquireInfo{}, fmt.Errorf("start opencode serve: %w", err)
 		}
 		exited = make(chan struct{})
 	}
@@ -615,18 +620,18 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		cleanupFailedStart()
 		select {
 		case <-closeCh:
-			return nil, errors.New("opencode harness closed")
+			return nil, poolAcquireInfo{}, errors.New("opencode harness closed")
 		case <-reloadCh:
-			return nil, errors.New("opencode harness reloaded during startup")
+			return nil, poolAcquireInfo{}, errors.New("opencode harness reloaded during startup")
 		default:
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, poolAcquireInfo{}, ctx.Err()
 		}
 		if cmd != nil && srv.isDown() {
-			return nil, errors.New("opencode server exited before becoming healthy")
+			return nil, poolAcquireInfo{}, errors.New("opencode server exited before becoming healthy")
 		}
-		return nil, err
+		return nil, poolAcquireInfo{}, err
 	}
 	evCtx, cancelEv := context.WithCancel(context.Background())
 	srv.stopEv = cancelEv
@@ -638,19 +643,19 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	case <-ready:
 	case <-ctx.Done():
 		cleanupFailedStart()
-		return nil, ctx.Err()
+		return nil, poolAcquireInfo{}, ctx.Err()
 	case <-closeCh:
 		cleanupFailedStart()
-		return nil, errors.New("opencode harness closed")
+		return nil, poolAcquireInfo{}, errors.New("opencode harness closed")
 	case <-reloadCh:
 		cleanupFailedStart()
-		return nil, errors.New("opencode harness reloaded during startup")
+		return nil, poolAcquireInfo{}, errors.New("opencode harness reloaded during startup")
 	case <-srv.down:
 		cleanupFailedStart()
-		return nil, errors.New("opencode server exited before event stream connected")
+		return nil, poolAcquireInfo{}, errors.New("opencode server exited before event stream connected")
 	case <-sseTimer.C:
 		cleanupFailedStart()
-		return nil, errors.New("opencode event stream did not connect")
+		return nil, poolAcquireInfo{}, errors.New("opencode event stream did not connect")
 	}
 	h.mu.Lock()
 	if h.closed || h.reloadGen != startGen || srv.isDown() {
@@ -658,19 +663,19 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 		h.mu.Unlock()
 		cleanupFailedStart()
 		if wasClosed {
-			return nil, errors.New("opencode harness closed")
+			return nil, poolAcquireInfo{}, errors.New("opencode harness closed")
 		}
 		if wasReloaded {
-			return nil, errors.New("opencode harness reloaded during startup")
+			return nil, poolAcquireInfo{}, errors.New("opencode harness reloaded during startup")
 		}
-		return nil, errors.New("opencode server exited during startup")
+		return nil, poolAcquireInfo{}, errors.New("opencode server exited during startup")
 	}
 	h.server = srv
 	h.mu.Unlock()
 	if cmd != nil {
 		log.Printf("[opencode] server ready at %s (pid %d)", base, cmd.Process.Pid)
 	}
-	return srv, nil
+	return srv, poolAcquireInfo{Reused: false, AcquireSpawnMs: time.Since(spawnStart).Milliseconds()}, nil
 }
 func opencodeIsolatedPoolKey(opts RunOptions) string {
 	h := sha256.New()
@@ -688,9 +693,11 @@ func opencodeIsolatedPoolKey(opts RunOptions) string {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
-func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
+func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), poolAcquireInfo, error) {
 	if opts.Ephemeral || opts.NoPool || opts.isTextOnly() || strings.TrimSpace(opts.Bot.ID) == "" {
-		return h.startIsolatedServer(ctx, opts)
+		spawnStart := time.Now()
+		srv, release, err := h.startIsolatedServer(ctx, opts)
+		return srv, release, poolAcquireInfo{Reused: false, AcquireSpawnMs: time.Since(spawnStart).Milliseconds()}, err
 	}
 	poolKey := strings.TrimSpace(opts.Bot.ID)
 	if taskID := opencodeTaskIDFromOpts(opts); taskID != "" {
@@ -698,14 +705,15 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 	}
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	isoKey := opencodeIsolatedPoolKey(opts)
+	var info poolAcquireInfo
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return nil, nil, errors.New("opencode harness closed")
+		return nil, nil, info, errors.New("opencode harness closed")
 	}
 	if existing := h.isoPool[poolKey]; existing != nil && !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 		h.mu.Unlock()
-		return existing, func() {}, nil
+		return existing, func() {}, poolAcquireInfo{Reused: true}, nil
 	} else if existing != nil {
 		reason, detail := "iso_key_changed", ""
 		if existing.isDown() {
@@ -716,12 +724,15 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		} else if !existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			reason = "read_only_paths_changed"
 		}
+		info.ColdReason, info.EvictDetail = reason, detail
 		log.Printf("[harness] pool evict key=%s reason=%s detail=%s", poolKey, reason, detail)
 	}
 	h.mu.Unlock()
+	spawnStart := time.Now()
 	srv, release, err := h.startIsolatedServer(ctx, opts)
+	info.AcquireSpawnMs = time.Since(spawnStart).Milliseconds()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, info, err
 	}
 	roSet := make(map[string]struct{}, len(opts.ReadOnlyPaths))
 	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
@@ -732,7 +743,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 	if h.closed {
 		h.mu.Unlock()
 		release()
-		return nil, nil, errors.New("opencode harness closed")
+		return nil, nil, info, errors.New("opencode harness closed")
 	}
 	if h.isoPool == nil {
 		h.isoPool = make(map[string]*ocServer)
@@ -741,7 +752,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		if !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			h.mu.Unlock()
 			release()
-			return existing, func() {}, nil
+			return existing, func() {}, poolAcquireInfo{Reused: true}, nil
 		}
 		replaced = existing
 		delete(h.isolated, existing)
@@ -761,7 +772,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 			_ = os.RemoveAll(replaced.tempDir)
 		}
 	}
-	return srv, func() {}, nil
+	return srv, func() {}, info, nil
 }
 func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	h.mu.Lock()

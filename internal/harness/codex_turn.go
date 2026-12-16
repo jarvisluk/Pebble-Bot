@@ -104,7 +104,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	var acqInfo poolAcquireInfo
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		if p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) }); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -177,6 +177,12 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	}
 	partial, baseTotalIn, baseTotalOut, baseTotalCached, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline || opts.SessionID == ""
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	if !acqInfo.Reused {
+		tm := ensureTurnTiming(partial)
+		tm.HandshakeMs = p.lastHandshakeMs
+		tm.SessionOpenMs = p.lastSessionOpenMs
+	}
+	timing := newTurnTimingTracker(started)
 	var textTracker stepTextTracker
 	var fallbackMsg string
 	var tools []string
@@ -216,6 +222,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				Delta    string `json:"delta"`
 			}
 			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+				timing.markFirstEvent()
 				if id := strings.TrimSpace(d.ItemID); id != "" {
 					lastItemID = id
 				}
@@ -233,6 +240,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				Delta    string `json:"delta"`
 			}
 			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+				timing.markFirstEvent()
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if opts.OnThought != nil {
 					opts.OnThought(d.Delta)
@@ -286,6 +294,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				case "userMessage", "user_message":
 					steerTracker.confirmConsumed(opts.OnSteerConsumed)
 				case "commandExecution":
+					timing.onToolStart(itemID)
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
@@ -295,6 +304,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						opts.OnToolUse("shell")
 					}
 				case "fileChange":
+					timing.onToolStart(itemID)
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
@@ -304,6 +314,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						opts.OnToolUse("file_change")
 					}
 				case "mcpToolCall":
+					timing.onToolStart(itemID)
 					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 					if itemID != "" {
 						openTools[itemID] = true
@@ -332,6 +343,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				switch pld.Item.Type {
 				case "agentMessage":
 					if t := strings.TrimSpace(pld.Item.Text); t != "" {
+						timing.markFirstEvent()
 						fallbackMsg = t
 						textTracker.markBoundary()
 					}
@@ -339,6 +351,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				case "commandExecution", "fileChange", "mcpToolCall":
 					itemID := strings.TrimSpace(pld.Item.ID)
 					delete(openTools, itemID)
+					timing.onToolEnd(itemID)
 					steerTracker.markToolClosed(itemID)
 				}
 			}
@@ -510,6 +523,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 			partial.Tools = tools
 			dropProc()
+			timing.applyTo(ctx, partial)
 			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
 			if !ok {
@@ -549,6 +563,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				}
 				partial.Tools = tools
 				dropProc()
+				timing.applyTo(ctx, partial)
 				return partial, false, fmt.Errorf("codex failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
 			var msg rpcMessage
@@ -578,16 +593,19 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	}
 	if partial.Tools = tools; interrupted {
 		partial.Text = finalText
+		timing.applyTo(ctx, partial)
 		return partial, false, fmt.Errorf("bot %q interrupted", bot.ID)
 	}
 	if turnFailed != "" {
 		partial.Text = finalText
 		dropProc()
+		timing.applyTo(ctx, partial)
 		return partial, false, fmt.Errorf("codex failed for bot %q: %s", bot.ID, turnFailed)
 	}
 	if usage.FirstStep == nil && len(tools) > 0 {
 		usage.AggregatedOnly = true
 	}
+	timing.applyTo(ctx, partial)
 	res = finish(partial, finalText, usage, started)
 	res.Tools = tools
 	return res, false, nil
@@ -682,9 +700,11 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	stderr := &tailWriter{}
 	cmd.Stderr = stderr
+	spawnStart := time.Now()
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start codex: %w", err)
 	}
+	spawnMs := time.Since(spawnStart).Milliseconds()
 	var killMu sync.Mutex
 	reaped, doneWatch := false, make(chan struct{})
 	go func() {
@@ -703,6 +723,8 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		initModel = ""
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: codexProviderFromEnv(opts.ExtraEnv, bot.Env), Model: initModel}
+	ensureTurnTiming(partial).AcquireSpawnMs = spawnMs
+	timing := newTurnTimingTracker(started)
 	var lastText string
 	var texts, tools []string
 	seenToolIDs, usage := make(map[string]bool), Usage{InputIncludesCache: true}
@@ -734,6 +756,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 						switch evt.Item.Type {
 						case "agent_message":
 							if t := strings.TrimSpace(evt.Item.Text); t != "" {
+								timing.markFirstEvent()
 								if evt.Type == "item.completed" {
 									texts = append(texts, t)
 								}
@@ -752,39 +775,75 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 								lastText = evt.Item.Text
 							}
 						case "reasoning":
-							if t := strings.TrimSpace(evt.Item.Text); t != "" && opts.OnThought != nil {
-								opts.OnThought(t + "\n\n")
+							if t := strings.TrimSpace(evt.Item.Text); t != "" {
+								timing.markFirstEvent()
+								if opts.OnThought != nil {
+									opts.OnThought(t + "\n\n")
+								}
 							}
 						case "command_execution":
 							if evt.Item.ID != "" {
-								if seenToolIDs[evt.Item.ID] {
-									break
+								if !seenToolIDs[evt.Item.ID] {
+									seenToolIDs[evt.Item.ID] = true
+									timing.onToolStart(evt.Item.ID)
+									if tools = append(tools, "shell"); opts.OnToolUse != nil {
+										opts.OnToolUse("shell")
+									}
 								}
-								seenToolIDs[evt.Item.ID] = true
+								if evt.Type == "item.completed" {
+									timing.onToolEnd(evt.Item.ID)
+								}
+								break
+							}
+							timing.onToolStart("")
+							if evt.Type == "item.completed" {
+								timing.onToolEnd("")
 							}
 							if tools = append(tools, "shell"); opts.OnToolUse != nil {
 								opts.OnToolUse("shell")
 							}
 						case "file_change":
 							if evt.Item.ID != "" {
-								if seenToolIDs[evt.Item.ID] {
-									break
+								if !seenToolIDs[evt.Item.ID] {
+									seenToolIDs[evt.Item.ID] = true
+									timing.onToolStart(evt.Item.ID)
+									if tools = append(tools, "file_change"); opts.OnToolUse != nil {
+										opts.OnToolUse("file_change")
+									}
 								}
-								seenToolIDs[evt.Item.ID] = true
+								if evt.Type == "item.completed" {
+									timing.onToolEnd(evt.Item.ID)
+								}
+								break
+							}
+							timing.onToolStart("")
+							if evt.Type == "item.completed" {
+								timing.onToolEnd("")
 							}
 							if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 								opts.OnToolUse("file_change")
 							}
 						case "mcp_tool_call":
-							if evt.Item.ID != "" {
-								if seenToolIDs[evt.Item.ID] {
-									break
-								}
-								seenToolIDs[evt.Item.ID] = true
-							}
 							name := evt.Item.Tool
 							if name == "" {
 								name = "mcp"
+							}
+							if evt.Item.ID != "" {
+								if !seenToolIDs[evt.Item.ID] {
+									seenToolIDs[evt.Item.ID] = true
+									timing.onToolStart(evt.Item.ID)
+									if tools = append(tools, name); opts.OnToolUse != nil {
+										opts.OnToolUse(name)
+									}
+								}
+								if evt.Type == "item.completed" {
+									timing.onToolEnd(evt.Item.ID)
+								}
+								break
+							}
+							timing.onToolStart("")
+							if evt.Type == "item.completed" {
+								timing.onToolEnd("")
 							}
 							if tools = append(tools, name); opts.OnToolUse != nil {
 								opts.OnToolUse(name)
@@ -839,6 +898,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	reaped = reapedNow
 	killMu.Unlock()
 	close(doneWatch)
+	timing.applyTo(ctx, partial)
 	if ctx.Err() != nil {
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools

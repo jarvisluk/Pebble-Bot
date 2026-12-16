@@ -104,11 +104,12 @@ type claudeEvent struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
 		Content []struct {
-			Type  string         `json:"type"`
-			ID    string         `json:"id"`
-			Text  string         `json:"text"`
-			Name  string         `json:"name"`
-			Input map[string]any `json:"input"`
+			Type      string         `json:"type"`
+			ID        string         `json:"id"`
+			ToolUseID string         `json:"tool_use_id"`
+			Text      string         `json:"text"`
+			Name      string         `json:"name"`
+			Input     map[string]any `json:"input"`
 		} `json:"content"`
 		Usage *claudeUsage `json:"usage"`
 	} `json:"message"`
@@ -578,7 +579,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
 		bin := h.effectiveBinary()
-		if p, release, err = h.pool.acquireUnpooled(func() (*claudeProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*claudeProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -603,6 +604,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnv(opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	timing := newTurnTimingTracker(started)
 	var runtimeModel string
 	var texts, stepOrder []string
 	stepUsages, sawToolUse := make(map[string]StepUsage), false
@@ -667,6 +669,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			if !graceful {
 				dropProc()
 			}
+			timing.applyTo(ctx, partial)
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
 			if !ok {
@@ -690,6 +693,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				partial.Text = partialText()
 				detail := p.exitDetail()
 				dropProc()
+				timing.applyTo(ctx, partial)
 				baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, detail)
 				return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, detail)
 			}
@@ -854,6 +858,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					switch se.ContentBlock.Type {
 					case "text":
 						if se.ContentBlock.Text != "" {
+							timing.markFirstEvent()
 							steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 							if needTextBreak {
 								if needTextBreak = false; opts.OnTextBreak != nil {
@@ -872,6 +877,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					case "thinking":
 						if se.ContentBlock.Thinking != "" {
+							timing.markFirstEvent()
 							steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 							if opts.OnThought != nil {
 								opts.OnThought(se.ContentBlock.Thinking)
@@ -884,7 +890,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if name == "" {
 							continue
 						}
-						if id := strings.TrimSpace(se.ContentBlock.ID); id != "" {
+						id := strings.TrimSpace(se.ContentBlock.ID)
+						if id != "" {
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -892,12 +899,14 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						} else {
 							streamedToolNames[name]++
 						}
+						timing.onToolStart(id)
 						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
 					}
 				case "content_block_delta":
 					if se.Delta != nil && se.Delta.Type == "text_delta" && se.Delta.Text != "" {
+						timing.markFirstEvent()
 						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						if needTextBreak {
 							if needTextBreak = false; opts.OnTextBreak != nil {
@@ -914,6 +923,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							opts.OnText(se.Delta.Text)
 						}
 					} else if se.Delta != nil && se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
+						timing.markFirstEvent()
 						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						if opts.OnThought != nil {
 							opts.OnThought(se.Delta.Thinking)
@@ -927,9 +937,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				isUserEcho := false
 				if evt.Message != nil {
 					for _, c := range evt.Message.Content {
+						if c.Type == "tool_result" {
+							timing.onToolEnd(c.ToolUseID)
+						}
 						if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
 							isUserEcho = true
-							break
 						}
 					}
 				}
@@ -963,6 +975,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					switch c.Type {
 					case "text":
 						if t := strings.TrimSpace(c.Text); t != "" {
+							timing.markFirstEvent()
 							texts, sawAssistantText = append(texts, t), true
 							if !alreadyStreamedText {
 								if needTextBreak {
@@ -984,7 +997,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if opts.OnPlan != nil && len(c.Input) > 0 {
 							planTracker.handleToolUse(name, c.Input, opts.OnPlan)
 						}
-						if id := strings.TrimSpace(c.ID); id != "" {
+						id := strings.TrimSpace(c.ID)
+						if id != "" {
 							if streamedToolIDs[id] {
 								continue
 							}
@@ -993,6 +1007,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							streamedToolNames[name]--
 							continue
 						}
+						timing.onToolStart(id)
 						if partial.Tools = append(partial.Tools, name); opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
@@ -1012,6 +1027,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					cancelAllPerms()
 					partial.Text = partialText()
 					dropProc()
+					timing.applyTo(ctx, partial)
 					baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
 					return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, evt.Result)
 				}
@@ -1047,6 +1063,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if len(stepOrder) == 0 && sawToolUse {
 					usage.AggregatedOnly = true
 				}
+				timing.applyTo(ctx, partial)
 				return finish(partial, text, usage, started), nil
 			}
 		}
@@ -1076,7 +1093,7 @@ func ctxErr(ctx context.Context, botID string, timeoutSec int) error {
 }
 func finish(partial *TurnResult, text string, usage Usage, started time.Time) *TurnResult {
 	dur := time.Since(started)
-	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail}
+	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
 }
 func claudeModelUsageWindow(v any) (window int, totalInput int) {
 	mu, ok := v.(map[string]any)
