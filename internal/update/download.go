@@ -1,10 +1,14 @@
 package update
 
 import (
+	"archive/tar"
 	"bot-hub/internal/fetchutil"
 	"bufio"
 	"cmp"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -110,21 +115,256 @@ func (c *Checker) releaseDownloadURL(repo, tag, assetName string) string {
 	return fmt.Sprintf("%s/%s/releases/download/%s/%s", base, repo, url.PathEscape(tag), url.PathEscape(assetName))
 }
 func (c *Checker) fetchReleaseAssetBytes(ctx context.Context, client *http.Client, repo, tag, assetName string, maxBytes int64) ([]byte, error) {
-	tmpFile, err := os.CreateTemp("", "pebble-upd-buf-*")
+	directURL := c.releaseDownloadURL(repo, tag, assetName)
+	raw, statusCode, err := c.streamURLToBytes(ctx, client, directURL, "", "", maxBytes)
+	if err == nil {
+		return raw, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	apiBase := c.explicitAPIBase()
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
+			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
+			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {
+				return nil, aerr
+			}
+			if aerr == nil && assetAPIURL != "" {
+				raw2, _, err2 := c.streamURLToBytes(ctx, client, assetAPIURL, "Bearer "+tok, "application/octet-stream", maxBytes)
+				if err2 == nil {
+					return raw2, nil
+				}
+				return nil, err2
+			}
+		}
+	}
+	if statusCode == http.StatusNotFound {
+		return nil, &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("release asset %q not found for %s", assetName, tag)}
+	}
+	return nil, err
+}
+
+func (c *Checker) streamURLToBytes(ctx context.Context, client *http.Client, targetURL, authHeader, acceptHeader string, maxBytes int64) ([]byte, int, error) {
+	if _, err := fetchutil.ValidateRemoteURL(targetURL, c.AllowPrivateHosts); err != nil {
+		return nil, 0, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download failed: %v", err), Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		return nil, 0, &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
 	}
-	tmpPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	defer os.Remove(tmpPath)
-	if _, err := c.downloadReleaseAssetToFile(ctx, client, repo, tag, assetName, tmpPath, maxBytes, nil); err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(tmpPath)
+	req.Header.Set("User-Agent", c.userAgent())
+	zzIf(acceptHeader != "", func() { req.Header.Set("Accept", acceptHeader) })
+	zzIf(authHeader != "", func() { req.Header.Set("Authorization", authHeader) })
+	baseClient := client
+	zzIf(baseClient == nil, func() { baseClient = http.DefaultClient })
+	dlClient := *baseClient
+	dlClient.Jar = nil
+	dlClient.Transport = fetchutil.WrapSafeTransport(baseClient.Transport, c.AllowPrivateHosts)
+	dlClient.CheckRedirect = fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, baseClient.CheckRedirect)
+	resp, err := dlClient.Do(req)
 	if err != nil {
-		return nil, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		return nil, 0, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download failed: %v", err), Err: err}
 	}
-	return raw, nil
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, resp.StatusCode, &CheckError{Code: ErrCodeRateLimited, Message: "download rate limit reached; try again later"}
+		}
+		return nil, resp.StatusCode, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download returned HTTP %d", resp.StatusCode)}
+	}
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return nil, resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("release asset exceeds maximum size (%d bytes)", maxBytes)}
+	}
+	var reader io.Reader = resp.Body
+	if maxBytes > 0 {
+		reader = io.LimitReader(resp.Body, maxBytes+1)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, resp.StatusCode, ctx.Err()
+		}
+		return nil, resp.StatusCode, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download failed: %v", err), Err: err}
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("release asset exceeds maximum size (%d bytes)", maxBytes)}
+	}
+	return data, resp.StatusCode, nil
+}
+
+// downloadAndExtractBinaryTarGz streams a .tar.gz release asset directly from
+// HTTP through SHA-256 hashing, gzip decompression, and tar extraction into
+// destDir/.pebble-update-* in a single pass with zero intermediate archive disk I/O.
+func (c *Checker) downloadAndExtractBinaryTarGz(ctx context.Context, client *http.Client, repo, tag, assetName, destDir string, maxBytes int64, onProgress func(pct int)) (stagedPath, actualSHA string, err error) {
+	directURL := c.releaseDownloadURL(repo, tag, assetName)
+	stagedPath, actualSHA, statusCode, err := c.streamTarGzBinaryToDir(ctx, client, directURL, "", "", destDir, maxBytes, onProgress)
+	if err == nil {
+		return stagedPath, actualSHA, nil
+	}
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	apiBase := c.explicitAPIBase()
+	if apiBase = cmp.Or(apiBase, DefaultAPIBase); statusCode == http.StatusNotFound || statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		if tok := c.effectiveToken(ctx, apiBase); tok != "" {
+			assetAPIURL, aerr := c.lookupGitHubAPIAssetURL(ctx, client, apiBase, repo, tag, assetName, tok)
+			if aerr != nil && ErrorCodeOf(aerr) == ErrCodeInvalidResponse {
+				return "", "", aerr
+			}
+			if aerr == nil && assetAPIURL != "" {
+				p2, sha2, _, err2 := c.streamTarGzBinaryToDir(ctx, client, assetAPIURL, "Bearer "+tok, "application/octet-stream", destDir, maxBytes, onProgress)
+				if err2 == nil {
+					return p2, sha2, nil
+				}
+				return "", "", err2
+			}
+		}
+	}
+	if statusCode == http.StatusNotFound {
+		return "", "", &CheckError{Code: ErrCodeAssetNotFound, Message: fmt.Sprintf("release asset %q not found for %s", assetName, tag)}
+	}
+	return "", "", err
+}
+
+type progressCountingReader struct {
+	r          io.Reader
+	total      int64
+	read       int64
+	maxBytes   int64
+	onProgress func(written, total int64)
+}
+
+func (p *progressCountingReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+		if p.maxBytes > 0 && p.read > p.maxBytes {
+			return n, fetchutil.ErrSizeExceeded
+		}
+		if p.onProgress != nil {
+			p.onProgress(p.read, p.total)
+		}
+	}
+	return n, err
+}
+
+func (c *Checker) streamTarGzBinaryToDir(ctx context.Context, client *http.Client, targetURL, authHeader, acceptHeader, destDir string, maxBytes int64, onProgress func(pct int)) (string, string, int, error) {
+	if _, err := fetchutil.ValidateRemoteURL(targetURL, c.AllowPrivateHosts); err != nil {
+		return "", "", 0, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download failed: %v", err), Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", "", 0, &CheckError{Code: ErrCodeNetwork, Message: err.Error(), Err: err}
+	}
+	req.Header.Set("User-Agent", c.userAgent())
+	zzIf(acceptHeader != "", func() { req.Header.Set("Accept", acceptHeader) })
+	zzIf(authHeader != "", func() { req.Header.Set("Authorization", authHeader) })
+	baseClient := client
+	zzIf(baseClient == nil, func() { baseClient = http.DefaultClient })
+	dlClient := *baseClient
+	dlClient.Jar = nil
+	dlClient.Transport = fetchutil.WrapSafeTransport(baseClient.Transport, c.AllowPrivateHosts)
+	dlClient.CheckRedirect = fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, baseClient.CheckRedirect)
+	resp, err := dlClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", 0, ctx.Err()
+		}
+		return "", "", 0, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download failed: %v", err), Err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeRateLimited, Message: "download rate limit reached; try again later"}
+		}
+		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download returned HTTP %d", resp.StatusCode)}
+	}
+	if maxBytes > 0 && resp.ContentLength > maxBytes {
+		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("release asset exceeds maximum size (%d bytes)", maxBytes)}
+	}
+
+	hasher := sha256.New()
+	pcr := &progressCountingReader{
+		r:          io.TeeReader(resp.Body, hasher),
+		total:      resp.ContentLength,
+		maxBytes:   maxBytes,
+		onProgress: fetchutil.PercentProgress(5, onProgress),
+	}
+	br := bufio.NewReaderSize(pcr, 256*1024)
+	gz, err := gzip.NewReader(br)
+	if err != nil {
+		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid gzip archive: %v", err), Err: err}
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(io.LimitReader(gz, 2<<30))
+	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
+	found := false
+	for {
+		hdr, terr := tr.Next()
+		if errors.Is(terr, io.EOF) {
+			break
+		}
+		if terr != nil {
+			if errors.Is(terr, fetchutil.ErrSizeExceeded) {
+				return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("release asset exceeds maximum size (%d bytes)", maxBytes)}
+			}
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid tar archive: %v", terr), Err: terr}
+		}
+		cleaned, ok := fetchutil.CleanArchivePath(hdr.Name)
+		if !ok {
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("unsafe archive path %q", hdr.Name)}
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		if path.Base(cleaned) != "pebble" {
+			continue
+		}
+		if hdr.Size <= 0 || hdr.Size > maxBinaryExtractBytes {
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("extracted binary invalid size %d", hdr.Size)}
+		}
+		n, werr := fetchutil.WriteFileLimited(stagedPath, tr, maxBinaryExtractBytes, 0o755, true, false)
+		if werr != nil {
+			if errors.Is(werr, fetchutil.ErrSizeExceeded) {
+				return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: "extracted binary exceeds maximum size"}
+			}
+			var fileErr *fetchutil.FileOpError
+			if errors.As(werr, &fileErr) {
+				if fileErr.Op == "create" {
+					return "", "", resp.StatusCode, &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot stage binary in %s: %v", destDir, fileErr.Err), Err: fileErr.Err}
+				}
+				return "", "", resp.StatusCode, &CheckError{Code: ErrCodeApplyFailed, Message: fileErr.Error(), Err: fileErr.Err}
+			}
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: werr.Error(), Err: werr}
+		}
+		if n <= 0 {
+			_ = os.Remove(stagedPath)
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: "extracted binary is empty"}
+		}
+		found = true
+		break
+	}
+	// Drain remaining compressed bytes so SHA-256 covers the full HTTP payload.
+	if _, derr := io.Copy(io.Discard, br); derr != nil {
+		_ = os.Remove(stagedPath)
+		if errors.Is(derr, fetchutil.ErrSizeExceeded) {
+			return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("release asset exceeds maximum size (%d bytes)", maxBytes)}
+		}
+		if ctx.Err() != nil {
+			return "", "", resp.StatusCode, ctx.Err()
+		}
+		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("download stream failed: %v", derr), Err: derr}
+	}
+	if !found {
+		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: "pebble binary not found inside release archive"}
+	}
+	zzIf(onProgress != nil, func() { onProgress(100) })
+	return stagedPath, hex.EncodeToString(hasher.Sum(nil)), resp.StatusCode, nil
 }
 func (c *Checker) downloadReleaseAssetToFile(ctx context.Context, client *http.Client, repo, tag, assetName, destPath string, maxBytes int64, onProgress func(pct int)) (string, error) {
 	directURL := c.releaseDownloadURL(repo, tag, assetName)

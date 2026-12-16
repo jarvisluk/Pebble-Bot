@@ -432,12 +432,15 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 			}
 			m.checked = now
 		} else {
+			changed := m.checked == "" || m.latestCh != ch || m.etag != etag || m.etagCh != ch || !releaseInfoEqual(m.latest, info)
 			m.checked, m.latest, m.latestCh, m.etag, m.etagCh = now, info, ch, etag, ch
 			if !applying {
 				m.errMsg, m.errCode = "", ""
 				m.state = zzPick(info != nil && IsNewer(info.Version, m.currentVersion), StateAvailable, StateUpToDate)
 			}
-			_ = m.saveLocked()
+			if changed {
+				_ = m.saveLocked()
+			}
 		}
 		snap = m.snapshotLocked()
 	}
@@ -453,6 +456,13 @@ func (m *Manager) CheckNow(ctx context.Context, overrideChannel, overrideProxy s
 	}
 	return snap
 }
+func releaseInfoEqual(a, b *ReleaseInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (m *Manager) Start(ctx context.Context) {
 	if os.Getenv("PEBBLE_UPDATE_DISABLE_AUTO") == "1" {
 		return

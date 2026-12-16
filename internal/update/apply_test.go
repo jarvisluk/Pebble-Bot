@@ -469,7 +469,7 @@ TeamIdentifier=TEAM123456
 	info := parseCodesignInfo(devIDOut)
 	tbFailIf(t, !info.IsDeveloperID || info.IsAdHoc || info.TeamID != "TEAM123456" || info.Identifier != "com.pebble.desktop", "unexpected parsed codesign info: %+v", info)
 	req := buildCodesignRequirement(info)
-	for _, want := range []string{`anchor apple generic`, `identifier "com.pebble.desktop"`, `1.2.840.113635.100.6.2.6`, `1.2.840.113635.100.6.13`, `certificate leaf[subject.OU] = "TEAM123456"`} {
+	for _, want := range []string{`anchor apple generic`, `identifier "com.pebble.desktop"`, `1.2.840.113635.100.6.2.6`, `1.2.840.113635.100.6.1.13`, `certificate leaf[subject.OU] = "TEAM123456"`} {
 		tbFailIf(t, !strings.Contains(req, want), "Developer ID codesign requirement missing %q: %s", want, req)
 	}
 	adhocOut := "Identifier=local.pebble.mac\nSignature=adhoc\nTeamIdentifier=not set\n"

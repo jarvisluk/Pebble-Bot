@@ -214,16 +214,28 @@ func (m *Manager) runPeerApply(ctx context.Context, id uint64, done chan struct{
 		m.failApply(id, err, false)
 		return
 	}
-	tmpFile, err := os.CreateTemp("", "pebble-peer-bundle-*")
-	if err != nil {
-		ferr := &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
-		zzIf(opts.AutoTriggered, func() { m.recordPeerAutoFailure(targetVer, ferr) })
-		m.failApply(id, ferr, false)
-		return
+	var tmpPath string
+	directBinaryStaged := false
+	if target.Kind == InstallKindBinary {
+		tmpPath = filepath.Join(filepath.Dir(target.Path), ".pebble-update-"+randomHexToken(6))
+		directBinaryStaged = true
+	} else {
+		tmpFile, err := os.CreateTemp("", "pebble-peer-bundle-*")
+		if err != nil {
+			ferr := &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			zzIf(opts.AutoTriggered, func() { m.recordPeerAutoFailure(targetVer, ferr) })
+			m.failApply(id, ferr, false)
+			return
+		}
+		tmpPath = tmpFile.Name()
+		_ = tmpFile.Close()
 	}
-	tmpPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	defer os.Remove(tmpPath)
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp && tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	meta, _, err := opts.FetchBundle(ctx, target, tmpPath, func(pct int) {
 		m.mu.Lock()
 		changed := m.applyID == id && m.state == StateDownloading && m.progress != pct
@@ -255,7 +267,7 @@ func (m *Manager) runPeerApply(ctx context.Context, id uint64, done chan struct{
 	skipCodesign, policy, verifySnap := m.skipCodesignVerify, m.codesignPolicy, m.snapshotLocked()
 	m.mu.Unlock()
 	m.emit(verifySnap)
-	stageDir, stagedPath, err := stageAndVerifyPeerBundle(ctx, tmpPath, meta.Format, target, targetVer, skipCodesign, policy)
+	stageDir, stagedPath, err := stageAndVerifyPeerBundle(ctx, tmpPath, meta.Format, target, targetVer, skipCodesign, policy, directBinaryStaged)
 	if err != nil {
 		if ctx.Err() != nil {
 			m.cancelApplyCleanup(id, false)
@@ -265,19 +277,30 @@ func (m *Manager) runPeerApply(ctx context.Context, id uint64, done chan struct{
 		m.failApply(id, err, false)
 		return
 	}
-	_ = os.Remove(tmpPath)
+	if directBinaryStaged && stagedPath == tmpPath {
+		cleanupTmp = false
+	} else {
+		_ = os.Remove(tmpPath)
+	}
 	if err := m.finishStagedApplyWithHook(ctx, id, target, targetVer, stagedPath, stageDir, applyOpts, false, "", opts.BeforeRestart); err != nil && opts.AutoTriggered && ctx.Err() == nil {
 		m.recordPeerAutoFailure(targetVer, err)
 	}
 }
-func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, target InstallTarget, expectedVer string, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath string, err error) {
+func stageAndVerifyPeerBundle(ctx context.Context, bundlePath, format string, target InstallTarget, expectedVer string, skipCodesign bool, policy codesignPolicy, directBinaryStaged bool) (stageDir, stagedPath string, err error) {
 	switch target.Kind {
 	case InstallKindBinary:
 		if format != BundleFormatBinary {
 			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("expected binary bundle format, got %q", format)}
 		}
-		if stagedPath, err = stageLocalBinary(bundlePath, target.Path); err != nil {
-			return "", "", err
+		if directBinaryStaged {
+			if err := os.Chmod(bundlePath, 0o755); err != nil {
+				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+			}
+			stagedPath = bundlePath
+		} else {
+			if stagedPath, err = stageLocalBinary(bundlePath, target.Path); err != nil {
+				return "", "", err
+			}
 		}
 		if _, err := verifyPebbleBinary(ctx, stagedPath, expectedVer); err != nil {
 			_ = os.Remove(stagedPath)

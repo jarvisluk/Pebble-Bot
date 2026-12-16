@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 const InstallKindBinary, InstallKindMacOSApp, InstallKindWindowsApp, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "windows_app", "dev_build", "not_writable", "unsupported_platform"
@@ -17,6 +18,37 @@ type InstallTarget struct {
 func DetectInstallTarget(overridePath string) InstallTarget {
 	return detectInstallTargetFor(overridePath, runtime.GOOS)
 }
+var (
+	resolvedPathCacheMu sync.RWMutex
+	resolvedPathCache   = map[string]string{}
+)
+
+func resolveCleanExePath(raw string) string {
+	resolvedPathCacheMu.RLock()
+	cached, ok := resolvedPathCache[raw]
+	resolvedPathCacheMu.RUnlock()
+	if ok {
+		if _, err := os.Lstat(raw); err == nil {
+			return cached
+		}
+	}
+	exePath := raw
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
+	if abs, err := filepath.Abs(exePath); err == nil && abs != "" {
+		exePath = abs
+	}
+	exePath = filepath.Clean(exePath)
+	resolvedPathCacheMu.Lock()
+	if len(resolvedPathCache) > 64 {
+		resolvedPathCache = map[string]string{}
+	}
+	resolvedPathCache[raw] = exePath
+	resolvedPathCacheMu.Unlock()
+	return exePath
+}
+
 func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 	if goos != "darwin" && goos != "linux" {
 		return InstallTarget{Supported: false, Reason: ReasonUnsupportedPlatform}
@@ -30,13 +62,8 @@ func detectInstallTargetFor(overridePath, goos string) InstallTarget {
 			return InstallTarget{Supported: false, Reason: ReasonUnsupportedPlatform}
 		}
 	}
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
-		exePath = resolved
-	}
-	if abs, err := filepath.Abs(exePath); err == nil && abs != "" {
-		exePath = abs
-	}
-	if exePath = filepath.Clean(exePath); explicit == "" && isEphemeralGoBuildPath(exePath) {
+	exePath = resolveCleanExePath(exePath)
+	if explicit == "" && isEphemeralGoBuildPath(exePath) {
 		return InstallTarget{Supported: false, Path: exePath, Reason: ReasonDevBuild}
 	}
 	if goos == "darwin" {
@@ -77,6 +104,9 @@ func extractMacOSAppBundlePath(exePath string) (string, bool) {
 func isDirWritable(dir string) bool {
 	if strings.TrimSpace(dir) == "" {
 		return false
+	}
+	if ok, fast := isDirWritableFast(dir); fast {
+		return ok
 	}
 	f, err := os.CreateTemp(dir, ".pebble-write-probe-*")
 	if err != nil {
