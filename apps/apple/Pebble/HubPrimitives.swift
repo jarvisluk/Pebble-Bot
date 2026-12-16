@@ -170,13 +170,30 @@ extension View {
         }
         if edge == .bottom { base.hubIgnoreUndockedKeyboard() } else { base }
     }
-    @ViewBuilder func hubFloatingComposerBar<Bar: View>(fadeColor: Color, @ViewBuilder content: () -> Bar) -> some View {
+    @ViewBuilder func hubSplitColumnSurface(inGlassColumn: Bool, fallback: Color) -> some View {
+        if inGlassColumn { self } else { self.background { fallback.ignoresSafeArea() } }
+    }
+    @ViewBuilder func hubFloatingComposerBar<Bar: View>(fadeColor: Color?, @ViewBuilder content: () -> Bar) -> some View {
         #if os(iOS)
         Group {
-            if #available(iOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else { self.safeAreaInset(edge: .bottom, spacing: 0) { content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom) .ignoresSafeArea(edges: .bottom) .allowsHitTesting(false)) } }
+            if #available(iOS 26.0, *) { self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else {
+                self.safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let fadeColor {
+                        content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
+                    } else { content() }
+                }
+            }
         }.hubIgnoreUndockedKeyboard()
         #else
-        self.safeAreaInset(edge: .bottom, spacing: 0) { content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom) .ignoresSafeArea(edges: .bottom) .allowsHitTesting(false)) }
+        if #available(macOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() }
+        } else {
+            self.safeAreaInset(edge: .bottom, spacing: 0) {
+                if let fadeColor {
+                    content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom).allowsHitTesting(false))
+                } else { content() }
+            }
+        }
         #endif
     }
 }
