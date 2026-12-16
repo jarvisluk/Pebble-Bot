@@ -8,6 +8,36 @@ import (
 	"strings"
 )
 
+func init() {
+	schemaMigrations = append(schemaMigrations, struct {
+		table   string
+		cols    []schemaColSpec
+		indexes []string
+	}{
+		table: "vault_items",
+		cols: []schemaColSpec{
+			{"passkey_rp_id", "TEXT NOT NULL DEFAULT ''"},
+			{"passkey_rp_name", "TEXT NOT NULL DEFAULT ''"},
+			{"passkey_credential_id", "TEXT NOT NULL DEFAULT ''"},
+			{"passkey_user_handle", "TEXT NOT NULL DEFAULT ''"},
+			{"passkey_user_display_name", "TEXT NOT NULL DEFAULT ''"},
+			{"passkey_algorithm", "INTEGER NOT NULL DEFAULT 0"},
+			{"passkey_sign_count", "INTEGER NOT NULL DEFAULT 0"},
+			{"passkey_transports_json", "TEXT NOT NULL DEFAULT '[]'"},
+			{"passkey_backup_eligible", "INTEGER NOT NULL DEFAULT 0"},
+			{"passkey_backup_state", "INTEGER NOT NULL DEFAULT 0"},
+			{"otp_type", "TEXT NOT NULL DEFAULT ''"},
+			{"otp_counter", "INTEGER NOT NULL DEFAULT 0"},
+			{"has_recovery_codes", "INTEGER NOT NULL DEFAULT 0"},
+			{"external_source", "TEXT NOT NULL DEFAULT ''"},
+		},
+		indexes: []string{
+			`CREATE INDEX IF NOT EXISTS idx_vault_items_passkey_rp ON vault_items(passkey_rp_id) WHERE passkey_rp_id != '' AND deleted_at = ''`,
+			`CREATE INDEX IF NOT EXISTS idx_vault_items_passkey_cred ON vault_items(passkey_credential_id) WHERE passkey_credential_id != '' AND deleted_at = ''`,
+		},
+	})
+}
+
 func (s *Store) GetVaultMeta(key string) string {
 	return s.GetMeta(key)
 }
@@ -35,35 +65,156 @@ func unmarshalStringSlice(raw string) []string {
 	return out
 }
 
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 const vaultColumns = `
 	id, kind, subkind, title, subtitle, url, hosts_json, username, env_keys_json,
 	ssh_public_key, ssh_fingerprint, ssh_algorithm, ssh_host, ssh_port, target_node_id,
 	tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
+	passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
+	passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
+	otp_type, otp_counter, has_recovery_codes, external_source,
 	key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
 	last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
 `
 
+const vaultUpsertSQL = `
+	INSERT INTO vault_items (
+		id, kind, subkind, title, subtitle, url, hosts_json, username, env_keys_json,
+		ssh_public_key, ssh_fingerprint, ssh_algorithm, ssh_host, ssh_port, target_node_id,
+		tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
+		passkey_rp_id, passkey_rp_name, passkey_credential_id, passkey_user_handle, passkey_user_display_name,
+		passkey_algorithm, passkey_sign_count, passkey_transports_json, passkey_backup_eligible, passkey_backup_state,
+		otp_type, otp_counter, has_recovery_codes, external_source,
+		key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
+		last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
+	) VALUES (
+		?, ?, ?, ?, ?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?,
+		?, ?, ?, ?,
+		?, ?, ?, ?, ?, ?, ?,
+		?, ?, ?, ?, ?, ?
+	)
+	ON CONFLICT(id) DO UPDATE SET
+		kind = excluded.kind,
+		subkind = excluded.subkind,
+		title = excluded.title,
+		subtitle = excluded.subtitle,
+		url = excluded.url,
+		hosts_json = excluded.hosts_json,
+		username = excluded.username,
+		env_keys_json = excluded.env_keys_json,
+		ssh_public_key = excluded.ssh_public_key,
+		ssh_fingerprint = excluded.ssh_fingerprint,
+		ssh_algorithm = excluded.ssh_algorithm,
+		ssh_host = excluded.ssh_host,
+		ssh_port = excluded.ssh_port,
+		target_node_id = excluded.target_node_id,
+		tags_json = excluded.tags_json,
+		auto_approve = excluded.auto_approve,
+		allowed_bots_json = excluded.allowed_bots_json,
+		has_totp = excluded.has_totp,
+		has_note = excluded.has_note,
+		passkey_rp_id = excluded.passkey_rp_id,
+		passkey_rp_name = excluded.passkey_rp_name,
+		passkey_credential_id = excluded.passkey_credential_id,
+		passkey_user_handle = excluded.passkey_user_handle,
+		passkey_user_display_name = excluded.passkey_user_display_name,
+		passkey_algorithm = excluded.passkey_algorithm,
+		passkey_sign_count = excluded.passkey_sign_count,
+		passkey_transports_json = excluded.passkey_transports_json,
+		passkey_backup_eligible = excluded.passkey_backup_eligible,
+		passkey_backup_state = excluded.passkey_backup_state,
+		otp_type = excluded.otp_type,
+		otp_counter = excluded.otp_counter,
+		has_recovery_codes = excluded.has_recovery_codes,
+		external_source = excluded.external_source,
+		key_id = excluded.key_id,
+		salt_hex = excluded.salt_hex,
+		nonce_hex = excluded.nonce_hex,
+		ciphertext_b64 = excluded.ciphertext_b64,
+		origin_host = excluded.origin_host,
+		origin_peer_id = excluded.origin_peer_id,
+		pq_sig_json = excluded.pq_sig_json,
+		last_used_at = CASE WHEN excluded.last_used_at != '' THEN excluded.last_used_at ELSE vault_items.last_used_at END,
+		last_used_by = CASE WHEN excluded.last_used_by != '' THEN excluded.last_used_by ELSE vault_items.last_used_by END,
+		usage_count = CASE WHEN excluded.usage_count > vault_items.usage_count THEN excluded.usage_count ELSE vault_items.usage_count END,
+		created_at = vault_items.created_at,
+		updated_at = excluded.updated_at,
+		deleted_at = excluded.deleted_at
+`
+
+func vaultRecordExecArgs(r vault.StoredRecord) []any {
+	r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+	if r.UpdatedAt = NormalizeTimestampUTC(r.UpdatedAt); r.DeletedAt != "" {
+		r.DeletedAt = NormalizeTimestampUTC(r.DeletedAt)
+	}
+	return []any{
+		r.ID, r.Kind, r.Subkind, r.Title, r.Subtitle, r.URL, marshalStringSlice(r.Hosts), r.Username, marshalStringSlice(r.EnvKeys),
+		r.SSHPublicKey, r.SSHFingerprint, r.SSHAlgorithm, r.SSHHost, r.SSHPort, r.TargetNodeID,
+		marshalStringSlice(r.Tags), boolToInt(r.AutoApprove), marshalStringSlice(r.AllowedBots), boolToInt(r.HasTOTP), boolToInt(r.HasNote),
+		r.PasskeyRPID, r.PasskeyRPName, r.PasskeyCredentialID, r.PasskeyUserHandle, r.PasskeyUserDisplayName,
+		r.PasskeyAlgorithm, int64(r.PasskeySignCount), marshalStringSlice(r.PasskeyTransports), boolToInt(r.PasskeyBackupEligible), boolToInt(r.PasskeyBackupState),
+		r.OTPType, int64(r.OTPCounter), boolToInt(r.HasRecoveryCodes), r.ExternalSource,
+		r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON,
+		r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt,
+	}
+}
+
 func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRecord, error) {
 	var (
-		r           vault.StoredRecord
-		hostsRaw    string
-		envKeysRaw  string
-		tagsRaw     string
-		allowedRaw  string
-		autoApprove int
-		hasTOTP     int
-		hasNote     int
+		r              vault.StoredRecord
+		hostsRaw       string
+		envKeysRaw     string
+		tagsRaw        string
+		allowedRaw     string
+		transportsRaw  string
+		autoApprove    int
+		hasTOTP        int
+		hasNote        int
+		pkSignCount    int64
+		pkBackupElig   int
+		pkBackupState  int
+		otpCounter     int64
+		hasRecCodes    int
 	)
-	if err := scanner.Scan(&r.ID, &r.Kind, &r.Subkind, &r.Title, &r.Subtitle, &r.URL, &hostsRaw, &r.Username, &envKeysRaw, &r.SSHPublicKey, &r.SSHFingerprint, &r.SSHAlgorithm, &r.SSHHost, &r.SSHPort, &r.TargetNodeID, &tagsRaw, &autoApprove, &allowedRaw, &hasTOTP, &hasNote, &r.KeyID, &r.SaltHex, &r.NonceHex, &r.CiphertextB64, &r.OriginHost, &r.OriginPeerID, &r.PQSigJSON, &r.LastUsedAt, &r.LastUsedBy, &r.UsageCount, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt); err != nil {
+	if err := scanner.Scan(
+		&r.ID, &r.Kind, &r.Subkind, &r.Title, &r.Subtitle, &r.URL, &hostsRaw, &r.Username, &envKeysRaw,
+		&r.SSHPublicKey, &r.SSHFingerprint, &r.SSHAlgorithm, &r.SSHHost, &r.SSHPort, &r.TargetNodeID,
+		&tagsRaw, &autoApprove, &allowedRaw, &hasTOTP, &hasNote,
+		&r.PasskeyRPID, &r.PasskeyRPName, &r.PasskeyCredentialID, &r.PasskeyUserHandle, &r.PasskeyUserDisplayName,
+		&r.PasskeyAlgorithm, &pkSignCount, &transportsRaw, &pkBackupElig, &pkBackupState,
+		&r.OTPType, &otpCounter, &hasRecCodes, &r.ExternalSource,
+		&r.KeyID, &r.SaltHex, &r.NonceHex, &r.CiphertextB64, &r.OriginHost, &r.OriginPeerID, &r.PQSigJSON,
+		&r.LastUsedAt, &r.LastUsedBy, &r.UsageCount, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt,
+	); err != nil {
 		return vault.StoredRecord{}, err
 	}
 	r.Hosts = unmarshalStringSlice(hostsRaw)
 	r.EnvKeys = unmarshalStringSlice(envKeysRaw)
 	r.Tags = unmarshalStringSlice(tagsRaw)
 	r.AllowedBots = unmarshalStringSlice(allowedRaw)
+	r.PasskeyTransports = unmarshalStringSlice(transportsRaw)
 	r.AutoApprove = autoApprove != 0
 	r.HasTOTP = hasTOTP != 0
 	r.HasNote = hasNote != 0
+	if pkSignCount > 0 {
+		r.PasskeySignCount = uint32(pkSignCount)
+	}
+	r.PasskeyBackupEligible = pkBackupElig != 0
+	r.PasskeyBackupState = pkBackupState != 0
+	if otpCounter > 0 {
+		r.OTPCounter = uint64(otpCounter)
+	}
+	r.HasRecoveryCodes = hasRecCodes != 0
 	return r, nil
 }
 func (s *Store) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
@@ -125,74 +276,13 @@ func (s *Store) UpsertVaultRecordsBatch(records []vault.StoredRecord) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`
-		INSERT INTO vault_items (
-			id, kind, subkind, title, subtitle, url, hosts_json, username, env_keys_json,
-			ssh_public_key, ssh_fingerprint, ssh_algorithm, ssh_host, ssh_port, target_node_id,
-			tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
-			key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
-			last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
-		) VALUES (
-			?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?
-		)
-		ON CONFLICT(id) DO UPDATE SET
-			kind = excluded.kind,
-			subkind = excluded.subkind,
-			title = excluded.title,
-			subtitle = excluded.subtitle,
-			url = excluded.url,
-			hosts_json = excluded.hosts_json,
-			username = excluded.username,
-			env_keys_json = excluded.env_keys_json,
-			ssh_public_key = excluded.ssh_public_key,
-			ssh_fingerprint = excluded.ssh_fingerprint,
-			ssh_algorithm = excluded.ssh_algorithm,
-			ssh_host = excluded.ssh_host,
-			ssh_port = excluded.ssh_port,
-			target_node_id = excluded.target_node_id,
-			tags_json = excluded.tags_json,
-			auto_approve = excluded.auto_approve,
-			allowed_bots_json = excluded.allowed_bots_json,
-			has_totp = excluded.has_totp,
-			has_note = excluded.has_note,
-			key_id = excluded.key_id,
-			salt_hex = excluded.salt_hex,
-			nonce_hex = excluded.nonce_hex,
-			ciphertext_b64 = excluded.ciphertext_b64,
-			origin_host = excluded.origin_host,
-			origin_peer_id = excluded.origin_peer_id,
-			pq_sig_json = excluded.pq_sig_json,
-			last_used_at = CASE WHEN excluded.last_used_at != '' THEN excluded.last_used_at ELSE vault_items.last_used_at END,
-			last_used_by = CASE WHEN excluded.last_used_by != '' THEN excluded.last_used_by ELSE vault_items.last_used_by END,
-			usage_count = CASE WHEN excluded.usage_count > vault_items.usage_count THEN excluded.usage_count ELSE vault_items.usage_count END,
-			created_at = vault_items.created_at,
-			updated_at = excluded.updated_at,
-			deleted_at = excluded.deleted_at
-	`)
+	stmt, err := tx.Prepare(vaultUpsertSQL)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, r := range records {
-		aa, ht, hn := 0, 0, 0
-		if r.AutoApprove {
-			aa = 1
-		}
-		if r.HasTOTP {
-			ht = 1
-		}
-		if r.HasNote {
-			hn = 1
-		}
-		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-		if r.UpdatedAt = NormalizeTimestampUTC(r.UpdatedAt); r.DeletedAt != "" {
-			r.DeletedAt = NormalizeTimestampUTC(r.DeletedAt)
-		}
-		if _, err := stmt.Exec(r.ID, r.Kind, r.Subkind, r.Title, r.Subtitle, r.URL, marshalStringSlice(r.Hosts), r.Username, marshalStringSlice(r.EnvKeys), r.SSHPublicKey, r.SSHFingerprint, r.SSHAlgorithm, r.SSHHost, r.SSHPort, r.TargetNodeID, marshalStringSlice(r.Tags), aa, marshalStringSlice(r.AllowedBots), ht, hn, r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON, r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt); err != nil {
+		if _, err := stmt.Exec(vaultRecordExecArgs(r)...); err != nil {
 			return err
 		}
 	}
@@ -219,76 +309,7 @@ func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	aa := 0
-	if r.AutoApprove {
-		aa = 1
-	}
-	ht := 0
-	if r.HasTOTP {
-		ht = 1
-	}
-	hn := 0
-	if r.HasNote {
-		hn = 1
-	}
-	r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-	if r.UpdatedAt = NormalizeTimestampUTC(r.UpdatedAt); r.DeletedAt != "" {
-		r.DeletedAt = NormalizeTimestampUTC(r.DeletedAt)
-	}
-	_, err := s.db.Exec(`
-		INSERT INTO vault_items (
-			id, kind, subkind, title, subtitle, url, hosts_json, username, env_keys_json,
-			ssh_public_key, ssh_fingerprint, ssh_algorithm, ssh_host, ssh_port, target_node_id,
-			tags_json, auto_approve, allowed_bots_json, has_totp, has_note,
-			key_id, salt_hex, nonce_hex, ciphertext_b64, origin_host, origin_peer_id, pq_sig_json,
-			last_used_at, last_used_by, usage_count, created_at, updated_at, deleted_at
-		) VALUES (
-			?, ?, ?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?
-		)
-		ON CONFLICT(id) DO UPDATE SET
-			kind = excluded.kind,
-			subkind = excluded.subkind,
-			title = excluded.title,
-			subtitle = excluded.subtitle,
-			url = excluded.url,
-			hosts_json = excluded.hosts_json,
-			username = excluded.username,
-			env_keys_json = excluded.env_keys_json,
-			ssh_public_key = excluded.ssh_public_key,
-			ssh_fingerprint = excluded.ssh_fingerprint,
-			ssh_algorithm = excluded.ssh_algorithm,
-			ssh_host = excluded.ssh_host,
-			ssh_port = excluded.ssh_port,
-			target_node_id = excluded.target_node_id,
-			tags_json = excluded.tags_json,
-			auto_approve = excluded.auto_approve,
-			allowed_bots_json = excluded.allowed_bots_json,
-			has_totp = excluded.has_totp,
-			has_note = excluded.has_note,
-			key_id = excluded.key_id,
-			salt_hex = excluded.salt_hex,
-			nonce_hex = excluded.nonce_hex,
-			ciphertext_b64 = excluded.ciphertext_b64,
-			origin_host = excluded.origin_host,
-			origin_peer_id = excluded.origin_peer_id,
-			pq_sig_json = excluded.pq_sig_json,
-			last_used_at = CASE WHEN excluded.last_used_at != '' THEN excluded.last_used_at ELSE vault_items.last_used_at END,
-			last_used_by = CASE WHEN excluded.last_used_by != '' THEN excluded.last_used_by ELSE vault_items.last_used_by END,
-			usage_count = CASE WHEN excluded.usage_count > vault_items.usage_count THEN excluded.usage_count ELSE vault_items.usage_count END,
-			created_at = vault_items.created_at,
-			updated_at = excluded.updated_at,
-			deleted_at = excluded.deleted_at
-	`,
-		r.ID, r.Kind, r.Subkind, r.Title, r.Subtitle, r.URL, marshalStringSlice(r.Hosts), r.Username, marshalStringSlice(r.EnvKeys),
-		r.SSHPublicKey, r.SSHFingerprint, r.SSHAlgorithm, r.SSHHost, r.SSHPort, r.TargetNodeID,
-		marshalStringSlice(r.Tags), aa, marshalStringSlice(r.AllowedBots), ht, hn,
-		r.KeyID, r.SaltHex, r.NonceHex, r.CiphertextB64, r.OriginHost, r.OriginPeerID, r.PQSigJSON,
-		r.LastUsedAt, r.LastUsedBy, r.UsageCount, r.CreatedAt, r.UpdatedAt, r.DeletedAt,
-	)
+	_, err := s.db.Exec(vaultUpsertSQL, vaultRecordExecArgs(r)...)
 	return err
 }
 func (s *Store) TouchVaultUsage(id, actor, usedAt string) error {

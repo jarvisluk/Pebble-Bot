@@ -402,6 +402,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("DELETE /api/vault/items/{id}", s.handleVaultDeleteItem)
 	mux.HandleFunc("POST /api/vault/items/{id}/reveal", s.handleVaultRevealItem)
 	mux.HandleFunc("POST /api/vault/checkout", s.handleVaultCheckout)
+	mux.HandleFunc("POST /api/vault/passkey/assert", s.handleVaultPasskeyAssert)
+	mux.HandleFunc("POST /api/vault/otp", s.handleVaultOTP)
 	mux.HandleFunc("POST /api/vault/import", s.handleVaultImport)
 	mux.HandleFunc("POST /api/vault/export", s.handleVaultExport)
 	mux.HandleFunc("GET /api/sync/vault", s.handleSyncVaultGet)

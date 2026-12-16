@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PendingSecretRequest; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultStatus; import ai.pebble.android.ui.settings.formatVaultEnvText; import ai.pebble.android.ui.settings.parseVaultEnvText; import kotlinx.serialization.decodeFromString; import org.junit.Assert.assertEquals; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PendingSecretRequest; import ai.pebble.android.data.VaultExportRequest; import ai.pebble.android.data.VaultImportRequest; import ai.pebble.android.data.VaultImportResult; import ai.pebble.android.data.VaultItemSummary; import ai.pebble.android.data.VaultRevealedItem; import ai.pebble.android.data.VaultStatus; import ai.pebble.android.data.VaultUpsertInput; import ai.pebble.android.ui.settings.formatVaultEnvText; import ai.pebble.android.ui.settings.parseVaultEnvText; import ai.pebble.android.ui.settings.parseVaultRecoveryCodes; import kotlinx.serialization.decodeFromString; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertTrue; import org.junit.Test
 class VaultModelsTest {
     @Test fun parsesAndFormatsDotEnvLines() {
         val parsed = parseVaultEnvText(
@@ -68,5 +68,126 @@ class VaultModelsTest {
             """.trimIndent(),
         )
         assertEquals(true, secReq.defaultSaveToVault); assertEquals("vault", secReq.providerMatches?.firstOrNull()?.provider)
+    }
+
+    @Test fun decodesPasskeyOtpVariantsRecoveryCodesAndCxfImportPreview() {
+        val status = HubJson.decodeFromString<VaultStatus>(
+            """
+            {
+              "unlocked": true,
+              "suite": "pqc-v1",
+              "totalItems": 4,
+              "passkeyCount": 2
+            }
+            """.trimIndent(),
+        )
+        assertEquals(2, status.passkeyCount)
+
+        val passkeyRevealed = HubJson.decodeFromString<VaultRevealedItem>(
+            """
+            {
+              "item": {
+                "id": "vlt_pk1",
+                "kind": "passkey",
+                "title": "GitHub Passkey",
+                "username": "jarvis",
+                "passkeyRpId": "github.com",
+                "passkeyRpName": "GitHub",
+                "passkeyCredentialId": "cred_abc123",
+                "passkeyUserHandle": "dXNlcl8x",
+                "passkeyUserDisplayName": "Jarvis",
+                "passkeyAlgorithm": -7,
+                "passkeySignCount": 5,
+                "passkeyTransports": ["internal", "hybrid"],
+                "externalSource": "icloud"
+              },
+              "secret": {
+                "passkeyPrivateKey": "-----BEGIN PRIVATE KEY-----\nMIGH\n-----END PRIVATE KEY-----"
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("passkey", passkeyRevealed.item.kind)
+        assertEquals("github.com", passkeyRevealed.item.passkeyRpId)
+        assertEquals("GitHub", passkeyRevealed.item.passkeyRpName)
+        assertEquals("cred_abc123", passkeyRevealed.item.passkeyCredentialId)
+        assertEquals(-7, passkeyRevealed.item.passkeyAlgorithm)
+        assertEquals(5L, passkeyRevealed.item.passkeySignCount)
+        assertEquals(listOf("internal", "hybrid"), passkeyRevealed.item.passkeyTransports)
+        assertEquals("icloud", passkeyRevealed.item.externalSource)
+        assertTrue(passkeyRevealed.secret.passkeyPrivateKey!!.contains("BEGIN PRIVATE KEY"))
+
+        val loginRevealed = HubJson.decodeFromString<VaultRevealedItem>(
+            """
+            {
+              "item": {
+                "id": "vlt_login2",
+                "kind": "website_login",
+                "title": "Steam",
+                "username": "gamer",
+                "hasTotp": true,
+                "otpType": "steam",
+                "otpCounter": 12,
+                "hasRecoveryCodes": true,
+                "externalSource": "chrome"
+              },
+              "secret": {
+                "password": "pw",
+                "otpType": "steam",
+                "otpCounter": 12,
+                "recoveryCodes": ["ABCD-1234", "EFGH-5678"]
+              },
+              "totpCode": "R5K9M",
+              "totpNextCode": "T2X8Q",
+              "totpRemainingSec": 18,
+              "otpType": "steam"
+            }
+            """.trimIndent(),
+        )
+        assertEquals("steam", loginRevealed.item.otpType)
+        assertEquals(12L, loginRevealed.item.otpCounter)
+        assertTrue(loginRevealed.item.hasRecoveryCodes)
+        assertEquals(listOf("ABCD-1234", "EFGH-5678"), loginRevealed.secret.recoveryCodes)
+        assertEquals("T2X8Q", loginRevealed.totpNextCode)
+        assertEquals(listOf("CODE-1", "CODE-2"), parseVaultRecoveryCodes("  CODE-1 \n\n CODE-2\n"))
+
+        val importPreview = HubJson.decodeFromString<VaultImportResult>(
+            """
+            {
+              "detectedFormat": "cxf",
+              "dryRun": true,
+              "total": 3,
+              "conflicts": 1,
+              "identical": 1,
+              "enriched": 1,
+              "preview": [
+                {"title": "GitHub", "kind": "website_login", "matchStatus": "identical"},
+                {"title": "Linear", "kind": "website_login", "matchStatus": "enrichable", "mergedFields": ["totpSecret", "recoveryCodes"]},
+                {"title": "AWS", "kind": "website_login", "conflict": true, "matchStatus": "conflict", "conflictReason": "password differs"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals("cxf", importPreview.detectedFormat)
+        assertEquals(1, importPreview.identical)
+        assertEquals(1, importPreview.enriched)
+        assertEquals(1, importPreview.conflicts)
+        assertEquals(listOf("totpSecret", "recoveryCodes"), importPreview.preview[1].mergedFields)
+        assertEquals("password differs", importPreview.preview[2].conflictReason)
+
+        val importReqMap = VaultImportRequest(format = "cxf", source = "icloud", content = "{}", onConflict = "merge", autoApprove = false, dryRun = true).toBodyMap()
+        assertEquals("cxf", importReqMap["format"])
+        assertEquals("icloud", importReqMap["source"])
+        assertEquals("merge", importReqMap["onConflict"])
+        assertFalse(importReqMap["autoApprove"] as Boolean)
+
+        val exportReqMap = VaultExportRequest(format = "cxf").toBodyMap()
+        assertEquals("cxf", exportReqMap["format"])
+
+        val passkeyInputMap = VaultUpsertInput(kind = "passkey", title = "GitHub", username = "jarvis", generatePasskey = true, passkeyRpId = "github.com", passkeyAlgorithm = -8).toBodyMap()
+        assertEquals("passkey", passkeyInputMap["kind"])
+        assertEquals(true, passkeyInputMap["generatePasskey"])
+        assertEquals("github.com", passkeyInputMap["passkeyRpId"])
+        assertEquals(-8, passkeyInputMap["passkeyAlgorithm"])
     }
 }

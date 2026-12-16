@@ -25,6 +25,28 @@ type VaultCheckoutRequest struct {
 	ForcePrompt   bool   `json:"forcePrompt,omitempty"`
 }
 
+type VaultPasskeyAssertRequest struct {
+	ItemID           string `json:"itemId,omitempty"`
+	RPID             string `json:"rpId,omitempty"`
+	CredentialID     string `json:"credentialId,omitempty"`
+	Origin           string `json:"origin,omitempty"`
+	Challenge        string `json:"challenge,omitempty"`
+	ClientDataHash   string `json:"clientDataHash,omitempty"`
+	UserVerification string `json:"userVerification,omitempty"`
+	CallerProcess    string `json:"callerProcess,omitempty"`
+	CallerCwd        string `json:"callerCwd,omitempty"`
+}
+
+type VaultOTPRequest struct {
+	ItemID         string `json:"itemId,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Domain         string `json:"domain,omitempty"`
+	Username       string `json:"username,omitempty"`
+	AdvanceCounter bool   `json:"advanceCounter,omitempty"`
+	CallerProcess  string `json:"callerProcess,omitempty"`
+	CallerCwd      string `json:"callerCwd,omitempty"`
+}
+
 func (c *Client) VaultStatus(ctx context.Context) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodGet, "/api/vault/status", nil)
 }
@@ -59,6 +81,12 @@ func (c *Client) CheckoutVault(ctx context.Context, req VaultCheckoutRequest) ([
 		req.UseSSHAgent = false
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/checkout", req)
+}
+func (c *Client) AssertVaultPasskey(ctx context.Context, req VaultPasskeyAssertRequest) ([]byte, error) {
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/passkey/assert", req)
+}
+func (c *Client) GetVaultOTP(ctx context.Context, req VaultOTPRequest) ([]byte, error) {
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/otp", req)
 }
 func (c *Client) ImportVault(ctx context.Context, body any) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/import", body)
