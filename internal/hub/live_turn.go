@@ -9,16 +9,18 @@ import (
 	"unicode/utf8"
 )
 
-const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay = 64 << 10, 4 << 10, 64 << 10, 200, 40, 512, 80 * time.Millisecond
+const liveTextMaxBytes, liveInterimMaxBytes, liveProseMaxBytes, liveStepsMax, liveSegmentsMax, liveChunkFlushBytes, liveChunkFlushDelay = 64 << 10, 4 << 10, 64 << 10, 200, 40, 256, 40 * time.Millisecond
 
 type LiveTurnStep struct {
 	Seq       int64  `json:"seq"`
+	Order     int64  `json:"order,omitempty"`
 	Kind      string `json:"kind"`
 	Tool      string `json:"tool"`
 	CreatedAt int64  `json:"createdAt"`
 }
 type LiveTurnSegment struct {
 	Seq       int64  `json:"seq"`
+	Order     int64  `json:"order,omitempty"`
 	Kind      string `json:"kind"`
 	Text      string `json:"text"`
 	CreatedAt int64  `json:"createdAt"`
@@ -39,11 +41,13 @@ type LiveTurnStatus struct {
 	LastTool                                                                         string            `json:"lastTool,omitempty"`
 	Text                                                                             string            `json:"text,omitempty"`
 	SegmentSeq                                                                       int64             `json:"segmentSeq,omitempty"`
+	InterimOrder                                                                     int64             `json:"interimOrder,omitempty"`
 	InterimKind                                                                      string            `json:"interimKind,omitempty"`
 	InterimText                                                                      string            `json:"interimText,omitempty"`
 	Segments                                                                         []LiveTurnSegment `json:"segments,omitempty"`
 	Plan                                                                             *LiveTurnPlan     `json:"plan,omitempty"`
 	nextSeq                                                                          int64
+	nextOrder                                                                        int64
 	toolOrder                                                                        []string
 	toolCounts                                                                       map[string]int
 	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty bool
@@ -89,7 +93,7 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	}
 	l.syncThoughtLocked()
 	l.syncTextLocked()
-	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimKind: l.InterimKind, InterimText: l.InterimText, nextSeq: l.nextSeq, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
+	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimOrder: l.InterimOrder, InterimKind: l.InterimKind, InterimText: l.InterimText, nextSeq: l.nextSeq, nextOrder: l.nextOrder, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
 	if l.Steps != nil {
 		cp.Steps = append([]LiveTurnStep(nil), l.Steps...)
 	}
@@ -280,7 +284,7 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 	if n := len(l.Segments); n > 0 && l.Segments[n-1].Text == t && l.Segments[n-1].Kind == l.InterimKind {
 		return
 	}
-	seg := LiveTurnSegment{Seq: l.SegmentSeq, Kind: l.InterimKind, Text: truncateUTF8(t, liveInterimMaxBytes), CreatedAt: nowMs}
+	seg := LiveTurnSegment{Seq: l.SegmentSeq, Order: l.InterimOrder, Kind: l.InterimKind, Text: truncateUTF8(t, liveInterimMaxBytes), CreatedAt: nowMs}
 	if len(l.Segments) >= liveSegmentsMax {
 		copy(l.Segments, l.Segments[1:])
 		l.Segments[len(l.Segments)-1] = seg
@@ -296,32 +300,33 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 }
 func extractThoughtSummary(raw string) string {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	parts, candidate := strings.Split(norm, "\n\n"), ""
-	for i := len(parts) - 1; i >= 0; i-- {
-		if p := strings.TrimSpace(parts[i]); p != "" {
-			candidate = p
-			break
+	parts := strings.Split(norm, "\n\n")
+	var paras []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		lines := strings.Split(p, "\n")
+		var cleaned []string
+		for _, ln := range lines {
+			s := strings.TrimSpace(ln)
+			s = strings.TrimLeft(s, "#>-*• ")
+			s = strings.ReplaceAll(s, "**", "")
+			s = strings.ReplaceAll(s, "__", "")
+			if s = strings.TrimSpace(s); s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		if len(cleaned) > 0 {
+			paras = append(paras, strings.Join(cleaned, "\n"))
 		}
 	}
-	if candidate == "" {
+	if len(paras) == 0 {
 		return ""
 	}
-	lines := strings.Split(candidate, "\n")
-	var cleaned []string
-	for _, ln := range lines {
-		s := strings.TrimSpace(ln)
-		s = strings.TrimLeft(s, "#>-*• ")
-		s = strings.ReplaceAll(s, "**", "")
-		s = strings.ReplaceAll(s, "__", "")
-		if s = strings.TrimSpace(s); s != "" {
-			cleaned = append(cleaned, s)
-		}
-	}
-	out := strings.Join(cleaned, " ")
-	runes := []rune(out)
-	const maxRunes = 200
-	if len(runes) > maxRunes {
-		out = strings.TrimSpace(string(runes[:maxRunes])) + "…"
+	out := strings.Join(paras, "\n\n")
+	if len(out) > liveInterimMaxBytes {
+		out = strings.TrimSpace(truncateUTF8(out, liveInterimMaxBytes))
 	}
 	return out
 }
@@ -370,9 +375,14 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeThoughtBuf.Reset()
 		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
 		lt.SegmentSeq++
+		lt.nextOrder++
+		lt.InterimOrder = lt.nextOrder
 		lt.InterimKind, lt.InterimText = "prose", ""
 	} else if lt.SegmentSeq == 0 {
-		lt.SegmentSeq, lt.InterimKind = 1, "prose"
+		lt.SegmentSeq = 1
+		lt.nextOrder++
+		lt.InterimOrder = lt.nextOrder
+		lt.InterimKind = "prose"
 	}
 	if lt.needNewline {
 		lt.needNewline = false
@@ -420,21 +430,36 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lane.liveMu.Unlock()
 		return
 	}
-	if lt.InterimKind == "prose" {
+	if lt.InterimKind == "prose" && !lt.proseSealed {
 		lane.liveMu.Unlock()
 		return
 	}
-	hasExistingThought := lt.activeThoughtBuf.Len() > 0 || strings.TrimSpace(lt.InterimText) != ""
-	newParagraph := lt.thoughtSealed || (strings.Contains(chunk, "\n\n") && hasExistingThought)
-	if newParagraph {
+	if lt.InterimKind == "prose" && lt.proseSealed {
+		preEvt = h.takeLiveChunkEventLocked(lane)
+		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
+		lt.activeProse, lt.activeProseFull = "", ""
+		lt.activeProseBuf.Reset()
+		lt.activeProseFullBuf.Reset()
+		lt.activeThoughtBuf.Reset()
+		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
+		lt.SegmentSeq++
+		lt.nextOrder++
+		lt.InterimOrder = lt.nextOrder
+		lt.InterimKind, lt.InterimText = "thought", ""
+	} else if lt.thoughtSealed {
 		preEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
 		lt.activeThoughtBuf.Reset()
 		lt.thoughtDirty, lt.thoughtSealed = false, false
 		lt.SegmentSeq++
+		lt.nextOrder++
+		lt.InterimOrder = lt.nextOrder
 		lt.InterimKind, lt.InterimText = "thought", ""
 	} else if lt.SegmentSeq == 0 {
-		lt.SegmentSeq, lt.InterimKind = 1, "thought"
+		lt.SegmentSeq = 1
+		lt.nextOrder++
+		lt.InterimOrder = lt.nextOrder
+		lt.InterimKind = "thought"
 	}
 	if rem := liveInterimMaxBytes - lt.activeThoughtBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
@@ -502,6 +527,9 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if lt.SegmentSeq > 0 {
 		payload["segmentSeq"] = lt.SegmentSeq
 	}
+	if lt.InterimOrder > 0 {
+		payload["interimOrder"] = lt.InterimOrder
+	}
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind
 	}
@@ -539,7 +567,8 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		lt := lane.live
 		lt.syncThoughtLocked()
 		lt.nextSeq++
-		step := LiveTurnStep{Seq: lt.nextSeq, Kind: "tool", Tool: tool, CreatedAt: h.now().UnixMilli()}
+		lt.nextOrder++
+		step := LiveTurnStep{Seq: lt.nextSeq, Order: lt.nextOrder, Kind: "tool", Tool: tool, CreatedAt: h.now().UnixMilli()}
 		if len(lt.Steps) >= liveStepsMax {
 			copy(lt.Steps, lt.Steps[1:])
 			lt.Steps[len(lt.Steps)-1] = step
@@ -582,11 +611,18 @@ func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []
 	}
 	payload["turnId"], payload["sessionId"], payload["turn"] = lt.TurnID, lt.SessionID, lt.Turn
 	if n := len(lt.Steps); n > 0 {
-		payload["seq"], payload["createdAt"] = lt.Steps[n-1].Seq, lt.Steps[n-1].CreatedAt
+		lastStep := lt.Steps[n-1]
+		payload["seq"], payload["createdAt"] = lastStep.Seq, lastStep.CreatedAt
+		if lastStep.Order > 0 {
+			payload["order"] = lastStep.Order
+		}
 	}
 	payload["startedAt"], payload["tools"], payload["toolCount"] = lt.StartedAt, append([]string(nil), lt.Tools...), lt.ToolCount
 	if lt.SegmentSeq > 0 {
 		payload["segmentSeq"] = lt.SegmentSeq
+	}
+	if lt.InterimOrder > 0 {
+		payload["interimOrder"] = lt.InterimOrder
 	}
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind

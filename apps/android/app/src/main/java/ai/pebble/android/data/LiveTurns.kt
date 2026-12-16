@@ -1,8 +1,53 @@
 package ai.pebble.android.data
-import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import java.time.Instant; internal const val MAX_LIVE_TEXT_CHARS = 65_536; internal const val MAX_LIVE_SEGMENTS = 40
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.time.Instant
+
+internal const val MAX_LIVE_TEXT_CHARS = 65_536
+internal const val MAX_LIVE_SEGMENTS = 40
+
+internal sealed interface LiveTimelineItem {
+    val id: String
+    val order: Long
+    val createdAt: Long
+
+    data class Segment(
+        override val id: String,
+        val seq: Long,
+        val kind: String,
+        val text: String,
+        override val createdAt: Long,
+        override val order: Long,
+        val isActive: Boolean = false,
+    ) : LiveTimelineItem
+
+    data class ToolBurst(
+        override val id: String,
+        val steps: List<LiveTurnStep>,
+        val chips: List<String>,
+        override val createdAt: Long,
+        override val order: Long,
+    ) : LiveTimelineItem
+}
+
 internal fun JsonObject.numField(key: String, fallback: Long = 0L): Long =
     this[key]?.jsonPrimitive?.longOrNull ?: fallback
-internal fun JsonObject.positiveNumField(key: String, fallback: Long): Long = this[key]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: fallback; internal fun JsonObject.strField(key: String): String = runCatching { this[key]?.jsonPrimitive?.content }.getOrNull().orEmpty(); internal fun JsonObject.liveTurnField(key: String): LiveTurn? { val obj = this[key] as? JsonObject ?: return null; return runCatching { HubJson.decodeFromJsonElement<LiveTurn>(obj) }.getOrNull() }
+
+internal fun JsonObject.positiveNumField(key: String, fallback: Long): Long =
+    this[key]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L } ?: fallback
+
+internal fun JsonObject.strField(key: String): String =
+    runCatching { this[key]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+
+internal fun JsonObject.liveTurnField(key: String): LiveTurn? {
+    val obj = this[key] as? JsonObject ?: return null
+    return runCatching { HubJson.decodeFromJsonElement<LiveTurn>(obj) }.getOrNull()
+}
+
 private fun JsonObject.segmentsField(key: String): List<LiveTurnSegment>? {
     val arr = this[key] as? JsonArray ?: return null
     return runCatching { HubJson.decodeFromJsonElement<List<LiveTurnSegment>>(arr) }
@@ -10,42 +55,606 @@ private fun JsonObject.segmentsField(key: String): List<LiveTurnSegment>? {
         ?.filter { it.text.isNotBlank() }
         ?.takeLast(MAX_LIVE_SEGMENTS)
 }
-private fun JsonObject.planField(key: String): LiveTurnPlan? { val obj = this[key] as? JsonObject ?: return null; val parsed = runCatching { HubJson.decodeFromJsonElement<LiveTurnPlan>(obj) }.getOrNull(); return parsed?.takeIf { it.total > 0 } }; private fun mergeLiveSegments(existing: List<LiveTurnSegment>?, incoming: List<LiveTurnSegment>?): List<LiveTurnSegment>? { val inc = incoming.orEmpty().filter { it.text.isNotBlank() }; if (inc.isEmpty()) return existing; val cur = existing.orEmpty(); if (cur.isEmpty()) return inc.sortedBy { it.seq }.takeLast(MAX_LIVE_SEGMENTS); val bySeq = LinkedHashMap<Long, LiveTurnSegment>(cur.size + inc.size); for (seg in cur) bySeq[seg.seq] = seg; for (seg in inc) bySeq[seg.seq] = seg; return bySeq.values.sortedBy { it.seq }.takeLast(MAX_LIVE_SEGMENTS) }
-private fun mergeInterimFields(existing: LiveTurn, inSegSeq: Long, inKind: String?, inText: String?, inSegments: List<LiveTurnSegment>?, inPlan: LiveTurnPlan?, deltaChunk: String = ""): LiveTurn {
-    val normKind = inKind?.trim().orEmpty(); val normText = inText.orEmpty(); var nextSeq = existing.segmentSeq; var nextKind = existing.interimKind; var nextText = existing.interimText
+
+private fun JsonObject.planField(key: String): LiveTurnPlan? {
+    val obj = this[key] as? JsonObject ?: return null
+    val parsed = runCatching { HubJson.decodeFromJsonElement<LiveTurnPlan>(obj) }.getOrNull()
+    return parsed?.takeIf { it.total > 0 }
+}
+
+private fun mergeLiveSegments(
+    existing: List<LiveTurnSegment>?,
+    incoming: List<LiveTurnSegment>?,
+): List<LiveTurnSegment>? {
+    val inc = incoming.orEmpty().filter { it.text.isNotBlank() }
+    if (inc.isEmpty()) return existing
+    val cur = existing.orEmpty()
+    if (cur.isEmpty()) return inc.sortedBy { it.seq }.takeLast(MAX_LIVE_SEGMENTS)
+    val bySeq = LinkedHashMap<Long, LiveTurnSegment>(cur.size + inc.size)
+    for (seg in cur) bySeq[seg.seq] = seg
+    for (seg in inc) {
+        val prev = bySeq[seg.seq]
+        bySeq[seg.seq] = if (prev != null) {
+            seg.copy(
+                order = if (seg.order > 0L) seg.order else prev.order,
+                createdAt = if (seg.createdAt > 0L) seg.createdAt else prev.createdAt,
+            )
+        } else {
+            seg
+        }
+    }
+    return bySeq.values.sortedBy { it.seq }.takeLast(MAX_LIVE_SEGMENTS)
+}
+
+private fun mergeInterimFields(
+    existing: LiveTurn,
+    inSegSeq: Long,
+    inKind: String?,
+    inText: String?,
+    inSegments: List<LiveTurnSegment>?,
+    inPlan: LiveTurnPlan?,
+    inInterimOrder: Long = 0L,
+    deltaChunk: String = "",
+): LiveTurn {
+    val normKind = inKind?.trim().orEmpty()
+    val normText = inText.orEmpty()
+    var nextSeq = existing.segmentSeq
+    var nextKind = existing.interimKind
+    var nextText = existing.interimText
+    var nextOrder = existing.interimOrder
     if (inSegSeq > existing.segmentSeq) {
-        nextSeq = inSegSeq; if (normKind.isNotEmpty()) nextKind = normKind
+        nextSeq = inSegSeq
+        if (normKind.isNotEmpty()) nextKind = normKind
         nextText = when {
             normText.isNotEmpty() -> normText
             nextKind == "prose" && deltaChunk.isNotEmpty() -> deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS)
             else -> ""
         }
-    } else if (inSegSeq == existing.segmentSeq && inSegSeq > 0L) { if (normKind.isNotEmpty() && nextKind.isNullOrEmpty()) nextKind = normKind; val curText = existing.interimText.orEmpty(); if (normText.length >= curText.length && normText != curText) { nextText = normText } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) { nextText = normText } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) { nextText = (curText + deltaChunk).take(MAX_LIVE_TEXT_CHARS) } } else if (existing.segmentSeq == 0L && (normText.isNotEmpty() || deltaChunk.isNotEmpty())) { nextSeq = if (inSegSeq > 0L) inSegSeq else 1L; nextKind = normKind.ifEmpty { "prose" }; nextText = normText.ifEmpty { deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS) } }
-    val mergedSegments = mergeLiveSegments(existing.segments, inSegments); val mergedPlan = inPlan?.takeIf { it.total > 0 } ?: existing.plan; return existing.copy(segmentSeq = nextSeq, interimKind = nextKind, interimText = nextText, segments = mergedSegments, plan = mergedPlan)
+        nextOrder = if (inInterimOrder > 0L) inInterimOrder else 0L
+    } else if (inSegSeq == existing.segmentSeq && inSegSeq > 0L) {
+        if (normKind.isNotEmpty() && nextKind.isNullOrEmpty()) nextKind = normKind
+        val curText = existing.interimText.orEmpty()
+        if (normText.length >= curText.length && normText != curText) {
+            nextText = normText
+        } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
+            nextText = normText
+        } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) {
+            nextText = (curText + deltaChunk).take(MAX_LIVE_TEXT_CHARS)
+        }
+        if (inInterimOrder > 0L) {
+            nextOrder = maxOf(nextOrder, inInterimOrder)
+        }
+    } else if (existing.segmentSeq == 0L && (normText.isNotEmpty() || deltaChunk.isNotEmpty())) {
+        nextSeq = if (inSegSeq > 0L) inSegSeq else 1L
+        nextKind = normKind.ifEmpty { "prose" }
+        nextText = normText.ifEmpty { deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS) }
+        if (inInterimOrder > 0L) {
+            nextOrder = inInterimOrder
+        }
+    } else if (inInterimOrder > 0L && nextOrder <= 0L) {
+        nextOrder = inInterimOrder
+    }
+    val mergedSegments = mergeLiveSegments(existing.segments, inSegments)
+    val mergedPlan = inPlan?.takeIf { it.total > 0 } ?: existing.plan
+    return existing.copy(
+        segmentSeq = nextSeq,
+        interimKind = nextKind,
+        interimText = nextText,
+        interimOrder = nextOrder,
+        segments = mergedSegments,
+        plan = mergedPlan,
+    )
 }
-internal fun liveTurnStepsFromStatus(live: LiveTurn): List<LiveTurnStep> { val steps = live.steps; if (!steps.isNullOrEmpty()) { return steps.filter { it.kind == "tool" || it.kind.isEmpty() }.mapIndexed { i, s -> s.copy(seq = if (s.seq > 0L) s.seq else (i + 1).toLong()) } }; val tools = live.tools ?: return emptyList(); return tools.mapIndexed { i, tool -> LiveTurnStep(seq = (i + 1).toLong(), kind = "tool", tool = tool, createdAt = live.startedAt) } }; internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn { val steps = liveTurnStepsFromStatus(live); val text = live.text.orEmpty().takeLast(MAX_LIVE_TEXT_CHARS); val interimText = live.interimText?.takeIf { it.isNotBlank() } ?: text.trim().ifEmpty { null }; val interimKind = live.interimKind?.takeIf { it.isNotBlank() } ?: if (interimText != null) "prose" else null; val segSeq = if (live.segmentSeq > 0L) live.segmentSeq else if (interimText != null) 1L else 0L; return live.copy(steps = steps, toolCount = maxOf(live.toolCount, steps.size), lastTool = live.lastTool?.takeIf { it.isNotEmpty() } ?: steps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() }, text = text, segmentSeq = segSeq, interimKind = interimKind, interimText = interimText, segments = live.segments?.filter { it.text.isNotBlank() }?.sortedBy { it.seq }?.takeLast(MAX_LIVE_SEGMENTS), plan = live.plan?.takeIf { it.total > 0 }) }
+
+internal fun liveTurnStepsFromStatus(live: LiveTurn): List<LiveTurnStep> {
+    val steps = live.steps
+    if (!steps.isNullOrEmpty()) {
+        return steps
+            .filter { it.kind == "tool" || it.kind.isEmpty() }
+            .mapIndexed { i, s -> s.copy(seq = if (s.seq > 0L) s.seq else (i + 1).toLong()) }
+    }
+    val tools = live.tools ?: return emptyList()
+    return tools.mapIndexed { i, tool ->
+        LiveTurnStep(seq = (i + 1).toLong(), kind = "tool", tool = tool, createdAt = live.startedAt)
+    }
+}
+
+internal fun liveTurnStateFromStatus(live: LiveTurn): LiveTurn {
+    val steps = liveTurnStepsFromStatus(live)
+    val text = live.text.orEmpty().takeLast(MAX_LIVE_TEXT_CHARS)
+    val interimText = live.interimText?.takeIf { it.isNotBlank() } ?: text.trim().ifEmpty { null }
+    val interimKind = live.interimKind?.takeIf { it.isNotBlank() } ?: if (interimText != null) "prose" else null
+    val segSeq = if (live.segmentSeq > 0L) live.segmentSeq else if (interimText != null) 1L else 0L
+    return live.copy(
+        steps = steps,
+        toolCount = maxOf(live.toolCount, steps.size),
+        lastTool = live.lastTool?.takeIf { it.isNotEmpty() } ?: steps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() },
+        text = text,
+        segmentSeq = segSeq,
+        interimKind = interimKind,
+        interimText = interimText,
+        interimOrder = live.interimOrder,
+        segments = live.segments?.filter { it.text.isNotBlank() }?.sortedBy { it.seq }?.takeLast(MAX_LIVE_SEGMENTS),
+        plan = live.plan?.takeIf { it.total > 0 },
+    )
+}
+
 internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): LiveTurn? {
-    if (incoming == null || incoming.turnId.isEmpty()) return null; val normalized = liveTurnStateFromStatus(incoming); if (existing == null || existing.turnId != normalized.turnId) { return normalized }; val existingSteps = existing.steps.orEmpty(); val incomingSteps = normalized.steps.orEmpty(); val mergedSteps = mergeLiveSteps(existingSteps, incomingSteps); val existingText = existing.text.orEmpty(); val incomingText = normalized.text.orEmpty(); val mergedText = if (incomingText.length > existingText.length) incomingText else existingText; val mergedToolCount = maxOf(existing.toolCount, normalized.toolCount, mergedSteps.size); val incomingIsNewer = incomingSteps.size > existingSteps.size || normalized.toolCount > existing.toolCount
-    val mergedLastTool = if (incomingIsNewer) { normalized.lastTool?.takeIf { it.isNotEmpty() } ?: mergedSteps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() } ?: existing.lastTool } else { existing.lastTool?.takeIf { it.isNotEmpty() } ?: normalized.lastTool?.takeIf { it.isNotEmpty() } ?: mergedSteps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() } }; val base = existing.copy(sessionId = normalized.sessionId ?: existing.sessionId, turn = normalized.turn ?: existing.turn, startedAt = if (normalized.startedAt > 0L) normalized.startedAt else existing.startedAt, steps = mergedSteps, tools = normalized.tools ?: existing.tools, toolCount = mergedToolCount, lastTool = mergedLastTool, text = mergedText); return mergeInterimFields(existing = base, inSegSeq = normalized.segmentSeq, inKind = normalized.interimKind, inText = normalized.interimText, inSegments = normalized.segments, inPlan = normalized.plan)
+    if (incoming == null || incoming.turnId.isEmpty()) return null
+    val normalized = liveTurnStateFromStatus(incoming)
+    if (existing == null || existing.turnId != normalized.turnId) {
+        return normalized
+    }
+    val existingSteps = existing.steps.orEmpty()
+    val incomingSteps = normalized.steps.orEmpty()
+    val mergedSteps = mergeLiveSteps(existingSteps, incomingSteps)
+    val existingText = existing.text.orEmpty()
+    val incomingText = normalized.text.orEmpty()
+    val mergedText = if (incomingText.length > existingText.length) incomingText else existingText
+    val mergedToolCount = maxOf(existing.toolCount, normalized.toolCount, mergedSteps.size)
+    val incomingIsNewer = incomingSteps.size > existingSteps.size || normalized.toolCount > existing.toolCount
+    val mergedLastTool = if (incomingIsNewer) {
+        normalized.lastTool?.takeIf { it.isNotEmpty() }
+            ?: mergedSteps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() }
+            ?: existing.lastTool
+    } else {
+        existing.lastTool?.takeIf { it.isNotEmpty() }
+            ?: normalized.lastTool?.takeIf { it.isNotEmpty() }
+            ?: mergedSteps.lastOrNull()?.tool?.takeIf { it.isNotEmpty() }
+    }
+    val base = existing.copy(
+        sessionId = normalized.sessionId ?: existing.sessionId,
+        turn = normalized.turn ?: existing.turn,
+        startedAt = if (normalized.startedAt > 0L) normalized.startedAt else existing.startedAt,
+        steps = mergedSteps,
+        tools = normalized.tools ?: existing.tools,
+        toolCount = mergedToolCount,
+        lastTool = mergedLastTool,
+        text = mergedText,
+    )
+    return mergeInterimFields(
+        existing = base,
+        inSegSeq = normalized.segmentSeq,
+        inKind = normalized.interimKind,
+        inText = normalized.interimText,
+        inSegments = normalized.segments,
+        inPlan = normalized.plan,
+        inInterimOrder = normalized.interimOrder,
+    )
 }
-private fun mergeLiveSteps(existing: List<LiveTurnStep>, incoming: List<LiveTurnStep>): List<LiveTurnStep> { if (incoming.isEmpty()) return existing; if (existing.isEmpty()) return incoming; val bySeq = LinkedHashMap<Long, LiveTurnStep>(existing.size + incoming.size); val unsequenced = mutableListOf<LiveTurnStep>(); for (s in existing) { if (s.seq > 0L) bySeq[s.seq] = s else unsequenced.add(s) }; for (s in incoming) { if (s.seq > 0L) { if (!bySeq.containsKey(s.seq)) bySeq[s.seq] = s } else { unsequenced.add(s) } }; val sequenced = bySeq.values.sortedBy { it.seq }; return if (unsequenced.isEmpty()) sequenced else sequenced + unsequenced }
-internal fun reduceToolUseEvent(existing: LiveTurn?, p: JsonObject, nowMs: Long = System.currentTimeMillis()): LiveTurn {
-    val tool = p.strField("tool"); val turnId = p.strField("turnId"); val sameTurn = existing != null && (turnId.isEmpty() || existing.turnId.isEmpty() || turnId == existing.turnId); val rawSeq = p.numField("seq", 0L); val prevSteps = if (sameTurn) existing.steps.orEmpty() else emptyList(); val seq = if (rawSeq > 0L) rawSeq else (prevSteps.maxOfOrNull { it.seq } ?: 0L) + 1L; val createdAt = p.positiveNumField("createdAt", nowMs); val startedFallback = if (sameTurn && existing.startedAt > 0L) existing.startedAt else createdAt; val startedAt = p.positiveNumField("startedAt", startedFallback); val step = LiveTurnStep(seq = seq, kind = "tool", tool = tool, createdAt = createdAt); val inSegSeq = p.numField("segmentSeq", 0L); val inKind = p.strField("interimKind").ifEmpty { null }; val inText = p.strField("interimText").ifEmpty { null }; val inSegments = p.segmentsField("segments"); val inPlan = p.planField("plan")
+
+private fun mergeLiveSteps(
+    existing: List<LiveTurnStep>,
+    incoming: List<LiveTurnStep>,
+): List<LiveTurnStep> {
+    if (incoming.isEmpty()) return existing
+    if (existing.isEmpty()) return incoming
+    val bySeq = LinkedHashMap<Long, LiveTurnStep>(existing.size + incoming.size)
+    val unsequenced = mutableListOf<LiveTurnStep>()
+    for (s in existing) {
+        if (s.seq > 0L) bySeq[s.seq] = s else unsequenced.add(s)
+    }
+    for (s in incoming) {
+        if (s.seq > 0L) {
+            val prev = bySeq[s.seq]
+            if (prev == null) {
+                bySeq[s.seq] = s
+            } else if (prev.order <= 0L && s.order > 0L) {
+                bySeq[s.seq] = prev.copy(order = s.order)
+            }
+        } else {
+            unsequenced.add(s)
+        }
+    }
+    val sequenced = bySeq.values.sortedBy { it.seq }
+    return if (unsequenced.isEmpty()) sequenced else sequenced + unsequenced
+}
+
+internal fun reduceToolUseEvent(
+    existing: LiveTurn?,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): LiveTurn {
+    val tool = p.strField("tool")
+    val turnId = p.strField("turnId")
+    val sameTurn = existing != null && (turnId.isEmpty() || existing.turnId.isEmpty() || turnId == existing.turnId)
+    val rawSeq = p.numField("seq", 0L)
+    val order = p.numField("order", 0L)
+    val prevSteps = if (sameTurn) existing.steps.orEmpty() else emptyList()
+    val seq = if (rawSeq > 0L) rawSeq else (prevSteps.maxOfOrNull { it.seq } ?: 0L) + 1L
+    val createdAt = p.positiveNumField("createdAt", nowMs)
+    val startedFallback = if (sameTurn && existing.startedAt > 0L) existing.startedAt else createdAt
+    val startedAt = p.positiveNumField("startedAt", startedFallback)
+    val step = LiveTurnStep(seq = seq, kind = "tool", tool = tool, createdAt = createdAt, order = order)
+    val inSegSeq = p.numField("segmentSeq", 0L)
+    val inKind = p.strField("interimKind").ifEmpty { null }
+    val inText = p.strField("interimText").ifEmpty { null }
+    val inInterimOrder = p.numField("interimOrder", 0L)
+    val inSegments = p.segmentsField("segments")
+    val inPlan = p.planField("plan")
     if (sameTurn) {
         val nextSteps = when {
             tool.isEmpty() -> prevSteps
-            rawSeq > 0L && prevSteps.any { it.seq == rawSeq } -> prevSteps
+            rawSeq > 0L && prevSteps.any { it.seq == rawSeq } -> {
+                if (order > 0L) {
+                    prevSteps.map { prev -> if (prev.seq == rawSeq && prev.order <= 0L) prev.copy(order = order) else prev }
+                } else {
+                    prevSteps
+                }
+            }
             else -> (prevSteps + step).sortedBy { it.seq }
         }
-        val payloadCount = p.numField("toolCount", 0L).toInt().coerceAtLeast(0); val base = existing.copy(turnId = turnId.ifEmpty { existing.turnId }, sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn, startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt, steps = nextSteps, toolCount = maxOf(existing.toolCount, payloadCount, nextSteps.size), lastTool = tool.ifEmpty { existing.lastTool.orEmpty() }.ifEmpty { null }); return mergeInterimFields(base, inSegSeq, inKind, inText, inSegments, inPlan)
+        val payloadCount = p.numField("toolCount", 0L).toInt().coerceAtLeast(0)
+        val base = existing.copy(
+            turnId = turnId.ifEmpty { existing.turnId },
+            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
+            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn,
+            startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            steps = nextSteps,
+            toolCount = maxOf(existing.toolCount, payloadCount, nextSteps.size),
+            lastTool = tool.ifEmpty { existing.lastTool.orEmpty() }.ifEmpty { null },
+        )
+        return mergeInterimFields(
+            existing = base,
+            inSegSeq = inSegSeq,
+            inKind = inKind,
+            inText = inText,
+            inSegments = inSegments,
+            inPlan = inPlan,
+            inInterimOrder = inInterimOrder,
+        )
     }
-    val initialSteps = if (tool.isEmpty()) emptyList() else listOf(step); val payloadCount = p.numField("toolCount", initialSteps.size.toLong()).toInt().coerceAtLeast(0); return LiveTurn(turnId = turnId, sessionId = p.strField("sessionId").ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(), startedAt = startedAt, steps = initialSteps, toolCount = maxOf(payloadCount, initialSteps.size), lastTool = tool.ifEmpty { null }, text = "", segmentSeq = if (inSegSeq > 0L) inSegSeq else if (inText != null) 1L else 0L, interimKind = inKind ?: if (inText != null) "prose" else null, interimText = inText, segments = inSegments, plan = inPlan)
+    val initialSteps = if (tool.isEmpty()) emptyList() else listOf(step)
+    val payloadCount = p.numField("toolCount", initialSteps.size.toLong()).toInt().coerceAtLeast(0)
+    return LiveTurn(
+        turnId = turnId,
+        sessionId = p.strField("sessionId").ifEmpty { null },
+        turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(),
+        startedAt = startedAt,
+        steps = initialSteps,
+        toolCount = maxOf(payloadCount, initialSteps.size),
+        lastTool = tool.ifEmpty { null },
+        text = "",
+        segmentSeq = if (inSegSeq > 0L) inSegSeq else if (inText != null) 1L else 0L,
+        interimKind = inKind ?: if (inText != null) "prose" else null,
+        interimText = inText,
+        interimOrder = inInterimOrder,
+        segments = inSegments,
+        plan = inPlan,
+    )
 }
-internal fun reduceTurnChunkEvent(existing: LiveTurn?, p: JsonObject, nowMs: Long = System.currentTimeMillis()): LiveTurn? {
-    val turnId = p.strField("turnId"); val chunk = p.strField("chunk"); val inSegSeq = p.numField("segmentSeq", 0L); val inKind = p.strField("interimKind").ifEmpty { null }; val inText = p.strField("interimText").ifEmpty { null }; val inSegments = p.segmentsField("segments"); val hasInterim = inText != null || inSegSeq > 0L; if (turnId.isEmpty() || (chunk.isEmpty() && !hasInterim)) return existing; val startedAt = p.positiveNumField("startedAt", nowMs)
-    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) { val merged = if (chunk.isNotEmpty()) { (existing.text.orEmpty() + chunk).takeLast(MAX_LIVE_TEXT_CHARS) } else { existing.text.orEmpty() }; val base = existing.copy(turnId = turnId, sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn, startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt, text = merged); val effText = if (!hasInterim && chunk.isNotEmpty()) merged.trim().ifEmpty { null } else inText; val effKind = if (!hasInterim && chunk.isNotEmpty()) "prose" else inKind; mergeInterimFields(base, inSegSeq, effKind, effText, inSegments, null, deltaChunk = chunk) } else { val trimmedChunk = chunk.takeLast(MAX_LIVE_TEXT_CHARS); val effText = inText ?: trimmedChunk.trim().ifEmpty { null }; val effKind = inKind ?: if (effText != null) "prose" else null; LiveTurn(turnId = turnId, sessionId = p.strField("sessionId").ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(), startedAt = startedAt, text = trimmedChunk, segmentSeq = if (inSegSeq > 0L) inSegSeq else if (effText != null) 1L else 0L, interimKind = effKind, interimText = effText, segments = inSegments) }
+
+internal fun reduceTurnChunkEvent(
+    existing: LiveTurn?,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): LiveTurn? {
+    val turnId = p.strField("turnId")
+    val chunk = p.strField("chunk")
+    val inSegSeq = p.numField("segmentSeq", 0L)
+    val inKind = p.strField("interimKind").ifEmpty { null }
+    val inText = p.strField("interimText").ifEmpty { null }
+    val inInterimOrder = p.numField("interimOrder", 0L)
+    val inSegments = p.segmentsField("segments")
+    val hasInterim = inText != null || inSegSeq > 0L
+    if (turnId.isEmpty() || (chunk.isEmpty() && !hasInterim)) return existing
+    val startedAt = p.positiveNumField("startedAt", nowMs)
+    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+        val merged = if (chunk.isNotEmpty()) {
+            (existing.text.orEmpty() + chunk).takeLast(MAX_LIVE_TEXT_CHARS)
+        } else {
+            existing.text.orEmpty()
+        }
+        val base = existing.copy(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
+            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn,
+            startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            text = merged,
+        )
+        val effText = if (!hasInterim && chunk.isNotEmpty()) merged.trim().ifEmpty { null } else inText
+        val effKind = if (!hasInterim && chunk.isNotEmpty()) "prose" else inKind
+        mergeInterimFields(
+            existing = base,
+            inSegSeq = inSegSeq,
+            inKind = effKind,
+            inText = effText,
+            inSegments = inSegments,
+            inPlan = null,
+            inInterimOrder = inInterimOrder,
+            deltaChunk = chunk,
+        )
+    } else {
+        val trimmedChunk = chunk.takeLast(MAX_LIVE_TEXT_CHARS)
+        val effText = inText ?: trimmedChunk.trim().ifEmpty { null }
+        val effKind = inKind ?: if (effText != null) "prose" else null
+        LiveTurn(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { null },
+            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(),
+            startedAt = startedAt,
+            text = trimmedChunk,
+            segmentSeq = if (inSegSeq > 0L) inSegSeq else if (effText != null) 1L else 0L,
+            interimKind = effKind,
+            interimText = effText,
+            interimOrder = inInterimOrder,
+            segments = inSegments,
+        )
+    }
 }
-internal fun reduceTurnPlanEvent(existing: LiveTurn?, p: JsonObject, nowMs: Long = System.currentTimeMillis()): LiveTurn? { val turnId = p.strField("turnId"); val plan = p.planField("plan") ?: return existing; if (turnId.isEmpty()) return existing; val startedAt = p.positiveNumField("startedAt", nowMs); return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) { existing.copy(turnId = turnId, sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn, startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt, plan = plan) } else { LiveTurn(turnId = turnId, sessionId = p.strField("sessionId").ifEmpty { null }, turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(), startedAt = startedAt, plan = plan) } }
-internal fun mergeTaskToolEvent(existing: List<BotTaskEvent>, taskId: String, p: JsonObject, nowMs: Long = System.currentTimeMillis()): List<BotTaskEvent> { val rawSeq = p.numField("seq", 0L); val tool = p.strField("tool"); if (tool.isEmpty() && rawSeq <= 0L) return existing; val seq = if (rawSeq > 0L) rawSeq else (existing.maxOfOrNull { it.seq } ?: 0L) + 1L; val createdAtMs = p.positiveNumField("createdAt", nowMs); val createdAt = if (createdAtMs > 0L) Instant.ofEpochMilli(createdAtMs).toString() else null; val ev = BotTaskEvent(seq = seq, taskId = taskId, botId = p.strField("botId").ifEmpty { existing.firstOrNull()?.botId.orEmpty() }, eventType = "tool_use", payload = p, createdAt = createdAt); val out = existing.toMutableList(); val dupeIdx = out.indexOfFirst { it.seq == seq }; if (dupeIdx >= 0) { if (out[dupeIdx].eventType == "tool_use") return existing; val tailSeq = (out.maxOfOrNull { it.seq } ?: 0L) + 1L; out.add(ev.copy(seq = tailSeq)); return out }; val insertAt = out.indexOfFirst { it.seq > seq }.let { if (it >= 0) it else out.size }; out.add(insertAt, ev); return out }
-internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?) { val prevTurnId = liveTurns[botId]?.turnId.orEmpty(); val merged = mergeLiveTurnStatus(liveTurns[botId], live); if (merged == null) { liveTurns.remove(botId) } else { liveTurns[botId] = merged; val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId; val lt = merged.lastTool?.takeIf { it.isNotEmpty() }; if (lt != null) { if (switchedTurn || tools[botId].isNullOrEmpty()) tools[botId] = lt } else if (switchedTurn) { tools.remove(botId) } } }; internal fun reconcileLiveTurnsFromBots(liveTurns: MutableMap<String, LiveTurn>, tools: MutableMap<String, String>, list: List<BotStatus>) { val validIds = list.mapTo(HashSet(list.size)) { it.id }; liveTurns.keys.toList().filter { it !in validIds }.forEach { liveTurns.remove(it); tools.remove(it) }; for (st in list) { if (st.isBusy && !st.compacting && st.liveTurn != null) { val prevTurnId = liveTurns[st.id]?.turnId.orEmpty(); val merged = mergeLiveTurnStatus(liveTurns[st.id], st.liveTurn); if (merged == null) { liveTurns.remove(st.id) } else { liveTurns[st.id] = merged; val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId; val lt = merged.lastTool?.takeIf { it.isNotEmpty() }; if (lt != null) { if (switchedTurn || tools[st.id].isNullOrEmpty()) tools[st.id] = lt } else if (switchedTurn) { tools.remove(st.id) } } } else { liveTurns.remove(st.id); if (!st.isBusy || st.compacting) { tools.remove(st.id) } } } }
-internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) { reconcileLiveTurnsFromBots(liveTurns, tools, list) }; internal fun PebbleStore.applyToolUseEvent(botId: String, p: JsonObject) { liveTurns[botId] = reduceToolUseEvent(liveTurns[botId], p) }; internal fun PebbleStore.applyTurnChunkEvent(botId: String, p: JsonObject) { val next = reduceTurnChunkEvent(liveTurns[botId], p) ?: return; if (next != liveTurns[botId]) { liveTurns[botId] = next } }; internal fun PebbleStore.applyTurnPlanEvent(botId: String, p: JsonObject) { val next = reduceTurnPlanEvent(liveTurns[botId], p) ?: return; if (next != liveTurns[botId]) { liveTurns[botId] = next } }; internal fun PebbleStore.clearLiveTurn(botId: String) { liveTurns.remove(botId) }
+
+internal fun reduceTurnPlanEvent(
+    existing: LiveTurn?,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): LiveTurn? {
+    val turnId = p.strField("turnId")
+    val plan = p.planField("plan") ?: return existing
+    if (turnId.isEmpty()) return existing
+    val startedAt = p.positiveNumField("startedAt", nowMs)
+    return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
+        existing.copy(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { existing.sessionId.orEmpty() }.ifEmpty { null },
+            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt() ?: existing.turn,
+            startedAt = if (existing.startedAt > 0L) existing.startedAt else startedAt,
+            plan = plan,
+        )
+    } else {
+        LiveTurn(
+            turnId = turnId,
+            sessionId = p.strField("sessionId").ifEmpty { null },
+            turn = p["turn"]?.jsonPrimitive?.longOrNull?.toInt(),
+            startedAt = startedAt,
+            plan = plan,
+        )
+    }
+}
+
+private data class RawTimelineEntry(
+    val sortOrder: Long,
+    val sortCreatedAt: Long,
+    val typeRank: Int, // 0 = archived segment, 1 = tool step, 2 = active segment
+    val seq: Long,
+    val segment: LiveTimelineItem.Segment? = null,
+    val step: LiveTurnStep? = null,
+)
+
+internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
+    val archivedRaw = liveTurn.segments.orEmpty().filter { it.text.isNotBlank() }
+    val steps = liveTurnStepsFromStatus(liveTurn).filter { it.tool.isNotBlank() }
+    val activeText = liveTurn.interimText?.trim().orEmpty().ifEmpty {
+        if (archivedRaw.isEmpty()) liveTurn.text?.trim().orEmpty() else ""
+    }
+    val activeKind = liveTurn.interimKind?.trim().orEmpty().ifEmpty { "prose" }
+    val activeSeq = if (liveTurn.segmentSeq > 0L) {
+        liveTurn.segmentSeq
+    } else {
+        (archivedRaw.maxOfOrNull { it.seq } ?: 0L) + 1L
+    }
+
+    val archived = archivedRaw.filterNot { seg ->
+        activeText.isNotEmpty() && (
+            (liveTurn.segmentSeq > 0L && seg.seq == liveTurn.segmentSeq) ||
+                (liveTurn.segmentSeq == 0L && seg === archivedRaw.lastOrNull() && seg.kind == activeKind && seg.text.trim() == activeText)
+            )
+    }
+
+    val useOrder = archived.any { it.order > 0L } || steps.any { it.order > 0L } || liveTurn.interimOrder > 0L
+    val entries = ArrayList<RawTimelineEntry>(archived.size + steps.size + 1)
+
+    for (seg in archived) {
+        val normKind = seg.kind.trim().ifEmpty { "prose" }
+        val item = LiveTimelineItem.Segment(
+            id = if (seg.seq > 0L) "seg_${seg.seq}" else "seg_${seg.order}_${seg.createdAt}",
+            seq = seg.seq,
+            kind = normKind,
+            text = seg.text.trim(),
+            createdAt = seg.createdAt,
+            order = seg.order,
+            isActive = false,
+        )
+        entries.add(
+            RawTimelineEntry(
+                sortOrder = if (useOrder && seg.order > 0L) seg.order else 0L,
+                sortCreatedAt = if (seg.createdAt > 0L) seg.createdAt else 0L,
+                typeRank = 0,
+                seq = seg.seq,
+                segment = item,
+            ),
+        )
+    }
+
+    for (step in steps) {
+        entries.add(
+            RawTimelineEntry(
+                sortOrder = if (useOrder && step.order > 0L) step.order else 0L,
+                sortCreatedAt = if (step.createdAt > 0L) step.createdAt else 0L,
+                typeRank = 1,
+                seq = step.seq,
+                step = step,
+            ),
+        )
+    }
+
+    if (activeText.isNotEmpty()) {
+        val activeItem = LiveTimelineItem.Segment(
+            id = if (activeSeq > 0L) "seg_$activeSeq" else "seg_active",
+            seq = activeSeq,
+            kind = activeKind,
+            text = activeText,
+            createdAt = liveTurn.startedAt,
+            order = liveTurn.interimOrder,
+            isActive = true,
+        )
+        entries.add(
+            RawTimelineEntry(
+                sortOrder = if (useOrder) {
+                    if (liveTurn.interimOrder > 0L) liveTurn.interimOrder else Long.MAX_VALUE
+                } else {
+                    0L
+                },
+                sortCreatedAt = if (useOrder && liveTurn.interimOrder > 0L) {
+                    liveTurn.startedAt.coerceAtLeast(0L)
+                } else {
+                    Long.MAX_VALUE
+                },
+                typeRank = 2,
+                seq = activeSeq,
+                segment = activeItem,
+            ),
+        )
+    }
+
+    if (entries.isEmpty()) return emptyList()
+
+    val sorted = if (useOrder) {
+        entries.sortedWith(compareBy({ it.sortOrder }, { it.sortCreatedAt }, { it.typeRank }, { it.seq }))
+    } else {
+        entries.sortedWith(compareBy({ it.sortCreatedAt }, { it.typeRank }, { it.seq }))
+    }
+
+    val out = ArrayList<LiveTimelineItem>(sorted.size)
+    val pendingSteps = mutableListOf<LiveTurnStep>()
+
+    fun flushPendingSteps() {
+        if (pendingSteps.isEmpty()) return
+        val burstSteps = pendingSteps.toList()
+        val first = burstSteps.first()
+        val chips = aggregateToolChips(burstSteps)
+        if (chips.isNotEmpty()) {
+            out.add(
+                LiveTimelineItem.ToolBurst(
+                    id = "tools_${first.order}_${first.seq}",
+                    steps = burstSteps,
+                    chips = chips,
+                    createdAt = first.createdAt,
+                    order = first.order,
+                ),
+            )
+        }
+        pendingSteps.clear()
+    }
+
+    for (entry in sorted) {
+        if (entry.step != null) {
+            pendingSteps.add(entry.step)
+        } else if (entry.segment != null) {
+            flushPendingSteps()
+            out.add(entry.segment)
+        }
+    }
+    flushPendingSteps()
+    return out
+}
+
+internal fun mergeTaskToolEvent(
+    existing: List<BotTaskEvent>,
+    taskId: String,
+    p: JsonObject,
+    nowMs: Long = System.currentTimeMillis(),
+): List<BotTaskEvent> {
+    val rawSeq = p.numField("seq", 0L)
+    val tool = p.strField("tool")
+    if (tool.isEmpty() && rawSeq <= 0L) return existing
+    val seq = if (rawSeq > 0L) rawSeq else (existing.maxOfOrNull { it.seq } ?: 0L) + 1L
+    val createdAtMs = p.positiveNumField("createdAt", nowMs)
+    val createdAt = if (createdAtMs > 0L) Instant.ofEpochMilli(createdAtMs).toString() else null
+    val ev = BotTaskEvent(
+        seq = seq,
+        taskId = taskId,
+        botId = p.strField("botId").ifEmpty { existing.firstOrNull()?.botId.orEmpty() },
+        eventType = "tool_use",
+        payload = p,
+        createdAt = createdAt,
+    )
+    val out = existing.toMutableList()
+    val dupeIdx = out.indexOfFirst { it.seq == seq }
+    if (dupeIdx >= 0) {
+        if (out[dupeIdx].eventType == "tool_use") return existing
+        val tailSeq = (out.maxOfOrNull { it.seq } ?: 0L) + 1L
+        out.add(ev.copy(seq = tailSeq))
+        return out
+    }
+    val insertAt = out.indexOfFirst { it.seq > seq }.let { if (it >= 0) it else out.size }
+    out.add(insertAt, ev)
+    return out
+}
+
+internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?) {
+    val prevTurnId = liveTurns[botId]?.turnId.orEmpty()
+    val merged = mergeLiveTurnStatus(liveTurns[botId], live)
+    if (merged == null) {
+        liveTurns.remove(botId)
+    } else {
+        liveTurns[botId] = merged
+        val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
+        val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
+        if (lt != null) {
+            if (switchedTurn || tools[botId].isNullOrEmpty()) tools[botId] = lt
+        } else if (switchedTurn) {
+            tools.remove(botId)
+        }
+    }
+}
+
+internal fun reconcileLiveTurnsFromBots(
+    liveTurns: MutableMap<String, LiveTurn>,
+    tools: MutableMap<String, String>,
+    list: List<BotStatus>,
+) {
+    val validIds = list.mapTo(HashSet(list.size)) { it.id }
+    liveTurns.keys.toList().filter { it !in validIds }.forEach {
+        liveTurns.remove(it)
+        tools.remove(it)
+    }
+    for (st in list) {
+        if (st.isBusy && !st.compacting && st.liveTurn != null) {
+            val prevTurnId = liveTurns[st.id]?.turnId.orEmpty()
+            val merged = mergeLiveTurnStatus(liveTurns[st.id], st.liveTurn)
+            if (merged == null) {
+                liveTurns.remove(st.id)
+            } else {
+                liveTurns[st.id] = merged
+                val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
+                val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
+                if (lt != null) {
+                    if (switchedTurn || tools[st.id].isNullOrEmpty()) tools[st.id] = lt
+                } else if (switchedTurn) {
+                    tools.remove(st.id)
+                }
+            }
+        } else {
+            liveTurns.remove(st.id)
+            if (!st.isBusy || st.compacting) {
+                tools.remove(st.id)
+            }
+        }
+    }
+}
+
+internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) {
+    reconcileLiveTurnsFromBots(liveTurns, tools, list)
+}
+
+internal fun PebbleStore.applyToolUseEvent(botId: String, p: JsonObject) {
+    liveTurns[botId] = reduceToolUseEvent(liveTurns[botId], p)
+}
+
+internal fun PebbleStore.applyTurnChunkEvent(botId: String, p: JsonObject) {
+    val next = reduceTurnChunkEvent(liveTurns[botId], p) ?: return
+    if (next != liveTurns[botId]) {
+        liveTurns[botId] = next
+    }
+}
+
+internal fun PebbleStore.applyTurnPlanEvent(botId: String, p: JsonObject) {
+    val next = reduceTurnPlanEvent(liveTurns[botId], p) ?: return
+    if (next != liveTurns[botId]) {
+        liveTurns[botId] = next
+    }
+}
+
+internal fun PebbleStore.clearLiveTurn(botId: String) {
+    liveTurns.remove(botId)
+}

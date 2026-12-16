@@ -1,6 +1,6 @@
 import Foundation
 struct PendingTurnChunkBatch {
-    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var rawSegmentsData: Data?
+    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var rawSegmentsData: Data?
 }
 extension HubStore {
     var totalBadgeCount: Int { computeAppBadgeCount(unread: unread, takeoverCount: takeovers.count, approvalCount: approvals.count, questionCount: questions.count, secretCount: secrets.count) }
@@ -61,15 +61,17 @@ extension HubStore {
         if let cur = liveTurns[botId] {
             let sameTurn = (cur.turnId == incoming.turnId) || incoming.turnId.isEmpty || cur.turnId.isEmpty
             if sameTurn {
-                var merged = cur; if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }; if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }; var steps = cur.steps ?? []; var maxSeq = steps.last?.seq ?? 0; var seen = Set<Int>(); seen.reserveCapacity(steps.count + (incoming.steps?.count ?? 0))
-                for st in steps {
-                    seen.insert(st.seq); if st.seq > maxSeq { maxSeq = st.seq }
+                var merged = cur; if !incoming.turnId.isEmpty { merged.turnId = incoming.turnId }; if let sid = incoming.sessionId, !sid.isEmpty { merged.sessionId = sid }; if let tn = incoming.turn { merged.turn = tn }; if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }; var steps = cur.steps ?? []; var maxSeq = steps.last?.seq ?? 0; var indexBySeq: [Int: Int] = [:]; indexBySeq.reserveCapacity(steps.count + (incoming.steps?.count ?? 0))
+                for (idx, st) in steps.enumerated() {
+                    indexBySeq[st.seq] = idx; if st.seq > maxSeq { maxSeq = st.seq }
                 }
                 var needsSort = false
                 for rawStep in incoming.sortedSteps {
                     var s = rawStep; if s.seq <= 0 { maxSeq += 1; s.seq = maxSeq }
-                    if seen.insert(s.seq).inserted {
-                        if let lastSeq = steps.last?.seq, s.seq < lastSeq { needsSort = true }; steps.append(s); if s.seq > maxSeq { maxSeq = s.seq }
+                    if let existingIdx = indexBySeq[s.seq] {
+                        if (steps[existingIdx].order ?? 0) <= 0, let inOrder = s.order, inOrder > 0 { steps[existingIdx].order = inOrder }
+                    } else {
+                        if let lastSeq = steps.last?.seq, s.seq < lastSeq { needsSort = true }; indexBySeq[s.seq] = steps.count; steps.append(s); if s.seq > maxSeq { maxSeq = s.seq }
                     }
                 }
                 if needsSort {
@@ -92,24 +94,32 @@ extension HubStore {
     private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "") {
         let curSeq = target.segmentSeq ?? 0; let inSeq = incoming.segmentSeq ?? 0; let inKind = (incoming.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let inInterim = incoming.interimText ?? ""; let maxLiveChars = 64 * 1024
         if inSeq > curSeq {
-            target.segmentSeq = inSeq; if !inKind.isEmpty { target.interimKind = inKind }
+            target.segmentSeq = inSeq; if !inKind.isEmpty { target.interimKind = inKind }; target.interimOrder = (incoming.interimOrder ?? 0) > 0 ? incoming.interimOrder : nil
             if !inInterim.isEmpty { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {
                 let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
                 target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
             } else { target.interimText = "" }
         } else if inSeq == curSeq, inSeq > 0 {
-            if !inKind.isEmpty && (target.interimKind ?? "").isEmpty { target.interimKind = inKind }; let curInterim = target.interimText ?? ""
+            if !inKind.isEmpty && (target.interimKind ?? "").isEmpty { target.interimKind = inKind }
+            if (target.interimOrder ?? 0) <= 0, let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
+            let curInterim = target.interimText ?? ""
             if inInterim.count >= curInterim.count && inInterim != curInterim { target.interimText = inInterim } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
                 if curInterim.count < maxLiveChars { let rem = maxLiveChars - curInterim.count; target.interimText = curInterim + (deltaChunk.count > rem ? String(deltaChunk.prefix(rem)) : deltaChunk) }
             }
         } else if curSeq == 0, (!inInterim.isEmpty || !deltaChunk.isEmpty) {
             target.segmentSeq = inSeq > 0 ? inSeq : 1; target.interimKind = inKind.isEmpty ? "prose" : inKind
+            if let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
             if !inInterim.isEmpty { target.interimText = inInterim } else {
                 let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace })); target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
             }
         }
         if let inSegments = incoming.segments, !inSegments.isEmpty {
-            var bySeq: [Int: LiveTurnSegment] = [:]; for seg in target.segments ?? [] { bySeq[seg.seq] = seg }; for seg in inSegments where !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { bySeq[seg.seq] = seg }; var mergedSegs = bySeq.values.sorted { $0.seq < $1.seq }; if mergedSegs.count > 40 { mergedSegs = Array(mergedSegs.suffix(40)) }; target.segments = mergedSegs.isEmpty ? nil : mergedSegs
+            var bySeq: [Int: LiveTurnSegment] = [:]; for seg in target.segments ?? [] { bySeq[seg.seq] = seg }
+            for var seg in inSegments where !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if (seg.order ?? 0) <= 0, let existingOrder = bySeq[seg.seq]?.order, existingOrder > 0 { seg.order = existingOrder }
+                bySeq[seg.seq] = seg
+            }
+            var mergedSegs = bySeq.values.sorted { $0.seq < $1.seq }; if mergedSegs.count > 40 { mergedSegs = Array(mergedSegs.suffix(40)) }; target.segments = mergedSegs.isEmpty ? nil : mergedSegs
         }
         if let inPlan = incoming.plan, inPlan.total > 0 { target.plan = inPlan }
     }
@@ -243,7 +253,7 @@ extension HubStore {
         }
     }
     private func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
-        let chunk = batch.chunk; let segSeq = batch.segSeq; let interimKind = batch.interimKind; let interimText = batch.interimText; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { return }; let segments = batch.rawSegmentsData.flatMap { SSEEventDecoder.decodeTurnChunkSegments(from: $0) }; let turnId = batch.turnId; let startedAt = batch.startedAt; let sessionId = batch.sessionId; let turnNum = batch.turnNum; let maxLiveChars = 64 * 1024
+        let chunk = batch.chunk; let segSeq = batch.segSeq; let interimKind = batch.interimKind; let interimText = batch.interimText; let interimOrder = batch.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { return }; let segments = batch.rawSegmentsData.flatMap { SSEEventDecoder.decodeTurnChunkSegments(from: $0) }; let turnId = batch.turnId; let startedAt = batch.startedAt; let sessionId = batch.sessionId; let turnNum = batch.turnNum; let maxLiveChars = 64 * 1024
         if var cur = liveTurns[bid],
            (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
             if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
@@ -253,14 +263,14 @@ extension HubStore {
             let fallbackInterim = !hasInterim && !chunk.isEmpty
                 ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 : interimText
-            let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, segments: segments), deltaChunk: chunk)
+            let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
             setLiveTurn(bid, cur)
         } else {
             if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
             let effectiveInterim = (interimText ?? "").isEmpty
                 ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
                 : (interimText ?? "")
-            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, segments: segments, plan: nil))
+            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind; setLiveTurn(bid, LiveTurn(turnId: turnId, sessionId: sessionId, turn: turnNum, startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000), steps: nil, tools: nil, toolCount: nil, lastTool: nil, text: trimmedChunk.isEmpty ? nil : trimmedChunk, segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1), interimKind: effectiveKind, interimText: effectiveInterim.isEmpty ? nil : effectiveInterim, interimOrder: interimOrder, segments: segments, plan: nil))
         }
     }
     private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
@@ -316,10 +326,10 @@ extension HubStore {
             }()
             LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
         case let .toolUse(payload):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, segments: payload.segments, plan: payload.plan); mergeLiveTurn(bid, incoming: incoming)
+            guard let bid = payload.botId, !bid.isEmpty else { break }; flushPendingTurnChunks(for: bid); let tool = payload.tool ?? ""; setBotTool(bid, tool); let seqVal = payload.seq ?? 0; let step = LiveTurnStep(seq: seqVal, kind: "tool", tool: tool, createdAt: payload.createdAt, order: payload.order); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, steps: tool.isEmpty && seqVal <= 0 ? nil : [step], tools: payload.tools, toolCount: payload.toolCount, lastTool: tool.isEmpty ? nil : tool, text: nil, segmentSeq: payload.segmentSeq, interimKind: payload.interimKind, interimText: payload.interimText, interimOrder: payload.interimOrder, segments: payload.segments, plan: payload.plan); mergeLiveTurn(bid, incoming: incoming)
             LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
         case let .turnChunk(payload, rawSegmentsData):
-            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let sessionId = payload.sessionId; let turnNum = payload.turn; let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, rawSegmentsData: rawSegmentsData)
+            guard let bid = payload.botId, !bid.isEmpty else { break }; let chunk = payload.chunk ?? ""; let segSeq = payload.segmentSeq; let interimKind = payload.interimKind; let interimText = payload.interimText; let interimOrder = payload.interimOrder; let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0; if chunk.isEmpty && !hasInterim { break }; let turnId = payload.turnId ?? ""; let startedAt = payload.startedAt; let sessionId = payload.sessionId; let turnNum = payload.turn; let incomingBatch = PendingTurnChunkBatch(turnId: turnId, sessionId: sessionId, turnNum: turnNum, startedAt: startedAt, chunk: chunk, segSeq: segSeq, interimKind: interimKind, interimText: interimText, interimOrder: interimOrder, rawSegmentsData: rawSegmentsData)
             if let cur = liveTurns[bid],
                (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
                 let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0; let inSeq = segSeq ?? 0
@@ -327,7 +337,7 @@ extension HubStore {
                     flushPendingTurnChunks(for: bid)
                     applyTurnChunkBatch(botId: bid, batch: incomingBatch)
                 } else if var existing = pendingTurnChunks[bid] {
-                    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }; if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }; if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }; if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }; if !chunk.isEmpty { existing.chunk += chunk }; if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }; if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }; if let interimText, !interimText.isEmpty { existing.interimText = interimText }; if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }; pendingTurnChunks[bid] = existing
+                    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }; if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }; if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }; if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }; if !chunk.isEmpty { existing.chunk += chunk }; if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }; if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }; if let interimText, !interimText.isEmpty { existing.interimText = interimText }; if let interimOrder, interimOrder > 0, (existing.interimOrder ?? 0) <= 0 { existing.interimOrder = interimOrder }; if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }; pendingTurnChunks[bid] = existing
                     scheduleTurnChunkFlush()
                 } else { pendingTurnChunks[bid] = incomingBatch; scheduleTurnChunkFlush() }
             } else { flushPendingTurnChunks(for: bid); applyTurnChunkBatch(botId: bid, batch: incomingBatch) }

@@ -4,21 +4,20 @@ struct ChatView: View {
     @State private var previewMedia: MessageMedia?
     @State private var replyingTo: MessageReplyTo? = nil; @State private var selectTextMessage: ChatMessage? = nil; @State private var commands: [SlashCommandItem] = []; @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
-    @State private var chatDropTargeted = false; @State private var departingInterim: DepartingInterimSnapshot? = nil; @State private var heldFinalMsgId: String? = nil; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @State private var liveInterimBox = LiveInterimCacheBox(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchQuery = ""; @State private var searchPresented = false; @State private var searchFocusSeq = 0; @State private var searchHits: [ChatHistoryHit] = []; @State private var searchPhase: ChatSearchPhase = .idle; @State private var searchCurrent = -1; @State private var searchResultsVisible = true
+    @State private var chatDropTargeted = false; @State private var userSendSeq = 0; @State private var scrollCtl = HubChatScrollController(); @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var searchQuery = ""; @State private var searchPresented = false; @State private var searchFocusSeq = 0; @State private var searchHits: [ChatHistoryHit] = []; @State private var searchPhase: ChatSearchPhase = .idle; @State private var searchCurrent = -1; @State private var searchResultsVisible = true
     @State private var searchJump: SearchJump?
     @State private var searchFeedbackSeq = 0
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
     @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false
-    private final class LiveInterimCacheBox { var value: (turnId: String, sessionId: String?, turn: Int?, startedAt: Int64?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int, prevLastAssistantId: String?)? = nil }
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
         let ch = hub.botLiveChannel(botId)
         let effectiveLive: LiveTurn? = ch.liveTurnActive
             ? LiveTurn(turnId: ch.liveTurnId, sessionId: ch.liveSessionId, turn: ch.liveTurnNum, startedAt: ch.liveStartedAt)
-            : departingInterim.map { dep in LiveTurn(turnId: dep.id, sessionId: dep.sessionId, turn: dep.turn, startedAt: dep.startedAt) }
+            : nil
         return findLiveTurnInsertIndex(
             count: entries.count,
             messageAt: { idx in
@@ -30,7 +29,7 @@ struct ChatView: View {
                 return nil
             },
             live: effectiveLive,
-            isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
+            isBusy: bot?.isBusy ?? false,
             queuedCount: 0,
             isCompacting: bot?.isCompacting == true
         )
@@ -365,7 +364,7 @@ struct ChatView: View {
                 }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
             }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
         } else {
-            let heldId = departingInterim != nil ? heldFinalMsgId : nil; let resolvedRows = snapshot.rowsExcludingHeldAssistant(heldId: heldId); let entries = resolvedRows.entries; let allRows = resolvedRows.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = Array(allRows[startIdx..<splitGlobalIdx]); let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
+            let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = Array(allRows[startIdx..<splitGlobalIdx]); let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
             ScrollViewReader { proxy in
                 let baseScroll = threadScrollBody(beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
@@ -518,18 +517,13 @@ struct ChatView: View {
     }
     private func applyLiveScrollObservers<V: View>(to view: V) -> some View {
         view
-            .onChange(of: pendingPromptCount) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.isBusy) { _, _ in requestScrollToBottom(animated: false, force: false) }.onChange(of: bot?.isCompacting) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.queuedItems) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: heldFinalMsgId) { oldVal, newVal in
-                if oldVal != nil && newVal == nil { requestScrollToBottom(animated: false, force: false) }
-            }.onChange(of: departingInterim?.id) { oldVal, newVal in
-                if oldVal != nil && newVal == nil { requestScrollToBottom(animated: false, force: false) }
-            }
+            .onChange(of: pendingPromptCount) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.isBusy) { _, _ in requestScrollToBottom(animated: false, force: false) }.onChange(of: bot?.isCompacting) { _, _ in requestScrollToBottom(animated: true, force: false) }.onChange(of: bot?.queuedItems) { _, _ in requestScrollToBottom(animated: true, force: false) }
             .background {
                 ChatLiveTurnObserver(botId: botId) { oldLive, nextLive in handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive) }
             }.onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
                 scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; showSyncIndicator = false
                 resetHistoryWindow()
-                resetDepartingInterim()
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -580,25 +574,15 @@ struct ChatView: View {
             }
         }
     }
-    private var hasLiveTurnSection: Bool { bot?.isCompacting == true || hub.botLiveChannel(botId).liveTurnActive || departingInterim != nil || bot?.isBusy == true }
+    private var hasLiveTurnSection: Bool { bot?.isCompacting == true || hub.botLiveChannel(botId).liveTurnActive || bot?.isBusy == true }
     @ViewBuilder private var liveTurnSection: some View {
         if bot?.isCompacting == true {
             HStack(spacing: 8) {
                 BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: true)
                 Text(hub.t("ctxCompactingStatus")).font(AppFont.font(.body)).foregroundStyle(p.busy)
             }.padding(.vertical, 6)
-        } else if hub.botLiveChannel(botId).liveTurnActive || (departingInterim == nil && bot?.isBusy == true) { LiveTurnCardView(botId: botId, avatarIndex: index, avatar: bot?.avatar, avatarColor: bot?.color, inSidebar: inDesktopSidebar).padding(.vertical, 4) } else if let departing = departingInterim {
-            DepartingInterimVaporView(
-                snapshot: departing,
-                inSidebar: inDesktopSidebar,
-                onSwap: { heldFinalMsgId = nil },
-                onDone: {
-                    scrollCtl.departingFallbackTask?.cancel()
-                    scrollCtl.departingFallbackTask = nil
-                    heldFinalMsgId = nil
-                    departingInterim = nil
-                }
-            ).id(departing.id).padding(.vertical, 4)
+        } else {
+            LiveTurnCardView(botId: botId, avatarIndex: index, avatar: bot?.avatar, avatarColor: bot?.color, inSidebar: inDesktopSidebar).padding(.vertical, 4)
         }
     }
     private func emitScrollEdge(_ edge: Edge, animated: Bool, force: Bool = false) { scrollCtl.scrollToEdge(edge, animated: animated, force: force) }
@@ -615,61 +599,20 @@ struct ChatView: View {
             }
         }
     }
-    private func resetDepartingInterim() {
-        scrollCtl.departingFallbackTask?.cancel()
-        scrollCtl.departingFallbackTask = nil; liveInterimBox.value = nil; departingInterim = nil; heldFinalMsgId = nil
-    }
     private func handleLiveTurnChange(oldLive: LiveTurn?, nextLive: LiveTurn?) {
-        if let nextLive {
-            scrollCtl.departingFallbackTask?.cancel()
-            scrollCtl.departingFallbackTask = nil
-            if departingInterim != nil { departingInterim = nil }
-            if heldFinalMsgId != nil { heldFinalMsgId = nil }
-            let prevCache = liveInterimBox.value; let sameTurn = prevCache?.turnId == nextLive.turnId; let prevCount = sameTurn ? (prevCache?.prevCount ?? list.count) : list.count
-            let prevLastAssistantId = sameTurn
-                ? prevCache?.prevLastAssistantId
-                : list.last(where: { $0.role == "assistant" })?.id
-            let trimmed = (nextLive.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines); liveInterimBox.value = (turnId: nextLive.turnId, sessionId: nextLive.sessionId, turn: nextLive.turn, startedAt: nextLive.startedAt, kind: nextLive.interimKind ?? "prose", text: trimmed, plan: nextLive.plan, lastTool: nextLive.lastTool ?? "", prevCount: prevCount, prevLastAssistantId: prevLastAssistantId)
-            if oldLive?.turnId != nextLive.turnId ||
-                oldLive?.segmentSeq != nextLive.segmentSeq ||
-                oldLive?.steps?.count != nextLive.steps?.count ||
-                oldLive?.text != nextLive.text ||
-                oldLive?.interimText != nextLive.interimText { requestScrollToBottom(animated: false, force: false) }
+        guard let nextLive else {
+            if oldLive != nil { requestScrollToBottom(animated: false, force: false) }
             return
         }
-        guard let prev = liveInterimBox.value else { return }
-        if !prev.text.isEmpty && bot?.isCompacting != true {
-            var matchedFinal: ChatMessage? = nil
-            for i in stride(from: list.count - 1, through: 0, by: -1) {
-                let m = list[i]
-                if m.role == "system" || m.role == "context_rotation" { break }
-                if m.role == "assistant" {
-                    if m.id == prev.prevLastAssistantId { break }
-                    let sameTurn = (prev.turn ?? 0) > 0 && m.turn == prev.turn &&
-                        ((prev.sessionId ?? "").isEmpty || m.sessionId == prev.sessionId)
-                    let newlyAdded = i >= prev.prevCount &&
-                        ((prev.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || m.sessionId == prev.sessionId)
-                    if sameTurn || newlyAdded { matchedFinal = m }
-                    break
-                }
-            }
-            if prev.kind == "prose", matchedFinal != nil {
-                heldFinalMsgId = nil; departingInterim = nil
-                scrollCtl.departingFallbackTask?.cancel()
-            } else {
-                heldFinalMsgId = matchedFinal?.id
-                let shimmer = prev.lastTool.isEmpty
-                    ? hub.t("thinking")
-                    : hub.t("callingTool", ["tool": prev.lastTool])
-                let snapId = "\(prev.turnId)-\(UUID().uuidString)"; departingInterim = DepartingInterimSnapshot(id: snapId, kind: prev.kind, text: prev.text, plan: prev.plan, shimmer: shimmer, sessionId: prev.sessionId, turn: prev.turn, startedAt: prev.startedAt)
-                scrollCtl.departingFallbackTask?.cancel()
-                scrollCtl.departingFallbackTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(950))
-                    guard !Task.isCancelled, departingInterim?.id == snapId else { return }; heldFinalMsgId = nil; departingInterim = nil
-                }
-            }
+        if oldLive?.turnId != nextLive.turnId ||
+            oldLive?.segmentSeq != nextLive.segmentSeq ||
+            oldLive?.segments?.count != nextLive.segments?.count ||
+            oldLive?.steps?.count != nextLive.steps?.count ||
+            oldLive?.text != nextLive.text ||
+            oldLive?.interimText != nextLive.interimText ||
+            oldLive?.plan != nextLive.plan {
+            requestScrollToBottom(animated: false, force: false)
         }
-        liveInterimBox.value = nil
     }
     private func performInitialBottomScroll() {
         guard !scrollCtl.didInitialScroll else { return }; scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false

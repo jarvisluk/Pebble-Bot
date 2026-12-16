@@ -255,3 +255,131 @@ func findLiveTurnInsertIndex(count: Int, messageAt: (Int) -> ChatMessage?, colla
     if isBusy && queued > 0 { var trailingUsers = 0; var scan = count; while scan > 0 { guard let m = messageAt(scan - 1), m.role == "user" else { break }; trailingUsers += 1; scan -= 1 }; if trailingUsers > 1 { return count - min(queued, trailingUsers - 1) } }
     return count
 }
+enum LiveTimelineItem: Equatable, Identifiable {
+    case thought(id: String, seq: Int, text: String, isStreaming: Bool, createdAt: Int64?)
+    case prose(id: String, seq: Int, text: String, isStreaming: Bool, createdAt: Int64?)
+    case toolBurst(id: String, chips: [String], stepCount: Int, latestTool: String, isActive: Bool)
+    var id: String {
+        switch self {
+        case let .thought(id, _, _, _, _): return id
+        case let .prose(id, _, _, _, _): return id
+        case let .toolBurst(id, _, _, _, _): return id
+        }
+    }
+}
+private enum RawLiveTimelineEntry {
+    case segment(seg: LiveTurnSegment, isStreaming: Bool, isTailFallback: Bool)
+    case step(LiveTurnStep)
+    var order: Int64 {
+        switch self {
+        case let .segment(seg, _, _): return seg.order ?? 0
+        case let .step(step): return step.order ?? 0
+        }
+    }
+    var createdAt: Int64 {
+        switch self {
+        case let .segment(seg, _, _): return seg.createdAt ?? 0
+        case let .step(step): return step.createdAt ?? 0
+        }
+    }
+    var seq: Int {
+        switch self {
+        case let .segment(seg, _, _): return seg.seq
+        case let .step(step): return step.seq
+        }
+    }
+    var isTailFallback: Bool {
+        if case let .segment(_, _, tail) = self { return tail }
+        return false
+    }
+    var kindPriority: Int {
+        switch self {
+        case .segment: return 0
+        case .step: return 1
+        }
+    }
+}
+func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
+    var raw: [RawLiveTimelineEntry] = []
+    let archivedSegments = live.sortedSegments
+    var archivedSeqs = Set<Int>()
+    for seg in archivedSegments {
+        let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { continue }
+        archivedSeqs.insert(seg.seq)
+        let normKind = seg.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "thought" ? "thought" : "prose"
+        raw.append(.segment(seg: LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order), isStreaming: false, isTailFallback: false))
+    }
+    let steps = live.sortedSteps
+    for step in steps {
+        let toolName = normalizeToolLabel(step.tool ?? "")
+        guard !toolName.isEmpty else { continue }
+        raw.append(.step(LiveTurnStep(seq: step.seq, kind: step.kind, tool: toolName, createdAt: step.createdAt, order: step.order)))
+    }
+    let trimmedInterim = (live.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackText = trimmedInterim.isEmpty && archivedSegments.isEmpty ? (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    let activeText = trimmedInterim.isEmpty ? fallbackText : trimmedInterim
+    var hasActiveStreaming = false
+    if !activeText.isEmpty {
+        let rawKind = (live.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activeKind = rawKind == "thought" ? "thought" : "prose"
+        let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
+        let dupBySeq = (live.segmentSeq ?? 0) > 0 && archivedSeqs.contains(activeSeq)
+        let dupByLast: Bool = {
+            guard let last = archivedSegments.last else { return false }
+            let lastKind = last.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "thought" ? "thought" : "prose"
+            return lastKind == activeKind && last.text.trimmingCharacters(in: .whitespacesAndNewlines) == activeText
+        }()
+        if !dupBySeq && !dupByLast {
+            let activeOrder = (live.interimOrder ?? 0) > 0 ? live.interimOrder : nil
+            let seg = LiveTurnSegment(seq: activeSeq, kind: activeKind, text: activeText, createdAt: live.startedAt, order: activeOrder)
+            raw.append(.segment(seg: seg, isStreaming: true, isTailFallback: activeOrder == nil))
+            hasActiveStreaming = true
+        }
+    }
+    raw.sort { a, b in
+        if a.isTailFallback != b.isTailFallback { return !a.isTailFallback }
+        if a.order > 0 && b.order > 0 && a.order != b.order { return a.order < b.order }
+        if a.createdAt > 0 && b.createdAt > 0 && a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+        if a.seq != b.seq { return a.seq < b.seq }
+        return a.kindPriority < b.kindPriority
+    }
+    var items: [LiveTimelineItem] = []
+    var pendingTools: [LiveTurnStep] = []
+    func flushTools(isTail: Bool) {
+        guard !pendingTools.isEmpty else { return }
+        let chips = aggregateToolChips(steps: pendingTools)
+        guard !chips.isEmpty else { pendingTools.removeAll(); return }
+        let firstSeq = pendingTools.first?.seq ?? items.count
+        let latestTool = normalizeToolLabel(pendingTools.last?.tool ?? "")
+        items.append(.toolBurst(id: "tools-\(firstSeq)", chips: chips, stepCount: pendingTools.count, latestTool: latestTool, isActive: isTail && !hasActiveStreaming))
+        pendingTools.removeAll()
+    }
+    for entry in raw {
+        switch entry {
+        case let .step(step):
+            pendingTools.append(step)
+        case let .segment(seg, isStreaming, _):
+            flushTools(isTail: false)
+            let segId = seg.seq > 0 ? "seg-\(seg.seq)-\(seg.kind)" : "seg-interim-\(seg.kind)"
+            if seg.kind == "thought" {
+                items.append(.thought(id: segId, seq: seg.seq, text: seg.text, isStreaming: isStreaming, createdAt: seg.createdAt))
+            } else {
+                items.append(.prose(id: segId, seq: seg.seq, text: seg.text, isStreaming: isStreaming, createdAt: seg.createdAt))
+            }
+        }
+    }
+    flushTools(isTail: true)
+    if steps.isEmpty, let fallbackTools = live.tools, !fallbackTools.isEmpty {
+        let chips = aggregateToolChips(steps: [], fallbackTools: fallbackTools)
+        if !chips.isEmpty {
+            let burst = LiveTimelineItem.toolBurst(id: "tools-fallback", chips: chips, stepCount: countToolCalls(fallbackTools), latestTool: normalizeToolLabel(live.lastTool ?? ""), isActive: !hasActiveStreaming)
+            if hasActiveStreaming, !items.isEmpty {
+                items.insert(burst, at: items.count - 1)
+            } else {
+                items.append(burst)
+            }
+        }
+    }
+    return items
+}

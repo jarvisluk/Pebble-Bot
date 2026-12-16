@@ -728,3 +728,119 @@ func TestLiveTurnDeltaSegmentsAndPreMarshaledSSEEquivalence(t *testing.T) {
 	gotWire := buildSSEFrameFromSuffix("ep123", sample.Seq, sample.Type, suffix)
 	tbFailIf(t, string(gotWire) != string(wantWire), "pre-marshaled SSE mismatch:\ngot:  %q\nwant: %q", string(gotWire), string(wantWire))
 }
+func TestLiveTurnLinearOrderInterleavingAndPayloads(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+	lane := h.lanes["alpha"]
+	h.startLiveTurn(lane, "sess-linear", 1, h.now())
+
+	// 1. Thought 1 (order 1)
+	h.liveAppendThought(lane, "First paragraph of reasoning.\n\nSecond paragraph that is longer than 200 runes: "+strings.Repeat("detail ", 35))
+	h.flushLiveChunk(lane)
+
+	// 2. Tool 1 (order 2)
+	h.emitLiveToolStep(lane, "alpha", "read_file")
+
+	// 3. Thought 2 (order 3)
+	h.liveAppendThought(lane, "Evaluating read_file result before editing.")
+	h.flushLiveChunk(lane)
+
+	// 4. Tool 2 (order 4)
+	h.emitLiveToolStep(lane, "alpha", "edit_file")
+
+	// 5. Prose 1 (order 5)
+	h.liveAppendText(lane, "Applied the requested fix.")
+	h.flushLiveChunk(lane)
+
+	snap := lane.liveTurnSnapshot()
+	tbFailNowIf(t, snap == nil, "expected active liveTurn snapshot")
+	tbFailIf(t, len(snap.Segments) != 2, "expected 2 archived segments, got %d: %+v", len(snap.Segments), snap.Segments)
+	tbFailIf(t, len(snap.Steps) != 2, "expected 2 tool steps, got %d: %+v", len(snap.Steps), snap.Steps)
+
+	// Verify monotonic turn-wide order across segments, steps, and active interim.
+	tbFailIf(t, snap.Segments[0].Kind != "thought" || snap.Segments[0].Seq != 1 || snap.Segments[0].Order != 1, "unexpected segment[0]: %+v", snap.Segments[0])
+	tbFailIf(t, !strings.Contains(snap.Segments[0].Text, "First paragraph of reasoning.") || !strings.Contains(snap.Segments[0].Text, "Second paragraph"), "thought segment should preserve multi-paragraph text beyond 200 runes: %q", snap.Segments[0].Text)
+	tbFailIf(t, snap.Steps[0].Tool != "read_file" || snap.Steps[0].Seq != 1 || snap.Steps[0].Order != 2, "unexpected step[0]: %+v", snap.Steps[0])
+	tbFailIf(t, snap.Segments[1].Kind != "thought" || snap.Segments[1].Seq != 2 || snap.Segments[1].Order != 3, "unexpected segment[1]: %+v", snap.Segments[1])
+	tbFailIf(t, snap.Steps[1].Tool != "edit_file" || snap.Steps[1].Seq != 2 || snap.Steps[1].Order != 4, "unexpected step[1]: %+v", snap.Steps[1])
+	tbFailIf(t, snap.InterimKind != "prose" || snap.SegmentSeq != 3 || snap.InterimOrder != 5 || snap.nextOrder != 5, "unexpected active interim: kind=%q seq=%d order=%d nextOrder=%d", snap.InterimKind, snap.SegmentSeq, snap.InterimOrder, snap.nextOrder)
+
+	h.endLiveTurn(lane)
+
+	evts := drainEvents(ch, 200*time.Millisecond)
+	var chunkInterimOrders []int64
+	var archivedSegOrders []int64
+	var toolOrders, toolInterimOrders []int64
+	for _, evt := range evts {
+		var p map[string]any
+		tbMust(t, json.Unmarshal(mustJSON(evt.Payload), &p))
+		switch evt.Type {
+		case "turn_chunk":
+			if v, ok := p["interimOrder"].(float64); ok {
+				chunkInterimOrders = append(chunkInterimOrders, int64(v))
+			}
+			if segs, ok := p["segments"].([]any); ok {
+				for _, rawSeg := range segs {
+					sm, _ := rawSeg.(map[string]any)
+					if ord, ok := sm["order"].(float64); ok {
+						archivedSegOrders = append(archivedSegOrders, int64(ord))
+					}
+				}
+			}
+		case "tool_use":
+			ord, ok := p["order"].(float64)
+			tbFailIf(t, !ok, "tool_use payload missing order: %+v", p)
+			toolOrders = append(toolOrders, int64(ord))
+			if io, ok := p["interimOrder"].(float64); ok {
+				toolInterimOrders = append(toolInterimOrders, int64(io))
+			}
+		}
+	}
+	tbFailIf(t, len(chunkInterimOrders) < 3 || chunkInterimOrders[0] != 1 || chunkInterimOrders[1] != 3 || chunkInterimOrders[2] != 5, "expected turn_chunk interimOrders [1 3 5], got %v", chunkInterimOrders)
+	tbFailIf(t, len(archivedSegOrders) != 2 || archivedSegOrders[0] != 1 || archivedSegOrders[1] != 3, "expected archived segment orders [1 3], got %v", archivedSegOrders)
+	tbFailIf(t, len(toolOrders) != 2 || toolOrders[0] != 2 || toolOrders[1] != 4, "expected tool_use orders [2 4], got %v", toolOrders)
+	tbFailIf(t, len(toolInterimOrders) != 2 || toolInterimOrders[0] != 1 || toolInterimOrders[1] != 3, "expected tool_use interimOrders [1 3], got %v", toolInterimOrders)
+}
+func TestLiveTurnThoughtResumesAfterSealedProse(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+	lane := h.lanes["alpha"]
+	h.startLiveTurn(lane, "sess-prose-thought", 1, h.now())
+
+	// Initial prose (order 1).
+	h.liveAppendText(lane, "Checking the workspace first.")
+	// Thought while prose is NOT sealed must still be ignored.
+	h.liveAppendThought(lane, "ignored thought during active prose")
+	snap := lane.liveTurnSnapshot()
+	tbFailNowIf(t, snap == nil, "expected active liveTurn snapshot")
+	tbFailIf(t, snap.InterimKind != "prose" || snap.SegmentSeq != 1 || snap.InterimOrder != 1, "unsealed prose should ignore thought: %+v", snap)
+
+	// Tool call seals prose (order 2).
+	h.emitLiveToolStep(lane, "alpha", "grep")
+
+	// Thought after sealed prose must archive prose (order 1) and start thought (order 3).
+	h.liveAppendThought(lane, "Found matching symbol, planning the patch.")
+	h.flushLiveChunk(lane)
+
+	snap = lane.liveTurnSnapshot()
+	tbFailNowIf(t, snap == nil, "expected active liveTurn snapshot after thought resume")
+	tbFailIf(t, len(snap.Segments) != 1 || snap.Segments[0].Kind != "prose" || snap.Segments[0].Order != 1 || snap.Segments[0].Text != "Checking the workspace first.", "expected archived prose segment with order=1, got %+v", snap.Segments)
+	tbFailIf(t, len(snap.Steps) != 1 || snap.Steps[0].Order != 2, "expected tool step with order=2, got %+v", snap.Steps)
+	tbFailIf(t, snap.InterimKind != "thought" || snap.SegmentSeq != 2 || snap.InterimOrder != 3 || snap.InterimText != "Found matching symbol, planning the patch.", "expected resumed thought with order=3, got kind=%q seq=%d order=%d text=%q", snap.InterimKind, snap.SegmentSeq, snap.InterimOrder, snap.InterimText)
+
+	// Next prose archives thought (order 3) and starts prose (order 4).
+	h.liveAppendText(lane, "All set.")
+	h.flushLiveChunk(lane)
+	snap = lane.liveTurnSnapshot()
+	tbFailIf(t, len(snap.Segments) != 2 || snap.Segments[1].Kind != "thought" || snap.Segments[1].Order != 3, "expected archived thought segment with order=3, got %+v", snap.Segments)
+	tbFailIf(t, snap.InterimKind != "prose" || snap.SegmentSeq != 3 || snap.InterimOrder != 4, "expected final prose with order=4, got kind=%q seq=%d order=%d", snap.InterimKind, snap.SegmentSeq, snap.InterimOrder)
+
+	h.endLiveTurn(lane)
+	_ = drainEvents(ch, 50*time.Millisecond)
+}

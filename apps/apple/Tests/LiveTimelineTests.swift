@@ -1,0 +1,229 @@
+import AppKit
+import Foundation
+
+typealias PlatformImage = NSImage
+let enStrings: [String: String] = [:]
+let zhStrings: [String: String] = [:]
+struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String }
+struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String }
+
+@main
+enum LiveTimelineTests {
+    private static var passed = 0
+    private static var failed = 0
+
+    private static func expect(_ cond: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) {
+        if cond { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n", stderr) }
+    }
+
+    private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) {
+        if actual == expected { passed += 1 } else {
+            failed += 1
+            fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr)
+        }
+    }
+
+    static func main() {
+        runWireDecodingTests()
+        runOrderedTimelineTests()
+        runLegacyFallbackTests()
+        runDeduplicationAndStableIdTests()
+        if failed > 0 {
+            fputs("LiveTimelineTests: \(passed) passed, \(failed) failed\n", stderr)
+            exit(1)
+        }
+        print("LiveTimelineTests: \(passed) passed, 0 failed")
+    }
+
+    private static func runWireDecodingTests() {
+        let dec = JSONDecoder()
+
+        let liveJSON = Data(#"""
+        {
+          "turnId": "t-100",
+          "sessionId": "s-1",
+          "turn": 3,
+          "startedAt": 1797253793000,
+          "segmentSeq": 2,
+          "interimKind": "prose",
+          "interimText": "Working on it",
+          "interimOrder": 5,
+          "steps": [
+            {"seq": 1, "kind": "tool", "tool": "read_file", "createdAt": 1797253793100, "order": 2},
+            {"seq": 2, "kind": "tool", "tool": "grep_search", "createdAt": 1797253793200, "order": 3}
+          ],
+          "segments": [
+            {"seq": 1, "kind": "thought", "text": "Checking layout", "createdAt": 1797253793050, "order": 1}
+          ]
+        }
+        """#.utf8)
+        let decoded = try? dec.decode(LiveTurn.self, from: liveJSON)
+        expect(decoded != nil, "decodes LiveTurn with order and interimOrder")
+        expectEqual(decoded?.interimOrder, 5, "decodes LiveTurn.interimOrder")
+        expectEqual(decoded?.steps?.first?.order, 2, "decodes LiveTurnStep.order")
+        expectEqual(decoded?.segments?.first?.order, 1, "decodes LiveTurnSegment.order")
+
+        let toolUseJSON = Data(#"""
+        {"seq": 10, "payload": {"botId": "b1", "turnId": "t-100", "tool": "read_file", "seq": 4, "order": 7, "interimOrder": 8, "segmentSeq": 3, "interimKind": "prose", "interimText": "Done"}}
+        """#.utf8)
+        if case let .toolUse(payload) = SSEEventDecoder.decode(event: "tool_use", rawData: toolUseJSON, decoder: dec)?.event {
+            expectEqual(payload.order, 7, "decodes SSEToolUsePayload.order")
+            expectEqual(payload.interimOrder, 8, "decodes SSEToolUsePayload.interimOrder")
+        } else {
+            expect(false, "expected toolUse event")
+        }
+
+        let chunkJSON = Data(#"""
+        {"seq": 11, "payload": {"botId": "b1", "turnId": "t-100", "chunk": "hi", "segmentSeq": 3, "interimKind": "prose", "interimText": "hi", "interimOrder": 9}}
+        """#.utf8)
+        if case let .turnChunk(payload, _) = SSEEventDecoder.decode(event: "turn_chunk", rawData: chunkJSON, decoder: dec)?.event {
+            expectEqual(payload.interimOrder, 9, "decodes SSETurnChunkPayload.interimOrder")
+        } else {
+            expect(false, "expected turnChunk event")
+        }
+
+        let legacyJSON = Data(#"""
+        {"turnId": "t-legacy", "steps": [{"seq": 1, "tool": "bash"}], "segments": [{"seq": 1, "kind": "thought", "text": "old"}]}
+        """#.utf8)
+        let legacy = try? dec.decode(LiveTurn.self, from: legacyJSON)
+        expect(legacy != nil, "decodes legacy LiveTurn without order/interimOrder")
+        expectEqual(legacy?.interimOrder, nil, "legacy interimOrder is nil")
+        expectEqual(legacy?.steps?.first?.order, nil, "legacy step order is nil")
+        expectEqual(legacy?.segments?.first?.order, nil, "legacy segment order is nil")
+    }
+
+    private static func runOrderedTimelineTests() {
+        let live = LiveTurn(
+            turnId: "t-1",
+            startedAt: 1000,
+            steps: [
+                LiveTurnStep(seq: 1, kind: "tool", tool: "read_file", createdAt: 1010, order: 2),
+                LiveTurnStep(seq: 2, kind: "tool", tool: "read_file", createdAt: 1020, order: 3),
+                LiveTurnStep(seq: 3, kind: "tool", tool: "grep", createdAt: 1030, order: 4),
+                LiveTurnStep(seq: 4, kind: "tool", tool: "edit_file", createdAt: 1050, order: 6)
+            ],
+            segmentSeq: 3,
+            interimKind: "prose",
+            interimText: "Final answer streaming...",
+            interimOrder: 7,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "First I should inspect files", createdAt: 1005, order: 1),
+                LiveTurnSegment(seq: 2, kind: "prose", text: "Found the issue, patching now.", createdAt: 1040, order: 5)
+            ]
+        )
+
+        let items = buildLiveTimeline(for: live)
+        expectEqual(items.count, 5, "interleaves thought, tool burst 1, prose, tool burst 2, active prose")
+
+        if case let .thought(id, seq, text, isStreaming, _) = items[0] {
+            expectEqual(id, "seg-1-thought", "thought item stable id")
+            expectEqual(seq, 1, "thought seq")
+            expectEqual(text, "First I should inspect files", "thought text")
+            expectEqual(isStreaming, false, "archived thought is not streaming")
+        } else { expect(false, "item 0 should be thought") }
+
+        if case let .toolBurst(id, chips, count, latest, isActive) = items[1] {
+            expectEqual(id, "tools-1", "first tool burst anchored to seq 1")
+            expectEqual(chips, ["read_file \u{00d7}2", "grep"], "consecutive tools collapse into chips")
+            expectEqual(count, 3, "first tool burst step count")
+            expectEqual(latest, "grep", "first tool burst latest tool")
+            expectEqual(isActive, false, "non-tail tool burst is not active")
+        } else { expect(false, "item 1 should be toolBurst") }
+
+        if case let .prose(id, seq, text, isStreaming, _) = items[2] {
+            expectEqual(id, "seg-2-prose", "archived prose stable id")
+            expectEqual(seq, 2, "archived prose seq")
+            expectEqual(text, "Found the issue, patching now.", "archived prose text")
+            expectEqual(isStreaming, false, "archived prose is not streaming")
+        } else { expect(false, "item 2 should be prose") }
+
+        if case let .toolBurst(id, chips, count, latest, isActive) = items[3] {
+            expectEqual(id, "tools-4", "second tool burst anchored to seq 4")
+            expectEqual(chips, ["edit_file"], "second tool burst chips")
+            expectEqual(count, 1, "second tool burst count")
+            expectEqual(latest, "edit_file", "second tool burst latest")
+            expectEqual(isActive, false, "tool burst before streaming prose is not active")
+        } else { expect(false, "item 3 should be toolBurst") }
+
+        if case let .prose(id, seq, text, isStreaming, _) = items[4] {
+            expectEqual(id, "seg-3-prose", "active prose stable id")
+            expectEqual(seq, 3, "active prose seq")
+            expectEqual(text, "Final answer streaming...", "active prose text")
+            expectEqual(isStreaming, true, "active prose is streaming")
+        } else { expect(false, "item 4 should be streaming prose") }
+    }
+
+    private static func runLegacyFallbackTests() {
+        let legacy = LiveTurn(
+            turnId: "t-legacy",
+            startedAt: 2000,
+            steps: [
+                LiveTurnStep(seq: 1, kind: "tool", tool: "bash", createdAt: 2020, order: nil)
+            ],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: "Streaming on legacy server",
+            interimOrder: nil,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Legacy thought", createdAt: 2010, order: nil)
+            ]
+        )
+        let items = buildLiveTimeline(for: legacy)
+        expectEqual(items.count, 3, "legacy fallback produces thought, tool burst, streaming prose")
+        if case .thought = items[0] { expect(true, "legacy item 0 sorted by createdAt is thought") } else { expect(false, "expected thought at 0") }
+        if case .toolBurst = items[1] { expect(true, "legacy item 1 sorted by createdAt is toolBurst") } else { expect(false, "expected toolBurst at 1") }
+        if case let .prose(_, _, _, isStreaming, _) = items[2] {
+            expectEqual(isStreaming, true, "legacy interim without interimOrder placed at tail")
+        } else { expect(false, "expected streaming prose at tail") }
+
+        let fallbackToolsOnly = LiveTurn(
+            turnId: "t-fallback-tools",
+            tools: ["read_file \u{00d7}2"],
+            lastTool: "read_file",
+            text: "Plain legacy text"
+        )
+        let fbItems = buildLiveTimeline(for: fallbackToolsOnly)
+        expectEqual(fbItems.count, 2, "fallback tools + live.text produces burst then prose")
+        if case let .toolBurst(_, chips, _, _, isActive) = fbItems[0] {
+            expectEqual(chips, ["read_file \u{00d7}2"], "fallback tools preserved")
+            expectEqual(isActive, false, "fallback tool burst before text is not active")
+        } else { expect(false, "expected fallback toolBurst") }
+        if case let .prose(_, _, text, isStreaming, _) = fbItems[1] {
+            expectEqual(text, "Plain legacy text", "falls back to live.text when interimText empty")
+            expectEqual(isStreaming, true, "fallback live.text is streaming")
+        } else { expect(false, "expected fallback prose") }
+    }
+
+    private static func runDeduplicationAndStableIdTests() {
+        let streaming = LiveTurn(
+            turnId: "t-dup",
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: "Hello world",
+            interimOrder: 2,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Thinking", order: 1)
+            ]
+        )
+        let archived = LiveTurn(
+            turnId: "t-dup",
+            steps: [LiveTurnStep(seq: 1, kind: "tool", tool: "bash", order: 3)],
+            segmentSeq: 2,
+            interimKind: "prose",
+            interimText: "Hello world",
+            interimOrder: 2,
+            segments: [
+                LiveTurnSegment(seq: 1, kind: "thought", text: "Thinking", order: 1),
+                LiveTurnSegment(seq: 2, kind: "prose", text: "Hello world", order: 2)
+            ]
+        )
+        let before = buildLiveTimeline(for: streaming)
+        let after = buildLiveTimeline(for: archived)
+        expectEqual(before.count, 2, "streaming state has 2 items")
+        expectEqual(after.count, 3, "archived state deduplicates seq 2 and appends active tool burst")
+        expectEqual(before[1].id, after[1].id, "segment id stays identical when transitioning from streaming to archived")
+        if case let .toolBurst(_, _, _, _, isActive) = after[2] {
+            expectEqual(isActive, true, "tail tool burst with no active text after it is active")
+        } else { expect(false, "expected active tail toolBurst") }
+    }
+}
