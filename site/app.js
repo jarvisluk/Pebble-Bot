@@ -19,7 +19,7 @@ const releases = createReleaseManager({ getLang: () => currentLang, t });
 function applyTheme(theme) {
   currentTheme = theme;
   document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('pebble-site-theme', theme);
+  try { localStorage.setItem('pebble-site-theme', theme); } catch {}
   const btn = document.getElementById('theme-toggle');
   if (btn) {
     btn.textContent =
@@ -38,7 +38,7 @@ function applyTheme(theme) {
 function applyLang(lang) {
   currentLang = lang;
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  localStorage.setItem('pebble-site-lang', lang);
+  try { localStorage.setItem('pebble-site-lang', lang); } catch {}
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     el.textContent = t(key);
