@@ -187,44 +187,49 @@ func randomSplitSnapshotSuffix() string {
 	}
 	return fmt.Sprintf("%d", time.Now().UnixNano())
 }
-func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacementRecord, projectID string) (string, eventlog.GitSnapshot, bool, error) {
+func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacementRecord, projectID string) (string, eventlog.GitSnapshot, func(), bool, error) {
 	if h == nil {
-		return "", eventlog.GitSnapshot{}, false, nil
+		return "", eventlog.GitSnapshot{}, nil, false, nil
 	}
 	ms := h.MeshSync()
 	if ms == nil || rec.Decision.Mode != execplane.ModeSplitGitSync {
-		return "", eventlog.GitSnapshot{}, false, nil
+		return "", eventlog.GitSnapshot{}, nil, false, nil
 	}
 	handsID := strings.TrimSpace(rec.TargetDeviceID)
 	zzIf(handsID == "", func() { handsID = strings.TrimSpace(rec.Decision.HandsPeerID) })
 	if handsID == "" || h.isLocalNodeTarget(handsID) {
-		return "", eventlog.GitSnapshot{}, false, nil
+		return "", eventlog.GitSnapshot{}, nil, false, nil
 	}
 	handsPeer, ok := h.ResolveDeviceMeshPeer(handsID)
 	if !ok || handsPeer.IsZero() {
-		return "", eventlog.GitSnapshot{}, false, nil
+		return "", eventlog.GitSnapshot{}, nil, false, nil
 	}
 	if h.isMeshPeerRevoked(handsPeer) {
-		return "", eventlog.GitSnapshot{}, false, fmt.Errorf("%w: hands peer %s is revoked", ErrMeshPolicyDenied, handsPeer.ShortString())
+		return "", eventlog.GitSnapshot{}, nil, false, fmt.Errorf("%w: hands peer %s is revoked", ErrMeshPolicyDenied, handsPeer.ShortString())
 	}
 	wsToken := strings.TrimSpace(rec.TargetWorkspaceID)
 	zzIf(wsToken == "", func() { wsToken = strings.TrimSpace(projectID) })
 	zzIf(wsToken == "", func() { wsToken = strings.TrimSpace(rec.TargetWorkdir) })
 	var snapDir string
+	releaseInFlight := func() {}
 	if sd := strings.TrimSpace(h.stateDir()); sd != "" {
 		base := filepath.Join(sd, "task-dirs")
 		if err := os.MkdirAll(base, 0o755); err != nil {
-			return "", eventlog.GitSnapshot{}, false, err
+			return "", eventlog.GitSnapshot{}, nil, false, err
 		}
-		dir, err := os.MkdirTemp(base, "split-"+randomSplitSnapshotSuffix()+"-")
-		if err != nil {
-			return "", eventlog.GitSnapshot{}, false, err
+		dirName := fmt.Sprintf("split-%s-%d", randomSplitSnapshotSuffix(), time.Now().UnixNano())
+		// Register the managed dir as in-flight before creating it so startup/background worktree GC
+		// cannot prune it while git init/unpack/checkout or the task is still running.
+		releaseInFlight = h.acquireInFlightManagedDir(dirName)
+		snapDir = filepath.Join(base, dirName)
+		if err := os.MkdirAll(snapDir, 0o755); err != nil {
+			releaseInFlight()
+			return "", eventlog.GitSnapshot{}, nil, false, err
 		}
-		snapDir = dir
 	} else {
 		dir, err := os.MkdirTemp("", "pebble-split-git-"+randomSplitSnapshotSuffix()+"-")
 		if err != nil {
-			return "", eventlog.GitSnapshot{}, false, err
+			return "", eventlog.GitSnapshot{}, nil, false, err
 		}
 		snapDir = dir
 	}
@@ -233,7 +238,8 @@ func (h *Hub) prepareSplitGitSyncSnapshot(ctx context.Context, rec taskPlacement
 	snap, err := ms.FetchGitSnapshotToDir(snapCtx, handsPeer, eventlog.GitPackAuthReq{Workspace: wsToken}, snapDir)
 	if err != nil {
 		_ = os.RemoveAll(snapDir)
-		return "", eventlog.GitSnapshot{}, false, err
+		releaseInFlight()
+		return "", eventlog.GitSnapshot{}, nil, false, err
 	}
-	return snapDir, snap, true, nil
+	return snapDir, snap, releaseInFlight, true, nil
 }

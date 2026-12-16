@@ -526,6 +526,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	explicitWorkdir, workdir, resolvedProjectID := strings.TrimSpace(req.Workdir) != "", strings.TrimSpace(req.Workdir), strings.TrimSpace(req.ProjectID)
 	var splitSnapshotUsed bool
 	var splitBaseRef string
+	var releaseSplitInFlight func()
 	switch decision.Mode {
 	case execplane.ModeSplitRemoteShell:
 		req.WorkspaceID, workdir, explicitWorkdir = "", "", false
@@ -537,8 +538,8 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	case execplane.ModeSplitGitSync:
 		req.WorkspaceID, workdir, explicitWorkdir = "", "", false
 		if !remote {
-			if snapDir, snap, ok, snapErr := h.prepareSplitGitSyncSnapshot(ctx, placementRec, resolvedProjectID); ok {
-				workdir, splitBaseRef, splitSnapshotUsed = snapDir, snap.CommitSHA, true
+			if snapDir, snap, releaseFn, ok, snapErr := h.prepareSplitGitSyncSnapshot(ctx, placementRec, resolvedProjectID); ok {
+				workdir, splitBaseRef, releaseSplitInFlight, splitSnapshotUsed = snapDir, snap.CommitSHA, releaseFn, true
 			} else if snapErr != nil {
 				log.Printf("[execplane] split git snapshot fetch failed project=%s hands=%s err=%v", resolvedProjectID, placementRec.TargetDeviceID, snapErr)
 			}
@@ -562,6 +563,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	cleanupSplitSnapshot := func() {
 		if splitSnapshotUsed && workdir != "" {
 			_ = os.RemoveAll(workdir)
+		}
+		if releaseSplitInFlight != nil {
+			releaseSplitInFlight()
+			releaseSplitInFlight = nil
 		}
 	}
 	isComputerUseReq, hasTargetRepoRef := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop, rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
@@ -720,7 +725,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
 	}
-	go h.runBotTask(run, task, prompt, req, false, false, 0)
+	go func() {
+		if releaseSplitInFlight != nil {
+			defer releaseSplitInFlight()
+		}
+		h.runBotTask(run, task, prompt, req, false, false, 0)
+	}()
 	return &task, nil
 }
 func shouldEmitTaskStageCard(task state.BotTask, managedDelivery bool) bool {
