@@ -126,7 +126,7 @@ enum DesktopTargetResolver {
     }
 }
 enum DesktopSessionTiming {
-    static let wsConnectTimeoutMs: Int = 5_000; static let firstFrameWatchdogMs: Int = 4_000; static let pingIntervalMs: Int = 5_000; static let pongTimeoutMs: Int = 15_000; static let reconnectBackoffMs: [Int] = [500, 1_000, 2_000, 4_000, 8_000]; static let reconnectJitterFraction: Double = 0.20; static let streamingResetMs: Int64 = 10_000; static let framePollTimeoutMs: Int = 10_000; static let framePollErrorThreshold: Int = 2; static let maxReconnectBeforeStepDown: Int = 3; static let maxTotalReconnects: Int = 5; static let maxConsecutiveDecodeFailures: Int = 3
+    static let wsConnectTimeoutMs: Int = 8_000; static let firstFrameWatchdogMs: Int = 8_000; static let pingIntervalMs: Int = 5_000; static let pongTimeoutMs: Int = 15_000; static let reconnectBackoffMs: [Int] = [500, 1_000, 2_000, 4_000, 8_000]; static let reconnectJitterFraction: Double = 0.20; static let streamingResetMs: Int64 = 10_000; static let framePollTimeoutMs: Int = 10_000; static let framePollErrorThreshold: Int = 2; static let maxInitialTierRetries: Int = 1; static let maxTransientOfflineRetries: Int = 2; static let maxReconnectBeforeStepDown: Int = 3; static let maxTotalReconnects: Int = 5; static let maxConsecutiveDecodeFailures: Int = 3
     static func backoffDelayMs(attempt: Int, jitterUnit: Double? = nil) -> Int {
         let idx = min(max(0, attempt), reconnectBackoffMs.count - 1); let base = Double(reconnectBackoffMs[idx]); let u = max(-1.0, min(1.0, jitterUnit ?? Double.random(in: -1.0...1.0))); return max(100, Int((base * (1.0 + reconnectJitterFraction * u)).rounded()))
     }
@@ -176,7 +176,7 @@ enum DesktopSessionEffect: Equatable, Sendable {
     case startVideoWS(attemptId: Int, tier: DesktopTransportTier, connectTimeoutMs: Int); case startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int); case startPolling(attemptId: Int); case scheduleReconnect(attemptId: Int, delayMs: Int); case requestKeyframe; case stopTransport; case cancelTimers
 }
 struct DesktopSessionFSM: Equatable, Sendable {
-    private(set) var state: DesktopSessionState = .disconnected; private(set) var attemptId: Int = 0; private(set) var ladder: [DesktopTransportTier] = [.degradedPolling]; private(set) var tierIndex: Int = 0; private(set) var reconnectAttempts: Int = 0; private(set) var totalReconnectAttempts: Int = 0; private(set) var consecutiveDecodeFailures: Int = 0; private(set) var consecutivePollErrors: Int = 0; private(set) var lastErrorCode: String = ""; private(set) var lastErrorMessage: String = ""; private(set) var streamingStartedAtMs: Int64? = nil; private(set) var hasRenderedFrameInSession: Bool = false
+    private(set) var state: DesktopSessionState = .disconnected; private(set) var attemptId: Int = 0; private(set) var ladder: [DesktopTransportTier] = [.degradedPolling]; private(set) var tierIndex: Int = 0; private(set) var initialTierRetries: Int = 0; private(set) var transientOfflineRetries: Int = 0; private(set) var reconnectAttempts: Int = 0; private(set) var totalReconnectAttempts: Int = 0; private(set) var consecutiveDecodeFailures: Int = 0; private(set) var consecutivePollErrors: Int = 0; private(set) var lastErrorCode: String = ""; private(set) var lastErrorMessage: String = ""; private(set) var streamingStartedAtMs: Int64? = nil; private(set) var hasRenderedFrameInSession: Bool = false
     var currentTier: DesktopTransportTier {
         guard tierIndex >= 0, tierIndex < ladder.count else { return .degradedPolling }; return ladder[tierIndex]
     }
@@ -186,17 +186,17 @@ struct DesktopSessionFSM: Equatable, Sendable {
         case .permissionGranted(let caps):
             guard state == .blockedPermission || state == .error || state == .disconnected else { return [] }; return startFresh(capabilities: caps)
         case .disconnect:
-            attemptId += 1; state = .disconnected; reconnectAttempts = 0; totalReconnectAttempts = 0; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; streamingStartedAtMs = nil; hasRenderedFrameInSession = false; return [.cancelTimers, .stopTransport]
+            attemptId += 1; state = .disconnected; initialTierRetries = 0; transientOfflineRetries = 0; reconnectAttempts = 0; totalReconnectAttempts = 0; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; streamingStartedAtMs = nil; hasRenderedFrameInSession = false; return [.cancelTimers, .stopTransport]
         case .pause:
             guard state == .streaming || state == .degradedPolling || state == .connecting || state == .waitingFirstFrame || state == .reconnecting else { return [] }; attemptId += 1; state = .paused; streamingStartedAtMs = nil; return [.cancelTimers, .stopTransport]
         case .resume:
-            guard state == .paused else { return [] }; return startCurrentTier(preserveRenderedFrame: hasRenderedFrameInSession)
+            guard state == .paused else { return [] }; initialTierRetries = 0; transientOfflineRetries = 0; return startCurrentTier(preserveRenderedFrame: hasRenderedFrameInSession)
         case .switchCompat:
             guard state == .error || state == .connecting || state == .waitingFirstFrame || state == .reconnecting else { return [] }; attemptId += 1
             if let pollIdx = ladder.firstIndex(of: .degradedPolling) { tierIndex = pollIdx } else {
                 ladder.append(.degradedPolling); tierIndex = ladder.count - 1
             }
-            state = .degradedPolling; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; streamingStartedAtMs = nil; return [.cancelTimers, .stopTransport, .startPolling(attemptId: attemptId)]
+            state = .degradedPolling; initialTierRetries = 0; transientOfflineRetries = 0; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; streamingStartedAtMs = nil; return [.cancelTimers, .stopTransport, .startPolling(attemptId: attemptId)]
         case .wsOpened(let aid):
             guard aid == attemptId else { return [] }
             switch state {
@@ -208,9 +208,9 @@ struct DesktopSessionFSM: Equatable, Sendable {
         case .wsConnectTimeout(let aid):
             guard aid == attemptId else { return [] }; return handleTransportFailure(code: "stream_timeout", message: "", jitterUnit: jitterUnit)
         case .wsFailed(let aid, let code, let message):
-            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; return handleTransportFailure(code: code.isEmpty ? "stream_timeout" : code, message: message, jitterUnit: jitterUnit)
+            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if code == "target_offline" && (state == .connecting || state == .waitingFirstFrame || state == .reconnecting) { return handleTransientOffline(code: code, message: message, jitterUnit: jitterUnit) }; if DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; return handleTransportFailure(code: code.isEmpty ? "stream_timeout" : code, message: message, jitterUnit: jitterUnit)
         case .firstFrameRendered(let aid, let nowMs):
-            guard aid == attemptId else { return [] }; guard state == .waitingFirstFrame || state == .connecting || state == .reconnecting || state == .streaming else { return [] }; let wasStreaming = (state == .streaming); state = .streaming; hasRenderedFrameInSession = true; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; if !wasStreaming { streamingStartedAtMs = nowMs } else { maybeResetBackoffAfterStability(nowMs: nowMs) }; return [.cancelTimers]
+            guard aid == attemptId else { return [] }; guard state == .waitingFirstFrame || state == .connecting || state == .reconnecting || state == .streaming else { return [] }; let wasStreaming = (state == .streaming); state = .streaming; hasRenderedFrameInSession = true; initialTierRetries = 0; transientOfflineRetries = 0; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; if !wasStreaming { streamingStartedAtMs = nowMs } else { maybeResetBackoffAfterStability(nowMs: nowMs) }; return [.cancelTimers]
         case .streamingHeartbeat(let aid, let nowMs):
             guard aid == attemptId, state == .streaming else { return [] }; maybeResetBackoffAfterStability(nowMs: nowMs); return []
         case .firstFrameTimeout(let aid):
@@ -222,27 +222,34 @@ struct DesktopSessionFSM: Equatable, Sendable {
             }
             guard state == .waitingFirstFrame || state == .connecting || state == .reconnecting else { return [] }; return handleTransportFailure(code: "decoder_failed", message: message, jitterUnit: jitterUnit)
         case .streamDropped(let aid, let code, let message, let nowMs):
-            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; if state == .streaming { return enterReconnecting(code: code, message: message, nowMs: nowMs, jitterUnit: jitterUnit) }; if state == .connecting || state == .waitingFirstFrame || state == .reconnecting { return handleTransportFailure(code: code, message: message, jitterUnit: jitterUnit) }; return []
+            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if code == "target_offline" && (state == .connecting || state == .waitingFirstFrame || state == .reconnecting) { return handleTransientOffline(code: code, message: message, jitterUnit: jitterUnit) }; if DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; if state == .streaming { return enterReconnecting(code: code, message: message, nowMs: nowMs, jitterUnit: jitterUnit) }; if state == .connecting || state == .waitingFirstFrame || state == .reconnecting { return handleTransportFailure(code: code, message: message, jitterUnit: jitterUnit) }; return []
         case .pongTimeout(let aid, let nowMs):
             guard aid == attemptId else { return [] }; if state == .streaming { return enterReconnecting(code: "stream_timeout", message: "", nowMs: nowMs, jitterUnit: jitterUnit) }; if state == .connecting || state == .waitingFirstFrame || state == .reconnecting { return handleTransportFailure(code: "stream_timeout", message: "", jitterUnit: jitterUnit) }; return []
         case .reconnectTimerFired(let aid):
             guard aid == attemptId, state == .reconnecting else { return [] }; return [.startVideoWS(attemptId: aid, tier: currentTier, connectTimeoutMs: DesktopSessionTiming.wsConnectTimeoutMs)]
         case .pollFrameRendered(let aid):
-            guard aid == attemptId, state == .degradedPolling else { return [] }; consecutivePollErrors = 0; hasRenderedFrameInSession = true; lastErrorCode = ""; lastErrorMessage = ""; return []
+            guard aid == attemptId, state == .degradedPolling else { return [] }; transientOfflineRetries = 0; consecutivePollErrors = 0; hasRenderedFrameInSession = true; lastErrorCode = ""; lastErrorMessage = ""; return []
         case .pollError(let aid, let code, let message):
             guard aid == attemptId, state == .degradedPolling else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; consecutivePollErrors += 1; if consecutivePollErrors >= DesktopSessionTiming.framePollErrorThreshold { return enterError(code: code.isEmpty ? "stream_timeout" : code, message: message) }; return []
         case .serverError(let aid, let code, let message, let retryable):
-            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if !retryable || DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; if code == "capture_interrupted" && state == .streaming { return enterReconnecting(code: code, message: message, nowMs: nil, jitterUnit: jitterUnit) }; return handleTransportFailure(code: code, message: message, jitterUnit: jitterUnit)
+            guard aid == attemptId else { return [] }; if code == "screen_recording_denied" { return enterBlockedPermission(message: message) }; if code == "target_offline" && (state == .connecting || state == .waitingFirstFrame || state == .reconnecting) { return handleTransientOffline(code: code, message: message, jitterUnit: jitterUnit) }; if !retryable || DesktopV2ErrorMapper.isTerminalTargetError(code) { return enterError(code: code, message: message) }; if code == "capture_interrupted" && state == .streaming { return enterReconnecting(code: code, message: message, nowMs: nil, jitterUnit: jitterUnit) }; return handleTransportFailure(code: code, message: message, jitterUnit: jitterUnit)
         case .targetStateChanged(let aid, let targetState, let code, let message):
             guard aid == attemptId else { return [] }; let st = targetState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if st == "permission_denied" || code == "screen_recording_denied" { return enterBlockedPermission(message: message) }
-            if st == "offline" || st == "stopped" || st == "frozen" {
+            if st == "offline" {
+                let errCode = code.isEmpty ? "target_offline" : code
+                if state == .connecting || state == .waitingFirstFrame || state == .reconnecting {
+                    return handleTransientOffline(code: errCode, message: message, jitterUnit: jitterUnit)
+                }
+                return enterError(code: errCode, message: message)
+            }
+            if st == "stopped" || st == "frozen" {
                 let errCode = code.isEmpty ? "target_offline" : code; return enterError(code: errCode, message: message)
             }
             return []
         }
     }
     private mutating func startFresh(capabilities: DesktopSessionCapabilities) -> [DesktopSessionEffect] {
-        ladder = capabilities.buildTierLadder(); tierIndex = 0; reconnectAttempts = 0; totalReconnectAttempts = 0; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; streamingStartedAtMs = nil; hasRenderedFrameInSession = false; return startCurrentTier(preserveRenderedFrame: false)
+        ladder = capabilities.buildTierLadder(); tierIndex = 0; initialTierRetries = 0; transientOfflineRetries = 0; reconnectAttempts = 0; totalReconnectAttempts = 0; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; lastErrorCode = ""; lastErrorMessage = ""; streamingStartedAtMs = nil; hasRenderedFrameInSession = false; return startCurrentTier(preserveRenderedFrame: false)
     }
     private mutating func startCurrentTier(preserveRenderedFrame: Bool) -> [DesktopSessionEffect] {
         attemptId += 1; let aid = attemptId; consecutiveDecodeFailures = 0; consecutivePollErrors = 0; streamingStartedAtMs = nil; if !preserveRenderedFrame { hasRenderedFrameInSession = false }; let tier = currentTier
@@ -250,6 +257,12 @@ struct DesktopSessionFSM: Equatable, Sendable {
             state = .degradedPolling; return [.cancelTimers, .stopTransport, .startPolling(attemptId: aid)]
         }
         state = .connecting; return [.cancelTimers, .stopTransport, .startVideoWS(attemptId: aid, tier: tier, connectTimeoutMs: DesktopSessionTiming.wsConnectTimeoutMs)]
+    }
+    private mutating func handleTransientOffline(code: String, message: String, jitterUnit: Double?) -> [DesktopSessionEffect] {
+        if transientOfflineRetries < DesktopSessionTiming.maxTransientOfflineRetries {
+            transientOfflineRetries += 1; streamingStartedAtMs = nil; lastErrorCode = code; lastErrorMessage = message; attemptId += 1; state = .reconnecting; let delay = DesktopSessionTiming.backoffDelayMs(attempt: transientOfflineRetries - 1, jitterUnit: jitterUnit); return [.cancelTimers, .stopTransport, .scheduleReconnect(attemptId: attemptId, delayMs: delay)]
+        }
+        return enterError(code: code.isEmpty ? "target_offline" : code, message: message)
     }
     private mutating func handleTransportFailure(code: String, message: String, jitterUnit: Double?) -> [DesktopSessionEffect] {
         if state == .reconnecting {
@@ -259,10 +272,13 @@ struct DesktopSessionFSM: Equatable, Sendable {
             }
             attemptId += 1; let delay = DesktopSessionTiming.backoffDelayMs(attempt: totalReconnectAttempts, jitterUnit: jitterUnit); return [.cancelTimers, .stopTransport, .scheduleReconnect(attemptId: attemptId, delayMs: delay)]
         }
+        if code != "decoder_failed", !currentTier.isPolling, initialTierRetries < DesktopSessionTiming.maxInitialTierRetries {
+            initialTierRetries += 1; lastErrorCode = code; lastErrorMessage = message; return startCurrentTier(preserveRenderedFrame: hasRenderedFrameInSession)
+        }
         return stepDownTier(code: code, message: message)
     }
     private mutating func stepDownTier(code: String, message: String) -> [DesktopSessionEffect] {
-        lastErrorCode = code; lastErrorMessage = message
+        lastErrorCode = code; lastErrorMessage = message; initialTierRetries = 0
         if tierIndex + 1 < ladder.count {
             tierIndex += 1; return startCurrentTier(preserveRenderedFrame: hasRenderedFrameInSession)
         }

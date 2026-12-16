@@ -106,3 +106,107 @@ type noopStreamControl struct{}
 
 func (n *noopStreamControl) SetBitrate(int) {}
 func (n *noopStreamControl) ForceKeyframe() {}
+
+func TestStreamHubWatchdogAndDeltaCapDefaults(t *testing.T) {
+	t.Parallel()
+	if DefaultFirstFrameWatchdog != 8*time.Second {
+		t.Fatalf("DefaultFirstFrameWatchdog = %v, want 8s", DefaultFirstFrameWatchdog)
+	}
+	if subQueueDeltaCap != 4 {
+		t.Fatalf("subQueueDeltaCap = %d, want 4", subQueueDeltaCap)
+	}
+	q := newSubQueue()
+	q.PushFrame(VideoPacketV2{Kind: PacketVideoFrame, Flags: FlagIDR, Epoch: 1, Seq: 1})
+	for i := 0; i < subQueueDeltaCap; i++ {
+		if needKey := q.PushFrame(VideoPacketV2{Kind: PacketVideoFrame, Epoch: 1, Seq: uint32(i + 2)}); needKey {
+			t.Fatalf("delta %d unexpectedly overflowed queue", i+1)
+		}
+	}
+	if needKey := q.PushFrame(VideoPacketV2{Kind: PacketVideoFrame, Epoch: 1, Seq: uint32(subQueueDeltaCap + 2)}); !needKey {
+		t.Fatalf("delta %d should overflow subQueueDeltaCap=%d and request keyframe", subQueueDeltaCap+1, subQueueDeltaCap)
+	}
+}
+
+func TestStreamHubPresetSwitchUsesShortGracePeriod(t *testing.T) {
+	t.Parallel()
+	highStopped := make(chan struct{}, 2)
+	hub := NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error {
+		if onMeta != nil {
+			_ = onMeta(H264Meta{Width: 1920, Height: 1080, FPS: 60, BitrateKbps: 16000, Preset: preset, Codec: codec, Backend: "test"})
+		}
+		if onReady != nil {
+			onReady(&noopStreamControl{})
+		}
+		sps := []byte{0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xAC, 0xD9}
+		pps := []byte{0x00, 0x00, 0x00, 0x01, 0x68, 0xEB, 0xE3, 0xCB}
+		idr := []byte{0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x10}
+		_ = onChunk(H264Chunk{Data: append(append(sps, pps...), idr...), Key: true})
+		<-ctx.Done()
+		if preset == "high" {
+			select {
+			case highStopped <- struct{}{}:
+			default:
+			}
+		}
+		return ctx.Err()
+	})
+	hub.SetGracePeriod(defaultStreamHubGrace)
+	defer hub.Close()
+
+	// Case 1: unsubscribe from high first, then immediately subscribe to ultra (QoS switch).
+	ctxHigh, cancelHigh := context.WithCancel(context.Background())
+	gotHigh := make(chan struct{}, 1)
+	doneHigh := make(chan struct{})
+	go func() {
+		defer close(doneHigh)
+		_ = hub.SubscribeV2(ctxHigh, "high", "h264", nil, nil, func(pkt VideoPacketV2) error {
+			if pkt.Kind == PacketVideoFrame && pkt.Flags&FlagIDR != 0 {
+				select {
+				case gotHigh <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-gotHigh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for high IDR")
+	}
+	cancelHigh()
+	<-doneHigh
+
+	ctxUltra, cancelUltra := context.WithCancel(context.Background())
+	defer cancelUltra()
+	gotUltra := make(chan struct{}, 1)
+	go func() {
+		_ = hub.SubscribeV2(ctxUltra, "ultra", "h264", nil, nil, func(pkt VideoPacketV2) error {
+			if pkt.Kind == PacketVideoFrame && pkt.Flags&FlagIDR != 0 {
+				select {
+				case gotUltra <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-gotUltra:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ultra IDR")
+	}
+
+	t0 := time.Now()
+	select {
+	case <-highStopped:
+		if elapsed := time.Since(t0); elapsed > 3*time.Second {
+			t.Fatalf("old high stream took %v to stop after preset switch, want <= 3s", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("old high stream did not stop within short preset-switch grace period")
+	}
+	if got := hub.ActiveStreamCount(); got != 1 {
+		t.Fatalf("ActiveStreamCount = %d after old preset teardown, want 1", got)
+	}
+}

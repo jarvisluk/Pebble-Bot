@@ -270,6 +270,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		peerObsSnap[k] = v
 	}
 	s.fleetObsMu.Unlock()
+	connectedMeshPeers := s.connectedMeshPeerSet()
 	peerHostIDs := make(map[string]bool)
 	for _, peer := range s.configuredPeerHosts() {
 		if peer.ID == "" || peer.ID == selfHostID {
@@ -278,7 +279,9 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		peerHostIDs[peer.ID] = true
 		peerTarget, peerName := "host:"+peer.ID, strings.TrimSpace(peer.Label)
 		peerName = cmp.Or(peerName, peer.ID)
-		obs, peerAllowView := peerObsSnap[peer.ID], true
+		obs, hasObs := peerObsSnap[peer.ID]
+		peerOnline := s.isPeerTargetOnline(peer, obs, hasObs, connectedMeshPeers)
+		peerAllowView := true
 		if obs.AllowPeerView != nil {
 			peerAllowView = *obs.AllowPeerView
 		}
@@ -288,9 +291,9 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		}
 		seenTargets[peerTarget] = true
 		peerSelfControl := s.isSelfControlTarget(r, peerTarget)
-		entry := map[string]any{"id": peerTarget, "canonicalId": peerTarget, "name": peerName, "local": false, "isSelf": false, "peer": true, "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "supported": true, "virtualSupported": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "screen": coord.ScreenState(peerTarget), "selfControl": peerSelfControl}
+		entry := map[string]any{"id": peerTarget, "canonicalId": peerTarget, "name": peerName, "local": false, "isSelf": false, "peer": true, "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "online": peerOnline, "supported": true, "virtualSupported": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "screen": coord.ScreenState(peerTarget), "selfControl": peerSelfControl}
 		targets = append(targets, entry)
-		peerMachine := map[string]any{"machineId": peerTarget, "kind": "host", "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "name": peerName, "online": true, "powerState": "awake", "capabilities": []string{"grid_thumb", "peer_relay"}, "primaryTargetId": peerTarget, "canonicalId": peerTarget, "isSelf": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "boundBotIds": boundByCanonical[peerTarget], "screen": coord.ScreenState(peerTarget), "virtualScreens": []map[string]any{}, "selfControl": peerSelfControl}
+		peerMachine := map[string]any{"machineId": peerTarget, "kind": "host", "hostId": peer.ID, "priority": peer.Priority, "roleState": "standby", "name": peerName, "online": peerOnline, "powerState": "awake", "capabilities": []string{"grid_thumb", "peer_relay"}, "primaryTargetId": peerTarget, "canonicalId": peerTarget, "isSelf": false, "allowPeerView": peerAllowView, "allowPeerControl": peerAllowControl, "boundBotIds": boundByCanonical[peerTarget], "screen": coord.ScreenState(peerTarget), "virtualScreens": []map[string]any{}, "selfControl": peerSelfControl}
 		machines = append(machines, peerMachine)
 	}
 	nodeMachineIdx := make(map[string]int)

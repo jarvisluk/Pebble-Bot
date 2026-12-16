@@ -136,7 +136,7 @@ type streamHubKey struct {
 	codec, preset string
 }
 
-const subQueueDeltaCap = 8
+const subQueueDeltaCap = 4
 
 type subQueue struct {
 	mu                                 sync.Mutex
@@ -531,6 +531,20 @@ func (h *StreamHub) getOrCreateStreamLocked(key streamHubKey) (*sharedVideoStrea
 	st := h.streams[key]
 	if st != nil {
 		return st, nil, false
+	}
+	if h.grace > presetSwitchStreamHubGrace {
+		for otherKey, other := range h.streams {
+			if otherKey == key {
+				continue
+			}
+			other.mu.Lock()
+			if len(other.subs) == 0 && len(other.subsV2) == 0 && other.graceTimer != nil {
+				if other.graceTimer.Stop() {
+					other.graceTimer.Reset(presetSwitchStreamHubGrace)
+				}
+			}
+			other.mu.Unlock()
+		}
 	}
 	sctx, scancel := context.WithCancel(context.Background())
 	st = &sharedVideoStream{key: key, subs: make(map[uint64]*streamSubscriber), subsV2: make(map[uint64]*streamSubscriberV2), subBitrates: make(map[uint64]int), cancel: scancel, done: make(chan struct{})}
@@ -1205,7 +1219,11 @@ func (h *StreamHub) unsubscribe(key streamHubKey, st *sharedVideoStream, subID u
 			}
 			cancel = st.cancel
 		} else if st.graceTimer == nil {
-			st.graceTimer = time.AfterFunc(h.grace, func() {
+			grace := h.grace
+			if len(h.streams) > 1 && grace > presetSwitchStreamHubGrace {
+				grace = presetSwitchStreamHubGrace
+			}
+			st.graceTimer = time.AfterFunc(grace, func() {
 				h.mu.Lock()
 				st.mu.Lock()
 				stillEmpty := len(st.subs) == 0 && len(st.subsV2) == 0
@@ -1248,8 +1266,9 @@ func (e *Engine) SubscribeVideoStreamV2(ctx context.Context, preset, codec strin
 	return e.ensureStreamHub().SubscribeV2(ctx, preset, codec, onMeta, onReady, onPacket)
 }
 const (
-	defaultStreamHubGrace  = 15 * time.Second
-	defaultColdSnapshotTTL = 10 * time.Minute
+	defaultStreamHubGrace      = 15 * time.Second
+	presetSwitchStreamHubGrace = 1 * time.Second
+	defaultColdSnapshotTTL     = 10 * time.Minute
 )
 
 func (e *Engine) ensureStreamHub() *StreamHub {

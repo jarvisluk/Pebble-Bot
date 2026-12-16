@@ -26,8 +26,8 @@ const (
 	meshVideoStreamHeaderLen       = 5
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
-	meshVideoStreamHandshakeWindow = 5 * time.Second
-	meshVideoStreamMaxDeltas       = 12
+	meshVideoStreamHandshakeWindow = 10 * time.Second
+	meshVideoStreamMaxDeltas       = 6
 )
 
 type meshStreamDeadliner interface {
@@ -56,7 +56,6 @@ func newMeshStreamWriter(w io.Writer, writeTimeout time.Duration) *meshStreamWri
 func writeMeshVideoFrameRaw(w io.Writer, dl meshStreamDeadliner, timeout time.Duration, kind byte, payload []byte) error {
 	if dl != nil && timeout > 0 {
 		_ = dl.SetWriteDeadline(time.Now().Add(timeout))
-		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
 	}
 	// Coalesce header + payload into a single Write for packets <= 64 KiB so
 	// QUIC emits one STREAM frame instead of splitting the 5-byte header.
@@ -165,12 +164,21 @@ func (mw *meshStreamWriter) writeBinary(ctx context.Context, payload []byte) (ti
 	return time.Since(t0), err
 }
 
-func desktopTransportFromMeshStream(stream io.ReadWriteCloser) desktop.TransportClass {
-	nc, ok := stream.(net.Conn)
-	if !ok || nc == nil {
+func desktopTransportFromMeshStream(stream io.ReadWriteCloser, node *mesh.Node, peer mesh.PeerID) desktop.TransportClass {
+	var remoteAddr net.Addr
+	if nc, ok := stream.(net.Conn); ok && nc != nil {
+		remoteAddr = nc.RemoteAddr()
+	}
+	if mpa, ok := remoteAddr.(mesh.MeshPeerAddr); ok && mpa.Underlying == nil {
+		remoteAddr = nil
+	}
+	if remoteAddr == nil && node != nil && !peer.IsZero() {
+		remoteAddr = node.PeerRemoteAddr(peer)
+	}
+	if remoteAddr == nil {
 		return desktop.TransportWAN
 	}
-	switch tunnel.ClassifyMeshRemoteAddr(nc.RemoteAddr()) {
+	switch tunnel.ClassifyMeshRemoteAddr(remoteAddr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return desktop.TransportLAN
 	case tunnel.ClassRelay:
@@ -246,7 +254,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	if reqCodec == "jpeg" {
 		reqCodec = "h264"
 	}
-	peerTransport := desktopTransportFromMeshStream(stream)
+	peerTransport := desktopTransportFromMeshStream(stream, b.node, peer)
 	effTransport := peerTransport
 	if clientTransport, ok := desktop.ParseTransportClass(req.TransportClass); ok {
 		effTransport = desktop.MinTransportClass(peerTransport, clientTransport)
@@ -526,15 +534,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 }
 
 func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Context, conn *websocket.Conn, bridge *DesktopMeshBridge, mn *mesh.Node, remotePeer mesh.PeerID, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
-	openCtx, openCancel := context.WithTimeout(parentCtx, 4*time.Second)
-	stream, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
-	openCancel()
-	if err != nil {
-		return false
-	}
-
 	writeTimeout := s.v2VideoWriteDeadline()
-	mw := newMeshStreamWriter(stream, writeTimeout)
 	startReq := peerDesktopMeshStartReq{
 		PeerID:         mn.PeerID().String(),
 		Slot:           spec.VirtualSlot,
@@ -544,16 +544,49 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		MaxH:           reqMaxH,
 		TransportClass: string(transportClass),
 	}
-	if err := mw.writeJSON(startReq); err != nil {
-		_ = stream.Close()
-		return false
+	var stream io.ReadWriteCloser
+	var mw *meshStreamWriter
+	var reader *bufio.Reader
+	var firstKind byte
+	var firstData []byte
+	for attempt := 0; attempt < 2; attempt++ {
+		openCtx, openCancel := context.WithTimeout(parentCtx, 4*time.Second)
+		st, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
+		openCancel()
+		if err != nil {
+			if attempt == 0 && parentCtx.Err() == nil {
+				mn.DisconnectPeer(remotePeer)
+				s.peerPool().evictMeshPeer(remotePeer)
+				continue
+			}
+			return false
+		}
+		writer := newMeshStreamWriter(st, writeTimeout)
+		if err := writer.writeJSON(startReq); err != nil {
+			_ = st.Close()
+			if attempt == 0 && parentCtx.Err() == nil {
+				mn.DisconnectPeer(remotePeer)
+				s.peerPool().evictMeshPeer(remotePeer)
+				continue
+			}
+			return false
+		}
+		r := bufio.NewReaderSize(st, 256<<10)
+		dl, _ := st.(meshStreamDeadliner)
+		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoStreamHandshakeWindow)
+		if err != nil {
+			_ = st.Close()
+			if attempt == 0 && parentCtx.Err() == nil {
+				mn.DisconnectPeer(remotePeer)
+				s.peerPool().evictMeshPeer(remotePeer)
+				continue
+			}
+			return false
+		}
+		stream, mw, reader, firstKind, firstData = st, writer, r, fk, fd
+		break
 	}
-
-	reader := bufio.NewReaderSize(stream, 256<<10)
-	dl, _ := stream.(meshStreamDeadliner)
-	firstKind, firstData, err := readMeshVideoFrameRaw(reader, dl, meshVideoStreamHandshakeWindow)
-	if err != nil {
-		_ = stream.Close()
+	if stream == nil {
 		return false
 	}
 
@@ -569,13 +602,24 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var needKey, peerDone bool
 	var peerErr error
 	var lastKeyReqAt time.Time
+	var lastQoSFeedbackAt time.Time
 	streamStartAt := time.Now()
+	const minSyntheticQoSFeedbackInterval = 2 * time.Second
 	qNotify := make(chan struct{}, 1)
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
 		default:
 		}
+	}
+	allowSyntheticQoS := func(now time.Time) bool {
+		qMu.Lock()
+		defer qMu.Unlock()
+		if !lastQoSFeedbackAt.IsZero() && now.Sub(lastQoSFeedbackAt) < minSyntheticQoSFeedbackInterval {
+			return false
+		}
+		lastQoSFeedbackAt = now
+		return true
 	}
 	requestPeerKeyframe := func(dropped int) {
 		now := time.Now()
@@ -586,7 +630,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 		lastKeyReqAt = now
 		qMu.Unlock()
-		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond
+		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
 		go func() {
 			_ = mw.writeRawJSON([]byte(`{"type":"keyframe"}`))
 			if sendBackpressure {
@@ -701,7 +745,6 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 
 	go func() {
 		var slowWrites int
-		var lastSlowBackpressure time.Time
 		for {
 			for {
 				f, ok, done, perr := popNext()
@@ -725,8 +768,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 					now := time.Now()
 					if wDur >= 800*time.Millisecond {
 						slowWrites = 0
-						if lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 800*time.Millisecond {
-							lastSlowBackpressure = now
+						if allowSyntheticQoS(now) {
 							rttMs := float64(wDur.Milliseconds())
 							go func() {
 								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6})
@@ -734,9 +776,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 						}
 					} else if wDur >= 150*time.Millisecond {
 						slowWrites++
-						if slowWrites >= 3 && (lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 1500*time.Millisecond) {
+						if slowWrites >= 3 && allowSyntheticQoS(now) {
 							slowWrites = 0
-							lastSlowBackpressure = now
 							go func() {
 								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
 							}()

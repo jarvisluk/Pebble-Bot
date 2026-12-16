@@ -273,3 +273,129 @@ test('extractAvcCodecFromAnnexB parses 3-byte and 4-byte Annex-B SPS headers', (
   const noSps = new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
   assert.equal(extractAvcCodecFromAnnexB(noSps), null);
 });
+
+test('desktopVideoWorker sends throttled PLI keyframe requests when waiting for keyframe', async () => {
+  const posted = [];
+  const prevSelf = globalThis.self;
+  const prevVideoDecoder = globalThis.VideoDecoder;
+  const prevEncodedVideoChunk = globalThis.EncodedVideoChunk;
+  const prevPerfNow = performance.now.bind(performance);
+  let fakeNow = 10_000;
+
+  class MockVideoDecoder {
+    constructor(init) {
+      this.init = init;
+      this.state = 'unconfigured';
+      this.decodeQueueSize = 0;
+    }
+    static async isConfigSupported() {
+      return { supported: true };
+    }
+    configure() {
+      this.state = 'configured';
+    }
+    decode() {}
+    close() {
+      this.state = 'closed';
+    }
+  }
+  class MockEncodedVideoChunk {
+    constructor(init) {
+      Object.assign(this, init);
+    }
+  }
+
+  const fakeScope = {
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    onmessage: null,
+  };
+  globalThis.self = fakeScope;
+  globalThis.VideoDecoder = MockVideoDecoder;
+  globalThis.EncodedVideoChunk = MockEncodedVideoChunk;
+  performance.now = () => fakeNow;
+
+  try {
+    const {
+      DesktopV2Codec,
+      DesktopV2MsgType,
+      encodeDesktopV2CodecConfig,
+      encodeDesktopV2Packet,
+    } = await import('../components/desktop/desktopV2Protocol.ts');
+    await import('../components/desktop/desktopVideoWorker.ts');
+    assert.equal(typeof fakeScope.onmessage, 'function');
+
+    fakeScope.onmessage({
+      data: { type: 'start_session', sessionId: 7, mode: 'v2', codec: 'h264' },
+    });
+
+    const cfgPayload = encodeDesktopV2CodecConfig({
+      codecStr: 'avc1.640028',
+      description: new Uint8Array([0x01, 0x64, 0x00, 0x28]),
+      paramSets: [],
+    });
+    const cfgPkt = encodeDesktopV2Packet(
+      {
+        msgType: DesktopV2MsgType.CodecConfig,
+        codec: DesktopV2Codec.H264,
+        flags: 0x02,
+        streamEpoch: 1,
+        ptsUs: 1000,
+        seq: 1,
+        width: 1920,
+        height: 1080,
+        logicalW: 1920,
+        logicalH: 1080,
+        logicalX: 0,
+        logicalY: 0,
+      },
+      cfgPayload
+    );
+    fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: cfgPkt.buffer } });
+    // Flush microtasks for async VideoDecoder.isConfigSupported
+    await new Promise((r) => setTimeout(r, 10));
+
+    const deltaPayload = new Uint8Array([0x00, 0x00, 0x00, 0x02, 0x41, 0x9a]);
+    const makeDelta = (seq) =>
+      encodeDesktopV2Packet(
+        {
+          msgType: DesktopV2MsgType.VideoFrame,
+          codec: DesktopV2Codec.H264,
+          flags: 0,
+          streamEpoch: 1,
+          ptsUs: seq * 16_000,
+          seq,
+          width: 1920,
+          height: 1080,
+          logicalW: 1920,
+          logicalH: 1080,
+          logicalX: 0,
+          logicalY: 0,
+        },
+        deltaPayload
+      ).buffer;
+
+    const countPli = () => posted.filter((m) => m.type === 'request_keyframe' && m.sessionId === 7).length;
+    assert.equal(countPli(), 0);
+
+    // First delta while waiting for keyframe triggers PLI immediately
+    fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(2) } });
+    assert.equal(countPli(), 1);
+
+    // Second delta 500ms later is throttled
+    fakeNow += 500;
+    fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(3) } });
+    assert.equal(countPli(), 1);
+
+    // Third delta >= 1500ms later triggers another PLI
+    fakeNow += 1100;
+    fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(4) } });
+    assert.equal(countPli(), 2);
+  } finally {
+    performance.now = prevPerfNow;
+    globalThis.self = prevSelf;
+    globalThis.VideoDecoder = prevVideoDecoder;
+    globalThis.EncodedVideoChunk = prevEncodedVideoChunk;
+  }
+});

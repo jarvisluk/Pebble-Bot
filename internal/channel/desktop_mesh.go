@@ -33,11 +33,19 @@ type meshPeerSlotKey struct {
 	displaySlot uint16
 }
 
-const meshVideoSendTimeout, meshVideoPeerWatchInterval, meshVideoPeerDisconnectTicks, meshVideoInitialConnectGrace, maxConsecutiveMeshVideoSendErrors = 750 * time.Millisecond, 200 * time.Millisecond, 2, 5 * time.Second, 3
+const meshVideoSendTimeout, meshVideoPeerWatchInterval, meshVideoPeerDisconnectTicks, meshVideoInitialConnectGrace, maxConsecutiveMeshVideoSendErrors = 750 * time.Millisecond, 200 * time.Millisecond, 15, 5 * time.Second, 3
+
+const meshVideoSubscriberBuffer = 8
+
+type meshVideoSubscriber struct {
+	ch      chan mesh.ReassembledFrame
+	needKey atomic.Bool
+}
 
 type meshVideoStreamSession struct {
 	key              meshPeerSlotKey
 	slotName, preset string
+	sessionID        string
 	cancel           context.CancelFunc
 	release          func()
 	ctrlMu           sync.Mutex
@@ -95,8 +103,9 @@ type DesktopMeshBridge struct {
 	videoStreams                                               map[meshPeerSlotKey]*meshVideoStreamSession
 	videoReasm, inputReasm                                     map[mesh.PeerID]*mesh.DatagramReassembler
 	inputSess                                                  map[meshPeerSlotKey]*meshInputSession
-	videoSubs                                                  map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame
+	videoSubs                                                  map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber
 	nextSubID                                                  uint64
+	nextSessionGen                                             atomic.Uint64
 	onVideoFrame                                               func(peer mesh.PeerID, frame mesh.ReassembledFrame)
 	activeStreamConns                                          atomic.Int64
 	framesSent, framesRecv, pliRecv, inputHandled, inputDenied atomic.Uint64
@@ -107,7 +116,7 @@ func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(srv.serverBaseContext())
-	b := &DesktopMeshBridge{srv: srv, node: node, ctx: ctx, cancel: cancel, slotNames: make(map[uint16]string), videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession), videoReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputSess: make(map[meshPeerSlotKey]*meshInputSession), videoSubs: make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame)}
+	b := &DesktopMeshBridge{srv: srv, node: node, ctx: ctx, cancel: cancel, slotNames: make(map[uint16]string), videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession), videoReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputSess: make(map[meshPeerSlotKey]*meshInputSession), videoSubs: make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber)}
 	node.HandleStream(mesh.StreamDesktopVideo, b.handleInboundVideoStream)
 	node.HandleDatagram(mesh.DatagramVideoNALU, b.handleInboundVideoNALU)
 	node.HandleDatagram(mesh.DatagramInputEvent, b.handleInboundInputEvent)
@@ -136,21 +145,22 @@ func (b *DesktopMeshBridge) SubscribeVideoFrames(peer mesh.PeerID, displaySlot u
 		close(ch)
 		return ch, func() {}
 	}
-	key, ch := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}, make(chan mesh.ReassembledFrame, 64)
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+	sub := &meshVideoSubscriber{ch: make(chan mesh.ReassembledFrame, meshVideoSubscriberBuffer)}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
-		close(ch)
-		return ch, func() {}
+		close(sub.ch)
+		return sub.ch, func() {}
 	}
-	zzIf(b.videoSubs == nil, func() { b.videoSubs = make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame) })
+	zzIf(b.videoSubs == nil, func() { b.videoSubs = make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber) })
 	b.nextSubID++
 	subID := b.nextSubID
-	zzIf(b.videoSubs[key] == nil, func() { b.videoSubs[key] = make(map[uint64]chan mesh.ReassembledFrame) })
-	b.videoSubs[key][subID] = ch
+	zzIf(b.videoSubs[key] == nil, func() { b.videoSubs[key] = make(map[uint64]*meshVideoSubscriber) })
+	b.videoSubs[key][subID] = sub
 	b.mu.Unlock()
 	var once sync.Once
-	return ch, func() {
+	return sub.ch, func() {
 		once.Do(func() {
 			b.mu.Lock()
 			if m := b.videoSubs[key]; m != nil {
@@ -240,14 +250,18 @@ func (b *DesktopMeshBridge) isPeerConnected(peer mesh.PeerID) bool {
 type MeshVideoStreamOptions struct {
 	MaxW, MaxH     int
 	TransportClass desktop.TransportClass
+	SessionID      string
 }
 
 func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, opts ...MeshVideoStreamOptions) error {
 	var opt MeshVideoStreamOptions
 	zzIf(len(opts) > 0, func() { opt = opts[0] })
-	return b.StartVideoStreamWithOptions(peer, displaySlot, rawCodec, rawPreset, opt.MaxW, opt.MaxH, opt.TransportClass)
+	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, opt.MaxW, opt.MaxH, opt.TransportClass, strings.TrimSpace(opt.SessionID))
 }
 func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, maxW, maxH int, transportClass desktop.TransportClass) error {
+	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, maxW, maxH, transportClass, "")
+}
+func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, maxW, maxH int, transportClass desktop.TransportClass, sessionID string) error {
 	if b == nil || b.node == nil || b.srv == nil {
 		return errors.New("desktop mesh bridge unavailable")
 	}
@@ -276,6 +290,9 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 	}
 	if existing, ok := b.videoStreams[key]; ok {
 		if existing.preset == preset {
+			if sessionID != "" {
+				existing.sessionID = sessionID
+			}
 			b.mu.Unlock()
 			existing.lastActive.Store(time.Now().UnixNano())
 			if existing.qos != nil {
@@ -305,7 +322,7 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 	reqCodec := b.srv.resolveRequestedV2VideoCodec(rawCodec)
 	zzIf(reqCodec == "jpeg", func() { reqCodec = "h264" })
 	sctx, scancel := context.WithCancel(b.ctx)
-	sess := &meshVideoStreamSession{key: key, slotName: slot, preset: preset, cancel: scancel, release: releaseViewer, qos: qos}
+	sess := &meshVideoStreamSession{key: key, slotName: slot, preset: preset, sessionID: sessionID, cancel: scancel, release: releaseViewer, qos: qos}
 	sess.lastActive.Store(time.Now().UnixNano())
 	b.mu.Lock()
 	if b.closed {
@@ -315,6 +332,9 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 		return mesh.ErrNodeClosed
 	}
 	if existing, exists := b.videoStreams[key]; exists {
+		if sessionID != "" {
+			existing.sessionID = sessionID
+		}
 		b.mu.Unlock()
 		scancel()
 		releaseViewer()
@@ -460,13 +480,22 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 	return nil
 }
 func (b *DesktopMeshBridge) StopVideoStream(peer mesh.PeerID, displaySlot uint16) {
+	b.StopVideoStreamSession(peer, displaySlot, "")
+}
+func (b *DesktopMeshBridge) StopVideoStreamSession(peer mesh.PeerID, displaySlot uint16, sessionID string) {
 	if b == nil {
 		return
 	}
 	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
 	b.mu.Lock()
 	sess := b.videoStreams[key]
-	zzIf(sess != nil, func() { delete(b.videoStreams, key) })
+	if sess != nil {
+		if sessionID != "" && sess.sessionID != "" && sess.sessionID != sessionID {
+			b.mu.Unlock()
+			return
+		}
+		delete(b.videoStreams, key)
+	}
 	b.mu.Unlock()
 	zzIf(sess != nil, func() { sess.cancel() })
 }
@@ -513,9 +542,11 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 				if b.ctx.Err() != nil {
 					return
 				}
-				pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
-				_ = b.node.SendVideoPLI(pctx, p, displaySlot, lostFrameID)
-				pcancel()
+				go func() {
+					pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
+					_ = b.node.SendVideoPLI(pctx, p, displaySlot, lostFrameID)
+					pcancel()
+				}()
 			},
 		})
 		b.videoReasm[peer] = reasm
@@ -529,24 +560,65 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 	b.framesRecv.Add(1)
 	zzIf(cb != nil, func() { cb(peer, *frame) })
 	key := meshPeerSlotKey{peer: peer, displaySlot: frame.DisplaySlot}
-	var subChs []chan mesh.ReassembledFrame
+	var subs []*meshVideoSubscriber
 	b.mu.Lock()
 	if !b.closed && b.videoSubs != nil {
 		if m := b.videoSubs[key]; len(m) > 0 {
-			subChs = make([]chan mesh.ReassembledFrame, 0, len(m))
-			for _, ch := range m {
-				subChs = append(subChs, ch)
+			subs = make([]*meshVideoSubscriber, 0, len(m))
+			for _, sub := range m {
+				subs = append(subs, sub)
 			}
 		}
 	}
 	b.mu.Unlock()
-	if len(subChs) > 0 {
+	if len(subs) > 0 {
+		isKey := frame.Keyframe
+		if !isKey {
+			if v2hdr, perr := DecodeV2FrameHeader(frame.Payload); perr == nil {
+				if v2hdr.MsgType == V2MsgCodecConfig || v2hdr.MsgType == V2MsgStillJPEG || (v2hdr.MsgType == V2MsgVideoFrame && v2hdr.Flags&V2FlagKey != 0) {
+					isKey = true
+				}
+			}
+		}
 		dropped := false
-		for _, ch := range subChs {
+		for _, sub := range subs {
+			if sub.needKey.Load() && !isKey {
+				continue
+			}
 			select {
-			case ch <- *frame:
+			case sub.ch <- *frame:
+				if isKey {
+					sub.needKey.Store(false)
+				}
 			default:
-				dropped = true
+				if isKey {
+					// Drain stale buffered frames so the keyframe/config always gets delivered.
+					for {
+						select {
+						case <-sub.ch:
+						default:
+							goto tryKey
+						}
+					}
+				tryKey:
+					select {
+					case sub.ch <- *frame:
+						sub.needKey.Store(false)
+					default:
+						dropped = true
+					}
+				} else {
+					sub.needKey.Store(true)
+					for {
+						select {
+						case <-sub.ch:
+						default:
+							goto doneDrain
+						}
+					}
+				doneDrain:
+					dropped = true
+				}
 			}
 		}
 		if dropped && b.ctx.Err() == nil && b.node != nil {
@@ -697,7 +769,7 @@ func (b *DesktopMeshBridge) Close() {
 	for _, in := range b.inputSess {
 		inputs = append(inputs, in)
 	}
-	b.inputSess, b.videoSubs, b.videoReasm, b.inputReasm = make(map[meshPeerSlotKey]*meshInputSession), make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame), make(map[mesh.PeerID]*mesh.DatagramReassembler), make(map[mesh.PeerID]*mesh.DatagramReassembler)
+	b.inputSess, b.videoSubs, b.videoReasm, b.inputReasm = make(map[meshPeerSlotKey]*meshInputSession), make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber), make(map[mesh.PeerID]*mesh.DatagramReassembler), make(map[mesh.PeerID]*mesh.DatagramReassembler)
 	b.mu.Unlock()
 	if b.node != nil {
 		b.node.HandleStream(mesh.StreamDesktopVideo, nil)

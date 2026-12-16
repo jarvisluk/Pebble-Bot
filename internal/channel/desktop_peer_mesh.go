@@ -11,8 +11,10 @@ import (
 	"errors"
 	"github.com/coder/websocket"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,11 +29,13 @@ type peerDesktopMeshStartReq struct {
 	MaxW           int    `json:"maxW,omitempty"`
 	MaxH           int    `json:"maxH,omitempty"`
 	TransportClass string `json:"transportClass,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
 }
 type peerDesktopMeshStartResp struct {
 	OK               bool               `json:"ok"`
 	PeerID           string             `json:"peerId,omitempty"`
 	DisplaySlot      uint16             `json:"displaySlot"`
+	SessionID        string             `json:"sessionId,omitempty"`
 	Codec            string             `json:"codec,omitempty"`
 	Preset           string             `json:"preset,omitempty"`
 	BitrateKbps      int                `json:"bitrateKbps,omitempty"`
@@ -42,6 +46,7 @@ type peerDesktopMeshStopReq struct {
 	PeerID      string `json:"peerId,omitempty"`
 	Slot        string `json:"slot,omitempty"`
 	DisplaySlot uint16 `json:"displaySlot,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
 }
 type peerDesktopMeshClipboardReq struct {
 	Action   string `json:"action"`
@@ -111,7 +116,11 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 	if hinted, ok := desktop.ParseTransportClass(req.TransportClass); ok {
 		transportClass = desktop.MinTransportClass(peerClass, hinted)
 	}
-	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass}); err != nil {
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = strconv.FormatUint(bridge.nextSessionGen.Add(1), 10)
+	}
+	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass, SessionID: sessionID}); err != nil {
 		code, status := mapDesktopErrorCode(err), http.StatusBadRequest
 		if code == ErrCodePeerViewDisabled {
 			status = http.StatusForbidden
@@ -135,7 +144,7 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 		}
 		stCancel()
 	}
-	writeJSON(w, http.StatusOK, peerDesktopMeshStartResp{OK: true, PeerID: mn.PeerID().String(), DisplaySlot: displaySlot, Codec: reqCodec, Preset: preset, BitrateKbps: bitrateKbps, AllowPeerControl: s.peerDesktopControlAllowed(), Status: st})
+	writeJSON(w, http.StatusOK, peerDesktopMeshStartResp{OK: true, PeerID: mn.PeerID().String(), DisplaySlot: displaySlot, SessionID: sessionID, Codec: reqCodec, Preset: preset, BitrateKbps: bitrateKbps, AllowPeerControl: s.peerDesktopControlAllowed(), Status: st})
 }
 func (s *HTTPServer) handlePeerDesktopMeshStop(w http.ResponseWriter, r *http.Request) {
 	bridge := s.DesktopMeshBridge()
@@ -157,7 +166,7 @@ func (s *HTTPServer) handlePeerDesktopMeshStop(w http.ResponseWriter, r *http.Re
 	if displaySlot == 0 && strings.TrimSpace(req.Slot) != "" {
 		displaySlot = bridge.ResolveOrAssignDisplaySlot(req.Slot)
 	}
-	bridge.StopVideoStream(viewerPeer, displaySlot)
+	bridge.StopVideoStreamSession(viewerPeer, displaySlot, strings.TrimSpace(req.SessionID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *http.Request) {
@@ -219,9 +228,28 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported clipboard action"})
 	}
 }
-const peerMeshDirectUpgradeCooldown = 30 * time.Second
+const (
+	peerMeshDirectUpgradeCooldown = 30 * time.Second
+	peerMeshDirectUpgradeTimeout  = 300 * time.Millisecond
+)
 
-func (s *HTTPServer) maybeUpgradePeerToDirectLANAsync(mn *mesh.Node, p config.SyncPeerConfig, remotePeer mesh.PeerID) {
+func hasMeshPeerLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
+	if mn == nil || remotePeer.IsZero() {
+		return false
+	}
+	for _, rawAddr := range mn.PeerAddrs(remotePeer) {
+		udpAddr, err := net.ResolveUDPAddr("udp", rawAddr)
+		if err != nil || udpAddr == nil || udpAddr.IP == nil {
+			continue
+		}
+		if mesh.IsPrivateOrLoopbackIP(udpAddr.IP) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *mesh.Node, remotePeer mesh.PeerID) {
 	if s == nil || mn == nil || remotePeer.IsZero() {
 		return
 	}
@@ -230,6 +258,9 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANAsync(mn *mesh.Node, p config.Sy
 		return
 	}
 	if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
+		return
+	}
+	if !hasMeshPeerLANCandidate(mn, remotePeer) {
 		return
 	}
 	now := time.Now()
@@ -244,27 +275,9 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANAsync(mn *mesh.Node, p config.Sy
 	s.peerMeshUpgradeAt[remotePeer] = now
 	s.peerMeshMu.Unlock()
 
-	baseCtx := s.serverBaseContext()
-	if baseCtx == nil || baseCtx.Err() != nil {
-		return
-	}
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
-		uctx, ucancel := context.WithTimeout(baseCtx, 1200*time.Millisecond)
-		upgraded := mn.UpgradePeerToDirectLAN(uctx, remotePeer)
-		ucancel()
-		if !upgraded && baseCtx.Err() == nil {
-			pctx, pcancel := context.WithTimeout(baseCtx, 2*time.Second)
-			_ = s.probePeerClusterStatus(pctx, p)
-			pcancel()
-			if baseCtx.Err() == nil {
-				uctx2, ucancel2 := context.WithTimeout(baseCtx, 1200*time.Millisecond)
-				_ = mn.UpgradePeerToDirectLAN(uctx2, remotePeer)
-				ucancel2()
-			}
-		}
-	}()
+	uctx, ucancel := context.WithTimeout(ctx, peerMeshDirectUpgradeTimeout)
+	_ = mn.UpgradePeerToDirectLAN(uctx, remotePeer)
+	ucancel()
 }
 
 func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID string) (*DesktopMeshBridge, *mesh.Node, config.SyncPeerConfig, mesh.PeerID, bool) {
@@ -285,7 +298,7 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	s.maybeUpgradePeerToDirectLANAsync(mn, p, remotePeer)
+	s.maybeUpgradePeerToDirectLANSync(ctx, mn, remotePeer)
 	return bridge, mn, p, remotePeer, true
 }
 func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
@@ -328,6 +341,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		return false
 	}
 	displaySlot := startResp.DisplaySlot
+	sessionID := startResp.SessionID
 	if displaySlot != preSlot {
 		unsub()
 		framesCh, unsub = bridge.SubscribeVideoFrames(remotePeer, displaySlot)
@@ -335,7 +349,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	defer unsub()
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, DisplaySlot: displaySlot}, nil)
+		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, DisplaySlot: displaySlot, SessionID: sessionID}, nil)
 		stopCancel()
 	}()
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -387,7 +401,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 			case "profile":
 				var updResp peerDesktopMeshStartResp
 				uctx, ucancel := context.WithTimeout(ctx, 4*time.Second)
-				uerr := s.callPeerDesktopJSON(uctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: msg.Preset, MaxW: msg.MaxWidth, MaxH: msg.MaxHeight, TransportClass: string(transportClass)}, &updResp)
+				uerr := s.callPeerDesktopJSON(uctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: msg.Preset, MaxW: msg.MaxWidth, MaxH: msg.MaxHeight, TransportClass: string(transportClass), SessionID: sessionID}, &updResp)
 				ucancel()
 				if uerr == nil && updResp.Preset != "" {
 					_, ucfg := desktop.ResolveVideoPreset(updResp.Preset)

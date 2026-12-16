@@ -69,16 +69,26 @@ func TestResolvePeerDesktopMeshTargetDoesNotBlockOnRelayOrPing(t *testing.T) {
 		t.Fatalf("establish initial relay conn: %v", err)
 	}
 
-	// Previously, resolvePeerDesktopMeshTarget synchronously blocked for
-	// UpgradePeerToDirectLAN (1.2s) + probePeerClusterStatus (2s) + retry (1.2s) + Ping.
-	// Now it must return in milliseconds without blocking.
+	// resolvePeerDesktopMeshTarget runs a bounded synchronous LAN upgrade
+	// (300ms max) when on relay with LAN candidates, rather than an async
+	// upgrade that tears down in-flight handshakes, and honors cooldown on
+	// subsequent calls.
 	t0 := time.Now()
 	bridge, gotMN, _, remotePeer, ok := srv.resolvePeerDesktopMeshTarget(ctx, "mac-mini")
 	elapsed := time.Since(t0)
 	if !ok || bridge == nil || gotMN == nil || remotePeer != idB.PeerID {
 		t.Fatalf("resolvePeerDesktopMeshTarget failed: ok=%v peer=%v", ok, remotePeer)
 	}
-	if elapsed > 100*time.Millisecond {
-		t.Fatalf("resolvePeerDesktopMeshTarget blocked for %v, want < 100ms", elapsed)
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("resolvePeerDesktopMeshTarget blocked for %v, want <= 600ms", elapsed)
+	}
+	t1 := time.Now()
+	bridge2, gotMN2, _, remotePeer2, ok2 := srv.resolvePeerDesktopMeshTarget(ctx, "mac-mini")
+	elapsed2 := time.Since(t1)
+	if !ok2 || bridge2 == nil || gotMN2 == nil || remotePeer2 != idB.PeerID {
+		t.Fatalf("second resolvePeerDesktopMeshTarget failed: ok=%v peer=%v", ok2, remotePeer2)
+	}
+	if elapsed2 > 100*time.Millisecond {
+		t.Fatalf("second resolvePeerDesktopMeshTarget within cooldown blocked for %v, want < 100ms", elapsed2)
 	}
 }

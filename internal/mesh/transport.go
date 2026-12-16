@@ -33,7 +33,7 @@ const (
 )
 
 func DefaultQUICConfig() *quic.Config {
-	return &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: 60 * time.Second, HandshakeIdleTimeout: 10 * time.Second, MaxIncomingStreams: 512, MaxIncomingUniStreams: 128, InitialStreamReceiveWindow: 2 << 20, MaxStreamReceiveWindow: 16 << 20, InitialConnectionReceiveWindow: 4 << 20, MaxConnectionReceiveWindow: 32 << 20}
+	return &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 5 * time.Second, MaxIdleTimeout: 20 * time.Second, HandshakeIdleTimeout: 10 * time.Second, MaxIncomingStreams: 512, MaxIncomingUniStreams: 128, InitialStreamReceiveWindow: 2 << 20, MaxStreamReceiveWindow: 16 << 20, InitialConnectionReceiveWindow: 4 << 20, MaxConnectionReceiveWindow: 32 << 20}
 }
 
 type RelayAddr struct {
@@ -109,9 +109,10 @@ type MagicConn struct {
 	underlays       map[string]PacketUnderlay
 	underlayCancels map[string]context.CancelFunc
 	closed          bool
-	readDeadline    time.Time
-	writeDeadline   time.Time
-	deadlineChanged chan struct{}
+	readDeadline         time.Time
+	writeDeadline        time.Time
+	lastUDPWriteDeadline time.Time
+	deadlineChanged      chan struct{}
 }
 
 func tuneUDPSocketBuffers(pc net.PacketConn) {
@@ -480,13 +481,21 @@ func (m *MagicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	relay := m.relay
 	wdl := m.writeDeadline
 	var underlay PacketUnderlay
+	isUDPWrite := false
 	switch a := addr.(type) {
+	case RelayAddr, *RelayAddr:
 	case UnderlayAddr:
 		underlay = m.underlays[a.Underlay]
 	case *UnderlayAddr:
 		if a != nil {
 			underlay = m.underlays[a.Underlay]
 		}
+	default:
+		isUDPWrite = true
+	}
+	if isUDPWrite && !wdl.Equal(m.lastUDPWriteDeadline) && (wdl.IsZero() || time.Now().Before(wdl)) {
+		_ = m.udp.SetWriteDeadline(wdl)
+		m.lastUDPWriteDeadline = wdl
 	}
 	m.mu.Unlock()
 	if !wdl.IsZero() && !time.Now().Before(wdl) {
@@ -556,11 +565,6 @@ func (m *MagicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 		}
 		return len(p), nil
 	default:
-		if !wdl.IsZero() {
-			_ = m.udp.SetWriteDeadline(wdl)
-		} else {
-			_ = m.udp.SetWriteDeadline(time.Time{})
-		}
 		if uc, ok := m.udp.(*net.UDPConn); ok && m.pktInfo != nil && m.pktInfo.enabled {
 			if ua, ok := addr.(*net.UDPAddr); ok {
 				if oob, ap, found := m.pktInfo.lookupOOB(ua); found {

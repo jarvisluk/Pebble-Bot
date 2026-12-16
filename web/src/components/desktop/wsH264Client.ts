@@ -349,12 +349,19 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       ws.send(JSON.stringify(obj));
     } catch {}
   };
+  let lastKeyframeRequestAt = 0;
   const requestKeyframe = () => {
     needKeyframe = true;
+    lastKeyframeRequestAt = performance.now();
     if (decodePath === 'worker' && workerHost && workerSessionId > 0) {
       workerHost.post({ type: 'mark_need_keyframe', sessionId: workerSessionId });
     }
     sendJson({ type: 'keyframe' });
+  };
+  const requestKeyframeThrottled = () => {
+    const now = performance.now();
+    if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < 1500) return;
+    requestKeyframe();
   };
 
   const updateFrameMetrics = (h: DesktopFrameMetricsPayload) => {
@@ -403,13 +410,17 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     if (!dec || dec.state !== 'configured') return;
     const isKey = (header.flags & DesktopV2Flag.Key) !== 0;
     const isIdle = (header.flags & DesktopV2Flag.IdleHeartbeat) !== 0;
-    if (needKeyframe && !isKey) return;
+    if (needKeyframe && !isKey) {
+      requestKeyframeThrottled();
+      return;
+    }
     if (!isKey && dec.decodeQueueSize > 3) {
       droppedFramesWindow += 1;
       requestKeyframe();
       return;
     }
     needKeyframe = false;
+    if (isKey) lastKeyframeRequestAt = 0;
     const ts = header.ptsUs;
     lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
     if (submittedAtByTs.size > 32) {
@@ -848,6 +859,9 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
             code: msg.code || '',
             error: msg.error || '',
           });
+          if (msg.state === 'offline' && hadFrame) {
+            return;
+          }
           if (
             msg.state === 'permission_denied' ||
             msg.state === 'offline' ||
@@ -1395,6 +1409,9 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
             code: msg.code || '',
             error: msg.error || '',
           });
+          if (msg.state === 'offline' && hadFrame) {
+            return;
+          }
           if (
             msg.state === 'permission_denied' ||
             msg.state === 'offline' ||
