@@ -249,6 +249,8 @@ enum AuthMediaImageCache {
 }
 private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
 private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
+private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
+private struct HubDesktopBackgroundPausedKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
@@ -257,6 +259,14 @@ extension EnvironmentValues {
     var hubWindowVisible: Bool {
         get { self[HubWindowVisibleKey.self] }
         set { self[HubWindowVisibleKey.self] = newValue }
+    }
+    var hubDesktopKeepalive: Bool {
+        get { self[HubDesktopKeepaliveKey.self] }
+        set { self[HubDesktopKeepaliveKey.self] = newValue }
+    }
+    var hubDesktopBackgroundPaused: Bool {
+        get { self[HubDesktopBackgroundPausedKey.self] }
+        set { self[HubDesktopBackgroundPausedKey.self] = newValue }
     }
 }
 func hubIsCompactSizeClass(horizontalIsCompact: Bool, verticalIsCompact: Bool) -> Bool { horizontalIsCompact }; func hubIsCompactLandscape(compact: Bool, verticalIsCompact: Bool = false, size: CGSize) -> Bool { platformIsTouch && (compact || verticalIsCompact) && size.width > size.height && size.height > 0 }
@@ -679,7 +689,10 @@ private struct MacWindowVisibilityModifier: ViewModifier {
     @State private var visible = true
     func body(content: Content) -> some View {
         content
-            .environment(\.hubWindowVisible, visible).background(MacWindowVisibilityBridge(visible: $visible))
+            .environment(\.hubWindowVisible, visible)
+            .environment(\.hubDesktopKeepalive, visible)
+            .environment(\.hubDesktopBackgroundPaused, false)
+            .background(MacWindowVisibilityBridge(visible: $visible))
     }
 }
 private final class MacEscapeKeyMonitorView: NSView {
@@ -738,7 +751,57 @@ private struct MacEscapeKeyBridge: NSViewRepresentable {
 }
 #else
 private struct IOSWindowVisibilityModifier: ViewModifier {
-    @Environment(\.scenePhase) private var scenePhase; func body(content: Content) -> some View { content.environment(\.hubWindowVisible, scenePhase == .active) }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var desktopKeepalive = true
+    @State private var bgGraceTask: Task<Void, Never>?
+    @State private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    func body(content: Content) -> some View {
+        let visible = scenePhase != .background
+        let bgPaused = (scenePhase == .background) && desktopKeepalive
+        content
+            .environment(\.hubWindowVisible, visible)
+            .environment(\.hubDesktopKeepalive, desktopKeepalive)
+            .environment(\.hubDesktopBackgroundPaused, bgPaused)
+            .onChange(of: scenePhase) { _, next in
+                handleScenePhaseChange(next)
+            }
+            .onDisappear {
+                endBackgroundKeepalive(keepAlive: false)
+            }
+    }
+    private func handleScenePhaseChange(_ next: ScenePhase) {
+        if next == .background {
+            guard bgGraceTask == nil else { return }
+            desktopKeepalive = true
+            endBackgroundTaskOnly()
+            bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "PebbleDesktopKeepalive") {
+                Task { @MainActor in
+                    endBackgroundKeepalive(keepAlive: false)
+                }
+            }
+            let graceNs = UInt64(DesktopSessionTiming.backgroundKeepaliveGraceSec * 1_000_000_000)
+            bgGraceTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: graceNs)
+                guard !Task.isCancelled else { return }
+                endBackgroundKeepalive(keepAlive: false)
+            }
+        } else {
+            endBackgroundKeepalive(keepAlive: true)
+        }
+    }
+    private func endBackgroundTaskOnly() {
+        if bgTaskId != .invalid {
+            let id = bgTaskId
+            bgTaskId = .invalid
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+    private func endBackgroundKeepalive(keepAlive: Bool) {
+        bgGraceTask?.cancel()
+        bgGraceTask = nil
+        endBackgroundTaskOnly()
+        if desktopKeepalive != keepAlive { desktopKeepalive = keepAlive }
+    }
 }
 #endif
 extension ToolbarItemPlacement {
