@@ -30,7 +30,7 @@ type claudeProc struct {
 	*lineProc
 	binary, workspace, model, effort, agent, sessionID, permissionMode string
 	hasPromptTool, workspaceSandbox, fastMode                          bool
-	envDigest                                                          string
+	envFP                                                              poolEnvFingerprint
 	readOnlyPaths                                                      map[string]struct{}
 }
 
@@ -347,15 +347,92 @@ func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 	}
 	return true
 }
-func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
+func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireInfo, error) {
 	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
 	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
-	agent, needPromptTool, envDigest := strings.TrimSpace(bot.Agent), mode != config.PermissionModeAuto && !opts.isTextOnly(), poolEnvDigest(opts)
-	return h.pool.acquire(bot.ID, func(p *claudeProc) bool {
-		return p.binary == bin && p.workspace == bot.Workspace && p.model == baseModel && p.effort == effort && p.fastMode == fastMode && p.agent == agent && opts.SessionID != "" && p.sessionID == opts.SessionID && p.permissionMode == mode && p.hasPromptTool == needPromptTool && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+	agent, needPromptTool := strings.TrimSpace(bot.Agent), mode != config.PermissionModeAuto && !opts.isTextOnly()
+	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
+	return h.pool.acquireObserved(bot.ID, func(p *claudeProc) (bool, string, string) {
+		if p.binary != bin {
+			return false, "binary_changed", ""
+		}
+		if p.workspace != bot.Workspace {
+			return false, "workspace_changed", ""
+		}
+		if p.model != baseModel {
+			return false, "model_changed", ""
+		}
+		if p.effort != effort {
+			return false, "effort_changed", ""
+		}
+		if p.fastMode != fastMode {
+			return false, "fast_mode_changed", ""
+		}
+		if p.agent != agent {
+			return false, "agent_changed", ""
+		}
+		if opts.SessionID == "" || p.sessionID != opts.SessionID {
+			return false, "session_changed", ""
+		}
+		if p.permissionMode != mode {
+			return false, "permission_mode_changed", ""
+		}
+		if p.hasPromptTool != needPromptTool {
+			return false, "prompt_tool_changed", ""
+		}
+		if p.workspaceSandbox != opts.WorkspaceSandbox {
+			return false, "workspace_sandbox_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+		}
+		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+			return false, "read_only_paths_changed", ""
+		}
+		return true, "", ""
 	},
 		func() (*claudeProc, error) { return h.startProc(bin, opts, false) },
 	)
+}
+func claudeSessionFileExists(cfgDir, workDir, sid string) bool {
+	if cfgDir == "" || workDir == "" || sid == "" {
+		return false
+	}
+	checkDir := func(dir string) bool {
+		encoded := strings.NewReplacer("/", "-", "\\", "-", ".", "-").Replace(filepath.Clean(dir))
+		if encoded == "" {
+			return false
+		}
+		info, err := os.Stat(filepath.Join(cfgDir, "projects", encoded, sid+".jsonl"))
+		return err == nil && !info.IsDir()
+	}
+	if checkDir(workDir) {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(workDir); err == nil && resolved != "" && resolved != filepath.Clean(workDir) {
+		return checkDir(resolved)
+	}
+	return false
+}
+func (h *ClaudeHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.pool.has(bot.ID, func(p *claudeProc) bool { return p.sessionID == sid }) {
+		return true
+	}
+	cfgDir := lookupConfigDirOverride([]string{"CLAUDE_CONFIG_DIR"}, RunOptions{Bot: bot})
+	if cfgDir == "" {
+		cfgDir = claudeConfigDir()
+	}
+	if cfgDir == "" || strings.TrimSpace(bot.Workspace) == "" {
+		return true
+	}
+	return claudeSessionFileExists(cfgDir, bot.Workspace, sid)
 }
 func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) error {
 	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
@@ -472,9 +549,23 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet}, nil
+	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet}, nil
 }
 func (h *ClaudeHarness) drop(botID string, p *claudeProc) { h.pool.drop(botID, p) }
+func wrapClaudeResumeError(opts RunOptions, reused bool, sawOutput bool, baseErr error, detail string) error {
+	if opts.Ephemeral || strings.TrimSpace(opts.SessionID) == "" || baseErr == nil {
+		return baseErr
+	}
+	if ClassifyError(baseErr, detail).Kind != ErrorKindRuntime {
+		return baseErr
+	}
+	lower := strings.ToLower(detail)
+	explicitResume := containsAny(lower, "no conversation found", "session not found", "could not find session", "invalid session", "cannot resume", "failed to resume", "failed to load session")
+	if (!reused && !sawOutput) || explicitResume {
+		return WrapSessionResumeUnavailable("claude", opts.SessionID, "cli_resume_failed", baseErr)
+	}
+	return baseErr
+}
 func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
@@ -482,6 +573,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	bot := opts.Bot
 	var p *claudeProc
 	var release func()
+	var acqInfo poolAcquireInfo
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
@@ -491,7 +583,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 		defer release()
 	} else {
-		if p, release, err = h.proc(opts); err != nil {
+		if p, release, acqInfo, err = h.proc(opts); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -505,10 +597,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	caps := h.MediaCapabilities()
 	if err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps)); err != nil {
+		detail := p.exitDetail()
 		dropProc()
-		return nil, fmt.Errorf("claude process: %w", err)
+		return nil, wrapClaudeResumeError(opts, acqInfo.Reused, false, fmt.Errorf("claude process: %w", err), detail)
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnv(opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
+	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	var runtimeModel string
 	var texts, stepOrder []string
 	stepUsages, sawToolUse := make(map[string]StepUsage), false
@@ -594,8 +688,10 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 			if !ok {
 				cancelAllPerms()
 				partial.Text = partialText()
+				detail := p.exitDetail()
 				dropProc()
-				return partial, fmt.Errorf("claude failed for bot %q: %s", bot.ID, p.exitDetail())
+				baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, detail)
+				return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, detail)
 			}
 			var evt claudeEvent
 			if json.Unmarshal(line, &evt) != nil {
@@ -907,7 +1003,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					cancelAllPerms()
 					partial.Text = partialText()
 					dropProc()
-					return partial, fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
+					baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, evt.Result)
+					return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, evt.Result)
 				}
 				zzSet((strings.TrimSpace(evt.Model)) != "", &runtimeModel, strings.TrimSpace(evt.Model))
 				if runtimeModel == "" && len(evt.ModelUsage) == 1 {
@@ -970,7 +1067,7 @@ func ctxErr(ctx context.Context, botID string, timeoutSec int) error {
 }
 func finish(partial *TurnResult, text string, usage Usage, started time.Time) *TurnResult {
 	dur := time.Since(started)
-	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage}
+	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail}
 }
 func claudeModelUsageWindow(v any) (window int, totalInput int) {
 	mu, ok := v.(map[string]any)

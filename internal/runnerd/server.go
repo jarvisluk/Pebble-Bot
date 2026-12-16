@@ -605,7 +605,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 		steerCh = run.steerCh
 	}
 	hOpts := harness.RunOptions{
-		Bot: opts.Bot, Prompt: opts.Prompt, Attachments: opts.Attachments, SessionID: opts.SessionID, Ephemeral: opts.Ephemeral, NoPool: opts.NoPool, ProbeMode: opts.ProbeMode, TextOnly: opts.TextOnly, SkipWorkspaceWrites: opts.SkipWorkspaceWrites, WorkspaceSandbox: opts.WorkspaceSandbox, ReadOnlyPaths: opts.ReadOnlyPaths, PermissionMode: opts.PermissionMode, PlatformInstructionsPath: opts.PlatformInstructionsPath, ConfigWorkspace: opts.ConfigWorkspace, SystemPromptAppend: opts.SystemPromptAppend, MCPCommand: opts.MCPCommand, MCPEnv: opts.MCPEnv, ExtraEnv: opts.ExtraEnv, SteerCh: steerCh,
+		Bot: opts.Bot, Prompt: opts.Prompt, Attachments: opts.Attachments, SessionID: opts.SessionID, Ephemeral: opts.Ephemeral, NoPool: opts.NoPool, ProbeMode: opts.ProbeMode, TextOnly: opts.TextOnly, SkipWorkspaceWrites: opts.SkipWorkspaceWrites, WorkspaceSandbox: opts.WorkspaceSandbox, ReadOnlyPaths: opts.ReadOnlyPaths, PermissionMode: opts.PermissionMode, PlatformInstructionsPath: opts.PlatformInstructionsPath, ConfigWorkspace: opts.ConfigWorkspace, SystemPromptAppend: opts.SystemPromptAppend, MCPCommand: opts.MCPCommand, MCPEnv: opts.MCPEnv, ExtraEnv: opts.ExtraEnv, ContextWindowTokens: opts.ContextWindowTokens, AutoCompactThresholdPct: opts.AutoCompactThresholdPct, SteerCh: steerCh,
 		OnText: func(chunk string) { chunkBatcher.append(FrameText, chunk) },
 		OnTextBreak: func() {
 			chunkBatcher.Flush()
@@ -657,7 +657,11 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 				reason = c.Error()
 			}
 		}
-		run.appendEventLocked(Frame{Kind: FrameRunError, Error: err.Error(), Result: res, Canceled: canceled, CancelReason: reason})
+		errCode := ""
+		if errors.Is(err, harness.ErrSessionResumeUnavailable) {
+			errCode = ErrorCodeSessionResumeUnavailable
+		}
+		run.appendEventLocked(Frame{Kind: FrameRunError, Error: err.Error(), ErrorCode: errCode, Result: res, Canceled: canceled, CancelReason: reason})
 	} else {
 		run.status = RunStatusDone
 		run.appendEventLocked(Frame{Kind: FrameDone, Result: res})

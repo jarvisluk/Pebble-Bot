@@ -25,13 +25,14 @@ type PiHarness struct {
 }
 type piProc struct {
 	*lineProc
-	binary, workspace, model, agent, sessionID, permissionMode, envDigest string
-	seq, contextWindow                                                    int
-	stateChecked                                                          bool
-	tempDir                                                               string
-	cleanOnce                                                             sync.Once
-	permMu                                                                sync.Mutex
-	allowedTools                                                          map[string]bool
+	binary, workspace, model, agent, sessionID, permissionMode string
+	envFP                                                      poolEnvFingerprint
+	seq, contextWindow                                         int
+	stateChecked                                               bool
+	tempDir                                                    string
+	cleanOnce                                                  sync.Once
+	permMu                                                     sync.Mutex
+	allowedTools                                               map[string]bool
 }
 type piPlanItem struct {
 	Content    string `json:"content"`
@@ -505,11 +506,115 @@ func (h *PiHarness) effectiveBinary() string {
 	}
 	return envOr("PI_BIN", "pi")
 }
-func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), error) {
-	bot, bin, envDigest := opts.Bot, h.effectiveBinary(), poolEnvDigest(opts)
+func (h *PiHarness) resolveSessionDir(opts RunOptions) string {
+	if opts.ProbeMode {
+		return filepath.Join(opts.Bot.Workspace, ".pi-sessions")
+	}
+	if override := lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR"}, opts); override != "" {
+		return override
+	}
+	if agentOverride := lookupConfigDirOverride([]string{"PI_CODING_AGENT_DIR"}, opts); agentOverride != "" {
+		return filepath.Join(agentOverride, "sessions")
+	}
+	return filepath.Join(effectiveHarnessStateDir(h.stateDir, "pi"), "sessions")
+}
+
+func piSessionScan(sessionDir, sid string) (hasAnyJSONL bool, foundSID bool) {
+	if sessionDir == "" {
+		return false, false
+	}
+	entries, err := os.ReadDir(sessionDir)
+	if err != nil {
+		return false, false
+	}
+	seen := 0
+	const maxEntries = 512
+	checkName := func(name string) {
+		if !strings.HasSuffix(name, ".jsonl") {
+			return
+		}
+		hasAnyJSONL = true
+		if sid != "" && (name == sid+".jsonl" || strings.Contains(name, sid)) {
+			foundSID = true
+		}
+	}
+	for _, ent := range entries {
+		seen++
+		if seen > maxEntries {
+			break
+		}
+		if ent.IsDir() {
+			subEntries, serr := os.ReadDir(filepath.Join(sessionDir, ent.Name()))
+			if serr != nil {
+				continue
+			}
+			for _, sub := range subEntries {
+				seen++
+				if seen > maxEntries {
+					break
+				}
+				if !sub.IsDir() {
+					checkName(sub.Name())
+				}
+				if hasAnyJSONL && (sid == "" || foundSID) {
+					return hasAnyJSONL, foundSID
+				}
+			}
+			continue
+		}
+		checkName(ent.Name())
+		if hasAnyJSONL && (sid == "" || foundSID) {
+			return hasAnyJSONL, foundSID
+		}
+	}
+	return hasAnyJSONL, foundSID
+}
+
+func (h *PiHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	if h.pool.has(bot.ID, func(p *piProc) bool { return p.sessionID == sid }) {
+		return true
+	}
+	sessDir := h.resolveSessionDir(RunOptions{Bot: bot})
+	if sessDir == "" {
+		return true
+	}
+	_, found := piSessionScan(sessDir, sid)
+	return found
+}
+
+func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), poolAcquireInfo, error) {
+	bot, bin, envFP := opts.Bot, h.effectiveBinary(), computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	reqModel, reqAgent, permMode := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent), EffectivePermissionMode(opts)
-	return h.pool.acquire(bot.ID, func(p *piProc) bool {
-		return p.binary == bin && p.workspace == bot.Workspace && sessionID != "" && p.sessionID == sessionID && p.permissionMode == permMode && p.envDigest == envDigest && p.agent == reqAgent && !(reqModel == "" && strings.TrimSpace(p.model) != "")
+	return h.pool.acquireObserved(bot.ID, func(p *piProc) (bool, string, string) {
+		if p.binary != bin {
+			return false, "binary_changed", ""
+		}
+		if p.workspace != bot.Workspace {
+			return false, "workspace_changed", ""
+		}
+		if sessionID == "" || p.sessionID != sessionID {
+			return false, "session_changed", ""
+		}
+		if p.permissionMode != permMode {
+			return false, "permission_mode_changed", ""
+		}
+		if p.agent != reqAgent {
+			return false, "agent_changed", ""
+		}
+		if reqModel == "" && strings.TrimSpace(p.model) != "" {
+			return false, "model_reset", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+		}
+		return true, "", ""
 	},
 		func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) },
 	)
@@ -517,13 +622,20 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
 	bot, avoidMutation, strict, textOnly := opts.Bot, shouldAvoidWorkspaceMutation(opts), isStrictHarnessIsolation(opts), opts.isTextOnly()
 	permMode := EffectivePermissionMode(opts)
+	if !ephemeral && !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
+		if sessDir := h.resolveSessionDir(opts); sessDir != "" {
+			if hasAny, found := piSessionScan(sessDir, sessionID); hasAny && !found {
+				return nil, WrapSessionResumeUnavailable("pi", sessionID, "file_not_found", nil)
+			}
+		}
+	}
 	var isoAgentDir, isoSessionDir, tempDir string
 	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
 		if !ephemeral && !opts.ProbeMode && lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
-			sessDir := filepath.Join(effectiveHarnessStateDir(h.stateDir, "pi"), "sessions")
+			sessDir := h.resolveSessionDir(opts)
 			if err := os.MkdirAll(sessDir, 0o700); err == nil {
 				isoSessionDir = sessDir
 			}
@@ -611,7 +723,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, envDigest: poolEnvDigest(opts), tempDir: tempDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP), tempDir: tempDir}, nil
 }
 func piAgentDir(opts RunOptions) string {
 	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
@@ -769,6 +881,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	var sessionID string
 	var p *piProc
 	var release func()
+	var acqInfo poolAcquireInfo
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if opts.Ephemeral {
@@ -790,7 +903,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		if sessionID = opts.SessionID; sessionID == "" {
 			sessionID = newUUID()
 		}
-		if p, release, err = h.proc(opts, sessionID); err != nil {
+		if p, release, acqInfo, err = h.proc(opts, sessionID); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -805,6 +918,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	initModelArg, _ := splitPiModelThinking(bot.Model)
 	initProv, initModel := splitProviderModel(initModelArg)
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
+	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	if bot.Model != "" && bot.Model != p.model {
 		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
 		if thinkingLevel == "" {

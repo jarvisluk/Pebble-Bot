@@ -539,13 +539,16 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	var err error
 	if sid != "" {
 		params["sessionId"] = sid
-		skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume && c.agentCaps.LoadSession
+		skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume
+		if skipResume && !c.agentCaps.LoadSession {
+			return "", nil, WrapSessionResumeUnavailable("dsh", sid, "method_unsupported", nil)
+		}
 		loaded := false
 		if !skipResume {
 			if raw, err = c.request(ctx, "session/resume", params); err == nil {
 				loaded = true
 			} else {
-				if fallback, retErr := classifyACPResumeError(sid, err); !fallback {
+				if fallback, retErr := classifyACPResumeErrorFor("dsh", sid, err); !fallback {
 					return "", nil, retErr
 				}
 			}
@@ -554,7 +557,7 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 			if raw, err = c.request(ctx, "session/load", params); err == nil {
 				loaded = true
 			} else {
-				if fallback, retErr := classifyACPResumeError(sid, err); !fallback {
+				if fallback, retErr := classifyACPResumeErrorFor("dsh", sid, err); !fallback {
 					return "", nil, retErr
 				}
 				log.Printf("[dsh] session/load unsupported for %s (bot %s), starting a new session: %v", sid, opts.Bot.ID, err)

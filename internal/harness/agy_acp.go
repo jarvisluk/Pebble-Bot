@@ -103,11 +103,30 @@ func probeLegacyStreamJSON(line []byte) error {
 	}
 	return nil
 }
-func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions, skipPerms bool) (*agyACPProc, func(), error) {
+func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions, skipPerms bool) (*agyACPProc, func(), poolAcquireInfo, error) {
 	bot := opts.Bot
-	agent, envDigest := strings.TrimSpace(bot.Agent), poolEnvDigest(opts)
-	return h.acpPool.acquire(bot.ID, func(p *agyACPProc) bool {
-		return p.binary == bin && p.workspace == bot.Workspace && p.skipPerms == skipPerms && p.agent == agent && p.envDigest == envDigest && opts.SessionID != "" && p.sessionID == opts.SessionID
+	agent := strings.TrimSpace(bot.Agent)
+	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
+	return h.acpPool.acquireObserved(bot.ID, func(p *agyACPProc) (bool, string, string) {
+		if p.binary != bin {
+			return false, "binary_changed", ""
+		}
+		if p.workspace != bot.Workspace {
+			return false, "workspace_changed", ""
+		}
+		if p.skipPerms != skipPerms {
+			return false, "permission_mode_changed", ""
+		}
+		if p.agent != agent {
+			return false, "agent_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+		}
+		if opts.SessionID == "" || p.sessionID != opts.SessionID {
+			return false, "session_changed", ""
+		}
+		return true, "", ""
 	},
 		func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) },
 	)
@@ -144,7 +163,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	ap := &agyACPProc{acpClient: newACPClient(lp, bot.Workspace, "agy acp", probeLegacyStreamJSON), binary: bin, skipPerms: skipPerms, agent: agent, geminiDir: iso.dir, tempDir: iso.tempDir}
-	ap.envDigest = poolEnvDigest(opts)
+	ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	if err := ap.initialize(ctx); err != nil {
 		ap.kill()
 		if errors.Is(err, errLegacyStreamJSON) {
@@ -251,6 +270,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	var p *agyACPProc
 	var release func()
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
+	var acqInfo poolAcquireInfo
 	if unpooled {
 		if p, release, err = h.acpPool.acquireUnpooled(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) }); err != nil {
 			if ctx.Err() != nil {
@@ -263,7 +283,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		}
 		defer release()
 	} else {
-		if p, release, err = h.acpProcFor(ctx, bin, opts, skipPerms); err != nil {
+		if p, release, acqInfo, err = h.acpProcFor(ctx, bin, opts, skipPerms); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -344,6 +364,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: inferAgyProvider(resolvedModel), Model: resolvedModel}, text, usage, started)
 	outRes.Tools = acc.tools
+	applyPoolAcquireInfo(outRes, opts.SessionID, acqInfo)
 	return outRes, false, nil
 }
 func (h *AgyHarness) CleanupSession(ctx context.Context, sessionID string) error {

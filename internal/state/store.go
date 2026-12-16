@@ -37,6 +37,7 @@ type SessionRecord struct {
 	ContextWindowTokens     int     `json:"contextWindowTokens,omitempty"`
 	LastCacheTouchAt        string  `json:"lastCacheTouchAt,omitempty"`
 	LastCacheTTLSec         int     `json:"lastCacheTtlSec,omitempty"`
+	OwnerHost               string  `json:"ownerHost,omitempty"`
 	EffectiveTTLSec         int     `json:"effectiveTtlSec,omitempty"`
 	EffectiveTTLSource      string  `json:"effectiveTtlSource,omitempty"`
 }
@@ -180,8 +181,8 @@ func NewStore(filePath string) (*Store, error) {
 		s.readDB = readDB
 	}
 	s.stmtInsertMessage, _ = db.Prepare(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	s.stmtTouchSession, _ = db.Prepare(`
 		UPDATE sessions
@@ -202,6 +203,12 @@ func (s *Store) reader() *sql.DB {
 }
 func (s *Store) ReadDB() *sql.DB { return s.reader() }
 func (s *Store) DBPath() string  { return s.dbPath }
+func (s *Store) HostID() string {
+	if s == nil {
+		return ""
+	}
+	return s.GetOrCreateHostID("")
+}
 func (s *Store) Close() error {
 	if s == nil {
 		return nil

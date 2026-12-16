@@ -143,6 +143,7 @@ type ChatMessage struct {
 	OriginHost             string                 `json:"originHost,omitempty"`
 	Steered                bool                   `json:"steered,omitempty"`
 	BotReadAt              string                 `json:"botReadAt,omitempty"`
+	ColdReason             ColdReason             `json:"coldReason,omitempty"`
 	CreatedAt              string                 `json:"createdAt"`
 }
 type MessageStore struct {

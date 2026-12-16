@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -35,8 +34,8 @@ type codexAppProc struct {
 	acpTurnState
 	binary, workspace, threadID, model, effort, agent, appliedModel, provider, serverName, serverVersion, permissionMode string
 	workspaceSandbox, fastMode                                                                                           bool
-	envDigest                                                                                                    string
-	readOnlyPaths                                                                                                map[string]struct{}
+	envFP                                                                                                                poolEnvFingerprint
+	readOnlyPaths                                                                                                        map[string]struct{}
 	needsInstructions, hasTotalBaseline                                                                          bool
 	prevTotalInput, prevTotalOutput, prevTotalCacheRead                                                          int
 	nextID                                                                                                       atomic.Int64
@@ -67,15 +66,46 @@ func (p *codexAppProc) kill() {
 		}
 	})
 }
-func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), error) {
-	bot, mode, envDigest := opts.Bot, EffectivePermissionMode(opts), poolEnvDigest(opts)
+func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptions) (*codexAppProc, func(), poolAcquireInfo, error) {
+	bot, mode := opts.Bot, EffectivePermissionMode(opts)
+	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 	_, effort, fastMode := resolveCodexModelOptions(bot)
 	agent, explicitDefault := strings.TrimSpace(bot.Agent), strings.EqualFold(strings.TrimSpace(bot.Model), "default")
-	return h.pool.acquire(bot.ID, func(p *codexAppProc) bool {
+	return h.pool.acquireObserved(bot.ID, func(p *codexAppProc) (bool, string, string) {
 		if explicitDefault && p.model != "" {
-			return false
+			return false, "model_reset", ""
 		}
-		return p.binary == bin && p.workspace == bot.Workspace && p.effort == effort && p.fastMode == fastMode && p.agent == agent && opts.SessionID != "" && p.threadID == opts.SessionID && p.permissionMode == mode && p.workspaceSandbox == opts.WorkspaceSandbox && p.envDigest == envDigest && p.coversReadOnlyPaths(opts.ReadOnlyPaths)
+		if p.binary != bin {
+			return false, "binary_changed", ""
+		}
+		if p.workspace != bot.Workspace {
+			return false, "workspace_changed", ""
+		}
+		if p.effort != effort {
+			return false, "effort_changed", ""
+		}
+		if p.fastMode != fastMode {
+			return false, "fast_mode_changed", ""
+		}
+		if p.agent != agent {
+			return false, "agent_changed", ""
+		}
+		if opts.SessionID == "" || p.threadID != opts.SessionID {
+			return false, "session_changed", ""
+		}
+		if p.permissionMode != mode {
+			return false, "permission_mode_changed", ""
+		}
+		if p.workspaceSandbox != opts.WorkspaceSandbox {
+			return false, "workspace_sandbox_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+		}
+		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+			return false, "read_only_paths_changed", ""
+		}
+		return true, "", ""
 	},
 		func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, false) },
 	)
@@ -121,7 +151,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		iso.cleanup()
 		return nil, err
 	}
-	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envDigest: poolEnvDigest(opts), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -188,11 +218,14 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				err = formatACPTimeoutError("codex app-server", "thread/resume", codexSessionOpenTimeout, p.stderr.String(), err)
 			}
-			if fallback, retErr := classifyACPResumeError(opts.SessionID, err); !fallback {
-				return retErr
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
 			}
-			log.Printf("[codex] thread/resume %s unsupported, starting new thread: %v", opts.SessionID, err)
-			res = nil
+			switch ClassifyError(err, p.stderr.String()).Kind {
+			case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindTimeout, ErrorKindCancelled:
+				return err
+			}
+			return WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", err)
 		} else {
 			p.threadID = opts.SessionID
 		}

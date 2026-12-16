@@ -145,16 +145,26 @@ func (h *ACPHarness) resolveBinary() (string, error) {
 	}
 	return "", fmt.Errorf("no binary configured for harness %q", h.opts.Kind)
 }
-func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), error) {
-	bot, wantAuto, envDigest := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto, poolEnvDigest(opts)
-	return h.pool.acquire(bot.ID, func(p *acpProc) bool {
-		if p.workspace != bot.Workspace || opts.SessionID == "" || p.sessionID != opts.SessionID || p.envDigest != envDigest {
-			return false
+func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpProc, func(), poolAcquireInfo, error) {
+	bot, wantAuto := opts.Bot, EffectivePermissionMode(opts) == config.PermissionModeAuto
+	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
+	return h.pool.acquireObserved(bot.ID, func(p *acpProc) (bool, string, string) {
+		if p.workspace != bot.Workspace {
+			return false, "workspace_changed", ""
+		}
+		if opts.SessionID == "" || p.sessionID != opts.SessionID {
+			return false, "session_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
 		}
 		if p.bypassSession != wantAuto {
-			return false
+			return false, "permission_mode_changed", ""
 		}
-		return !(!wantAuto && isACPBypassMode(p.appliedMode))
+		if !wantAuto && isACPBypassMode(p.appliedMode) {
+			return false, "permission_mode_changed", ""
+		}
+		return true, "", ""
 	},
 		func() (*acpProc, error) { return h.startProc(ctx, opts) },
 	)
@@ -186,7 +196,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		return nil, err
 	}
 	ap := &acpProc{acpClient: newACPClient(lp, bot.Workspace, "acp", nil), tempDir: iso.tempDir}
-	if ap.envDigest = poolEnvDigest(opts); EffectivePermissionMode(opts) == config.PermissionModeAuto {
+	if ap.envFP = computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP); EffectivePermissionMode(opts) == config.PermissionModeAuto {
 		ap.bypassSession = true
 	}
 	if err := ap.initialize(ctx); err != nil {
@@ -323,6 +333,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	bot := opts.Bot
 	var p *acpProc
 	var release func()
+	var acqInfo poolAcquireInfo
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
@@ -331,7 +342,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		}
 		defer release()
 	} else {
-		if p, release, err = h.getOrStartProc(ctx, opts); err != nil {
+		if p, release, acqInfo, err = h.getOrStartProc(ctx, opts); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -414,6 +425,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	prov, mod := splitProviderModel(resolvedModel)
 	res := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: prov, Model: mod}, text, usage, started)
 	res.Tools = acc.tools
+	applyPoolAcquireInfo(res, opts.SessionID, acqInfo)
 	return res, nil
 }
 

@@ -39,6 +39,83 @@ func (h *CodexHarness) effectiveBinary() string {
 }
 func (h *CodexHarness) Kind() string  { return "codex" }
 func (h *CodexHarness) Label() string { return "Codex" }
+func (h *CodexHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if !isSafeSessionFileID(sid) {
+		return false
+	}
+	if h.pool.has(bot.ID, func(p *codexAppProc) bool { return p.threadID == sid }) {
+		return true
+	}
+	home := lookupConfigDirOverride([]string{"CODEX_HOME"}, RunOptions{Bot: bot})
+	if home == "" && strings.TrimSpace(h.stateDir) != "" {
+		home = effectiveHarnessStateDir(h.stateDir, "codex")
+	}
+	if home == "" {
+		home = codexConfigDir()
+	}
+	if home == "" {
+		return true
+	}
+	sessRoot := filepath.Join(home, "sessions")
+	info, err := os.Stat(sessRoot)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	const maxEntries = 2000
+	seen := 0
+	found := false
+	capped := false
+	hasAnyJSONL := false
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if found || capped || depth > 4 {
+			return
+		}
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil {
+			return
+		}
+		for _, ent := range entries {
+			seen++
+			if seen > maxEntries {
+				capped = true
+				return
+			}
+			name := ent.Name()
+			if ent.IsDir() {
+				walk(filepath.Join(dir, name), depth+1)
+				if found || capped {
+					return
+				}
+				continue
+			}
+			if strings.HasSuffix(name, ".jsonl") {
+				hasAnyJSONL = true
+				if strings.Contains(name, sid) {
+					found = true
+					return
+				}
+			}
+		}
+	}
+	walk(sessRoot, 0)
+	if found || capped {
+		return true
+	}
+	if !hasAnyJSONL {
+		// If sessions/ is empty but a SQLite store exists in CODEX_HOME, avoid false clears.
+		for _, dbName := range []string{"state.sqlite", "codex.db", "threads.db"} {
+			if st, serr := os.Stat(filepath.Join(home, dbName)); serr == nil && !st.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
 func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true, SupportsNativeSandbox: true}
 }

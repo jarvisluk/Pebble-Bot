@@ -485,10 +485,16 @@ type procEntry[P poolProc] struct {
 	lastUsed time.Time
 	evicted  bool
 }
+type poolAcquireInfo struct {
+	Reused      bool
+	ColdReason  string
+	EvictDetail string
+}
 type procPool[P poolProc] struct {
 	mu           sync.Mutex
 	entries      map[string]*procEntry[P]
 	unpooled     map[P]struct{}
+	lastReapedAt map[string]time.Time
 	idleTTL      *time.Duration
 	reapInterval time.Duration
 	stopReaper   chan struct{}
@@ -583,35 +589,66 @@ func (p *procPool[P]) has(botID string, match func(P) bool) bool {
 	return match == nil || match(e.proc)
 }
 func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() (P, error)) (P, func(), error) {
+	var check func(P) (bool, string, string)
+	if reusable != nil {
+		check = func(proc P) (bool, string, string) {
+			if reusable(proc) {
+				return true, "", ""
+			}
+			return false, "pool_reusable_false", ""
+		}
+	}
+	proc, rel, _, err := p.acquireObserved(botID, check, start)
+	return proc, rel, err
+}
+func (p *procPool[P]) acquireObserved(botID string, check func(P) (ok bool, reason string, detail string), start func() (P, error)) (P, func(), poolAcquireInfo, error) {
 	var old P
 	var hasOld, forceUnpooled bool
+	var info poolAcquireInfo
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		var zero P
-		return zero, nil, errors.New("harness closed")
+		return zero, nil, info, errors.New("harness closed")
 	}
 	if e := p.entries[botID]; e != nil {
 		if e.inUse > 0 {
 			forceUnpooled = true
-		} else if e.proc.alive() && (reusable == nil || reusable(e.proc)) {
-			e.inUse++
-			proc := e.proc
-			p.mu.Unlock()
-			return proc, p.releaseFunc(botID, e), nil
-		} else {
+			info.ColdReason = "pool_busy_unpooled"
+		} else if !e.proc.alive() {
 			old, hasOld = e.proc, true
 			delete(p.entries, botID)
+			info.ColdReason = "proc_dead"
+		} else {
+			ok, reason, detail := true, "", ""
+			if check != nil {
+				ok, reason, detail = check(e.proc)
+			}
+			if ok {
+				e.inUse++
+				delete(p.lastReapedAt, botID)
+				proc := e.proc
+				p.mu.Unlock()
+				return proc, p.releaseFunc(botID, e), poolAcquireInfo{Reused: true}, nil
+			}
+			old, hasOld = e.proc, true
+			delete(p.entries, botID)
+			info.ColdReason = cmp.Or(reason, "pool_evicted")
+			info.EvictDetail = detail
 		}
+	} else if _, wasReaped := p.lastReapedAt[botID]; wasReaped {
+		delete(p.lastReapedAt, botID)
+		info.ColdReason = "proc_idle_reaped"
 	}
 	p.mu.Unlock()
 	if hasOld {
+		log.Printf("[harness] pool evict key=%s reason=%s detail=%s", botID, info.ColdReason, info.EvictDetail)
 		old.kill()
 	}
 	proc, err := start()
 	if err != nil {
 		var zero P
-		return zero, nil, err
+		return zero, nil, info, err
 	}
 	var replaced P
 	var hasReplaced bool
@@ -620,32 +657,34 @@ func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() 
 		p.mu.Unlock()
 		proc.kill()
 		var zero P
-		return zero, nil, errors.New("harness closed")
+		return zero, nil, info, errors.New("harness closed")
 	}
 	if forceUnpooled {
 		p.trackUnpooledLocked(proc)
 		p.mu.Unlock()
-		return proc, p.unpooledReleaseFunc(proc), nil
+		return proc, p.unpooledReleaseFunc(proc), info, nil
 	}
 	if p.entries == nil {
 		p.entries = make(map[string]*procEntry[P])
 	}
 	if prev := p.entries[botID]; prev != nil {
 		if prev.inUse > 0 {
+			info.ColdReason = cmp.Or(info.ColdReason, "pool_busy_unpooled")
 			p.trackUnpooledLocked(proc)
 			p.mu.Unlock()
-			return proc, p.unpooledReleaseFunc(proc), nil
+			return proc, p.unpooledReleaseFunc(proc), info, nil
 		}
 		replaced, hasReplaced = prev.proc, true
 	}
 	entry := &procEntry[P]{proc: proc, inUse: 1, lastUsed: time.Now()}
 	p.entries[botID] = entry
+	delete(p.lastReapedAt, botID)
 	p.ensureReaperLocked()
 	p.mu.Unlock()
 	if hasReplaced {
 		replaced.kill()
 	}
-	return proc, p.releaseFunc(botID, entry), nil
+	return proc, p.releaseFunc(botID, entry), info, nil
 }
 func (p *procPool[P]) releaseFunc(botID string, entry *procEntry[P]) func() {
 	var once sync.Once
@@ -698,6 +737,10 @@ func (p *procPool[P]) reapIdle(now time.Time) {
 		if e.inUse == 0 && now.Sub(e.lastUsed) >= ttl {
 			toKill = append(toKill, e.proc)
 			delete(p.entries, id)
+			if p.lastReapedAt == nil {
+				p.lastReapedAt = make(map[string]time.Time)
+			}
+			p.lastReapedAt[id] = now
 		}
 	}
 	p.mu.Unlock()
@@ -714,6 +757,7 @@ func (p *procPool[P]) popMatching(match func(P) bool) []P {
 			continue
 		}
 		delete(p.entries, id)
+		delete(p.lastReapedAt, id)
 		if e.inUse > 0 {
 			e.evicted = true
 			p.trackUnpooledLocked(e.proc)
@@ -729,6 +773,7 @@ func (p *procPool[P]) drop(botID string, target P) {
 	if e := p.entries[botID]; e != nil && e.proc == target {
 		delete(p.entries, botID)
 	}
+	delete(p.lastReapedAt, botID)
 	delete(p.unpooled, target)
 	p.mu.Unlock()
 	target.kill()
@@ -745,6 +790,7 @@ func (p *procPool[P]) clear() {
 			toKill = append(toKill, e.proc)
 		}
 	}
+	clear(p.lastReapedAt)
 	p.mu.Unlock()
 	killAndWaitProcs(toKill)
 }
@@ -762,6 +808,7 @@ func (p *procPool[P]) close() {
 		toKill = append(toKill, proc)
 		delete(p.unpooled, proc)
 	}
+	clear(p.lastReapedAt)
 	p.mu.Unlock()
 	if stop != nil {
 		close(stop)

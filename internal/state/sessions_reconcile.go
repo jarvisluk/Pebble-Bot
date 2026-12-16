@@ -20,9 +20,14 @@ type activeSessionCand struct {
 	turnCount    int
 	createdAt    string
 	lastActiveAt string
+	hasInFlight  bool
+	localWarm    bool
 }
 
 func isBetterActiveSession(a, b activeSessionCand) bool {
+	if a.hasInFlight != b.hasInFlight {
+		return a.hasInFlight
+	}
 	aHasTurns := a.turnCount > 0
 	bHasTurns := b.turnCount > 0
 	if aHasTurns != bHasTurns {
@@ -30,6 +35,9 @@ func isBetterActiveSession(a, b activeSessionCand) bool {
 	}
 	if a.lastActiveAt != b.lastActiveAt {
 		return a.lastActiveAt > b.lastActiveAt
+	}
+	if a.localWarm != b.localWarm {
+		return a.localWarm
 	}
 	if a.turnCount != b.turnCount {
 		return a.turnCount > b.turnCount
@@ -83,18 +91,28 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 		return 0, nil
 	}
 	rows, err := tx.Query(`
-		SELECT id, turn_count, created_at, last_active_at
-		FROM sessions
-		WHERE bot_id = ? AND status = 'active'
-	`, botID)
+		SELECT s.id, s.turn_count, s.created_at, s.last_active_at,
+		       s.runtime_session_id,
+		       EXISTS(
+		           SELECT 1 FROM inflight_runs r
+		           WHERE r.session_id = s.id AND r.status = ?
+		       ) AS has_inflight,
+		       EXISTS(
+		           SELECT 1 FROM harness_bindings b
+		           WHERE b.owner_kind = ? AND b.owner_id = s.id AND b.runtime_session_id != ''
+		       ) AS has_local_binding
+		FROM sessions s
+		WHERE s.bot_id = ? AND s.status = 'active'
+	`, InFlightStatusRunning, HarnessBindingOwnerSession, botID)
 	if err != nil {
 		return 0, err
 	}
 	var cands []activeSessionCand
 	for rows.Next() {
 		var c activeSessionCand
-		var rawCreated, rawLast string
-		if err := rows.Scan(&c.id, &c.turnCount, &rawCreated, &rawLast); err != nil {
+		var rawCreated, rawLast, runtimeID string
+		var hasInFlightInt, hasLocalBindingInt int
+		if err := rows.Scan(&c.id, &c.turnCount, &rawCreated, &rawLast, &runtimeID, &hasInFlightInt, &hasLocalBindingInt); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
@@ -103,6 +121,8 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 		if c.lastActiveAt == "" {
 			c.lastActiveAt = c.createdAt
 		}
+		c.hasInFlight = hasInFlightInt != 0
+		c.localWarm = strings.TrimSpace(runtimeID) != "" || hasLocalBindingInt != 0
 		cands = append(cands, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -122,6 +142,10 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 	winner := cands[0]
 	superseded := 0
 	for _, loser := range cands[1:] {
+		// Hard invariant: never supersede an active session with an in-flight local turn.
+		if loser.hasInFlight {
+			continue
+		}
 		ended := supersededEndedAt(winner.lastActiveAt, loser.createdAt, loser.lastActiveAt, now)
 		res, err := tx.Exec(`
 			UPDATE sessions
@@ -133,6 +157,13 @@ func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			superseded += int(n)
+			// Keep loser's harness_bindings intact and mark the remote winner so the
+			// next turn on this host records cross_host_superseded as its cold reason.
+			if loser.localWarm && !winner.localWarm {
+				if err := setPendingColdReasonTx(tx, botID, winner.id, ColdReasonCrossHostSuperseded); err != nil {
+					return superseded, err
+				}
+			}
 		}
 	}
 	return superseded, nil

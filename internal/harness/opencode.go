@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 type OpenCodeHarness struct {
@@ -50,10 +53,24 @@ type ocServer struct {
 	down                     chan struct{}
 	downOnce                 sync.Once
 	tempDir, poolKey, isoKey string
+	readOnlyPaths            map[string]struct{}
+	envFP                    poolEnvFingerprint
 	resyncMu                 sync.Mutex
 	resyncCh                 chan struct{}
 	subsMu                   sync.Mutex
 	subs                     map[string]*ocSub
+}
+
+func (s *ocServer) coversReadOnlyPaths(paths []string) bool {
+	for _, dir := range paths {
+		if dir = strings.TrimSpace(dir); dir == "" {
+			continue
+		}
+		if _, ok := s.readOnlyPaths[dir]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *ocServer) markDown() { s.downOnce.Do(func() { close(s.down) }) }
@@ -117,6 +134,71 @@ func (h *OpenCodeHarness) effectiveDBPath() string {
 		return p
 	}
 	return defaultIsolatedOpenCodeDBPath()
+}
+func (h *OpenCodeHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if h == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	if _, ok := h.applied.Load(sid); ok {
+		return true
+	}
+	var srv *ocServer
+	if raw, ok := h.sessionSrv.Load(sid); ok {
+		if s, _ := raw.(*ocServer); s != nil && !s.isDown() {
+			srv = s
+		}
+	}
+	if srv == nil {
+		h.mu.Lock()
+		if h.server != nil && !h.server.isDown() {
+			srv = h.server
+		}
+		h.mu.Unlock()
+	}
+	if srv != nil && srv.baseURL != "" {
+		api := ocAPI{base: srv.baseURL, pw: srv.password, client: h.httpClient}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		code, err := api.do(ctx, http.MethodGet, "/api/session/"+sid, nil, nil)
+		cancel()
+		if err == nil && code >= 200 && code < 300 {
+			return true
+		}
+		if code == http.StatusNotFound {
+			return false
+		}
+	}
+	dbPath := strings.TrimSpace(bot.Env["OPENCODE_DB"])
+	if dbPath == "" {
+		dbPath = strings.TrimSpace(os.Getenv("OPENCODE_DB"))
+	}
+	if dbPath == "" {
+		dbPath = h.effectiveDBPath()
+	}
+	if dbPath == "" {
+		return true
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil || info.IsDir() {
+		return true
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_busy_timeout=500")
+	if err != nil {
+		return true
+	}
+	defer func() { _ = db.Close() }()
+	var found int
+	qerr := db.QueryRow("SELECT 1 FROM session WHERE id = ? LIMIT 1", sid).Scan(&found)
+	if qerr == nil {
+		return true
+	}
+	if errors.Is(qerr, sql.ErrNoRows) {
+		return false
+	}
+	return true
 }
 func (h *OpenCodeHarness) opencodeEnv(extra map[string]string) []string {
 	merged := make(map[string]string, len(extra)+2)
@@ -600,12 +682,9 @@ func opencodeIsolatedPoolKey(opts RunOptions) string {
 	writePart("skip", fmt.Sprint(opts.SkipWorkspaceWrites))
 	writePart("role", opts.mcpRole())
 	writePart("task", opencodeTaskIDFromOpts(opts))
-	writePart("env", poolEnvDigest(opts))
+	writePart("env", computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP).Digest)
 	for _, arg := range opts.MCPCommand {
 		writePart("mcp", arg)
-	}
-	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
-		writePart("ro", dir)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
@@ -617,20 +696,36 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 	if taskID := opencodeTaskIDFromOpts(opts); taskID != "" {
 		poolKey = "task:" + taskID
 	}
+	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	isoKey := opencodeIsolatedPoolKey(opts)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return nil, nil, errors.New("opencode harness closed")
 	}
-	if existing := h.isoPool[poolKey]; existing != nil && !existing.isDown() && existing.isoKey == isoKey {
+	if existing := h.isoPool[poolKey]; existing != nil && !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 		h.mu.Unlock()
 		return existing, func() {}, nil
+	} else if existing != nil {
+		reason, detail := "iso_key_changed", ""
+		if existing.isDown() {
+			reason = "proc_dead"
+		} else if existing.envFP.Digest != envFP.Digest {
+			reason = "pool_env_digest_changed"
+			detail = strings.Join(diffPoolEnvFingerprint(existing.envFP, envFP), ",")
+		} else if !existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+			reason = "read_only_paths_changed"
+		}
+		log.Printf("[harness] pool evict key=%s reason=%s detail=%s", poolKey, reason, detail)
 	}
 	h.mu.Unlock()
 	srv, release, err := h.startIsolatedServer(ctx, opts)
 	if err != nil {
 		return nil, nil, err
+	}
+	roSet := make(map[string]struct{}, len(opts.ReadOnlyPaths))
+	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
+		roSet[dir] = struct{}{}
 	}
 	var replaced *ocServer
 	h.mu.Lock()
@@ -643,7 +738,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		h.isoPool = make(map[string]*ocServer)
 	}
 	if existing := h.isoPool[poolKey]; existing != nil && existing != srv {
-		if !existing.isDown() && existing.isoKey == isoKey {
+		if !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			h.mu.Unlock()
 			release()
 			return existing, func() {}, nil
@@ -651,7 +746,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		replaced = existing
 		delete(h.isolated, existing)
 	}
-	srv.poolKey, srv.isoKey = poolKey, isoKey
+	srv.poolKey, srv.isoKey, srv.readOnlyPaths, srv.envFP = poolKey, isoKey, roSet, envFP
 	h.isoPool[poolKey] = srv
 	h.mu.Unlock()
 	if replaced != nil {

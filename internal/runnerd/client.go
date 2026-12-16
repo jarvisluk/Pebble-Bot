@@ -703,6 +703,9 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 			}
 			msg := strings.TrimSpace(f.Error)
 			msg = cmp.Or(msg, "runner turn failed")
+			if f.ErrorCode == ErrorCodeSessionResumeUnavailable {
+				return f.Result, fmt.Errorf("%w: %s", harness.ErrSessionResumeUnavailable, msg)
+			}
 			return f.Result, errors.New(msg)
 		}
 	}

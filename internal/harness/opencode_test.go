@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -322,8 +323,9 @@ func TestOpenCodeSkipsPreflightAndRecoversOn404(t *testing.T) {
 	tbMust(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "second"})))
 	tbGotEq(t, sessionGetCount.Load(), 0, "expected 0 preflight GET /api/session calls for known session, got %d")
 	dropFirstSession.Store(true)
-	res3 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "third"}))(t, "expected 404 recovery to succeed, got %v")
-	tbFailIf(t, res3.SessionID != "ses_2" || res3.Text != "recovered", "unexpected recovery result: %+v", res3)
+	_, err3 := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "third"})
+	tbFailIf(t, !errors.Is(err3, ErrSessionResumeUnavailable), "expected ErrSessionResumeUnavailable on 404, got %v", err3)
+	tbGotEq(t, sessionCreateCount.Load(), 1, "404 must not silently create a new session, got %d creates")
 }
 func TestOpenCodeListCommandsAndAgentsArrayAndLocalFallback(t *testing.T) {
 	home := t.TempDir()

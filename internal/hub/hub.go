@@ -468,6 +468,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	var startupRecoveryPlan startupRecoveryPlan
 	if store != nil {
+		h.loadPersistedBotTokens()
 		startupRecoveryPlan = h.prepareInFlightStartupSettlement()
 	}
 	h.nodes = node.NewRegistry(func() {

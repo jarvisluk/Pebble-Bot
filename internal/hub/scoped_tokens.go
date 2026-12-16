@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/state"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -140,6 +141,50 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	h.scopedTokensMu.Unlock()
 	return tok
 }
+func (h *Hub) loadPersistedBotTokens() {
+	if h == nil || h.store == nil {
+		return
+	}
+	recs, err := h.store.ListBotScopedTokens()
+	if err != nil || len(recs) == 0 {
+		return
+	}
+	configured := make(map[string]bool)
+	if h.cfg != nil {
+		for _, b := range h.cfg.Bots {
+			if id := strings.TrimSpace(b.ID); id != "" {
+				configured[id] = true
+			}
+		}
+	}
+	var orphans []string
+	h.scopedTokensMu.Lock()
+	if h.botScopedTokens == nil {
+		h.botScopedTokens = make(map[string]string)
+	}
+	if h.scopedTokens == nil {
+		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
+	}
+	for _, rec := range recs {
+		botID := strings.TrimSpace(rec.BotID)
+		tok := strings.TrimSpace(rec.Token)
+		if botID == "" || !configured[botID] {
+			if botID != "" {
+				orphans = append(orphans, botID)
+			}
+			continue
+		}
+		if tok == "" {
+			continue
+		}
+		h.botScopedTokens[botID] = tok
+		h.scopedTokens[hashScopedToken(tok)] = ScopedTokenClaims{BotID: botID, DynamicApprove: true}
+	}
+	h.scopedTokensMu.Unlock()
+	for _, botID := range orphans {
+		_ = h.store.DeleteBotScopedToken(botID)
+	}
+}
 func (h *Hub) GetOrIssueBotToken(botID string) string {
 	if botID = strings.TrimSpace(botID); h == nil || botID == "" {
 		return ""
@@ -152,6 +197,12 @@ func (h *Hub) GetOrIssueBotToken(botID string) string {
 		}
 	}
 	h.scopedTokensMu.RUnlock()
+	var persistedTok string
+	if h.store != nil {
+		if rec, ok, err := h.store.GetBotScopedToken(botID); err == nil && ok {
+			persistedTok = strings.TrimSpace(rec.Token)
+		}
+	}
 	h.scopedTokensMu.Lock()
 	if h.botScopedTokens == nil {
 		h.botScopedTokens = make(map[string]string)
@@ -162,13 +213,25 @@ func (h *Hub) GetOrIssueBotToken(botID string) string {
 			return existing
 		}
 	}
-	tok := generateScopedToken()
+	tok := persistedTok
+	generated := false
+	if tok == "" {
+		tok = generateScopedToken()
+		generated = true
+	}
 	key := hashScopedToken(tok)
 	if h.scopedTokens == nil {
 		h.scopedTokens = make(map[[32]byte]ScopedTokenClaims)
 	}
 	h.scopedTokens[key], h.botScopedTokens[botID] = ScopedTokenClaims{BotID: botID, DynamicApprove: true}, tok
 	h.scopedTokensMu.Unlock()
+	if generated && h.store != nil {
+		_ = h.store.UpsertBotScopedToken(state.BotScopedTokenRecord{
+			BotID:     botID,
+			Token:     tok,
+			TokenHash: HashScopedTokenHex(tok),
+		})
+	}
 	return tok
 }
 func (h *Hub) RotateBotToken(botID string) string {
@@ -189,6 +252,13 @@ func (h *Hub) RotateBotToken(botID string) string {
 	}
 	h.scopedTokens[key], h.botScopedTokens[botID] = ScopedTokenClaims{BotID: botID, DynamicApprove: true}, tok
 	h.scopedTokensMu.Unlock()
+	if h.store != nil {
+		_ = h.store.UpsertBotScopedToken(state.BotScopedTokenRecord{
+			BotID:     botID,
+			Token:     tok,
+			TokenHash: HashScopedTokenHex(tok),
+		})
+	}
 	return tok
 }
 func (h *Hub) RevokeScopedToken(token string) {
@@ -211,6 +281,9 @@ func (h *Hub) RevokeBotToken(botID string) {
 		delete(h.botScopedTokens, botID)
 	}
 	h.scopedTokensMu.Unlock()
+	if h.store != nil {
+		_ = h.store.DeleteBotScopedToken(botID)
+	}
 }
 func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	if h == nil {

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -1109,9 +1110,21 @@ func formatToolCounts(order []string, counts map[string]int) []string {
 	}
 	return out
 }
+type sessionErrorKind int
+
+const (
+	sessionErrNone sessionErrorKind = iota
+	sessionErrMissingRuntime
+	sessionErrContextOverflow
+	sessionErrCorruptHistory
+)
+
 func isMissingRuntimeSessionError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	if errors.Is(err, harness.ErrSessionResumeUnavailable) {
+		return true
 	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "timed out") || strings.Contains(s, "interrupted") {
@@ -1128,27 +1141,42 @@ func isMissingRuntimeSessionError(err error) bool {
 	}
 	return false
 }
-func isFatalSessionError(err error) bool {
+func classifySessionError(err error) sessionErrorKind {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
+		return sessionErrNone
 	}
 	if isMissingRuntimeSessionError(err) {
-		return true
+		return sessionErrMissingRuntime
+	}
+	switch harness.ClassifyError(err, "").Kind {
+	case harness.ErrorKindAuthRequired, harness.ErrorKindUsageLimit, harness.ErrorKindTransient, harness.ErrorKindTimeout, harness.ErrorKindCancelled:
+		return sessionErrNone
 	}
 	s := strings.ToLower(err.Error())
 	if strings.Contains(s, "timed out") || strings.Contains(s, "interrupted") {
-		return false
+		return sessionErrNone
 	}
-	patterns := []string{"context_length_exceeded", "context length exceeded", "maximum context length", "context window", "prompt is too long", "input is too long", "too many tokens"}
-	for _, p := range patterns {
+	for _, p := range []string{"tokens per minute", "tpm", "rate limit", "quota"} {
 		if strings.Contains(s, p) {
-			return true
+			return sessionErrNone
+		}
+	}
+	for _, p := range []string{"context_length_exceeded", "context length exceeded", "maximum context length", "context window", "prompt is too long", "input is too long", "too many tokens"} {
+		if strings.Contains(s, p) {
+			return sessionErrContextOverflow
 		}
 	}
 	if strings.Contains(s, "tool_use") && strings.Contains(s, "tool_result") {
-		return true
+		for _, p := range []string{"without a corresponding", "ids were found without", "must be followed by", "unexpected tool_use_id", "missing tool_result", "mismatch"} {
+			if strings.Contains(s, p) {
+				return sessionErrCorruptHistory
+			}
+		}
 	}
-	return false
+	return sessionErrNone
+}
+func isFatalSessionError(err error) bool {
+	return classifySessionError(err) != sessionErrNone
 }
 
 const maxTransientTurnRetries = 2
@@ -1260,6 +1288,60 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 		h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updated})
 	}
 }
+func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
+	if res.UpdatedMessage != nil {
+		updated := *res.UpdatedMessage
+		h.InvalidateBotStatusCache(updated.BotID)
+		if bridge := h.EventLogBridge(); bridge != nil {
+			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = bridge.RecordMessage(evCtx, updated)
+			evCancel()
+		}
+		h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
+		h.notifyLocalSyncChange("messages", updated.ID)
+	}
+	localHost := strings.TrimSpace(h.HostID())
+	for _, saved := range res.AppendedMessages {
+		if saved.Role == "internal" {
+			continue
+		}
+		h.onSessionMessageAppended(saved)
+		if bridge := h.EventLogBridge(); bridge != nil {
+			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if _, _ = bridge.RecordMessage(evCtx, saved); len(saved.Media) > 0 {
+				if mediaDir := h.MediaDir(); mediaDir != "" {
+					for _, m := range saved.Media {
+						_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
+					}
+				}
+			}
+			evCancel()
+		}
+		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
+		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), localHost) {
+			h.notifyLocalSyncChange("messages", saved.ID)
+		}
+	}
+}
+func marshalTurnOutboxPayload(botID, sessionID, harnessKind string, turnNum int, coldReason state.ColdReason) string {
+	b, err := json.Marshal(struct {
+		BotID      string           `json:"botId"`
+		SessionID  string           `json:"sessionId"`
+		Harness    string           `json:"harness,omitempty"`
+		Turn       int              `json:"turn,omitempty"`
+		ColdReason state.ColdReason `json:"coldReason,omitempty"`
+	}{
+		BotID:      botID,
+		SessionID:  sessionID,
+		Harness:    harnessKind,
+		Turn:       turnNum,
+		ColdReason: coldReason,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
 func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, queuedHarness string, autoCompactBeforeTokens int, rec turnRecoveryMeta) (*harness.TurnResult, error) {
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
@@ -1330,6 +1412,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		mcpEnv["PEBBLE_COORDINATOR_CAN_APPROVE"] = "1"
 	}
 	isAutoCompact, fatalSessionRetried, transientRetries, maxTotalAttempts := isAutoCompactSource(opts), false, 0, maxTransientTurnRetries+2
+	var retryColdReason state.ColdReason
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		gen, isSlashCmd := lane.sessionGen.Load(), strings.HasPrefix(strings.TrimSpace(prompt), "/")
 		var sess state.SessionRecord
@@ -1371,7 +1454,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			binding                   state.HarnessBinding
 			hasBinding                bool
 			effectiveRuntimeSessionID string
+			missingRuntimeCleared     bool
+			crossHostSuperseded       bool
+			pendingColdReason         state.ColdReason
 		)
+		localHost := strings.TrimSpace(h.HostID())
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
 			if hasBinding {
@@ -1382,10 +1469,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else {
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
-		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
-			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
+		if hasBinding && strings.TrimSpace(binding.HostID) != "" && localHost != "" && strings.TrimSpace(binding.HostID) != localHost {
+			log.Printf("[hub] harness binding for bot=%s session=%s harness=%s owned by host %s (local=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, binding.HostID, localHost)
+			crossHostSuperseded = true
 			if h.store != nil && sess.ID != "" && bot.Harness != "" {
-				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
+				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonCrossHostSuperseded)
 				h.InvalidateBotStatusCache(bot.ID)
 				binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
 				if refreshed, ok := h.store.GetSessionByID(sess.ID); ok {
@@ -1395,6 +1483,26 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
 			}
 			effectiveRuntimeSessionID = ""
+		}
+		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
+			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff", effectiveRuntimeSessionID, bot.ID, bot.Harness)
+			missingRuntimeCleared = true
+			if h.store != nil && sess.ID != "" && bot.Harness != "" {
+				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonMissingRuntimeSession)
+				h.InvalidateBotStatusCache(bot.ID)
+				binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+				if refreshed, ok := h.store.GetSessionByID(sess.ID); ok {
+					sess = refreshed
+				}
+			} else {
+				sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
+			}
+			effectiveRuntimeSessionID = ""
+		}
+		if h.store != nil && sess.ID != "" && !crossHostSuperseded && !missingRuntimeCleared && retryColdReason == state.ColdReasonNone {
+			if pr, pErr := h.store.ConsumePendingColdReason(bot.ID, sess.ID); pErr == nil && pr != state.ColdReasonNone {
+				pendingColdReason = pr
+			}
 		}
 		prevExecutedTarget, hasPrevExecuted := resolveLastExecutedTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
 		prevContextTokensForSwitch := sess.LastContextTokens
@@ -1579,7 +1687,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isAutoCompact && effectiveRuntimeSessionID != "" {
-			if lane.projectsContextDeltaNeeded(sess.ID, bot.Harness, effectiveRuntimeSessionID, currentProjCtx) {
+			projDeltaNeeded := false
+			if h.store != nil && hasBinding && strings.TrimSpace(binding.InjectedProjectsDigest) != "" {
+				projDeltaNeeded = strings.TrimSpace(binding.InjectedProjectsDigest) != projectsContextDigest(currentProjCtx)
+			} else {
+				projDeltaNeeded = lane.projectsContextDeltaNeeded(sess.ID, bot.Harness, effectiveRuntimeSessionID, currentProjCtx)
+			}
+			if projDeltaNeeded {
 				var projDelta string
 				if currentProjCtx != "" {
 					projDelta = "[Projects context updated — reference only]\n" + currentProjCtx
@@ -1600,6 +1714,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lane.projCtxMu.Lock()
 			prevSessID, prevHarness, prevTarget, prevDigest := lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest
 			lane.projCtxMu.Unlock()
+			if h.store != nil && hasBinding && effectiveRuntimeSessionID != "" && (strings.TrimSpace(binding.InjectedProjectTarget) != "" || strings.TrimSpace(binding.InjectedProjectDigest) != "") {
+				prevSessID, prevHarness, prevTarget, prevDigest = sess.ID, bot.Harness, strings.TrimSpace(binding.InjectedProjectTarget), strings.TrimSpace(binding.InjectedProjectDigest)
+			}
 			if curTarget != "" {
 				projID, nodeID := config.ParseProjectTarget(curTarget)
 				pctxCtx, pctxCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -1790,64 +1907,114 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			userStopped := errors.Is(context.Cause(ctx), errTurnUserStopped)
 			if resetMidFlight := gen != lane.sessionGen.Load(); resetMidFlight {
-				if res != nil && res.SessionID != "" && h.store != nil {
-					switchedMidFlight := false
-					if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
-						switchedMidFlight = true
+				if h.store != nil {
+					commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: sess.ID}
+					if trackInFlight {
+						commitIn.DeleteInFlightRunID = runID
 					}
-					if !switchedMidFlight {
-						_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
-					}
-					if sess.ID != "" && bot.Harness != "" {
-						seq := binding.LastSyncedSeq
-						if effectiveRuntimeSessionID == "" {
-							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
+					if res != nil && res.SessionID != "" {
+						switchedMidFlight := false
+						if curSess, ok := h.store.GetSessionByID(sess.ID); ok && curSess.Status == "active" && curSess.Harness != "" && curSess.Harness != bot.Harness {
+							switchedMidFlight = true
 						}
-						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastModel: bot.Model, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
+						if !switchedMidFlight {
+							commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt}
+						}
+						if sess.ID != "" && bot.Harness != "" {
+							b := binding
+							b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastModel, b.HostID, b.UpdatedAt = state.HarnessBindingOwnerSession, sess.ID, bot.Harness, res.SessionID, bot.Model, localHost, h.now().UTC().Format(state.FixedWidthUTCFormat)
+							commitIn.Binding = &b
+							commitIn.AdvanceBindingSeq = effectiveRuntimeSessionID == ""
+						}
 					}
-					h.InvalidateBotStatusCache(bot.ID)
+					if userStopped {
+						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", OriginHost: localHost})
+					} else if errors.Is(ctx.Err(), context.Canceled) {
+						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), OriginHost: localHost})
+					}
+					if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
+						if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
+							h.InvalidateBotStatusCache(bot.ID)
+						}
+						h.publishCommittedMessages(commitRes)
+					} else {
+						clearCurrentInFlight()
+					}
+					if usedRunnerd {
+						h.ackRunnerRun(runID)
+					}
+				} else {
+					if userStopped {
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+					} else if errors.Is(ctx.Err(), context.Canceled) {
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
+					}
+					clearCurrentInFlight()
 				}
-				if userStopped {
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
-				} else if errors.Is(ctx.Err(), context.Canceled) {
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
-				}
-				clearCurrentInFlight()
 				return nil, err
 			}
 			if errors.Is(ctx.Err(), context.Canceled) {
-				if res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
-					_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
-					if sess.ID != "" && bot.Harness != "" {
-						seq := binding.LastSyncedSeq
-						if effectiveRuntimeSessionID == "" {
-							seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
+				if h.store != nil {
+					commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: sess.ID}
+					if trackInFlight {
+						commitIn.DeleteInFlightRunID = runID
+					}
+					if res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID {
+						commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt}
+						if sess.ID != "" && bot.Harness != "" {
+							b := binding
+							b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastModel, b.HostID, b.UpdatedAt = state.HarnessBindingOwnerSession, sess.ID, bot.Harness, res.SessionID, bot.Model, localHost, h.now().UTC().Format(state.FixedWidthUTCFormat)
+							commitIn.Binding = &b
+							commitIn.AdvanceBindingSeq = effectiveRuntimeSessionID == ""
 						}
-						_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastModel: bot.Model, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
 					}
-					h.InvalidateBotStatusCache(bot.ID)
-				}
-				if res != nil && strings.TrimSpace(res.Text) != "" {
-					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
-				}
-				if userStopped {
-					var iae *harness.InterruptedAfterError
-					if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
-						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause)})
+					if res != nil && strings.TrimSpace(res.Text) != "" {
+						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "internal", From: "bot:" + bot.ID, Text: res.Text})
 					}
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+					if userStopped {
+						var iae *harness.InterruptedAfterError
+						if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
+							commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause), OriginHost: localHost})
+						}
+						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped", OriginHost: localHost})
+					} else {
+						commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)), OriginHost: localHost})
+					}
+					if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
+						if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
+							h.InvalidateBotStatusCache(bot.ID)
+						}
+						h.publishCommittedMessages(commitRes)
+					} else {
+						clearCurrentInFlight()
+					}
+					if usedRunnerd {
+						h.ackRunnerRun(runID)
+					}
 				} else {
-					h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
+					if res != nil && strings.TrimSpace(res.Text) != "" {
+						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+					}
+					if userStopped {
+						var iae *harness.InterruptedAfterError
+						if errors.As(err, &iae) && strings.TrimSpace(iae.Cause) != "" {
+							h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", iae.Cause)})
+						}
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "system", Text: "Stopped"})
+					} else {
+						h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err))})
+					}
+					clearCurrentInFlight()
 				}
-				clearCurrentInFlight()
 				return nil, err
 			}
 			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
+				retryColdReason = state.ColdReasonResumeFailedFallback
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
-				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
+				_ = h.store.ClearSessionHarnessRuntimeWithReason(sess.ID, bot.Harness, state.ColdReasonResumeFailedFallback)
 				h.InvalidateBotStatusCache(bot.ID)
 				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context", effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
 				clearCurrentInFlight()
@@ -1857,6 +2024,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if !fatalSessionRetried && h.store != nil && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
 				fatalSessionRetried = true
+				retryColdReason = state.ColdReasonContextOverflowReset
 				if res != nil && strings.TrimSpace(res.Text) != "" {
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
@@ -1902,22 +2070,42 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				rec.attachRunID, rec.inFlightRunID = "", ""
 				continue
 			}
-			if !modelSwitch.ModelChanged && res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID && h.store != nil {
-				_, _ = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt})
-				if sess.ID != "" && bot.Harness != "" {
-					seq := binding.LastSyncedSeq
-					if effectiveRuntimeSessionID == "" {
-						seq, _ = h.store.LatestSessionMessageSeq(sess.ID)
-					}
-					_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: res.SessionID, LastSyncedSeq: seq, LastProvider: binding.LastProvider, LastModel: bot.Model, LastContextTokens: binding.LastContextTokens, LastContextWindowTokens: binding.LastContextWindowTokens, LastCacheTouchAt: binding.LastCacheTouchAt, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
+			if h.store != nil {
+				commitIn := state.TurnOutcomeCommit{BotID: bot.ID, SessionID: sess.ID}
+				if trackInFlight {
+					commitIn.DeleteInFlightRunID = runID
 				}
-				h.InvalidateBotStatusCache(bot.ID)
+				if !modelSwitch.ModelChanged && res != nil && res.SessionID != "" && res.SessionID != effectiveRuntimeSessionID {
+					commitIn.TurnUpdate = &state.TurnRecordUpdate{RuntimeSessionID: res.SessionID, Harness: bot.Harness, Model: bot.Model, PromptTitle: prompt}
+					if sess.ID != "" && bot.Harness != "" {
+						b := binding
+						b.OwnerKind, b.OwnerID, b.Harness, b.RuntimeSessionID, b.LastModel, b.HostID, b.UpdatedAt = state.HarnessBindingOwnerSession, sess.ID, bot.Harness, res.SessionID, bot.Model, localHost, h.now().UTC().Format(state.FixedWidthUTCFormat)
+						commitIn.Binding = &b
+						commitIn.AdvanceBindingSeq = effectiveRuntimeSessionID == ""
+					}
+				}
+				if res != nil && strings.TrimSpace(res.Text) != "" {
+					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "internal", From: "bot:" + bot.ID, Text: res.Text})
+				}
+				commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err), OriginHost: localHost})
+				if commitRes, cErr := h.store.CommitTurnOutcome(commitIn); cErr == nil {
+					if commitIn.TurnUpdate != nil || commitIn.Binding != nil {
+						h.InvalidateBotStatusCache(bot.ID)
+					}
+					h.publishCommittedMessages(commitRes)
+				} else {
+					clearCurrentInFlight()
+				}
+				if usedRunnerd {
+					h.ackRunnerRun(runID)
+				}
+			} else {
+				if res != nil && strings.TrimSpace(res.Text) != "" {
+					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+				}
+				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
+				clearCurrentInFlight()
 			}
-			if res != nil && strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
-			}
-			h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
-			clearCurrentInFlight()
 			return nil, err
 		}
 		genChanged := gen != lane.sessionGen.Load()
@@ -1977,8 +2165,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				bindingCacheTTLSec = detectedCacheTTLSec
 			}
 		}
+		var turnUpd state.TurnRecordUpdate
 		if h.store != nil && sess.ID != "" {
-			turnUpd := state.TurnRecordUpdate{PromptTitle: prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: !isAutoCompact}
+			turnUpd = state.TurnRecordUpdate{PromptTitle: prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: !isAutoCompact}
 			if !harnessSwitchedMidFlight {
 				turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens, turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens, res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
 				if modelSwitch.ModelChanged && res.Usage.ContextWindowTokens <= 0 {
@@ -1991,45 +2180,63 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					turnUpd.ClearContextTokens, turnUpd.ClearCacheTouchAt = true, true
 				}
 			}
-			updatedSess, saveErr := h.store.RecordTurnDetail(sess.ID, turnUpd)
-			if saveErr != nil {
-				return res, fmt.Errorf("turn succeeded but failed to persist session: %w", saveErr)
-			}
-			if harnessSwitchedMidFlight || modelSwitchedMidFlight {
-				h.InvalidateBotStatusCache(bot.ID)
-			} else {
-				h.updateCachedBotSession(bot.ID, updatedSess, bot.Harness, bot.Model)
-				if isCompactTurn {
-					bindingCacheTouchAt, bindingCacheTTLSec = "", 0
-				} else {
-					if updatedSess.LastCacheTouchAt != "" {
-						bindingCacheTouchAt = updatedSess.LastCacheTouchAt
-					}
-					if updatedSess.LastCacheTTLSec > 0 {
-						bindingCacheTTLSec = updatedSess.LastCacheTTLSec
-					}
-				}
-			}
 		}
 		if isAutoCompact {
 			res.Tools = tools
-			if strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens})
-			}
-			if h.store != nil && sess.ID != "" && bot.Harness != "" {
-				boundRuntimeID := strings.TrimSpace(res.SessionID)
-				if boundRuntimeID == "" {
-					boundRuntimeID = effectiveRuntimeSessionID
+			if h.store != nil && sess.ID != "" {
+				commitIn := state.TurnOutcomeCommit{
+					BotID:             bot.ID,
+					SessionID:         sess.ID,
+					TurnUpdate:        &turnUpd,
+					EmitOutboxKind:    "turn_committed",
+					EmitOutboxPayload: marshalTurnOutboxPayload(bot.ID, sess.ID, bot.Harness, sess.TurnCount, state.ColdReasonAutoCompacted),
 				}
-				latestSeq, _ := h.store.LatestSessionMessageSeq(sess.ID)
-				if hasBinding && binding.LastSyncedSeq > latestSeq {
-					latestSeq = binding.LastSyncedSeq
+				if trackInFlight {
+					commitIn.DeleteInFlightRunID = runID
 				}
-				compactWindow := res.Usage.ContextWindowTokens
-				if compactWindow <= 0 {
-					compactWindow = prevContextWindowForSwitch
+				if strings.TrimSpace(res.Text) != "" {
+					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
 				}
-				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: boundRuntimeID, LastSyncedSeq: latestSeq, LastProvider: target.Provider, LastModel: modelToSave, LastContextTokens: actualContextTokens, LastContextWindowTokens: compactWindow, LastCacheTouchAt: bindingCacheTouchAt, LastCacheTTLSec: bindingCacheTTLSec, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
+				if bot.Harness != "" {
+					boundRuntimeID := strings.TrimSpace(res.SessionID)
+					if boundRuntimeID == "" {
+						boundRuntimeID = effectiveRuntimeSessionID
+					}
+					compactWindow := res.Usage.ContextWindowTokens
+					if compactWindow <= 0 {
+						compactWindow = prevContextWindowForSwitch
+					}
+					nextBinding := binding
+					nextBinding.OwnerKind = state.HarnessBindingOwnerSession
+					nextBinding.OwnerID = sess.ID
+					nextBinding.Harness = bot.Harness
+					nextBinding.RuntimeSessionID = boundRuntimeID
+					nextBinding.LastProvider = target.Provider
+					nextBinding.LastModel = modelToSave
+					nextBinding.LastContextTokens = actualContextTokens
+					nextBinding.LastContextWindowTokens = compactWindow
+					nextBinding.LastCacheTouchAt = bindingCacheTouchAt
+					nextBinding.LastCacheTTLSec = bindingCacheTTLSec
+					nextBinding.HostID = localHost
+					nextBinding.LastColdReason = state.ColdReasonAutoCompacted
+					nextBinding.UpdatedAt = h.now().UTC().Format(state.FixedWidthUTCFormat)
+					commitIn.Binding = &nextBinding
+					commitIn.AdvanceBindingSeq = true
+				}
+				commitRes, saveErr := h.store.CommitTurnOutcome(commitIn)
+				if saveErr != nil {
+					return res, fmt.Errorf("turn succeeded but failed to persist session: %w", saveErr)
+				}
+				if harnessSwitchedMidFlight || modelSwitchedMidFlight {
+					h.InvalidateBotStatusCache(bot.ID)
+				} else if commitRes.Session != nil {
+					h.updateCachedBotSession(bot.ID, *commitRes.Session, bot.Harness, bot.Model)
+				}
+				if usedRunnerd {
+					h.ackRunnerRun(runID)
+				}
+			} else if strings.TrimSpace(res.Text) != "" {
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
 			}
 			var compactWarmHit *bool
 			if compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness)); firstExact && compactTelemetry && firstTotal > 0 {
@@ -2038,31 +2245,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.finishAutoCompact(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, actualContextTokens, compactWarmHit)
 			return res, nil
-		}
-		if rotatedPrevSessionID != "" {
-			h.indexSessionTurnsAsync(bot.ID, rotatedPrevSessionID)
-			if rotatedPrevTurns >= 3 {
-				h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
-			}
-		}
-		if projCtxTracked {
-			lane.projCtxMu.Lock()
-			if lane.lastProjTarget == "" || lane.lastProjTarget == projCtxTarget {
-				lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest = sess.ID, bot.Harness, projCtxTarget, projCtxDigest
-			}
-			lane.projCtxMu.Unlock()
-		} else if projCtxCleared {
-			lane.clearInjectedProjectContext()
-		}
-		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
-			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstStepContextTokens); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
-				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(completed.DividerMsgUID, *completed); uErr == nil && ok {
-					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
-				}
-			}
-		}
-		if !isCompactTurn {
-			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
 		}
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 		var cacheHitRate *float64
@@ -2077,30 +2259,57 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			rounded := math.Round(rate*10000) / 10000
 			cacheHitRate = &rounded
 		}
-		if sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key(); !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
-			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
-				if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec >= 0 {
-					if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
-						h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
-					}
-				}
+		var coldReason state.ColdReason
+		switch {
+		case retryColdReason == state.ColdReasonResumeFailedFallback:
+			coldReason = state.ColdReasonResumeFailedFallback
+		case retryColdReason == state.ColdReasonContextOverflowReset:
+			coldReason = state.ColdReasonContextOverflowReset
+		case rotatedPrevSessionID != "":
+			coldReason = state.ColdReasonAutoRotated
+		case missingRuntimeCleared:
+			coldReason = state.ColdReasonMissingRuntimeSession
+		case crossHostSuperseded:
+			coldReason = state.ColdReasonCrossHostSuperseded
+		case pendingColdReason != state.ColdReasonNone:
+			coldReason = pendingColdReason
+		case modelSwitch.ForceFreshRuntime || isModelSwitchHandoff:
+			coldReason = state.ColdReasonModelSwitched
+		case handoffKind == handoffSeed:
+			coldReason = state.ColdReasonHarnessSwitched
+		case state.NormalizeColdReason(res.PoolColdReason) != state.ColdReasonNone:
+			coldReason = state.NormalizeColdReason(res.PoolColdReason)
+		case turnNum > 1 && !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
+			coldReason = state.ColdReasonProviderTTLExpired
+		case isFreshSession:
+			coldReason = state.ColdReasonNewSession
+		}
+		if coldReason != state.ColdReasonNone && coldReason != state.ColdReasonNewSession {
+			if detail := strings.TrimSpace(res.PoolEvictDetail); detail != "" {
+				log.Printf("[hub] cold turn bot=%s session=%s harness=%s reason=%s detail=%s", bot.ID, sess.ID, bot.Harness, coldReason, detail)
+			} else {
+				log.Printf("[hub] cold turn bot=%s session=%s harness=%s reason=%s", bot.ID, sess.ID, bot.Harness, coldReason)
 			}
 		}
+		var receiptIDs []string
 		if h.store != nil && (len(pendingReceipts) > 0 || len(pendingTasks) > 0) {
-			receiptIDs := make([]string, 0, len(pendingReceipts)+len(pendingTasks))
+			receiptIDs = make([]string, 0, len(pendingReceipts)+len(pendingTasks))
 			for _, pr := range pendingReceipts {
 				receiptIDs = append(receiptIDs, pr.ID)
 			}
 			for _, pt := range pendingTasks {
 				receiptIDs = append(receiptIDs, pt.ID)
 			}
-			_ = h.store.MarkReceiptsInjected(receiptIDs)
 		}
-		h.commitTerminalContext(terminalCursors)
 		res.Tools = tools
+		var (
+			updateTurnMetaID string
+			updateTurnMeta   *state.MessageTurnMeta
+			appendMsgs       []state.ChatMessage
+		)
 		if opts.FromBotID != "" {
 			if strings.TrimSpace(res.Text) != "" {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 			}
 		} else {
 			sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
@@ -2118,13 +2327,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				agentReplyDurMs = max(int64(0), h.now().UnixMilli()-liveSnap.StartedAt)
 			}
 			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
-				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage})
+				updateTurnMetaID = lastMsgID
+				updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
 			}
 			if trimmedText != "" {
 				if quietMarker := isNoReplyMarker(trimmedText); userVisibleTurn {
 					if sentForReply > 0 {
 						if quietMarker {
-							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
 						} else {
 							dupOfOutbound := false
 							for _, st := range sentTexts {
@@ -2134,89 +2344,214 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								}
 							}
 							if !dupOfOutbound {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 							}
 						}
 					} else {
 						if finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {
-							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
 							if (len(agentReplyTools) > 0 || processTrace != "") && !isSlashCmd {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs})
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: localHost})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 							}
 						} else {
 							if quietMarker {
 								res.Text = finalText
 							}
 							if len(agentReplyTools) > 0 || processTrace != "" {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: localHost})
 							}
-							h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 						}
 					}
 				} else {
-					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
 				}
 			} else if sentForReply == 0 && userVisibleTurn && !isSlashCmd {
-				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 			}
-		}
-		if h.store != nil && sess.ID != "" && bot.Harness != "" {
-			boundRuntimeID := strings.TrimSpace(res.SessionID)
-			if boundRuntimeID == "" {
-				boundRuntimeID = effectiveRuntimeSessionID
-			}
-			syncedSeq, _ := h.store.LatestSessionMessageSeq(sess.ID)
-			if deferHandoffSync {
-				if hasBinding {
-					syncedSeq = binding.LastSyncedSeq
-				} else {
-					syncedSeq = 0
-				}
-			}
-			savedWindow := res.Usage.ContextWindowTokens
-			if savedWindow <= 0 && !modelSwitch.ModelChanged && !modelSwitchedMidFlight {
-				savedWindow = prevContextWindowForSwitch
-			}
-			savedCtx := actualContextTokens
-			if savedCtx == 0 && !isCompactTurn && contextUnknown && !modelSwitch.ForceFreshRuntime {
-				savedCtx = prevContextTokensForSwitch
-			}
-			_ = h.store.UpsertHarnessBinding(state.HarnessBinding{OwnerKind: state.HarnessBindingOwnerSession, OwnerID: sess.ID, Harness: bot.Harness, RuntimeSessionID: boundRuntimeID, LastSyncedSeq: syncedSeq, LastProvider: target.Provider, LastModel: modelToSave, LastContextTokens: savedCtx, LastContextWindowTokens: savedWindow, LastCacheTouchAt: bindingCacheTouchAt, LastCacheTTLSec: bindingCacheTTLSec, UpdatedAt: h.now().UTC().Format(state.FixedWidthUTCFormat)})
-			if !isSlashCmd && !isAutoCompact && boundRuntimeID != "" {
-				lane.recordProjectsContextInjected(sess.ID, bot.Harness, boundRuntimeID, currentProjCtx)
-			}
-		}
-		if !isSlashCmd && !isAutoCompact && sess.ID != "" {
-			h.indexSessionTurnsAsync(bot.ID, sess.ID)
 		}
 		lane.rotateMu.Lock()
 		doRotate, handoff := lane.pendingRotate, lane.pendingHandoff
 		lane.pendingRotate, lane.pendingHandoff = false, ""
 		lane.rotateMu.Unlock()
-		if doRotate && h.store != nil && gen == lane.sessionGen.Load() {
-			if _, archived, _ := h.store.ArchiveSessionByID(sess.ID, "reset", "", handoff); archived {
+		willArchive := doRotate && h.store != nil && gen == lane.sessionGen.Load()
+		boundRuntimeID := strings.TrimSpace(res.SessionID)
+		if boundRuntimeID == "" {
+			boundRuntimeID = effectiveRuntimeSessionID
+		}
+		var nextInjectedProjectTarget, nextInjectedProjectDigest, nextInjectedProjectsDigest string
+		var prevCompactTurn, prevCompactAfterTokens, prevCompactFailures, prevCompactLowGain int
+		var prevCompactAt string
+		if hasBinding && !isFreshSession && handoffKind != handoffSeed && effectiveRuntimeSessionID != "" {
+			nextInjectedProjectTarget = binding.InjectedProjectTarget
+			nextInjectedProjectDigest = binding.InjectedProjectDigest
+			nextInjectedProjectsDigest = binding.InjectedProjectsDigest
+			prevCompactTurn = binding.LastCompactTurn
+			prevCompactAt = binding.LastCompactAt
+			prevCompactAfterTokens = binding.LastCompactAfterTokens
+			prevCompactFailures = binding.CompactFailures
+			prevCompactLowGain = binding.CompactLowGain
+		}
+		if projCtxTracked {
+			nextInjectedProjectTarget = projCtxTarget
+			nextInjectedProjectDigest = projCtxDigest
+		} else if projCtxCleared {
+			nextInjectedProjectTarget = ""
+			nextInjectedProjectDigest = ""
+		}
+		if !isSlashCmd && !isAutoCompact && boundRuntimeID != "" {
+			nextInjectedProjectsDigest = projectsContextDigest(currentProjCtx)
+		}
+		var commitRes state.TurnOutcomeResult
+		if h.store != nil {
+			commitIn := state.TurnOutcomeCommit{
+				BotID:              bot.ID,
+				SessionID:          sess.ID,
+				UpdateTurnMetaID:   updateTurnMetaID,
+				UpdateTurnMeta:     updateTurnMeta,
+				AppendMessages:     appendMsgs,
+				InjectedReceiptIDs: receiptIDs,
+				EmitOutboxKind:     "turn_committed",
+				EmitOutboxPayload:  marshalTurnOutboxPayload(bot.ID, sess.ID, bot.Harness, turnNum, coldReason),
+			}
+			if sess.ID != "" {
+				commitIn.TurnUpdate = &turnUpd
+			}
+			if !isCompactTurn && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
+				commitIn.CompleteRotationNewSessionID = sess.ID
+				commitIn.CompleteRotationActualTokens = firstStepContextTokens
+			}
+			if sess.ID != "" && bot.Harness != "" {
+				syncedSeq := int64(0)
+				if hasBinding {
+					syncedSeq = binding.LastSyncedSeq
+				}
+				savedWindow := res.Usage.ContextWindowTokens
+				if savedWindow <= 0 && !modelSwitch.ModelChanged && !modelSwitchedMidFlight {
+					savedWindow = prevContextWindowForSwitch
+				}
+				savedCtx := actualContextTokens
+				if savedCtx == 0 && !isCompactTurn && contextUnknown && !modelSwitch.ForceFreshRuntime {
+					savedCtx = prevContextTokensForSwitch
+				}
+				commitIn.Binding = &state.HarnessBinding{
+					OwnerKind:               state.HarnessBindingOwnerSession,
+					OwnerID:                 sess.ID,
+					Harness:                 bot.Harness,
+					RuntimeSessionID:        boundRuntimeID,
+					LastSyncedSeq:           syncedSeq,
+					LastProvider:            target.Provider,
+					LastModel:               modelToSave,
+					LastContextTokens:       savedCtx,
+					LastContextWindowTokens: savedWindow,
+					LastCacheTouchAt:        bindingCacheTouchAt,
+					LastCacheTTLSec:         bindingCacheTTLSec,
+					HostID:                  localHost,
+					InjectedProjectTarget:   nextInjectedProjectTarget,
+					InjectedProjectDigest:   nextInjectedProjectDigest,
+					InjectedProjectsDigest:  nextInjectedProjectsDigest,
+					LastColdReason:          coldReason,
+					LastCompactTurn:         prevCompactTurn,
+					LastCompactAt:           prevCompactAt,
+					LastCompactAfterTokens:  prevCompactAfterTokens,
+					CompactFailures:         prevCompactFailures,
+					CompactLowGain:          prevCompactLowGain,
+					UpdatedAt:               h.now().UTC().Format(state.FixedWidthUTCFormat),
+				}
+				commitIn.AdvanceBindingSeq = !deferHandoffSync
+				commitIn.DeferHandoffSync = deferHandoffSync
+			}
+			if willArchive {
+				commitIn.ArchiveAfterTurn = true
+				commitIn.ArchiveStatus = "reset"
+				commitIn.ArchiveHandoffNote = handoff
+			}
+			if trackInFlight {
+				commitIn.DeleteInFlightRunID = runID
+			}
+			var saveErr error
+			commitRes, saveErr = h.store.CommitTurnOutcome(commitIn)
+			if saveErr != nil {
+				return res, fmt.Errorf("turn succeeded but failed to persist session: %w", saveErr)
+			}
+			if commitRes.ArchivedSession != nil || harnessSwitchedMidFlight || modelSwitchedMidFlight {
 				h.InvalidateBotStatusCache(bot.ID)
+			} else if commitRes.Session != nil {
+				h.updateCachedBotSession(bot.ID, *commitRes.Session, bot.Harness, bot.Model)
+			}
+			h.publishCommittedMessages(commitRes)
+			if commitRes.CompletedRotation != nil && commitRes.CompletedRotation.DividerMsgUID != "" {
+				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(commitRes.CompletedRotation.DividerMsgUID, *commitRes.CompletedRotation); uErr == nil && ok {
+					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})
+				}
+			}
+			if usedRunnerd {
+				h.ackRunnerRun(runID)
+			}
+		} else {
+			if updateTurnMetaID != "" && updateTurnMeta != nil {
+				h.updateMessageTurnMeta(updateTurnMetaID, *updateTurnMeta)
+			}
+			for _, m := range appendMsgs {
+				if m.Role == "internal" {
+					h.appendInternalMessage(m)
+				} else {
+					h.appendMessage(m)
+				}
+			}
+			if trackInFlight || usedRunnerd {
+				h.clearInFlightRun(runID, usedRunnerd)
+			}
+		}
+		if rotatedPrevSessionID != "" {
+			h.indexSessionTurnsAsync(bot.ID, rotatedPrevSessionID)
+			if rotatedPrevTurns >= 3 {
+				h.triggerSessionFlushAsync(bot.ID, rotatedPrevSessionID, "cache_rotate")
+			}
+		}
+		if projCtxTracked {
+			lane.projCtxMu.Lock()
+			if lane.lastProjTarget == "" || lane.lastProjTarget == projCtxTarget {
+				lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest = sess.ID, bot.Harness, projCtxTarget, projCtxDigest
+			}
+			lane.projCtxMu.Unlock()
+		} else if projCtxCleared {
+			lane.clearInjectedProjectContext()
+		}
+		if !isSlashCmd && !isAutoCompact && boundRuntimeID != "" {
+			lane.recordProjectsContextInjected(sess.ID, bot.Harness, boundRuntimeID, currentProjCtx)
+		}
+		if !isCompactTurn {
+			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
+		}
+		if sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key(); !isCompactTurn && firstExact && sameTarget && h.store != nil && prevTurnCount >= 1 && prevContextTokens >= cachewindow.MinClassifyContextTokens && prevCacheTouchAt != "" {
+			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
+				if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec >= 0 {
+					if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
+						h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+					}
+				}
+			}
+		}
+		h.commitTerminalContext(terminalCursors)
+		if !isSlashCmd && !isAutoCompact && sess.ID != "" {
+			h.indexSessionTurnsAsync(bot.ID, sess.ID)
+		}
+		if willArchive {
+			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
-				_ = h.store.DismissPendingReceipts(bot.ID)
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
 				if handoff == "" && turnNum >= 3 {
 					h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_rotate")
 				}
 			}
 		} else if gen == lane.sessionGen.Load() {
-			effectiveRuntimeID := strings.TrimSpace(res.SessionID)
-			if effectiveRuntimeID == "" {
-				effectiveRuntimeID = effectiveRuntimeSessionID
-			}
 			reportedWindow := res.Usage.ContextWindowTokens
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
-			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, effectiveRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
-		}
-		if trackInFlight || usedRunnerd {
-			h.clearInFlightRun(runID, usedRunnerd)
+			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
 		}
 		return res, nil
 	}

@@ -98,9 +98,26 @@ func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, 
 	}
 	return turnCtx, opts, cancel
 }
-func isTransientPoolEnvKey(key string) bool { return key == "PEBBLE_HOP" }
-func poolEnvDigest(opts RunOptions) string {
+type poolDigestScope uint8
+
+const (
+	poolDigestBase poolDigestScope = 1 << iota
+	poolDigestIncludeWindow
+	poolDigestIncludeMCP
+)
+
+type poolEnvFingerprint struct {
+	Digest string
+	Keys   map[string][32]byte
+}
+
+func isTransientPoolEnvKey(key string) bool {
+	return key == "PEBBLE_HOP" || key == "PEBBLE_PROJECT_TARGET"
+}
+
+func computePoolEnvFingerprint(opts RunOptions, scope poolDigestScope) poolEnvFingerprint {
 	h := sha256.New()
+	fpKeys := make(map[string][32]byte)
 	writeMap := func(tag string, m map[string]string, skipTransient bool) {
 		_, _ = io.WriteString(h, tag)
 		if _, _ = io.WriteString(h, "\x00"); len(m) == 0 {
@@ -117,6 +134,7 @@ func poolEnvDigest(opts RunOptions) string {
 		sort.Strings(keys)
 		for _, k := range keys {
 			v := m[k]
+			fpKeys[tag+":"+k] = sha256.Sum256([]byte(v))
 			_, _ = io.WriteString(h, strconv.Itoa(len(k)))
 			_, _ = io.WriteString(h, ":")
 			_, _ = io.WriteString(h, k)
@@ -130,18 +148,63 @@ func poolEnvDigest(opts RunOptions) string {
 	}
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
-	writeMap("mcp", opts.MCPEnv, false)
+	if scope&poolDigestIncludeMCP != 0 {
+		writeMap("mcp", opts.MCPEnv, false)
+	}
 	if _, _ = io.WriteString(h, "workspace_sandbox\x00"); opts.WorkspaceSandbox {
+		fpKeys["workspace_sandbox"] = sha256.Sum256([]byte("1"))
 		_, _ = io.WriteString(h, "1\x00")
 	} else {
+		fpKeys["workspace_sandbox"] = sha256.Sum256([]byte("0"))
 		_, _ = io.WriteString(h, "0\x00")
 	}
-	_, _ = io.WriteString(h, "context_window\x00")
-	_, _ = io.WriteString(h, strconv.Itoa(opts.ContextWindowTokens))
-	_, _ = io.WriteString(h, "\x00compact_pct\x00")
-	_, _ = io.WriteString(h, strconv.Itoa(opts.AutoCompactThresholdPct))
-	_, _ = io.WriteString(h, "\x00")
-	return hex.EncodeToString(h.Sum(nil))
+	if scope&poolDigestIncludeWindow != 0 {
+		cw := strconv.Itoa(opts.ContextWindowTokens)
+		cp := strconv.Itoa(opts.AutoCompactThresholdPct)
+		fpKeys["context_window"] = sha256.Sum256([]byte(cw))
+		fpKeys["compact_pct"] = sha256.Sum256([]byte(cp))
+		_, _ = io.WriteString(h, "context_window\x00")
+		_, _ = io.WriteString(h, cw)
+		_, _ = io.WriteString(h, "\x00compact_pct\x00")
+		_, _ = io.WriteString(h, cp)
+		_, _ = io.WriteString(h, "\x00")
+	}
+	return poolEnvFingerprint{
+		Digest: hex.EncodeToString(h.Sum(nil)),
+		Keys:   fpKeys,
+	}
+}
+
+func diffPoolEnvFingerprint(old, cur poolEnvFingerprint) []string {
+	var changed []string
+	for k, v := range cur.Keys {
+		if ov, ok := old.Keys[k]; !ok || ov != v {
+			changed = append(changed, k)
+		}
+	}
+	for k := range old.Keys {
+		if _, ok := cur.Keys[k]; !ok {
+			changed = append(changed, k)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+func poolEnvDigest(opts RunOptions) string {
+	return computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP).Digest
+}
+
+func applyPoolAcquireInfo(res *TurnResult, sessionID string, info poolAcquireInfo) {
+	if res == nil || sessionID == "" || info.Reused {
+		return
+	}
+	if info.ColdReason != "" {
+		res.PoolColdReason = info.ColdReason
+	}
+	if info.EvictDetail != "" {
+		res.PoolEvictDetail = info.EvictDetail
+	}
 }
 func ResolveApprovalDecision(ctx context.Context, opts RunOptions, req PermissionRequest) PermissionResponse {
 	mode := EffectivePermissionMode(opts)

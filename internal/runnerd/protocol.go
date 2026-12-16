@@ -19,6 +19,7 @@ var ErrRunDetached, ErrRunNotFound = errors.New("detached from runner daemon"), 
 const FrameHello, FramePing, FramePong, FrameListRuns, FrameRuns, FrameStartRun, FrameAttachRun, FrameSteerRun, FrameSteerResp, FrameCancelRun, FrameAckRun, FrameReloadHarness = "hello", "ping", "pong", "list_runs", "runs", "start_run", "attach_run", "steer_run", "steer_resp", "cancel_run", "ack_run", "reload_harness"
 const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameSteerConsumed, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "steer_consumed", "question_req", "question_resp", "permission_req"
 const FramePermissionResp, FrameDone, FrameRunError, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "running", "done", "error"
+const ErrorCodeSessionResumeUnavailable = "session_resume_unavailable"
 
 type Meta struct {
 	PID             int    `json:"pid"`
@@ -50,6 +51,8 @@ type SerializableRunOptions struct {
 	MCPCommand               []string             `json:"mcpCommand,omitempty"`
 	MCPEnv                   map[string]string    `json:"mcpEnv,omitempty"`
 	ExtraEnv                 map[string]string    `json:"extraEnv,omitempty"`
+	ContextWindowTokens      int                  `json:"contextWindowTokens,omitempty"`
+	AutoCompactThresholdPct  int                  `json:"autoCompactThresholdPct,omitempty"`
 	TimeoutSec               int                  `json:"timeoutSec,omitempty"`
 	HasQuestion              bool                 `json:"hasQuestion,omitempty"`
 	HasPermission            bool                 `json:"hasPermission,omitempty"`

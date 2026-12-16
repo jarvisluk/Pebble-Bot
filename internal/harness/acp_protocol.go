@@ -84,6 +84,9 @@ func isACPMethodUnsupported(err error) bool {
 	return false
 }
 func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, retErr error) {
+	return classifyACPResumeErrorFor("acp", sessionID, err)
+}
+func classifyACPResumeErrorFor(harnessKind, sessionID string, err error) (fallbackToNew bool, retErr error) {
 	if err == nil {
 		return false, nil
 	}
@@ -104,7 +107,7 @@ func classifyACPResumeError(sessionID string, err error) (fallbackToNew bool, re
 	case ErrorKindAuthRequired, ErrorKindUsageLimit, ErrorKindTransient, ErrorKindTimeout, ErrorKindCancelled:
 		return false, err
 	}
-	return false, fmt.Errorf("failed to resume session %q: %w", sessionID, err)
+	return false, WrapSessionResumeUnavailable(harnessKind, sessionID, "rpc_resume_failed", err)
 }
 
 type rpcMessage struct {
@@ -1563,7 +1566,8 @@ type acpClient struct {
 	acpTurnState
 	logPrefix                                                string
 	onInitLine                                               func([]byte) error
-	workspace, sessionID, envDigest                          string
+	workspace, sessionID                                     string
+	envFP                                                    poolEnvFingerprint
 	nextID                                                   atomic.Int64
 	protocolVersion                                          int
 	agentCaps                                                acpAgentCapabilities
@@ -1870,7 +1874,11 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		resumed bool
 	)
 	if tryResume && !opts.Ephemeral && opts.SessionID != "" {
-		if skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume && c.agentCaps.LoadSession; !skipResume {
+		skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume
+		if skipResume && !c.agentCaps.LoadSession {
+			return acpSessionInfo{}, WrapSessionResumeUnavailable(c.logPrefix, opts.SessionID, "method_unsupported", nil)
+		}
+		if !skipResume {
 			resumeCtx, resumeCancel := context.WithTimeout(ctx, timeout)
 			res, err = c.call(resumeCtx, "session/resume", map[string]any{"sessionId": opts.SessionID, "cwd": cwd, "mcpServers": mcpServers}, wrapOnMsg)
 			resumeCancel()
@@ -1878,7 +1886,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 					err = formatACPTimeoutError(c.logPrefix, "session/resume", timeout, c.stderrDetail(), err)
 				}
-				if fallback, retErr := classifyACPResumeError(opts.SessionID, err); !fallback {
+				if fallback, retErr := classifyACPResumeErrorFor(c.logPrefix, opts.SessionID, err); !fallback {
 					return acpSessionInfo{}, retErr
 				}
 				res = nil
@@ -1894,7 +1902,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 					err = formatACPTimeoutError(c.logPrefix, "session/load", timeout, c.stderrDetail(), err)
 				}
-				if fallback, retErr := classifyACPResumeError(opts.SessionID, err); !fallback {
+				if fallback, retErr := classifyACPResumeErrorFor(c.logPrefix, opts.SessionID, err); !fallback {
 					return acpSessionInfo{}, retErr
 				}
 				log.Printf("[%s] session/load unsupported for %s, creating new session: %v", c.logPrefix, opts.SessionID, err)

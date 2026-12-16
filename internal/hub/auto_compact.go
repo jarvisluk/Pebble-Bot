@@ -24,11 +24,15 @@ func (h *Hub) recordAutoCompactFailure(lane *botLane, sessionID, harnessKind str
 	if lane == nil || sessionID == "" {
 		return
 	}
+	now := h.now()
 	lane.compactMu.Lock()
-	defer lane.compactMu.Unlock()
 	lane.lastCompactSessionID, lane.lastCompactHarness, lane.lastCompactTurn = sessionID, harnessKind, turnCount
-	lane.lastCompactAt = h.now()
+	lane.lastCompactAt = now
 	lane.compactFailures++
+	lane.compactMu.Unlock()
+	if h.store != nil {
+		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, turnCount, now.UTC().Format(state.FixedWidthUTCFormat), 0, true, false)
+	}
 }
 func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.SessionRecord, target cachewindow.Target, model string, beforeTokens, afterTokens int, warmHit *bool) {
 	now := h.now().UTC()
@@ -46,12 +50,15 @@ func (h *Hub) finishAutoCompact(lane *botLane, bot config.BotConfig, sess state.
 		}
 	}
 	lane.compactMu.Lock()
-	defer lane.compactMu.Unlock()
 	lane.lastCompactSessionID, lane.lastCompactHarness, lane.lastCompactTurn, lane.lastCompactAt, lane.lastCompactAfterTokens, lane.compactFailures, lane.compactLowGain = sess.ID, bot.Harness, sess.TurnCount, now, afterTokens, 0, lowGain
 	if afterTokens == 0 && dividerMsg.ID != "" {
 		lane.pendingCompactDividerID, lane.pendingCompactSessionID, lane.pendingCompactHarness, lane.pendingCompactBeforeTok, lane.pendingCompactRecord = dividerMsg.ID, sess.ID, bot.Harness, beforeTokens, rec
 	} else {
 		lane.pendingCompactDividerID, lane.pendingCompactSessionID, lane.pendingCompactHarness, lane.pendingCompactBeforeTok, lane.pendingCompactRecord = "", "", "", 0, state.ContextRotationRecord{}
+	}
+	lane.compactMu.Unlock()
+	if h.store != nil {
+		_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sess.ID, bot.Harness, sess.TurnCount, nowStr, afterTokens, false, lowGain)
 	}
 }
 func (h *Hub) backfillPendingAutoCompact(lane *botLane, botID, sessionID, harnessKind string, firstStepContextTokens, actualContextTokens int) {
@@ -80,11 +87,15 @@ func (h *Hub) backfillPendingAutoCompact(lane *botLane, botID, sessionID, harnes
 	if err != nil || !ok {
 		return
 	}
+	lowGain := beforeTok > 0 && (beforeTok-postTok)*100/beforeTok < autoCompactMinReductionPct
+	var compactTurn int
 	lane.compactMu.Lock()
 	if lane.pendingCompactDividerID == divID {
-		lane.pendingCompactDividerID, lane.pendingCompactSessionID, lane.pendingCompactHarness, lane.pendingCompactBeforeTok, lane.pendingCompactRecord, lane.lastCompactAfterTokens, lane.compactLowGain = "", "", "", 0, state.ContextRotationRecord{}, postTok, zzPick(beforeTok > 0 && (beforeTok-postTok)*100/beforeTok < autoCompactMinReductionPct, true, false)
+		lane.pendingCompactDividerID, lane.pendingCompactSessionID, lane.pendingCompactHarness, lane.pendingCompactBeforeTok, lane.pendingCompactRecord, lane.lastCompactAfterTokens, lane.compactLowGain = "", "", "", 0, state.ContextRotationRecord{}, postTok, lowGain
 	}
+	compactTurn = lane.lastCompactTurn
 	lane.compactMu.Unlock()
+	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, compactTurn, rec.CompletedAt, postTok, false, lowGain)
 	h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updatedMsg})
 }
 func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool) bool {
@@ -102,6 +113,23 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 		return false
 	}
 	now := h.now()
+	if h.store != nil {
+		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sessionID, bot.Harness); err == nil && ok {
+			if binding.LastCompactTurn > 0 || binding.LastCompactAt != "" || binding.CompactFailures > 0 || binding.CompactLowGain > 0 || binding.LastCompactAfterTokens > 0 {
+				if minTurns := zzPick(binding.CompactFailures > 0 || binding.CompactLowGain > 0, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); binding.LastCompactTurn > 0 && turnNum-binding.LastCompactTurn < minTurns {
+					return false
+				}
+				if binding.CompactFailures > 0 && binding.LastCompactAt != "" {
+					if lastAt, parsed := parseTimestamp(binding.LastCompactAt); parsed && now.Sub(lastAt) < autoCompactFailureBackoff {
+						return false
+					}
+				}
+				if binding.LastCompactAfterTokens > 0 && actualContextTokens < binding.LastCompactAfterTokens+autoCompactMinGrowthTokens {
+					return false
+				}
+			}
+		}
+	}
 	lane.compactMu.Lock()
 	if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == bot.Harness {
 		if minTurns := zzPick(lane.compactFailures > 0 || lane.compactLowGain, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); turnNum-lane.lastCompactTurn < minTurns {

@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
   last_cache_touch_at        TEXT NOT NULL DEFAULT '',
   last_cache_ttl_sec         INTEGER NOT NULL DEFAULT 0,
+  owner_host                 TEXT NOT NULL DEFAULT '',
   created_at              TEXT NOT NULL,
   last_active_at          TEXT NOT NULL,
   ended_at                TEXT NOT NULL DEFAULT ''
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_json      TEXT NOT NULL DEFAULT '',
   steered            INTEGER NOT NULL DEFAULT 0,
   bot_read_at        TEXT NOT NULL DEFAULT '',
+  cold_reason        TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session_turn    ON messages(session_id, turn, id);
@@ -464,6 +466,16 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
   last_cache_touch_at        TEXT NOT NULL DEFAULT '',
   last_cache_ttl_sec         INTEGER NOT NULL DEFAULT 0,
+  host_id                    TEXT NOT NULL DEFAULT '',
+  injected_project_target    TEXT NOT NULL DEFAULT '',
+  injected_project_digest    TEXT NOT NULL DEFAULT '',
+  injected_projects_digest   TEXT NOT NULL DEFAULT '',
+  last_cold_reason           TEXT NOT NULL DEFAULT '',
+  last_compact_turn          INTEGER NOT NULL DEFAULT 0,
+  last_compact_at            TEXT NOT NULL DEFAULT '',
+  last_compact_after_tokens  INTEGER NOT NULL DEFAULT 0,
+  compact_failures           INTEGER NOT NULL DEFAULT 0,
+  compact_low_gain           INTEGER NOT NULL DEFAULT 0,
   updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
@@ -574,6 +586,22 @@ CREATE TABLE IF NOT EXISTS vault_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, item_title TEXT NOT NULL DEFAULT '', actor_kind TEXT NOT NULL DEFAULT '', actor_id TEXT NOT NULL DEFAULT '', caller_cwd TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON vault_audit(created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS bot_scoped_tokens (
+  bot_id     TEXT PRIMARY KEY,
+  token      TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS turn_outbox (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT NOT NULL,
+  bot_id     TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  payload    TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_outbox_session ON turn_outbox(session_id, seq);
 `
 
 func (s *Store) DB() *sql.DB {
@@ -1059,13 +1087,13 @@ var schemaMigrations = []struct {
 	cols    []schemaColSpec
 	indexes []string
 }{
-	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`}},
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`}},
 	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}}},
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
-	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
+	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`}},
 }
 
@@ -1407,7 +1435,7 @@ func decodeToolsJSON(raw string) []string {
 func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, error) {
 	var rec SessionRecord
 	var hubID, runtimeID string
-	if err := scanner.Scan(&hubID, &rec.BotID, &runtimeID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Status, &rec.Title, &rec.LastError, &rec.HandoffNote, &rec.TurnCount, &rec.TotalCostUSD, &rec.LastInputTokens, &rec.LastCacheReadTokens, &rec.LastCacheWriteTokens, &rec.LastContextTokens, &rec.LastContextWindowTokens, &rec.LastCacheTouchAt, &rec.LastCacheTTLSec, &rec.CreatedAt, &rec.LastActiveAt, &rec.EndedAt); err != nil {
+	if err := scanner.Scan(&hubID, &rec.BotID, &runtimeID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Status, &rec.Title, &rec.LastError, &rec.HandoffNote, &rec.TurnCount, &rec.TotalCostUSD, &rec.LastInputTokens, &rec.LastCacheReadTokens, &rec.LastCacheWriteTokens, &rec.LastContextTokens, &rec.LastContextWindowTokens, &rec.LastCacheTouchAt, &rec.LastCacheTTLSec, &rec.OwnerHost, &rec.CreatedAt, &rec.LastActiveAt, &rec.EndedAt); err != nil {
 		return SessionRecord{}, err
 	}
 	rec.ID, rec.RuntimeSessionID = hubID, runtimeID
@@ -1423,10 +1451,12 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	var cacheHitRate float64
 	var rotationJSON, replyToJSON string
 	var steeredInt int
-	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &toolsJSON, &m.DurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &m.CreatedAt); err != nil {
+	var coldReason string
+	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &toolsJSON, &m.DurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.CreatedAt); err != nil {
 		return ChatMessage{}, err
 	}
 	m.Steered = steeredInt != 0
+	m.ColdReason = ColdReason(coldReason)
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
 	m.Card = decodeCardJSON(cardJSON)

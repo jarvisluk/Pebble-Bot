@@ -101,6 +101,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	bot := opts.Bot
 	var p *codexAppProc
 	var release func()
+	var acqInfo poolAcquireInfo
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
 		if p, release, err = h.pool.acquireUnpooled(func() (*codexAppProc, error) { return h.startAppServerProc(ctx, bin, opts, opts.Ephemeral) }); err != nil {
@@ -114,7 +115,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 		defer release()
 	} else {
-		if p, release, err = h.appProcFor(ctx, bin, opts); err != nil {
+		if p, release, acqInfo, err = h.appProcFor(ctx, bin, opts); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -175,6 +176,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		resolvedModel = m
 	}
 	partial, baseTotalIn, baseTotalOut, baseTotalCached, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline || opts.SessionID == ""
+	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	var textTracker stepTextTracker
 	var fallbackMsg string
 	var tools []string
@@ -845,7 +847,11 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if errMsg != "" {
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
-		return partial, fmt.Errorf("codex failed for bot %q: %s", bot.ID, errMsg)
+		baseErr := fmt.Errorf("codex failed for bot %q: %s", bot.ID, errMsg)
+		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, errMsg).Kind == ErrorKindRuntime {
+			return partial, WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", baseErr)
+		}
+		return partial, baseErr
 	}
 	if waitErr != nil {
 		detail := strings.TrimSpace(stderr.String())
@@ -854,7 +860,11 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 		}
 		partial.Text = lastNonEmptyText(texts)
 		partial.Tools = tools
-		return partial, fmt.Errorf("codex failed for bot %q: %s", bot.ID, detail)
+		baseErr := fmt.Errorf("codex failed for bot %q: %s", bot.ID, detail)
+		if !opts.Ephemeral && opts.SessionID != "" && partial.Text == "" && ClassifyError(baseErr, detail).Kind == ErrorKindRuntime {
+			return partial, WrapSessionResumeUnavailable("codex", opts.SessionID, "thread_resume_failed", baseErr)
+		}
+		return partial, baseErr
 	}
 	finalText := lastNonEmptyText(texts)
 	if finalText == "" {

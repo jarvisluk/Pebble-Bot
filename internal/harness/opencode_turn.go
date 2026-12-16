@@ -66,19 +66,20 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		h.appliedAgent.Store(out.Data.ID, targetAgent)
 		return out.Data.ID, nil
 	}
-	isCompactPrompt, sid, reusedKnown := IsCompactCommand(opts.Prompt), opts.SessionID, false
+	isCompactPrompt, sid := IsCompactCommand(opts.Prompt), opts.SessionID
 	if opts.Ephemeral {
 		sid = ""
 	} else if sid != "" {
-		if _, known := h.applied.Load(sid); known {
-			reusedKnown = true
-		} else if code, _ := api.do(ctx, http.MethodGet, "/api/session/"+sid, nil, nil); code == http.StatusNotFound {
-			if isCompactPrompt {
+		if _, known := h.applied.Load(sid); !known {
+			if code, err := api.do(ctx, http.MethodGet, "/api/session/"+sid, nil, nil); code == http.StatusNotFound {
 				h.applied.Delete(sid)
 				h.appliedAgent.Delete(sid)
-				return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+				h.sessionSrv.Delete(sid)
+				if isCompactPrompt {
+					return nil, fmt.Errorf("opencode compact for bot %q: %w", bot.ID, WrapSessionResumeUnavailable("opencode", sid, "http_404", err))
+				}
+				return nil, WrapSessionResumeUnavailable("opencode", sid, "http_404", err)
 			}
-			sid = ""
 		}
 	}
 	if isCompactPrompt && sid == "" {
@@ -90,16 +91,15 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				if code == http.StatusNotFound {
 					h.applied.Delete(sid)
 					h.appliedAgent.Delete(sid)
+					h.sessionSrv.Delete(sid)
 					if isCompactPrompt {
-						return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+						return nil, fmt.Errorf("opencode compact for bot %q: %w", bot.ID, WrapSessionResumeUnavailable("opencode", sid, "http_404", err))
 					}
-					sid, reusedKnown = "", false
-				} else {
-					return nil, fmt.Errorf("switch model: %w", err)
+					return nil, WrapSessionResumeUnavailable("opencode", sid, "http_404", err)
 				}
-			} else {
-				h.applied.Store(sid, bot.Model)
+				return nil, fmt.Errorf("switch model: %w", err)
 			}
+			h.applied.Store(sid, bot.Model)
 		}
 	}
 	if sid != "" {
@@ -109,20 +109,18 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			zzSet(agentToApply == "" && prevAgent == "plan", &agentToApply, "build")
 			if agentToApply != "" {
 				if code, err := api.do(ctx, http.MethodPost, "/api/session/"+sid+"/agent", map[string]any{"agent": agentToApply}, nil); err != nil {
-					if code == http.StatusNotFound && reusedKnown {
+					if code == http.StatusNotFound {
 						h.applied.Delete(sid)
 						h.appliedAgent.Delete(sid)
+						h.sessionSrv.Delete(sid)
 						if isCompactPrompt {
-							return nil, fmt.Errorf("opencode compact for bot %q: session %q not found", bot.ID, sid)
+							return nil, fmt.Errorf("opencode compact for bot %q: %w", bot.ID, WrapSessionResumeUnavailable("opencode", sid, "http_404", err))
 						}
-						sid, reusedKnown = "", false
-					} else if code == http.StatusNotFound && !reusedKnown {
-					} else {
-						return nil, fmt.Errorf("switch agent: %w", err)
+						return nil, WrapSessionResumeUnavailable("opencode", sid, "http_404", err)
 					}
-				} else {
-					h.appliedAgent.Store(sid, targetAgent)
+					return nil, fmt.Errorf("switch agent: %w", err)
 				}
+				h.appliedAgent.Store(sid, targetAgent)
 			} else {
 				h.appliedAgent.Store(sid, targetAgent)
 			}
@@ -212,20 +210,9 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	if err != nil && code == http.StatusNotFound {
 		h.applied.Delete(sid)
 		h.appliedAgent.Delete(sid)
-		if reusedKnown && !isCompact {
-			srv.unsubscribe(sid, sub)
-			newSID, cerr := createSession()
-			if cerr != nil {
-				return partial, cerr
-			}
-			h.sessionSrv.Delete(sid)
-			if sid = newSID; !opts.Ephemeral && sid != "" {
-				h.sessionSrv.Store(sid, srv)
-			}
-			partial.SessionID = sid
-			sub = srv.subscribe(sid)
-			sseResync = srv.resyncChan()
-			isCompact, _, turnExecID, err = sendTurn(sid)
+		h.sessionSrv.Delete(sid)
+		if opts.SessionID != "" && !opts.Ephemeral {
+			return partial, WrapSessionResumeUnavailable("opencode", sid, "http_404", err)
 		}
 	}
 	if err != nil {

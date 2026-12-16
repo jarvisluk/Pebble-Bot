@@ -14,7 +14,7 @@ const messageSelectCols = `
   text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host,
-  steered, bot_read_at, created_at
+  steered, bot_read_at, cold_reason, created_at
 `
 
 func (s *Store) botMsgCounter(botID string, create bool) *atomic.Uint64 {
@@ -123,9 +123,10 @@ type MessageTurnMeta struct {
 	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ContextTokens, FirstStepContextTokens int
 	CacheHitRate                                                                                        *float64
 	Stage                                                                                               *StageRef
+	ColdReason                                                                                          ColdReason
 }
 
-func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
+func (s *Store) prepareMessageInsert(msg ChatMessage) (ChatMessage, string, string, string, string, float64, string, string, int, string, string, string) {
 	if msg.ID == "" {
 		msg.ID = s.newMessageUID()
 	}
@@ -175,13 +176,42 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		}
 	}
 	steeredInt, botReadAt := zzPick(msg.Steered, 1, 0), strings.TrimSpace(msg.BotReadAt)
+	coldReason := strings.TrimSpace(string(msg.ColdReason))
+	msg.ColdReason = ColdReason(coldReason)
 	var summary string
 	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
 		summary = firstLineSummary(msg.Text, 120)
 	}
+	return msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary
+}
+
+func (s *Store) appendMessageTx(tx *sql.Tx, msg ChatMessage) (ChatMessage, int64, error) {
+	msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
+	res, err := tx.Exec(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, cold_reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
+	if err != nil {
+		return msg, 0, err
+	}
+	rowID, _ := res.LastInsertId()
+	if summary != "" {
+		_, _ = tx.Exec(
+			`
+			UPDATE sessions
+			SET title = CASE WHEN title = '' THEN ? ELSE title END,
+			    last_active_at = CASE WHEN last_active_at = '' OR ? > last_active_at THEN ? ELSE last_active_at END
+			WHERE id = ?
+		`, summary, msg.CreatedAt, msg.CreatedAt, msg.SessionID)
+	}
+	return msg, rowID, nil
+}
+
+func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
+	msg, mediaJSON, stageJSON, cardJSON, toolsJSON, cacheHitRate, rotationJSON, replyToJSON, steeredInt, botReadAt, coldReason, summary := s.prepareMessageInsert(msg)
 	var rowID int64
 	if summary == "" && s.stmtInsertMessage != nil {
-		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, msg.CreatedAt)
+		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, coldReason, msg.CreatedAt)
 		if err != nil {
 			return msg, err
 		}
@@ -192,21 +222,10 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			return msg, err
 		}
 		defer func() { _ = tx.Rollback() }()
-		res, err := tx.Exec(`
-			INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, replyToJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, msg.CreatedAt)
-		if err != nil {
-			return msg, err
-		}
-		if rowID, _ = res.LastInsertId(); summary != "" {
-			_, _ = tx.Exec(
-				`
-				UPDATE sessions
-				SET title = CASE WHEN title = '' THEN ? ELSE title END,
-				    last_active_at = CASE WHEN last_active_at = '' OR ? > last_active_at THEN ? ELSE last_active_at END
-				WHERE id = ?
-			`, summary, msg.CreatedAt, msg.CreatedAt, msg.SessionID)
+		var errTx error
+		msg, rowID, errTx = s.appendMessageTx(tx, msg)
+		if errTx != nil {
+			return msg, errTx
 		}
 		if err := tx.Commit(); err != nil {
 			return msg, err
@@ -309,7 +328,7 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
-func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
+func updateMessageTurnMetaTx(tx *sql.Tx, msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
 	if msgID == "" {
 		return ChatMessage{}, false, nil
 	}
@@ -329,15 +348,17 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 			stageJSON = string(b)
 		}
 	}
-	res, err := s.db.Exec(
+	coldReason := strings.TrimSpace(string(meta.ColdReason))
+	res, err := tx.Exec(
 		`
 		UPDATE messages
 		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
 		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, first_step_context_tokens = ?, cache_hit_rate = ?,
-		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END
+		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END,
+		    cold_reason = CASE WHEN ? != '' THEN ? ELSE cold_reason END
 		WHERE msg_uid = ?
 	`,
-		toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens, meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, msgID,
+		toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens, meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, coldReason, coldReason, msgID,
 	)
 	if err != nil {
 		return ChatMessage{}, false, err
@@ -349,12 +370,31 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	if affected == 0 {
 		return ChatMessage{}, false, nil
 	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgID)
+	row := tx.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgID)
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChatMessage{}, false, nil
 		}
+		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
+func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatMessage, bool, error) {
+	if msgID == "" {
+		return ChatMessage{}, false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	msg, ok, err := updateMessageTurnMetaTx(tx, msgID, meta)
+	if err != nil || !ok {
+		return msg, ok, err
+	}
+	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, false, err
 	}
 	s.invalidateHistoryIndex()

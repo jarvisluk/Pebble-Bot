@@ -29,8 +29,9 @@ type AgyHarness struct {
 }
 type agyProc struct {
 	*lineProc
-	binary, workspace, model, sessionID, permissionMode, envDigest string
-	prevInput, prevOutput, prevCacheRead, prevCacheWrite           int
+	binary, workspace, model, sessionID, permissionMode string
+	envFP                                               poolEnvFingerprint
+	prevInput, prevOutput, prevCacheRead, prevCacheWrite int
 }
 type agyEvent struct {
 	Event          string `json:"event"`

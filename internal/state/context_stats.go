@@ -108,11 +108,11 @@ func scanContextRotationRow(scanner interface{ Scan(...any) error }) (ContextRot
 	rec.RecalledAfter = recalledInt != 0
 	return rec, err
 }
-func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotationRecord, error) {
+func insertContextRotationTx(tx *sql.Tx, rec ContextRotationRecord) (ContextRotationRecord, error) {
 	zzIf(strings.TrimSpace(rec.ID) == "", func() { rec.ID = NewContextRotationID() })
 	zzIf(strings.TrimSpace(rec.CreatedAt) == "", func() { rec.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano) })
 	recalledInt := zzPick(rec.RecalledAfter, 1, 0)
-	if _, err := s.db.Exec(
+	if _, err := tx.Exec(
 		`
 		INSERT INTO context_rotations(
 			id, bot_id, old_session_id, new_session_id, harness, provider, model, reason, ttl_source,
@@ -124,6 +124,21 @@ func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotatio
 	`,
 		rec.ID, rec.BotID, rec.OldSessionID, rec.NewSessionID, rec.Harness, rec.Provider, rec.Model, rec.Reason, rec.TTLSource, rec.IdleSec, rec.EffectiveTTLSec, rec.HitProb, rec.PrevContextTokens, rec.SeedMessages, rec.SeedChars, rec.MemorySnapshotChars, rec.EstSeedTokens, rec.ActualFirstTurnContextTokens, rec.SavedTokens, encodeWarmHit(rec.WarmHit), recalledInt, rec.DividerMsgUID, rec.CreatedAt, rec.CompletedAt,
 	); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+func (s *Store) InsertContextRotation(rec ContextRotationRecord) (ContextRotationRecord, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return rec, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rec, err = insertContextRotationTx(tx, rec)
+	if err != nil {
+		return rec, err
+	}
+	if err := tx.Commit(); err != nil {
 		return rec, err
 	}
 	return rec, nil
@@ -151,15 +166,10 @@ func (s *Store) MarkRecentRotationRecalled(botID, sessionID string) error {
 	)
 	return err
 }
-func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
+func completeContextRotationByNewSessionTx(tx *sql.Tx, newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
 	if newSessionID = strings.TrimSpace(newSessionID); newSessionID == "" || actualFirstTurnContextTokens <= 0 {
 		return nil, nil
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRow(
 		`
 		SELECT `+contextRotationSelectCols+`
@@ -188,11 +198,26 @@ func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualF
 	); err != nil {
 		return nil, err
 	}
+	rec.ActualFirstTurnContextTokens, rec.SavedTokens, rec.CompletedAt = actualFirstTurnContextTokens, saved, completedAt
+	return &rec, nil
+}
+func (s *Store) CompleteContextRotationByNewSession(newSessionID string, actualFirstTurnContextTokens int) (*ContextRotationRecord, error) {
+	if newSessionID = strings.TrimSpace(newSessionID); newSessionID == "" || actualFirstTurnContextTokens <= 0 {
+		return nil, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rec, err := completeContextRotationByNewSessionTx(tx, newSessionID, actualFirstTurnContextTokens)
+	if err != nil || rec == nil {
+		return rec, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	rec.ActualFirstTurnContextTokens, rec.SavedTokens, rec.CompletedAt = actualFirstTurnContextTokens, saved, completedAt
-	return &rec, nil
+	return rec, nil
 }
 func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID string, rec ContextRotationRecord) (ChatMessage, bool, error) {
 	rotationID, dividerMsgUID = strings.TrimSpace(rotationID), strings.TrimSpace(dividerMsgUID)

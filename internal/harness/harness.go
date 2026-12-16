@@ -119,15 +119,17 @@ func (u Usage) FirstStepContextTokens() int {
 }
 
 type TurnResult struct {
-	BotID      string        `json:"botId"`
-	SessionID  string        `json:"sessionId"`
-	Provider   string        `json:"provider,omitempty"`
-	Model      string        `json:"model,omitempty"`
-	Text       string        `json:"text"`
-	Tools      []string      `json:"tools,omitempty"`
-	DurationMs int64         `json:"durationMs"`
-	Duration   time.Duration `json:"-"`
-	Usage      Usage         `json:"usage,omitempty"`
+	BotID           string        `json:"botId"`
+	SessionID       string        `json:"sessionId"`
+	Provider        string        `json:"provider,omitempty"`
+	Model           string        `json:"model,omitempty"`
+	Text            string        `json:"text"`
+	Tools           []string      `json:"tools,omitempty"`
+	DurationMs      int64         `json:"durationMs"`
+	Duration        time.Duration `json:"-"`
+	Usage           Usage         `json:"usage,omitempty"`
+	PoolColdReason  string        `json:"poolColdReason,omitempty"`
+	PoolEvictDetail string        `json:"poolEvictDetail,omitempty"`
 }
 type QuestionOption struct {
 	Value       string `json:"value"`

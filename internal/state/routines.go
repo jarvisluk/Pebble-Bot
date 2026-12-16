@@ -457,7 +457,7 @@ func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, erro
 	}
 	return out, rows.Err()
 }
-func (s *Store) MarkReceiptsInjected(ids []string) error {
+func markReceiptsInjectedTx(tx *sql.Tx, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -467,25 +467,29 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 		placeholders[i], args = "?", append(args, id)
 	}
 	inClause := strings.Join(placeholders, ",")
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`UPDATE routine_runs SET injected_at = ? WHERE injected_at = '' AND id IN (`+inClause+`)`, args...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE bot_tasks SET injected_at = ? WHERE injected_at = '' AND id IN (`+inClause+`)`, args...); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
-func (s *Store) DismissPendingReceipts(botID string) error {
+func (s *Store) MarkReceiptsInjected(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := markReceiptsInjectedTx(tx, ids); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
 	if _, err := tx.Exec(
 		`
 		UPDATE routine_runs
@@ -504,6 +508,17 @@ func (s *Store) DismissPendingReceipts(botID string) error {
 	`,
 		botID,
 	); err != nil {
+		return err
+	}
+	return nil
+}
+func (s *Store) DismissPendingReceipts(botID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := dismissPendingReceiptsTx(tx, botID); err != nil {
 		return err
 	}
 	return tx.Commit()

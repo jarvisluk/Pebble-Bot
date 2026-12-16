@@ -207,17 +207,23 @@ func (p *inFlightProgressTracker) snapshotLocked() (int64, string, []string) {
 	tools := append([]string(nil), p.toolOrder...)
 	return p.lastSeq, p.textBuf.String(), tools
 }
+func (h *Hub) ackRunnerRun(runID string) {
+	if runID = strings.TrimSpace(runID); runID == "" {
+		return
+	}
+	if rc := h.RunnerClient(); rc != nil {
+		actx, acancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = rc.AckRun(actx, runID)
+		acancel()
+	}
+}
 func (h *Hub) clearInFlightRun(runID string, ackInRunner bool) {
 	if runID = strings.TrimSpace(runID); runID == "" {
 		return
 	}
 	zzIf(h.store != nil, func() { _ = h.store.DeleteInFlightRun(runID) })
 	if ackInRunner {
-		if rc := h.RunnerClient(); rc != nil {
-			actx, acancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = rc.AckRun(actx, runID)
-			acancel()
-		}
+		h.ackRunnerRun(runID)
 	}
 }
 func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, ownerID string, attachMode, detachable bool, harnessKind string, runner harness.Harness, runOpts harness.RunOptions, timeoutSec int, tracker *inFlightProgressTracker) (*harness.TurnResult, bool, error) {
@@ -243,7 +249,7 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 			h.notifyDrainState()
 			return res, true, err
 		}
-		serOpts := runnerd.SerializableRunOptions{Bot: runOpts.Bot, Prompt: runOpts.Prompt, Attachments: runOpts.Attachments, SessionID: runOpts.SessionID, Ephemeral: runOpts.Ephemeral, NoPool: runOpts.NoPool, ProbeMode: runOpts.ProbeMode, TextOnly: runOpts.TextOnly, SkipWorkspaceWrites: runOpts.SkipWorkspaceWrites, WorkspaceSandbox: runOpts.WorkspaceSandbox, ReadOnlyPaths: runOpts.ReadOnlyPaths, PermissionMode: runOpts.PermissionMode, PlatformInstructionsPath: runOpts.PlatformInstructionsPath, ConfigWorkspace: runOpts.ConfigWorkspace, SystemPromptAppend: runOpts.SystemPromptAppend, MCPCommand: runOpts.MCPCommand, MCPEnv: runOpts.MCPEnv, ExtraEnv: runOpts.ExtraEnv, TimeoutSec: timeoutSec, HasQuestion: runOpts.OnQuestion != nil, HasPermission: runOpts.OnPermission != nil, AllowSteer: runOpts.SteerCh != nil}
+		serOpts := runnerd.SerializableRunOptions{Bot: runOpts.Bot, Prompt: runOpts.Prompt, Attachments: runOpts.Attachments, SessionID: runOpts.SessionID, Ephemeral: runOpts.Ephemeral, NoPool: runOpts.NoPool, ProbeMode: runOpts.ProbeMode, TextOnly: runOpts.TextOnly, SkipWorkspaceWrites: runOpts.SkipWorkspaceWrites, WorkspaceSandbox: runOpts.WorkspaceSandbox, ReadOnlyPaths: runOpts.ReadOnlyPaths, PermissionMode: runOpts.PermissionMode, PlatformInstructionsPath: runOpts.PlatformInstructionsPath, ConfigWorkspace: runOpts.ConfigWorkspace, SystemPromptAppend: runOpts.SystemPromptAppend, MCPCommand: runOpts.MCPCommand, MCPEnv: runOpts.MCPEnv, ExtraEnv: runOpts.ExtraEnv, ContextWindowTokens: runOpts.ContextWindowTokens, AutoCompactThresholdPct: runOpts.AutoCompactThresholdPct, TimeoutSec: timeoutSec, HasQuestion: runOpts.OnQuestion != nil, HasPermission: runOpts.OnPermission != nil, AllowSteer: runOpts.SteerCh != nil}
 		if _, readyErr := rc.EnsureReady(ctx); readyErr == nil {
 			h.detachedRunnerRuns.Add(1)
 			h.notifyDrainState()

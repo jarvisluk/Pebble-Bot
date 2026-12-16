@@ -3,10 +3,72 @@ package harness
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
 )
+
+var ErrSessionResumeUnavailable = errors.New("session resume unavailable")
+
+type SessionResumeError struct {
+	Harness   string
+	SessionID string
+	Reason    string
+	Cause     error
+}
+
+func (e *SessionResumeError) Error() string {
+	if e == nil {
+		return ErrSessionResumeUnavailable.Error()
+	}
+	var b strings.Builder
+	if e.SessionID != "" {
+		fmt.Fprintf(&b, "failed to resume session %q", e.SessionID)
+	} else {
+		b.WriteString(ErrSessionResumeUnavailable.Error())
+	}
+	if e.Harness != "" || e.Reason != "" {
+		b.WriteString(" (")
+		if e.Harness != "" {
+			b.WriteString("harness=")
+			b.WriteString(e.Harness)
+			if e.Reason != "" {
+				b.WriteString(", ")
+			}
+		}
+		if e.Reason != "" {
+			b.WriteString("reason=")
+			b.WriteString(e.Reason)
+		}
+		b.WriteString(")")
+	}
+	if e.Cause != nil {
+		b.WriteString(": ")
+		b.WriteString(e.Cause.Error())
+	}
+	return b.String()
+}
+
+func (e *SessionResumeError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
+
+func (e *SessionResumeError) Is(target error) bool {
+	return target == ErrSessionResumeUnavailable
+}
+
+func WrapSessionResumeUnavailable(harnessKind, sessionID, reason string, cause error) error {
+	return &SessionResumeError{
+		Harness:   strings.TrimSpace(harnessKind),
+		SessionID: strings.TrimSpace(sessionID),
+		Reason:    strings.TrimSpace(reason),
+		Cause:     cause,
+	}
+}
 
 var http429Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*429\b|"(?:status(?:_?code)?|code)"\s*:\s*429\b|\b429\s+(?:too many|rate|quota|resource_exhausted|overloaded)\b|[([]429[)\]])`)
 var http529Regex = regexp.MustCompile(`(?:\b(?:http(?:/[0-9.]+)?|status(?:[_ ]?code)?|code|error)\s*[:=]?\s*529\b|"(?:status(?:_?code)?|code)"\s*:\s*529\b|\b529\s+(?:overloaded|service|too many)\b|[([]529[)\]])`)
