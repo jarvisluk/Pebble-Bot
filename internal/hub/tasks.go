@@ -2599,6 +2599,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			dur := res.DurationMs
 			zzSet(dur <= 0, &dur, elapsedMs)
 			task.DurationMs += dur
+			zzSet((strings.TrimSpace(res.Provider)) != "", &executedProvider, strings.TrimSpace(res.Provider))
+			zzSet((strings.TrimSpace(res.Model)) != "", &executedModel, strings.TrimSpace(res.Model))
+			harness.EnsureUsageCost(executedModel, &res.Usage)
 			turnCost = res.Usage.CostUSD
 			task.CostUSD = roundCost(task.CostUSD + turnCost)
 			task.InputTokens += res.Usage.InputTokens
@@ -2612,8 +2615,6 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			if strings.TrimSpace(res.Text) != "" || err == nil {
 				task.Output = res.Text
 			}
-			zzSet((strings.TrimSpace(res.Provider)) != "", &executedProvider, strings.TrimSpace(res.Provider))
-			zzSet((strings.TrimSpace(res.Model)) != "", &executedModel, strings.TrimSpace(res.Model))
 		} else if err != nil {
 			task.DurationMs += elapsedMs
 		}
@@ -3239,7 +3240,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		delete(remoteEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
-		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
+		remoteRes, remoteErr := h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
+		if remoteRes != nil {
+			harness.EnsureUsageCost(firstNonEmptyTrimmed(remoteRes.Model, bot.Model), &remoteRes.Usage)
+		}
+		return remoteRes, remoteErr
 	}
 	origWorkspace := bot.Workspace
 	bot.Workspace = h.effectiveTaskExecDir(*task, origWorkspace)
@@ -3673,6 +3678,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			continue
 		}
 		break
+	}
+	if res != nil {
+		harness.EnsureUsageCost(firstNonEmptyTrimmed(res.Model, bot.Model), &res.Usage)
 	}
 	h.emitTaskTurnPerf(task, bot, res, err, turnCtx, lastAttemptStart, lastTtftMs, lastUsedRunnerd, lastToolCalls)
 	ckptTimeout := 10 * time.Second
