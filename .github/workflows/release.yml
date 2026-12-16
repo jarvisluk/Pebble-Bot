@@ -493,6 +493,7 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -513,31 +514,26 @@ jobs:
       - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
         if: ${{ inputs.draft != true }}
         env:
-          APPLE_IOS_TEAM_ID: ${{ secrets.APPLE_IOS_TEAM_ID }}
-          APPLE_IOS_BUNDLE_ID: ${{ secrets.APPLE_IOS_BUNDLE_ID }}
-          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 }}
-          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
-          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
-          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || '9SK9K2BH23' }}
+          APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID || 'com.jarvislu.pebble' }}
+          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 || secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID || secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID || secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
           umask 077
-          KEY_B64="${APPLE_ASC_KEY_BASE64:-$APPLE_NOTARY_KEY_BASE64}"
-          KEY_ID="${APPLE_ASC_KEY_ID:-$APPLE_NOTARY_KEY_ID}"
-          ISSUER_ID="${APPLE_ASC_ISSUER_ID:-$APPLE_NOTARY_ISSUER_ID}"
-          if [ -z "$APPLE_IOS_TEAM_ID" ] || [ -z "$APPLE_IOS_BUNDLE_ID" ] || [ -z "$KEY_B64" ] || [ -z "$KEY_ID" ] || [ -z "$ISSUER_ID" ]; then
-            echo "note: iOS TestFlight upload skipped (configure APPLE_IOS_TEAM_ID, APPLE_IOS_BUNDLE_ID, and APPLE_ASC_KEY_* or APPLE_NOTARY_KEY_* secrets to enable)."
+          if [ -z "$APPLE_ASC_KEY_BASE64" ] || [ -z "$APPLE_ASC_KEY_ID" ] || [ -z "$APPLE_ASC_ISSUER_ID" ]; then
+            echo "note: iOS TestFlight upload skipped (configure APPLE_ASC_KEY_* or APPLE_NOTARY_KEY_* secrets to enable)."
             exit 0
           fi
-          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${KEY_ID}.p8"
-          printf '%s' "$KEY_B64" | base64 --decode > "$ASC_KEY_PATH"
-          PEBBLE_DEVELOPMENT_TEAM="$APPLE_IOS_TEAM_ID" \
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$ASC_KEY_PATH"
+          PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
           PEBBLE_APP_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
           APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
-          APPLE_ASC_KEY_ID="$KEY_ID" \
-          APPLE_ASC_ISSUER_ID="$ISSUER_ID" \
+          APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
+          APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
             ./scripts/release/archive-ios.sh --skip-tunnel --upload
 
       - name: Cleanup temporary ASC credentials

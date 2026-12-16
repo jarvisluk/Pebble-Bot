@@ -385,7 +385,7 @@ func CollectPublicIPv6s() []net.IP {
 	if err != nil {
 		return nil
 	}
-	var primary, secondary []net.IP
+	var primaryStable, primaryTemp, secondaryStable, secondaryTemp []net.IP
 	seen := make(map[string]struct{})
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isExcludedLANInterface(iface.Name) {
@@ -396,7 +396,7 @@ func CollectPublicIPv6s() []net.IP {
 			continue
 		}
 		hasLANv4 := false
-		var ifaceV6 []net.IP
+		var ifaceStable, ifaceTemp []net.IP
 		for _, a := range addrs {
 			var ip net.IP
 			switch v := a.(type) {
@@ -412,6 +412,10 @@ func CollectPublicIPv6s() []net.IP {
 			if !IsPublicAdvertiseIPv6(ip) {
 				continue
 			}
+			pref := classifyIPv6Addr(iface.Name, ip)
+			if pref == ipv6AddrSkip {
+				continue
+			}
 			key := ip.String()
 			if _, ok := seen[key]; ok {
 				continue
@@ -419,20 +423,28 @@ func CollectPublicIPv6s() []net.IP {
 			seen[key] = struct{}{}
 			cp := make(net.IP, net.IPv6len)
 			copy(cp, ip.To16())
-			ifaceV6 = append(ifaceV6, cp)
-		}
-		if len(ifaceV6) > 3 {
-			ifaceV6 = ifaceV6[:3]
+			if pref == ipv6AddrPreferred {
+				ifaceStable = append(ifaceStable, cp)
+			} else {
+				ifaceTemp = append(ifaceTemp, cp)
+			}
 		}
 		if hasLANv4 {
-			primary = append(primary, ifaceV6...)
+			primaryStable = append(primaryStable, ifaceStable...)
+			primaryTemp = append(primaryTemp, ifaceTemp...)
 		} else {
-			secondary = append(secondary, ifaceV6...)
+			secondaryStable = append(secondaryStable, ifaceStable...)
+			secondaryTemp = append(secondaryTemp, ifaceTemp...)
 		}
 	}
-	out := append(primary, secondary...)
-	if len(out) > 3 {
-		out = out[:3]
+	out := make([]net.IP, 0, 2)
+	for _, bucket := range [][]net.IP{primaryStable, secondaryStable, primaryTemp, secondaryTemp} {
+		for _, ip := range bucket {
+			out = append(out, ip)
+			if len(out) >= 2 {
+				return out
+			}
+		}
 	}
 	return out
 }

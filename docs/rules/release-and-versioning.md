@@ -176,5 +176,5 @@ git push origin main v0.2.0
 | `APPLE_NOTARY_APPLE_ID` / `APPLE_NOTARY_TEAM_ID` / `APPLE_NOTARY_PASSWORD` | Secret | Apple ID App 专用密码方式公证（备选） |
 | `ANDROID_KEYSTORE_BASE64` | Secret | Base64 编码的 Android Release `.jks` / `.keystore` |
 | `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Secret | Android Keystore 密码与密钥别名 |
-| `APPLE_IOS_TEAM_ID` / `APPLE_IOS_BUNDLE_ID` | Secret（可选） | iOS TestFlight 自动上传所需的 Apple Developer Team ID 与正式 Bundle ID（未配置时跳过 TestFlight，仍发布无签名 IPA） |
-| `APPLE_ASC_KEY_BASE64` / `APPLE_ASC_KEY_ID` / `APPLE_ASC_ISSUER_ID` | Secret（可选） | iOS TestFlight 上传专用 App Store Connect API Key（未单独配置时自动复用 `APPLE_NOTARY_KEY_*`） |
+| `APPLE_TEAM_ID` / `APPLE_IOS_BUNDLE_ID` | Repository Variable（可选） | 覆盖 iOS TestFlight 上传默认的 Apple Developer Team ID 与正式 Bundle ID |
+| `APPLE_ASC_KEY_BASE64` / `APPLE_ASC_KEY_ID` / `APPLE_ASC_ISSUER_ID` | Secret（可选） | iOS TestFlight 上传专用 App Store Connect API Key（未单独配置时自动复用 `APPLE_NOTARY_KEY_*`；均未配置时自动跳过 TestFlight，仍发布无签名 IPA） |

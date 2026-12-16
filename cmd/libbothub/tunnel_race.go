@@ -180,6 +180,13 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	if len(meshPeers) == 0 && len(others) == 0 {
 		return "", "", "", errors.New("no valid tunnel race candidates")
 	}
+	if !spec.DirectOnly {
+		for _, mp := range meshPeers {
+			if url, reusedTok, matched, ok := tryReusePreJoinMeshTunnel(mp.peerID.String(), mp.token); ok {
+				return url, reusedTok, cmp.Or(matched, mp.fullLink), nil
+			}
+		}
+	}
 
 	directTimeout := 1500 * time.Millisecond
 	if spec.DirectTimeoutMs > 0 {
@@ -240,7 +247,11 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	}
 	tunnelOpMu.Lock()
 	defer tunnelOpMu.Unlock()
-	localURL, tok, err := startTunnelServerForGenLocked(myGen, ctx, cancel, outcome.dial, outcome.closeClient, outcome.token, outcome.isTailscale)
+	var matchedPeerID string
+	if pid, _, perr := tunnel.ParseMeshLink(outcome.matchedLink); perr == nil && pid != nil && !pid.IsZero() {
+		matchedPeerID = pid.String()
+	}
+	localURL, tok, err := startTunnelServerForGenLocked(myGen, ctx, cancel, outcome.dial, outcome.closeClient, outcome.token, outcome.isTailscale, matchedPeerID, outcome.matchedLink)
 	if err != nil {
 		return "", "", "", err
 	}

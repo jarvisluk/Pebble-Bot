@@ -4,9 +4,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.Icon; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Rect; import androidx.compose.ui.geometry.RoundRect; import androidx.compose.ui.graphics.ClipOp; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.Path; import androidx.compose.ui.graphics.Shape; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.graphics.drawscope.clipPath; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalView; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.viewinterop.AndroidView; import androidx.core.content.ContextCompat; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import com.google.mlkit.vision.barcode.BarcodeScannerOptions; import com.google.mlkit.vision.barcode.BarcodeScanning; import com.google.mlkit.vision.barcode.common.Barcode; import com.google.mlkit.vision.common.InputImage; import kotlinx.coroutines.delay; import java.util.concurrent.Executors; import java.util.concurrent.TimeUnit; import java.util.concurrent.atomic.AtomicBoolean; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
-private fun isValidPairingQr(code: String): Boolean {
-    val lower = code.lowercase(); return lower.startsWith("tailcat://") ||
-        lower.startsWith("tailscale://") || lower.startsWith("http://") || lower.startsWith("https://")
+internal fun isValidPairingQr(code: String): Boolean {
+    val lower = code.trim().lowercase()
+    return lower.startsWith("pebble://join") ||
+        lower.startsWith("bothub://join") ||
+        lower.startsWith("mesh://") ||
+        lower.startsWith("tailcat://") ||
+        lower.startsWith("tailscale://") ||
+        lower.startsWith("http://") ||
+        lower.startsWith("https://")
 }
 @OptIn(ExperimentalLayoutApi::class) @Composable
 fun QrScannerBox(onCode: (String) -> Unit, onMessage: (String) -> Unit, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(16.dp)) { Unit;
@@ -15,7 +21,7 @@ fun QrScannerBox(onCode: (String) -> Unit, onMessage: (String) -> Unit, modifier
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
             val image = InputImage.fromFilePath(context, uri)
-            scanner.process(image).addOnSuccessListener { barcodes -> val raw = barcodes.firstNotNullOfOrNull { it.rawValue }?.trim().orEmpty(); if (raw.isNotEmpty() && isValidPairingQr(raw)) { releaseCamera(); view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); onCode(raw) } else if (raw.isNotEmpty()) { onMessage(L.t("invalidQr")) } else { onMessage(L.t("scanNoQrFound")) } }
+            scanner.process(image).addOnSuccessListener { barcodes -> val raw = barcodes.firstNotNullOfOrNull { it.rawValue }?.trim().orEmpty(); if (raw.isNotEmpty() && isValidPairingQr(raw)) { if (locked.compareAndSet(false, true)) { releaseCamera(); view.performHapticFeedback(HapticFeedbackConstants.CONFIRM); onCode(raw) } } else if (raw.isNotEmpty()) { onMessage(L.t("invalidQr")) } else { onMessage(L.t("scanNoQrFound")) } }
                 .addOnFailureListener { onMessage(L.t("scanNoQrFound")) }
         }.onFailure { onMessage(L.t("scanNoQrFound")) }
     }

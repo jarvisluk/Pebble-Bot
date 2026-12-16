@@ -180,21 +180,25 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 		q := u.Query()
 		relay, tailcatAddr := strings.TrimSpace(q.Get("relay")), strings.TrimSpace(q.Get("tailcat"))
 		var extraAddrs []string
-		if rawExtras := q["addr"]; len(rawExtras) > 0 {
+		rawExtras := append([]string(nil), q["addr"]...)
+		rawExtras = append(rawExtras, q["a"]...)
+		if len(rawExtras) > 0 {
 			seenExtra := make(map[string]struct{}, len(rawExtras))
-			for _, ea := range rawExtras {
-				ea = strings.TrimSpace(ea)
-				if ea == "" {
-					continue
+			for _, rawItem := range rawExtras {
+				for _, part := range strings.Split(rawItem, ",") {
+					ea := strings.TrimSpace(part)
+					if ea == "" {
+						continue
+					}
+					if _, _, herr := net.SplitHostPort(ea); herr != nil {
+						continue
+					}
+					if _, ok := seenExtra[ea]; ok {
+						continue
+					}
+					seenExtra[ea] = struct{}{}
+					extraAddrs = append(extraAddrs, ea)
 				}
-				if _, _, herr := net.SplitHostPort(ea); herr != nil {
-					continue
-				}
-				if _, ok := seenExtra[ea]; ok {
-					continue
-				}
-				seenExtra[ea] = struct{}{}
-				extraAddrs = append(extraAddrs, ea)
 			}
 		}
 		filterExtras := func(primary string) []string {

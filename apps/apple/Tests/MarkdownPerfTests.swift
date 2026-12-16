@@ -152,6 +152,27 @@ enum MarkdownPerfTests {
         streamTv.setSelectedRange(NSRange(location: 0, length: streamAttr2.length))
         expect(streamTv.applyAttributedTextIfNeeded(streamAttr1, renderKey: streamKey1, invalidateIntrinsic: false), "shrinking text applies new renderKey")
         expectEqual(streamTv.selectedRange().length, 0, "out-of-bounds selection is cleared when text shrinks")
+        MacTextKitMeasurer.resetCacheForTesting()
+        let dragLongAttr = NSAttributedString(string: String(repeating: "Sidebar drag layout stress test paragraph with **bold** and inline text. ", count: 12), attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        let dragKey = MacSelectableRenderKey(id: "drag-long", textLength: dragLongAttr.length)
+        let uncachedSize = MacTextKitMeasurer.measure(dragLongAttr, renderKey: nil, proposedWidth: 280)
+        let cachedSize1 = MacTextKitMeasurer.measure(dragLongAttr, renderKey: dragKey, proposedWidth: 280)
+        let cachedSize2 = MacTextKitMeasurer.measure(dragLongAttr, renderKey: dragKey, proposedWidth: 280)
+        expectEqual(cachedSize1, uncachedSize, "cached MacTextKitMeasurer matches uncached measurement")
+        expectEqual(cachedSize2, cachedSize1, "repeat cached MacTextKitMeasurer returns identical size")
+        let shortDragAttr = NSAttributedString(string: "Short message", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        let shortDragKey = MacSelectableRenderKey(id: "drag-short", textLength: shortDragAttr.length)
+        let shortAt260 = MacTextKitMeasurer.measure(shortDragAttr, renderKey: shortDragKey, proposedWidth: 260)
+        let shortAt380 = MacTextKitMeasurer.measure(shortDragAttr, renderKey: shortDragKey, proposedWidth: 380)
+        expectEqual(shortAt380, shortAt260, "unwrapped fast path returns identical size across wider drag widths")
+        let tUncached0 = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<60 { _ = MacTextKitMeasurer.measure(dragLongAttr, renderKey: nil, proposedWidth: 280) }
+        let uncachedMs = (CFAbsoluteTimeGetCurrent() - tUncached0) * 1000.0
+        let tCached0 = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<6000 { _ = MacTextKitMeasurer.measure(dragLongAttr, renderKey: dragKey, proposedWidth: 280) }
+        let cachedMs = max(0.001, (CFAbsoluteTimeGetCurrent() - tCached0) * 1000.0)
+        let measureSpeedup = (uncachedMs / 60.0) / (cachedMs / 6000.0)
+        expect(measureSpeedup >= 50.0, "MacTextKitMeasurer cache achieves >= 50x speedup (got \(String(format: "%.1f", measureSpeedup))x)")
         if failed > 0 { fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }
         print("MarkdownPerfTests: \(passed) passed, 0 failed " + "(10x 21KB inline: \(String(format: "%.1f", inlineElapsedMs))ms, 10k RFC3339: \(String(format: "%.2f", isoElapsedMs))ms)")
     }

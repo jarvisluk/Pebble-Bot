@@ -89,7 +89,12 @@
     "sessionCtxRecentMessagesHint": "新会话启动时自动注入的最近对话条数。",
     "sessionCtxShowStats": "在聊天中显示上下文与轮转状态",
     "sessionCtxShowStatsDesc": "在聊天流中展示轮转分隔线、每条回复的上下文与缓存命中率，以及顶栏缓存冷热状态。",
-    "sessionCtxTitle": "会话上下文轮换"
+    "sessionCtxTitle": "会话上下文轮换",
+    "pairingInProgress": "正在配对…",
+    "pairingPhasePreparing": "已识别二维码，正在开始配对…",
+    "pairingPhaseConnecting": "正在连接设备…",
+    "pairingPhaseVerifying": "正在验证配对…",
+    "pairingPhaseLoading": "正在加载工作区…"
   },
   "apple": {
     "agentReplyCollapseHint": "收起 Agent 回复",
@@ -240,7 +245,10 @@
     "ubPermRequested": "已触发",
     "ubPermSkipLater": "稍后再说",
     "ubPermSubMac": "基础聊天无需额外权限；按使用场景按需开启即可",
-    "ubPermSubMobile": "按场景选择开启：通知与联网用于收发消息，相机仅扫码配对时用到"
+    "ubPermSubMobile": "按场景选择开启：通知与联网用于收发消息，相机仅扫码配对时用到",
+    "pairingInProgressTitle": "正在配对…",
+    "pairingInProgressDesc": "已识别二维码，正在连接设备并完成配对…",
+    "pairingConnectingDesc": "正在连接设备…"
   },
   "native": {
     "aaInput": "输入文本",

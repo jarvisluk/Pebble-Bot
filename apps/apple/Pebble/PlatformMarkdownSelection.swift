@@ -25,7 +25,7 @@ struct HubSelectableMarkdownProse<Fallback: View>: View {
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
-        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let built = buildMacMarkdownAttributedString(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache); let renderKey = MacSelectableRenderKey(id: "\(p.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
+        let fg = baseColor ?? p.text; let fgTag: UInt8 = baseColor == nil ? 1 : 0; let built = cachedMacMarkdownAttributedString(blocks: blocks, palette: p, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useInlineCache); let renderKey = MacSelectableRenderKey(id: "\(p.dark ? 1 : 0)|\(L.lang)|\(fgTag)|\(dynamicTypeSize)|\(blocks.hashValue)", textLength: built.length)
         HubMacSelectableTextView(attributedText: built, renderKey: renderKey, quoteBarColor: NSColor(p.s3), actions: messageActions, onOpenURL: { url in handleMarkdownURL(url) })
         #else
         if messageActions != nil { fallback().textSelection(.disabled) } else { fallback().textSelection(.enabled) }
@@ -104,7 +104,27 @@ struct HubFreeSelectTextView: View {
 }
 #if os(macOS)
 private let pebbleQuoteLevelAttrKey = NSAttributedString.Key("pebble.quoteLevel"); internal let pebbleInlineBackgroundColorAttrKey = NSAttributedString.Key("pebble.inlineBackgroundColor")
-internal struct MacSelectableRenderKey: Equatable { var id: String; var textLength: Int }
+internal struct MacSelectableRenderKey: Hashable { var id: String; var textLength: Int }
+private struct MacMarkdownAttrCacheKey: Hashable {
+    var blocks: [MarkdownText.Block]
+    var dark: Bool
+    var lang: String
+    var fgTag: UInt8
+    var dynamicTypeSize: DynamicTypeSize
+    var useCache: Bool
+}
+@MainActor private var macMarkdownAttrCache: [MacMarkdownAttrCacheKey: NSAttributedString] = [:]
+@MainActor internal func cachedMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
+    if fgTag == 1 {
+        let key = MacMarkdownAttrCacheKey(blocks: blocks, dark: palette.dark, lang: L.lang, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+        if let hit = macMarkdownAttrCache[key] { return hit }
+        let built = buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+        if macMarkdownAttrCache.count >= 256 { macMarkdownAttrCache.removeAll(keepingCapacity: true) }
+        macMarkdownAttrCache[key] = built
+        return built
+    }
+    return buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
+}
 private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont { let converted = NSFontManager.shared.convert(font, toHaveTrait: traits); return converted }
 private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NSFont, baseColor: NSColor, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) -> NSMutableAttributedString {
     let out = NSMutableAttributedString()
@@ -161,16 +181,38 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
     }
     return doc
 }
-@MainActor private enum MacTextKitMeasurer {
+@MainActor internal enum MacTextKitMeasurer {
+    private struct MeasureCacheKey: Hashable { var renderKey: MacSelectableRenderKey; var widthBucket: Int }
     private static let storage = NSTextStorage()
     private static let layoutManager: NSLayoutManager = {
         let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); return lm
     }()
-    static func measure(_ attributedText: NSAttributedString, proposedWidth: CGFloat?) -> CGSize {
+    private static var lastAppliedKey: MacSelectableRenderKey?
+    private static var sizeCache: [MeasureCacheKey: CGSize] = [:]
+    private static var unwrappedCache: [MacSelectableRenderKey: CGSize] = [:]
+    static func resetCacheForTesting() { lastAppliedKey = nil; sizeCache.removeAll(); unwrappedCache.removeAll() }
+    static func measure(_ attributedText: NSAttributedString, renderKey: MacSelectableRenderKey? = nil, proposedWidth: CGFloat? = nil) -> CGSize {
         if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
-        storage.setAttributedString(attributedText)
-        guard let tc = layoutManager.textContainers.first else { return .zero }
         let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let widthBucket = proposed.map { Int($0.rounded()) } ?? -1
+        if let key = renderKey {
+            if let hit = sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] { return hit }
+            if let unwrapped = unwrappedCache[key] {
+                if let p = proposed {
+                    if p >= unwrapped.width {
+                        let res = CGSize(width: max(1, min(p, unwrapped.width)), height: max(1, unwrapped.height))
+                        return res
+                    }
+                } else {
+                    return CGSize(width: max(1, unwrapped.width), height: max(1, unwrapped.height))
+                }
+            }
+        }
+        if renderKey == nil || lastAppliedKey != renderKey {
+            storage.setAttributedString(attributedText)
+            lastAppliedKey = renderKey
+        }
+        guard let tc = layoutManager.textContainers.first else { return .zero }
         tc.containerSize = NSSize(width: proposed ?? 10_000, height: CGFloat.greatestFiniteMagnitude)
         layoutManager.ensureLayout(for: tc)
         let used = layoutManager.usedRect(for: tc)
@@ -184,16 +226,28 @@ internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pal
             }
         }
         let naturalW = ceil(naturalMaxX) + 2
+        let height = max(1, ceil(used.height))
         let width: CGFloat
+        var wrapped = false
         if let proposed {
             let plain = attributedText.string
             let newlines = plain.utf16.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
             let expectedFragments = newlines == 0 ? 1 : (plain.hasSuffix("\n") ? newlines : newlines + 1)
-            width = fragmentCount > expectedFragments ? proposed : min(proposed, naturalW)
+            wrapped = fragmentCount > expectedFragments
+            width = wrapped ? proposed : min(proposed, naturalW)
         } else {
             width = naturalW
         }
-        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
+        let result = CGSize(width: max(1, width), height: height)
+        if let key = renderKey {
+            if sizeCache.count >= 1024 { sizeCache.removeAll(keepingCapacity: true) }
+            sizeCache[MeasureCacheKey(renderKey: key, widthBucket: widthBucket)] = result
+            if !wrapped {
+                if unwrappedCache.count >= 512 { unwrappedCache.removeAll(keepingCapacity: true) }
+                unwrappedCache[key] = CGSize(width: naturalW, height: height)
+            }
+        }
+        return result
     }
 }
 internal final class HubSelectableNSTextView: NSTextView {
@@ -210,7 +264,7 @@ internal final class HubSelectableNSTextView: NSTextView {
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
         return true
     }
-    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let storage = textStorage else { return .zero }; return MacTextKitMeasurer.measure(storage, proposedWidth: proposedWidth) }
+    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let storage = textStorage else { return .zero }; return MacTextKitMeasurer.measure(storage, renderKey: appliedRenderKey, proposedWidth: proposedWidth) }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -274,7 +328,7 @@ private struct HubMacSelectableTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> HubSelectableNSTextView { let tv = HubSelectableNSTextView.makeTextKit1(); tv.delegate = context.coordinator; context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: false); return tv }
     func updateNSView(_ tv: HubSelectableNSTextView, context: Context) { context.coordinator.onOpenURL = onOpenURL; tv.quoteBarColor = quoteBarColor; tv.messageActions = actions; tv.onOpenURL = onOpenURL; tv.applyAttributedTextIfNeeded(attributedText, renderKey: renderKey, invalidateIntrinsic: true) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { MacTextKitMeasurer.measure(attributedText, proposedWidth: proposal.width) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HubSelectableNSTextView, context: Context) -> CGSize? { MacTextKitMeasurer.measure(attributedText, renderKey: renderKey, proposedWidth: proposal.width) }
 }
 private struct HubAppKitFreeSelectTextView: NSViewRepresentable {
     var text: String; var textColor: NSColor; @Binding var selectedText: String

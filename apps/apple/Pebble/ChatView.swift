@@ -353,8 +353,7 @@ struct ChatView: View {
         } : nil
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
         return ScrollView(.vertical) {
-            ChatThreadColumnLayout(maxContentWidth: ChatThreadMetrics.maxContentWidth, horizontalPadding: hPad, verticalPadding: 12) {
-                VStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("top")
                 if hasHiddenEarlier {
                     HStack {
@@ -401,7 +400,10 @@ struct ChatView: View {
                         if #unavailable(iOS 18.0, macOS 15.0) { scrollCtl.isPinnedToBottom = false }
                     }
             }.environment(\.runCodeBlock, runCodeAction)
-            }
+            .padding(.horizontal, hPad)
+            .padding(.vertical, 12)
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
+            .frame(maxWidth: .infinity)
         }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubSmoothScrollToBottom(trigger: jumpToBottomSeq, controller: scrollCtl, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: "bottom", fallbackProxy: proxy).hubChatScrollObserver(
             onPinChanged: { pinned in
                 if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
@@ -445,7 +447,7 @@ struct ChatView: View {
                     ChatJumpToLatestButton(newCount: newMessageCount) { jumpToLatest() }.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom)))
                 }
             }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.bottom, 10).frame(maxWidth: .infinity).allowsHitTesting(awayFromBottom)
-        }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
+        }.hubStabilizeLiveResize(alignment: .leading).hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
     }
     private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
         view
