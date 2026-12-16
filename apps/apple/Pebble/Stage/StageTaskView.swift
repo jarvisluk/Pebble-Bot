@@ -197,8 +197,7 @@ struct StageTaskView: View {
             ScrollViewReader { proxy in
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit); let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items; let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
-                    ChatThreadColumnLayout(maxContentWidth: 760, horizontalPadding: 16, verticalPadding: 16) {
-                        LazyVStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
@@ -375,8 +374,11 @@ struct StageTaskView: View {
                             errText: $err
                         )
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
-                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: 760 + 32)
+                    .frame(maxWidth: .infinity)
                 }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatScrollAnchor().scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap().hubSmoothScrollToBottom(trigger: jumpToBottomSeq, controller: scrollCtl, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: "__subchat_bottom__", fallbackProxy: proxy).hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
@@ -439,6 +441,7 @@ struct StageTaskView: View {
                     expandResetTask?.cancel()
                     expandResetTask = nil; isExpandingHistory = false
                 }
+                .hubStabilizeLiveResize(alignment: .center)
                 .hubFloatingComposerBar(isPresented: !err.isEmpty || t?.canAcceptMessages == true, fadeColor: p.page) {
                     let canCompose = t?.canAcceptMessages == true; let showErrBanner = !err.isEmpty
                     if showErrBanner || canCompose {

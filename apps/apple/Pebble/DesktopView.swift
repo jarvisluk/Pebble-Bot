@@ -107,7 +107,17 @@ struct DesktopView: View {
                             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
-                            }.hubStageFullscreenEdges(desktopFullscreen).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in let bucket = (nextWidth / 24).rounded() * 24; if showInlineToolbarTabs && (detailPaneWidth == 0 || abs(bucket - detailPaneWidth) >= 24) { detailPaneWidth = bucket } }.background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen && !hideWideDetailNavBar).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar).hubRemoveSidebarToggle()
+                            }.hubStageFullscreenEdges(desktopFullscreen).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                                guard showInlineToolbarTabs else { return }
+                                let bucket = (nextWidth / 48).rounded() * 48
+                                let maxStripWidth = CGFloat(max(stageState.tabs.count, 1)) * 216 + 40
+                                let leadingReserve: CGFloat = isSidebarCollapsed ? (platformIsTouch ? (hasBotSwitcher ? 216 : 156) : (hasBotSwitcher ? 184 : 132)) : 16
+                                let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
+                                let prevCap = detailPaneWidth > 0 ? max(160, detailPaneWidth - leadingReserve - trailingReserve) : 0
+                                let nextCap = max(160, bucket - leadingReserve - trailingReserve)
+                                let affectsTabs = detailPaneWidth == 0 || prevCap < maxStripWidth || nextCap < maxStripWidth
+                                if affectsTabs && (detailPaneWidth == 0 || abs(bucket - detailPaneWidth) >= 48) { detailPaneWidth = bucket }
+                            }.background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).navigationTitle("").inlineNavTitle().hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen && !hideWideDetailNavBar).hubDesktopChromeHidden(desktopFullscreen, hideNavBar: hideWideDetailNavBar).hubRemoveSidebarToggle()
                             .toolbar { detailStageToolbar }
                         }
                     }.navigationSplitViewStyle(.balanced).hubRemoveSidebarToggle().hubStageFullscreenEdges(desktopFullscreen).background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea()).macSeamlessWindowToolbar().hubDesktopChromeHidden(desktopFullscreen).hubBindWindowFullscreen(controller: windowFsCtrl) { isSystemFs in applyFullscreen(.systemFullscreenChanged(isSystemFs)) }
@@ -401,7 +411,7 @@ struct DesktopView: View {
     @ToolbarContentBuilder
     private var compactStageToolbar: some ToolbarContent {
         if hasBotSwitcher {
-            HubSplitLeadingToolbar {
+            HubSplitLeadingToolbar(capsuleSlot: 3) {
                 Button { closeStage() } label: { Label(hub.t("close"), systemImage: "xmark").labelStyle(.iconOnly) }.help(hub.t("close")).accessibilityLabel(hub.t("close"))
             } second: {
                 Button { showChatSheet = true } label: { Label(hub.t("deskChatSidebar"), systemImage: showChatSheet ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right").labelStyle(.iconOnly) }.help(hub.t("deskChatSidebar")).accessibilityLabel(hub.t("deskChatSidebar"))
