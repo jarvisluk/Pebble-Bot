@@ -27,8 +27,9 @@ struct SettingsDesktopTab: View {
             }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in guard hub.isConnected else { return }; Task { await refreshPermissionsOnly(for: permTarget, silent: true) } }.onChange(of: hub.settings?.desktopHarness) { _, _ in syncWorker() }.onChange(of: hub.settings?.desktopModel) { _, _ in syncWorker() }.onChange(of: deskDirty) { _, dirty in if dirty { registerHandlers() } else { router.updateSettingsDirty(for: .desktop, dirty: false) } }.sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
     private var desktopPermissionsSection: some View {
-        Section {
-            if targetOptions.count > 1 { HubMenuPicker(title: hub.t("deskPermTarget"), selection: Binding(get: { permTarget }, set: { next in guard next != permTarget else { return }; permTarget = next; Task { await loadTargetDetails(for: next) } }), options: targetOptions) } else if let sole = targetOptions.first { LabeledContent(hub.t("deskPermTarget"), value: sole.1) }; if !permBannerMsg.isEmpty { Text(permBannerMsg).font(AppFont.font(.secondary)).foregroundStyle(p.danger) }
+        let opts = targetOptions
+        return Section {
+            if opts.count > 1 { HubMenuPicker(title: hub.t("deskPermTarget"), selection: Binding(get: { permTarget }, set: { next in guard next != permTarget else { return }; permTarget = next; Task { await loadTargetDetails(for: next) } }), options: opts) } else if let sole = opts.first { LabeledContent(hub.t("deskPermTarget"), value: sole.1) }; if !permBannerMsg.isEmpty { Text(permBannerMsg).font(AppFont.font(.secondary)).foregroundStyle(p.danger) }
             if deskPerms.isEmpty { if deskPermsLoading { ProgressView() } else { Text(hub.t("deskPermsDesc")).foregroundStyle(.secondary) } } else {
                 ForEach(deskPerms) { item in
                     let stLabel = item.status == "granted" ? hub.t("deskPermGranted")

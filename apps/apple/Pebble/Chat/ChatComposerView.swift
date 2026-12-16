@@ -122,7 +122,7 @@ struct ChatComposerView: View {
                             }
                         }
                     }.padding(6)
-                }.frame(maxHeight: 220).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1)).shadow(color: .black.opacity(0.12), radius: 12, y: 4).transition(.opacity.combined(with: .move(edge: .bottom)))
+                }.frame(maxHeight: 220).background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(p.card).shadow(color: .black.opacity(0.12), radius: 12, y: 4)).overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.s2, lineWidth: 1)).transition(.opacity)
             }
             if !pendingAttachments.isEmpty {
                 let imageIds = pendingAttachments.filter(\.isImage).map(\.id)
@@ -174,7 +174,7 @@ struct ChatComposerView: View {
                             }.padding(.top, 10).padding(.trailing, 10)
                         }
                     }
-                }.transition(.opacity.combined(with: .move(edge: .bottom)))
+                }.transition(.opacity)
             }
             if let reply = replyTo {
                 ComposerReplyPreviewBar(
@@ -184,10 +184,10 @@ struct ChatComposerView: View {
                     onCancel: {
                         withAnimation(.easeOut(duration: 0.14)) { replyTo = nil }
                     }
-                ).transition(.opacity.combined(with: .move(edge: .bottom)))
+                ).transition(.opacity)
             }
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
-        }.animation(.easeOut(duration: 0.15), value: showSlashAC || showMentionAC).animation(.easeOut(duration: 0.16), value: pendingAttachments.map(\.id)).animation(.easeOut(duration: 0.14), value: replyTo?.messageId).onChange(of: replyTo) { _, next in
+        }.onChange(of: replyTo) { _, next in
             if next != nil { focusRequestSeq += 1 }
         }
         .onKeyPress(.escape) {
@@ -198,14 +198,14 @@ struct ChatComposerView: View {
             draftSyncTask?.cancel()
             draftSyncTask = nil
             stopGuardTask?.cancel()
-            stopGuardTask = nil; stopGuardActive = false; pendingCursorOffset = nil; composerDropTargeted = false
+            stopGuardTask = nil; if stopGuardActive { stopGuardActive = false }; if pendingCursorOffset != nil { pendingCursorOffset = nil }; if composerDropTargeted { composerDropTargeted = false }
             if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
                 hub.setChatDraft(input, for: hydratedDraftKey)
                 hub.setChatDraftAttachments(pendingAttachments, for: hydratedDraftKey)
             }
             cancelAllUploadTasks()
-            let key = resolvedDraftKey; hydratedDraftKey = ""; input = hub.chatDraft(for: key); pendingAttachments = hub.chatDraftAttachments(for: key); hydratedDraftKey = key; mentions = []; acDismissed = false
-            showChatSettings = false
+            let key = resolvedDraftKey; hydratedDraftKey = ""; let nextInput = hub.chatDraft(for: key); if input != nextInput { input = nextInput }; let nextAttachments = hub.chatDraftAttachments(for: key); if !pendingAttachments.isEmpty || !nextAttachments.isEmpty { pendingAttachments = nextAttachments }; hydratedDraftKey = key; if !mentions.isEmpty { mentions = [] }; if acDismissed { acDismissed = false }
+            if showChatSettings { showChatSettings = false }
         }.onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; let key = resolvedDraftKey
             draftSyncTask?.cancel()

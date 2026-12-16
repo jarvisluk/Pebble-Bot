@@ -23,7 +23,7 @@ struct DesktopInfoPanel: View {
                     infoRow(label: hub.t("deskInfoBitrate"), value: bitrateLabel)
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
-        }.background(p.stagePill.opacity(0.90), in: RoundedRectangle(cornerRadius: expanded ? 14 : 22, style: .continuous)).overlay(RoundedRectangle(cornerRadius: expanded ? 14 : 22, style: .continuous) .strokeBorder(p.stageText.opacity(0.10), lineWidth: 0.5)).shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3).frame(maxWidth: 260, alignment: .leading).environment(\.colorScheme, .dark).environment(\.palette, Palette.dark)
+        }.background(RoundedRectangle(cornerRadius: expanded ? 14 : 22, style: .continuous).fill(p.stagePill.opacity(0.90)).shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)).overlay(RoundedRectangle(cornerRadius: expanded ? 14 : 22, style: .continuous) .strokeBorder(p.stageText.opacity(0.10), lineWidth: 0.5)).frame(maxWidth: 260, alignment: .leading).environment(\.colorScheme, .dark).environment(\.palette, Palette.dark)
     }
     private func infoRow(label: String, value: String) -> some View { HStack(alignment: .firstTextBaseline, spacing: 12) { Text(label).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(1); Spacer(minLength: 8); Text(value).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().foregroundStyle(p.stageText).lineLimit(1) } }
 }

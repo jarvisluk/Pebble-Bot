@@ -107,8 +107,10 @@ struct HubRowButtonStyle: ButtonStyle {
                                         }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                     } else {
                                         VStack(alignment: .leading, spacing: 0) {
-                                            ForEach(Array(subviews.enumerated()), id: \.element.id) { idx, subview in
-                                                let flush = subview.containerValues.hubFlushRow; if idx > 0 { Rectangle().fill(Color.primary.opacity(p.dark ? 0.11 : 0.08)).frame(height: 0.5).padding(.leading, flush ? 0 : 16) }
+                                            let firstId = subviews.first?.id
+                                            ForEach(subviews) { subview in
+                                                let flush = subview.containerValues.hubFlushRow
+                                                if subview.id != firstId { Rectangle().fill(Color.primary.opacity(p.dark ? 0.11 : 0.08)).frame(height: 0.5).padding(.leading, flush ? 0 : 16) }
                                                 subview
                                                     .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 40 : 0), alignment: .leading).padding(.horizontal, flush ? 0 : 16).padding(.vertical, flush ? 0 : (platformIsTouch ? 4 : 11))
                                             }
@@ -123,8 +125,19 @@ struct HubRowButtonStyle: ButtonStyle {
                         }
                     }
                 }
-            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, compactBottom ? 14 : 28).frame(maxWidth: maxWidth ?? .infinity, alignment: .leading).frame(maxWidth: .infinity, alignment: .center).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in if height > 0 { onContentHeightChange?(height) } }
+            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, compactBottom ? 14 : 28).frame(minWidth: 240, maxWidth: maxWidth ?? .infinity, alignment: .leading).frame(maxWidth: .infinity, alignment: .center).hubOptionalContentHeightObserver(onContentHeightChange)
         }.hubChatTopScrollEdge(fadeColor: topScrollFade ? p.page : nil)
+    }
+}
+@available(iOS 18.0, macOS 15.0, *) private extension View {
+    @ViewBuilder func hubOptionalContentHeightObserver(_ onContentHeightChange: ((CGFloat) -> Void)?) -> some View {
+        if let onContentHeightChange {
+            self.onGeometryChange(for: Int.self) { Int($0.size.height.rounded()) } action: { height in
+                if height > 0 { onContentHeightChange(CGFloat(height)) }
+            }
+        } else {
+            self
+        }
     }
 }
 struct HubSurface: ViewModifier {

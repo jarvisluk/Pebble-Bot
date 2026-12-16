@@ -4,7 +4,7 @@ struct DesktopView: View {
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion; private static let chatSidebarAnimation = Animation.spring(response: 0.28, dampingFraction: 0.88); var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
+    var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
@@ -38,7 +38,8 @@ struct DesktopView: View {
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
-        if animated { withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) { fsState = transition.next; if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility } } } else { fsState = transition.next; if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility } }
+        fsState = transition.next
+        if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility }
         switch transition.effect { case .none: break; case .enterSystemFullscreen: windowFsCtrl.setSystemFullscreen(true); case .exitSystemFullscreen: windowFsCtrl.setSystemFullscreen(false) }
     }
     private var targets: [DesktopTarget] {
@@ -52,7 +53,7 @@ struct DesktopView: View {
     private var otherNonSelfTargets: [DesktopTarget] {
         targets.filter { $0.id != target && !hub.isSelfControlDesktopTarget($0.id) }
     }
-    private func setChatSidebar(_ open: Bool) { withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) { columnVisibility = open ? .all : .detailOnly } }
+    private func setChatSidebar(_ open: Bool) { columnVisibility = open ? .all : .detailOnly }
     private var showInlineToolbarTabs: Bool { platformStageWideUsesInlineToolbarTabs || isSidebarCollapsed }; private var hideWideDetailNavBar: Bool { !platformStageWideUsesInlineToolbarTabs && !isSidebarCollapsed }
     private var toolbarTabMaxWidth: CGFloat {
         let baseWidth = detailPaneWidth > 0
@@ -169,8 +170,13 @@ struct DesktopView: View {
         }
         .task(id: resolvedBotId) {
             guard !standalone, !resolvedBotId.isEmpty else { return }
-            if let taskList = try? await hub.fetchBotTasks(resolvedBotId) { router.syncStageMetadata(botId: resolvedBotId, tasks: taskList, ripples: hub.ripples[resolvedBotId] ?? []) }
-            if let rippleList = try? await hub.fetchBotRipples(resolvedBotId) { router.syncStageMetadata(botId: resolvedBotId, tasks: hub.tasks[resolvedBotId] ?? [], ripples: rippleList) }
+            async let taskFetch = try? hub.fetchBotTasks(resolvedBotId)
+            async let rippleFetch = try? hub.fetchBotRipples(resolvedBotId)
+            let (taskList, rippleList) = await (taskFetch, rippleFetch)
+            guard !Task.isCancelled else { return }
+            if taskList != nil || rippleList != nil {
+                router.syncStageMetadata(botId: resolvedBotId, tasks: taskList ?? (hub.tasks[resolvedBotId] ?? []), ripples: rippleList ?? (hub.ripples[resolvedBotId] ?? []))
+            }
         }.onChange(of: hub.supports("stage.files")) { _, canFiles in
             if !canFiles { router.stripFileTabs(newTabTitle: hub.t("stageNewTab")) }
         }

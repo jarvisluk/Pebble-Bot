@@ -32,7 +32,7 @@ struct BotListView: View {
                 .refreshable {
                     if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
                 }.hubSafeAreaBar(edge: .top) { sidebarSearchSortBar }.hubSafeAreaBar(edge: .bottom) { sidebarFooterBar }.frame(minWidth: 0, maxWidth: .infinity).navigationTitle("").inlineNavTitle()
-                .toolbar { sidebarToolbar }
+                .modifier(BotListSidebarToolbarModifier(onNewBot: { go(.createBot) }))
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
@@ -48,8 +48,7 @@ struct BotListView: View {
             Button(hub.t("create")) { commitCreateGroup() }
         }.alert(hub.t("botGroupRename"), isPresented: Binding(get: { renameGroupId != nil }, set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } })) { TextField(hub.t("botGroupNamePh"), text: $groupNameDraft); Button(hub.t("cancel"), role: .cancel) { renameGroupId = nil; groupNameDraft = "" }; Button(hub.t("save")) { commitRenameGroup() } }
     }
-    @ToolbarContentBuilder
-    private var sidebarToolbar: some ToolbarContent { ToolbarItem(placement: .hubSidebarTrailing) { Button { go(.createBot) } label: { Label(hub.t("newBot"), systemImage: "plus") }.disabled(hub.managedMode && !hub.isConnected).accessibilityLabel(hub.t("newBot")).help(hub.t("newBot")).accessibilityIdentifier("sidebar.toolbar.newbot") } }; private var sortedDesktopTargets: [DesktopTarget] { let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds; var selfIds: Set<String> = []; selfIds.reserveCapacity(hub.desktopTargets.count); for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }; return hub.desktopTargets.sorted { a, b in let aTake = takeoverTargets.contains(a.id); let bTake = takeoverTargets.contains(b.id); if aTake != bTake { return aTake }; let aSelf = selfIds.contains(a.id); let bSelf = selfIds.contains(b.id); if aSelf != bSelf { return !aSelf }; return false } }
+    private var sortedDesktopTargets: [DesktopTarget] { let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds; var selfIds: Set<String> = []; selfIds.reserveCapacity(hub.desktopTargets.count); for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }; return hub.desktopTargets.sorted { a, b in let aTake = takeoverTargets.contains(a.id); let bTake = takeoverTargets.contains(b.id); if aTake != bTake { return aTake }; let aSelf = selfIds.contains(a.id); let bSelf = selfIds.contains(b.id); if aSelf != bSelf { return !aSelf }; return false } }
     @ViewBuilder private var desktopTargetMenuItems: some View {
         let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds; let targets = sortedDesktopTargets; let selfIds = Set(targets.compactMap { hub.isSelfControlDesktopTarget($0.id) ? $0.id : nil })
         ForEach(targets) { tr in
@@ -370,6 +369,25 @@ struct BotRow: View {
             }
         }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).hubHoverEffect().onChange(of: selected) { _, isSelected in
             if isSelected { selectBounce += 1 }
+        }
+    }
+}
+
+private struct BotListSidebarToolbarModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    let onNewBot: () -> Void
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if !router.inSettings {
+                ToolbarItem(placement: .hubSidebarTrailing) {
+                    Button(action: onNewBot) { Label(hub.t("newBot"), systemImage: "plus") }
+                        .disabled(hub.managedMode && !hub.isConnected)
+                        .accessibilityLabel(hub.t("newBot"))
+                        .help(hub.t("newBot"))
+                        .accessibilityIdentifier("sidebar.toolbar.newbot")
+                }
+            }
         }
     }
 }

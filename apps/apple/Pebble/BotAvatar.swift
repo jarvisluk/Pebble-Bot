@@ -30,7 +30,7 @@ struct BotAvatar: View {
             if !vis { clearTask?.cancel(); pressDown = false; pressActive = false }
         }.accessibilityHidden(true)
     }
-    private func triggerBounce() { guard !reduceMotion else { return }; clearTask?.cancel(); pressDown = false; pressT1 = Date().timeIntervalSinceReferenceDate; pressActive = true; scheduleStopPress() }
+    private func triggerBounce() { guard windowVisible, !reduceMotion else { return }; clearTask?.cancel(); pressDown = false; pressT1 = Date().timeIntervalSinceReferenceDate; pressActive = true; scheduleStopPress() }
 }
 private struct PebbleInteractivePressModifier: ViewModifier {
     var enabled: Bool; var onTap: () -> Void

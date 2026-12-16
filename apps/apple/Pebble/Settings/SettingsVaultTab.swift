@@ -72,9 +72,12 @@ struct SettingsVaultTab: View {
                     Text(hub.t("vaultEmptyDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
                 }.padding(.vertical, 4)
             }
-        } else if filteredItems.isEmpty { Section { Text(hub.t("vaultEmptyFiltered")).font(AppFont.font(.secondary)).foregroundStyle(p.mute) } } else {
-            Section {
-                ForEach(filteredItems) { item in vaultItemRow(item) }
+        } else {
+            let items = filteredItems
+            if items.isEmpty { Section { Text(hub.t("vaultEmptyFiltered")).font(AppFont.font(.secondary)).foregroundStyle(p.mute) } } else {
+                Section {
+                    ForEach(items) { item in vaultItemRow(item) }
+                }
             }
         }
     }

@@ -109,7 +109,7 @@ struct StageTaskView: View {
         }
         var stamps: [String?] = []; stamps.reserveCapacity(items.count - startIdx)
         for idx in startIdx..<items.count {
-            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else { stamps.append(nil); continue }; let show: Bool; if idx == 0 || prevDate == nil { show = true } else if let prevDate { show = curDate.timeIntervalSince(prevDate) > 300 } else { show = false }; prevDate = curDate; if show { let lbl = formatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl) } else { stamps.append(nil) }
+            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else { stamps.append(nil); continue }; let show: Bool; if idx == 0 || prevDate == nil { show = true } else if let prevDate { show = curDate.timeIntervalSince(prevDate) > 300 } else { show = false }; prevDate = curDate; if show { let lbl = fastFormatStamp(curISO); stamps.append(lbl.isEmpty ? nil : lbl) } else { stamps.append(nil) }
         }
         return stamps
     }
@@ -232,7 +232,7 @@ struct StageTaskView: View {
                             if let stamp = visibleStamps[offset] { Text(stamp).font(AppFont.font(.caption)).foregroundStyle(p.mute).padding(.horizontal, 10).padding(.vertical, 3).background(cardFill, in: Capsule()).frame(maxWidth: .infinity) }
                             switch item {
                             case let .user(_, text, media, createdAt, delegated, steered, botReadAt):
-                                let userImages = media.filter(\.isImage); let userFiles = media.filter { !$0.isImage }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBox = hasText || !userFiles.isEmpty; let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink; let clock = formatShortTime(createdAt); let who = delegated ? hub.t("subBotRoleDelegated") : hub.t("subBotYou"); let isBotRead = !botReadAt.isEmpty
+                                let userImages = media.filter(\.isImage); let userFiles = media.filter { !$0.isImage }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBox = hasText || !userFiles.isEmpty; let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink; let clock = fastFormatShortTime(createdAt); let who = delegated ? hub.t("subBotRoleDelegated") : hub.t("subBotYou"); let isBotRead = !botReadAt.isEmpty
                                 VStack(alignment: .leading, spacing: 6) {
                                     if !userImages.isEmpty {
                                         UserImageThumbStrip(images: userImages, alignment: .leading, onPreviewMedia: { previewMedia = $0 })
@@ -284,7 +284,7 @@ struct StageTaskView: View {
                                         ForEach(entries) { entry in
                                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                                 Text(entry.text).font(AppFont.font(.caption)).foregroundStyle(p.text2).frame(maxWidth: .infinity, alignment: .leading)
-                                                if let ts = entry.createdAt, !ts.isEmpty { Text(formatShortTime(ts)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute) }
+                                                if let ts = entry.createdAt, !ts.isEmpty { Text(fastFormatShortTime(ts)).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute) }
                                             }
                                         }
                                     }.padding(.leading, 10).padding(.top, 6).overlay(alignment: .leading) { Rectangle().fill(p.s2).frame(width: 2).padding(.top, 6) }
@@ -305,7 +305,7 @@ struct StageTaskView: View {
                                     if !media.isEmpty {
                                         MessageMediaGrid(media: media, onPreviewMedia: { previewMedia = $0 })
                                     }
-                                    let clock = formatShortTime(createdAt)
+                                    let clock = fastFormatShortTime(createdAt)
                                     if !clock.isEmpty || !text.isEmpty {
                                         HStack(spacing: 10) {
                                             if !clock.isEmpty { Text(clock).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
