@@ -18,6 +18,7 @@ env:
 
 jobs:
   changes:
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-pr/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
