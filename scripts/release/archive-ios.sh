@@ -50,10 +50,9 @@ make ios-tunnel
 GIT_COMMIT="$(git rev-parse --short=8 HEAD 2>/dev/null || true)"
 XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/Pebble}"; CAS_PATH="${XCODE_CAS_PATH:-$XCODE_SHARED_CACHE/CompilationCache.noindex}"; XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"; CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
 mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
-AUTH_ARGS=()
+AUTH_ARGS=(-allowProvisioningUpdates)
 if [ -n "${APPLE_ASC_KEY_PATH:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
-  AUTH_ARGS=(
-    -allowProvisioningUpdates
+  AUTH_ARGS+=(
     -authenticationKeyPath "$APPLE_ASC_KEY_PATH"
     -authenticationKeyID "$APPLE_ASC_KEY_ID"
     -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID"
