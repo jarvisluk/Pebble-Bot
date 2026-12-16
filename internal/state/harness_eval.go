@@ -168,6 +168,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 				THEN m.cache_hit_rate
 				ELSE -1
 			END),
+			MAX(CASE
+				WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+				 AND TRIM(m.cold_reason) != ''
+				THEN TRIM(m.cold_reason)
+				ELSE ''
+			END),
 			MAX(m.duration_ms)
 		FROM messages m
 		JOIN sessions s ON s.id = m.session_id
@@ -181,12 +187,12 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 		return nil, err
 	}
 	for rows.Next() {
-		var harnessName, sessionID string
+		var harnessName, sessionID, coldReason string
 		var turn, ctxTokens, firstStepTokens, hasTools int
 		var cacheRead, cacheWrite int64
 		var hitRate float64
 		var durMs int64
-		if err := rows.Scan(&harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasTools, &cacheRead, &cacheWrite, &hitRate, &durMs); err != nil {
+		if err := rows.Scan(&harnessName, &sessionID, &turn, &ctxTokens, &firstStepTokens, &hasTools, &cacheRead, &cacheWrite, &hitRate, &coldReason, &durMs); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -211,18 +217,21 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			}
 			continue
 		}
+		expectedColdFresh := ColdReason(coldReason).IsExpectedFreshColdStart()
 		if hitRate >= 0 {
-			rate := hitRate
-			rate = min(rate, 1)
-			rate = max(rate, 0)
-			acc.warmCount++
-			acc.warmHitRateSum += rate
 			acc.cacheReadSum += cacheRead
 			acc.cacheWriteSum += cacheWrite
+			if hitRate > 0 || !expectedColdFresh {
+				rate := hitRate
+				rate = min(rate, 1)
+				rate = max(rate, 0)
+				acc.warmCount++
+				acc.warmHitRateSum += rate
+			}
 		} else if cacheRead > 0 || cacheWrite > 0 {
 			acc.cacheReadSum += cacheRead
 			acc.cacheWriteSum += cacheWrite
-			if hasTools == 0 && ctxTokens > 0 {
+			if hasTools == 0 && ctxTokens > 0 && !expectedColdFresh {
 				rate := float64(cacheRead) / float64(ctxTokens)
 				rate = min(rate, 1)
 				rate = max(rate, 0)

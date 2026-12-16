@@ -29,3 +29,23 @@ func (r ColdReason) String() string {
 func NormalizeColdReason(raw string) ColdReason {
 	return ColdReason(strings.TrimSpace(raw))
 }
+
+// IsExpectedFreshColdStart reports whether a cold reason represents an expected
+// fresh runtime start (handoff, switch, rotation, or recovery reset) whose 0%
+// first-step hit rate should still be shown on the message footer while being
+// excluded from warm-session cache hit rate evaluation.
+func (r ColdReason) IsExpectedFreshColdStart() bool {
+	switch NormalizeColdReason(string(r)) {
+	case ColdReasonNewSession,
+		ColdReasonAutoRotated,
+		ColdReasonCrossHostSuperseded,
+		ColdReasonModelSwitched,
+		ColdReasonHarnessSwitched,
+		ColdReasonMissingRuntimeSession,
+		ColdReasonResumeFailedFallback,
+		ColdReasonContextOverflowReset:
+		return true
+	default:
+		return false
+	}
+}
