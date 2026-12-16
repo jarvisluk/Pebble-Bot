@@ -287,6 +287,7 @@ extension HubStore {
         return false
     }
     private func connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Bool, hasFallback: Bool = false, seq: Int) async throws {
+        let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let norm = normalizeAddress(rawAddress); var tok = rawToken.isEmpty ? norm.token : rawToken; var url = norm.cleanAddress
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
@@ -338,7 +339,7 @@ extension HubStore {
         sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
         if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
         routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
-        ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
+        ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to hub", fields: ["standby": isStandby ? "true" : "false", "tailcat": norm.isTailcat ? "true" : "false", "tailscale": norm.isTailscale ? "true" : "false"]); let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); let transport = norm.isTailcat ? "tailcat" : (norm.isTailscale ? "tailscale" : (norm.isMesh ? "mesh" : "direct")); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": transport, "standby": isStandby ? "true" : "false"]); ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "hub_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
         applyBotPreviews(from: list)
         if let boot {
             let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
@@ -477,6 +478,7 @@ extension HubStore {
         }
     }
     func connectManagedEndpoint(url rawURL: String, token: String, isRemote: Bool) async {
+        let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let cleanURL = normalizeEndpointURL(rawURL); guard !cleanURL.isEmpty else { disconnectManagedEndpoint(); return }
         if managedMode && connState == .connected && cleanURL == baseURL && managedIsRemote == isRemote { if token != authToken { let seq = connSeq; authToken = token; if !ephemeralPrefs { PushManager.shared.configureConnection(base: cleanURL, token: token) }; startStream(cleanURL, token); Task { try? await self.refreshBots(); guard seq == self.connSeq else { return }; self.refreshSecondaryState(bots: self.bots, seq: seq) } }; return }
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); managedMode = true; managedIsRemote = isRemote; desktopClientSameHost = nil; online = false; usingStandby = false; isTailcat = false; isTailscale = false; connState = .connecting; connError = ""; baseURL = cleanURL; authToken = token
@@ -488,7 +490,7 @@ extension HubStore {
             if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
             routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate()
             if !ephemeralPrefs, let nextScope, !nextScope.isEmpty { let env = ProcessInfo.processInfo.environment; if (env["PEBBLE_DATA_DIR"] ?? "").isEmpty && (env["BOT_HUB_DATA_DIR"] ?? "").isEmpty { UserDefaults.standard.set(nextScope, forKey: "pebble.mac.lastCacheScope") } }
-            managedStatusText = ""; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self); ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to managed endpoint", fields: ["remote": isRemote ? "true" : "false"]); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
+            managedStatusText = ""; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self); ClientDiagnosticsLogger.shared.log("info", category: "conn", "connected to managed endpoint", fields: ["remote": isRemote ? "true" : "false"]); let connectMs = max(0, Int((CFAbsoluteTimeGetCurrent() - connectStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(connectMs >= 1500 ? "warn" : "info", category: "perf", "hub_connect_perf (\(connectMs)ms)", fields: ["connectMs": "\(connectMs)", "transport": isRemote ? "managed_remote" : "managed_local", "remote": isRemote ? "true" : "false"]); ClientDiagnosticsLogger.shared.recordColdStartIfNeeded(stage: "managed_connected"); mergePendingRemoteUnread(validBotIds: validIds); syncAppBadge()
             applyBotPreviews(from: list)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)

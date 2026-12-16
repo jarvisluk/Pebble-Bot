@@ -363,3 +363,29 @@ func TestDebugLogsMeshScopeDedupeAndClear(t *testing.T) {
 		t.Fatalf("expected 0 entries on hubB after mesh clear, got %d", len(bAfter.Entries))
 	}
 }
+
+func TestRecordSlowAPI_LogsSlowNonStreamingOnly(t *testing.T) {
+	s := &HTTPServer{}
+	slowHandler := s.recordSlowAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(520 * time.Millisecond)
+		w.WriteHeader(http.StatusCreated)
+	}))
+
+	rec := httptest.NewRecorder()
+	slowHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status=%d, want 201", rec.Code)
+	}
+
+	rec2 := httptest.NewRecorder()
+	slowHandler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/events", nil))
+
+	res := s.diagLogs().Query(diaglog.QueryFilter{Category: "perf", Level: "warn"})
+	if len(res.Entries) != 1 {
+		t.Fatalf("got %d perf entries, want 1: %+v", len(res.Entries), res.Entries)
+	}
+	e := res.Entries[0]
+	if e.Fields["path"] != "/api/status" || e.Fields["status"] != "201" || e.Fields["method"] != "GET" {
+		t.Fatalf("unexpected perf fields: %+v", e.Fields)
+	}
+}

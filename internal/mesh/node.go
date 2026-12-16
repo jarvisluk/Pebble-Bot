@@ -220,6 +220,7 @@ type NodeConfig struct {
 	Relay                          RelayTransport
 	Manifest                       *ClusterManifest
 	IsRevoked                      func(PeerID) bool
+	OnSlowStreamOpen               func(peer PeerID, kind StreamKind, dur time.Duration, err error)
 	QUICConfig                     *quic.Config
 	ClientSessionCache             tls.ClientSessionCache
 	ALPN                           []string
@@ -244,6 +245,7 @@ type Node struct {
 	alpn                           []string
 	manifest                       *ClusterManifest
 	isRevokedHook                  func(PeerID) bool
+	onSlowStreamOpen               func(peer PeerID, kind StreamKind, dur time.Duration, err error)
 	dialTimeout, directDialTimeout time.Duration
 	ctx                            context.Context
 	cancel                         context.CancelFunc
@@ -304,7 +306,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		sessionCache = id.clientSessionCache()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{id: id, magic: magic, quicCfg: qcfg, clientSessionCache: sessionCache, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), peerRelayHints: make(map[PeerID]string), underlayDialers: make(map[string]UnderlayDialer), lastPathIndirect: make(map[PeerID]time.Time), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), connPQC: make(map[*quic.Conn]*connPQCState), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
+	n := &Node{id: id, magic: magic, quicCfg: qcfg, clientSessionCache: sessionCache, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, onSlowStreamOpen: cfg.OnSlowStreamOpen, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), peerRelayHints: make(map[PeerID]string), underlayDialers: make(map[string]UnderlayDialer), lastPathIndirect: make(map[PeerID]time.Time), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), connPQC: make(map[*quic.Conn]*connPQCState), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
 	n.handlers[StreamControlRPC] = defaultControlPingHandler
 	serverTLS, err := ServerTLSConfig(TLSOptions{Identity: id, IsRevoked: n.isPeerRevoked, ALPN: n.alpn})
 	if err != nil {
@@ -1728,7 +1730,17 @@ func (n *Node) acceptDatagramsLoop(peer PeerID, conn *quic.Conn, pqcState *connP
 		}
 	}
 }
-func (n *Node) OpenStream(ctx context.Context, peer PeerID, kind StreamKind) (io.ReadWriteCloser, error) {
+const slowMeshStreamOpenThreshold = 500 * time.Millisecond
+
+func (n *Node) OpenStream(ctx context.Context, peer PeerID, kind StreamKind) (stRet io.ReadWriteCloser, errRet error) {
+	openStart := time.Now()
+	defer func() {
+		if fn := n.onSlowStreamOpen; fn != nil {
+			if dur := time.Since(openStart); dur >= slowMeshStreamOpenThreshold {
+				fn(peer, kind, dur, errRet)
+			}
+		}
+	}()
 	if !kind.IsValid() || kind == StreamPQCAuth {
 		return nil, fmt.Errorf("%w: 0x%02x", ErrInvalidStreamKind, byte(kind))
 	}

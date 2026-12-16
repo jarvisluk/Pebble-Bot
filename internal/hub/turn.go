@@ -1819,10 +1819,61 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if !isAutoCompact {
 			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
 		}
+		harnessStart := h.now()
+		contextBuildMs := harnessStart.Sub(turnStart).Milliseconds()
+		if contextBuildMs < 0 {
+			contextBuildMs = 0
+		}
+		var firstTokenOnce sync.Once
+		var ttftMs atomic.Int64
+		ttftMs.Store(-1)
+		markFirstToken := func() {
+			firstTokenOnce.Do(func() {
+				ms := h.now().Sub(harnessStart).Milliseconds()
+				if ms < 0 {
+					ms = 0
+				}
+				ttftMs.Store(ms)
+			})
+		}
+		emitTurnPerf := func(status, modelName string) {
+			now := h.now()
+			totalMs := now.Sub(turnStart).Milliseconds()
+			harnessMs := now.Sub(harnessStart).Milliseconds()
+			if totalMs < 0 {
+				totalMs = 0
+			}
+			if harnessMs < 0 {
+				harnessMs = 0
+			}
+			ttft := ttftMs.Load()
+			lvl := "info"
+			if status != "ok" || ttft >= 5000 || totalMs >= 60000 {
+				lvl = "warn"
+			}
+			fields := map[string]string{
+				"botId":          bot.ID,
+				"harness":        bot.Harness,
+				"status":         status,
+				"contextBuildMs": strconv.FormatInt(contextBuildMs, 10),
+				"harnessMs":      strconv.FormatInt(harnessMs, 10),
+				"totalMs":        strconv.FormatInt(totalMs, 10),
+			}
+			if modelName != "" {
+				fields["model"] = modelName
+			} else if bot.Model != "" {
+				fields["model"] = bot.Model
+			}
+			if ttft >= 0 {
+				fields["ttftMs"] = strconv.FormatInt(ttft, 10)
+			}
+			h.LogDiag(lvl, "perf", fmt.Sprintf("turn_perf %s (%dms)", status, totalMs), fields)
+		}
 		runOpts := harness.RunOptions{
 			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
+					markFirstToken()
 					h.markLaneInitialRead(lane)
 					h.liveAppendText(lane, chunk)
 				}
@@ -1835,6 +1886,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			},
 			OnThought: func(chunk string) {
 				if chunk != "" {
+					markFirstToken()
 					h.markLaneInitialRead(lane)
 					h.liveAppendThought(lane, chunk)
 				}
@@ -1848,6 +1900,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
+					markFirstToken()
 					h.markLaneInitialRead(lane)
 					toolMu.Lock()
 					if toolCounts[toolName] == 0 {
@@ -2038,6 +2091,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						"err":       reason,
 					})
 				}
+				emitTurnPerf("cancelled", "")
 				return nil, err
 			}
 			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
@@ -2150,6 +2204,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				"harness":   bot.Harness,
 				"err":       err.Error(),
 			})
+			emitTurnPerf("error", "")
 			return nil, err
 		}
 		genChanged := gen != lane.sessionGen.Load()
@@ -2599,6 +2654,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
 		}
+		emitTurnPerf("ok", target.Model)
 		return res, nil
 	}
 	return nil, fmt.Errorf("bot %q exhausted retries", bot.ID)

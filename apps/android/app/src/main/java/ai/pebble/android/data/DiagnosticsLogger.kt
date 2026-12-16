@@ -3,6 +3,7 @@ package ai.pebble.android.data
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.os.SystemClock
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 @Serializable
@@ -73,6 +75,8 @@ object ClientDiagnosticsLogger {
     private const val FILE_SESSION_PREV = "session-prev.jsonl"
     private const val FILE_CRASH_PENDING = "crash-pending.jsonl"
 
+    private val processStartElapsedMs = SystemClock.elapsedRealtime()
+    private val coldStartRecorded = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val ioLock = Any()
@@ -134,6 +138,13 @@ object ClientDiagnosticsLogger {
 
         installUncaughtExceptionHandler()
         inspectHistoricalExitReasons(appCtx, prefs)
+    }
+
+    fun recordColdStartIfNeeded(stage: String) {
+        if (!coldStartRecorded.compareAndSet(false, true)) return
+        val ms = (SystemClock.elapsedRealtime() - processStartElapsedMs).coerceAtLeast(0L)
+        val level = if (ms >= 2000L) "warn" else "info"
+        log(level, "perf", "app_cold_start (${ms}ms)", mapOf("coldStartMs" to ms.toString(), "stage" to stage))
     }
 
     fun attach(store: PebbleStore) {
