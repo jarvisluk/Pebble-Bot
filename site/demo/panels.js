@@ -107,7 +107,10 @@ export function renderSettingsMain(ctx) {
   const titles = { general: isZh ? '通用' : 'General', models: isZh ? '模型与引擎' : 'Models & Harnesses', memory: isZh ? '长期记忆' : 'Memory', projects: isZh ? '已注册项目' : 'Projects', desktop: isZh ? '远程桌面' : 'Remote Desktop', remote: isZh ? '连接与设备' : 'Mesh & Devices' };
   return `
     <div class="pb-set-main">
-      <div class="pb-set-hd"><h1>${titles[state.settingsTab]}</h1></div>
+      <div class="pb-set-hd">
+        <button type="button" class="pb-ghost pb-mobile-menu-btn" data-action="toggle-mobile-side" title="${isZh ? '打开设置菜单' : 'Open settings menu'}" aria-label="${isZh ? '打开设置菜单' : 'Open settings menu'}" aria-expanded="${Boolean(state.mobileSideOpen)}">${ICONS.menu}</button>
+        <h1>${titles[state.settingsTab]}</h1>
+      </div>
       <div class="pb-set-body"><div class="pb-set-inner">${body}</div></div>
     </div>
   `;
@@ -216,13 +219,13 @@ export function renderStageOverlay(ctx) {
             !state.stageChatOpen
               ? `
             <div class="pb-stage-side-nav">
-              <button type="button" class="pb-ghost" data-action="close-stage" title="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>
-              <button type="button" class="pb-ghost" data-action="toggle-stage-chat" title="${isZh ? '展开对话栏' : 'Show chat'}">${ICONS.sidebar}</button>
+              <button type="button" class="pb-ghost" data-action="close-stage" title="${isZh ? '返回对话' : 'Back to Chat'}" aria-label="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>
+              <button type="button" class="pb-ghost" data-action="toggle-stage-chat" title="${isZh ? '展开对话栏' : 'Show chat'}" aria-label="${isZh ? '展开对话栏' : 'Show chat'}">${ICONS.sidebar}</button>
               ${renderBotSwitcher(bot)}
             </div>
             <span class="pb-stage-sep"></span>
           `
-              : ''
+              : `<button type="button" class="pb-ghost pb-mobile-menu-btn" data-action="close-stage" title="${isZh ? '返回对话' : 'Back to Chat'}" aria-label="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>`
           }
           <nav class="pb-tab-strip">
             ${state.stageTabs .map(
@@ -250,7 +253,7 @@ export function renderDetailPanel(ctx) {
     <aside class="pb-panel">
       <div class="pb-panel-hd">
         <span>${isZh ? 'Bot 详情' : 'Bot Details'}</span>
-        <button type="button" class="pb-ghost" data-action="close-overlays">${ICONS.close}</button>
+        <button type="button" class="pb-ghost" data-action="close-overlays" aria-label="${isZh ? '关闭' : 'Close'}">${ICONS.close}</button>
       </div>
       <div class="pb-panel-hero">
         <span class="pb-av-slot" data-av-seed="${bot.seed}" data-av-color="${bot.color}" data-av-size="64" data-av-busy="0"></span>
@@ -277,7 +280,7 @@ export function renderCreateModal(ctx) {
     <div class="pb-modal" role="dialog" aria-label="${isZh ? '新建 Bot' : 'New Bot'}">
       <div class="pb-modal-hd">
         <h3>${isZh ? '新建 Bot' : 'Create Bot'}</h3>
-        <button type="button" class="pb-ghost" data-action="close-overlays">${ICONS.close}</button>
+        <button type="button" class="pb-ghost" data-action="close-overlays" aria-label="${isZh ? '关闭' : 'Close'}">${ICONS.close}</button>
       </div>
       <form class="pb-modal-form" data-form="create-bot">
         <label class="pb-field">

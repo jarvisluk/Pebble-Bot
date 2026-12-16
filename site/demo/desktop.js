@@ -149,7 +149,7 @@ export function renderDesktopCanvas(ctx, targetId, compact = false) {
         <span class="pb-rd-dock-ico active" style="background:#7aaa98">●</span>
       </div>
       ${
-        !compact && state.desktopPaused ? `<div class="pb-rd-paused-veil"><span class="pb-rd-paused-pill">${isZh ? '画面已暂停 · 点击下方继续' : 'Stream Paused · Click Resume'}</span></div>` : ''
+        !compact && state.desktopPaused ? `<div class="pb-rd-paused-veil"><button type="button" class="pb-rd-paused-pill" data-action="toggle-desk-pause">${isZh ? '画面已暂停 · 点击继续' : 'Stream Paused · Tap to Resume'}</button></div>` : ''
       }
     </div>
   `;
@@ -160,7 +160,7 @@ export function renderStandaloneDesktop(ctx) {
     <div class="pb-standalone-desk">
       <div class="pb-standalone-bar">
         <div class="pb-row-left">
-          <button type="button" class="pb-ghost" data-action="close-standalone">${ICONS.back}</button>
+          <button type="button" class="pb-ghost" data-action="close-standalone" title="${isZh ? '返回对话' : 'Back to Chat'}" aria-label="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>
           <strong>${isGrid ? (isZh ? '全部屏幕' : 'All Screens') : state.standaloneDesktop.target}</strong>
         </div>
         <button type="button" class="pb-mini-btn" data-action="toggle-standalone-mode">${isGrid ? (isZh ? '单屏聚焦' : 'Single View') : (isZh ? '全部屏幕' : 'All Screens')}</button>

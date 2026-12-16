@@ -2,13 +2,14 @@ import { mountPebbleAvatar } from './pebble-avatar.js'; import { HARNESS_CATALOG
 export function initPebbleDemo(container, hooks) {
   if (!container) return { render() {} };
   const state = createInitialState();
+  state.mobileSideOpen = false;
   const motion = createDemoMotion(container);
   const zh = () => hooks.getLang() === 'zh';
   const pick = (v) => (typeof v === 'string' ? v : v?.[hooks.getLang()] || v?.en || '');
   const getActiveBot = () => state.bots.find((b) => b.id === state.activeBotId) || state.bots[0];
   function showToast(msg) { state.toast = msg; if (state.toastTimer) clearTimeout(state.toastTimer); render(); state.toastTimer = setTimeout(() => { state.toast = ''; render(); }, 2200); }
   function nowTime() { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
-  function openStageTab(tabId) { const wasOpen = state.stageOpen; state.stageOpen = true; state.detailOpen = false; state.standaloneDesktop = null; if (!state.stageTabs.some((t) => t.id === tabId)) { const map = { ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true }, desktop: { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: state.desktopTarget, closable: true }, files: { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true }, new: { id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true } }; if (map[tabId]) state.stageTabs.push(map[tabId]); } state.activeStageTabId = tabId; motion.mark(wasOpen ? 'stage-tab' : 'stage-open'); render(); }
+  function openStageTab(tabId) { const wasOpen = state.stageOpen; state.stageOpen = true; state.detailOpen = false; state.standaloneDesktop = null; state.mobileSideOpen = false; state.deskMenuOpen = false; if (!state.stageTabs.some((t) => t.id === tabId)) { const map = { ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true }, desktop: { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: state.desktopTarget, closable: true }, files: { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true }, new: { id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true } }; if (map[tabId]) state.stageTabs.push(map[tabId]); } state.activeStageTabId = tabId; motion.mark(wasOpen ? 'stage-tab' : 'stage-open'); render(); }
   function sendDraftMessage(forcedText) {
     const bot = getActiveBot();
     const text = (forcedText !== undefined ? forcedText : state.draft).trim();
@@ -67,7 +68,7 @@ export function initPebbleDemo(container, hooks) {
     if (state.view === 'settings') {
       const navGroups = [ { label: isZh ? '应用' : 'App', items: [{ id: 'general', icon: ICONS.sliders, label: isZh ? '通用' : 'General' }] }, { label: 'Agent', items: [ { id: 'models', icon: ICONS.layers, label: isZh ? '模型与引擎' : 'Models & Harnesses' }, { id: 'memory', icon: ICONS.book, label: isZh ? '长期记忆' : 'Memory' }] }, { label: isZh ? '工作区' : 'Workspace', items: [ { id: 'projects', icon: ICONS.git, label: isZh ? '已注册项目' : 'Projects' }, { id: 'desktop', icon: ICONS.desktop, label: isZh ? '远程桌面' : 'Remote Desktop' }, { id: 'remote', icon: ICONS.globe, label: isZh ? '连接与设备' : 'Mesh & Devices' }] }];
       return `
-        <aside class="pb-side">
+        <aside class="pb-side${state.mobileSideOpen ? ' mobile-open' : ''}">
           <div class="pb-side-hd"><h2>${isZh ? '设置' : 'Settings'}</h2></div>
           <button type="button" class="pb-snav-item pb-snav-back" data-action="leave-settings">
             ${ICONS.back}<span>${isZh ? '返回对话' : 'Back to Chat'}</span>
@@ -95,7 +96,7 @@ export function initPebbleDemo(container, hooks) {
     let list = state.bots.filter((b) => { if (!q) return true; return ( pick(b.name).toLowerCase().includes(q) || pick(b.tag).toLowerCase().includes(q) || pick(b.preview).toLowerCase().includes(q) ); });
     if (state.sortMode === 'manual') list = [...list].reverse();
     return `
-      <aside class="pb-side">
+      <aside class="pb-side${state.mobileSideOpen ? ' mobile-open' : ''}">
         <div class="pb-side-hd">
           <h2>Bots<span>${state.bots.length}</span></h2>
           <div class="pb-side-acts">
@@ -272,7 +273,8 @@ export function initPebbleDemo(container, hooks) {
             ${renderBotSwitcher(bot)}
           `
               : `
-            ${state.sideCollapsed ? `<button type="button" class="pb-ghost" data-action="expand-side" title="${isZh ? '展开侧栏' : 'Expand sidebar'}">${ICONS.menu}</button>` : ''}
+            ${state.sideCollapsed ? `<button type="button" class="pb-ghost" data-action="expand-side" title="${isZh ? '展开侧栏' : 'Expand sidebar'}" aria-label="${isZh ? '展开侧栏' : 'Expand sidebar'}">${ICONS.menu}</button>` : ''}
+            <button type="button" class="pb-ghost pb-mobile-menu-btn" data-action="toggle-mobile-side" title="${isZh ? '打开侧栏' : 'Open sidebar'}" aria-label="${isZh ? '打开侧栏' : 'Open sidebar'}" aria-expanded="${Boolean(state.mobileSideOpen)}">${ICONS.menu}</button>
             <span class="pb-av-slot" data-av-seed="${bot.seed}" data-av-color="${bot.color}" data-av-size="28" data-av-busy="${state.botStreaming ? '1' : '0'}"></span>
             <div class="pb-who">
               <span class="pb-hd-name">${escapeHtml(pick(bot.name))}</span>
@@ -495,7 +497,8 @@ export function initPebbleDemo(container, hooks) {
     const bot = getActiveBot(); container.style.setProperty('--bot-accent', bot.color); const activeEl = document.activeElement; const focusedInput = activeEl && container.contains(activeEl) ? activeEl.getAttribute('data-input') : null; const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
     container.innerHTML = `
       <div class="pb-app${state.sideCollapsed && state.view !== 'settings' ? ' side-collapsed' : ''}">
-        ${!state.sideCollapsed || state.view === 'settings' ? renderSidebar() : ''}
+        ${state.mobileSideOpen ? '<div class="pb-side-backdrop" data-action="close-mobile-side"></div>' : ''}
+        ${!state.sideCollapsed || state.view === 'settings' || state.mobileSideOpen ? renderSidebar() : ''}
         <main class="pb-main">
           ${state.view === 'settings' ? renderSettingsMain(ctx) : renderChatColumn(false)}
         </main>
@@ -514,9 +517,9 @@ export function initPebbleDemo(container, hooks) {
     const target = e.target.closest( 'button, [data-action], [data-select-bot], [data-stage-pick-bot], [data-pick-create-harness], [data-settings-tab], [data-select-tab], [data-close-tab], [data-open-tab], [data-standalone-target], [data-standalone-grid], [data-toggle-worklog], [data-apply-slash], [data-rm-att], [data-set-perm], [data-set-think], [data-set-harness], [data-set-theme], [data-set-lang], [data-set-run-mode], [data-toggle-project], [data-toggle-flag], [data-ping-peer], [data-toggle-diff], [data-select-file], [data-pick-color]' );
     if (!target) { if (state.deskMenuOpen || state.ctxPopoverOpen || state.modelPopoverOpen || state.stageBotMenuOpen) { state.deskMenuOpen = false; state.ctxPopoverOpen = false; state.modelPopoverOpen = false; state.stageBotMenuOpen = false; render(); } return; }
     const botId = target.getAttribute('data-select-bot');
-    if (botId) { const changed = state.activeBotId !== botId; state.activeBotId = botId; getActiveBot().unread = 0; state.ctxPopoverOpen = false; state.modelPopoverOpen = false; state.deskMenuOpen = false; if (changed) motion.mark('bot-switch'); render(); return; }
+    if (botId) { const changed = state.activeBotId !== botId; state.activeBotId = botId; getActiveBot().unread = 0; state.ctxPopoverOpen = false; state.modelPopoverOpen = false; state.deskMenuOpen = false; state.mobileSideOpen = false; if (changed) motion.mark('bot-switch'); render(); return; }
     const stab = target.getAttribute('data-settings-tab');
-    if (stab) { state.settingsTab = stab; motion.mark('settings-tab'); render(); return; }
+    if (stab) { state.settingsTab = stab; state.mobileSideOpen = false; motion.mark('settings-tab'); render(); return; }
     const wlId = target.getAttribute('data-toggle-worklog');
     if (wlId) { state.expandedWorklogs[wlId] = !state.expandedWorklogs[wlId]; if (state.expandedWorklogs[wlId]) motion.mark('worklog-toggle'); render(); return; }
     const slashName = target.getAttribute('data-apply-slash');
@@ -552,8 +555,8 @@ export function initPebbleDemo(container, hooks) {
     const harnessPick = target.getAttribute('data-pick-create-harness');
     if (harnessPick) { state.createHarness = harnessPick; render(); return; }
     const stTarget = target.getAttribute('data-standalone-target');
-    if (stTarget) { state.deskMenuOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'single', target: stTarget }; motion.mark('standalone-open'); render(); return; }
-    if (target.hasAttribute('data-standalone-grid')) { state.deskMenuOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'grid' }; motion.mark('standalone-open'); render(); return; }
+    if (stTarget) { state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'single', target: stTarget }; motion.mark('standalone-open'); render(); return; }
+    if (target.hasAttribute('data-standalone-grid')) { state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'grid' }; motion.mark('standalone-open'); render(); return; }
     const selTab = target.getAttribute('data-select-tab');
     if (selTab) { state.activeStageTabId = selTab; motion.mark('stage-tab'); render(); return; }
     const closeTabId = target.getAttribute('data-close-tab');
@@ -563,15 +566,17 @@ export function initPebbleDemo(container, hooks) {
     const action = target.getAttribute('data-action');
     if (!action) return;
     switch (action) {
-      case 'collapse-side': state.sideCollapsed = true; render(); break;
+      case 'toggle-mobile-side': state.mobileSideOpen = !state.mobileSideOpen; if (!state.mobileSideOpen) state.deskMenuOpen = false; render(); break;
+      case 'close-mobile-side': state.mobileSideOpen = false; state.deskMenuOpen = false; render(); break;
+      case 'collapse-side': if (state.mobileSideOpen) { state.mobileSideOpen = false; state.deskMenuOpen = false; } else { state.sideCollapsed = true; } render(); break;
       case 'expand-side': state.sideCollapsed = false; motion.mark('view-switch'); render(); break;
       case 'toggle-sort': state.sortMode = state.sortMode === 'recent' ? 'manual' : 'recent'; showToast(state.sortMode === 'manual' ? (zh() ? '已切换：手动排序' : 'Sort: Manual') : (zh() ? '已切换：按消息时间' : 'Sort: Recent')); break;
       case 'toggle-desk-menu': state.deskMenuOpen = !state.deskMenuOpen; if (state.deskMenuOpen) motion.mark('popover-open'); render(); break;
-      case 'toggle-settings': state.view = state.view === 'settings' ? 'chat' : 'settings'; state.deskMenuOpen = false; state.detailOpen = false; motion.mark('view-switch'); render(); break;
-      case 'leave-settings': state.view = 'chat'; motion.mark('view-switch'); render(); break;
-      case 'open-create': state.createOpen = true; state.deskMenuOpen = false; motion.mark('modal-open'); render(); break;
-      case 'toggle-detail': state.detailOpen = !state.detailOpen; if (state.detailOpen) motion.mark('panel-open'); render(); break;
-      case 'close-overlays': state.detailOpen = false; state.createOpen = false; state.deskMenuOpen = false; state.stageBotMenuOpen = false; render(); break;
+      case 'toggle-settings': state.view = state.view === 'settings' ? 'chat' : 'settings'; state.deskMenuOpen = false; state.detailOpen = false; state.mobileSideOpen = false; motion.mark('view-switch'); render(); break;
+      case 'leave-settings': state.view = 'chat'; state.mobileSideOpen = false; state.deskMenuOpen = false; motion.mark('view-switch'); render(); break;
+      case 'open-create': state.createOpen = true; state.deskMenuOpen = false; state.mobileSideOpen = false; motion.mark('modal-open'); render(); break;
+      case 'toggle-detail': state.detailOpen = !state.detailOpen; state.mobileSideOpen = false; if (state.detailOpen) motion.mark('panel-open'); render(); break;
+      case 'close-overlays': state.detailOpen = false; state.createOpen = false; state.deskMenuOpen = false; state.stageBotMenuOpen = false; state.mobileSideOpen = false; render(); break;
       case 'toggle-chat-search': state.chatSearchOpen = !state.chatSearchOpen; if (!state.chatSearchOpen) state.chatSearchQuery = ''; else motion.mark('chat-search'); render(); break;
       case 'close-chat-search': state.chatSearchOpen = false; state.chatSearchQuery = ''; render(); break;
       case 'open-stage':
@@ -602,6 +607,7 @@ export function initPebbleDemo(container, hooks) {
   });
   container.addEventListener('input', (e) => { const inp = e.target.getAttribute('data-input'); motion.mark('none'); if (inp === 'composer') { state.draft = e.target.value; render(); } else if (inp === 'bot-filter') { state.botFilter = e.target.value; render(); } else if (inp === 'chat-search') { state.chatSearchQuery = e.target.value; render(); } });
   container.addEventListener('keydown', (e) => { if (e.target.getAttribute('data-input') === 'composer' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendDraftMessage(); } });
+  document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (state.mobileSideOpen || state.createOpen || state.detailOpen || state.deskMenuOpen || state.ctxPopoverOpen || state.modelPopoverOpen || state.stageBotMenuOpen) { state.mobileSideOpen = false; state.createOpen = false; state.detailOpen = false; state.deskMenuOpen = false; state.ctxPopoverOpen = false; state.modelPopoverOpen = false; state.stageBotMenuOpen = false; render(); } });
   container.addEventListener('submit', (e) => { if (e.target.getAttribute('data-form') === 'create-bot') { e.preventDefault(); const fd = new FormData(e.target); const name = String(fd.get('name') || '').trim(); const tag = String(fd.get('tag') || '').trim(); const hid = String(fd.get('harness') || 'agy'); if (!name) return; const h = HARNESS_CATALOG.find((x) => x.id === hid) || HARNESS_CATALOG[0]; const newId = `bot-${Date.now()}`; state.bots.unshift({ id: newId, seed: `pebble-${(state.bots.length % 7) + 1}`, color: state.createColor, name: { en: name, zh: name }, tag: tag ? { en: tag, zh: tag } : null, harness: h.id, model: h.model, thinking: h.thinking, permMode: 'auto', time: nowTime(), unread: 0, ctxPct: 4, ctxUsed: '4.2k', preview: { en: 'Workspace ready · synced across peers', zh: '工作区已就绪 · 已同步至各设备' }, queued: null, messages: [ { id: `init-${Date.now()}`, role: 'bot', text: { en: `Workspace <code>workspaces/${escapeHtml(name.toLowerCase())}/</code> created with <code>${h.id} · ${h.model}</code>.`, zh: `已创建独立工作区 <code>workspaces/${escapeHtml(name.toLowerCase())}/</code>，绑定本地引擎 <code>${h.id} · ${h.model}</code>。` } }] }); state.activeBotId = newId; state.createOpen = false; motion.mark('bot-switch'); showToast(zh() ? `已创建并同步 ${name}` : `Created & synced ${name}`); } });
   render();
   return { render };
