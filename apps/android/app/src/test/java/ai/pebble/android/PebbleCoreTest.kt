@@ -447,10 +447,21 @@ class PebbleCoreTest {
         assertEquals(false, settings.sessionContext?.preExpiryWarmCompact)
         assertEquals(listOf("opencode", "claude", "pi"), settings.sessionContext?.preExpiryWarmHarnesses)
         val preserved = mutableMapOf<String, Any?>()
-        applyBotSessionContextPatch(preserved, existing = SessionContextConfig(recentMessages = 10, preExpiryWarmCompact = false), recentMessagesInput = "")
+        applyBotSessionContextPatch(
+            preserved,
+            existing = SessionContextConfig(
+                recentMessages = 10,
+                preExpiryWarmCompact = false,
+                harnessAutoRotate = mapOf("claude" to false, "codex" to true),
+                harnessDefaultTtlSec = mapOf("claude" to 300),
+            ),
+            recentMessagesInput = "",
+        )
         assertFalse(preserved.containsKey("clearSessionContext"))
         @Suppress("UNCHECKED_CAST") val keptSc = preserved["sessionContext"] as Map<String, Any?>
         assertEquals(false, keptSc["preExpiryWarmCompact"])
+        assertEquals(mapOf("claude" to false, "codex" to true), keptSc["harnessAutoRotate"])
+        assertEquals(mapOf("claude" to 300), keptSc["harnessDefaultTtlSec"])
         val coldMsg = HubJson.decodeFromString<ChatMessage>(
             """
             {

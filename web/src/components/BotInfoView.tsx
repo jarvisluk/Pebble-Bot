@@ -10,7 +10,6 @@ import type {
   PermissionMode,
   ProjectSummary,
   ResolvedLang,
-  SessionContextConfig,
   SettingsData,
   SettingsTab,
   VaultItemSummary,
@@ -33,6 +32,7 @@ import {
 } from '../lib/contextStats';
 import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
+import { buildBotSessionContextPatch } from '../lib/sessionContextPatch';
 import { botColor, contrastText } from '../lib/theme';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
@@ -382,33 +382,11 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       if (requiresBinsChanged) body.requiresBins = effectiveRequiresBins;
       if (setupCommandChanged) body.setupCommand = editSetupCommand.trim();
       if (recentChanged) {
-        const existing = detail.sessionContext;
-        const kept: SessionContextConfig = {};
-        if (existing?.autoRotate !== undefined) kept.autoRotate = existing.autoRotate;
-        if (existing?.minRotateTokens !== undefined && existing.minRotateTokens > 0) {
-          kept.minRotateTokens = existing.minRotateTokens;
-        }
-        if (existing?.seedMaxChars !== undefined && existing.seedMaxChars > 0) {
-          kept.seedMaxChars = existing.seedMaxChars;
-        }
-        if (existing?.fallbackTtlSec !== undefined && existing.fallbackTtlSec > 0) {
-          kept.fallbackTtlSec = existing.fallbackTtlSec;
-        }
-        if (existing?.showContextStats !== undefined) kept.showContextStats = existing.showContextStats;
-        if (existing?.contextWindowTokens !== undefined && existing.contextWindowTokens > 0) {
-          kept.contextWindowTokens = existing.contextWindowTokens;
-        }
-        if (existing?.autoCompactThresholdPct !== undefined && existing.autoCompactThresholdPct > 0) {
-          kept.autoCompactThresholdPct = existing.autoCompactThresholdPct;
-        }
-        if (rawRecent === '') {
-          if (Object.keys(kept).length > 0) {
-            body.sessionContext = kept;
-          } else {
-            body.clearSessionContext = true;
-          }
-        } else if (parsedRecent !== null) {
-          body.sessionContext = { ...kept, recentMessages: parsedRecent };
+        const scPatch = buildBotSessionContextPatch(detail.sessionContext, rawRecent === '' ? null : parsedRecent);
+        if (scPatch.clearSessionContext) {
+          body.clearSessionContext = true;
+        } else if (scPatch.sessionContext) {
+          body.sessionContext = scPatch.sessionContext;
         }
       }
       const st = await updateBot(detail.id, body);

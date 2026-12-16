@@ -2,7 +2,16 @@ import SwiftUI
 struct SettingsContextTab: View {
     @Environment(HubStore.self) var hub; @Environment(Router.self) private var router; @Environment(\.palette) var p; @Environment(\.dynamicTypeSize) var dynamicTypeSize; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var scAutoRotate = false; @State private var scPreExpiryWarmCompact = true; @State private var scShowContextStats = false; @State private var scRecentMessages = "16"; @State private var scMinRotateTokens = "24000"; @State private var scSeedMaxChars = "28000"; @State private var scFallbackTtlSec = "300"; @State private var scContextWindowTokens = ""; @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"; @State private var scTouched = false; @State var probeHarness = ""; @State var probeProvider = ""; @State var probeModel = ""; @State var evalDays = 30; @State var busy = ""; @State private var saveFeedbackSeq = 0; var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }; var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
+    @State private var scAutoRotate = false; @State private var scPreExpiryWarmCompact = true; @State private var scShowContextStats = false; @State private var scRecentMessages = "16"; @State private var scMinRotateTokens = "24000"; @State private var scSeedMaxChars = "28000"; @State private var scFallbackTtlSec = "300"; @State private var scContextWindowTokens = ""; @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"; @State private var scTouched = false; @State private var clearingOverrides = false; @State var probeHarness = ""; @State var probeProvider = ""; @State var probeModel = ""; @State var evalDays = 30; @State var busy = ""; @State private var saveFeedbackSeq = 0; var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }; var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
+    private var harnessAutoRotateOverrides: [(id: String, label: String, enabled: Bool)] {
+        guard let map = hub.settings?.sessionContext?.harnessAutoRotate, !map.isEmpty else { return [] }
+        let labels = Dictionary(uniqueKeysWithValues: (hub.settings?.harnesses ?? []).map { ($0.id, $0.label ?? $0.id) })
+        return map.keys.sorted().compactMap { key in
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let enabled = map[key] else { return nil }
+            return (id: trimmed, label: labels[trimmed] ?? trimmed, enabled: enabled)
+        }
+    }
     private var baseDefaultHarness: String { if let dh = hub.settings?.defaultHarness, !dh.isEmpty { return dh }; return installedHarnesses.first?.id ?? "" }; private var baseScAutoRotate: Bool { hub.settings?.sessionContext?.autoRotate ?? false }; private var baseScPreExpiryWarmCompact: Bool { hub.settings?.sessionContext?.preExpiryWarmCompact ?? true }; private var preExpiryWarmHarnessesText: String { (hub.settings?.sessionContext?.preExpiryWarmHarnesses ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: ", ") }; private var baseScShowContextStats: Bool { hub.settings?.sessionContext?.showContextStats ?? false }; private var baseScRecentMessages: Int { hub.settings?.sessionContext?.recentMessages ?? 16 }; private var baseScMinRotateTokens: Int { hub.settings?.sessionContext?.minRotateTokens ?? 24000 }; private var baseScSeedMaxChars: Int { hub.settings?.sessionContext?.seedMaxChars ?? 28000 }; private var baseScFallbackTtlSec: Int { hub.settings?.sessionContext?.fallbackTtlSec ?? 300 }; private var baseScContextWindowTokens: Int { let v = hub.settings?.sessionContext?.contextWindowTokens ?? 0; return v > 0 ? v : 0 }; private var baseScContextWindowTokensText: String { baseScContextWindowTokens > 0 ? "\(baseScContextWindowTokens)" : "" }
     private var baseScAutoCompactThresholdPct: Int {
         let v = hub.settings?.sessionContext?.autoCompactThresholdPct ?? 0; return (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(v)
@@ -45,16 +54,46 @@ struct SettingsContextTab: View {
             VStack(alignment: .leading, spacing: 5) {
                 HubInlineField(label: hub.t("ctxAutoCompactThresholdLabel")) { TextField(hub.t("ctxAutoCompactThresholdLabel"), text: scBinding($scAutoCompactThresholdPct), prompt: Text(hub.t("ctxAutoCompactThresholdPh"))).monoInput().numberPadKeyboard() }; Text(hub.t("ctxAutoCompactThresholdHint", ["tokens": formatCompactTokens(previewAutoCompactTriggerTokens)])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle(hub.t("sessionContextPreExpiryWarmCompact"), isOn: scBinding($scPreExpiryWarmCompact)).tint(p.sageInk)
+                Text(preExpiryWarmHarnessesText.isEmpty ? hub.t("sessionContextPreExpiryWarmCompactDesc") : hub.t("sessionContextPreExpiryWarmCompactDescWithHarnesses", ["harnesses": preExpiryWarmHarnessesText])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+            }
         } header: { Text(hub.t("ctxWindowSectionTitle")) } footer: { Text(hub.t("ctxWindowSectionDesc")) }
     }
     private var sessionContextSection: some View {
         Section {
             Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding($scAutoRotate)).tint(p.sageInk)
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle(hub.t("sessionContextPreExpiryWarmCompact"), isOn: scBinding($scPreExpiryWarmCompact)).tint(p.sageInk)
-                Text(preExpiryWarmHarnessesText.isEmpty ? hub.t("sessionContextPreExpiryWarmCompactDesc") : hub.t("sessionContextPreExpiryWarmCompactDescWithHarnesses", ["harnesses": preExpiryWarmHarnessesText])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+            if !harnessAutoRotateOverrides.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(hub.t("harnessAutoRotateOverridesLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                        Spacer()
+                        if harnessAutoRotateOverrides.count > 1 {
+                            Button(hub.t("harnessAutoRotateClearAll")) { clearHarnessAutoRotateOverride(nil) }
+                                .font(AppFont.font(.caption))
+                                .disabled(clearingOverrides)
+                        }
+                    }
+                    ForEach(harnessAutoRotateOverrides, id: \.id) { item in
+                        HStack(spacing: 8) {
+                            Text("\(item.label): \(item.enabled ? hub.t("harnessAutoRotateOverrideOn") : hub.t("harnessAutoRotateOverrideOff"))")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.text2)
+                            Spacer()
+                            Button(hub.t("harnessAutoRotateClearOverride")) { clearHarnessAutoRotateOverride(item.id) }
+                                .font(AppFont.font(.caption))
+                                .disabled(clearingOverrides)
+                        }
+                    }
+                }
             }
-            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats)).tint(p.sageInk); HubInlineField(label: hub.t("sessionContextRecentMessages")) { TextField(hub.t("sessionContextRecentMessages"), text: scBinding($scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard() }; HubInlineField(label: hub.t("sessionContextMinRotateTokens")) { TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding($scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard() }; HubInlineField(label: hub.t("sessionSeedMaxChars")) { TextField(hub.t("sessionSeedMaxChars"), text: scBinding($scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard() }
+            Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats)).tint(p.sageInk)
+            HubInlineField(label: hub.t("sessionContextRecentMessages")) { TextField(hub.t("sessionContextRecentMessages"), text: scBinding($scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard() }
+            VStack(alignment: .leading, spacing: 5) {
+                HubInlineField(label: hub.t("sessionContextMinRotateTokens")) { TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding($scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard() }
+                Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+            }
+            HubInlineField(label: hub.t("sessionSeedMaxChars")) { TextField(hub.t("sessionSeedMaxChars"), text: scBinding($scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard() }
             HubInlineField(label: hub.t("sessionContextFallbackTtl")) { TextField(hub.t("sessionContextFallbackTtl"), text: scBinding($scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard() }
         } header: { Text(hub.t("sessionContextTitle")) } footer: { Text(hub.t("sessionContextDesc")) }
     }
@@ -70,6 +109,33 @@ struct SettingsContextTab: View {
     private func saveAll() async -> Bool {
         hubDismissKeyboard(); error = ""; saved = ""; let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines); let mtStr = scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines); let smStr = scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines); let ttlStr = scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines); let cwStr = scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines); let pctStr = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines); guard let rm = rmStr.isEmpty ? baseScRecentMessages : Int(rmStr), rm >= 0, let mt = mtStr.isEmpty ? baseScMinRotateTokens : Int(mtStr), mt >= 0, let sm = smStr.isEmpty ? baseScSeedMaxChars : Int(smStr), sm >= 0, let ttl = ttlStr.isEmpty ? baseScFallbackTtlSec : Int(ttlStr), ttl >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }; let cw: Int; if cwStr.isEmpty { cw = 0 } else if let parsed = Int(cwStr), (minContextWindowTokens...maxContextWindowTokens).contains(parsed) { cw = parsed } else { self.error = hub.t("ctxWindowInvalid"); return false }
         guard let pct = pctStr.isEmpty ? baseScAutoCompactThresholdPct : Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(pct) else { self.error = hub.t("ctxAutoCompactThresholdInvalid"); return false }; let payload: [String: Any] = ["autoRotate": scAutoRotate, "preExpiryWarmCompact": scPreExpiryWarmCompact, "showContextStats": scShowContextStats, "recentMessages": min(100, rm), "minRotateTokens": mt, "seedMaxChars": sm, "fallbackTtlSec": ttl, "contextWindowTokens": cw, "autoCompactThresholdPct": pct]; do { try await hub.saveSessionContext(payload); scTouched = false; sync(); router.updateSettingsDirty(for: .context, dirty: false); saved = hub.t("settingsSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false }
+    }
+    private func clearHarnessAutoRotateOverride(_ harnessId: String?) {
+        guard !clearingOverrides else { return }
+        clearingOverrides = true
+        error = ""
+        saved = ""
+        let remaining: [String: Bool] = {
+            guard let target = harnessId else { return [:] }
+            var out: [String: Bool] = [:]
+            for item in harnessAutoRotateOverrides where item.id != target {
+                out[item.id] = item.enabled
+            }
+            return out
+        }()
+        Task {
+            do {
+                try await hub.saveSessionContext(["harnessAutoRotate": [String: Bool]()])
+                if !remaining.isEmpty {
+                    try await hub.saveSessionContext(["harnessAutoRotate": remaining])
+                }
+                saved = hub.t("settingsSaved")
+                saveFeedbackSeq += 1
+            } catch {
+                self.error = errText(error, hub.t("saveFailed"))
+            }
+            clearingOverrides = false
+        }
     }
     func preloadAllModels(force: Bool) async {
         let ids = installedHarnesses.map(\.id)
