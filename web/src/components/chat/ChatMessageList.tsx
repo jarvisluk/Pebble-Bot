@@ -32,7 +32,7 @@ import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { SecretRequestCard } from '../SecretRequestCard';
 import { isSubBotLive } from '../../lib/tasks';
-import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { LiveTurnCard } from './LiveTurnCard';
 import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
 import { CollabRow, MessageRow } from './MessageRow';
 import { QueuedTray } from './QueuedTray';
@@ -190,12 +190,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const scrollStateRef = useRef(scrollState);
   scrollStateRef.current = scrollState;
 
-  const [departingInterim, setDepartingInterim] = useState<
-    (InterimSnapshot & { sessionId?: string; turn?: number; startedAt?: number }) | null
-  >(null);
-  const [heldFinalMsgId, setHeldFinalMsgId] = useState<string | null>(null);
   const seamlessFinalIdsRef = useRef<Set<string>>(new Set());
-  const settledFinalIdsRef = useRef<Set<string>>(new Set());
   const pendingCarryoverRef = useRef<{ botId: string; sessionId?: string; turn?: number; prevCount: number } | null>(
     null
   );
@@ -204,11 +199,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     turnId: string;
     sessionId?: string;
     turn?: number;
-    startedAt?: number;
-    interimText: string;
-    interimKind: '' | 'prose' | 'thought';
-    plan?: LiveTurnState['plan'];
-    lastTool: string;
+    hasVisibleOutput: boolean;
     prevCount: number;
     prevLastAssistantId?: string;
   } | null>(null);
@@ -510,10 +501,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const botId = activeBot?.id || '';
     const prev = prevLiveRef.current;
     if (liveTurn && botId) {
-      if (departingInterim) {
-        setDepartingInterim(null);
-        setHeldFinalMsgId(null);
-      }
       const sameLive = Boolean(prev && prev.botId === botId && prev.turnId === liveKey);
       let latestAssistantId: string | undefined;
       for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -522,16 +509,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           break;
         }
       }
+      const hasVisibleOutput = Boolean(
+        liveTurn.interimText.trim() ||
+          liveTurn.text.trim() ||
+          liveTurn.segments.length > 0 ||
+          liveTurn.steps.length > 0
+      );
       prevLiveRef.current = {
         botId,
         turnId: liveKey,
         sessionId: liveTurn.sessionId,
         turn: liveTurn.turn,
-        startedAt: liveTurn.startedAt,
-        interimText: liveTurn.interimText,
-        interimKind: liveTurn.interimKind,
-        plan: liveTurn.plan,
-        lastTool: liveTurn.lastTool,
+        hasVisibleOutput,
         prevCount: sameLive && prev ? prev.prevCount : messages.length,
         prevLastAssistantId: sameLive && prev ? prev.prevLastAssistantId : latestAssistantId,
       };
@@ -548,10 +537,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     } else if (prev && (!botId || prev.botId !== botId)) {
       prevLiveRef.current = null;
       pendingCarryoverRef.current = null;
-      setDepartingInterim(null);
-      setHeldFinalMsgId(null);
     } else if (prev && !liveTurn) {
-      if (prev.interimText.trim() && !activeBot?.compacting) {
+      if (prev.hasVisibleOutput && !activeBot?.compacting) {
         let matchedFinal: ChatMessage | undefined;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           const m = messages[i];
@@ -572,30 +559,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             break;
           }
         }
-        if (prev.interimKind === 'prose' && matchedFinal) {
+        if (matchedFinal) {
           seamlessFinalIdsRef.current.add(matchedFinal.id);
-          setHeldFinalMsgId(null);
-          setDepartingInterim(null);
-        } else {
-          if (matchedFinal) {
-            settledFinalIdsRef.current.add(matchedFinal.id);
-          }
-          setHeldFinalMsgId(matchedFinal ? matchedFinal.id : null);
-          setDepartingInterim({
-            key: `${prev.turnId}:${Date.now()}`,
-            kind: prev.interimKind,
-            text: prev.interimText,
-            plan: prev.plan,
-            shimmer: prev.lastTool ? t('callingToolEllipsis', { tool: prev.lastTool }) : t('thinking'),
-            sessionId: prev.sessionId,
-            turn: prev.turn,
-            startedAt: prev.startedAt,
-          });
         }
+        onLayoutSettled?.();
       }
       prevLiveRef.current = null;
     }
-  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages]);
+  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages, onLayoutSettled]);
 
   useEffect(() => {
     const carry = pendingCarryoverRef.current;
@@ -648,24 +619,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   );
   const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;
   const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
-  const hasInlineDeparting = Boolean(!hasInlineLive && departingInterim && !activeBot?.compacting);
-  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !hasInlineDeparting && !activeBot?.compacting && activeBot?.busy);
+  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
 
   const liveInsertIdx = useMemo(() => {
     if (hasInlineLive && liveTurn) {
       return findLiveTurnInsertIndex(timelineItems, liveTurn.sessionId, liveTurn.turn, 0, liveTurn.startedAt ?? 0);
     }
-    if (hasInlineDeparting && departingInterim) {
-      return findLiveTurnInsertIndex(
-        timelineItems,
-        departingInterim.sessionId,
-        departingInterim.turn,
-        0,
-        departingInterim.startedAt ?? 0
-      );
-    }
     return timelineItems.length;
-  }, [hasInlineLive, hasInlineDeparting, liveTurn, departingInterim, timelineItems]);
+  }, [hasInlineLive, liveTurn, timelineItems]);
 
   const mappedLiveInsertIdx = useMemo(() => {
     for (let i = 0; i < renderEntries.length; i += 1) {
@@ -674,15 +635,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return renderEntries.length;
   }, [renderEntries, liveInsertIdx]);
 
-  const handleDepartingSwap = useCallback(() => {
-    setHeldFinalMsgId(null);
-    onLayoutSettled?.();
-  }, [onLayoutSettled]);
-  const handleDepartingDone = useCallback(() => {
-    setHeldFinalMsgId(null);
-    setDepartingInterim(null);
-    onLayoutSettled?.();
-  }, [onLayoutSettled]);
   const waitingHuman = approvals.length > 0 || questions.length > 0 || secrets.length > 0;
 
   const liveTurnEl = hasInlineLive ? (
@@ -695,14 +647,6 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       lang={lang}
       expanded={liveExpanded}
       onToggle={handleToggleLiveTurn}
-    />
-  ) : hasInlineDeparting ? (
-    <DepartingInterimVapor
-      key={departingInterim!.key}
-      snapshot={departingInterim!}
-      lang={lang}
-      onSwap={handleDepartingSwap}
-      onDone={handleDepartingDone}
     />
   ) : hasInlineFallbackBusy && activeBot ? (
     <div className="live">
@@ -860,16 +804,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               }
 
               const m = entry.msg;
-              if (m.role === 'assistant' && heldFinalMsgId && m.id === heldFinalMsgId && departingInterim) {
-                return liveBefore ? <React.Fragment key={item.key}>{liveBefore}</React.Fragment> : null;
-              }
-              const freshClass = seamlessFinalIdsRef.current.has(m.id)
-                ? ''
-                : settledFinalIdsRef.current.has(m.id) && !seenIds.has(m.id)
-                  ? ' settled-enter'
-                  : seenIds.has(m.id)
-                    ? ''
-                    : ' fresh';
+              const freshClass = seamlessFinalIdsRef.current.has(m.id) || seenIds.has(m.id) ? '' : ' fresh';
               const isStageRow = m.role === 'stage' && Boolean(m.stage);
               const isCardRow = m.role === 'card' && Boolean(m.card);
               const isSubStageRow =

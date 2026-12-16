@@ -1,5 +1,5 @@
 package ai.pebble.android
-import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
+import ai.pebble.android.data.BotTask; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.BotTaskEvent; import ai.pebble.android.data.ChatMessage; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.LiveTimelineItem; import ai.pebble.android.data.LiveTurn; import ai.pebble.android.data.LiveTurnSegment; import ai.pebble.android.data.LiveTurnStep; import ai.pebble.android.data.ToolSummaryCategory; import ai.pebble.android.data.aggregateToolChips; import ai.pebble.android.data.buildLiveTurnTimeline; import ai.pebble.android.data.classifyToolName; import ai.pebble.android.data.coalesceChunkBatch; import ai.pebble.android.data.formatToolSummary; import ai.pebble.android.data.mergeLiveTurnStatus; import ai.pebble.android.data.mergeTaskToolEvent; import ai.pebble.android.data.reconcileLiveTurnsFromBots; import ai.pebble.android.data.reduceToolUseEvent; import ai.pebble.android.data.reduceTurnChunkEvent; import ai.pebble.android.data.reduceTurnPlanEvent; import ai.pebble.android.ui.chat.TimelineEntry; import ai.pebble.android.ui.chat.findLiveTurnInsertIndex; import ai.pebble.android.ui.chat.insertImageTokensAtCursor; import ai.pebble.android.ui.chat.isImageFileName; import ai.pebble.android.ui.chat.isLiveTurnAlreadyPersisted; import ai.pebble.android.ui.chat.orderMessagesForDisplay; import ai.pebble.android.ui.chat.removeImageTokenFromDraft; import ai.pebble.android.ui.desktop.buildLiveTaskSteps; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.jsonObject; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test
 class LiveTurnsAndComposerTest {
     private fun jsonObj(raw: String): JsonObject = HubJson.parseToJsonElement(raw).jsonObject
     @Test fun mergeLiveTurnStatusIsMonotonicAndNeverRegressesNewerSseState() {
@@ -111,5 +111,127 @@ class LiveTurnsAndComposerTest {
             ChatMessage(id = "r_post", role = "agent_reply", sessionId = "s1", turn = 5),
         )
         assertEquals(listOf("u1", "r_pre", "u2", "r_post", "a_post", "uq"), orderMessagesForDisplay(msgs).map { it.id })
+    }
+    @Test fun orderAndInterimOrderArePreservedAcrossReducersStatusSyncAndCoalescing() {
+        val batch = coalesceChunkBatch(
+            listOf(
+                "turn_chunk" to jsonObj("""{"botId":"b1","turnId":"t1","segmentSeq":1,"interimKind":"prose","interimText":"Hello","interimOrder":4,"chunk":"Hello"}"""),
+                "turn_chunk" to jsonObj("""{"botId":"b1","turnId":"t1","segmentSeq":1,"interimKind":"prose","chunk":" world"}"""),
+            ),
+        )
+        assertEquals(1, batch.size)
+        val coalesced = reduceTurnChunkEvent(null, batch[0].second, nowMs = 1000L)!!
+        assertEquals(4L, coalesced.interimOrder)
+        assertEquals("Hello world", coalesced.interimText)
+
+        val withTool = reduceToolUseEvent(
+            existing = coalesced,
+            p = jsonObj("""{"botId":"b1","turnId":"t1","seq":1,"order":5,"tool":"read_file","toolCount":1,"createdAt":1100,"segmentSeq":1,"interimOrder":4,"segments":[{"seq":1,"kind":"prose","text":"Hello world","createdAt":1000,"order":4}]}"""),
+            nowMs = 1100L,
+        )
+        assertEquals(5L, withTool.steps?.first()?.order)
+        assertEquals(4L, withTool.segments?.first()?.order)
+        assertEquals(4L, withTool.interimOrder)
+
+        val synced = mergeLiveTurnStatus(
+            existing = withTool,
+            incoming = LiveTurn(
+                turnId = "t1",
+                startedAt = 1000L,
+                steps = listOf(LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 1100L, order = 0L)),
+                segments = listOf(LiveTurnSegment(seq = 1L, kind = "prose", text = "Hello world", createdAt = 1000L, order = 0L)),
+                segmentSeq = 1L,
+                interimKind = "prose",
+                interimText = "Hello world",
+                interimOrder = 0L,
+            ),
+        )!!
+        assertEquals(5L, synced.steps?.first()?.order)
+        assertEquals(4L, synced.segments?.first()?.order)
+        assertEquals(4L, synced.interimOrder)
+    }
+    @Test fun buildLiveTurnTimelineOrdersByOrderAndGroupsAdjacentToolBursts() {
+        val turn = LiveTurn(
+            turnId = "t1",
+            startedAt = 1000L,
+            segments = listOf(
+                LiveTurnSegment(seq = 1L, kind = "thought", text = "Checking repository layout.", createdAt = 1010L, order = 1L),
+                LiveTurnSegment(seq = 2L, kind = "prose", text = "Found the target file.", createdAt = 1050L, order = 5L),
+            ),
+            steps = listOf(
+                LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 1020L, order = 2L),
+                LiveTurnStep(seq = 2L, kind = "tool", tool = "read_file", createdAt = 1030L, order = 3L),
+                LiveTurnStep(seq = 3L, kind = "tool", tool = "grep", createdAt = 1040L, order = 4L),
+                LiveTurnStep(seq = 4L, kind = "tool", tool = "edit_file", createdAt = 1060L, order = 6L),
+            ),
+            segmentSeq = 3L,
+            interimKind = "prose",
+            interimText = "Applying the fix now.",
+            interimOrder = 7L,
+        )
+        val items = buildLiveTurnTimeline(turn)
+        assertEquals(5, items.size)
+        val seg1 = items[0] as LiveTimelineItem.Segment
+        assertEquals("thought", seg1.kind)
+        assertEquals("Checking repository layout.", seg1.text)
+        assertFalse(seg1.isActive)
+
+        val burst1 = items[1] as LiveTimelineItem.ToolBurst
+        assertEquals(listOf("read_file \u00d72", "grep"), burst1.chips)
+
+        val seg2 = items[2] as LiveTimelineItem.Segment
+        assertEquals("prose", seg2.kind)
+        assertEquals("Found the target file.", seg2.text)
+
+        val burst2 = items[3] as LiveTimelineItem.ToolBurst
+        assertEquals(listOf("edit_file"), burst2.chips)
+
+        val active = items[4] as LiveTimelineItem.Segment
+        assertEquals("prose", active.kind)
+        assertEquals("Applying the fix now.", active.text)
+        assertTrue(active.isActive)
+    }
+    @Test fun buildLiveTurnTimelineFallsBackToCreatedAtAndSeqForLegacyPayloads() {
+        val legacy = LiveTurn(
+            turnId = "t-legacy",
+            startedAt = 1000L,
+            segments = listOf(
+                LiveTurnSegment(seq = 1L, kind = "thought", text = "Planning", createdAt = 1010L, order = 0L),
+            ),
+            steps = listOf(
+                LiveTurnStep(seq = 1L, kind = "tool", tool = "bash", createdAt = 1020L, order = 0L),
+                LiveTurnStep(seq = 2L, kind = "tool", tool = "bash", createdAt = 1025L, order = 0L),
+            ),
+            segmentSeq = 2L,
+            interimKind = "prose",
+            interimText = "Streaming response",
+            interimOrder = 0L,
+        )
+        val items = buildLiveTurnTimeline(legacy)
+        assertEquals(3, items.size)
+        assertEquals("thought", (items[0] as LiveTimelineItem.Segment).kind)
+        assertEquals(listOf("bash \u00d72"), (items[1] as LiveTimelineItem.ToolBurst).chips)
+        assertEquals("Streaming response", (items[2] as LiveTimelineItem.Segment).text)
+        assertTrue((items[2] as LiveTimelineItem.Segment).isActive)
+
+        val subBotFallback = LiveTurn(
+            turnId = "task_1",
+            startedAt = 2000L,
+            steps = listOf(LiveTurnStep(seq = 1L, kind = "tool", tool = "read_file", createdAt = 2010L)),
+            text = "Sub-bot live text",
+        )
+        val subItems = buildLiveTurnTimeline(subBotFallback)
+        assertEquals(2, subItems.size)
+        assertEquals(listOf("read_file"), (subItems[0] as LiveTimelineItem.ToolBurst).chips)
+        assertEquals("Sub-bot live text", (subItems[1] as LiveTimelineItem.Segment).text)
+    }
+    @Test fun isLiveTurnAlreadyPersistedPreventsDoubleBubbleOnHandoff() {
+        val live = LiveTurn(turnId = "s1:3:1000", sessionId = "s1", turn = 3, interimKind = "prose", interimText = "Final reply text.")
+        val before = listOf(TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3, text = "Hi")))
+        assertFalse(isLiveTurnAlreadyPersisted(live, before))
+        val after = before + TimelineEntry.Message(ChatMessage(id = "a3", role = "assistant", sessionId = "s1", turn = 3, text = "Final reply text."))
+        assertTrue(isLiveTurnAlreadyPersisted(live, after))
+        val differentTurn = before + TimelineEntry.Message(ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2, text = "Final reply text."))
+        assertFalse(isLiveTurnAlreadyPersisted(live, differentTurn))
     }
 }
