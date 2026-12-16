@@ -9,7 +9,8 @@ use crate::pqc::{
     VaultKeyGrant,
 };
 use crate::types::{
-    remote_wins_lww, SecretPayload, StoredRecord, KIND_SYSTEM_KEY, PQC_SUITE_V1, SUBKIND_API_ENV,
+    remote_wins_lww, validate_record_timestamp, SecretPayload, StoredRecord, KIND_SYSTEM_KEY,
+    MAX_RECORD_FUTURE_SKEW_SECS, PQC_SUITE_V1, SUBKIND_API_ENV,
 };
 use crate::VaultError;
 
@@ -71,7 +72,36 @@ fn strip_vault_uri_prefix(raw: &str) -> Option<&str> {
     }
 }
 
-fn extract_secret_field(sec: &SecretPayload, field: &str) -> Option<String> {
+/// Returns true if `key` is a dangerous process-execution environment variable that must
+/// never be injected via vault env resolution.
+pub fn is_dangerous_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    if upper.starts_with("LD_") || upper.starts_with("DYLD_") {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "PATH"
+            | "IFS"
+            | "NODE_OPTIONS"
+            | "PYTHONPATH"
+            | "PYTHONHOME"
+            | "RUBYOPT"
+            | "PERL5OPT"
+            | "BASH_ENV"
+            | "ENV"
+            | "PROMPT_COMMAND"
+            | "SHELLOPTS"
+            | "PS4"
+            | "GCONV_PATH"
+            | "LOCPATH"
+            | "HOSTALIASES"
+            | "RES_OPTIONS"
+            | "TMPDIR"
+    )
+}
+
+fn extract_env_field(sec: &SecretPayload, field: &str) -> Option<String> {
     if let Some(val) = sec.env.get(field) {
         return Some(val.clone());
     }
@@ -80,26 +110,7 @@ fn extract_secret_field(sec: &SecretPayload, field: &str) -> Option<String> {
             return Some(v.clone());
         }
     }
-    if let Some(val) = sec.custom_fields.get(field) {
-        return Some(val.clone());
-    }
-    for (k, v) in &sec.custom_fields {
-        if k.eq_ignore_ascii_case(field) {
-            return Some(v.clone());
-        }
-    }
-    match field.to_ascii_lowercase().as_str() {
-        "password" if !sec.password.is_empty() => Some(sec.password.clone()),
-        "totp" | "totp_secret" | "totpsecret" if !sec.totp_secret.is_empty() => {
-            Some(sec.totp_secret.clone())
-        }
-        "private_key" | "privatekey" if !sec.private_key.is_empty() => {
-            Some(sec.private_key.clone())
-        }
-        "passphrase" if !sec.passphrase.is_empty() => Some(sec.passphrase.clone()),
-        "note" if !sec.note.is_empty() => Some(sec.note.clone()),
-        _ => None,
-    }
+    None
 }
 
 /// Resolves declarative vault environment variable references with strict fail-closed semantics.
@@ -135,24 +146,26 @@ pub fn resolve_env_refs<S: AsRef<str>>(
     }
 
     let is_node_eligible = |r: &StoredRecord| -> bool {
-        if r.target_node_id.is_empty() || want_node.is_empty() {
+        if r.target_node_id.is_empty() {
             return true;
+        }
+        if want_node.is_empty() {
+            return false;
         }
         r.target_node_id.eq_ignore_ascii_case(&want_node)
             || r.target_node_id.eq_ignore_ascii_case(raw_target)
     };
 
-    // All non-deleted records passing bot ACL and node scoping (for explicit item_id/field URIs).
-    let eligible_all: Vec<&StoredRecord> = records
-        .iter()
-        .filter(|r| !r.is_deleted() && bot_allowed(&r.allowed_bots, caller_bot_id) && is_node_eligible(r))
-        .collect();
-
     // Non-deleted system_key/api_env records passing bot ACL and node scoping.
-    let eligible_env: Vec<&StoredRecord> = eligible_all
+    let eligible_env: Vec<&StoredRecord> = records
         .iter()
-        .copied()
-        .filter(|r| r.kind == KIND_SYSTEM_KEY && r.subkind == SUBKIND_API_ENV)
+        .filter(|r| {
+            !r.is_deleted()
+                && r.kind == KIND_SYSTEM_KEY
+                && r.subkind == SUBKIND_API_ENV
+                && bot_allowed(&r.allowed_bots, caller_bot_id)
+                && is_node_eligible(r)
+        })
         .collect();
 
     let mut decrypted_cache: HashMap<String, SecretPayload> = HashMap::new();
@@ -199,17 +212,28 @@ pub fn resolve_env_refs<S: AsRef<str>>(
                         keyring,
                         &mut decrypted_cache,
                     )?;
+                    if is_dangerous_env_key(&env_key) {
+                        return Err(VaultError::InvalidInput(format!(
+                            "refusing to inject dangerous environment variable {env_key:?}"
+                        )));
+                    }
                     resolved.insert(env_key, val);
                     used_ids.insert(rec_id);
                     continue;
                 }
-                let rec = eligible_all
+                // Only allow explicit item_id/field extraction from eligible system_key/api_env records.
+                let rec = eligible_env
                     .iter()
                     .copied()
                     .find(|r| r.id == head)
                     .ok_or(VaultError::ItemNotFound)?;
                 let sec = decrypt_cached(rec, keyring, &mut decrypted_cache)?;
-                let val = extract_secret_field(sec, tail).ok_or(VaultError::ItemNotFound)?;
+                let val = extract_env_field(sec, tail).ok_or(VaultError::ItemNotFound)?;
+                if is_dangerous_env_key(tail) {
+                    return Err(VaultError::InvalidInput(format!(
+                        "refusing to inject dangerous environment variable {tail:?}"
+                    )));
+                }
                 resolved.insert(tail.to_string(), val);
                 used_ids.insert(rec.id.clone());
                 continue;
@@ -223,6 +247,11 @@ pub fn resolve_env_refs<S: AsRef<str>>(
             for (k, v) in &sec.env {
                 let k = k.trim();
                 if !k.is_empty() {
+                    if is_dangerous_env_key(k) {
+                        return Err(VaultError::InvalidInput(format!(
+                            "refusing to inject dangerous environment variable {k:?}"
+                        )));
+                    }
                     resolved.insert(k.to_string(), v.clone());
                     added = true;
                 }
@@ -243,6 +272,11 @@ pub fn resolve_env_refs<S: AsRef<str>>(
             keyring,
             &mut decrypted_cache,
         )?;
+        if is_dangerous_env_key(&env_key) {
+            return Err(VaultError::InvalidInput(format!(
+                "refusing to inject dangerous environment variable {env_key:?}"
+            )));
+        }
         resolved.insert(env_key, val);
         used_ids.insert(rec_id);
     }
@@ -269,6 +303,11 @@ pub fn resolve_env_map(
 ) -> Result<BTreeMap<String, String>, VaultError> {
     let mut out = BTreeMap::new();
     for (k, v) in env_map {
+        if is_dangerous_env_key(k) {
+            return Err(VaultError::InvalidInput(format!(
+                "refusing to inject dangerous environment variable {k:?}"
+            )));
+        }
         let trimmed = v.trim();
         if strip_vault_uri_prefix(trimmed).is_some() {
             let res = resolve_env_refs(
@@ -461,8 +500,13 @@ where
         }
     }
 
+    let now_utc = chrono::Utc::now();
     for remote in &bundle.records {
         if remote.id.trim().is_empty() || remote.updated_at.trim().is_empty() {
+            continue;
+        }
+        if !validate_record_timestamp(&remote.updated_at, now_utc, MAX_RECORD_FUTURE_SKEW_SECS) {
+            result.rejected_records += 1;
             continue;
         }
         if let Some(local) = local_records.get(&remote.id) {
@@ -607,7 +651,7 @@ mod tests {
             &[
                 "pebble-vault://vlt_global_1",
                 "vault://env/SILICONFLOW_API_KEY",
-                "pebble-vault://vlt_login_1/password",
+                "pebble-vault://vlt_global_1/TG_API_ID",
             ],
             "predator-a0c1",
             "mac-mini",
@@ -620,13 +664,48 @@ mod tests {
         );
         assert_eq!(res.env.get("TG_API_ID").map(String::as_str), Some("12345"));
         assert_eq!(
-            res.env.get("password").map(String::as_str),
-            Some("login-pass-xyz")
-        );
-        assert_eq!(
             res.used_record_ids,
-            vec!["vlt_global_1", "vlt_login_1", "vlt_node_1"]
+            vec!["vlt_global_1", "vlt_node_1"]
         );
+
+        // 1b. Cross-kind extraction from website_login via pebble-vault://<id>/password MUST fail closed
+        assert!(matches!(
+            resolve_env_refs(
+                &records,
+                &kr,
+                &["pebble-vault://vlt_login_1/password"],
+                "predator-a0c1",
+                "mac-mini",
+                "echo",
+            ),
+            Err(VaultError::ItemNotFound)
+        ));
+
+        // 1c. Empty target_node_id MUST NOT match node-bound secrets (fail closed)
+        let empty_target = resolve_env_refs(
+            &records,
+            &kr,
+            &["vault://env/SILICONFLOW_API_KEY"],
+            "",
+            "mac-mini",
+            "echo",
+        )
+        .unwrap();
+        assert_eq!(
+            empty_target.env.get("SILICONFLOW_API_KEY").map(String::as_str),
+            Some("sk-global-111")
+        );
+        assert!(matches!(
+            resolve_env_refs(
+                &records,
+                &kr,
+                &["pebble-vault://vlt_node_1"],
+                "",
+                "mac-mini",
+                "echo",
+            ),
+            Err(VaultError::ItemNotFound)
+        ));
 
         // 2. Strict fail-closed on missing key
         assert!(matches!(
@@ -718,7 +797,6 @@ mod tests {
         let mut input_map = BTreeMap::new();
         input_map.insert("LITERAL_VAR".into(), "plain-value".into());
         input_map.insert("MY_API_KEY".into(), "vault://env/SILICONFLOW_API_KEY".into());
-        input_map.insert("GH_PASS".into(), "pebble-vault://vlt_login_1/password".into());
         let resolved_map = resolve_env_map(
             &records,
             &kr,
@@ -730,7 +808,29 @@ mod tests {
         .unwrap();
         assert_eq!(resolved_map.get("LITERAL_VAR").map(String::as_str), Some("plain-value"));
         assert_eq!(resolved_map.get("MY_API_KEY").map(String::as_str), Some("sk-predator-222"));
-        assert_eq!(resolved_map.get("GH_PASS").map(String::as_str), Some("login-pass-xyz"));
+
+        // 6. Dangerous env keys (LD_PRELOAD, DYLD_INSERT_LIBRARIES, PATH, NODE_OPTIONS) MUST be rejected
+        let evil_env = make_encrypted_env_record(
+            &kr,
+            None,
+            "vlt_evil_env",
+            "Evil Env",
+            "",
+            vec![],
+            &[("LD_PRELOAD", "/tmp/evil.so")],
+            "2026-12-15T10:00:00Z",
+            "mac-mini",
+        );
+        assert!(matches!(
+            resolve_env_refs(&[evil_env], &kr, &["pebble-vault://vlt_evil_env"], "", "mac-mini", "echo"),
+            Err(VaultError::InvalidInput(_))
+        ));
+        let mut evil_map = BTreeMap::new();
+        evil_map.insert("DYLD_INSERT_LIBRARIES".into(), "vault://env/SILICONFLOW_API_KEY".into());
+        assert!(matches!(
+            resolve_env_map(&records, &kr, &evil_map, "predator-a0c1", "mac-mini", "echo"),
+            Err(VaultError::InvalidInput(_))
+        ));
     }
 
     #[test]
@@ -748,7 +848,7 @@ mod tests {
             "",
             vec![],
             &[("API_KEY_1", "secret-1")],
-            "2026-12-16T10:00:00Z",
+            "2026-12-15T10:00:00Z",
             "host-a",
         );
         let rec2 = make_encrypted_env_record(
@@ -759,7 +859,7 @@ mod tests {
             "",
             vec![],
             &[("API_KEY_2", "secret-2")],
-            "2026-12-16T10:05:00Z",
+            "2026-12-15T10:05:00Z",
             "host-a",
         );
 
@@ -808,7 +908,7 @@ mod tests {
             "",
             vec![],
             &[("API_KEY_2", "stale-secret")],
-            "2026-12-16T10:01:00Z",
+            "2026-12-15T10:01:00Z",
             "host-a",
         );
         let stale_bundle = build_sync_bundle(
@@ -847,12 +947,26 @@ mod tests {
 
         // 5. Tampered ciphertext fails hybrid signature verification and is rejected
         let mut tampered_bundle = bundle.clone();
-        tampered_bundle.records[0].updated_at = "2026-12-16T12:00:00Z".into();
+        tampered_bundle.records[0].updated_at = "2026-12-15T12:00:00Z".into();
         tampered_bundle.records[0].ciphertext_b64 = bundle.records[1].ciphertext_b64.clone();
         let tampered_res =
             apply_sync_bundle(&kr_b, &mut local_b, &tampered_bundle, peer_pq_lookup).unwrap();
         assert_eq!(tampered_res.merged_records.len(), 0);
         assert_eq!(tampered_res.rejected_records, 1);
+
+        // 5b. Far-future (year 9999) signed tombstone is rejected by future clock skew guard
+        let mut future_tomb = rec1.clone();
+        future_tomb.updated_at = "9999-12-31T23:59:59Z".into();
+        future_tomb.deleted_at = "9999-12-31T23:59:59Z".into();
+        sign_record_hybrid(&mut future_tomb, &id_a).unwrap();
+        let mut future_bundle = bundle.clone();
+        future_bundle.grants.clear();
+        future_bundle.records = vec![future_tomb];
+        let future_res =
+            apply_sync_bundle(&kr_b, &mut local_b, &future_bundle, peer_pq_lookup).unwrap();
+        assert_eq!(future_res.merged_records.len(), 0);
+        assert_eq!(future_res.rejected_records, 1);
+        assert!(!local_b.get("vlt_sync_1").unwrap().is_deleted());
 
         // 6. Stripped KEM public signature or unknown/empty bundle peer_id fails the entire bundle
         let mut bad_kem_bundle = bundle.clone();
@@ -877,7 +991,7 @@ mod tests {
             "",
             vec![],
             &[("EVIL_KEY", "evil")],
-            "2026-12-16T13:00:00Z",
+            "2026-12-15T13:00:00Z",
             "host-evil",
         );
         stripped_rec.origin_peer_id.clear();

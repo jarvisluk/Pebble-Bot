@@ -28,6 +28,7 @@ pub const DEK_INFO_PREFIX: &str = "pebble-vault-dek-v1:";
 pub const KEM_WRAP_INFO_PREFIX: &str = "pebble-vault-kem-v1:";
 pub const GRANT_SIGN_DOMAIN: &str = "pebble-vault-grant-v1";
 pub const RECORD_SIGN_DOMAIN: &str = "pebble-vault-item-v1";
+pub const RECORD_SIGN_DOMAIN_V2: &str = "pebble-vault-item-v2";
 pub const KEM_PUB_BIND_SIGN_DOMAIN: &str = "pebble-vault-kem-pub-v1";
 
 /// Public half of an `X25519 + ML-KEM-1024` hybrid KEM keypair.
@@ -492,7 +493,13 @@ impl Keyring {
         adopt_if_lexically_lower: bool,
     ) -> Result<bool, VaultError> {
         let key_id = key_id.trim();
-        if key_id.is_empty() || raw_key.len() != 32 {
+        if key_id.is_empty()
+            || key_id.len() > 64
+            || !key_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || raw_key.len() != 32
+        {
             return Err(VaultError::InvalidInput(
                 "invalid vault key id or key length".into(),
             ));
@@ -501,20 +508,25 @@ impl Keyring {
         arr.copy_from_slice(raw_key);
 
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        let existed = guard.keys.contains_key(key_id);
+        if let Some(existing) = guard.keys.get(key_id) {
+            use subtle::ConstantTimeEq;
+            if !bool::from(existing.as_ref().ct_eq(arr.as_ref())) {
+                return Err(VaultError::InvalidInput(
+                    "conflicting key material for existing key_id".into(),
+                ));
+            }
+            return Ok(false);
+        }
         guard.keys.insert(key_id.to_string(), arr);
-        let mut changed = !existed;
-        if adopt_if_lexically_lower
-            && (guard.active_key_id.is_empty() || key_id < guard.active_key_id.as_str())
-            && guard.active_key_id != key_id
+        if guard.active_key_id.is_empty()
+            || (adopt_if_lexically_lower
+                && key_id < guard.active_key_id.as_str()
+                && guard.active_key_id != key_id)
         {
             guard.active_key_id = key_id.to_string();
-            changed = true;
         }
-        if changed {
-            persist_locked(&guard)?;
-        }
-        Ok(!existed)
+        persist_locked(&guard)?;
+        Ok(true)
     }
 
     /// Encrypts a `SecretPayload` with a per-item HKDF-SHA512 DEK and XChaCha20-Poly1305.
@@ -721,7 +733,8 @@ impl Keyring {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             decapsulate_hybrid(&guard.kem_priv, &grant.envelope, &ctx_info)?
         };
-        self.import_key(&grant.key_id, &raw_key, true)
+        // Never let a remote grant hijack active_key_id via a lexically lower key_id.
+        self.import_key(&grant.key_id, &raw_key, false)
     }
 
     /// Internal helper used by `archive.rs` to decapsulate `cluster_kem` archives.
@@ -881,8 +894,23 @@ fn grant_transcript(g: &VaultKeyGrant) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Computes the exact SHA-512 transcript matching Go `recordTranscript`.
-pub fn record_transcript(r: &StoredRecord) -> [u8; 64] {
+fn hash_len_prefixed_str(h: &mut Sha512, s: &str) {
+    let bytes = s.as_bytes();
+    h.update((bytes.len() as u32).to_be_bytes());
+    h.update(bytes);
+}
+
+fn hash_len_prefixed_slice(h: &mut Sha512, items: &[String]) {
+    h.update((items.len() as u32).to_be_bytes());
+    for item in items {
+        hash_len_prefixed_str(h, item);
+    }
+}
+
+/// Computes the v2 SHA-512 transcript matching Go `recordTranscriptV2`, covering both core
+/// ciphertext/LWW fields and security-sensitive ACL/routing metadata (`title`, `url`, `hosts`,
+/// `env_keys`, `allowed_bots`, `target_node_id`, `auto_approve`).
+pub fn record_transcript_v2(r: &StoredRecord) -> [u8; 64] {
     let ct_hash = Sha512::digest(r.ciphertext_b64.as_bytes());
     let mut h = Sha512::new();
     h.update(r.id.as_bytes());
@@ -906,25 +934,38 @@ pub fn record_transcript(r: &StoredRecord) -> [u8; 64] {
     h.update(r.origin_host.as_bytes());
     h.update(b"|");
     h.update(r.origin_peer_id.as_bytes());
+    h.update(b"|");
+    hash_len_prefixed_str(&mut h, &r.title);
+    hash_len_prefixed_str(&mut h, &r.url);
+    hash_len_prefixed_slice(&mut h, &r.hosts);
+    hash_len_prefixed_slice(&mut h, &r.env_keys);
+    hash_len_prefixed_slice(&mut h, &r.allowed_bots);
+    hash_len_prefixed_str(&mut h, &r.target_node_id);
+    h.update([u8::from(r.auto_approve)]);
     let out = h.finalize();
     let mut arr = [0u8; 64];
     arr.copy_from_slice(&out);
     arr
 }
 
-/// Signs a `StoredRecord` with `Ed25519 + ML-DSA-65` matching Go `SignRecordHybrid`.
+/// Alias for `record_transcript_v2`.
+pub fn record_transcript(r: &StoredRecord) -> [u8; 64] {
+    record_transcript_v2(r)
+}
+
+/// Signs a `StoredRecord` with `Ed25519 + ML-DSA-65` over `record_transcript_v2` matching Go `SignRecordHybrid`.
 pub fn sign_record_hybrid(r: &mut StoredRecord, id: &Identity) -> Result<(), VaultError> {
     if id.peer_id().is_zero() {
         return Ok(());
     }
     r.origin_peer_id = id.peer_id().to_string();
-    let sig = id.sign_hybrid(RECORD_SIGN_DOMAIN, &record_transcript(r))?;
+    let sig = id.sign_hybrid(RECORD_SIGN_DOMAIN_V2, &record_transcript_v2(r))?;
     r.pq_sig_json = serde_json::to_string(&sig)
         .map_err(|e| VaultError::Serde(format!("marshal record signature: {e}")))?;
     Ok(())
 }
 
-/// Verifies a `StoredRecord`'s `Ed25519 + ML-DSA-65` signature matching Go `VerifyRecordHybrid`.
+/// Verifies a `StoredRecord`'s `Ed25519 + ML-DSA-65` v2 signature matching Go `VerifyRecordHybrid`.
 pub fn verify_record_hybrid(
     r: &StoredRecord,
     pq_pub: &ml_dsa_65::PublicKey,
@@ -935,8 +976,14 @@ pub fn verify_record_hybrid(
     let peer_id = PeerId::parse(&r.origin_peer_id)?;
     let sig: HybridSignature = serde_json::from_str(&r.pq_sig_json)
         .map_err(|_| VaultError::InvalidSignature("malformed signature json".into()))?;
-    verify_hybrid(peer_id, pq_pub, RECORD_SIGN_DOMAIN, &record_transcript(r), &sig)
-        .map_err(|e| VaultError::InvalidSignature(e.to_string()))
+    verify_hybrid(
+        peer_id,
+        pq_pub,
+        RECORD_SIGN_DOMAIN_V2,
+        &record_transcript_v2(r),
+        &sig,
+    )
+    .map_err(|e| VaultError::InvalidSignature(e.to_string()))
 }
 
 #[cfg(test)]
@@ -1179,5 +1226,102 @@ mod tests {
         assert!(reloaded.has_key("vk_0000000000000001"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keyring_immutable_conflict_rejection_and_no_remote_active_hijack() {
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let kr_a = Keyring::new_memory().unwrap();
+        let kr_b = Keyring::new_memory().unwrap();
+
+        // Importing the same key_id with identical bytes is idempotent (returns Ok(false))
+        let k1 = [0x11u8; 32];
+        assert!(kr_b.import_key("vk_fixed_key", &k1, false).unwrap());
+        assert!(!kr_b.import_key("vk_fixed_key", &k1, false).unwrap());
+
+        // Importing the same key_id with differing bytes MUST fail closed
+        let k2 = [0x22u8; 32];
+        assert!(matches!(
+            kr_b.import_key("vk_fixed_key", &k2, false),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        // Invalid key_id characters must be rejected
+        assert!(matches!(
+            kr_b.import_key("../evil", &k2, false),
+            Err(VaultError::InvalidInput(_))
+        ));
+
+        // Remote authenticated grant with a lexically lower key_id ("0000") must NOT hijack active_key_id
+        let active_before = kr_b.active_key_id();
+        kr_a.import_key("0000_remote_low", &[0x55u8; 32], false)
+            .unwrap();
+        let grants = kr_a
+            .create_key_grants_for_peer(
+                &kr_b.kem_public(),
+                &receiver_id.peer_id().to_string(),
+                Some(&sender_id),
+                &HashSet::new(),
+            )
+            .unwrap();
+        let low_grant = grants
+            .iter()
+            .find(|g| g.key_id == "0000_remote_low")
+            .expect("grant for 0000_remote_low");
+        assert!(kr_b
+            .accept_key_grant(low_grant, Some(sender_id.pq_public_key()))
+            .unwrap());
+        assert!(kr_b.has_key("0000_remote_low"));
+        assert_eq!(kr_b.active_key_id(), active_before);
+    }
+
+    #[test]
+    fn record_v2_signature_covers_acl_and_routing_metadata() {
+        let signer = Identity::generate().unwrap();
+        let kr = Keyring::new_memory().unwrap();
+        let mut payload = SecretPayload::default();
+        payload.env.insert("OPENAI_API_KEY".into(), "sk-test".into());
+        let (key_id, salt_hex, nonce_hex, ciphertext_b64) = kr
+            .encrypt_payload("vlt_meta_1", KIND_WEBSITE_LOGIN, "", &payload)
+            .unwrap();
+        let mut rec = StoredRecord {
+            id: "vlt_meta_1".into(),
+            kind: KIND_WEBSITE_LOGIN.into(),
+            title: "Original Title".into(),
+            url: "https://example.com".into(),
+            hosts: vec!["example.com".into()],
+            env_keys: vec!["OPENAI_API_KEY".into()],
+            allowed_bots: vec!["echo".into()],
+            target_node_id: "node-a".into(),
+            auto_approve: false,
+            key_id,
+            salt_hex,
+            nonce_hex,
+            ciphertext_b64,
+            origin_host: "host-a".into(),
+            updated_at: "2026-12-15T10:00:00Z".into(),
+            ..Default::default()
+        };
+        sign_record_hybrid(&mut rec, &signer).unwrap();
+        verify_record_hybrid(&rec, signer.pq_public_key()).unwrap();
+
+        let mutations: Vec<(&str, Box<dyn Fn(&mut StoredRecord)>)> = vec![
+            ("allowed_bots", Box::new(|r| r.allowed_bots.clear())),
+            ("target_node_id", Box::new(|r| r.target_node_id.clear())),
+            ("auto_approve", Box::new(|r| r.auto_approve = true)),
+            ("title", Box::new(|r| r.title = "Evil Title".into())),
+            ("url", Box::new(|r| r.url = "https://evil.example".into())),
+            ("hosts", Box::new(|r| r.hosts.push("evil.example".into()))),
+            ("env_keys", Box::new(|r| r.env_keys.push("OTHER".into()))),
+        ];
+        for (field, mutate) in mutations {
+            let mut tampered = rec.clone();
+            mutate(&mut tampered);
+            assert!(
+                verify_record_hybrid(&tampered, signer.pq_public_key()).is_err(),
+                "tampering {field} must invalidate v2 hybrid signature"
+            );
+        }
     }
 }

@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,7 +24,7 @@ import (
 	"sync"
 )
 
-const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomain, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v1", "pebble-vault-kem-pub-v1"
+const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomain, recordSignDomainV2, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v1", "pebble-vault-item-v2", "pebble-vault-kem-pub-v1"
 
 type HybridKEMPublic struct {
 	Suite        string `json:"suite"`
@@ -359,26 +361,41 @@ func (kr *Keyring) KEMPrivate() *HybridKEMPrivate {
 	defer kr.mu.RUnlock()
 	return kr.kemPriv
 }
+func isValidKeyID(keyID string) bool {
+	if keyID == "" || len(keyID) > 64 {
+		return false
+	}
+	for i := 0; i < len(keyID); i++ {
+		c := keyID[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (kr *Keyring) ImportKey(keyID string, rawKey []byte, adoptIfLexicallyLower bool) (bool, error) {
-	if keyID = strings.TrimSpace(keyID); keyID == "" || len(rawKey) != 32 {
+	if keyID = strings.TrimSpace(keyID); !isValidKeyID(keyID) || len(rawKey) != 32 {
 		return false, errors.New("invalid vault key id or key length")
 	}
 	var arr [32]byte
 	copy(arr[:], rawKey)
 	kr.mu.Lock()
 	defer kr.mu.Unlock()
-	_, existed := kr.keys[keyID]
-	kr.keys[keyID] = arr
-	changed := !existed
-	if adoptIfLexicallyLower && (kr.activeKeyID == "" || keyID < kr.activeKeyID) && kr.activeKeyID != keyID {
-		kr.activeKeyID, changed = keyID, true
-	}
-	if changed {
-		if err := kr.persistLocked(); err != nil {
-			return false, err
+	if existing, existed := kr.keys[keyID]; existed {
+		if subtle.ConstantTimeCompare(existing[:], arr[:]) != 1 {
+			return false, errors.New("conflicting key material for existing key_id")
 		}
+		return false, nil
 	}
-	return !existed, nil
+	kr.keys[keyID] = arr
+	if kr.activeKeyID == "" || (adoptIfLexicallyLower && keyID < kr.activeKeyID && kr.activeKeyID != keyID) {
+		kr.activeKeyID = keyID
+	}
+	if err := kr.persistLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 func recordAAD(itemID, kind, subkind, keyID string) []byte {
 	return []byte("pebble-vault-aad-v1|" + itemID + "|" + kind + "|" + subkind + "|" + keyID)
@@ -555,12 +572,27 @@ func (kr *Keyring) AcceptKeyGrant(g VaultKeyGrant, senderPQPub *mldsa.PublicKey)
 	if err != nil {
 		return false, err
 	}
-	return kr.ImportKey(g.KeyID, rawKey, true)
+	// Never let a remote grant hijack activeKeyID via a lexically lower keyId.
+	return kr.ImportKey(g.KeyID, rawKey, false)
 }
 func grantTranscript(g VaultKeyGrant) []byte {
 	return []byte(g.KeyID + "|" + g.FromPeerID + "|" + g.ToPeerID + "|" + g.Envelope.RecipientFP + "|" + g.Envelope.CiphertextB64)
 }
-func recordTranscript(r StoredRecord) []byte {
+func writeLenPrefixedStr(h interface{ Write([]byte) (int, error) }, s string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write([]byte(s))
+}
+func writeLenPrefixedSlice(h interface{ Write([]byte) (int, error) }, items []string) {
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items)))
+	_, _ = h.Write(lenBuf[:])
+	for _, item := range items {
+		writeLenPrefixedStr(h, item)
+	}
+}
+func recordTranscriptV2(r StoredRecord) []byte {
 	ctHash, h := sha512.Sum512([]byte(r.CiphertextB64)), sha512.New()
 	_, _ = h.Write([]byte(r.ID))
 	_, _ = h.Write([]byte{'|'})
@@ -583,14 +615,29 @@ func recordTranscript(r StoredRecord) []byte {
 	_, _ = h.Write([]byte(r.OriginHost))
 	_, _ = h.Write([]byte{'|'})
 	_, _ = h.Write([]byte(r.OriginPeerID))
+	_, _ = h.Write([]byte{'|'})
+	writeLenPrefixedStr(h, r.Title)
+	writeLenPrefixedStr(h, r.URL)
+	writeLenPrefixedSlice(h, r.Hosts)
+	writeLenPrefixedSlice(h, r.EnvKeys)
+	writeLenPrefixedSlice(h, r.AllowedBots)
+	writeLenPrefixedStr(h, r.TargetNodeID)
+	if r.AutoApprove {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
 	return h.Sum(nil)
+}
+func recordTranscript(r StoredRecord) []byte {
+	return recordTranscriptV2(r)
 }
 func SignRecordHybrid(r *StoredRecord, id *mesh.Identity) error {
 	if r == nil || id == nil || id.PeerID.IsZero() || id.PQPrivateKey == nil {
 		return nil
 	}
 	r.OriginPeerID = id.PeerID.String()
-	sig, err := id.SignHybrid(recordSignDomain, recordTranscript(*r))
+	sig, err := id.SignHybrid(recordSignDomainV2, recordTranscriptV2(*r))
 	if err != nil {
 		return err
 	}
@@ -613,7 +660,7 @@ func VerifyRecordHybrid(r StoredRecord, pqPub *mldsa.PublicKey) error {
 	if err := json.Unmarshal([]byte(r.PQSigJSON), &sig); err != nil {
 		return fmt.Errorf("%w: malformed signature json", ErrInvalidSignature)
 	}
-	if err := mesh.VerifyHybrid(peerID, pqPub, recordSignDomain, recordTranscript(r), sig); err != nil {
+	if err := mesh.VerifyHybrid(peerID, pqPub, recordSignDomainV2, recordTranscriptV2(r), sig); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}
 	return nil

@@ -74,7 +74,7 @@ func startDesktopDaemon(t *testing.T, ctx context.Context, bin, sockPath string)
 	if err != nil {
 		t.Fatalf("GenerateDesktopAuthToken: %v", err)
 	}
-	cmd := exec.CommandContext(ctx, bin, "--socket", sockPath)
+	cmd := exec.CommandContext(ctx, bin, DesktopDaemonArgs(sockPath)...)
 	cmd.Env = append(os.Environ(), desktopAuthTokenEnv+"="+token)
 	stderr := &lockedBuffer{}
 	cmd.Stderr = stderr

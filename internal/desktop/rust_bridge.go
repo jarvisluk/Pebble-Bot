@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +37,15 @@ func GenerateDesktopAuthToken() (string, error) {
 		return "", fmt.Errorf("generate pebble-desktopd auth token: %w", err)
 	}
 	return hex.EncodeToString(raw[:]), nil
+}
+
+// DesktopDaemonArgs returns hardened CLI arguments for launching pebble-desktopd,
+// binding the Unix socket strictly to the current parent process PID by default.
+func DesktopDaemonArgs(socketPath string) []string {
+	return []string{
+		"--socket", socketPath,
+		"--allowed-peer-pid", strconv.Itoa(os.Getpid()),
+	}
 }
 
 type RustPingResult struct {
