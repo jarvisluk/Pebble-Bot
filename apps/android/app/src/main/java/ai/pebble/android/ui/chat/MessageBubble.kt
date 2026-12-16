@@ -186,8 +186,28 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
         }
     }
 }
+internal fun localizedColdReason(t: (String, Map<String, Any>) -> String, raw: String?): String {
+    val key = when (raw?.trim()?.lowercase()) {
+        "new_session" -> "msgColdReason_new_session"
+        "implicit_cache_miss" -> "msgColdReason_implicit_cache_miss"
+        "provider_ttl_expired" -> "msgColdReason_provider_ttl_expired"
+        "cross_host_superseded" -> "msgColdReason_cross_host_superseded"
+        "harness_switched" -> "msgColdReason_harness_switched"
+        "model_switched" -> "msgColdReason_model_switched"
+        "auto_rotated" -> "msgColdReason_auto_rotated"
+        "auto_compacted" -> "msgColdReason_auto_compacted"
+        "resume_failed_fallback" -> "msgColdReason_resume_failed_fallback"
+        "pool_env_digest_changed" -> "msgColdReason_pool_env_digest_changed"
+        "proc_idle_reaped" -> "msgColdReason_proc_idle_reaped"
+        "missing_runtime_session" -> "msgColdReason_missing_runtime_session"
+        "context_overflow_reset" -> "msgColdReason_context_overflow_reset"
+        else -> null
+    } ?: return ""
+    val label = t(key, emptyMap()).trim()
+    return if (label.isNotEmpty() && label != key) label else ""
+}
 internal fun formatReplyContextMeta(store: PebbleStore, msg: ChatMessage): List<String> = formatReplyContextMeta(store::t, msg)
-internal fun formatReplyContextMeta(t: (String, Map<String, Any>) -> String, msg: ChatMessage): List<String> = buildList { val ctxTokens = msg.contextTokens ?: 0; if (ctxTokens > 0) { add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens)))) }; val hitRate = msg.cacheHitRate; if (hitRate != null) { if (hitRate > 0.0) { add(t("msgCacheHit", mapOf("pct" to formatPercent(hitRate)))) } else { add(t("msgCacheCold", emptyMap())) } } }
+internal fun formatReplyContextMeta(t: (String, Map<String, Any>) -> String, msg: ChatMessage): List<String> = buildList { val ctxTokens = msg.contextTokens ?: 0; if (ctxTokens > 0) { add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens)))) }; val hitRate = msg.cacheHitRate; if (hitRate != null) { if (hitRate > 0.0) { add(t("msgCacheHit", mapOf("pct" to formatPercent(hitRate)))) } else { val coldLabel = t("msgCacheCold", emptyMap()); val reasonLabel = localizedColdReason(t, msg.coldReason); add(if (reasonLabel.isNotEmpty()) "$coldLabel \u00b7 $reasonLabel" else coldLabel) } } }
 private val inlineImageTokenRegex = Regex("""\[(?:Image|\u56fe\u7247)\s*#(\d+)]""", RegexOption.IGNORE_CASE)
 private val multiSpaceTabRegex = Regex("[ \t]{2,}"); internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String = insertImageTokensAtCursor(draft, draft.length, draft.length, startIndex, count).first
 internal fun insertImageTokensAtCursor(draft: String, selectionStart: Int, selectionEnd: Int, startIndex: Int, count: Int): Pair<String, Int> { if (count <= 0) return draft to selectionEnd.coerceIn(0, draft.length); val s = selectionStart.coerceIn(0, draft.length); val e = selectionEnd.coerceIn(s, draft.length); val before = draft.substring(0, s); val after = draft.substring(e); val tokens = (0 until count).joinToString(" ") { "[Image #${startIndex + it}]" }; val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""; val trail = if (after.isEmpty() || !after.first().isWhitespace()) " " else ""; val inserted = "$lead$tokens$trail"; val next = before + inserted + after; val nextCursor = before.length + inserted.length; return next to nextCursor }

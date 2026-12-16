@@ -2,7 +2,10 @@ package hub
 
 import (
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/state"
+	"log"
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -22,4 +25,40 @@ func (h *Hub) LogDiag(level, category, msg string, fields map[string]string) {
 		hostName = strings.TrimSpace(hn)
 	}
 	h.diagLogs.Append(diaglog.Entry{Level: level, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
+}
+func (h *Hub) logCacheDiag(level, msg string, fields map[string]string) {
+	if h == nil {
+		return
+	}
+	h.LogDiag(level, "cache", msg, fields)
+	if level == "warn" || level == "error" {
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var b strings.Builder
+		for _, k := range keys {
+			if v := fields[k]; v != "" {
+				b.WriteByte(' ')
+				b.WriteString(k)
+				b.WriteByte('=')
+				b.WriteString(v)
+			}
+		}
+		log.Printf("[hub] cache %s%s", msg, b.String())
+	}
+}
+func coldTurnDiagLevel(reason state.ColdReason) string {
+	switch state.NormalizeColdReason(string(reason)) {
+	case state.ColdReasonNewSession,
+		state.ColdReasonAutoRotated,
+		state.ColdReasonAutoCompacted,
+		state.ColdReasonModelSwitched,
+		state.ColdReasonHarnessSwitched,
+		state.ColdReasonCrossHostSuperseded:
+		return "info"
+	default:
+		return "warn"
+	}
 }

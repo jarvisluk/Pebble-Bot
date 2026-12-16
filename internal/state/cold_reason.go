@@ -20,6 +20,7 @@ const (
 	ColdReasonHarnessSwitched       ColdReason = "harness_switched"
 	ColdReasonContextOverflowReset  ColdReason = "context_overflow_reset"
 	ColdReasonProviderTTLExpired    ColdReason = "provider_ttl_expired"
+	ColdReasonImplicitCacheMiss     ColdReason = "implicit_cache_miss"
 )
 
 func (r ColdReason) String() string {

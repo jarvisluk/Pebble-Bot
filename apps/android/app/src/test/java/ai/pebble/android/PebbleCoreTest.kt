@@ -432,4 +432,65 @@ class PebbleCoreTest {
         assertEquals("Architect", decoded.trimmedTag); val reqMap = CreateBotRequest(id = "mica", name = "Mica", harness = "opencode", tag = "  Ops  ").toBodyMap(); assertEquals("Ops", reqMap["tag"]); assertEquals("1234567890123456", ai.pebble.android.ui.theme.clampBotTagInput("12345678901234567890")); assertEquals("See 2026-12-11.md now", ai.pebble.android.data.plainPreview("See [2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-11.md) now"))
     }
     @Test fun i18nResolvesEnglishPlurals() { val prev = ai.pebble.android.i18n.L.lang; try { ai.pebble.android.i18n.L.lang = "en"; assertEquals("0 projects", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 0))); assertEquals("1 project", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 1))); assertEquals("2 projects", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 2))); assertEquals("1 mount", ai.pebble.android.i18n.L.t("projectMountsCount", mapOf("n" to 1))); assertEquals("3 mounts", ai.pebble.android.i18n.L.t("projectMountsCount", mapOf("n" to 3))); assertEquals("1 routine", ai.pebble.android.i18n.L.t("rtCount", mapOf("n" to 1))); assertEquals("1 peer", ai.pebble.android.i18n.L.t("lanPeerCount", mapOf("n" to 1))); assertEquals("4 peers", ai.pebble.android.i18n.L.t("lanPeerCount", mapOf("n" to 4))); ai.pebble.android.i18n.L.lang = "zh-CN"; assertEquals("1 个项目", ai.pebble.android.i18n.L.t("projectCount", mapOf("n" to 1))) } finally { ai.pebble.android.i18n.L.lang = prev } }
+    @Test fun coldReasonAndPreExpiryWarmCompactWork() {
+        val settings = HubJson.decodeFromString<SettingsData>(
+            """
+            {
+              "sessionContext": {
+                "autoRotate": true,
+                "preExpiryWarmCompact": false,
+                "preExpiryWarmHarnesses": ["opencode", "claude", "pi"]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(false, settings.sessionContext?.preExpiryWarmCompact)
+        assertEquals(listOf("opencode", "claude", "pi"), settings.sessionContext?.preExpiryWarmHarnesses)
+        val preserved = mutableMapOf<String, Any?>()
+        applyBotSessionContextPatch(preserved, existing = SessionContextConfig(recentMessages = 10, preExpiryWarmCompact = false), recentMessagesInput = "")
+        assertFalse(preserved.containsKey("clearSessionContext"))
+        @Suppress("UNCHECKED_CAST") val keptSc = preserved["sessionContext"] as Map<String, Any?>
+        assertEquals(false, keptSc["preExpiryWarmCompact"])
+        val coldMsg = HubJson.decodeFromString<ChatMessage>(
+            """
+            {
+              "id": "m_cold",
+              "role": "assistant",
+              "text": "Hi",
+              "contextTokens": 18400,
+              "cacheHitRate": 0.0,
+              "coldReason": "implicit_cache_miss"
+            }
+            """.trimIndent(),
+        )
+        assertEquals("implicit_cache_miss", coldMsg.coldReason)
+        val allReasons = listOf(
+            "new_session", "implicit_cache_miss", "provider_ttl_expired", "cross_host_superseded",
+            "harness_switched", "model_switched", "auto_rotated", "auto_compacted",
+            "resume_failed_fallback", "pool_env_digest_changed", "proc_idle_reaped",
+            "missing_runtime_session", "context_overflow_reset",
+        )
+        val prev = ai.pebble.android.i18n.L.lang
+        try {
+            ai.pebble.android.i18n.L.lang = "en"
+            assertEquals(listOf("18.4K ctx", "cold \u00b7 implicit miss"), formatReplyContextMeta(ai.pebble.android.i18n.L::t, coldMsg))
+            assertEquals(listOf("18.4K ctx", "cold"), formatReplyContextMeta(ai.pebble.android.i18n.L::t, coldMsg.copy(coldReason = null)))
+            assertEquals(listOf("18.4K ctx", "cold"), formatReplyContextMeta(ai.pebble.android.i18n.L::t, coldMsg.copy(coldReason = "")))
+            assertEquals(listOf("18.4K ctx", "cold"), formatReplyContextMeta(ai.pebble.android.i18n.L::t, coldMsg.copy(coldReason = "unknown_reason")))
+            for (r in allReasons) {
+                val enLabel = ai.pebble.android.ui.chat.localizedColdReason(ai.pebble.android.i18n.L::t, r)
+                assertTrue("missing EN label for $r", enLabel.isNotBlank())
+            }
+            ai.pebble.android.i18n.L.lang = "zh-CN"
+            val zhMeta = formatReplyContextMeta(ai.pebble.android.i18n.L::t, coldMsg)
+            assertEquals(2, zhMeta.size)
+            assertTrue(zhMeta[1].contains("\u00b7"))
+            for (r in allReasons) {
+                val zhLabel = ai.pebble.android.ui.chat.localizedColdReason(ai.pebble.android.i18n.L::t, r)
+                assertTrue("missing ZH label for $r", zhLabel.isNotBlank())
+            }
+        } finally {
+            ai.pebble.android.i18n.L.lang = prev
+        }
+    }
 }

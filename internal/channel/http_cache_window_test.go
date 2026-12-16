@@ -22,6 +22,7 @@ type blockingProbeHarness struct {
 
 func (b *blockingProbeHarness) Kind() string                             { return b.kind }
 func (b *blockingProbeHarness) Label() string                            { return b.kind }
+func (b *blockingProbeHarness) SupportsCompact() bool                    { return true }
 func (b *blockingProbeHarness) Models(context.Context) ([]string, error) { return nil, nil }
 func (b *blockingProbeHarness) Close()                                   {}
 func (b *blockingProbeHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -42,6 +43,7 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 	store, msgStore, probeH, reg := tbVal(state.NewStore(filepath.Join(tmp, "pebble.db")))(t), tbVal(state.NewMessageStore(filepath.Join(tmp, "messages")))(t), &blockingProbeHarness{kind: "claude", started: make(chan struct{}, 4)}, harness.NewRegistry()
 	reg.Register(probeH)
 	reg.Register(compactNoopHarness{noopHarness{kind: "opencode"}})
+	reg.Register(compactNoopHarness{noopHarness{kind: "pi"}})
 	reg.Register(compactNoopHarness{noopHarness{kind: "agy"}})
 	reg.Register(compactNoopHarness{noopHarness{kind: "codex"}})
 	reg.Register(noopHarness{kind: "dsh"})
@@ -71,13 +73,18 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 		Harnesses        []hub.HarnessInfo            `json:"harnesses"`
 	}
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &settingsResp))
-	if settingsResp.SessionContext == nil || !settingsResp.SessionContext.IsAutoRotate() || settingsResp.SessionContext.ShouldShowContextStats() || settingsResp.SessionContext.ShowContextStats == nil || settingsResp.ShowContextStats == nil || *settingsResp.ShowContextStats || settingsResp.SessionContext.HasExplicitContextWindow() || settingsResp.SessionContext.ContextWindowTokens != 0 || settingsResp.SessionContext.EffectiveContextWindowTokens() != config.DefaultSessionContextWindowTokens ||
+	if settingsResp.SessionContext == nil || !settingsResp.SessionContext.IsAutoRotate() || !settingsResp.SessionContext.IsPreExpiryWarmCompact() || settingsResp.SessionContext.PreExpiryWarmCompact == nil || !*settingsResp.SessionContext.PreExpiryWarmCompact || settingsResp.SessionContext.ShouldShowContextStats() || settingsResp.SessionContext.ShowContextStats == nil || settingsResp.ShowContextStats == nil || *settingsResp.ShowContextStats || settingsResp.SessionContext.HasExplicitContextWindow() || settingsResp.SessionContext.ContextWindowTokens != 0 || settingsResp.SessionContext.EffectiveContextWindowTokens() != config.DefaultSessionContextWindowTokens ||
 		settingsResp.SessionContext.EffectiveAutoCompactThresholdPct() != config.DefaultSessionAutoCompactThreshold ||
 		settingsResp.SessionContext.EffectiveRecentMessages() != 16 ||
 		settingsResp.SessionContext.EffectiveMinRotateTokens() != 24000 ||
 		settingsResp.SessionContext.EffectiveFallbackTTLSec() != 300 {
 		t.Fatalf("unexpected default sessionContext: %+v topShow=%v", settingsResp.SessionContext, settingsResp.ShowContextStats)
 	}
+	warmSet := map[string]bool{}
+	for _, hID := range settingsResp.SessionContext.PreExpiryWarmHarnesses {
+		warmSet[hID] = true
+	}
+	tbFailIf(t, !warmSet["claude"] || !warmSet["opencode"] || !warmSet["pi"] || warmSet["codex"] || warmSet["dsh"], "unexpected preExpiryWarmHarnesses: %+v", settingsResp.SessionContext.PreExpiryWarmHarnesses)
 	compactByID := map[string]bool{}
 	for _, hi := range settingsResp.Harnesses {
 		compactByID[hi.ID] = hi.SupportsCompact
@@ -92,10 +99,10 @@ func TestSettingsSessionContextBotPatchHistoryAndCacheWindowsEndpoints(t *testin
 	if badPct := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"autoCompactThresholdPct":40}}`); badPct.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for out-of-range autoCompactThresholdPct, got %d %s", badPct.Code, badPct.Body.String())
 	}
-	upd := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"autoRotate":false,"recentMessages":20,"minRotateTokens":32000,"fallbackTtlSec":600,"showContextStats":true,"contextWindowTokens":250000,"autoCompactThresholdPct":80}}`)
+	upd := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"autoRotate":false,"preExpiryWarmCompact":false,"recentMessages":20,"minRotateTokens":32000,"fallbackTtlSec":600,"showContextStats":true,"contextWindowTokens":250000,"autoCompactThresholdPct":80}}`)
 	tbLazyF(t, upd.Code != http.StatusOK, "PUT /api/settings: %d %s", func() []any { return []any{upd.Code, upd.Body.String()} })
 	tbMust(t, json.Unmarshal(upd.Body.Bytes(), &settingsResp))
-	if settingsResp.SessionContext.IsAutoRotate() || !settingsResp.SessionContext.ShouldShowContextStats() || settingsResp.ShowContextStats == nil || !*settingsResp.ShowContextStats || settingsResp.SessionContext.ContextWindowTokens != 250000 || settingsResp.SessionContext.EffectiveContextWindowTokens() != 250000 || settingsResp.SessionContext.EffectiveAutoCompactThresholdPct() != 80 || settingsResp.SessionContext.EffectiveRecentMessages() != 20 || settingsResp.SessionContext.EffectiveMinRotateTokens() != 32000 || settingsResp.SessionContext.EffectiveFallbackTTLSec() != 600 {
+	if settingsResp.SessionContext.IsAutoRotate() || settingsResp.SessionContext.IsPreExpiryWarmCompact() || settingsResp.SessionContext.PreExpiryWarmCompact == nil || *settingsResp.SessionContext.PreExpiryWarmCompact || !settingsResp.SessionContext.ShouldShowContextStats() || settingsResp.ShowContextStats == nil || !*settingsResp.ShowContextStats || settingsResp.SessionContext.ContextWindowTokens != 250000 || settingsResp.SessionContext.EffectiveContextWindowTokens() != 250000 || settingsResp.SessionContext.EffectiveAutoCompactThresholdPct() != 80 || settingsResp.SessionContext.EffectiveRecentMessages() != 20 || settingsResp.SessionContext.EffectiveMinRotateTokens() != 32000 || settingsResp.SessionContext.EffectiveFallbackTTLSec() != 600 {
 		t.Fatalf("unexpected updated sessionContext: %+v", settingsResp.SessionContext)
 	}
 	updResetWin := doReq(http.MethodPut, "/api/settings", `{"sessionContext":{"contextWindowTokens":0}}`)

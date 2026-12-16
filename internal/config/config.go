@@ -867,6 +867,8 @@ type SessionContextConfig struct {
 	AutoRotate              *bool           `json:"autoRotate,omitempty"`
 	HarnessAutoRotate       map[string]bool `json:"harnessAutoRotate,omitempty"`
 	ClearHarnessAutoRotate  bool            `json:"-"`
+	PreExpiryWarmCompact    *bool           `json:"preExpiryWarmCompact,omitempty"`
+	PreExpiryWarmHarnesses  []string        `json:"preExpiryWarmHarnesses,omitempty"`
 	RecentMessages          *int            `json:"recentMessages,omitempty"`
 	MinRotateTokens         int             `json:"minRotateTokens,omitempty"`
 	SeedMaxChars            int             `json:"seedMaxChars,omitempty"`
@@ -884,6 +886,12 @@ func (s *SessionContextConfig) IsAutoRotate() bool {
 		return true
 	}
 	return *s.AutoRotate
+}
+func (s *SessionContextConfig) IsPreExpiryWarmCompact() bool {
+	if s == nil || s.PreExpiryWarmCompact == nil {
+		return true
+	}
+	return *s.PreExpiryWarmCompact
 }
 func (s *SessionContextConfig) IsAutoRotateForHarness(harnessKind string) bool {
 	if s != nil && len(s.HarnessAutoRotate) > 0 {
@@ -975,6 +983,11 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *s.AutoRotate
 			out.AutoRotate = &v
 		}
+		if s.PreExpiryWarmCompact != nil {
+			v := *s.PreExpiryWarmCompact
+			out.PreExpiryWarmCompact = &v
+		}
+		out.PreExpiryWarmHarnesses = nil
 		if s.RecentMessages != nil {
 			v := *s.RecentMessages
 			out.RecentMessages = &v
@@ -1011,6 +1024,11 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *override.AutoRotate
 			out.AutoRotate = &v
 		}
+		if override.PreExpiryWarmCompact != nil {
+			v := *override.PreExpiryWarmCompact
+			out.PreExpiryWarmCompact = &v
+		}
+		out.PreExpiryWarmHarnesses = nil
 		if override.ClearHarnessAutoRotate {
 			out.HarnessAutoRotate = nil
 		} else if len(override.HarnessAutoRotate) > 0 {

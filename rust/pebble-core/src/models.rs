@@ -97,11 +97,43 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_hit_rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steered: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_read_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_host: Option<String>,
+}
+
+/// Session context and prompt-cache rotation settings returned by `/api/settings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContextConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_auto_rotate: Option<BTreeMap<String, bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_expiry_warm_compact: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_expiry_warm_harnesses: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_messages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rotate_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_max_chars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_ttl_sec: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_default_ttl_sec: Option<BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_context_stats: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_pct: Option<u32>,
 }
 
 impl ChatMessage {
@@ -168,6 +200,9 @@ impl ChatMessage {
         }
         if patch.cache_hit_rate.is_some() {
             self.cache_hit_rate = patch.cache_hit_rate;
+        }
+        if patch.cold_reason.is_some() {
+            self.cold_reason = patch.cold_reason;
         }
         if patch.steered.is_some() {
             self.steered = patch.steered;
@@ -580,5 +615,42 @@ mod tests {
         let newer: HostInfo =
             serde_json::from_str(r#"{"protocolVersion":3,"minClientProtocol":3}"#).unwrap();
         assert!(newer.requires_client_upgrade());
+    }
+
+    #[test]
+    fn chat_message_cold_reason_and_session_context_roundtrip() {
+        let msg_raw = r#"{"id":"m1","role":"assistant","coldReason":"provider_ttl_expired"}"#;
+        let mut msg: ChatMessage = serde_json::from_str(msg_raw).expect("deserialize ChatMessage");
+        assert_eq!(msg.cold_reason.as_deref(), Some("provider_ttl_expired"));
+        let msg_re = serde_json::to_string(&msg).expect("serialize ChatMessage");
+        assert!(msg_re.contains("\"coldReason\":\"provider_ttl_expired\""));
+
+        let patch: ChatMessage =
+            serde_json::from_str(r#"{"id":"m1","role":"assistant","coldReason":"implicit_cache_miss"}"#)
+                .expect("deserialize patch");
+        msg.merge_from(patch);
+        assert_eq!(msg.cold_reason.as_deref(), Some("implicit_cache_miss"));
+
+        let sc_raw = r#"{
+            "autoRotate": true,
+            "preExpiryWarmCompact": false,
+            "preExpiryWarmHarnesses": ["opencode", "claude", "pi"],
+            "recentMessages": 16
+        }"#;
+        let sc: SessionContextConfig =
+            serde_json::from_str(sc_raw).expect("deserialize SessionContextConfig");
+        assert_eq!(sc.auto_rotate, Some(true));
+        assert_eq!(sc.pre_expiry_warm_compact, Some(false));
+        assert_eq!(
+            sc.pre_expiry_warm_harnesses,
+            Some(vec![
+                "opencode".to_string(),
+                "claude".to_string(),
+                "pi".to_string()
+            ])
+        );
+        let sc_re = serde_json::to_string(&sc).expect("serialize SessionContextConfig");
+        assert!(sc_re.contains("\"preExpiryWarmCompact\":false"));
+        assert!(sc_re.contains("\"preExpiryWarmHarnesses\":[\"opencode\",\"claude\",\"pi\"]"));
     }
 }

@@ -7,10 +7,68 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"log"
+	"strconv"
+	"strings"
 	"time"
 )
 
 const autoCompactCooldownNormalTurns, autoCompactCooldownDegradedTurns, autoCompactFailureBackoff, autoCompactMinGrowthTokens, autoCompactMinReductionPct = 3, 5, 10 * time.Minute, 15000, 15
+const preExpiryWarmMaxLead = 120 * time.Second
+
+type hubTimer interface {
+	Stop() bool
+}
+
+func (h *Hub) setAfterFunc(fn func(d time.Duration, cb func()) hubTimer) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.afterFunc.Store(nil)
+		return
+	}
+	h.afterFunc.Store(&fn)
+}
+
+func (h *Hub) startTimer(d time.Duration, cb func()) hubTimer {
+	if h != nil {
+		if fn := h.afterFunc.Load(); fn != nil && *fn != nil {
+			return (*fn)(d, cb)
+		}
+	}
+	return time.AfterFunc(d, cb)
+}
+
+func (h *Hub) isHubClosed() bool {
+	if h == nil {
+		return true
+	}
+	h.closeMu.Lock()
+	closed := h.closed
+	h.closeMu.Unlock()
+	return closed
+}
+
+func preExpiryWarmLeadWindow(effectiveTTL time.Duration) time.Duration {
+	if effectiveTTL <= 0 {
+		return 0
+	}
+	lead := effectiveTTL / 4
+	if lead > preExpiryWarmMaxLead {
+		lead = preExpiryWarmMaxLead
+	}
+	return lead
+}
+
+func isPreExpiryWarmEligibleTarget(target cachewindow.Target, resolved cachewindow.ResolvedTTL) bool {
+	if resolved.TTLSec <= 0 {
+		return false
+	}
+	if cachewindow.HasDeterministicTTL(target) {
+		return true
+	}
+	return resolved.Source == cachewindow.TTLSourceResponse1h && resolved.CacheMode == cachewindow.CacheModeExplicit
+}
 
 func isAutoCompactSource(opts SendOptions) bool { return opts.autoCompact }
 func effectiveContextWindowTokens(sc *config.SessionContextConfig, reportedWindow int) int {
@@ -98,6 +156,83 @@ func (h *Hub) backfillPendingAutoCompact(lane *botLane, botID, sessionID, harnes
 	_ = h.store.RecordHarnessCompactOutcome(state.HarnessBindingOwnerSession, sessionID, harnessKind, compactTurn, rec.CompletedAt, postTok, false, lowGain)
 	h.broadcast(Event{Type: "message_updated", BotID: botID, Payload: updatedMsg})
 }
+func (h *Hub) autoCompactCooldownBlocked(lane *botLane, sessionID, harnessKind string, turnNum, actualContextTokens int, now time.Time) bool {
+	if h.store != nil {
+		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sessionID, harnessKind); err == nil && ok {
+			if binding.LastCompactTurn > 0 || binding.LastCompactAt != "" || binding.CompactFailures > 0 || binding.CompactLowGain > 0 || binding.LastCompactAfterTokens > 0 {
+				if minTurns := zzPick(binding.CompactFailures > 0 || binding.CompactLowGain > 0, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); binding.LastCompactTurn > 0 && turnNum-binding.LastCompactTurn < minTurns {
+					return true
+				}
+				if binding.CompactFailures > 0 && binding.LastCompactAt != "" {
+					if lastAt, parsed := parseTimestamp(binding.LastCompactAt); parsed && now.Sub(lastAt) < autoCompactFailureBackoff {
+						return true
+					}
+				}
+				if binding.LastCompactAfterTokens > 0 && actualContextTokens < binding.LastCompactAfterTokens+autoCompactMinGrowthTokens {
+					return true
+				}
+			}
+		}
+	}
+	lane.compactMu.Lock()
+	defer lane.compactMu.Unlock()
+	if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == harnessKind {
+		if minTurns := zzPick(lane.compactFailures > 0 || lane.compactLowGain, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); turnNum-lane.lastCompactTurn < minTurns {
+			return true
+		}
+		if lane.compactFailures > 0 && !lane.lastCompactAt.IsZero() && now.Sub(lane.lastCompactAt) < autoCompactFailureBackoff {
+			return true
+		}
+		if lane.lastCompactAfterTokens > 0 && actualContextTokens < lane.lastCompactAfterTokens+autoCompactMinGrowthTokens {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string, beforeTokens int, deadline time.Time, requireIdle bool) bool {
+	if lane == nil || sessionID == "" || harnessKind == "" {
+		return false
+	}
+	if !lane.autoCompactQueued.CompareAndSwap(false, true) {
+		return false
+	}
+	baseCtx := h.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	now := h.now()
+	job := turnJob{
+		ctx:                     baseCtx,
+		prompt:                  "/compact",
+		opts:                    SendOptions{Source: "auto_compact", autoCompact: true},
+		queuedSessionID:         sessionID,
+		queuedHarness:           harnessKind,
+		autoCompactBeforeTokens: beforeTokens,
+		autoCompactDeadline:     deadline,
+		respCh:                  make(chan turnResponse, 1),
+	}
+	lane.enqueueMu.Lock()
+	if lane.stopping {
+		lane.enqueueMu.Unlock()
+		lane.autoCompactQueued.Store(false)
+		return false
+	}
+	lane.queueMu.Lock()
+	if requireIdle && (lane.busy.Load() || lane.compacting.Load() || len(lane.pendingJobs) > 0 || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0 || (!deadline.IsZero() && !h.now().Before(deadline))) {
+		lane.queueMu.Unlock()
+		lane.enqueueMu.Unlock()
+		lane.autoCompactQueued.Store(false)
+		return false
+	}
+	lane.nextMemSeq++
+	lane.pushQueuedLocked(&queuedBotJob{id: -lane.nextMemSeq, priority: state.DeliveryPriorityMaintenance, mode: state.DeliveryModeQueue, createdAt: now.UTC().Format(time.RFC3339Nano), msgPersisted: true, job: job})
+	lane.queueMu.Unlock()
+	lane.enqueueMu.Unlock()
+	lane.signalWake()
+	return true
+}
+
 func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool) bool {
 	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
 		return false
@@ -112,59 +247,286 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 	if lane.queued.Load() > 0 || lane.compacting.Load() {
 		return false
 	}
-	now := h.now()
+	if h.autoCompactCooldownBlocked(lane, sessionID, bot.Harness, turnNum, actualContextTokens, h.now()) {
+		return false
+	}
+	return h.enqueueAutoCompactJob(lane, sessionID, bot.Harness, actualContextTokens, time.Time{}, false)
+}
+
+type preExpiryWarmSpec struct {
+	botID         string
+	sessionID     string
+	runtimeID     string
+	harness       string
+	model         string
+	turnCount     int
+	contextTokens int
+	sessionGen    uint64
+}
+
+func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, target cachewindow.Target, turnNum, actualContextTokens int, cacheTouchAt string, sessionTTL int, sessionGen uint64, doRotate, isSlashCmd, isCompactTurn bool) bool {
+	if lane == nil || doRotate || isSlashCmd || isCompactTurn || sessionID == "" || runtimeSessionID == "" || h.isHubClosed() || h.IsDraining() {
+		return false
+	}
+	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+		return false
+	}
+	if minTokens := sc.EffectiveMinRotateTokens(); actualContextTokens <= 0 || actualContextTokens < minTokens {
+		return false
+	}
+	lastTouch, ok := parseTimestamp(cacheTouchAt)
+	if !ok {
+		return false
+	}
+	var prof cachewindow.Profile
 	if h.store != nil {
-		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sessionID, bot.Harness); err == nil && ok {
-			if binding.LastCompactTurn > 0 || binding.LastCompactAt != "" || binding.CompactFailures > 0 || binding.CompactLowGain > 0 || binding.LastCompactAfterTokens > 0 {
-				if minTurns := zzPick(binding.CompactFailures > 0 || binding.CompactLowGain > 0, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); binding.LastCompactTurn > 0 && turnNum-binding.LastCompactTurn < minTurns {
-					return false
-				}
-				if binding.CompactFailures > 0 && binding.LastCompactAt != "" {
-					if lastAt, parsed := parseTimestamp(binding.LastCompactAt); parsed && now.Sub(lastAt) < autoCompactFailureBackoff {
-						return false
-					}
-				}
-				if binding.LastCompactAfterTokens > 0 && actualContextTokens < binding.LastCompactAfterTokens+autoCompactMinGrowthTokens {
-					return false
-				}
-			}
+		if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+			prof = stateProfileToCacheWindow(sp)
 		}
 	}
-	lane.compactMu.Lock()
-	if lane.lastCompactSessionID == sessionID && lane.lastCompactHarness == bot.Harness {
-		if minTurns := zzPick(lane.compactFailures > 0 || lane.compactLowGain, autoCompactCooldownDegradedTurns, autoCompactCooldownNormalTurns); turnNum-lane.lastCompactTurn < minTurns {
-			lane.compactMu.Unlock()
-			return false
-		}
-		if lane.compactFailures > 0 && !lane.lastCompactAt.IsZero() && now.Sub(lane.lastCompactAt) < autoCompactFailureBackoff {
-			lane.compactMu.Unlock()
-			return false
-		}
-		if lane.lastCompactAfterTokens > 0 && actualContextTokens < lane.lastCompactAfterTokens+autoCompactMinGrowthTokens {
-			lane.compactMu.Unlock()
-			return false
-		}
-	}
-	lane.compactMu.Unlock()
-	if !lane.autoCompactQueued.CompareAndSwap(false, true) {
+	resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+		Target:             target,
+		Profile:            prof,
+		SessionCacheTTLSec: sessionTTL,
+		ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+	})
+	if !isPreExpiryWarmEligibleTarget(target, resolved) {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "non_deterministic_ttl",
+		})
 		return false
 	}
-	baseCtx := h.bgCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
+	effectiveTTL := time.Duration(resolved.TTLSec) * time.Second
+	lead := preExpiryWarmLeadWindow(effectiveTTL)
+	expiresAt := lastTouch.Add(effectiveTTL)
+	fireAt := expiresAt.Add(-lead)
+	now := h.now()
+	if !now.Before(expiresAt) {
+		h.logCacheDiag("warn", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "ttl_missed",
+		})
+		return false
 	}
-	job := turnJob{ctx: baseCtx, prompt: "/compact", opts: SendOptions{Source: "auto_compact", autoCompact: true}, queuedSessionID: sessionID, queuedHarness: bot.Harness, autoCompactBeforeTokens: actualContextTokens, respCh: make(chan turnResponse, 1)}
+	if lane.queued.Load() > 0 || lane.compacting.Load() || lane.autoCompactQueued.Load() {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "lane_busy",
+		})
+		return false
+	}
+	if h.autoCompactCooldownBlocked(lane, sessionID, bot.Harness, turnNum, actualContextTokens, now) {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "cooldown",
+		})
+		return false
+	}
 	lane.enqueueMu.Lock()
-	if lane.stopping {
-		lane.enqueueMu.Unlock()
-		lane.autoCompactQueued.Store(false)
+	stopping := lane.stopping
+	lane.enqueueMu.Unlock()
+	if stopping || lane.sessionGen.Load() != sessionGen {
 		return false
 	}
-	lane.queueMu.Lock()
-	lane.nextMemSeq++
-	lane.pushQueuedLocked(&queuedBotJob{id: -lane.nextMemSeq, priority: state.DeliveryPriorityMaintenance, mode: state.DeliveryModeQueue, createdAt: now.UTC().Format(time.RFC3339Nano), msgPersisted: true, job: job})
-	lane.queueMu.Unlock()
-	lane.enqueueMu.Unlock()
-	lane.signalWake()
-	return true
+	delay := fireAt.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	spec := preExpiryWarmSpec{
+		botID:         bot.ID,
+		sessionID:     sessionID,
+		runtimeID:     runtimeSessionID,
+		harness:       bot.Harness,
+		model:         bot.Model,
+		turnCount:     turnNum,
+		contextTokens: actualContextTokens,
+		sessionGen:    sessionGen,
+	}
+	lane.preExpiryMu.Lock()
+	lane.preExpirySeq++
+	seq := lane.preExpirySeq
+	prev := lane.preExpiryTimer
+	lane.preExpiryTimer = nil
+	lane.preExpirySessionID = ""
+	lane.preExpiryMu.Unlock()
+	if prev != nil {
+		prev.Stop()
+	}
+	timer := h.startTimer(delay, func() {
+		h.firePreExpiryWarmCompact(lane, spec, seq)
+	})
+	lane.preExpiryMu.Lock()
+	if lane.preExpirySeq == seq && !h.isHubClosed() {
+		lane.preExpiryTimer = timer
+		lane.preExpirySessionID = sessionID
+		lane.preExpiryMu.Unlock()
+		h.logCacheDiag("info", "pre_expiry_warm_armed", map[string]string{
+			"bot":            bot.ID,
+			"session":        sessionID,
+			"harness":        bot.Harness,
+			"model":          bot.Model,
+			"ttl_sec":        strconv.Itoa(resolved.TTLSec),
+			"lead_sec":       strconv.Itoa(int(lead.Seconds())),
+			"fire_in_sec":    strconv.Itoa(int(delay.Seconds())),
+			"context_tokens": strconv.Itoa(actualContextTokens),
+		})
+		return true
+	}
+	lane.preExpiryMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	return false
+}
+
+func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, seq uint64) {
+	if h == nil || lane == nil {
+		return
+	}
+	lane.preExpiryMu.Lock()
+	if lane.preExpirySeq != seq {
+		lane.preExpiryMu.Unlock()
+		return
+	}
+	lane.preExpirySeq++
+	lane.preExpiryTimer = nil
+	lane.preExpirySessionID = ""
+	lane.preExpiryMu.Unlock()
+	logSkip := func(level, reason string) {
+		h.logCacheDiag(level, "pre_expiry_warm_skipped", map[string]string{
+			"bot":     spec.botID,
+			"session": spec.sessionID,
+			"harness": spec.harness,
+			"reason":  reason,
+		})
+	}
+	if h.isHubClosed() || h.IsDraining() {
+		return
+	}
+	if lane.busy.Load() || lane.compacting.Load() || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0 || lane.autoCompactQueued.Load() {
+		logSkip("info", "lane_busy")
+		return
+	}
+	if lane.sessionGen.Load() != spec.sessionGen {
+		logSkip("info", "session_changed")
+		return
+	}
+	if h.hasActiveBotSubtasks(spec.botID) {
+		logSkip("info", "lane_busy")
+		return
+	}
+	h.lanesMu.RLock()
+	curLane := h.lanes[spec.botID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	if curLane == lane {
+		bot = lane.bot
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if curLane != lane || bot.Harness != spec.harness || strings.TrimSpace(bot.Model) != strings.TrimSpace(spec.model) {
+		logSkip("info", "session_changed")
+		return
+	}
+	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+		logSkip("info", "disabled")
+		return
+	}
+	if h.store == nil {
+		return
+	}
+	sess, ok := h.store.Get(bot.ID)
+	if !ok || sess.ID != spec.sessionID || sess.Status != "active" || sess.TurnCount != spec.turnCount {
+		logSkip("info", "session_changed")
+		return
+	}
+	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+	runtimeID := strings.TrimSpace(sess.RuntimeSessionID)
+	if hasBinding && strings.TrimSpace(binding.RuntimeSessionID) != "" {
+		runtimeID = strings.TrimSpace(binding.RuntimeSessionID)
+	}
+	if runtimeID == "" {
+		logSkip("info", "session_changed")
+		return
+	}
+	if strings.TrimSpace(sess.LastCacheTouchAt) == "" {
+		return
+	}
+	touchRaw := sess.LastCacheTouchAt
+	if hasBinding && strings.TrimSpace(binding.LastCacheTouchAt) != "" {
+		touchRaw = binding.LastCacheTouchAt
+	}
+	lastTouch, ok := parseTimestamp(touchRaw)
+	if !ok {
+		return
+	}
+	liveCtxTokens := sess.LastContextTokens
+	if liveCtxTokens <= 0 && hasBinding {
+		liveCtxTokens = binding.LastContextTokens
+	}
+	if liveCtxTokens <= 0 || liveCtxTokens < sc.EffectiveMinRotateTokens() {
+		return
+	}
+	provider := sess.Provider
+	if hasBinding && strings.TrimSpace(binding.LastProvider) != "" {
+		provider = binding.LastProvider
+	}
+	liveModel := sess.Model
+	if hasBinding && strings.TrimSpace(binding.LastModel) != "" {
+		liveModel = binding.LastModel
+	}
+	liveTarget := cachewindow.NormalizeTarget(bot.Harness, provider, liveModel, bot.Model)
+	sessionTTL := sess.LastCacheTTLSec
+	if hasBinding && binding.LastCacheTTLSec > sessionTTL {
+		sessionTTL = binding.LastCacheTTLSec
+	}
+	var prof cachewindow.Profile
+	if sp, found, err := h.store.GetCacheWindowProfile(liveTarget.Key()); err == nil && found {
+		prof = stateProfileToCacheWindow(sp)
+	}
+	resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+		Target:             liveTarget,
+		Profile:            prof,
+		SessionCacheTTLSec: sessionTTL,
+		ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+	})
+	if !isPreExpiryWarmEligibleTarget(liveTarget, resolved) {
+		logSkip("info", "non_deterministic_ttl")
+		return
+	}
+	expiresAt := lastTouch.Add(time.Duration(resolved.TTLSec) * time.Second)
+	now := h.now()
+	if !now.Before(expiresAt) {
+		logSkip("warn", "ttl_missed")
+		return
+	}
+	if h.autoCompactCooldownBlocked(lane, sess.ID, bot.Harness, sess.TurnCount, liveCtxTokens, now) {
+		logSkip("info", "cooldown")
+		return
+	}
+	if h.enqueueAutoCompactJob(lane, sess.ID, bot.Harness, liveCtxTokens, expiresAt, true) {
+		h.logCacheDiag("info", "pre_expiry_warm_fired", map[string]string{
+			"bot":           bot.ID,
+			"session":       sess.ID,
+			"harness":       bot.Harness,
+			"before_tokens": strconv.Itoa(liveCtxTokens),
+		})
+	} else {
+		if !h.now().Before(expiresAt) {
+			logSkip("warn", "ttl_missed")
+		} else {
+			logSkip("info", "lane_busy")
+		}
+	}
 }

@@ -158,6 +158,11 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	`, nextHarness, nextProvider, resolvedModel, nextRuntime, nextContextTokens, nextContextWindowTokens, nextCacheTouch, nextCacheTTL, existing.ID); err != nil {
 		return SessionRecord{}, err
 	}
+	if outgoingHarness != "" && nextHarness != "" && !strings.EqualFold(outgoingHarness, nextHarness) && existing.TurnCount > 0 && strings.TrimSpace(nextRuntime) == "" {
+		if err := setPendingColdReasonTx(tx, existing.BotID, existing.ID, ColdReasonHarnessSwitched); err != nil {
+			return SessionRecord{}, err
+		}
+	}
 	existing.Harness = nextHarness
 	existing.Provider = nextProvider
 	existing.Model = resolvedModel

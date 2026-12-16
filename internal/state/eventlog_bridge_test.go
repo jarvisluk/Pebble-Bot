@@ -378,3 +378,79 @@ func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 		t.Fatalf("expected upgraded Tools on B, got %+v", got.Tools)
 	}
 }
+func TestEventLogBridgePreservesColdReasonAcrossSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
+	tbFailIf(t, err != nil, "NewStore A: %v", err)
+	defer storeA.Close()
+	storeB, err := NewStore(filepath.Join(t.TempDir(), "hubB.db"))
+	tbFailIf(t, err != nil, "NewStore B: %v", err)
+	defer storeB.Close()
+	bridgeA, err := storeA.OpenEventLog(WithEventLogOriginHost("mac-mini"))
+	tbFailIf(t, err != nil, "OpenEventLog A: %v", err)
+	defer bridgeA.Close()
+	bridgeB, err := storeB.OpenEventLog(WithEventLogOriginHost("macbook"))
+	tbFailIf(t, err != nil, "OpenEventLog B: %v", err)
+	defer bridgeB.Close()
+
+	zero := 0.0
+	t1 := "2026-12-16T10:10:00.000000000Z"
+	t2 := "2026-12-16T10:11:00.000000000Z"
+	_, _, err = bridgeA.AppendAndRecordMessage(ctx, ChatMessage{
+		ID:                     "msg_cold_sync_1",
+		SessionID:              "ses_cold_1",
+		BotID:                  "assistant",
+		Turn:                   2,
+		Role:                   "assistant",
+		From:                   "bot:assistant",
+		Text:                   "cross-host cold turn",
+		InputTokens:            18000,
+		ContextTokens:          18000,
+		FirstStepContextTokens: 18000,
+		CacheHitRate:           &zero,
+		ColdReason:             ColdReasonCrossHostSuperseded,
+		CreatedAt:              t1,
+	})
+	tbFailIf(t, err != nil, "AppendAndRecordMessage 1: %v", err)
+	_, _, err = bridgeA.AppendAndRecordMessage(ctx, ChatMessage{
+		ID:                     "msg_cold_sync_2",
+		SessionID:              "ses_cold_1",
+		BotID:                  "assistant",
+		Turn:                   3,
+		Role:                   "assistant",
+		From:                   "bot:assistant",
+		Text:                   "short-idle implicit miss",
+		InputTokens:            20000,
+		ContextTokens:          20000,
+		FirstStepContextTokens: 20000,
+		CacheHitRate:           &zero,
+		ColdReason:             ColdReasonImplicitCacheMiss,
+		CreatedAt:              t2,
+	})
+	tbFailIf(t, err != nil, "AppendAndRecordMessage 2: %v", err)
+
+	cA, cB := net.Pipe()
+	var wg sync.WaitGroup
+	var errA, errB error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer cA.Close()
+		_, errA = bridgeA.Log().Reconcile(ctx, cA, bridgeB.Log().PeerID())
+	}()
+	go func() {
+		defer wg.Done()
+		defer cB.Close()
+		_, errB = bridgeB.Log().Reconcile(ctx, cB, bridgeA.Log().PeerID())
+	}()
+	wg.Wait()
+	tbFailIf(t, errA != nil || errB != nil, "Reconcile failed: errA=%v errB=%v", errA, errB)
+
+	res, err := bridgeB.ReplayMessages(ctx, "assistant", eventlog.HLC{}, 0)
+	tbFailIf(t, err != nil || res.Imported != 2, "ReplayMessages: res=%+v err=%v", res, err)
+	msgsB, err := storeB.ListMessages("assistant", 10)
+	tbFailIf(t, err != nil || len(msgsB) != 2, "ListMessages B: len=%d err=%v", len(msgsB), err)
+	tbFailIf(t, msgsB[0].ColdReason != ColdReasonCrossHostSuperseded, "expected ColdReason=%q on msg 1, got %q", ColdReasonCrossHostSuperseded, msgsB[0].ColdReason)
+	tbFailIf(t, msgsB[1].ColdReason != ColdReasonImplicitCacheMiss, "expected ColdReason=%q on msg 2, got %q", ColdReasonImplicitCacheMiss, msgsB[1].ColdReason)
+}

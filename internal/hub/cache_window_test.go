@@ -5,9 +5,11 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -809,5 +811,117 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 			t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
 		}
 		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 1 || stats.HarnessEvaluations[0].AvgCacheHitRate != 0, "expected WarmTurnCount=1 AvgCacheHitRate=0 for real warm miss, got %+v", stats.HarnessEvaluations[0])
+	})
+	t.Run("remote_session_without_local_binding_marks_cross_host_superseded", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		mock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-hydrogen-medium", text: "turn 2 on local host", usage: harness.Usage{InputTokens: 24000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "agy-remote-nb", Name: "Agy Remote NB", Harness: "agy", Model: "gemini-4-hydrogen-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		// Simulate a synced session whose previous turn ran on another host without any local harness_bindings row.
+		sess, err := h.store.EnsureActiveSession("agy-remote-nb", "agy", "gemini-4-hydrogen-medium")
+		tbMustf(t, err, "EnsureActiveSession: %v")
+		tbMustf(t, tbDrop1(h.store.DB().Exec(`UPDATE sessions SET turn_count = 1, runtime_session_id = '', owner_host = 'host-remote-peer' WHERE id = ?`, sess.ID)), "seed remote session: %v")
+		tbMustf(t, tbDrop1(h.store.AppendMessage(state.ChatMessage{
+			BotID:       "agy-remote-nb",
+			SessionID:   sess.ID,
+			Turn:        1,
+			Role:        "assistant",
+			From:        "bot:agy-remote-nb",
+			Text:        "turn 1 ran on remote host",
+			InputTokens: 20000,
+			OriginHost:  "host-remote-peer",
+			CreatedAt:   time.Now().UTC().Add(-1 * time.Minute).Format(state.FixedWidthUTCFormat),
+		})), "append remote turn 1: %v")
+
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-remote-nb", "turn 2 locally", SendOptions{Source: "web"})), "turn 2: %v")
+		m2 := findAssistantTurn(t, h, "agy-remote-nb", 2)
+		tbFailIf(t, m2.ColdReason != state.ColdReasonCrossHostSuperseded, "expected ColdReason=%q (not harness_switched), got %q", state.ColdReasonCrossHostSuperseded, m2.ColdReason)
+	})
+	t.Run("actual_harness_switch_marks_harness_switched", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		claudeMock := &cacheTestHarness{
+			kind: "claude",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1 on claude", usage: harness.Usage{InputTokens: 20000, OutputTokens: 100}},
+			},
+		}
+		agyMock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-hydrogen-medium", text: "turn 2 on agy", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, claudeMock, []config.BotConfig{{ID: "switch-bot", Name: "Switch Bot", Harness: "claude", Model: "claude-sonnet-4-6"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		h.registry.Register(agyMock)
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "switch-bot", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		nextHarness, nextModel := "agy", "gemini-4-hydrogen-medium"
+		tbMustf(t, tbDrop1(h.UpdateBot("switch-bot", BotUpdate{Harness: &nextHarness, Model: &nextModel})), "UpdateBot: %v")
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "switch-bot", "turn 2 after harness switch", SendOptions{Source: "web"})), "turn 2: %v")
+		m2 := findAssistantTurn(t, h, "switch-bot", 2)
+		tbFailIf(t, m2.ColdReason != state.ColdReasonHarnessSwitched, "expected ColdReason=%q, got %q", state.ColdReasonHarnessSwitched, m2.ColdReason)
+	})
+	t.Run("warm_implicit_short_idle_vs_expired_and_explicit_miss", func(t *testing.T) {
+		autoOff := false
+		mockAgy := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-hydrogen-medium", text: "turn 1", usage: harness.Usage{InputTokens: 20000, OutputTokens: 100}},
+				{provider: "google", model: "gemini-4-hydrogen-medium", text: "turn 2 short idle miss", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+				{provider: "google", model: "gemini-4-hydrogen-medium", text: "turn 3 expired miss", usage: harness.Usage{InputTokens: 24000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, now, nowMu := newCacheTestHub(t, mockAgy, []config.BotConfig{{ID: "agy-imp", Name: "Agy Imp", Harness: "agy", Model: "gemini-4-hydrogen-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-imp", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+
+		// Advance 25s (< 300s prior): should classify as implicit_cache_miss and emit acp_resume_diag.
+		var logBuf bytes.Buffer
+		origOut := log.Writer()
+		log.SetOutput(&logBuf)
+		nowMu.Lock()
+		*now = now.Add(25 * time.Second)
+		nowMu.Unlock()
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-imp", "turn 2", SendOptions{Source: "web"})), "turn 2: %v")
+		log.SetOutput(origOut)
+
+		m2 := findAssistantTurn(t, h, "agy-imp", 2)
+		tbFailIf(t, m2.ColdReason != state.ColdReasonImplicitCacheMiss, "expected short-idle implicit miss ColdReason=%q, got %q", state.ColdReasonImplicitCacheMiss, m2.ColdReason)
+		tbFailIf(t, !strings.Contains(logBuf.String(), "[hub] acp_resume_diag "), "expected [hub] acp_resume_diag log line, got %q", logBuf.String())
+
+		// Verify short-idle implicit miss did not pollute passive observations.
+		tgt := cachewindow.NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
+		obs, err := h.store.ListCacheWindowObservations(tgt.Key(), 0)
+		tbMustf(t, err, "ListCacheWindowObservations: %v")
+		tbFailIf(t, len(obs) != 0, "expected 0 passive observations after 25s implicit miss, got %+v", obs)
+
+		// Advance 400s (> 300s prior): should classify as provider_ttl_expired.
+		nowMu.Lock()
+		*now = now.Add(400 * time.Second)
+		nowMu.Unlock()
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-imp", "turn 3", SendOptions{Source: "web"})), "turn 3: %v")
+		m3 := findAssistantTurn(t, h, "agy-imp", 3)
+		tbFailIf(t, m3.ColdReason != state.ColdReasonProviderTTLExpired, "expected expired implicit miss ColdReason=%q, got %q", state.ColdReasonProviderTTLExpired, m3.ColdReason)
+
+		// Explicit-TTL target (claude/anthropic) at 25s still classifies as provider_ttl_expired (not implicit_cache_miss).
+		mockClaude := &cacheTestHarness{
+			kind: "claude",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1", usage: harness.Usage{InputTokens: 20000, OutputTokens: 100}},
+				{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2 miss", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		hClaude, nowC, nowMuC := newCacheTestHub(t, mockClaude, []config.BotConfig{{ID: "cl-exp", Name: "Claude Exp", Harness: "claude", Model: "claude-sonnet-4-6"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		tbMustf(t, tbDrop1(hClaude.Send(context.Background(), "cl-exp", "turn 1", SendOptions{Source: "web"})), "claude turn 1: %v")
+		nowMuC.Lock()
+		*nowC = nowC.Add(25 * time.Second)
+		nowMuC.Unlock()
+		tbMustf(t, tbDrop1(hClaude.Send(context.Background(), "cl-exp", "turn 2", SendOptions{Source: "web"})), "claude turn 2: %v")
+		mC2 := findAssistantTurn(t, hClaude, "cl-exp", 2)
+		tbFailIf(t, mC2.ColdReason != state.ColdReasonProviderTTLExpired, "expected explicit target miss ColdReason=%q, got %q", state.ColdReasonProviderTTLExpired, mC2.ColdReason)
 	})
 }

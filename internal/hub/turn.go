@@ -38,6 +38,7 @@ type turnRecoveryMeta struct {
 	overridePrompt, attachRunID, inFlightRunID string
 	recoveryCount                              int
 	restoredScopedTokenHash                    string
+	autoCompactDeadline                        time.Time
 }
 type turnJob struct {
 	ctx                        context.Context
@@ -49,6 +50,7 @@ type turnJob struct {
 	countsAsUserQueued         bool
 	queuedHarness              string
 	autoCompactBeforeTokens    int
+	autoCompactDeadline        time.Time
 	attachRunID, inFlightRunID string
 	recoveryCount              int
 	restoredScopedTokenHash    string
@@ -107,6 +109,10 @@ type botLane struct {
 	pendingCompactDividerID, pendingCompactSessionID, pendingCompactHarness                                                          string
 	pendingCompactBeforeTok                                                                                                          int
 	pendingCompactRecord                                                                                                             state.ContextRotationRecord
+	preExpiryMu                                                                                                                      sync.Mutex
+	preExpiryTimer                                                                                                                   hubTimer
+	preExpirySessionID                                                                                                               string
+	preExpirySeq                                                                                                                     uint64
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
@@ -240,7 +246,39 @@ func (h *Hub) markLaneAllPendingRead(lane *botLane) {
 	ids := append(lane.takePendingInitialReads(), lane.takePendingSteerReads()...)
 	h.markLaneMessagesBotRead(ids)
 }
+func (l *botLane) cancelPreExpiryWarmTimer() (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	l.preExpiryMu.Lock()
+	l.preExpirySeq++
+	t := l.preExpiryTimer
+	sessID := l.preExpirySessionID
+	l.preExpiryTimer = nil
+	l.preExpirySessionID = ""
+	l.preExpiryMu.Unlock()
+	if t != nil {
+		t.Stop()
+		return sessID, true
+	}
+	return "", false
+}
+func (h *Hub) cancelPreExpiryWarmTimer(lane *botLane, reason string) bool {
+	if lane == nil {
+		return false
+	}
+	sessID, cancelled := lane.cancelPreExpiryWarmTimer()
+	if cancelled && h != nil {
+		h.logCacheDiag("info", "pre_expiry_warm_cancelled", map[string]string{
+			"bot":     lane.bot.ID,
+			"session": sessID,
+			"reason":  reason,
+		})
+	}
+	return cancelled
+}
 func (l *botLane) beginStop(cause error) {
+	_, _ = l.cancelPreExpiryWarmTimer()
 	l.enqueueMu.Lock()
 	l.stopping = true
 	l.stopOnce.Do(func() { close(l.stopCh) })
@@ -345,6 +383,8 @@ func (h *Hub) runLane(lane *botLane) {
 		isAutoCompact := isAutoCompactSource(job.opts)
 		if isAutoCompact {
 			lane.autoCompactQueued.Store(false)
+		} else {
+			h.cancelPreExpiryWarmTimer(lane, "new_user_turn")
 		}
 		baseCtx := job.ctx
 		if baseCtx == nil {
@@ -388,7 +428,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, autoCompactDeadline: job.autoCompactDeadline})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -1427,6 +1467,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		return nil, err
 	}
 	if isAutoCompactSource(opts) {
+		if !rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline) {
+			h.logCacheDiag("warn", "pre_expiry_warm_skipped", map[string]string{
+				"bot":     bot.ID,
+				"session": queuedSessionID,
+				"harness": bot.Harness,
+				"reason":  "ttl_missed",
+			})
+			return &harness.TurnResult{BotID: bot.ID}, nil
+		}
 		if queuedHarness != "" && bot.Harness != queuedHarness {
 			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
 		}
@@ -1503,7 +1552,21 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
 			if isAutoCompact {
-				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" {
+				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" || (!rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline)) {
+					if !rec.autoCompactDeadline.IsZero() {
+						skipReason := "session_changed"
+						skipLevel := "info"
+						if !h.now().Before(rec.autoCompactDeadline) {
+							skipReason = "ttl_missed"
+							skipLevel = "warn"
+						}
+						h.logCacheDiag(skipLevel, "pre_expiry_warm_skipped", map[string]string{
+							"bot":     bot.ID,
+							"session": queuedSessionID,
+							"harness": bot.Harness,
+							"reason":  skipReason,
+						})
+					}
 					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
 				}
 			}
@@ -1562,6 +1625,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else {
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
+		hasOtherHarnessBinding := false
+		if !hasBinding && h.store != nil && sess.ID != "" && bot.Harness != "" {
+			if allBindings, bErr := h.store.ListHarnessBindings(state.HarnessBindingOwnerSession, sess.ID); bErr == nil {
+				for _, ob := range allBindings {
+					if ob.Harness != "" && !strings.EqualFold(strings.TrimSpace(ob.Harness), strings.TrimSpace(bot.Harness)) {
+						hasOtherHarnessBinding = true
+						break
+					}
+				}
+			}
+		}
+		sameHarness := strings.TrimSpace(sess.Harness) == "" || strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))
 		staleRemoteOwner := false
 		if hasBinding && strings.TrimSpace(binding.HostID) != "" && localHost != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
 			staleRemoteOwner = true
@@ -1578,6 +1653,19 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					staleRemoteOwner = true
 					log.Printf("[hub] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, lastHost, localHost, localTouch, lastExecAt)
 				}
+			}
+		} else if !hasBinding && !hasOtherHarnessBinding && pendingColdReason != state.ColdReasonHarnessSwitched && sess.TurnCount > 0 && sameHarness && localHost != "" {
+			remoteHost := ""
+			if ownerHost := strings.TrimSpace(sess.OwnerHost); ownerHost != "" && !strings.EqualFold(ownerHost, localHost) {
+				remoteHost = ownerHost
+			} else if h.store != nil && sess.ID != "" {
+				if lastHost, _, ok := h.store.LatestSessionWarmHost(sess.ID); ok && lastHost != "" && !strings.EqualFold(lastHost, localHost) {
+					remoteHost = lastHost
+				}
+			}
+			if remoteHost != "" {
+				staleRemoteOwner = true
+				log.Printf("[hub] session without local harness binding for bot=%s session=%s harness=%s was last owned by host %s (local=%s); starting cross-host handoff", bot.ID, sess.ID, bot.Harness, remoteHost, localHost)
 			}
 		}
 		if staleRemoteOwner {
@@ -1715,6 +1803,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		prevTurnCount, prevContextTokens, prevCacheTouchAt, turnNum := sess.TurnCount, sess.LastContextTokens, sess.LastCacheTouchAt, sess.TurnCount+1
+		if prevCacheTouchAt == "" && hasBinding {
+			prevCacheTouchAt = binding.LastCacheTouchAt
+		}
 		var (
 			handoffKind          = handoffNone
 			isModelSwitchHandoff bool
@@ -2178,6 +2269,17 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						"harness":   bot.Harness,
 						"err":       err.Error(),
 					})
+					if !rec.autoCompactDeadline.IsZero() {
+						h.logCacheDiag("warn", "pre_expiry_warm_completed", map[string]string{
+							"bot":           bot.ID,
+							"session":       sess.ID,
+							"harness":       bot.Harness,
+							"warm_hit":      "false",
+							"before_tokens": strconv.Itoa(autoCompactBeforeTokens),
+							"after_tokens":  "0",
+							"reason":        "error",
+						})
+					}
 					if res != nil && strings.TrimSpace(res.Text) != "" {
 						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 					}
@@ -2556,6 +2658,25 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				compactWarmHit = &hit
 			}
 			h.finishAutoCompact(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, actualContextTokens, compactWarmHit)
+			if !rec.autoCompactDeadline.IsZero() {
+				warmHitStr, level, reason := "unknown", "info", "ok"
+				if compactWarmHit != nil {
+					if *compactWarmHit {
+						warmHitStr = "true"
+					} else {
+						warmHitStr, level, reason = "false", "warn", "warm_miss"
+					}
+				}
+				h.logCacheDiag(level, "pre_expiry_warm_completed", map[string]string{
+					"bot":           bot.ID,
+					"session":       sess.ID,
+					"harness":       bot.Harness,
+					"warm_hit":      warmHitStr,
+					"before_tokens": strconv.Itoa(autoCompactBeforeTokens),
+					"after_tokens":  strconv.Itoa(actualContextTokens),
+					"reason":        reason,
+				})
+			}
 			return res, nil
 		}
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
@@ -2570,6 +2691,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			rounded := math.Round(rate*10000) / 10000
 			cacheHitRate = &rounded
+		}
+		turnIdleSec := -1
+		if prevCacheTouchAt != "" {
+			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
+				if sec := int(turnStart.Sub(lastTouch).Seconds()); sec >= 0 {
+					turnIdleSec = sec
+				}
+			}
 		}
 		var coldReason state.ColdReason
 		switch {
@@ -2588,15 +2717,61 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		case modelSwitch.ForceFreshRuntime || isModelSwitchHandoff:
 			coldReason = state.ColdReasonModelSwitched
 		case handoffKind == handoffSeed:
-			coldReason = state.ColdReasonHarnessSwitched
+			if hasOtherHarnessBinding || (sess.Harness != "" && !strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))) {
+				coldReason = state.ColdReasonHarnessSwitched
+			} else {
+				coldReason = state.ColdReasonMissingRuntimeSession
+			}
 		case state.NormalizeColdReason(res.PoolColdReason) != state.ColdReasonNone:
 			coldReason = state.NormalizeColdReason(res.PoolColdReason)
 		case turnNum > 1 && coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			coldReason = state.ColdReasonMissingRuntimeSession
 		case turnNum > 1 && !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
-			coldReason = state.ColdReasonProviderTTLExpired
+			var prof cachewindow.Profile
+			if h.store != nil {
+				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+					prof = stateProfileToCacheWindow(sp)
+				}
+			}
+			sessionTTL := sess.LastCacheTTLSec
+			if sessionTTL <= 0 && hasBinding {
+				sessionTTL = binding.LastCacheTTLSec
+			}
+			resolvedTTL := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+				Target:             target,
+				Profile:            prof,
+				SessionCacheTTLSec: sessionTTL,
+				ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+				FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+			})
+			if turnIdleSec >= 0 && resolvedTTL.TTLSec > 0 && turnIdleSec < resolvedTTL.TTLSec && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit {
+				coldReason = state.ColdReasonImplicitCacheMiss
+			} else {
+				coldReason = state.ColdReasonProviderTTLExpired
+			}
 		case isFreshSession:
 			coldReason = state.ColdReasonNewSession
+		}
+		if turnNum > 1 && !coldFreshRuntime && !isCompactTurn && turnIdleSec >= 0 && turnIdleSec < 60 && firstCacheRead == 0 && firstExact && telemetryPresent && firstTotal > 0 {
+			log.Printf("[hub] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t poolColdReason=%s idleSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
+				bot.ID, sess.ID, bot.Harness, modelToSave, res.PoolReused, strings.TrimSpace(res.PoolColdReason), turnIdleSec, firstStepContextTokens, res.Usage.CacheReadTokens, coldReason)
+		}
+		if coldReason != state.ColdReasonNone {
+			fields := map[string]string{
+				"bot":             bot.ID,
+				"session":         sess.ID,
+				"harness":         bot.Harness,
+				"model":           modelToSave,
+				"reason":          string(coldReason),
+				"idle_sec":        strconv.Itoa(turnIdleSec),
+				"first_step_ctx":  strconv.Itoa(firstStepContextTokens),
+				"turn_cache_read": strconv.Itoa(res.Usage.CacheReadTokens),
+				"pool_reused":     strconv.FormatBool(res.PoolReused),
+			}
+			if detail := strings.TrimSpace(res.PoolEvictDetail); detail != "" {
+				fields["detail"] = detail
+			}
+			h.logCacheDiag(coldTurnDiagLevel(coldReason), "cold_turn", fields)
 		}
 		if coldReason != state.ColdReasonNone && coldReason != state.ColdReasonNewSession {
 			detail := strings.TrimSpace(res.PoolEvictDetail)
@@ -2890,8 +3065,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec < 0 {
 				passiveSkipReason = "no_prev_touch"
 			} else if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
-				h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
-				passiveRecorded = true
+				if hit || cachewindow.HasDeterministicTTL(target) || idleSec >= cachewindow.MinEffectiveTTLSec {
+					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+					passiveRecorded = true
+				} else {
+					passiveSkipReason = "implicit_short_idle_miss"
+				}
 			} else {
 				passiveSkipReason = "unusable_classify"
 			}
@@ -2901,6 +3080,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.indexSessionTurnsAsync(bot.ID, sess.ID)
 		}
 		if willArchive {
+			h.cancelPreExpiryWarmTimer(lane, "session_rotated")
 			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
@@ -2913,7 +3093,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
-			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
+			if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
+				sessionTTLForWarm := bindingCacheTTLSec
+				if sessionTTLForWarm <= 0 {
+					sessionTTLForWarm = sess.LastCacheTTLSec
+				}
+				h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, boundRuntimeID, target, turnNum, actualContextTokens, bindingCacheTouchAt, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
+			}
 		}
 		rotateDecision := "none"
 		if rotDecRan {

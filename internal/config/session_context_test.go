@@ -38,8 +38,14 @@ func TestSessionContextConfigDefaultsMergeAndValidation(t *testing.T) {
 	*eff.RecentMessages = 55
 	*eff.ShowContextStats = false
 	tbFailIf(t, *bot.SessionContext.RecentMessages != 0 || *hubCfg.SessionContext.RecentMessages != 20 || !*hubCfg.SessionContext.ShowContextStats, "mutating merged SessionContextConfig must not alias source configs")
-	botOff := BotConfig{ID: "quiet", SessionContext: &SessionContextConfig{ShowContextStats: boolPtr(false)}}
+	tbFailIf(t, !nilSC.IsPreExpiryWarmCompact(), "expected nil SessionContextConfig IsPreExpiryWarmCompact() == true")
+	tbFailIf(t, (&SessionContextConfig{PreExpiryWarmCompact: boolPtr(false)}).IsPreExpiryWarmCompact(), "expected explicit PreExpiryWarmCompact=false")
+	mergedWarm := (&SessionContextConfig{PreExpiryWarmCompact: boolPtr(true), PreExpiryWarmHarnesses: []string{"claude"}}).Merge(&SessionContextConfig{PreExpiryWarmCompact: boolPtr(false), PreExpiryWarmHarnesses: []string{"opencode"}})
+	tbFailIf(t, mergedWarm.IsPreExpiryWarmCompact(), "expected merged PreExpiryWarmCompact=false")
+	tbFailIf(t, len(mergedWarm.PreExpiryWarmHarnesses) != 0, "expected Merge to drop computed PreExpiryWarmHarnesses, got %+v", mergedWarm.PreExpiryWarmHarnesses)
+	botOff := BotConfig{ID: "quiet", SessionContext: &SessionContextConfig{ShowContextStats: boolPtr(false), PreExpiryWarmCompact: boolPtr(false)}}
 	tbFailIf(t, botOff.EffectiveSessionContext(hubCfg).ShouldShowContextStats(), "expected bot showContextStats=false override")
+	tbFailIf(t, botOff.EffectiveSessionContext(hubCfg).IsPreExpiryWarmCompact(), "expected bot preExpiryWarmCompact=false override")
 }
 func TestSessionContextConfigLoadAndUpdateRaw(t *testing.T) {
 	root := t.TempDir()

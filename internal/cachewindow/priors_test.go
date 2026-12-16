@@ -69,3 +69,52 @@ func TestDecideRotationExploreAndMidTaskGuard(t *testing.T) {
 	decWarmStay := DecideRotation(RotationInput{Target: claudeTarget, IdleSec: 30, CurrentContextTokens: 160000, ContextWindowTokens: 400000, EstSeedTokens: 15000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true})
 	tbFailIf(t, decWarmStay.ShouldRotate, "warm cache should not rotate before expiry: %+v", decWarmStay)
 }
+func TestCacheModeAndShortIdleImplicitMissGuard(t *testing.T) {
+	explicitTargets := []Target{
+		NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""),
+		NormalizeTarget("pi", "anthropic", "claude-opus-4-6", ""),
+		NormalizeTarget("opencode", "anthropic", "claude-sonnet-4-6", ""),
+		NormalizeTarget("opencode", "bedrock", "claude-sonnet-4-6", ""),
+		NormalizeTarget("pi", "vertex", "claude-sonnet-4-6", ""),
+	}
+	for _, tgt := range explicitTargets {
+		tbFailIf(t, CacheModeForTarget(tgt) != CacheModeExplicit || !HasDeterministicTTL(tgt), "expected explicit deterministic TTL for %+v", tgt)
+	}
+
+	implicitTargets := []Target{
+		NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", ""),
+		NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""),
+		NormalizeTarget("agy", "", "gemini-4-hydrogen-medium", ""),
+		NormalizeTarget("agy", "", "gemini-4-neon-medium", ""),
+		NormalizeTarget("codex", "openai", "gpt-5.4", ""),
+		NormalizeTarget("dsh", "deepseek", "deepseek-chat", ""),
+		NormalizeTarget("opencode", "openai", "gpt-5.4", ""),
+		NormalizeTarget("pi", "google", "gemini-2.5-pro", ""),
+		NormalizeTarget("grok", "", "grok-3", ""),
+		NormalizeTarget("codebuddy", "", "default", ""),
+		NormalizeTarget("qoder", "", "default", ""),
+		NormalizeTarget("trae", "", "default", ""),
+	}
+	for _, tgt := range implicitTargets {
+		tbFailIf(t, CacheModeForTarget(tgt) != CacheModeImplicit || HasDeterministicTTL(tgt), "expected implicit cache mode for %+v", tgt)
+	}
+
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	agyHydrogen := NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
+	shortImplicitMisses := []Observation{
+		{Source: SourcePassive, SessionID: "s1", IdleSec: 15, Hit: true, ContextTokens: 30000, CacheReadTokens: 25000, ObservedAt: now.Add(-15 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s1", IdleSec: 25, Hit: false, ContextTokens: 30000, CacheWriteTokens: 0, ObservedAt: now.Add(-10 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s2", IdleSec: 25, Hit: false, ContextTokens: 30000, CacheWriteTokens: 0, ObservedAt: now.Add(-5 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s3", IdleSec: 28, Hit: false, ContextTokens: 30000, CacheWriteTokens: 0, ObservedAt: now.Add(-2 * time.Minute)},
+	}
+	prof := RecomputeProfileForTarget(agyHydrogen, shortImplicitMisses, now)
+	tbFailIf(t, prof.Status == StatusUnsupported, "short-idle implicit misses must not mark agy unsupported: %+v", prof)
+	tbFailIf(t, prof.UpperBoundSec != 0, "short-idle implicit misses must not collapse UpperBoundSec to 25s: %+v", prof)
+	resolved := ResolveTTL(ResolveTTLInput{Target: agyHydrogen, Profile: prof, FallbackTTLSec: 300})
+	tbFailIf(t, resolved.TTLSec != 300 || resolved.CacheMode != CacheModeImplicit, "expected agy hydrogen TTL=300 implicit, got %+v", resolved)
+
+	// Explicit-TTL targets still allow short-idle passive misses to inform profile bounds.
+	claudeTarget := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	profClaude := RecomputeProfileForTarget(claudeTarget, shortImplicitMisses, now)
+	tbFailIf(t, profClaude.UpperBoundSec != 25, "expected explicit target to retain passive upper bound 25s, got %+v", profClaude)
+}

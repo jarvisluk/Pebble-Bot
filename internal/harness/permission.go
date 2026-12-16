@@ -303,6 +303,9 @@ func applyPoolAcquireInfo(res *TurnResult, sessionID string, info poolAcquireInf
 	tm := ensureTurnTiming(res)
 	tm.PoolReused = info.Reused
 	tm.AcquireSpawnMs = info.AcquireSpawnMs
+	if sessionID != "" {
+		res.PoolReused = info.Reused
+	}
 	if sessionID == "" || info.Reused {
 		return
 	}

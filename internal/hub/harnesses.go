@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"context"
@@ -174,6 +175,38 @@ func (h *Hub) HarnessSupportsCompact(kind string) bool {
 		return false
 	}
 	return harness.SupportsCompact(r)
+}
+func (h *Hub) PreExpiryWarmHarnesses() []string {
+	var reg *harness.Registry
+	if h != nil && h.registry != nil {
+		reg = h.registry
+	} else {
+		reg = harness.NewDefaultRegistry(nil)
+	}
+	runners := reg.All()
+	defaultModels := make(map[string]string, len(runners))
+	if h != nil && h.cfg != nil {
+		h.lanesMu.RLock()
+		for _, r := range runners {
+			defaultModels[r.Kind()] = h.cfg.DefaultModelFor(r.Kind())
+		}
+		h.lanesMu.RUnlock()
+	}
+	out := make([]string, 0, len(runners))
+	for _, r := range runners {
+		if !harness.SupportsCompact(r) {
+			continue
+		}
+		kind := r.Kind()
+		defaultTarget := cachewindow.NormalizeTarget(kind, "", "", "")
+		configuredTarget := cachewindow.NormalizeTarget(kind, "", "", defaultModels[kind])
+		if cachewindow.HasDeterministicTTL(defaultTarget) ||
+			cachewindow.HasDeterministicTTL(configuredTarget) ||
+			(cachewindow.IsMultiProviderDefault(defaultTarget) && cachewindow.HasDeterministicTTL(cachewindow.NormalizeTarget(kind, "anthropic", "", ""))) {
+			out = append(out, kind)
+		}
+	}
+	return out
 }
 func (h *Hub) ValidateHarnessInstalled(kind string) error {
 	kind = strings.TrimSpace(kind)
